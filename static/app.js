@@ -32,8 +32,20 @@
       accessPending = false;
     }
   }
-  var curSid = 'serial';              // serial、sshN 或本地只读 log:* 标签
-  var sessions = [{ sid: 'serial', kind: 'serial' }];
+  var sessionList = window.DeckLabTerminalSessions.createSessionList({
+    current: function () { return terminalView.current; },
+    isCurrent: function (ctx) { return isCurrent(ctx); },
+    selected: function () { return deviceDirectory.selected; },
+    connection: function (key) { var board = deviceDirectory.find(key); return board?.alive ? board.connection_id : undefined; },
+    createView: createView, renderTabs: function () { renderTabs(); }, resize: function () { resizeTerm(); },
+    startArchive: loadArchivedLog, startLive: function (ctx) { startStream(ctx); },
+    refreshRecords: function () {
+      loadLogs();
+      commandLists.frequent();
+      if (records.visible('sessions') || records.visible('events')) loadActivity();
+    }
+  });
+  var switchSession = sessionList.open, loadSessions = sessionList.refresh;
   var records = window.DeckLabTerminalRecords.create({
     logs: function () { loadLogs(); },
     sessions: loadActivity, events: loadActivity,
@@ -50,14 +62,13 @@
     current: function () { return terminalView.current; }, currentConnection: connectionCurrent,
     canRecover: function () { return boardRecoveryAuthorized; }, recoverable: window.DeckLabTasks.adbRecoverable,
     run: function (ctx, recovery) { return taskUI.run('adb-connect', ctx, recovery); },
-    sessions: function () { return sessions; }, open: switchSession,
+    sessions: sessionList.sessions, open: switchSession,
     refreshTabs: function () { renderTabs(); }, showStatus: showTaskStatus
   });
   var terminalSessions = window.DeckLabTerminalSessions.create({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
-    sessions: function () { return sessions; },
-    setSessions: function (list) { sessions = list; },
+    sessions: sessionList.sessions, setSessions: sessionList.setSessions,
     open: switchSession, connectAdb: adbConnection.connect, canConnectAdb: adbConnection.canConnect,
     connectSsh: function (ctx) { ssh.connect(ctx); },
     sshSaved: function (ctx) { return ssh.settings(ctx).saved; },
@@ -71,7 +82,7 @@
     isCurrent: function (ctx) { return isCurrent(ctx); },
     connection: function (ctx) { var board = deviceDirectory.find(ctx.key); return board && board.connection_id; },
     openLive: function (entry, kind) {
-      if (!sessions.some(function (s) { return s.sid === entry.sid; })) sessions.push(Object.assign({kind:kind}, entry));
+      if (!sessionList.find(entry.sid)) sessionList.sessions().push(Object.assign({kind:kind}, entry));
       switchSession(entry.sid);
     },
     openArchive: openArchivedLog
@@ -96,11 +107,11 @@
     byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: setInputMode, displayControls: true,
     onControlChange: function () { renderTabs(); },
     board: function (key) { return deviceDirectory.items.find(function (board) { return board.key === key; }); },
-    session: function (sid) { return sessions.find(function (session) { return session.sid === sid; }); },
+    session: sessionList.find,
     takenOver: terminalSessions.takenOver,
-    onSelect: function (key, sid) {
+    onSelect: function (key) {
       if (diagnostics) diagnostics.selectionChanged();
-      identity.close(); probeSettings.close(); ssh.close(); deviceDirectory.selectionChanged(key); curSid = sid;
+      identity.close(); probeSettings.close(); ssh.close(); deviceDirectory.selectionChanged(key);
       window.DeckLabSharing?.selectionChanged();
       if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     },
@@ -187,8 +198,8 @@
     visible: function () { return records.visible('tasks'); },
     openSession: function (task) {
       var result = task.result;
-      if (!sessions.some(function (session) { return session.sid === result.sid; })) {
-        sessions.push({ sid: result.sid, kind: task.kind === 'adb-connect' ? 'adb' : 'ssh', ip: result.ip, actor: task.actor });
+      if (!sessionList.find(result.sid)) {
+        sessionList.sessions().push({ sid: result.sid, kind: task.kind === 'adb-connect' ? 'adb' : 'ssh', ip: result.ip, actor: task.actor });
       }
       switchSession(result.sid);
     },
@@ -307,7 +318,7 @@
     // default.  Keep it only while staying on the same selected board.
     if (key !== deviceDirectory.selected) { $('d-slow-paste').checked = false; clearBootSearch(); }
     // 切设备时立即清掉旧会话标签；迟到的列表/动作响应不能借用新 deviceDirectory.selected。
-    sessions = [{ sid: 'serial', kind: 'serial' }];
+    sessionList.reset();
     var d = (deviceDirectory.items || []).filter(function (x) { return x.key === key; })[0];
     var target = followLink && archives.linkedArchive(d || {key: key});
     var archived = target && archiveSession(target.name, target.label, target.url, target.anchor);
@@ -339,26 +350,6 @@
     updateUsageHistory(d);
   }
 
-  function switchSession(sid) {
-    if (!deviceDirectory.selected) return;
-    if (sid === curSid) {
-      if ($('d-term').scrollIntoView) $('d-term').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      return;
-    }
-    var ctx = createView(deviceDirectory.selected, sid);
-    $('d-status').textContent = '';
-    resizeTerm();
-    renderTabs();
-    loadSessions();
-    loadLogs();
-    commandLists.frequent();
-    if (records.visible('sessions') || records.visible('events')) loadActivity();
-    var selected = sessions.filter(function (s) { return s.sid === sid; })[0];
-    if (selected && selected.kind === 'log') loadArchivedLog(ctx, selected);
-    else startStream(ctx);
-    if ($('d-term').scrollIntoView) $('d-term').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-
   function showTaskStatus(ctx, message, taskId, retry) {
     var details = taskId ? function () {
       if (isCurrent(ctx)) diagnostics.task(ctx, taskId);
@@ -372,7 +363,7 @@
     return !!board && board.alive && board.connection_id === connectionId;
   }
   function selectSetupSerial() {
-    if (curSid !== 'serial') switchSession('serial');
+    if (terminalView.current?.sid !== 'serial') switchSession('serial');
   }
   function stageSerialCommand(command) {
     var ctx = terminalView.current, input = $('d-in');
@@ -395,42 +386,23 @@
     stageSerialCommand: stageSerialCommand, copyText: copyText,
     run: function (ctx, credentials) { return taskUI.run('ssh-connect', ctx, credentials); },
     refreshTabs: renderTabs, showFailure: showTaskStatus, adopt: adoptKey,
-    sessions: function () { return sessions; }, open: switchSession, poll: pollDevices
+    sessions: sessionList.sessions, open: switchSession, poll: pollDevices
   });
-  function loadSessions() {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx)) return;
-    var seq = ++ctx.sessionsSeq;
-    fetch('/api/sessions?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || ''), { cache: 'no-store' })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (!isCurrent(ctx) || seq !== ctx.sessionsSeq || !d.sessions
-            || (d.key && d.key !== ctx.key)) return;
-        var archived = sessions.filter(function (s) { return s.kind === 'log'; });
-        sessions = d.sessions.concat(archived);
-        // 当前会话若已不存在(比如被别的窗口关了),退回串口
-        if (!sessions.some(function (s) { return s.sid === curSid; })) {
-          switchSession('serial'); return;
-        }
-        renderTabs();
-      })
-      .catch(function () {});
-  }
 
   function openArchivedLog(ctx, name, label, url, anchor, searchQuery = '') {
     if (!isCurrent(ctx)) return;
     var archived = archiveSession(name, label, url, anchor, searchQuery);
-    if (curSid === archived.sid && (anchor || searchQuery)) loadArchivedLog(ctx, archived);
+    if (ctx.sid === archived.sid && (anchor || searchQuery)) loadArchivedLog(ctx, archived);
     else switchSession(archived.sid);
   }
 
   function archiveSession(name, label, url, anchor, searchQuery = '') {
     var sid = 'log:' + name;
-    var archived = sessions.filter(function (s) { return s.sid === sid; })[0];
+    var archived = sessionList.find(sid);
     if (!archived) {
       archived = { sid: sid, kind: 'log', name: name, label: label || name, url: url || '',
                    loaded: false, payload: null };
-      sessions.push(archived);
+      sessionList.sessions().push(archived);
     }
     archived.anchor = anchor || null;
     archived.searchQuery = searchQuery;
@@ -449,7 +421,7 @@
       + '&serial=' + encodeURIComponent(ctx.serial || '')
       + '&file=' + encodeURIComponent(archived.name));
     archives.openPreview(ctx, url, archived.anchor, function (d) {
-        if (!isCurrent(ctx) || curSid !== archived.sid) return;
+        if (!isCurrent(ctx) || ctx.sid !== archived.sid) return;
         if (d.error) throw new Error(d.error);
         archived.loaded = true;
         archived.payload = { data_b64: d.data_b64, data: d.data };

@@ -2354,6 +2354,68 @@ test('multiple archived logs open as cached read-only terminal tabs', async () =
     'switching back must use the cached archive snapshot');
 });
 
+test('remote session close selects serial and retains the original cached archive tab', async () => {
+  const h = await sshCredentialFixture();
+  const serial = {sid:'serial',kind:'serial'};
+  const ssh = {sid:'ssh-shared',kind:'ssh'};
+  const files = [{name:'serial-20260920.log',kind:'serial',date:'2026-09-20',size:7}];
+  h.take('/api/sessions').resolve({key:'A',sessions:[serial,ssh]});
+  h.take('/api/logs').resolve({key:'A',serial:'SN-A',files});
+  await drain();
+  dailyRow(archiveDay(h)).children[0].click();
+  const archive = h.terminals.at(-1);
+  h.take('/api/log').resolve({data:'archive',start_off:0,off:7,size:7,more:false});
+  h.take('/api/sessions').resolve({key:'A',sessions:[serial,ssh]});
+  await drain();
+  archive.flush();
+  assert.equal(archive.parsed,'archive');
+  chooseSSH(h, 'ssh-shared');
+  const live = h.terminals.at(-1);
+  const refresh = h.take('/api/sessions');
+  assert.match(refresh.url, /connection_id=connection-A/);
+  refresh.resolve({key:'A',sessions:[serial]});
+  await drain();
+  assert.equal(live.disposed,true);
+  assert.equal(h.get('d-tabs').children[0].dataset.kind,'serial');
+  assert.equal(h.get('d-tabs').children.some(tab => tab.dataset.kind === 'ssh'),false);
+  h.get('d-tabs').children.find(tab => tab.dataset.kind === 'log').click();
+  const reopened = h.terminals.at(-1);
+  reopened.flush();
+  assert.equal(reopened.parsed,'archive');
+  assert.equal(h.requests.filter(request => request.url.startsWith('/api/log?')).length,1);
+});
+
+test('session lists from a superseded poll or link generation cannot affect the selected view', async () => {
+  const h = await sshCredentialFixture();
+  const serial = {sid:'serial',kind:'serial'}, tab = sid => ({sid,kind:'adb'});
+  const terminal = h.terminals.at(-1), requests = () => h.requests.filter(request => request.url.startsWith('/api/sessions?'));
+  const poll = async connection => {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:sshBoards(connection)});
+    await drain();
+  };
+  const stale = h.take('/api/sessions');
+  await poll();
+  const latest = h.take('/api/sessions');
+  latest.resolve({key:'A',sessions:[serial,tab('latest')]});
+  stale.resolve({key:'A',sessions:[serial,tab('stale')]});
+  await drain();
+  const tabs = () => h.get('d-tabs').textContent;
+  assert.match(tabs(), /latest/);
+  assert.doesNotMatch(tabs(), /stale/);
+  await poll();
+  const previousGeneration = h.take('/api/sessions');
+  const before = requests().length;
+  await poll('replacement-A');
+  assert.equal(requests().length,before);
+  previousGeneration.resolve({key:'A',sessions:[serial,tab('oldgen')]});
+  await drain();
+  assert.equal(h.terminals.at(-1),terminal);
+  assert.doesNotMatch(tabs(), /oldgen/);
+  h.select('A');
+  assert.match(h.take('/api/sessions').url, /connection_id=replacement-A/);
+});
+
 test('unidentified attachment captures have separate selectors, URLs and cached tabs', async () => {
   const h = await setup(); h.select('A');
   const captures = [{id: 'new', started: '2026-11-16 11:00:00', current: true, size: 20},
@@ -4583,6 +4645,7 @@ test('settings activation diagnostics read the requested node without showing co
 test('device diagnostics read the selected connection and discard late responses after switching', async () => {
   const h = await associationFixture();
   const scoped = r => new URL(r.url, 'http://fixture').searchParams.get('connection_id') === 'connection-A';
+  h.take('/api/sessions', scoped).resolve({sessions:[{sid:'serial',kind:'serial'}]});
   h.get('b-device-diagnostics').click();
   h.take('/api/sessions', scoped).resolve({sessions: []});
   h.take('/api/activity', scoped).resolve({capture_events:[{event:'serial-archive-write-failed', at:1700000000, connection_id:'connection-A', received:4}]});
@@ -4601,8 +4664,9 @@ test('device diagnostics show ADB control and board execution outside serial inp
   const h = harness(), owner = {scope:'board',actor:'device-agent/987654'};
   h.take('/api/devices').resolve({devices:[{key:'A',serial:'SN-A',connection_id:'current',alive:true,input_owner:owner}]});
   await drain(); h.select('A');
-  h.get('b-device-diagnostics').click();
   const diagnostic = r => new URL(r.url, 'http://fixture').searchParams.get('connection_id') === 'current';
+  h.take('/api/sessions', diagnostic).resolve({sessions:[{sid:'serial',kind:'serial'}]});
+  h.get('b-device-diagnostics').click();
   h.take('/api/hardware', diagnostic).resolve({});
   h.take('/api/activity', diagnostic).resolve({});
   h.take('/api/sessions', diagnostic).resolve({sessions:[{sid:'adb123456',kind:'adb',alive:true,

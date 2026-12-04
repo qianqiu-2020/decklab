@@ -104,6 +104,65 @@
     function sessionIdentity(view) {
         return JSON.stringify([view.key, view.serial, view.connectionId, view.sid]);
     }
+    function createSessionList(options) {
+        let sessions = [];
+        function reset() { sessions = [{ sid: 'serial', kind: 'serial' }]; }
+        reset();
+        function find(sid) { return sessions.find(session => session.sid === sid); }
+        function focus() { $('d-term').scrollIntoView?.({ behavior: 'smooth', block: 'start' }); }
+        function open(sid) {
+            const key = options.selected();
+            if (!key)
+                return;
+            if (sid === options.current()?.sid) {
+                focus();
+                return;
+            }
+            const session = find(sid);
+            const view = options.createView(key, sid);
+            $('d-status').textContent = '';
+            options.resize();
+            options.renderTabs();
+            void refresh();
+            options.refreshRecords();
+            if (session?.kind === 'log')
+                options.startArchive(view, session);
+            else
+                options.startLive(view);
+            focus();
+        }
+        async function refresh() {
+            const view = options.current();
+            if (!options.isCurrent(view))
+                return;
+            const key = view.key, connection = options.connection(key), identity = sessionIdentity(view);
+            // A live connection can be replaced without creating a new terminal view.
+            if (connection && connection !== view.connectionId)
+                return;
+            const sequence = ++view.sessionsSeq;
+            const query = '/api/sessions?key=' + encodeURIComponent(key) + '&serial=' + encodeURIComponent(view.serial || '')
+                + (connection ? '&connection_id=' + encodeURIComponent(connection) : '');
+            try {
+                const response = await fetch(query, { cache: 'no-store' });
+                if (!response.ok)
+                    return;
+                const data = await response.json();
+                if (!options.isCurrent(view) || sequence !== view.sessionsSeq || identity !== sessionIdentity(view)
+                    || connection !== options.connection(key) || !Array.isArray(data.sessions) || (data.key && data.key !== key))
+                    return;
+                const archives = sessions.filter(session => session.kind === 'log');
+                sessions = data.sessions.concat(archives);
+                if (!find(view.sid))
+                    open('serial');
+                else
+                    options.renderTabs();
+            }
+            catch {
+                // Keep the current terminal and its tabs during a transient read failure.
+            }
+        }
+        return { reset, find, open, refresh, sessions: () => sessions, setSessions: (list) => { sessions = list; } };
+    }
     function CredentialFields({ message, user, password, cancel }) {
         return h(Fragment, null, h('div', { className: 'ssh-credentials-fields' }, h('label', null, 'SSH 用户', h('input', { id: 'ssh-credentials-user', type: 'text', autoComplete: 'username', ref: user,
             maxLength: 128, required: true, spellcheck: false, 'data-i18n-ignore': '' })), h('label', null, 'SSH 密码', h('input', { id: 'ssh-credentials-password', type: 'password', autoComplete: 'off', ref: password,
@@ -567,7 +626,7 @@
         }
         return { renderTabs, renderControls, controllerName, takenOver: (sid) => takenOver.has(sid) };
     }
-    global.DeckLabTerminalSessions = { create, createSsh, createAdbConnection };
+    global.DeckLabTerminalSessions = { create, createSsh, createAdbConnection, createSessionList };
 })(window);
 
 "use strict";
