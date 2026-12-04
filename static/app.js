@@ -22,7 +22,7 @@
             terminalView.setComposerReadonly(ctx); },
         sessionControls: function (ctx) { if (isCurrent(ctx))
             terminalSessions.renderControls(ctx); },
-        serialControls: function (ctx) { serialInputOwner.refresh(ctx); },
+        inputControls: function (ctx) { serialInputOwner.refresh(ctx); },
         advance: function () { deviceDirectory.advanceOwnership(); },
         rememberOwner: function (ctx, owner) {
             const board = deviceDirectory.find(ctx.key);
@@ -336,8 +336,10 @@
         byId: $, current: function () { return terminalView.current; },
         connection: function (key) { return deviceDirectory.find(key)?.connection_id; }, copyText: copyText,
         send: function (text, ctx, slow, paste) { if (isCurrent(ctx))
-            send(text, ctx, slow, paste); }
+            send(text, ctx, slow, paste); },
+        slowPaste: serialInputOwner.slowPaste, rightPaste: serialInputOwner.rightPaste
     });
+    serialInputOwner.bindPaste(terminalClipboard.requestPaste);
     function select(key, followLink = false) { boardNavigation.open(key, followLink); }
     function showTaskStatus(ctx, message, taskId, retry) {
         const details = taskId ? function () {
@@ -456,7 +458,8 @@
         closeDiagnostics: diagnostics.selectionChanged,
         closeBoardControls: function () { boardControl?.close(); desktop?.close(); },
         closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); },
-        clearTerminalSearch: clearTerminalSearch, resetClipboard: terminalClipboard.reset,
+        clearTerminalSearch: clearTerminalSearch, resetSlowPaste: serialInputOwner.resetSlowPaste,
+        resetInputTools: function () { serialInputOwner.closeOptions(); terminalClipboard.reset(); },
         makeArchive: archiveTabs.make, readArchive: archiveTabs.read,
         refreshRecords: function () {
             activityHistory.reset();

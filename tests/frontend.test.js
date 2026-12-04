@@ -211,8 +211,9 @@ function harness(options = {}) {
       const field = findId(elements.get('terminal-composer'), id);
       if (field) return field;
     }
-    if (id === 'input-owner-label' || id === 'input-owner-icon') {
-      const field = findId(elements.get('b-input-owner'), id);
+    if (id === 'd-kbd' || ['b-paste', 'b-input-owner', 'input-owner-label', 'input-owner-icon',
+      'input-options-trigger', 'input-options-menu', 'd-right-paste', 'slow-paste-option', 'd-slow-paste'].includes(id)) {
+      const field = findId(elements.get(id === 'd-kbd' ? 'terminal-keyboard-control' : 'terminal-input-actions'), id);
       if (field) return field;
     }
     if (id.startsWith('terminal-control') || id.startsWith('release-session-') || id === 'b-takeover' || id === 'b-release-session') {
@@ -221,7 +222,6 @@ function harness(options = {}) {
     }
     if (!elements.has(id)) {
       const element = new Element();
-      if (id === 'd-slow-paste') element.checked = false;
       if (id === 'd-records' || id === 'web-refresh-notice') element.hidden = true;
       if (id === 'detail') element.hidden = true;
       elements.set(id, element);
@@ -392,9 +392,14 @@ function harness(options = {}) {
     assert.ok(card, 'device card: ' + key); card.click();
     return terminals.at(-1);
   };
+  const check = (id, checked) => {
+    const input = get(id);
+    input.checked = checked;
+    input.emit('change');
+  };
   const timer = delay => [...timers.entries()].find(([, t]) => t.delay === delay);
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
-  return { get, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
+  return { get, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent, bootCompare: sandbox.DeckLabBootCompare, taskOptions, flashCalls };
 }
@@ -923,10 +928,36 @@ test('serial ownership SSE updates without new output and rejects stale metadata
   assert.equal(h.get('d-status').textContent, '已恢复共享串口输入');
 });
 
+test('terminal input controls preserve preferences and close serial options when switching sessions', async () => {
+  const storage = new Map([['decklab-terminal-right-paste', '0']]);
+  const h = await setup({storage});
+  h.select('A');
+  const options = h.get('input-options-menu');
+  options.hidePopover = () => { options.open = false; };
+  assert.equal(h.get('d-right-paste').checked, false);
+  h.check('d-right-paste', true);
+  assert.equal(storage.get('decklab-terminal-right-paste'), '1');
+  h.check('d-kbd', false);
+  h.check('d-slow-paste', true);
+  h.take('/api/sessions').resolve({key:'A', sessions:[{sid:'serial', kind:'serial'}, {sid:'ssh1', kind:'ssh'}]});
+  await drain();
+  options.open = true;
+  chooseSSH(h);
+  assert.equal(options.open, false);
+  assert.equal(h.get('input-options-trigger').hidden, true);
+  assert.equal(h.get('b-input-owner').hidden, true);
+  assert.equal(h.get('d-kbd').checked, false);
+  assert.equal(h.get('d-right-paste').checked, true);
+  h.select('B');
+  assert.equal(h.get('input-options-menu'), options);
+  assert.equal(h.get('input-options-trigger').hidden, false);
+  assert.equal(h.get('d-slow-paste').checked, false);
+});
+
 test('a quiet serial takeover cancels the remaining firmware paste and keeps subsequent input fresh', async () => {
   const h = await setup({sse:true});
   const terminal = h.select('A');
-  h.get('d-slow-paste').checked = true;
+  h.check('d-slow-paste', true);
   h.document.emit('paste', {clipboardData:{getData:() => 'abc'},preventDefault(){},stopPropagation(){}});
   await drain();
   const writes = () => h.sends().map(request => request.body.data);
@@ -945,7 +976,7 @@ test('a quiet serial takeover cancels the remaining firmware paste and keeps sub
   sendOwner(null);
   assert.equal(h.get('d-in').disabled,false);
   assert.equal(terminal.options.cursorBlink,true);
-  h.get('d-slow-paste').checked = false;
+  h.check('d-slow-paste', false);
   terminal.data('new');
   await drain();
   assert.deepEqual(writes(),['a','new']);
@@ -2204,7 +2235,7 @@ test('both paste entry points preserve Vim indentation with keyboard passthrough
     const h = await setup();
     const term = h.select('A');
     term.bracketedPaste = true;
-    h.get('d-kbd').checked = false;
+    h.check('d-kbd', false);
     let destination = h.document;
     if (toolbar) {
       h.get('b-paste').click();
@@ -2220,7 +2251,7 @@ test('both paste entry points preserve Vim indentation with keyboard passthrough
 
 test('opt-in firmware paste sends one serial character per acknowledged write', async () => {
   const h = await setup(); h.select('A');
-  h.get('d-slow-paste').checked = true;
+  h.check('d-slow-paste', true);
   h.document.activeElement = null;
   h.document.emit('paste', { clipboardData: { getData: () => 'abc' },
     preventDefault() {}, stopPropagation() {} });
@@ -2238,7 +2269,7 @@ test('opt-in firmware paste sends one serial character per acknowledged write', 
 
 test('leaving a serial view cancels queued firmware paste', async () => {
   const h = await setup(); h.select('A');
-  h.get('d-slow-paste').checked = true;
+  h.check('d-slow-paste', true);
   h.document.activeElement = null;
   h.document.emit('paste', { clipboardData: { getData: () => 'abc' },
     preventDefault() {}, stopPropagation() {} });
@@ -2287,7 +2318,7 @@ test('right-click paste reuses bracketed paste and never changes the layout stat
   const ordinary = {...gesture, shiftKey:true, prevented:false, stopped:false};
   h.get('d-term').emit('contextmenu', ordinary); await drain();
   assert.equal(ordinary.prevented,false);
-  h.get('d-right-paste').checked = false;
+  h.check('d-right-paste', false);
   const optedOut = {...ordinary, shiftKey:false};
   h.get('d-term').emit('contextmenu', optedOut);
   assert.equal(optedOut.prevented,false);

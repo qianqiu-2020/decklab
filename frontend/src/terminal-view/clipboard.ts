@@ -12,12 +12,13 @@ const deckLabTerminalClipboard = (function (browser: Window) {
     connection(key: string): string | undefined;
     copyText(text: string, silent: boolean): void;
     send(text: string, ctx: View, slow: boolean, paste: boolean): void;
+    slowPaste(): boolean;
+    rightPaste(): boolean;
   }
   type ContextMouse = MouseEvent & {pointerType?: string; sourceCapabilities?: {firesTouchEvents: boolean}};
   function mountClipboard(options: Options) {
     const $ = options.byId, doc = document;
     const terminal = $('d-term'), status = $('d-clipboard-status');
-    const rightPaste = $('d-right-paste') as HTMLInputElement, slowPaste = $('d-slow-paste') as HTMLInputElement;
     const {h, render, Fragment} = browser.preact;
     let pending = 0, timer: number | undefined, editor: HTMLElement | undefined;
     function notice(message: string) {
@@ -54,7 +55,7 @@ const deckLabTerminalClipboard = (function (browser: Window) {
       if (!available(ctx)) return;
       if (ctx.readonly) { notice(ctx.kind === 'log' ? '当前是只读归档日志' : '当前会话只读'); return; }
       if (!text) { notice('剪贴板里没有文本'); return; }
-      if (ctx.sid === 'serial' && slowPaste.checked) {
+      if (ctx.sid === 'serial' && options.slowPaste()) {
         const chars = Array.from(text);
         for (const char of chars) options.send(char, ctx, true, true);
         notice('正在逐字符粘贴 ' + chars.length + ' 字符');
@@ -111,15 +112,9 @@ const deckLabTerminalClipboard = (function (browser: Window) {
       pending++;
       paste(ctx, transfer?.getData('text') || '');
     }, true);
-    $('b-paste').addEventListener('click', requestPaste);
-    rightPaste.checked = true;
-    try { rightPaste.checked = localStorage.getItem('decklab-terminal-right-paste') !== '0'; } catch (_) {}
-    rightPaste.addEventListener('change', () => {
-      try { localStorage.setItem('decklab-terminal-right-paste', rightPaste.checked ? '1' : '0'); } catch (_) {}
-    });
     function captures(event: ContextMouse) {
       const ctx = options.current();
-      return rightPaste.checked && !!ctx && available(ctx) && !ctx.readonly && event.button === 2 && !event.shiftKey
+      return options.rightPaste() && !!ctx && available(ctx) && !ctx.readonly && event.button === 2 && !event.shiftKey
         && event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents;
     }
     // Firefox processes the xterm context action on mousedown, before contextmenu fires.
@@ -130,7 +125,7 @@ const deckLabTerminalClipboard = (function (browser: Window) {
       if (!captures(event)) return;
       event.preventDefault(); event.stopImmediatePropagation(); requestPaste();
     }, true);
-    return {copySelection, reset};
+    return {copySelection, requestPaste, reset};
   }
   Object.assign((browser as Window & {DeckLabTerminalView: object}).DeckLabTerminalView, {mountClipboard});
   return {mountClipboard};

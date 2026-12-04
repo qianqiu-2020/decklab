@@ -722,7 +722,7 @@ const deckLabTerminalWorkspace = (function (browser) {
         const focusTerminal = () => terminal.current?.term.focus();
         $('d-term').addEventListener('click', focusTerminal);
         function clearViewTools() {
-            options.resetClipboard();
+            options.resetInputTools();
             archives.closePreview();
             archives.closeAlias?.();
         }
@@ -740,7 +740,7 @@ const deckLabTerminalWorkspace = (function (browser) {
         function open(key, followLink = false) {
             if (key !== directory.selected) {
                 // Slow paste belongs to a firmware/input path on the previous board.
-                $('d-slow-paste').checked = false;
+                options.resetSlowPaste();
                 archives.clearSearch();
             }
             sessions.reset();

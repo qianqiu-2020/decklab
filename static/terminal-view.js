@@ -1345,7 +1345,6 @@ const deckLabTerminalClipboard = (function (browser) {
     function mountClipboard(options) {
         const $ = options.byId, doc = document;
         const terminal = $('d-term'), status = $('d-clipboard-status');
-        const rightPaste = $('d-right-paste'), slowPaste = $('d-slow-paste');
         const { h, render, Fragment } = browser.preact;
         let pending = 0, timer, editor;
         function notice(message) {
@@ -1395,7 +1394,7 @@ const deckLabTerminalClipboard = (function (browser) {
                 notice('剪贴板里没有文本');
                 return;
             }
-            if (ctx.sid === 'serial' && slowPaste.checked) {
+            if (ctx.sid === 'serial' && options.slowPaste()) {
                 const chars = Array.from(text);
                 for (const char of chars)
                     options.send(char, ctx, true, true);
@@ -1468,21 +1467,9 @@ const deckLabTerminalClipboard = (function (browser) {
             pending++;
             paste(ctx, transfer?.getData('text') || '');
         }, true);
-        $('b-paste').addEventListener('click', requestPaste);
-        rightPaste.checked = true;
-        try {
-            rightPaste.checked = localStorage.getItem('decklab-terminal-right-paste') !== '0';
-        }
-        catch (_) { }
-        rightPaste.addEventListener('change', () => {
-            try {
-                localStorage.setItem('decklab-terminal-right-paste', rightPaste.checked ? '1' : '0');
-            }
-            catch (_) { }
-        });
         function captures(event) {
             const ctx = options.current();
-            return rightPaste.checked && !!ctx && available(ctx) && !ctx.readonly && event.button === 2 && !event.shiftKey
+            return options.rightPaste() && !!ctx && available(ctx) && !ctx.readonly && event.button === 2 && !event.shiftKey
                 && event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents;
         }
         // Firefox processes the xterm context action on mousedown, before contextmenu fires.
@@ -1499,7 +1486,7 @@ const deckLabTerminalClipboard = (function (browser) {
             event.stopImmediatePropagation();
             requestPaste();
         }, true);
-        return { copySelection, reset };
+        return { copySelection, requestPaste, reset };
     }
     Object.assign(browser.DeckLabTerminalView, { mountClipboard });
     return { mountClipboard };

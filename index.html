@@ -148,15 +148,9 @@
       </div>
       <span id="archive-preview-link" style="display:contents"></span>
       <div class="sendrow">
-        <label class="chk"><input type="checkbox" id="d-kbd" checked> 键盘直通</label>
+        <span id="terminal-keyboard-control" style="display:contents"></span>
         <span id="terminal-composer" style="display:contents"></span>
-        <button id="b-paste" type="button" title="粘贴剪贴板内容到会话"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-clipboard-text"/></svg>粘贴</button>
-        <button id="b-input-owner" type="button"></button>
-        <button type="button" id="input-options-trigger" class="menu-trigger" popovertarget="input-options-menu" aria-controls="input-options-menu">输入选项</button>
-        <div id="input-options-menu" class="action-menu" popover aria-label="输入选项">
-          <label class="chk"><input type="checkbox" id="d-right-paste" checked> 右键粘贴</label>
-          <label class="chk" id="slow-paste-option" title="GRUB/固件接管串口输入后若批量粘贴丢字，可逐字符发送"><input type="checkbox" id="d-slow-paste"> 固件慢速粘贴</label>
-        </div>
+        <span id="terminal-input-actions" style="display:contents"></span>
         <span id="terminal-session-controls" style="display:contents"></span>
       </div>
       <div class="hint" id="d-hint" hidden></div>

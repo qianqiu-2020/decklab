@@ -6,7 +6,7 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
 
   type Owner = TerminalInputLease;
   interface View {
-    key: string; serial?: string; sid: string; connectionId?: string;
+    key: string; serial?: string; sid: string; connectionId?: string; readonly: boolean;
     inputOwner?: Owner | null; ownerPending?: boolean;
   }
   interface Receipt {ok?: boolean; error?: string; input_owner?: Owner | null}
@@ -31,7 +31,7 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
     display(view: InputView): void;
     composer(view: InputView): void;
     sessionControls(view: InputView): void;
-    serialControls(view: InputView): void;
+    inputControls(view: InputView): void;
     advance(): void;
     rememberOwner(view: InputView, owner: Owner | null): void;
   }
@@ -41,20 +41,15 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
   }
 
   function createMode(options: InputModeOptions) {
-    const {byId: $, showTerminalStatus} = browser.DeckLabUI;
+    const {showTerminalStatus} = browser.DeckLabUI;
 
     function renderMode(view: InputView) {
       if (!options.isCurrent(view)) return;
       view.inputOwnerRevision ??= 0;
       options.display(view);
       options.composer(view);
-      for (const id of ['d-kbd', 'd-slow-paste', 'b-paste']) {
-        ($(id) as HTMLButtonElement | HTMLInputElement).disabled = view.readonly;
-      }
-      $('input-options-trigger').hidden = view.sid !== 'serial';
-      $('slow-paste-option').hidden = view.sid !== 'serial';
       options.sessionControls(view);
-      options.serialControls(view);
+      options.inputControls(view);
     }
 
     function apply(view: InputView, owner: Owner | null) {
@@ -99,34 +94,106 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
     return {render:renderMode, fromInventory, fromReceipt, fromStream};
   }
 
-  function ButtonContents({label, unlock}: {label: string; unlock: boolean}) {
+  function toolbarSlot(id: string, legacyNodes: () => HTMLElement[]) {
+    const existing = browser.DeckLabUI.byId(id);
+    if (existing) return existing;
+    const legacy = legacyNodes();
+    const slot = browser.document.createElement('span');
+    slot.id = id;
+    slot.style.display = 'contents';
+    legacy[0].before(slot);
+    legacy.forEach(control => control.remove());
+    return slot;
+  }
+
+  type CheckboxChange = import('preact').TargetedEvent<HTMLInputElement>;
+  function KeyboardControl({active, readonly, change}: {
+    active: boolean; readonly: boolean; change(value: boolean): void;
+  }) {
+    return h('label', {class:'chk'},
+      h('input', {id:'d-kbd', type:'checkbox', checked:active, disabled:readonly,
+        onChange:(event: CheckboxChange) => change(event.currentTarget.checked)}), ' 键盘直通');
+  }
+
+  interface ActionProps {
+    serial: boolean;
+    readonly: boolean;
+    rightPaste: boolean;
+    slowPaste: boolean;
+    lease: {label: string; title: string; disabled: boolean; unlock: boolean};
+    paste(): void;
+    changeRightPaste(value: boolean): void;
+    changeSlowPaste(value: boolean): void;
+    changeOwner(): void;
+  }
+  function InputActions({serial, readonly, rightPaste, slowPaste, lease, paste,
+      changeRightPaste, changeSlowPaste, changeOwner}: ActionProps) {
     return h(Fragment, null,
-      h('svg', {class:'icon', 'aria-hidden':'true'},
-        h('use', {id:'input-owner-icon', href:'/static/icons.svg#i-' + (unlock ? 'lock-open' : 'lock')})),
-      h('span', {id:'input-owner-label'}, translate(label)));
+      h('button', {id:'b-paste', type:'button', title:'粘贴剪贴板内容到会话', disabled:readonly, onClick:paste},
+        h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-clipboard-text'})), '粘贴'),
+      h('button', {id:'b-input-owner', type:'button', hidden:!serial,
+        disabled:lease.disabled, title:lease.title, onClick:changeOwner},
+        h('svg', {class:'icon', 'aria-hidden':'true'},
+          h('use', {id:'input-owner-icon', href:'/static/icons.svg#i-' + (lease.unlock ? 'lock-open' : 'lock')})),
+        h('span', {id:'input-owner-label'}, lease.label)),
+      h('button', {id:'input-options-trigger', class:'menu-trigger', type:'button', hidden:!serial,
+        popovertarget:'input-options-menu', 'aria-controls':'input-options-menu'}, '输入选项'),
+      h('div', {id:'input-options-menu', class:'action-menu', popover:'auto', 'aria-label':'输入选项'},
+        h('label', {class:'chk'},
+          h('input', {id:'d-right-paste', type:'checkbox', checked:rightPaste,
+            onChange:(event: CheckboxChange) => changeRightPaste(event.currentTarget.checked)}), ' 右键粘贴'),
+        h('label', {id:'slow-paste-option', class:'chk', hidden:!serial,
+          title:'GRUB/固件接管串口输入后若批量粘贴丢字，可逐字符发送'},
+          h('input', {id:'d-slow-paste', type:'checkbox', checked:slowPaste, disabled:readonly,
+            onChange:(event: CheckboxChange) => changeSlowPaste(event.currentTarget.checked)}), ' 固件慢速粘贴')));
   }
 
   function create(options: Options) {
     const {byId: $, fetch, showTerminalStatus: notice} = browser.DeckLabUI;
-    const button = $('b-input-owner') as HTMLButtonElement;
+    const keyboard = toolbarSlot('terminal-keyboard-control', () => [$('d-kbd').parentElement!]);
+    const actions = toolbarSlot('terminal-input-actions', () =>
+      ['b-paste', 'b-input-owner', 'input-options-trigger', 'input-options-menu'].map($));
+    const storageKey = 'decklab-terminal-right-paste';
+    let keyboardEnabled = true, rightPaste = true, slowPaste = false;
+    let shown: View | null = null;
+    let requestPaste: (() => void) | undefined;
+    try { rightPaste = browser.localStorage.getItem(storageKey) !== '0'; } catch (_) { /* Keep the page default. */ }
     const post = (route: string, payload: object) => fetch('/api/' + route, {
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
     });
 
     function refresh(view: View) {
-      button.hidden = view.sid !== 'serial';
-      const owner = view.inputOwner;
+      if (shown !== view) closeOptions();
+      shown = view;
+      paint();
+    }
+
+    function closeOptions() {
+      $('input-options-menu')?.hidePopover?.();
+    }
+
+    function changeRightPaste(value: boolean) {
+      rightPaste = value;
+      try { browser.localStorage.setItem(storageKey, value ? '1' : '0'); } catch (_) { /* Keep the page setting. */ }
+    }
+
+    function paint() {
+      const owner = shown?.inputOwner;
       const board = owner?.scope === 'board';
       const own = options.owns(owner);
       const allowed = options.canRecover();
-      button.disabled = !!view.ownerPending || (board && !allowed);
       const label = board ? '恢复执行占用' : !owner ? '占用输入'
         : !own ? '接管输入' : owner.return_controller ? '交还原操作者' : '释放输入';
-      button.title = board ? translate(allowed ? '板级执行占用；核实原操作已停止后才能人工恢复'
+      const title = board ? translate(allowed ? '板级执行占用；核实原操作已停止后才能人工恢复'
         : '需要主访问身份恢复执行占用；输出仍可查看')
         : owner ? translate('串口输入由 ' + options.controllerName(owner) + ' 占用；输出仍可共享查看')
           : translate('可选占用串口输入，其他人仍可查看输出');
-      render(h(ButtonContents, {label, unlock:board || own}), button);
+      const readonly = shown?.readonly ?? true;
+      render(h(KeyboardControl, {active:keyboardEnabled, readonly, change:value => { keyboardEnabled = value; }}), keyboard);
+      render(h(InputActions, {serial:shown?.sid === 'serial', readonly, rightPaste, slowPaste,
+        lease:{label:translate(label), title, disabled:!!shown?.ownerPending || (board && !allowed), unlock:board || own},
+        paste:() => requestPaste?.(), changeRightPaste, changeSlowPaste:value => { slowPaste = value; },
+        changeOwner:() => { void changeOwner(); }}), actions);
     }
 
     async function recover(view: View, serial: string, expected: Owner, current: () => boolean) {
@@ -173,7 +240,7 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
       notice('已人工恢复执行占用；原任务结果保持不变');
     }
 
-    button.addEventListener('click', async () => {
+    async function changeOwner() {
       const view = options.current();
       if (!options.isCurrent(view) || view.sid !== 'serial' || view.ownerPending) return;
       const {inputOwner:owner, connectionId, serial} = view;
@@ -207,8 +274,11 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
         view.ownerPending = false;
         if (options.isCurrent(view)) refresh(view);
       }
-    });
-    return {refresh};
+    }
+    paint();
+    return {refresh, closeOptions, slowPaste:() => slowPaste, rightPaste:() => rightPaste,
+      resetSlowPaste:() => { if (slowPaste) { slowPaste = false; paint(); } },
+      bindPaste: (action: () => void) => { requestPaste = action; }};
   }
 
   const registered = {create, createMode, owns};

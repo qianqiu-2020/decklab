@@ -74,7 +74,8 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     closeBoardControls(): void;
     closeDialogs(): void;
     clearTerminalSearch(focus: boolean): void;
-    resetClipboard(): void;
+    resetInputTools(): void;
+    resetSlowPaste(): void;
     makeArchive(name: string, label: string, url: string, anchor: LinkedArchive['anchor']): Archive;
     readArchive(view: View, archive: Archive): void;
     refreshRecords(): void;
@@ -284,7 +285,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     $('d-term').addEventListener('click', focusTerminal);
 
     function clearViewTools() {
-      options.resetClipboard();
+      options.resetInputTools();
       archives.closePreview();
       archives.closeAlias?.();
     }
@@ -305,7 +306,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     function open(key: string, followLink = false) {
       if (key !== directory.selected) {
         // Slow paste belongs to a firmware/input path on the previous board.
-        ($('d-slow-paste') as HTMLInputElement).checked = false;
+        options.resetSlowPaste();
         archives.clearSearch();
       }
       sessions.reset();
