@@ -1,21 +1,87 @@
 #!/usr/bin/env python3
 """Run DeckLab with simulated boards in an isolated temporary directory."""
 import argparse
+from html import escape
+from io import BytesIO
+import json
 import os
 from pathlib import Path
 import tempfile
 import threading
 import signal
+from time import time_ns
+from urllib.parse import urlsplit
+
+
+def development_handler(base, source, assets):
+    revision_route = '/__decklab_dev__/revision'
+    backend = str(time_ns())
+    client = (source / 'frontend/dev-client.js').read_text(encoding='utf-8')
+
+    def revision():
+        try:
+            state = json.loads((assets / 'revision.json').read_bytes())
+        except (FileNotFoundError, json.JSONDecodeError):
+            state = {'watcher': '', 'reload': 0, 'styles': {}}
+        state['backend'] = backend
+        return json.dumps(state, separators=(',', ':'))
+
+    class DevelopmentHandler(base):
+        allowed_static = base.allowed_static | {revision_route}
+
+        def translate_path(self, path):
+            route = urlsplit(path).path
+            if route.startswith('/static/') and route in self.allowed_static:
+                generated = assets / route.removeprefix('/')
+                if generated.is_file():
+                    return str(generated)
+            return super().translate_path(path)
+
+        def send_head(self):
+            route = urlsplit(self.path).path
+            if route not in ('/', '/index.html', revision_route):
+                if self._web_asset(route):
+                    del self.headers['If-None-Match']
+                    del self.headers['If-Modified-Since']
+                return super().send_head()
+            if self.command == 'HEAD' and self._require_auth():
+                return None
+            if route == revision_route:
+                data, content_type = revision().encode(), 'application/json'
+            else:
+                page = (source / 'index.html').read_text(encoding='utf-8')
+                script = f'<script data-revision="{escape(revision(), quote=True)}">{client}</script>'
+                data = page.replace('</head>', script + '</head>', 1).encode()
+                content_type = 'text/html; charset=utf-8'
+            self.send_response(200)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            return BytesIO(data)
+
+        def end_headers(self):
+            if self._web_asset(urlsplit(self.path).path):
+                self.send_header('Cache-Control', 'no-store')
+            super().end_headers()
+
+    return DevelopmentHandler
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8899)
+    parser.add_argument('--native-gateway', type=Path, metavar='FILE',
+                        help='run a locally built Go gateway with the simulated station')
+    parser.add_argument('--dev-assets', type=Path, help='Serve incremental assets and reload the local browser')
     args = parser.parse_args()
+    source = Path(__file__).resolve().parent
+    gateway = args.native_gateway.resolve() if args.native_gateway else None
+    if gateway is not None and (not gateway.is_file() or not os.access(gateway, os.X_OK)):
+        parser.error('--native-gateway must be an executable file')
     # Set paths before importing modules whose constants read the environment.
     with tempfile.TemporaryDirectory(prefix='decklab-demo-') as temporary:
         os.environ['DECKLAB_BASE'] = temporary
-        os.environ['DECKLAB_STATIC'] = str(Path(__file__).resolve().parent)
+        os.environ['DECKLAB_STATIC'] = str(source)
         os.environ['DECKLAB_AUTH_TOKEN'] = ''
         for key in list(os.environ):
             if key.startswith('DECKLAB_') and key not in ('DECKLAB_BASE', 'DECKLAB_STATIC', 'DECKLAB_AUTH_TOKEN',
@@ -31,8 +97,11 @@ def main():
         from decklab_core.mcp_host import MCPHost
         from decklab_core.fleet_web import fleet_registration
 
-        with BoundedThreadingTCPServer(('127.0.0.1', args.port), ControlHandler) as control, \
-                MCPHost('http://127.0.0.1:%d' % control.server_address[1]) as mcp:
+        handler = ControlHandler
+        if args.dev_assets:
+            handler = development_handler(ControlHandler, source, args.dev_assets.resolve())
+        with BoundedThreadingTCPServer(('127.0.0.1', args.port), handler) as control, \
+                MCPHost('http://127.0.0.1:%d' % control.server_address[1], demo_gateway=gateway) as mcp:
             control.mcp_host = mcp
             with BoundedThreadingTCPServer(('127.0.0.1', 0), web.Handler) as collector:
                 store = Store(os.path.join(temporary, 'registry.sqlite3'))

@@ -29,6 +29,11 @@ lists current guides; Git history retains completed plans and old investigations
 
 ## Development checks
 
+For UI or Python changes, run `npm --prefix frontend ci` once and then
+`python3 tools/dev.py`. Open http://127.0.0.1:8899/ and save a source file to
+see it in the simulated workbench. The development loop uses temporary data and
+never opens real devices. See [the source development guide](docs/operations/demo.md#develop-from-source).
+
 Use Python 3.10+ on Linux, Python 3.12 x64 for Windows packaging, and Node.js 22
 for development/browser checks. The installed collector also needs Node (Ubuntu
 22.04's packaged Node 12 is supported); Windows installers bundle it.

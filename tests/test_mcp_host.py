@@ -39,6 +39,14 @@ class IsolatedMCPHostTestCase(unittest.TestCase):
 
 
 class MCPHostTests(IsolatedMCPHostTestCase):
+    def test_demo_gateway_is_explicit_and_does_not_change_other_hosts(self):
+        gateway = self.directory / 'decklab-mcp-gateway'
+        with mock.patch.dict(os.environ, DECKLAB_MCP_PYTHON=sys.executable), \
+                mock.patch.object(sys, 'frozen', False, create=True):
+            demo = MCPHost('http://127.0.0.1:9', demo_gateway=gateway)
+            self.assertEqual(demo._native_gateway(), gateway)
+            self.assertIsNone(MCPHost('http://127.0.0.1:9')._native_gateway())
+
     def test_web_component_still_resolves_the_installed_worker(self):
         from decklab_core import mcp_host
 

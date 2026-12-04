@@ -1,5 +1,34 @@
 # Try DeckLab without a board
 
+## Develop from source
+
+Install the frontend dependencies once, then start the development server.
+
+```sh
+npm --prefix frontend ci
+python3 tools/dev.py
+```
+
+Open **http://127.0.0.1:8899/** or pass `--port` to run another local instance.
+Save TypeScript, JavaScript or HTML to refresh the browser. Saving a stylesheet
+updates it in the open page. The TypeScript compiler keeps its project state
+between edits, checks syntax and writes development assets to a temporary
+directory. Run `npm --prefix frontend run build` to check types and update the
+generated files in `static/` before committing them.
+
+Saving Python restarts the simulated backend on the same address. The open page
+reloads when the service is ready. Demo sessions and temporary device state
+reset on a backend restart. Use an installed package to verify the installer,
+service registration, upgrades and rollbacks.
+
+For native MCP gateway development, run `python3 tools/dev.py --native-gateway`.
+The first Go build prepares a local development binary. Later Go saves rebuild
+it using the standard Go cache and restart only the simulated backend after a
+successful build. Invalid Go edits leave the previously built gateway available.
+Python and frontend edits reuse the current gateway binary.
+
+## Run the demo
+
 From a checkout, run:
 
 ```sh
@@ -17,6 +46,21 @@ It ignores production configuration and removes its data on a clean exit.
 No collector, serial adapter, real SSH server or privileged helper is required.
 Board files exist only in memory; uploaded/downloaded paths do not address host
 files. Unsupported commands show help and are never executed on the host.
+
+## Test local Go gateway changes
+
+```sh
+python3 tools/dev_go.py
+python3 decklab_demo.py --native-gateway build/dev/native/decklab-mcp-gateway
+```
+
+On Windows, use `decklab-mcp-gateway.exe` for the second command. The build uses
+the Go toolchain and module versions in `native/mcp-gateway`, and keeps Go's usual
+compiler cache. Rebuild after editing the gateway and restart the demo to load
+it. Stop the demo first on Windows, where the running executable is locked.
+The demo's boards and registry still use Python simulation. To test the real Go
+registry with temporary data, point `DECKLAB_TEST_NATIVE_GATEWAY` at this binary
+and run `python3 -m unittest discover -s tests -p test_native_registry_owner.py`.
 
 ## Explore the workflow
 

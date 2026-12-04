@@ -146,9 +146,10 @@ def local_control_url(server):
 
 
 class MCPHost:
-    def __init__(self, control_url, startup_timeout=12, *, background_start=False):
+    def __init__(self, control_url, startup_timeout=12, *, background_start=False, demo_gateway=None):
         self.control_url = control_url
         self.startup_timeout = startup_timeout
+        self._demo_gateway = demo_gateway
         self.process = None
         self.proxy_secret = ''
         self._bridge = None
@@ -184,6 +185,8 @@ class MCPHost:
         self.close()
 
     def _native_gateway(self):
+        if self._demo_gateway is not None:
+            return self._demo_gateway
         frozen = getattr(sys, 'frozen', False)
         if not frozen and os.environ.get('DECKLAB_MCP_PYTHON'):
             return None
