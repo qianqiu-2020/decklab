@@ -2,6 +2,24 @@ name: Windows packages
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      web_base_version:
+        description: Published Windows station version to target with a Web component
+        type: string
+        required: false
+      web_base_sha256:
+        description: Reviewed SHA-256 of that station installer
+        type: string
+        required: false
+      web_base_profile:
+        description: Installed profile of the published predecessor
+        type: choice
+        options: [station, complete]
+        default: station
+      web_include_runtime:
+        description: Include Web service code with the browser assets
+        type: boolean
+        default: false
   push:
     branches: [main]
 permissions:
@@ -21,6 +39,90 @@ jobs:
           node-version: '22'
       - run: python -m pip install -r requirements-windows.txt
       - run: .\tools\test_windows_regressions.ps1
+  web_earlier_station:
+    if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_include_runtime)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-windows.txt
+      - name: Retrieve an approved installer from the earlier formal release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WEB_BASE_VERSION: ${{ inputs.web_base_version }}
+          WEB_BASE_SHA256: ${{ inputs.web_base_sha256 }}
+          WEB_BASE_PROFILE: ${{ inputs.web_base_profile }}
+        run: |
+          $version = $env:WEB_BASE_VERSION
+          if ($version -cnotmatch '\A[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z' -or $env:WEB_BASE_SHA256 -cnotmatch '\A[a-f0-9]{64}\z') {
+            throw 'An explicit base version and reviewed installer SHA-256 are required.'
+          }
+          if ($env:WEB_BASE_PROFILE -cnotin @('station', 'complete')) { throw 'Invalid predecessor profile.' }
+          $formal = gh release view "v$version" --json isDraft,isPrerelease --jq '(.isDraft == false and .isPrerelease == false)'
+          if ($LASTEXITCODE -ne 0 -or $formal -cne 'true') { throw 'Predecessor must be a formal release.' }
+          $name = if ($env:WEB_BASE_PROFILE -eq 'station') { "decklab-$version-station-windows-x64-setup.exe" } else { "decklab-$version-windows-x64-setup.exe" }
+          gh release download "v$version" --pattern $name --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the selected predecessor installer.' }
+          $download = Join-Path $env:RUNNER_TEMP $name
+          if ((Get-FileHash -LiteralPath $download).Hash.ToLowerInvariant() -cne $env:WEB_BASE_SHA256) { throw 'Predecessor installer SHA-256 mismatch.' }
+          "DECKLAB_WEB_PREDECESSOR=$download" >> $env:GITHUB_ENV
+      - name: Install the predecessor and stage the candidate with its original validator
+        shell: pwsh
+        env:
+          WEB_BASE_VERSION: ${{ inputs.web_base_version }}
+          WEB_BASE_SHA256: ${{ inputs.web_base_sha256 }}
+          WEB_INCLUDE_RUNTIME: ${{ inputs.web_include_runtime }}
+        run: |
+          $key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
+          if ((Test-Path "HKCU:\$key") -or (Test-Path "HKLM:\$key")) { throw 'Use a clean Windows build account.' }
+          $installer = $env:DECKLAB_WEB_PREDECESSOR
+          $installation = Join-Path $env:RUNNER_TEMP ('decklab-predecessor-' + [guid]::NewGuid().ToString('N'))
+          $uninstaller = Join-Path $installation 'unins000.exe'
+          $output = Join-Path $env:RUNNER_TEMP 'decklab-web-earlier-station'
+          $argsSilent = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
+          try {
+            if ((Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant() -cne $env:WEB_BASE_SHA256) { throw 'Predecessor changed after download.' }
+            $arguments = $argsSilent + @('/TASKS=', ('/DIR="' + $installation + '"'))
+            $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+            if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $uninstaller)) { throw 'Predecessor install failed.' }
+            $help = (& (Join-Path $installation 'decklab.exe') update-web --help) -join ' '
+            if ($LASTEXITCODE -ne 0 -or $help -notmatch '--archive' -or $help -notmatch '--rollback') {
+              throw 'Installed predecessor lacks independent Web updates.'
+            }
+            $version = python -c 'from decklab_core.version import __version__; print(__version__)'
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the candidate version.' }
+            $archive = Join-Path $output "decklab-$version-web-windows-amd64.zip"
+            $runtime = @()
+            if ($env:WEB_INCLUDE_RUNTIME -eq 'true') { $runtime += '--include-runtime' }
+            python tools/build_web_assets.py --platform windows --installation $installation --version $version --output $archive @runtime
+            if ($LASTEXITCODE -ne 0) { throw 'Could not build the predecessor-bound Web archive.' }
+            python tools/verify_release.py $archive --version $version --web-component windows --base-installation $installation --public-source-commit $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { throw 'Predecessor-bound Web release verification failed.' }
+            python tools/verify_windows_web_predecessor.py $installation $archive --base-version $env:WEB_BASE_VERSION > (Join-Path $output 'predecessor-staging.json')
+            if ($LASTEXITCODE -ne 0) { throw 'Original predecessor validator rejected the candidate.' }
+          } finally {
+            try {
+              if (Test-Path -LiteralPath $uninstaller) {
+                $cleanup = Start-Process -FilePath $uninstaller -ArgumentList $argsSilent -Wait -PassThru
+                if ($cleanup.ExitCode -ne 0) { throw 'Predecessor uninstall failed.' }
+              }
+            } finally {
+              if (Test-Path -LiteralPath $installation) { Remove-Item -LiteralPath $installation -Recurse }
+              if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer }
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decklab-windows-web-earlier-station
+          path: ${{ runner.temp }}/decklab-web-earlier-station/
+          compression-level: 0
+          if-no-files-found: error
   build:
     runs-on: windows-latest
     # Keep the separately checked-out xterm-go license identical on both platforms.

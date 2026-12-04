@@ -15,6 +15,12 @@
 
 安装包和接口的独立验收使用模拟设备。下面的发版回归使用专用实板工位。两类验收均需通过。模拟回归见[开发流程](../../CONTRIBUTING.md)。
 
+## Windows 跨版本 Web 预检
+
+在候选提交手动运行 GitHub Actions 的 `Windows packages`。填写上一同渠道正式版的 `web_base_version`、安装包 SHA-256 和安装档位。Web 服务代码也有变动时勾选 `web_include_runtime`。该任务会校验并临时安装原版安装包，用其中的资产校验器预检候选 Web 压缩包，并在 `decklab-windows-web-earlier-station` 中保存压缩包、兼容信息和 `predecessor-staging.json`。上一版须已支持独立 Web 更新。
+
+正式验收仍须用实际工位原账户在网页启动升级和回滚。核对新旧 Web 版本、采集与 Agent 进程、在途任务及日志连续性。内部版按对应渠道上一正式版及其实际安装包重复验收。
+
 ## 每版实板回归
 
 用安装了本次候选包的 Linux 工位、K3 Pico-ITX、已准许覆盖的测试 NVMe 和 8 MiB NOR。板上如果另有系统盘，保留它作为对照。记录板卡序列号、磁盘型号和容量、连接代次以及实际 USB 速率。固定原始镜像文件名和 SHA-256，同一个系统的三个流程使用同一份原包。
