@@ -707,8 +707,11 @@ async function until(check, description) {
   await evaluate(`document.querySelector('#ft-mode').value='copy';
     document.querySelector('#ft-mode').dispatchEvent(new Event('change'));
     document.querySelector('#ft-target-device').value='demo-k3';
+    document.querySelector('#ft-target-device').dispatchEvent(new Event('change'));
     document.querySelector('#ft-source').value='/root/log.txt';
+    document.querySelector('#ft-source').dispatchEvent(new Event('input'));
     document.querySelector('#ft-target').value='/tmp/browser-copy.log';
+    document.querySelector('#ft-target').dispatchEvent(new Event('input'));
     document.querySelector('#ft-start').click();`);
   assert.equal(await evaluate('document.querySelector("#ft-destination-channel-field").hidden'), false);
   await until(() => evaluate('document.querySelector("#ft-status").textContent.includes("板间复制完成")'), 'collector-owned browser copy');
@@ -860,7 +863,6 @@ async function until(check, description) {
   await evaluate(`const input=document.querySelector('#ft-file'); const dt=new DataTransfer();
     dt.items.add(new File([${JSON.stringify(uploadedBytes.toString())}], 'browser-upload.bin'));
     input.files=dt.files; input.dispatchEvent(new Event('change'));
-    document.querySelector('#ft-target').value='/tmp/browser-upload.bin';
     document.querySelector('#ft-start').click();`);
   await until(() => evaluate('document.querySelector("#ft-status").textContent.includes("上传完成")'), 'browser staged upload');
   const uploaded=(await (await fetch(address+'api/tasks')).json()).tasks.find(task=>task.kind==='file-upload');
@@ -868,6 +870,7 @@ async function until(check, description) {
   await evaluate(`document.querySelector('#ft-mode').value='download';
     document.querySelector('#ft-mode').dispatchEvent(new Event('change'));
     document.querySelector('#ft-source').value='/tmp/browser-upload.bin';
+    document.querySelector('#ft-source').dispatchEvent(new Event('input'));
     document.querySelector('#ft-start').click(); document.querySelector('#ft-close').click();`);
   await until(async () => {
     const task=(await (await fetch(address+'api/tasks')).json()).tasks.find(task=>task.kind==='file-download');

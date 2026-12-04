@@ -4532,7 +4532,8 @@ function copyHarness() {
   h.transfer.open(boards[0], boards);
   h.get('ft-mode').value = 'copy'; h.get('ft-mode').emit('change');
   h.get('ft-target-device').value = 'B'; h.get('ft-target-device').emit('change');
-  h.get('ft-source').value = '/source'; h.get('ft-target').value = '/target';
+  h.get('ft-source').value = '/source'; h.get('ft-source').emit('input');
+  h.get('ft-target').value = '/target'; h.get('ft-target').emit('input');
   return h;
 }
 function runningCopy() {
@@ -4638,6 +4639,7 @@ function uploadHarness() {
   h.get('ft-mode').value = 'upload'; h.get('ft-mode').emit('change');
   h.get('ft-file').files = [{name: 'image.bin', size: 3,
     slice: () => ({arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer})}];
+  h.get('ft-file').emit('change');
   return h;
 }
 async function stageBrowserUpload(h) {
@@ -4672,7 +4674,7 @@ test('browser upload stages before leasing UART and survives closing with its or
 
 test('browser preserves explicit ADB upload selection until staged data is submitted', async () => {
   const h = uploadHarness();
-  h.get('ft-channel').value = 'adb';
+  h.get('ft-channel').value = 'adb'; h.get('ft-channel').emit('change');
   h.get('ft-start').click();
   assert.equal(h.get('ft-channel').disabled, true);
   h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
@@ -4711,8 +4713,8 @@ test('board transfer labels preparation and verification separately from transfe
 test('browser dispatches mixed-channel copy with independent source and destination', async () => {
   const h = copyHarness();
   assert.equal(h.get('ft-destination-channel-field').hidden, false);
-  h.get('ft-channel').value = 'ssh';
-  h.get('ft-destination-channel').value = 'adb';
+  h.get('ft-channel').value = 'ssh'; h.get('ft-channel').emit('change');
+  h.get('ft-destination-channel').value = 'adb'; h.get('ft-destination-channel').emit('change');
   h.get('ft-start').click();
   h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
   await drain();
@@ -4731,7 +4733,7 @@ test('browser dispatches mixed-channel copy with independent source and destinat
 test('browser downloads over explicit SSH and keeps the resulting link board-scoped', async () => {
   const h = copyHarness();
   h.get('ft-mode').value = 'download'; h.get('ft-mode').emit('change');
-  h.get('ft-channel').value = 'ssh';
+  h.get('ft-channel').value = 'ssh'; h.get('ft-channel').emit('change');
   assert.equal(h.get('ft-destination-channel-field').hidden, true);
   h.get('ft-start').click();
   h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
@@ -4750,7 +4752,7 @@ test('browser downloads over explicit SSH and keeps the resulting link board-sco
 
 test('browser rejects a nonserial transfer on an older collector without falling back', async () => {
   const h = uploadHarness();
-  h.get('ft-channel').value = 'ssh';
+  h.get('ft-channel').value = 'ssh'; h.get('ft-channel').emit('change');
   h.get('ft-start').click();
   h.take('/api/capabilities').resolve({file_transfer: {transport: 'serial'}});
   await drain();

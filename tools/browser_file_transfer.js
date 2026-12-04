@@ -159,6 +159,8 @@ async function run({evaluate,rpc,out,fixtures,posts,mock}) {
   assert.equal(await value('ft-target'), '/tmp/browser.bin');
   await change('ft-channel','adb');
   await click('ft-overwrite');
+  await evaluate(`${el('ft-channel')}.value='serial'; ${el('ft-target')}.value='/tmp/unsent.bin';
+    ${el('ft-overwrite')}.checked=false;`);
   await evaluate(el('ft-start') + '.click();' + el('ft-start') + '.click()');
   await waitText('上传完成');
   assert.deepEqual(records('artifact-create')[0].body, {...scope, name:'browser.bin', size:fileSize});

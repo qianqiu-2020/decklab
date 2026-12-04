@@ -5,14 +5,16 @@ const deckLabFileTransfer = (function (browser) {
     const global = browser;
     const { h, render: renderComponent, Fragment } = global.preact;
     var fetch = global.DeckLabUI.fetch;
-    var byId = ((id) => document.getElementById(id));
-    var dialog = byId('file-transfer-dialog');
+    var dialog = document.getElementById('file-transfer-dialog');
     var board = null, devices = [], busy = false, cancelled = false;
     var meter = null, drag = null;
     var activeTask = null, taskStarting = false;
     var taskClient = global.DeckLabTasks.createClient(fetch);
     var taskUI = global.DeckLabTasks;
-    let formVersion = 0, mode = 'upload', destinationKey = '';
+    function newDraft(destinationKey = '') {
+        return { mode: 'upload', channel: 'serial', destinationKey, destinationChannel: 'serial', source: '', target: '', overwrite: false };
+    }
+    let formVersion = 0, draft = newDraft();
     let percent = 0, feedback = '', downloadLink;
     function status(text, link) {
         feedback = text;
@@ -96,7 +98,7 @@ const deckLabFileTransfer = (function (browser) {
         return key && Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : undefined;
     }
     function createReview() {
-        const reviewDialog = byId('ft-review-dialog');
+        const reviewDialog = document.getElementById('ft-review-dialog');
         const pageSize = 8, sizeText = global.DeckLabUI.formatBytes;
         let context = { key: '' };
         let page = 0, historyVersion = 0, recordVersion = 0;
@@ -414,23 +416,31 @@ const deckLabFileTransfer = (function (browser) {
     function channelOptions() {
         return [h('option', { value: 'serial' }, '串口'), h('option', { value: 'adb' }, 'USB ADB'), h('option', { value: 'ssh' }, 'SSH')];
     }
+    function updateDraft(change) {
+        draft = { ...draft, ...change };
+        paintTransfer();
+    }
     function TransferFields() {
+        const { mode, channel, destinationKey, destinationChannel, source, target, overwrite } = draft;
         return h(Fragment, null, h('label', { class: 'ft-field' }, '操作', h('select', { id: 'ft-mode', value: mode, disabled: busy, onChange: (event) => {
-                mode = event.currentTarget.value;
-                paintTransfer();
-            } }, h('option', { value: 'upload' }, '本地上传到板子'), h('option', { value: 'download' }, '从板子下载到本地'), h('option', { value: 'copy' }, '复制到另一块板子'))), h('label', { class: 'ft-field' }, h('span', { id: 'ft-channel-label' }, mode === 'copy' ? '源通路' : '传输通路'), h('select', { id: 'ft-channel', disabled: busy }, channelOptions())), h('label', { id: 'ft-local-field', class: 'ft-field', hidden: mode !== 'upload' }, '本地文件', h('input', { id: 'ft-file', type: 'file', onChange: () => {
-                const file = byId('ft-file').files?.[0], target = byId('ft-target');
-                if (file && !target.value)
-                    target.value = '/tmp/' + file.name;
-            } })), h('label', { id: 'ft-source-field', class: 'ft-field', hidden: mode === 'upload' }, '板端源路径', h('input', { id: 'ft-source', type: 'text', placeholder: '/home/ubuntu/file.bin', spellcheck: false })), h('label', { id: 'ft-target-device-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标开发板', h('select', { id: 'ft-target-device', value: destinationKey, disabled: busy || mode !== 'copy', onChange: (event) => {
-                destinationKey = event.currentTarget.value;
-                paintTransfer();
-            } }, devices.map(item => h('option', { value: item.key, key: item.key }, item.serial ? item.key + ' · SN ' + item.serial : item.key)))), h('label', { id: 'ft-destination-channel-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标通路', h('select', { id: 'ft-destination-channel', disabled: busy || mode !== 'copy' }, channelOptions())), h('label', { id: 'ft-target-field', class: 'ft-field', hidden: mode === 'download' }, '板端目标路径', h('input', { id: 'ft-target', type: 'text', placeholder: '/tmp/file.bin', spellcheck: false })), h('label', { id: 'ft-overwrite-field', class: 'ft-check', hidden: mode === 'download' }, h('input', { id: 'ft-overwrite', type: 'checkbox' }), '允许覆盖已存在的目标文件'));
+                const value = event.currentTarget.value;
+                if (value === 'upload' || value === 'download' || value === 'copy')
+                    updateDraft({ mode: value });
+            } }, h('option', { value: 'upload' }, '本地上传到板子'), h('option', { value: 'download' }, '从板子下载到本地'), h('option', { value: 'copy' }, '复制到另一块板子'))), h('label', { class: 'ft-field' }, h('span', { id: 'ft-channel-label' }, mode === 'copy' ? '源通路' : '传输通路'), h('select', { id: 'ft-channel', disabled: busy, value: channel,
+            onChange: (event) => updateDraft({ channel: event.currentTarget.value }) }, channelOptions())), h('label', { id: 'ft-local-field', class: 'ft-field', hidden: mode !== 'upload' }, '本地文件', h('input', { id: 'ft-file', type: 'file', onChange: event => {
+                const file = event.currentTarget.files?.[0];
+                updateDraft({ file, target: !draft.target && file ? '/tmp/' + file.name : draft.target });
+            } })), h('label', { id: 'ft-source-field', class: 'ft-field', hidden: mode === 'upload' }, '板端源路径', h('input', { id: 'ft-source', type: 'text', placeholder: '/home/ubuntu/file.bin', spellcheck: false, value: source,
+            onInput: event => updateDraft({ source: event.currentTarget.value }) })), h('label', { id: 'ft-target-device-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标开发板', h('select', { id: 'ft-target-device', value: destinationKey, disabled: busy || mode !== 'copy',
+            onChange: (event) => updateDraft({ destinationKey: event.currentTarget.value }) }, devices.map(item => h('option', { value: item.key, key: item.key }, item.serial ? item.key + ' · SN ' + item.serial : item.key)))), h('label', { id: 'ft-destination-channel-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标通路', h('select', { id: 'ft-destination-channel', value: destinationChannel, disabled: busy || mode !== 'copy',
+            onChange: (event) => updateDraft({ destinationChannel: event.currentTarget.value }) }, channelOptions())), h('label', { id: 'ft-target-field', class: 'ft-field', hidden: mode === 'download' }, '板端目标路径', h('input', { id: 'ft-target', type: 'text', placeholder: '/tmp/file.bin', spellcheck: false, value: target,
+            onInput: event => updateDraft({ target: event.currentTarget.value }) })), h('label', { id: 'ft-overwrite-field', class: 'ft-check', hidden: mode === 'download' }, h('input', { id: 'ft-overwrite', type: 'checkbox', checked: overwrite,
+            onChange: event => updateDraft({ overwrite: event.currentTarget.checked }) }), '允许覆盖已存在的目标文件'));
     }
     function paintTransfer() {
         renderComponent(h(Fragment, null, h('div', { class: 'ft-head', title: '拖动标题可移动窗口', onPointerDown: beginDrag, onPointerMove: moveDrag,
             onPointerUp: endDrag, onPointerCancel: endDrag }, h('div', null, h('strong', { id: 'ft-title' }, '文件传输'), h('small', { id: 'ft-board' }, board && (board.serial ? board.key + ' · SN ' + board.serial : board.key))), h('div', { class: 'ft-head-actions' }, h('button', { id: 'ft-history', type: 'button', 'aria-haspopup': 'dialog',
-            onClick: () => openReview(board) }, '传输记录'), h('button', { id: 'ft-close', type: 'button', onClick: () => dialog.close() }, '关闭'))), h('p', { class: 'ft-intro' }, '串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。'), h(TransferFields, { key: formVersion }), h('progress', { id: 'ft-progress', max: 100, value: percent }), h('div', { id: 'ft-status', role: 'status' }, feedback, downloadLink && h('a', { class: 'log-download', href: downloadLink.href, download: downloadLink.name }, '保存到本地')), h('div', { class: 'ft-actions' }, h('button', { id: 'ft-cancel', type: 'button', disabled: !busy, onClick: cancel }, '取消传输'), h('button', { id: 'ft-start', type: 'button', class: 'pri', disabled: busy || (mode === 'copy' && !destinationKey),
+            onClick: () => openReview(board) }, '传输记录'), h('button', { id: 'ft-close', type: 'button', onClick: () => dialog.close() }, '关闭'))), h('p', { class: 'ft-intro' }, '串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。'), h(TransferFields, { key: formVersion }), h('progress', { id: 'ft-progress', max: 100, value: percent }), h('div', { id: 'ft-status', role: 'status' }, feedback, downloadLink && h('a', { class: 'log-download', href: downloadLink.href, download: downloadLink.name }, '保存到本地')), h('div', { class: 'ft-actions' }, h('button', { id: 'ft-cancel', type: 'button', disabled: !busy, onClick: cancel }, '取消传输'), h('button', { id: 'ft-start', type: 'button', class: 'pri', disabled: busy || (draft.mode === 'copy' && !draft.destinationKey),
             onClick: startTransfer }, '开始传输'))), dialog);
     }
     function open(selected, available) {
@@ -444,8 +454,7 @@ const deckLabFileTransfer = (function (browser) {
         formVersion++;
         board = { ...selected };
         devices = available.filter(item => item.alive && item.key !== selected.key && item.connection_id).map(item => ({ ...item }));
-        mode = 'upload';
-        destinationKey = devices[0]?.key || '';
+        draft = newDraft(devices[0]?.key);
         percent = 0;
         status('选择文件或填写绝对路径后开始。');
         dialog.show();
@@ -499,13 +508,9 @@ const deckLabFileTransfer = (function (browser) {
         if (busy || !board)
             return;
         const selected = board;
-        const selectedMode = byId('ft-mode').value;
-        var source = byId('ft-source').value.trim(), target = byId('ft-target').value.trim();
-        var file = byId('ft-file').files?.[0];
-        var overwrite = byId('ft-overwrite').checked;
-        var channel = byId('ft-channel').value;
-        var destinationChannel = byId('ft-destination-channel').value;
-        var destination = devices.filter(function (device) { return device.key === byId('ft-target-device').value; })[0];
+        const { mode: selectedMode, source: sourcePath, target: targetPath, file, overwrite, channel, destinationChannel, destinationKey } = draft;
+        const source = sourcePath.trim(), target = targetPath.trim();
+        const destination = devices.find(device => device.key === destinationKey);
         if ((selectedMode === 'upload' && !file) || (selectedMode !== 'upload' && !source.startsWith('/'))
             || (selectedMode !== 'download' && !target.startsWith('/')) || (selectedMode === 'copy' && !destination)) {
             status('请选择本地文件、在线目标板，并填写板端绝对路径。');

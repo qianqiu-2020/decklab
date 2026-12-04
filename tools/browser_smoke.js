@@ -934,7 +934,7 @@ let chrome, ws;
       document.querySelector('#b-file-transfer').click();
       const selected=new DataTransfer(); selected.items.add(new File([new Uint8Array(4096)],'demo.bin'));
       document.querySelector('#ft-file').files=selected.files;
-      document.querySelector('#ft-target').value='/tmp/demo.bin';
+      document.querySelector('#ft-file').dispatchEvent(new Event('change'));
       document.querySelector('#ft-start').click();
       for(let n=0;n<40 && !output.textContent.includes('上传完成');n++)
         await new Promise(resolve=>setTimeout(resolve,50));
@@ -943,7 +943,9 @@ let chrome, ws;
       document.querySelector('#ft-mode').value='copy';
       document.querySelector('#ft-mode').dispatchEvent(new Event('change'));
       document.querySelector('#ft-source').value='/tmp/source.bin';
+      document.querySelector('#ft-source').dispatchEvent(new Event('input'));
       document.querySelector('#ft-target').value='/tmp/target.bin';
+      document.querySelector('#ft-target').dispatchEvent(new Event('input'));
       document.querySelector('#ft-start').click();
       for(let n=0;n<40 && !output.textContent.includes('板间复制完成');n++)
         await new Promise(resolve=>setTimeout(resolve,50));
