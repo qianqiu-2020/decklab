@@ -2466,6 +2466,150 @@
 })(window);
 
 "use strict";
+/* Restore observation and confirmation from the original flash task receipts. */
+(function (browser) {
+    'use strict';
+    const retainedKinds = ['flash', 'flash-inspect', 'flash-preview', 'ram-boot'];
+    const dispatchedKinds = ['flash', 'flash-inspect', 'ram-boot'];
+    function operationReference(target, value) {
+        try {
+            const key = 'decklab-flash-task:' + (target.target_id || target.serial || target.key);
+            if (value === undefined)
+                return browser.sessionStorage.getItem(key);
+            if (value)
+                browser.sessionStorage.setItem(key, value);
+            else
+                browser.sessionStorage.removeItem(key);
+        }
+        catch (_) { /* Original tasks remain in server history. */ }
+        return null;
+    }
+    const running = (task) => task.state === 'queued' || task.state === 'running';
+    const retainedTask = (task) => running(task) || !!task.flash?.recovery_required;
+    const streamPreparation = (task) => task?.flash?.operation === 'stream-prepare';
+    const formatError = (error) => error instanceof Error ? error.message : String(error);
+    function createTaskRestore(options) {
+        function preparedStream(task, target) {
+            const receipt = task?.result?.stream_preparation, details = task?.flash;
+            if (!target || task?.state !== 'completed' || details?.operation !== 'stream-prepare'
+                || details.recovery_required || task.result?.write_result !== 'not-started' || !receipt
+                || receipt.target_id !== target.target_id || receipt.serial !== target.serial
+                || receipt.target_generation !== details.prepared_target_generation
+                || receipt.target_generation === details.target_generation || !/^[0-9a-f]{24}$/.test(receipt.target_generation)
+                || target.discoveryGeneration && ![details.target_generation, receipt.target_generation].includes(target.discoveryGeneration)
+                || !Array.isArray(receipt.media) || !receipt.media.length || typeof receipt.source_url !== 'string'
+                || !options.validURL(receipt.source_url))
+                return null;
+            return receipt;
+        }
+        async function resume(task, target, sequence) {
+            if (task.kind === 'flash-preview' && !streamPreparation(task))
+                await options.resumePreview(task, target, sequence);
+            else
+                options.observe(task, target, sequence);
+        }
+        async function restoreOriginal(reference, target, sequence, fresh) {
+            const awaitingReceipt = reference.startsWith('write/');
+            const requestId = awaitingReceipt ? reference.slice(6) : reference;
+            try {
+                const reply = await options.request('/api/task?request_id=' + encodeURIComponent(requestId) + options.query(target));
+                if (!options.current(target, sequence))
+                    return true;
+                const task = reply.task;
+                if (!task)
+                    throw new Error(options.translate('任务响应与请求不匹配'));
+                if (streamPreparation(task) && (retainedTask(task) || preparedStream(task, target))) {
+                    options.observe(task, target, sequence);
+                    return true;
+                }
+                if ((!fresh || retainedTask(task)) && task.kind === 'flash-preview'
+                    && (running(task) || task.updated !== undefined && Date.now() / 1000 - task.updated < 600)) {
+                    await options.resumePreview(task, target, sequence, requestId);
+                    return true;
+                }
+                if ((retainedTask(task) || !fresh && awaitingReceipt) && dispatchedKinds.includes(task.kind)) {
+                    options.observe(task, target, sequence);
+                    return true;
+                }
+            }
+            catch (error) {
+                if (!options.current(target, sequence))
+                    return true;
+                const status = error?.status;
+                if (status !== 403 && status !== 404) {
+                    options.unknownSubmission(requestId, awaitingReceipt, formatError(error));
+                    return true;
+                }
+            }
+            operationReference(target, null);
+            return false;
+        }
+        async function loadHistory(target, sequence, existing, fresh = false) {
+            if (existing) {
+                await resume(existing, target, sequence);
+                return true;
+            }
+            const reference = operationReference(target);
+            if (reference && await restoreOriginal(reference, target, sequence, fresh))
+                return true;
+            if (!options.current(target, sequence))
+                return true;
+            const history = await options.request(options.taskQuery(target, 100));
+            if (!options.current(target, sequence))
+                return true;
+            const tasks = history.tasks || [];
+            const active = tasks.find(task => retainedKinds.includes(task.kind) && retainedTask(task));
+            if (active) {
+                await resume(active, target, sequence);
+                return true;
+            }
+            if (options.flow() === 'fast' && target.target_id && target.target_generation) {
+                const pending = tasks.find(task => preparedStream(task, target) && !tasks.some(child => child.flash?.prepared_stream_from === task.id && (retainedTask(child) || child.flash.dispatch_issued)));
+                if (pending) {
+                    options.observe(pending, target, sequence);
+                    return true;
+                }
+                const receipt = tasks.find(task => task.state === 'completed' && task.flash?.operation === 'storage-inventory'
+                    && task.flash.target_id === target.target_id && task.result?.target_generation === target.target_generation
+                    && Array.isArray(task.flash.storage_inventory?.storages));
+                if (receipt)
+                    target.fastInventoryReceipt = receipt;
+            }
+            return false;
+        }
+        async function reconnectInventory(task, target, sequence, normal) {
+            const { targets } = await options.enumerate();
+            if (!options.current(target, sequence))
+                return null;
+            const generation = task.result?.target_generation;
+            if (!generation)
+                throw new Error(options.translate('缺少磁盘列表对应的 USB 连接，请重新检测设备。'));
+            const changed = () => new Error(options.translate('读取后 USB 连接已变化，请重新检测设备。'));
+            const attached = targets.find(candidate => candidate.present !== false && (candidate.target_id || candidate.id) === target.target_id
+                && (candidate.target_generation || candidate.generation) === generation);
+            if (!attached)
+                throw changed();
+            options.replaceTargets(targets);
+            if (!normal)
+                return { target: attached, generation, capabilities: null };
+            const scope = { ...attached, target_id: target.target_id, target_generation: generation };
+            const refreshed = task.flash?.storage_inventory_only || task.flash?.native_priority === 'native-boot-priority-v1'
+                ? { target: attached, capabilities: await options.request('/api/flash-capabilities?' + options.query(scope).slice(1)) }
+                : await options.request('/api/flash-target', options.scope(scope));
+            if (!options.current(target, sequence))
+                return null;
+            const resolved = refreshed.target || attached, serial = options.linkedSerial(resolved), expected = options.expectedSerial();
+            if ((resolved.target_generation || resolved.generation) !== generation
+                || target.serial && serial !== target.serial || expected && serial !== expected)
+                throw changed();
+            return { target: resolved, generation, capabilities: refreshed.capabilities || refreshed };
+        }
+        return { loadHistory, operationReference, preparedStream, reconnectInventory, retainedTask, streamPreparation };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { createTaskRestore });
+})(window);
+
+"use strict";
 /* Native file and text inputs keep their drafts while the workspace polls tasks and USB. */
 (function (browser) {
     'use strict';

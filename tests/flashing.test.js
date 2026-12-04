@@ -3839,6 +3839,31 @@ test('read-only storage uses the prepared USB generation without re-probing or e
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-target'),false);
 });
 
+test('late read-only inventory capabilities cannot replace another board workspace', async () => {
+  const h = harness();
+  const original = {...norTarget, serial:'FIXTURE-ORIGINAL'};
+  const attached = {...original, target_generation:'prepared-inventory-generation'};
+  const receipt = {id:'old-inventory', kind:'flash', state:'completed',
+    result:{target_generation:attached.target_generation},
+    flash:{operation:'storage-inventory', storage_inventory_only:true,
+      storage_inventory:{storages:[{id:'nvme:0', size:200, capacity_verified:true}]}}};
+  h.api.open(original, receipt); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[attached]}); await drain();
+  const lookup = h.take('/api/flash-capabilities?');
+  assert.equal(new URL(lookup.url, 'https://example.test').searchParams.get('target_generation'), attached.target_generation);
+
+  const next = {...scopedUSB, label:'Different download device'};
+  h.api.open(next, null, false, 'fast');
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:next, capabilities:usbCapabilities}); await drain();
+  const before = [h.get('fl-status').textContent, h.get('fl-board').textContent];
+  lookup.resolve({supported:false}); await drain();
+  assert.deepEqual([h.get('fl-status').textContent, h.get('fl-board').textContent], before);
+  assert.equal(h.get('fl-fast-url').disabled, false);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-stream'), false);
+});
+
 test('K1 NOR reads automatically on entering partition mode and requires verification', async () => {
   const h = harness();
   h.api.open(norTarget);

@@ -46,6 +46,20 @@
       setBusy:function (value) { busy = value; },
       select:selectTarget, draw:renderTarget, controls:updateControls, status:status
     });
+    var flashTasks = global.DeckLabFlashEvidence.createTaskRestore({
+      request:client.request, query:query, taskQuery:taskQuery, scope:scope, current:same,
+      flow:function () { return flow; }, validURL:function (url) { return fastSource.validURL(url); },
+      translate:translate, observe:observe, resumePreview:resumePreview,
+      unknownSubmission:function (originalId, awaitingReceipt, message) {
+        submissionUnknown = true;
+        if (awaitingReceipt) requestId = originalId;
+        else previewRequestId = originalId;
+        status(message, true); updateControls();
+      },
+      enumerate:downloadTargets.enumerate, replaceTargets:downloadTargets.replace, linkedSerial:targetView.linkedSerial,
+      expectedSerial:function () { return pageBoard?.serial; }
+    });
+    var {loadHistory, operationReference, preparedStream, retainedTask, streamPreparation} = flashTasks;
     var showStorageControls = global.DeckLabFlashEvidence.mountStorageControls($, {
       prepare:readDeviceStorage, readNormal:function () { return readNOR(); },
       readFast:fastReadStorage, toggleSlots:toggleStorageSlots
@@ -293,32 +307,6 @@
       } catch (error) {
         if (same(selected, seq) && artifactId === imageInputs.artifactId) status(error.message, true);
       }
-    }
-    function operationReference(selected, value) {
-      try {
-        if (!global.sessionStorage) return null;
-        var key = 'decklab-flash-task:' + (selected.target_id || selected.serial || selected.key);
-        if (value === undefined) return global.sessionStorage.getItem(key);
-        if (value) global.sessionStorage.setItem(key, value);
-        else global.sessionStorage.removeItem(key);
-      } catch (_) { /* Original tasks remain in server history. */ }
-      return null;
-    }
-    function retainedTask(current) {
-      return ['queued','running'].includes(current.state) || !!(current.flash && current.flash.recovery_required);
-    }
-    function streamPreparation(current) {
-      return current?.flash?.operation === 'stream-prepare';
-    }
-    function preparedStream(current, selected) {
-      var receipt = current?.result?.stream_preparation, details = current?.flash;
-      return selected && streamPreparation(current) && current.state === 'completed' && !details.recovery_required
-        && current.result?.write_result === 'not-started' && receipt && receipt.target_id === selected.target_id
-        && receipt.serial === selected.serial && receipt.target_generation === details.prepared_target_generation
-        && receipt.target_generation !== details.target_generation && /^[0-9a-f]{24}$/.test(receipt.target_generation)
-        && (!selected.discoveryGeneration || [details.target_generation, receipt.target_generation].includes(selected.discoveryGeneration))
-        && Array.isArray(receipt.media) && receipt.media.length && typeof receipt.source_url === 'string'
-        && fastSource.validURL(receipt.source_url) ? receipt : null;
     }
     function previewUpdate(current) {
       previewTask = current;
@@ -1021,66 +1009,6 @@
       if (manual && /^(usb|mmc):[0-3]$/.test(previouslySelected || '') && !disks.some(disk => disk.id === previouslySelected))
         select.value = previouslySelected;
     }
-    async function loadHistory(selected, seq, existing, fresh) {
-      if (existing) {
-        if (existing.kind === 'flash-preview' && !streamPreparation(existing)) await resumePreview(existing, selected, seq);
-        else observe(existing, selected, seq);
-        return true;
-      }
-      var reference = operationReference(selected);
-      if (reference) {
-        try {
-          var awaitingReceipt = reference.startsWith('write/');
-          var originalId = awaitingReceipt ? reference.slice(6) : reference;
-          var original = await client.request('/api/task?request_id=' + encodeURIComponent(originalId) + query(selected));
-          if (!same(selected, seq)) return true;
-          if (streamPreparation(original.task) && (retainedTask(original.task) || preparedStream(original.task, selected))) {
-            observe(original.task, selected, seq); return true;
-          }
-          if ((!fresh || retainedTask(original.task)) && original.task.kind === 'flash-preview' && (['queued','running'].includes(original.task.state)
-              || Date.now()/1000-original.task.updated < 600)) {
-            await resumePreview(original.task, selected, seq, originalId); return true;
-          }
-          if ((retainedTask(original.task) || !fresh && awaitingReceipt) && ['flash','flash-inspect','ram-boot'].includes(original.task.kind)) {
-            observe(original.task, selected, seq); return true;
-          }
-        } catch (error) {
-          if (!same(selected, seq)) return true;
-          if (![403,404].includes(error.status)) {
-            submissionUnknown = true;
-            if (awaitingReceipt) requestId = originalId;
-            else previewRequestId = originalId;
-            status(error.message,true); updateControls(); return true;
-          }
-        }
-        operationReference(selected, null);
-      }
-      var records = await client.request(taskQuery(selected, 100));
-      if (!same(selected, seq)) return true;
-      var current = (records.tasks || []).find(function (entry) {
-        return ['flash','flash-inspect','flash-preview','ram-boot'].includes(entry.kind) && retainedTask(entry);
-      });
-      if (current) {
-        if (current.kind === 'flash-preview' && !streamPreparation(current)) await resumePreview(current, selected, seq);
-        else observe(current, selected, seq);
-        return true;
-      }
-      if (flow === 'fast' && selected.target_id && selected.target_generation) {
-        var pending = (records.tasks || []).find(function (entry) {
-          return preparedStream(entry, selected) && !(records.tasks || []).some(function (child) {
-            return child.flash?.prepared_stream_from === entry.id && (retainedTask(child) || child.flash?.dispatch_issued);
-          });
-        });
-        if (pending) { observe(pending, selected, seq); return true; }
-        var receipt = (records.tasks || []).find(function (entry) {
-          return entry.state === 'completed' && entry.flash?.operation === 'storage-inventory'
-            && entry.flash.target_id === selected.target_id && entry.result?.target_generation === selected.target_generation
-            && Array.isArray(entry.flash.storage_inventory?.storages);
-        });
-        if (receipt) selected.fastInventoryReceipt = receipt;
-      }
-      return false;
-    }
     async function selectTarget(target, fresh, probed, manualBoard, automatic) {
       if (!target || busy || uploading || task && ['queued', 'running'].indexOf(task.state) >= 0) return;
       var selected = { target_id: target.target_id || target.id, serialIdentity: pageBoard && pageBoard.serial,
@@ -1731,30 +1659,13 @@
       if (!normal) busy = true;
       updateControls();
       try {
-        var result = await downloadTargets.enumerate();
-        if (!same(selected, seq)) return;
-        var generation = (current.result || {}).target_generation;
-        if (!generation) throw new Error(translate('缺少磁盘列表对应的 USB 连接，请重新检测设备。'));
-        var target = result.targets.find(function (candidate) {
-          return candidate.present !== false && (candidate.target_id || candidate.id) === selected.target_id
-            && (candidate.target_generation || candidate.generation) === generation;
-        });
-        if (!target) throw new Error(translate('读取后 USB 连接已变化，请重新检测设备。'));
-        downloadTargets.replace(result.targets);
+        var restored = await flashTasks.reconnectInventory(current, selected, seq, normal);
+        if (!restored || !same(selected, seq)) return;
+        var target = restored.target, generation = restored.generation;
         if (normal) {
-          var attached = Object.assign({}, target, {target_id:selected.target_id, target_generation:generation});
-          var refreshed = current.flash.storage_inventory_only || current.flash.native_priority === 'native-boot-priority-v1'
-            ? {target, capabilities:await client.request('/api/flash-capabilities?' + query(attached).slice(1))}
-            : await client.request('/api/flash-target', scope(attached));
-          if (!same(selected, seq)) return;
-          var resolved = refreshed.target || target, caps = refreshed.capabilities || refreshed;
-          if ((resolved.target_generation || resolved.generation) !== generation
-              || selected.serial && targetView.linkedSerial(resolved) !== selected.serial
-              || pageBoard?.serial && targetView.linkedSerial(resolved) !== pageBoard.serial)
-            throw new Error(translate('读取后 USB 连接已变化，请重新检测设备。'));
-          Object.assign(selected, resolved, {target_generation:generation, observingTask:false,
+          Object.assign(selected, target, {target_generation:generation, observingTask:false,
             diskInventory:current.flash.storage_inventory, priorityInventory:current.flash.storage_inventory.boot_priority_editable ? current : null});
-          capabilities = caps; task = null; inspection = null;
+          capabilities = restored.capabilities; task = null; inspection = null;
           $('flash-dialog').dataset.taskState = '';
           notices.task('');
           selectors.restoreDestination('');
@@ -2279,8 +2190,7 @@
         if (downloadControl?.request_id || !same(selected, seq)) return;
       }
       if (selected.target_id && existing) {
-        if (existing.kind === 'flash-preview' && !streamPreparation(existing)) await resumePreview(existing, selected, seq);
-        else observe(existing, selected, seq);
+        await loadHistory(selected, seq, existing);
         return;
       }
       if (!selected.key && !selected.serial && !selected.target_id && !detect) {
