@@ -15,6 +15,48 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
     hasPlan: boolean; hasPreview: boolean; hasPreparation: boolean;
     reviewingDownload: boolean; unresolvedDownload: boolean;
   }
+  type Verification = 'none' | 'if-supported' | 'required';
+  interface ResetState {
+    useBoard(board: Board): number;
+    usePage(board: Board | null): void;
+    newSession(): void;
+    busy(value: boolean): void;
+    clearTask(): void;
+    clearAttachmentDraft(): void;
+    clearPreview(): void;
+    clearImageDraft(): void;
+    wiring(): object | null;
+    setWiring(value: object | null): void;
+  }
+  interface ResetOptions {
+    state: ResetState;
+    targets: {prefer(id: string): void; resetHints(): void; replace(targets: Board[]): void};
+    prepareDownload: {reset(recheck?: boolean): void};
+    downloadReview: {close(): void};
+    downloadControl: {reset(): void; restore(board: Board): void};
+    observation: {stopPolling(): void; resetTrace(): void};
+    packageSource: {clear(): void};
+    imageInputs: {reset(): void; applyWrite(verify?: Verification, resetAfter?: boolean): void};
+    transfer: {reset(): void};
+    fastSource: {reset(): void};
+    writeOptions: {verify: Verification; reset_after: boolean};
+    eeprom: {resetBoot(): void};
+    evidence: {clearTask(): void};
+    notices: {task(message: string): void};
+    readout: {resetSystem(): void; renderBackups(): void; renderStorages(): void; renderSystemInventory(): void};
+    progress: {showExecution(show: boolean): void};
+    rememberImage(): void;
+    clearFastDisks(): void;
+    clearDestination(): void;
+    clearPartitions(): void;
+    clearRecovery(): void;
+    invalidatePlan(): void;
+    resetProgress(): void;
+    discover(targetId?: string): Promise<unknown>;
+    renderTarget(): void;
+    paint(): void;
+    status(message: string): void;
+  }
   interface Options {
     byId(id: string): HTMLElement;
     pageHidden(): boolean;
@@ -22,7 +64,7 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
     setFlow(flow: Flow): void;
     retained(task: Task): boolean;
     streamPreparation(task: Task): boolean;
-    begin(selected: Board, page: Board | null, preserveDownload: boolean, flow: Flow): number;
+    reset: ResetOptions;
     recoverableDownload(): boolean;
     resumeDownload(): Promise<unknown>;
     loadTarget(selected: Board, sequence: number, task: Task | null, detect: boolean): Promise<unknown>;
@@ -50,7 +92,8 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
   }
 
   function createWorkspaceLifecycle(options: Options) {
-    const {byId, translate} = options;
+    const {byId, translate, reset} = options;
+    const {state, targets, observation, packageSource, prepareDownload, imageInputs, writeOptions, readout, evidence} = reset;
     const dialog = byId('flash-dialog') as HTMLDialogElement;
     let opening: object | null = null;
 
@@ -59,6 +102,109 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
       dialog.dataset.flow = flow;
       byId('fl-title').textContent = translate(titles[flow]);
       byId('fl-image-title').textContent = translate(flow === 'ram' ? '启动镜像' : '待刷镜像');
+    }
+
+    function beginWorkspace(selected: Board, page: Board | null, preserveDownload: boolean, flow: Flow) {
+      targets.prefer(selected.target_id || '');
+      state.newSession();
+      prepareDownload.reset(true);
+      reset.downloadReview.close();
+      setFlow(flow);
+      packageSource.clear();
+      reset.rememberImage();
+      imageInputs.applyWrite(writeOptions.verify, writeOptions.reset_after);
+      const sequence = state.useBoard(selected);
+      observation.stopPolling();
+      if (!preserveDownload) reset.downloadControl.reset();
+      state.usePage(page);
+      if (page) reset.downloadControl.restore(page);
+      dialog.dataset.entry = page ? 'device' : 'home';
+      byId('fl-setup').insertBefore(byId('fl-connect'), byId(page ? 'fl-image-section' : 'fl-fast'));
+      state.setWiring(null);
+      state.busy(false);
+      state.clearPreview();
+      state.clearAttachmentDraft();
+      state.clearImageDraft();
+      dialog.dataset.taskState = '';
+      reset.progress.showExecution(false);
+      observation.resetTrace();
+      reset.transfer.reset();
+      imageInputs.reset();
+      reset.fastSource.reset();
+      targets.resetHints();
+      reset.clearFastDisks();
+      (byId('fl-image-tools') as HTMLDetailsElement).open = false;
+      (byId('fl-image-information-details') as HTMLDetailsElement).open = false;
+      reset.clearDestination();
+      reset.clearRecovery();
+      reset.invalidatePlan();
+      evidence.clearTask();
+      reset.notices.task('');
+      reset.eeprom.resetBoot();
+      (byId('fl-storage-details') as HTMLDetailsElement).open = false;
+      readout.resetSystem();
+      reset.clearPartitions();
+      reset.resetProgress();
+      readout.renderBackups();
+      targets.replace([]);
+      reset.renderTarget();
+      reset.paint();
+      dialog.show();
+      reset.status('正在读取刷机能力…');
+      return sequence;
+    }
+
+    function resetDiscovery(keepWiring = false) {
+      const {page, flow} = options.view();
+      const wiring = keepWiring ? state.wiring() : null;
+      reset.rememberImage();
+      observation.stopPolling();
+      state.useBoard({...page});
+      state.clearAttachmentDraft();
+      state.clearPreview();
+      prepareDownload.reset();
+      state.setWiring(null);
+      targets.resetHints();
+      if (flow === 'fast') reset.clearFastDisks();
+      packageSource.clear();
+      dialog.dataset.taskState = '';
+      reset.clearDestination();
+      reset.clearPartitions();
+      readout.renderStorages();
+      reset.notices.task('');
+      evidence.clearTask();
+      observation.resetTrace();
+      readout.renderBackups();
+      readout.renderSystemInventory();
+      reset.resetProgress();
+      imageInputs.applyWrite(undefined, writeOptions.reset_after);
+      reset.invalidatePlan();
+      if (keepWiring) state.setWiring(wiring);
+    }
+
+    function resetCancelled(selected: Board, redetect: boolean) {
+      state.busy(false);
+      if (redetect && dialog.open) {
+        state.clearTask();
+        void reset.discover(selected.target_id);
+        return;
+      }
+      resetDiscovery();
+      reset.status('任务已取消，尚未写盘。可重新选择镜像。');
+    }
+
+    function clearTargetSelection() {
+      targets.prefer('');
+      state.useBoard({});
+      observation.stopPolling();
+      state.clearAttachmentDraft();
+      packageSource.clear();
+      readout.renderStorages();
+      observation.resetTrace();
+      reset.invalidatePlan();
+      reset.clearPartitions();
+      evidence.clearTask();
+      reset.status('选择下载模式设备');
     }
 
     async function open(requested: Board | null = null, task: Task | null = null, detect = false, requestedFlow?: Flow) {
@@ -80,7 +226,7 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
         const page = selected.key && !selected.target_id ? {...selected} : null;
         const preserveDownload = !!page && !!view.page && identity(page) === identity(view.page)
           && page.connection_id === view.page.connection_id;
-        const sequence = options.begin(selected, page, preserveDownload, flow);
+        const sequence = beginWorkspace(selected, page, preserveDownload, flow);
         if (options.recoverableDownload()) {
           await options.resumeDownload();
           const current = options.view();
@@ -121,7 +267,7 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
       }, {archiveOnly:view.flow === 'ram'});
     }
 
-    return {open, setFlow, canWatchUSB, openImageWorkspace};
+    return {open, setFlow, canWatchUSB, openImageWorkspace, resetDiscovery, resetCancelled, clearTargetSelection};
   }
 
   return {createWorkspaceLifecycle};

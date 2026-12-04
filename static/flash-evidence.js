@@ -6264,7 +6264,8 @@ const deckLabFlashWorkspaceLifecycle = (function (browser) {
         return !requested.connection_id || !currentConnection || requested.connection_id === currentConnection;
     }
     function createWorkspaceLifecycle(options) {
-        const { byId, translate } = options;
+        const { byId, translate, reset } = options;
+        const { state, targets, observation, packageSource, prepareDownload, imageInputs, writeOptions, readout, evidence } = reset;
         const dialog = byId('flash-dialog');
         let opening = null;
         function setFlow(flow) {
@@ -6272,6 +6273,109 @@ const deckLabFlashWorkspaceLifecycle = (function (browser) {
             dialog.dataset.flow = flow;
             byId('fl-title').textContent = translate(titles[flow]);
             byId('fl-image-title').textContent = translate(flow === 'ram' ? '启动镜像' : '待刷镜像');
+        }
+        function beginWorkspace(selected, page, preserveDownload, flow) {
+            targets.prefer(selected.target_id || '');
+            state.newSession();
+            prepareDownload.reset(true);
+            reset.downloadReview.close();
+            setFlow(flow);
+            packageSource.clear();
+            reset.rememberImage();
+            imageInputs.applyWrite(writeOptions.verify, writeOptions.reset_after);
+            const sequence = state.useBoard(selected);
+            observation.stopPolling();
+            if (!preserveDownload)
+                reset.downloadControl.reset();
+            state.usePage(page);
+            if (page)
+                reset.downloadControl.restore(page);
+            dialog.dataset.entry = page ? 'device' : 'home';
+            byId('fl-setup').insertBefore(byId('fl-connect'), byId(page ? 'fl-image-section' : 'fl-fast'));
+            state.setWiring(null);
+            state.busy(false);
+            state.clearPreview();
+            state.clearAttachmentDraft();
+            state.clearImageDraft();
+            dialog.dataset.taskState = '';
+            reset.progress.showExecution(false);
+            observation.resetTrace();
+            reset.transfer.reset();
+            imageInputs.reset();
+            reset.fastSource.reset();
+            targets.resetHints();
+            reset.clearFastDisks();
+            byId('fl-image-tools').open = false;
+            byId('fl-image-information-details').open = false;
+            reset.clearDestination();
+            reset.clearRecovery();
+            reset.invalidatePlan();
+            evidence.clearTask();
+            reset.notices.task('');
+            reset.eeprom.resetBoot();
+            byId('fl-storage-details').open = false;
+            readout.resetSystem();
+            reset.clearPartitions();
+            reset.resetProgress();
+            readout.renderBackups();
+            targets.replace([]);
+            reset.renderTarget();
+            reset.paint();
+            dialog.show();
+            reset.status('正在读取刷机能力…');
+            return sequence;
+        }
+        function resetDiscovery(keepWiring = false) {
+            const { page, flow } = options.view();
+            const wiring = keepWiring ? state.wiring() : null;
+            reset.rememberImage();
+            observation.stopPolling();
+            state.useBoard({ ...page });
+            state.clearAttachmentDraft();
+            state.clearPreview();
+            prepareDownload.reset();
+            state.setWiring(null);
+            targets.resetHints();
+            if (flow === 'fast')
+                reset.clearFastDisks();
+            packageSource.clear();
+            dialog.dataset.taskState = '';
+            reset.clearDestination();
+            reset.clearPartitions();
+            readout.renderStorages();
+            reset.notices.task('');
+            evidence.clearTask();
+            observation.resetTrace();
+            readout.renderBackups();
+            readout.renderSystemInventory();
+            reset.resetProgress();
+            imageInputs.applyWrite(undefined, writeOptions.reset_after);
+            reset.invalidatePlan();
+            if (keepWiring)
+                state.setWiring(wiring);
+        }
+        function resetCancelled(selected, redetect) {
+            state.busy(false);
+            if (redetect && dialog.open) {
+                state.clearTask();
+                void reset.discover(selected.target_id);
+                return;
+            }
+            resetDiscovery();
+            reset.status('任务已取消，尚未写盘。可重新选择镜像。');
+        }
+        function clearTargetSelection() {
+            targets.prefer('');
+            state.useBoard({});
+            observation.stopPolling();
+            state.clearAttachmentDraft();
+            packageSource.clear();
+            readout.renderStorages();
+            observation.resetTrace();
+            reset.invalidatePlan();
+            reset.clearPartitions();
+            evidence.clearTask();
+            reset.status('选择下载模式设备');
         }
         async function open(requested = null, task = null, detect = false, requestedFlow) {
             const token = {};
@@ -6293,7 +6397,7 @@ const deckLabFlashWorkspaceLifecycle = (function (browser) {
                 const page = selected.key && !selected.target_id ? { ...selected } : null;
                 const preserveDownload = !!page && !!view.page && identity(page) === identity(view.page)
                     && page.connection_id === view.page.connection_id;
-                const sequence = options.begin(selected, page, preserveDownload, flow);
+                const sequence = beginWorkspace(selected, page, preserveDownload, flow);
                 if (options.recoverableDownload()) {
                     await options.resumeDownload();
                     const current = options.view();
@@ -6336,7 +6440,7 @@ const deckLabFlashWorkspaceLifecycle = (function (browser) {
                 selectedImage = options.image()?.id;
             }, { archiveOnly: view.flow === 'ram' });
         }
-        return { open, setFlow, canWatchUSB, openImageWorkspace };
+        return { open, setFlow, canWatchUSB, openImageWorkspace, resetDiscovery, resetCancelled, clearTargetSelection };
     }
     return { createWorkspaceLifecycle };
 })(window);

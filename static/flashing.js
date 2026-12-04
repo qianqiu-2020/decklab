@@ -105,11 +105,7 @@
       isOpen:function () { return $('flash-dialog').open; },
       canBind:function () { return !!options.canBind?.(); },
       hasTarget:hasDownloadTarget, readWiring:function (context) { return downloadControl.readWiring(context); },
-      reset:function (keepWiring) {
-        var wiring = downloadWiring;
-        resetDiscovery();
-        if (keepWiring) downloadWiring = wiring;
-      },
+      reset:resetDiscovery,
       setWiring:function (wiring) { downloadWiring = wiring; },
       setBusy:function (value) { busy = value; },
       select:selectTarget, draw:renderTarget, controls:updateControls, status:status
@@ -483,11 +479,28 @@
           reviewingDownload:downloadReview.isOpen(), unresolvedDownload:downloadControl.unresolved};
       },
       setFlow:function (next) { flow = next; }, retained:retainedTask, streamPreparation:streamPreparation,
-      begin:beginWorkspace, recoverableDownload:function () { return downloadControl.recoverable; },
+      recoverableDownload:function () { return downloadControl.recoverable; },
       resumeDownload:downloadControl.resume, loadTarget:targetEntry.loadOpened,
       image:function () { return artifacts.find(item => item.id === imageInputs.artifactId); },
       firmware:function () { return artifacts.find(item => item.id === firmwareInputs.choice); },
-      ramImage:ramSource, chooseImage:addSource, openImageWorkspace:options.openImageWorkspace
+      ramImage:ramSource, chooseImage:addSource, openImageWorkspace:options.openImageWorkspace,
+      reset:{
+        state:{
+          useBoard:function (selected) { board = selected; return ++sequence; },
+          usePage:function (page) { pageBoard = page; }, newSession:function () { workspaceSession = {}; },
+          busy:function (value) { busy = value; }, clearTask:function () { task = null; }, clearAttachmentDraft:clearAttachmentDraft,
+          clearPreview:function () { previewTask = null; previewRequestId = ''; },
+          clearImageDraft:function () { artifacts = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = ''; },
+          wiring:function () { return downloadWiring; }, setWiring:function (value) { downloadWiring = value; }
+        },
+        targets:downloadTargets, prepareDownload:downloadPreparation, downloadReview:downloadReview, downloadControl:downloadControl,
+        observation:taskObservation, packageSource:packageSource, imageInputs:imageInputs, transfer:imageTransfer,
+        fastSource:fastSource, writeOptions:writeOptions, eeprom:eeprom, evidence:evidence, notices:notices,
+        readout:readout, progress:progressView, rememberImage:rememberImage,
+        clearFastDisks:function () { storage.setFastDisks(null); }, clearDestination:function () { selectors.restoreDestination(''); },
+        clearPartitions:clearPartitions, clearRecovery:function () { showRecovery(null); }, invalidatePlan:invalidatePlan,
+        resetProgress:function () { setProgress('', 0, 0, false); }, discover:discover, renderTarget:renderTarget, paint:updateControls, status:status
+      }
     });
     function rememberImage() { return imageSelection.remember(); }
     function selectedPreparation() { return imageSelection.selectedPreparation(); }
@@ -672,8 +685,9 @@
       return targetEntry.select(target, fresh, probed, manualBoard, automatic);
     }
     function beginTargetSelection(selected) { return connectedTarget.beginSelection(selected); }
+    function clearAttachmentDraft() { capabilities = null; task = null; inspection = null; payloadCandidates = []; }
     function clearAttachmentEvidence() {
-      busy = true; capabilities = null; task = null; inspection = null; payloadCandidates = [];
+      busy = true; clearAttachmentDraft();
       eeprom.resetBoot();
       renderedBackup = ''; $('flash-dialog').dataset.taskState = ''; renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
       invalidatePlan(); clearPartitions();
@@ -689,24 +703,7 @@
     function showReenter() { return downloadPreparation.showReenter(); }
     function offerReenter(current, selected, seq) { return downloadPreparation.offerReenter(current, selected, seq); }
     function prepareDevice(operation, action) { return downloadPreparation.prepare(operation, action); }
-    function resetDiscovery() {
-      rememberImage();
-      taskObservation.stopPolling(); ++sequence;
-      board = pageBoard ? Object.assign({}, pageBoard) : {};
-      capabilities = null; task = null; inspection = null; payloadCandidates = [];
-      previewTask = null; previewRequestId = ''; downloadPreparation.reset();
-      downloadWiring = null; downloadTargets.resetHints();
-      if (flow === 'fast') storage.setFastDisks(null);
-      packageSource.clear();
-      $('flash-dialog').dataset.taskState = '';
-      selectors.restoreDestination('');
-      clearPartitions();
-      renderStorages();
-      notices.task(''); evidence.clearTask();
-      taskObservation.resetTrace(); renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
-      imageInputs.applyWrite(undefined, writeOptions.reset_after);
-      invalidatePlan();
-    }
+    function resetDiscovery(keepWiring) { workspaceLifecycle.resetDiscovery(keepWiring); }
     function canWatchUSB() { return workspaceLifecycle.canWatchUSB(); }
     function discover(expectedTargetId) { return downloadTargets.discover(expectedTargetId); }
     function renderPlan(value) {
@@ -772,16 +769,7 @@
       // Rendering the full capabilities panel would reset image and partition choices.
       updateControls();
     }
-    function resetCancelled(selected, redetect) {
-      busy = false;
-      if (redetect && $('flash-dialog').open) {
-        task = null;
-        discover(selected.target_id);
-        return;
-      }
-      resetDiscovery();
-      status('任务已取消，尚未写盘。可重新选择镜像。');
-    }
+    function resetCancelled(selected, redetect) { workspaceLifecycle.resetCancelled(selected, redetect); }
     function showPreparedStream(prepared) { taskPresentation.showPreparedStream(prepared); }
     function observe(current, selected, seq) { taskObservation.observe(current, selected, seq); }
     function adoptNormalInventory(target, generation, refreshedCapabilities, current, inventory) {
@@ -824,40 +812,6 @@
     }
     function applyFlow(next) { workspaceLifecycle.setFlow(next); }
     function open(selected, existing, detect, requestedFlow) { return workspaceLifecycle.open(selected, existing, detect, requestedFlow); }
-    function beginWorkspace(selected, page, preserveDownload, nextFlow) {
-      downloadTargets.prefer(selected.target_id || '');
-      workspaceSession = {};
-      downloadPreparation.reset(true);
-      downloadReview.close();
-      applyFlow(nextFlow);
-      packageSource.clear();
-      rememberImage();
-      imageInputs.applyWrite(writeOptions.verify, writeOptions.reset_after);
-      board = selected; var seq = ++sequence; taskObservation.stopPolling();
-      if (!preserveDownload) downloadControl.reset();
-      pageBoard = page;
-      if (pageBoard) downloadControl.restore(pageBoard);
-      $('flash-dialog').dataset.entry = pageBoard ? 'device' : 'home';
-      $('fl-setup').insertBefore($('fl-connect'), $(pageBoard ? 'fl-image-section' : 'fl-fast'));
-      downloadWiring = null;
-      busy = false; previewTask = null; previewRequestId = ''; capabilities = null; artifacts = []; task = null; $('flash-dialog').dataset.taskState = ''; progressView.showExecution(false); taskObservation.resetTrace();
-      inspection = null; payloadCandidates = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = '';
-      imageTransfer.reset();
-      imageInputs.reset();
-      fastSource.reset(); downloadTargets.resetHints(); storage.setFastDisks(null);
-      $('fl-image-tools').open = false;
-      $('fl-image-information-details').open = false;
-      selectors.restoreDestination(''); showRecovery(null);
-      invalidatePlan(); evidence.clearTask(); notices.task('');
-      eeprom.resetBoot();
-      $('fl-storage-details').open = false;
-      readout.resetSystem();
-      clearPartitions();
-      setProgress('', 0, 0, false); renderBackups();
-      downloadTargets.replace([]); renderTarget();
-      updateControls(); $('flash-dialog').show(); status('正在读取刷机能力…');
-      return seq;
-    }
     function setFirmware(firmware) { return imageSelection.setFirmware(firmware); }
     function firmwarePickScope() { return imageSelection.firmwarePickScope(); }
     function openWorkspace(empty) { workspaceLifecycle.openImageWorkspace(empty); }
@@ -895,15 +849,7 @@
       } else discover();
     }
     function chooseTarget(target) { targetEntry.choose(target); }
-    function clearTargetSelection() {
-      downloadTargets.prefer(''); board = {}; ++sequence; taskObservation.stopPolling();
-      task = null; capabilities = null; inspection = null; payloadCandidates = [];
-      packageSource.clear();
-      renderStorages();
-      taskObservation.resetTrace(); invalidatePlan(); clearPartitions();
-      evidence.clearTask();
-      status('选择下载模式设备');
-    }
+    function clearTargetSelection() { workspaceLifecycle.clearTargetSelection(); }
     function selectArtifact(id) { return imageSelection.selectArtifact(id); }
     function changeWriteOption(verify) {
       if (verify) writeOptions.verify = $('fl-verify').value;
