@@ -94,7 +94,7 @@ class ClientTests(unittest.TestCase):
         with mock.patch.object(ctl, 'wait_task', return_value={'ok': True}) as wait, \
                 mock.patch.object(ctl, 'stage_upload_task', return_value={'task': {'id': 'upload'}}) as stage:
             ctl.file_put(client, 'local', '/target', True)
-            stage.assert_called_once_with(client, 'local', '/target', True)
+            stage.assert_called_once_with(client, 'local', '/target', True, channel=None)
             wait.assert_called_once_with(client, {'task': {'id': 'upload'}})
         with mock.patch.object(ctl, 'wait_task', return_value={'ok': True}):
             ctl.file_copy(client, destination, '/source', '/target')
@@ -164,6 +164,44 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(ctl.main(['--device', 'board', 'file-get', '--remote', '/root/log.txt', '--background']), 0)
             client.post.assert_called_once_with('/api/task-start', kind='file-download',
                                                path='/root/log.txt', connection_id='generation')
+
+    def test_explicit_adb_download_reaches_the_same_task_entry_point(self):
+        with mock.patch.object(ctl, 'Client') as factory, contextlib.redirect_stdout(io.StringIO()):
+            client = factory.return_value
+            client.connection_id = 'generation'
+            client.request.return_value = {'file_transfer': {'channels': ['serial', 'adb', 'ssh']}}
+            client.post.return_value = {'task': {'id': 'download-task'}}
+            self.assertEqual(ctl.main(['--device', 'board', 'file-get', '--remote', '/root/log.txt',
+                                       '--channel', 'adb', '--background']), 0)
+            client.request.assert_called_once_with('/api/capabilities')
+            client.post.assert_called_once_with('/api/task-start', kind='file-download',
+                                               path='/root/log.txt', connection_id='generation', channel='adb')
+
+    def test_upload_and_copy_forward_the_independent_explicit_channels(self):
+        client = mock.Mock(key='source', serial='SRC', connection_id='from-generation')
+        destination = mock.Mock(key='destination', serial='DST', connection_id='to-generation')
+        client.request.return_value = {'file_transfer': {'channels': ['serial', 'adb', 'ssh']}}
+        with mock.patch.object(ctl, 'stage_upload_artifact', return_value={'id': 'staged'}):
+            ctl.stage_upload_task(client, 'local', '/target', channel='ssh')
+        ctl.start_copy_task(client, destination, '/source', '/target', source_channel='ssh',
+                            destination_channel='adb')
+        self.assertEqual(client.post.call_args_list, [
+            mock.call('/api/task-start', kind='file-upload', artifact_id='staged', path='/target',
+                      overwrite=False, connection_id='from-generation', channel='ssh'),
+            mock.call('/api/task-start', kind='file-copy', connection_id='from-generation',
+                      to_key='destination', to_serial='DST', to_connection_id='to-generation',
+                      path='/source', to_path='/target', overwrite=False, source_channel='ssh',
+                      destination_channel='adb'),
+        ])
+
+    def test_old_station_cannot_silently_transfer_on_serial_after_selecting_ssh(self):
+        client = mock.Mock()
+        client.request.return_value = {'file_transfer': {'transport': 'serial'}}
+        with mock.patch.object(ctl, 'stage_upload_artifact') as stage:
+            with self.assertRaisesRegex(ctl.ClientError, 'does not advertise'):
+                ctl.stage_upload_task(client, 'local', '/target', channel='ssh')
+            stage.assert_not_called()
+        client.post.assert_not_called()
 
     def test_client_preserves_stable_error_code_from_http_and_success_status_failure(self):
         client = ctl.Client('http://127.0.0.1:8898')

@@ -525,13 +525,30 @@ def stage_upload_artifact(client, local):
                 pass  # Idle artifact expiry handles unreachable staging services.
 
 
-def stage_upload_task(client, local, remote, overwrite=False):
-    """Send a host artifact, then let the collector own UART transfer."""
+FILE_TRANSFER_CHANNELS = ('serial', 'adb', 'ssh')
+
+
+def transfer_options(client, **channels):
+    requested = {name: channel for name, channel in channels.items() if channel is not None}
+    if any(channel not in FILE_TRANSFER_CHANNELS for channel in requested.values()):
+        raise ClientError('Choose a file transfer channel from serial, adb or ssh')
+    explicit = set(requested.values()) - {'serial'}
+    if explicit:
+        transfer = client.request('/api/capabilities').get('file_transfer')
+        supported = transfer.get('channels') if isinstance(transfer, dict) else None
+        if not isinstance(supported, list) or not all(channel in supported for channel in explicit):
+            raise ClientError('This station does not advertise the requested file transfer channel')
+    return requested
+
+
+def stage_upload_task(client, local, remote, overwrite=False, *, channel=None):
+    """Send a host artifact, then let the collector run the transfer."""
+    options = transfer_options(client, channel=channel)
     artifact = stage_upload_artifact(client, local)
     # A lost task-start response must never trigger deletion or automatic replay:
     # the collector may already have claimed the artifact.
     return client.post('/api/task-start', kind='file-upload', artifact_id=artifact['id'],
-                       path=remote, overwrite=overwrite, connection_id=client.connection_id)
+                       path=remote, overwrite=overwrite, connection_id=client.connection_id, **options)
 
 
 def flash_plan(client, artifact_id, mode, selections, verify, target_storage=None):
@@ -595,8 +612,8 @@ def wait_task(client, response):
         raise ClientError('Task %s: %s' % (task_id, error), status=error.status, code=error.code) from error
 
 
-def file_put(client, local, remote, overwrite=False):
-    return wait_task(client, stage_upload_task(client, local, remote, overwrite))
+def file_put(client, local, remote, overwrite=False, *, channel=None):
+    return wait_task(client, stage_upload_task(client, local, remote, overwrite, channel=channel))
 
 
 def fetch_task_file(client, task_id, local, overwrite=False):
@@ -653,7 +670,10 @@ def fetch_task_file(client, task_id, local, overwrite=False):
             os.link(temp, target)
             os.unlink(temp)
         temp = None
-        return dict(ok=True, task_id=task_id, local=str(target), size=size, sha256=sha)
+        downloaded = dict(ok=True, task_id=task_id, local=str(target), size=size, sha256=sha)
+        if result.get('channel') in FILE_TRANSFER_CHANNELS:
+            downloaded['channel'] = result['channel']
+        return downloaded
     except HTTPError as error:
         error.close()
         raise ClientError('HTTP %s while retrieving task file' % error.code, status=error.code) from error
@@ -664,27 +684,36 @@ def fetch_task_file(client, task_id, local, overwrite=False):
             os.unlink(temp)
 
 
-def file_get(client, remote, local, overwrite=False):
+def start_download_task(client, remote, *, channel=None):
+    options = transfer_options(client, channel=channel)
+    return client.post('/api/task-start', kind='file-download', path=remote,
+                       connection_id=client.connection_id, **options)
+
+
+def file_get(client, remote, local, overwrite=False, *, channel=None):
     target = Path(local).expanduser().absolute()
     if not target.parent.is_dir():
         raise ClientError('Local destination directory does not exist')
     if not overwrite and os.path.lexists(target):
         raise ClientError('Local destination already exists; pass --overwrite to replace it')
-    completed = wait_task(client, client.post('/api/task-start', kind='file-download',
-        path=remote, connection_id=client.connection_id))
+    completed = wait_task(client, start_download_task(client, remote, channel=channel))
     return fetch_task_file(client, completed['task_id'], target, overwrite)
 
 
-def start_copy_task(source, destination, remote, to_path, overwrite=False):
+def start_copy_task(source, destination, remote, to_path, overwrite=False, *,
+                    source_channel=None, destination_channel=None):
     if source.connection_id == destination.connection_id and source.key == destination.key:
         raise ClientError('Source and destination must be different devices')
+    options = transfer_options(source, source_channel=source_channel, destination_channel=destination_channel)
     return source.post('/api/task-start', kind='file-copy', connection_id=source.connection_id,
         to_key=destination.key, to_serial=destination.serial or '',
-        to_connection_id=destination.connection_id, path=remote, to_path=to_path, overwrite=overwrite)
+        to_connection_id=destination.connection_id, path=remote, to_path=to_path, overwrite=overwrite, **options)
 
 
-def file_copy(source, destination, remote, to_path, overwrite=False):
-    return wait_task(source, start_copy_task(source, destination, remote, to_path, overwrite))
+def file_copy(source, destination, remote, to_path, overwrite=False, *,
+              source_channel=None, destination_channel=None):
+    return wait_task(source, start_copy_task(source, destination, remote, to_path, overwrite,
+        source_channel=source_channel, destination_channel=destination_channel))
 
 
 def nonnegative(value):
@@ -818,13 +847,15 @@ def parser():
     log.add_argument('--off', type=nonnegative)
     rename = commands.add_parser('rename', help='change a known board label without moving its logs')
     rename.add_argument('--label', required=True)
-    put = commands.add_parser('file-put', help='upload a local file through the serial console')
+    put = commands.add_parser('file-put', help='upload a local file to the board')
     put.add_argument('--local', required=True)
     put.add_argument('--remote', required=True, help='absolute path on the board')
+    put.add_argument('--channel', choices=FILE_TRANSFER_CHANNELS, help='board transfer channel (default: serial)')
     put.add_argument('--overwrite', action='store_true')
     put.add_argument('--background', action='store_true', help='stage locally, then return a durable collector task')
-    get = commands.add_parser('file-get', help='download a board file through the serial console')
+    get = commands.add_parser('file-get', help='download a board file')
     get.add_argument('--remote', required=True, help='absolute path on the board')
+    get.add_argument('--channel', choices=FILE_TRANSFER_CHANNELS, help='board transfer channel (default: serial)')
     get.add_argument('--local', help='local output path; required unless --background')
     get.add_argument('--overwrite', action='store_true')
     get.add_argument('--background', action='store_true', help='return a durable task; retrieve it with file-fetch <task-id> --local <path>')
@@ -832,6 +863,9 @@ def parser():
     copy.add_argument('--remote', required=True, help='absolute source path')
     copy.add_argument('--to-device', required=True)
     copy.add_argument('--to-path', required=True, help='absolute destination path')
+    copy.add_argument('--source-channel', choices=FILE_TRANSFER_CHANNELS, help='source board channel (default: serial)')
+    copy.add_argument('--destination-channel', choices=FILE_TRANSFER_CHANNELS,
+                      help='destination board channel (default: serial)')
     copy.add_argument('--overwrite', action='store_true')
     copy.add_argument('--background', action='store_true', help='return a durable collector task without waiting')
     return p
@@ -938,25 +972,23 @@ def main(argv=None):
                                      data=text + ('\r' if args.enter else ''))
             elif args.action == 'file-put':
                 result = (stage_upload_task if args.background else file_put)(
-                    client, args.local, args.remote, args.overwrite)
+                    client, args.local, args.remote, args.overwrite, channel=args.channel)
             elif args.action == 'file-get':
                 if args.background:
                     if args.local:
                         raise ClientError('--background saves on the host; omit --local and retrieve with file-fetch')
-                    result = client.post('/api/task-start', kind='file-download', path=args.remote,
-                                         connection_id=client.connection_id)
+                    result = start_download_task(client, args.remote, channel=args.channel)
                 else:
                     if not args.local:
                         raise ClientError('--local is required unless --background')
-                    result = file_get(client, args.remote, args.local, args.overwrite)
+                    result = file_get(client, args.remote, args.local, args.overwrite, channel=args.channel)
             elif args.action == 'file-copy':
                 destination = Client(args.url, args.http_timeout, args.token)
                 destination.actor = args.actor
                 destination.select(args.to_device)
-                if args.background:
-                    result = start_copy_task(client, destination, args.remote, args.to_path, args.overwrite)
-                else:
-                    result = file_copy(client, destination, args.remote, args.to_path, args.overwrite)
+                result = (start_copy_task if args.background else file_copy)(
+                    client, destination, args.remote, args.to_path, args.overwrite,
+                    source_channel=args.source_channel, destination_channel=args.destination_channel)
             elif args.action == 'boot-compare':
                 baseline = client
                 if args.baseline_device:
