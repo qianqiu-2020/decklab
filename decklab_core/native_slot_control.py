@@ -102,10 +102,11 @@ def start(slots, payload):
         if previous:
             return previous
         scan = slots.scans.get(scan_id)
-        if not scan or scan[0] < time.monotonic() or scan[1] != snapshot['revision'] or manager.hardware.document != document:
+        if (not scan or scan.expires < time.monotonic() or scan.revision != snapshot['revision']
+                or manager.hardware.document != document):
             raise TaskError('接线清单已变化，请重新检测槽位', 409)
-        _, _, origin, token, inventory, old = scan
-        live = inventory.get(slot, {})
+        origin, token, old = scan.origin, scan.token, scan.legacy
+        live = scan.inventory.get(slot, {})
         entity = live.get('entities', {}).get('enter-download')
         if not entity:
             raise TaskError('请选择支持下载模式的槽位', 409)

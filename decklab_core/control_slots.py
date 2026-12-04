@@ -1,6 +1,7 @@
 """Owner setup and atomic live updates to the existing hardware document."""
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import PurePath
 import hashlib
 import secrets
@@ -16,6 +17,28 @@ from .transactions import transactions_for
 
 def _slot_digest(origin, key):
     return hashlib.sha256((origin + '\0' + key).encode('utf-8')).hexdigest()
+
+
+def controller_rows(url, config, inventory=None):
+    saved = config.get('slots', {})
+    controllers = {controller: {} for controller in config.get('controller_tokens', {})}
+    for key, row in (saved | (inventory or {})).items():
+        controllers[ha_slots.controller_id(key)] = row
+    return [{'origin': url, 'id': controller, 'name': row.get('name', controller), 'area': row.get('area', ''),
+             'credential_saved': bool(ha_slots.controller_token(config, controller))}
+            for controller, row in sorted(controllers.items())]
+
+
+@dataclass(frozen=True)
+class SlotScan:
+    expires: float
+    revision: str
+    origin: str
+    controller: str
+    token: str = field(repr=False)
+    store_token: bool
+    inventory: dict
+    legacy: dict
 
 
 def legacy_slots(document, url, inventory):
@@ -146,6 +169,8 @@ class ControlSlots:
             boards.sort(key=lambda row: (not row['uart'], row['label'].casefold(), row['serial']))
         result = {'revision': snapshot['revision'], 'connections': sorted(connections), 'boards': boards}
         if op == 'list':
+            result['controllers'] = [row for url, config in sorted(connections.items())
+                                     for row in controller_rows(url, config)]
             result['bindings'] = [{'origin': url, 'key': key, **v} for url, c in connections.items()
                                   for key, v in c['slots'].items()]
             if handoff_port:
@@ -158,16 +183,35 @@ class ControlSlots:
         if op in ('discover', 'saved'):
             url = ha_slots.origin(payload.get('origin'))
             config = connections.get(url, {})
-            token = payload.get('token') or config.get('secret_token')
-            ha_slots.validate_token(token)
-            if op == 'saved' and (not config or payload.get('token')):
+            controller = payload.get('controller', '')
+            if (not isinstance(controller, str)
+                    or controller and not ha_slots.CONTROLLER_ID.fullmatch(controller)):
+                raise TaskError('请选择 Home Assistant 控制器')
+            supplied = payload.get('token', '')
+            if op == 'saved' and (not config or supplied):
                 raise TaskError('仅可查看已保存接线')
+            token = supplied or (ha_slots.controller_token(config, controller) if controller else config.get('secret_token'))
+            if op == 'discover' or controller:
+                ha_slots.validate_token(token)
             inventory = ha_slots.inventory(url, token) if op == 'discover' else {}
+            result.update(origin=url, controller=controller, controllers=controller_rows(url, config, inventory))
+            saved_slots = config.get('slots', {})
+            if controller:
+                inventory = {key: slot for key, slot in inventory.items() if ha_slots.controller_id(key) == controller}
+                saved_slots = {key: slot for key, slot in saved_slots.items() if ha_slots.controller_id(key) == controller}
+                if supplied and not inventory:
+                    raise TaskError('该控制器未出现在此令牌可读取的清单中，请核对设备和令牌', 409)
+            elif not supplied and config.get('secret_token') and not config.get('controller_tokens'):
+                # Legacy clients may still inspect and edit existing bindings with their original credential.
+                inventory = {key: inventory[key] for key in saved_slots if key in inventory}
+            else:
+                # A registry response is an inventory preview, not authority to bind or identify its slots.
+                return dict(result, scan='', slots=[])
             old = legacy_slots(document, url, inventory)
             rows = []
-            for key in sorted(inventory.keys() | config.get('slots', {}).keys()):
-                s = inventory.get(key) or config['slots'][key]
-                binding = config.get('slots', {}).get(key) or old.get(key, {})
+            for key in sorted(inventory.keys() | saved_slots.keys()):
+                s = inventory.get(key) or saved_slots[key]
+                binding = saved_slots.get(key) or old.get(key, {})
                 rows.append({'key': key, 'name': s['name'], 'area': s['area'], 'entities': s['entities'],
                              'present': key in inventory, 'serial': binding.get('serial', ''),
                              'occupied_online': self._online(binding.get('serial', '')),
@@ -175,23 +219,25 @@ class ControlSlots:
             scan = secrets.token_hex(16)
             with self.lock:
                 now = time.monotonic()
-                self.scans = {k: v for k, v in self.scans.items() if v[0] > now}
+                self.scans = {k: v for k, v in self.scans.items() if v.expires > now}
                 if len(self.scans) >= 32:
                     self.scans.pop(next(iter(self.scans)))
-                self.scans[scan] = (now + 600, snapshot['revision'], url, token, inventory, old)
-            return dict(result, scan=scan, slots=rows, origin=url)
+                self.scans[scan] = SlotScan(now + 600, snapshot['revision'], url, controller, token,
+                                            bool(supplied), inventory, old)
+            return dict(result, scan=scan, slots=rows)
         if op == 'identify-slot':
             return self.identify_slot(payload, snapshot, document, connections)
         if op != 'save':
             raise TaskError('未知接线操作')
         with (self.manager.lock if owner is not None else nullcontext()), self.lock:
             scan = self.scans.get(payload.get('scan')) if isinstance(payload.get('scan'), str) else None
-            if not scan or scan[0] < time.monotonic() or scan[1] != snapshot['revision']:
+            if not scan or scan.expires < time.monotonic() or scan.revision != snapshot['revision']:
                 raise TaskError('槽位清单已过期，请重新检测', 409)
             if self.manager.hardware.document != document:
                 raise TaskError('硬件配置另有待应用的更改，请先应用', 409)
-            _, _, url, token, inventory, old = scan
-            if any(origin == url for origin, _, _ in self.onboarding):
+            url, controller, inventory, old = scan.origin, scan.controller, scan.inventory, scan.legacy
+            if any(origin == url and (not controller or ha_slots.controller_id(key) == controller)
+                   for origin, key, _ in self.onboarding):
                 raise TaskError('此控制器正在识别新板，请等待任务结束', 423)
             changes = payload.get('changes')
             if not isinstance(changes, dict) or len(changes) > 512:
@@ -199,15 +245,16 @@ class ControlSlots:
             edited = deepcopy(document)
             conn = edited.setdefault('home_assistant', {}).setdefault(url, {'slots': {}})
             slots = conn['slots']
-            # Replacing a controller credential also changes providers for
-            # unchanged slots on that controller.
-            rotate = conn.get('secret_token') != token
-            affected = {value['serial'] for value in slots.values()} if rotate else set()
-            slot_keys = changes.keys() | slots.keys() | inventory.keys() if rotate else changes.keys()
-            conn['secret_token'] = token
+            existing = {key: row for key, row in slots.items()
+                        if not controller or ha_slots.controller_id(key) == controller}
+            rotate = scan.store_token and conn.get('controller_tokens', {}).get(controller) != scan.token
+            affected = {row['serial'] for row in existing.values()} if rotate else set()
+            slot_keys = changes.keys() | existing.keys() | inventory.keys() if rotate else changes.keys()
+            if rotate:
+                conn.setdefault('controller_tokens', {})[controller] = scan.token
             assigned = set()
             for key, change in changes.items():
-                if (key not in inventory and key not in slots or not isinstance(change, dict)
+                if (key not in inventory and key not in existing or not isinstance(change, dict)
                         or not isinstance(change.get('serial'), str) or type(change.get('allow_agent')) is not bool):
                     raise TaskError('请选择清单中的槽位和板卡')
                 serial = change['serial']
@@ -255,10 +302,11 @@ class ControlSlots:
             return {'task': tasks.store.get(previous)}
         with self.lock:
             scan = self.scans.get(payload.get('scan')) if isinstance(payload.get('scan'), str) else None
-            if not scan or scan[0] < time.monotonic() or scan[1] != snapshot['revision'] or self.manager.hardware.document != document:
+            if (not scan or scan.expires < time.monotonic() or scan.revision != snapshot['revision']
+                    or self.manager.hardware.document != document):
                 raise TaskError('接线清单已变化，请重新检测槽位', 409)
-            _, _, origin, token, inventory, old = scan
-            live = inventory.get(slot, {})
+            origin, token, old = scan.origin, scan.token, scan.legacy
+            live = scan.inventory.get(slot, {})
             entity = live.get('entities', {}).get('enter-download')
             binding = connections.get(origin, {}).get('slots', {}).get(slot) or old.get(slot, {})
             prior_serial = binding.get('serial', '')

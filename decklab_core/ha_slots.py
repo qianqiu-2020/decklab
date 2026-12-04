@@ -9,12 +9,13 @@ import ssl
 import time
 from urllib.parse import urlsplit
 
-from .ha_native import home_assistant_session
+from .ha_native import home_assistant_session, http_error
 from .websocket_io import _protocol_modules
 
 from .tasks import TaskError
 
 SUFFIX = re.compile(r'(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode)\Z')
+CONTROLLER_ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
 
 
 def origin(value):
@@ -42,7 +43,7 @@ def request(url, token, path, payload):
                                                       'Content-Type': 'application/json'})
         res = con.getresponse()
         if res.status != 200:
-            raise TaskError('Home Assistant 返回 HTTP %d' % res.status, 502)
+            raise http_error(res.status)
         raw = res.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             raise ValueError()
@@ -130,7 +131,7 @@ def inventory(url, token):
         name = dev.get('name_by_user') or dev.get('name')
         area = areas.get(row.get('area_id') or dev.get('area_id'), '')
         match = SUFFIX.fullmatch(entity)
-        if not match or not isinstance(device, str) or not re.fullmatch('[a-zA-Z0-9_-]{1,100}', device):
+        if not match or not isinstance(device, str) or not CONTROLLER_ID.fullmatch(device):
             continue
         number = int(match[2])
         key = device + '/' + str(number)
@@ -182,7 +183,7 @@ class SlotAction:
             except TaskError as error:
                 if outcome:
                     outcome('unknown')
-                raise TaskError(str(error) + '；操作结果未知，请核对原任务和设备', 502) from None
+                raise TaskError(str(error) + '；操作结果未知，请核对原任务和设备', error.status) from None
         if outcome:
             outcome('acknowledged')
         return {'provider': self.provider, 'control_result': 'acknowledged'}
@@ -193,6 +194,19 @@ def validate_token(token):
         raise ValueError('请填写 Home Assistant 访问令牌')
 
 
+def controller_id(key):
+    return key.split('/', 1)[0]
+
+
+def controller_token(config, controller):
+    scoped = config.get('controller_tokens', {})
+    if controller in scoped:
+        return scoped[controller]
+    if any(controller_id(key) == controller for key in config.get('slots', {})):
+        return config.get('secret_token')
+    return None
+
+
 def add_slots(boards, connections):
     if not isinstance(connections, dict):
         raise ValueError('工位配置无效')
@@ -200,15 +214,27 @@ def add_slots(boards, connections):
     physical = set()
     assigned_entities = set()
     for url, config in connections.items():
-        if origin(url) != url or not isinstance(config, dict) or set(config) != {'secret_token', 'slots'}:
+        if (origin(url) != url or not isinstance(config, dict) or 'slots' not in config
+                or set(config) - {'secret_token', 'controller_tokens', 'slots'}):
             raise ValueError('工位地址或配置无效')
-        token = config['secret_token']
-        validate_token(token)
+        if 'secret_token' in config:
+            validate_token(config['secret_token'])
+        scoped = config.get('controller_tokens', {})
+        if not isinstance(scoped, dict):
+            raise ValueError('控制器令牌配置无效')
+        for controller, token in scoped.items():
+            if not isinstance(controller, str) or not CONTROLLER_ID.fullmatch(controller):
+                raise ValueError('控制器标识无效')
+            validate_token(token)
         if not isinstance(config['slots'], dict):
             raise ValueError('槽位配置无效')
         for key, s in config['slots'].items():
-            if not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}/[0-4]', key) or not isinstance(s, dict):
+            if (not isinstance(key, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}/[0-4]', key)
+                    or not isinstance(s, dict)):
                 raise ValueError('槽位标识无效')
+            token = scoped.get(controller_id(key), config.get('secret_token'))
+            if not token:
+                raise ValueError('请填写该控制器的 Home Assistant 访问令牌')
             serial, entities, agent = s.get('serial'), s.get('entities'), s.get('allow_agent')
             if (not isinstance(serial, str) or not serial or len(serial.encode()) > 100 or serial in bound
                     or type(agent) is not bool or not isinstance(entities, dict) or not entities

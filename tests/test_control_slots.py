@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from decklab_core.control_slots import ControlSlots
+from decklab_core.control_slots import ControlSlots, _slot_digest
 from decklab_core.ha_slots import SlotAction, inventory
 from decklab_core.hardware import HardwareBook
 from decklab_core.tasks import TaskError
@@ -19,6 +19,7 @@ from decklab_core.web_settings import WebSettings
 
 URL = 'http://ha.example.test'
 TOKEN = 'fixture-token'
+TOKEN_B = 'fixture-token-controller-b'
 ONE, TWO = 'controllerA/1', 'controllerB/1'
 
 
@@ -43,9 +44,10 @@ class ControlSlotsTests(unittest.TestCase):
         self.inventory = fake.start()
         self.addCleanup(fake.stop)
 
-    def scan(self, token=TOKEN, action='discover'):
+    def scan(self, token=TOKEN, action='discover', controller='controllerA'):
         current = self.slots.execute({})
-        return self.slots.execute(dict(action=action, revision=current['revision'], origin=URL, token=token))
+        return self.slots.execute(dict(action=action, revision=current['revision'], origin=URL,
+                                       token=token, controller=controller))
 
     def save(self, scan, changes):
         return self.slots.execute(dict(action='save', scan=scan['scan'], revision=scan['revision'],
@@ -55,12 +57,13 @@ class ControlSlotsTests(unittest.TestCase):
         self.check_slot_identification()
 
     def test_offline_slot_can_identify_replacement_but_online_slot_is_protected(self):
-        self.save(self.scan(), {TWO: 'A', ONE: 'B'})
+        self.save(self.scan(), {ONE: 'B'})
+        self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'A'})
         self.manager.boards['B'].connection = SimpleNamespace(dev='COM2', present=True)
         self.check_slot_identification(active_slot=ONE)
 
     def check_slot_identification(self, active_slot=None):
-        scan = self.scan()
+        scan = self.scan(TOKEN_B, controller='controllerB')
         before = self.slots.execute({})['bindings']
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / 'tasks.sqlite3')
@@ -72,9 +75,12 @@ class ControlSlotsTests(unittest.TestCase):
             self.manager.resolve = lambda key: device if key == device.key else None
             action = dict(action='identify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
                           request_id='fixture-onboarding-1', key=device.key, connection_id=device.connection_id)
+            with self.assertRaisesRegex(TaskError, '支持下载模式的槽位'):
+                self.slots.execute(dict(action, slot=ONE))
             if active_slot:
+                active = self.scan()
                 with self.assertRaisesRegex(TaskError, '原板卡仍在线'):
-                    self.slots.execute(dict(action, slot=active_slot))
+                    self.slots.execute(dict(action, scan=active['scan'], slot=active_slot))
             def target(name):
                 return {'target_id': name, 'target_generation': name + '-generation', 'present': True}
 
@@ -115,13 +121,19 @@ class ControlSlotsTests(unittest.TestCase):
                 self.assertEqual(task['result']['control']['observation'], 'usb-identity-verified')
                 self.assertEqual(task['progress']['phase'], 'board-usb-identity-verified')
                 self.assertEqual(self.slots.execute(action)['task']['id'], started['id'])
-                actuator.assert_called_once_with(URL, TOKEN, TWO, 'enter-download', slot('controllerB')['entities']['enter-download'], False)
+                actuator.assert_called_once_with(URL, TOKEN_B, TWO, 'enter-download',
+                                                slot('controllerB')['entities']['enter-download'], False)
                 actuator.return_value.run.assert_called_once()
                 self.assertEqual([call.args[0] for call in discovery.probe.call_args_list], ['other', 'attached'])
                 self.assertEqual(self.slots.execute({})['bindings'], before)
 
-    def test_bulk_assign_same_slot_numbers_swap_and_restart(self):
-        first = self.scan()
+    def test_legacy_shared_token_still_allows_existing_bindings_and_restart(self):
+        rows = {key: dict(slot(key.split('/')[0]), serial=serial, allow_agent=True)
+                for key, serial in ((ONE, 'A'), (TWO, 'B'))}
+        doc = {'home_assistant': {URL: {'secret_token': TOKEN, 'slots': rows}}}
+        self.manager.hardware = HardwareBook(doc)
+        self.settings.save({'version': 1, 'documents': {'hardware': doc}}, self.settings.snapshot()['revision'])
+        first = self.scan('', controller='')
         self.slots.active_revision = first['revision']
         saved = self.save(first, {ONE:'A', TWO:'B'})
         self.assertEqual(saved['revision'], self.slots.active_revision)
@@ -132,9 +144,61 @@ class ControlSlotsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'重复绑定'):
             self.save(self.scan(), {ONE:'B'})
         self.assertEqual(self.manager.hardware.command('A','reset','web').key,ONE)
-        self.save(self.scan(), {ONE:'B',TWO:'A'})
+        self.save(self.scan('', controller=''), {ONE:'B',TWO:'A'})
         restored = HardwareBook(self.settings.effective()['documents']['hardware'])
         self.assertEqual(restored.command('A','reset','agent').key,TWO)
+        self.assertEqual(restored.command('A', 'reset', 'agent').token, TOKEN)
+
+    def test_two_scoped_tokens_at_one_origin_keep_visibility_and_control_separate(self):
+        preview = self.scan(controller='')
+        self.assertEqual(preview['scan'], '')
+        self.assertEqual(preview['slots'], [])
+        self.assertEqual([(row['id'], row['origin'], row['credential_saved']) for row in preview['controllers']],
+                         [('controllerA', URL, False), ('controllerB', URL, False)])
+        with self.assertRaisesRegex(TaskError, '过期'):
+            self.save(preview, {TWO: 'B'})
+
+        self.save(self.scan(), {ONE: 'A'})
+        self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'B'})
+        first = self.scan('', controller='controllerA')
+        self.assertEqual([row['key'] for row in first['slots']], [ONE])
+        self.assertEqual(self.inventory.call_args.args, (URL, TOKEN))
+        with self.assertRaisesRegex(TaskError, '选择清单中的槽位'):
+            self.save(first, {TWO: ''})
+        second = self.scan('', controller='controllerB')
+        self.assertEqual([row['key'] for row in second['slots']], [TWO])
+        self.assertEqual(self.inventory.call_args.args, (URL, TOKEN_B))
+        commands = [self.manager.hardware.command(sn, 'reset', 'web') for sn in ('A', 'B')]
+        for command, token in zip(commands, (TOKEN, TOKEN_B)):
+            with (patch('decklab_core.ha_native.bundled_gateway', return_value=None),
+                  patch('decklab_core.ha_slots.request', side_effect=[{'entity_id': command.entity}, []]) as api):
+                command.run(lambda: None)
+                self.assertEqual([call.args[1] for call in api.call_args_list], [token, token])
+
+        owner = Mock(supports_board=True)
+        owner.commit_control_wiring.side_effect = lambda targets, slots, persist: persist()
+        self.manager.tasks = SimpleNamespace(registry_owner=owner)
+        with self.slots.using('B', 'reset', commands[1]):
+            self.save(self.scan('fixture-token-a-rotated'), {})
+        self.assertEqual(owner.commit_control_wiring.call_args.args[:2], ({'A': False}, [_slot_digest(URL, ONE)]))
+        acquisition = self.settings.snapshot()
+        cfg = acquisition['configuration']['documents']['hardware']['home_assistant'][URL]
+        self.assertEqual(cfg['controller_tokens'], {'$redacted': True})
+        self.assertNotIn(TOKEN_B, json.dumps(acquisition))
+        self.assertNotIn(TOKEN_B, json.dumps(self.slots.execute({})))
+        document = {'hardware': acquisition['configuration']['documents']['hardware']}
+        self.settings.save({'version': 1, 'documents': document}, acquisition['revision'])
+        restored = HardwareBook(self.settings.effective()['documents']['hardware'])
+        self.assertEqual(restored.command('A', 'reset', 'web').token, 'fixture-token-a-rotated')
+        self.assertEqual(restored.command('B', 'reset', 'web').token, TOKEN_B)
+
+    def test_other_controller_credential_cannot_substitute_for_missing_one(self):
+        self.save(self.scan(), {ONE: 'A'})
+        with self.assertRaisesRegex(ValueError, '令牌'):
+            self.scan('', controller='controllerB')
+        self.inventory.return_value = {ONE: slot('controllerA')}
+        with self.assertRaisesRegex(TaskError, '此令牌可读取的清单'):
+            self.scan(TOKEN_B, controller='controllerB')
 
     def test_unbound_board_cannot_use_old_command(self):
         self.save(self.scan(), {ONE:'A'})
@@ -215,9 +279,9 @@ class ControlSlotsTests(unittest.TestCase):
         self.inventory.side_effect = inventory
         with patch('decklab_core.ha_slots.registries', return_value=([],
                 [{'id':'abc','name':'Desk'}, {'id':'def','name':'Desk'}], rows)):
-            first = self.scan()
+            first = self.scan(controller='abc')
             self.assertEqual([row['key'] for row in first['slots']],
-                             ['abc/0', 'abc/1', 'abc/2', 'abc/3', 'def/1', 'def/2', 'def/3', 'def/4'])
+                             ['abc/0', 'abc/1', 'abc/2', 'abc/3'])
             self.assertEqual(first['slots'][1]['serial'], '')
             self.save(first, {'abc/0': 'A', 'abc/2': 'B'})
         restored = HardwareBook(self.settings.effective()['documents']['hardware'])

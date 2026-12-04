@@ -36,6 +36,7 @@ def ha_fixture():
         'states': {entity: {'entity_id': entity, 'state': 'unknown'} for entity in ENTITIES},
         'get_status': 200, 'post_status': 200, 'post_body': [],
         'post_redirect': '', 'drop_ack': False, 'after_post': None,
+        'read_tokens': {TOKEN}, 'control_tokens': {},
     }
     module, events = _protocol_modules()
 
@@ -60,7 +61,7 @@ def ha_fixture():
         def authorized(self, body):
             auth = self.headers.get('Authorization')
             state['requests'].append((self.command, self.path, body, auth))
-            if auth != 'Bearer ' + TOKEN:
+            if auth not in {'Bearer ' + token for token in state['read_tokens']}:
                 self.reply(401)
                 return False
             return True
@@ -84,6 +85,10 @@ def ha_fixture():
                 return
             if self.path not in SERVICES:
                 self.reply(404)
+                return
+            controller_token = state['control_tokens'].get(body.get('entity_id'))
+            if controller_token and self.headers.get('Authorization') != 'Bearer ' + controller_token:
+                self.reply(403)
                 return
             if state['after_post'] is not None:
                 state['after_post']()
@@ -115,7 +120,8 @@ def ha_fixture():
             messages = self.websocket_messages(peer)
             send({'type': 'auth_required'})
             auth = next(messages, None)
-            if auth != {'type': 'auth', 'access_token': TOKEN}:
+            if (not isinstance(auth, dict) or auth.get('type') != 'auth'
+                    or auth.get('access_token') not in state['read_tokens']):
                 if auth is not None:
                     send({'type': 'auth_invalid'})
                 return

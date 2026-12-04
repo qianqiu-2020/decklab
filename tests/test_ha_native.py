@@ -19,7 +19,8 @@ from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.tasks import TaskCancelled, TaskError
 from decklab_core.web_settings import WebSettings
-from ha_fixture import DOWNLOAD, REGISTRY_COMMANDS, RESET, SIBLING_DOWNLOAD, SIBLING_RESET, SIBLING_SLOT, SLOT, TOKEN, ha_fixture
+from ha_fixture import (CONTROLLER, DOWNLOAD, REGISTRY_COMMANDS, RESET, SIBLING_DOWNLOAD, SIBLING_RESET,
+                        SIBLING_SLOT, SLOT, TOKEN, ha_fixture)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +93,34 @@ class NativeHomeAssistantTests(unittest.TestCase):
             self.assertEqual(error.exception.status, 409)
             self.assertEqual(state['requests'], [])
             self.assertEqual(len(state['websocket_messages']), 4)
+
+    def test_readable_entities_require_each_controllers_own_control_permission(self):
+        with ha_fixture() as (origin, state):
+            second, token_b = 'controllerB', 'fixture-controller-b-token'
+            reset_b = 'button.controllerb_board_0_reset'
+            state['read_tokens'].add(token_b)
+            state['control_tokens'] = {RESET: 'fixture-another-control-token', reset_b: token_b}
+            state['devices'].append({'id': second, 'name': 'Fixture controller B'})
+            state['entities'].append({'entity_id': reset_b, 'device_id': second, 'platform': 'esphome'})
+            state['states'][reset_b] = {'entity_id': reset_b, 'state': 'unknown'}
+            config = {SLOT: {'serial': 'TEST-A', 'name': 'Fixture controller A', 'area': '', 'allow_agent': False,
+                             'entities': {'reset': RESET}},
+                      second + '/0': {'serial': 'TEST-B', 'name': 'Fixture controller B', 'area': '', 'allow_agent': False,
+                                      'entities': {'reset': reset_b}}}
+            book = HardwareBook({'home_assistant': {origin: {'controller_tokens': {CONTROLLER: TOKEN, second: token_b},
+                                                            'slots': config}}})
+            outcomes = []
+            with self.assertRaisesRegex(TaskError, 'HTTP 403') as error:
+                book.command('TEST-A', 'reset', 'web').run(lambda: None, outcome=outcomes.append)
+            self.assertEqual(error.exception.status, 403)
+            self.assertNotIn(TOKEN, str(error.exception))
+            self.assertEqual(outcomes, ['issued', 'unknown'])
+            self.assert_control_requests(state, RESET, SWITCH_SERVICE)
+            self.assertEqual(book.command('TEST-B', 'reset', 'web').run(lambda: None)['control_result'], 'acknowledged')
+            self.assertEqual(state['requests'][2:], [
+                ('GET', '/api/states/' + reset_b, None, 'Bearer ' + token_b),
+                ('POST', BUTTON_SERVICE, {'entity_id': reset_b}, 'Bearer ' + token_b),
+            ])
 
     def test_native_rejects_invalid_origin_and_unbound_routes_before_network(self):
         with ha_fixture() as (origin, state):
@@ -214,7 +243,7 @@ class NativeHomeAssistantTests(unittest.TestCase):
             manager.resolve = lambda key: device if key == device.key else None
             before = slots.execute({})['bindings']
             scan = slots.execute({'action': 'discover', 'revision': slots.execute({})['revision'],
-                                  'origin': origin, 'token': TOKEN})
+                                  'origin': origin, 'token': TOKEN, 'controller': CONTROLLER})
             action = dict(action='identify-slot', revision=scan['revision'], scan=scan['scan'], slot=SLOT,
                           request_id='ha-native-onboarding-01', key=device.key, connection_id=device.connection_id)
             old, unrelated, attached = (

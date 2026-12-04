@@ -11,13 +11,19 @@ from .tasks import TaskError
 _HTTP_STATUS = 19
 
 
+def http_error(status):
+    if status in (401, 403):
+        return TaskError(f'Home Assistant 拒绝请求（HTTP {status}），请检查该控制器的令牌和权限', 403)
+    return TaskError('Home Assistant 返回 HTTP %d' % status, 502)
+
+
 def _require_frame(channel, data, expected):
     if channel == expected and not data:
         return
     if channel == _CONTROL_CONFLICT and not data:
         raise TaskError('槽位实体不可用，请检查控制器连接', 409)
     if channel == _HTTP_STATUS and len(data) == 3 and data.isdigit():
-        raise TaskError('Home Assistant 返回 HTTP %d' % int(data), 502)
+        raise http_error(int(data))
     if channel == _ERROR and data == b'invalid-receipt':
         raise TaskError('Home Assistant 回执无效', 502)
     raise TaskError('Home Assistant 连接失败或回执无效', 502)

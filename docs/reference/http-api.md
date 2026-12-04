@@ -225,6 +225,18 @@ The Linux updater holds a short-lived installation lease over the private collec
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
 | GET `/api/diagnostics` | Sanitized platform diagnostic summary; unavailable to single-board grants |
 
+`/api/control-slots` lists saved controller IDs with their `origin`, `name`,
+`area` and `credential_saved`. A `discover` request with `origin` and a
+new `token` can preview controller IDs without returning a writable `scan`.
+Send the chosen `controller` ID with `origin` and the same token to get a
+reviewable slot scan. An already saved controller can be scanned without a
+token in the request. A scoped `save` or `identify-slot` only accepts slots
+under the controller recorded by that scan. `save` accepts an empty `changes`
+object to store the controller credential without binding a board. Home
+Assistant checks control permission when the selected action is sent. The
+registry lists controller and entity metadata visible to the credentials used
+for discovery.
+
 Session packets contain `off`, `alive` and `data_b64`. Decode bytes incrementally
 for split UTF-8 characters. `off` is the position after returned bytes; if
 `off - decoded_length` exceeds the requested cursor, output was evicted from
