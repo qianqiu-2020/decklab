@@ -1693,16 +1693,21 @@ const deckLabFlashStreamSource = (function (browser) {
     function firmwareURL(value) {
         return validURL(value) && /\/Debian-[0-9]+-Firmware-K[13](?=[.-])/i.test(new URL(value).pathname);
     }
+    const emptyDraft = () => ({ url: '', system: true, nor: false, verify: false });
     function DraftControls(props) {
-        return h(Fragment, null, h('div', { class: 'fl-discovery' }, h('label', { class: 'ft-field' }, '镜像包 URL', h('input', { id: 'fl-fast-url', type: 'url', spellcheck: false,
-            placeholder: 'https://…/Debian-13-GNOME-K3-….tar.gz', disabled: props.locked, onInput: props.inputURL, onChange: props.inputURL })), h('button', { id: 'fl-fast-store', type: 'button', disabled: props.locked || !props.catalogue, onClick: props.pick }, '镜像商店')), h('div', { class: 'ft-actions', role: 'group', 'aria-label': '写入介质' }, h('label', { class: 'ft-check' }, h('input', { id: 'fl-fast-system', type: 'checkbox', disabled: props.locked,
-            onInput: props.change, onChange: props.change }), h('span', { id: 'fl-fast-system-label' }, props.extended ? '系统盘和启动区' : '系统盘')), h('label', { id: 'fl-fast-nor-field', class: 'ft-check', hidden: !props.extended && !props.nor }, h('input', { id: 'fl-fast-nor', type: 'checkbox', disabled: props.locked || !props.extended && !props.nor,
-            onInput: props.change, onChange: props.change }), 'NOR 启动固件')), h('p', { id: 'fl-fast-media-hint', class: 'fl-hint', role: 'status' }, props.hint), h('label', { id: 'fl-fast-checksum-field', class: 'ft-check', hidden: !props.extended && !props.verify }, h('input', { id: 'fl-fast-verify-archive', type: 'checkbox', disabled: props.locked || !props.extended && !props.verify,
-            onInput: props.change, onChange: props.change }), '核对镜像源的整包摘要（写入后完成校验）'));
+        const { draft, locked, extended } = props;
+        const inputURL = (event) => props.changeURL(event.currentTarget.value);
+        const checkbox = (field, id, hidden = false) => {
+            const change = (event) => props.changeCheck(field, event.currentTarget.checked);
+            return h('input', { id, type: 'checkbox', checked: draft[field], disabled: locked || hidden, onInput: change, onChange: change });
+        };
+        const hideNOR = !extended && !draft.nor, hideVerify = !extended && !draft.verify;
+        return h(Fragment, null, h('div', { class: 'fl-discovery' }, h('label', { class: 'ft-field' }, '镜像包 URL', h('input', { id: 'fl-fast-url', type: 'url', value: draft.url, spellcheck: false,
+            placeholder: 'https://…/Debian-13-GNOME-K3-….tar.gz', disabled: locked, onInput: inputURL, onChange: inputURL })), h('button', { id: 'fl-fast-store', type: 'button', disabled: locked || !props.catalogue, onClick: props.pick }, '镜像商店')), h('div', { class: 'ft-actions', role: 'group', 'aria-label': '写入介质' }, h('label', { class: 'ft-check' }, checkbox('system', 'fl-fast-system'), h('span', { id: 'fl-fast-system-label' }, extended ? '系统盘和启动区' : '系统盘')), h('label', { id: 'fl-fast-nor-field', class: 'ft-check', hidden: hideNOR }, checkbox('nor', 'fl-fast-nor', hideNOR), 'NOR 启动固件')), h('p', { id: 'fl-fast-media-hint', class: 'fl-hint', role: 'status' }, props.hint), h('label', { id: 'fl-fast-checksum-field', class: 'ft-check', hidden: hideVerify }, checkbox('verify', 'fl-fast-verify-archive', hideVerify), '核对镜像源的整包摘要（写入后完成校验）'));
     }
     function mountStreamSource(options) {
-        const $ = options.byId, host = $('fl-fast');
-        const field = (id) => $(id);
+        const host = options.byId('fl-fast');
+        let draft = emptyDraft(), view;
         let previousURL = '', previousFirmware = false, selectedFirmwareURL = '';
         let painted = null;
         function supports(value) {
@@ -1710,11 +1715,11 @@ const deckLabFlashStreamSource = (function (browser) {
         }
         function values() {
             const media = [];
-            if (field('fl-fast-system').checked)
+            if (draft.system)
                 media.push('system');
-            if (field('fl-fast-nor').checked)
+            if (draft.nor)
                 media.push('nor');
-            return { url: field('fl-fast-url').value.trim(), media, verify_archive: field('fl-fast-verify-archive').checked };
+            return { url: draft.url.trim(), media, verify_archive: draft.verify };
         }
         function limitation(diskSupported, draft = values()) {
             if (options.extended())
@@ -1723,71 +1728,78 @@ const deckLabFlashStreamSource = (function (browser) {
                 return archiveHint;
             return diskSupported ? '' : '当前刷机工具不支持所选磁盘槽位，请重新选择。';
         }
-        function mediaDefaults() {
-            const url = field('fl-fast-url').value.trim();
+        function setURL(value) {
+            draft = { ...draft, url: value };
+            const url = value.trim();
             if (url === previousURL || !validURL(url))
                 return;
             const firmware = firmwareURL(url) || selectedFirmwareURL === url;
-            if (options.extended() && (firmware || previousFirmware)) {
-                field('fl-fast-system').checked = !firmware;
-                field('fl-fast-nor').checked = firmware;
-            }
+            if (options.extended() && (firmware || previousFirmware))
+                draft = { ...draft, system: !firmware, nor: firmware };
             previousURL = url;
             previousFirmware = firmware;
         }
-        function inputURL() { mediaDefaults(); options.change(); }
+        function changeURL(value) {
+            if (view?.locked || value === draft.url)
+                return;
+            setURL(value);
+            options.change();
+        }
+        function changeCheck(field, value) {
+            if (view?.locked || (field !== 'system' && !options.extended() && !draft[field]) || value === draft[field])
+                return;
+            draft = { ...draft, [field]: value };
+            options.change();
+        }
         function pick() {
-            if (!options.openStore || $('fl-fast-store').disabled)
+            if (!options.openStore || view?.locked)
                 return;
             const scope = options.pickScope();
             if (!scope)
                 return;
             options.openStore(item => {
-                if (!scope.current() || $('fl-fast-store').disabled)
+                if (!scope.current() || view?.locked)
                     throw new Error(tr('当前设备或任务状态已变化，请重新选择。'));
                 if (!item.url || !supports(item.url) || item.norFirmware && !options.extended())
                     throw new Error(tr('请选择支持 URL 极速刷机的镜像包。'));
                 selectedFirmwareURL = item.norFirmware ? item.url : '';
                 if (item.norFirmware) {
-                    field('fl-fast-system').checked = false;
-                    field('fl-fast-nor').checked = true;
+                    draft = { ...draft, system: false, nor: true };
                     previousFirmware = true;
                 }
-                field('fl-fast-url').value = item.url;
-                inputURL();
+                setURL(item.url);
+                options.change();
             }, { streamURL: supports, streamFirmware: options.extended(), chip: scope.chip === 'k1' || scope.chip === 'k3' ? scope.chip : undefined });
         }
-        function show(view) {
-            const extended = options.extended(), draft = values(), reason = limitation(view.diskSupported, draft);
+        function show(next) {
+            view = next;
+            const extended = options.extended(), current = values(), reason = limitation(next.diskSupported, current);
             const hint = extended ? '系统盘和 NOR 都从当前 URL 的包读取分区表与载荷。可用固件包单刷 NOR，或用混合包同时写入两种介质。'
-                : reason || (view.chipKnown ? '当前刷机工具支持从 TAR 包写入系统盘。' : '选择目标板后可查看支持的镜像和写入介质。');
-            const nor = draft.media.includes('nor');
-            if (!painted || painted.locked !== view.locked || painted.extended !== extended || painted.hint !== hint
-                || painted.nor !== nor || painted.verify !== draft.verify_archive) {
-                painted = { locked: view.locked, extended, catalogue: !!options.openStore, hint, verify: draft.verify_archive,
-                    nor, change: options.change, inputURL, pick };
+                : reason || (next.chipKnown ? '当前刷机工具支持从 TAR 包写入系统盘。' : '选择目标板后可查看支持的镜像和写入介质。');
+            if (!painted || painted.draft !== draft || painted.locked !== next.locked || painted.extended !== extended || painted.hint !== hint) {
+                painted = { draft, locked: next.locked, extended, catalogue: !!options.openStore, hint, changeCheck, changeURL, pick };
                 render(h(DraftControls, painted), host);
             }
-            return { system: draft.media.includes('system'), ready: draft.media.length > 0 && validURL(draft.url) && !reason };
+            return { system: draft.system, ready: current.media.length > 0 && validURL(current.url) && !reason };
         }
         function reset() {
             previousURL = selectedFirmwareURL = '';
             previousFirmware = false;
-            field('fl-fast-url').value = '';
-            field('fl-fast-system').checked = true;
-            field('fl-fast-nor').checked = field('fl-fast-verify-archive').checked = false;
+            draft = emptyDraft();
+            if (view)
+                show(view);
         }
         function restoreURL(url) {
-            if (!field('fl-fast-url').value && validURL(url)) {
-                field('fl-fast-url').value = url;
-                mediaDefaults();
+            if (!draft.url && validURL(url)) {
+                setURL(url);
+                if (view)
+                    show(view);
             }
         }
         function restorePreparation(source) {
-            field('fl-fast-url').value = source.source_url;
-            field('fl-fast-system').checked = source.media.includes('system');
-            field('fl-fast-nor').checked = source.media.includes('nor');
-            field('fl-fast-verify-archive').checked = source.verify_archive;
+            draft = { url: source.source_url, system: source.media.includes('system'), nor: source.media.includes('nor'), verify: source.verify_archive };
+            if (view)
+                show(view);
         }
         return { show, reset, restoreURL, restorePreparation, values, limitation, validURL };
     }

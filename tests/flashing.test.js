@@ -3401,7 +3401,7 @@ async function openWithoutUSB(h, operation, initialCapabilities = capabilities) 
   assert.equal(h.requests.some(r => r.url === '/api/flash-target' || r.payload), false);
 }
 
-test('baseline helper streams system TAR, blocks unsupported intents and keeps their original selection', async () => {
+test('baseline helper streams system TAR and rejects unsupported selections', async () => {
   const h = harness(), target = {...scopedUSB,chip:'k1',stream_flash_extended:false,eeprom_identity_supported:false};
   h.api.open(target,null,false,'fast'); h.take('/api/tasks').resolve({tasks:[]}); await drain();
   const legacy = {...usbCapabilities,chip:'k1',stream_flash_extended:false,eeprom_identity_supported:false};
@@ -3423,8 +3423,7 @@ test('baseline helper streams system TAR, blocks unsupported intents and keeps t
   assert.equal(h.get('fl-fast-nor-field').hidden,true);
   url.value = 'https://images.example/os.tgz'; url.emit('change');
   const verify = h.get('fl-fast-verify-archive'); verify.checked = true; verify.emit('change');
-  assert.equal(start.disabled,true); assert.equal(h.get('fl-fast-checksum-field').hidden,false);
-  verify.checked = false; verify.emit('change');
+  assert.equal(start.disabled,false); assert.equal(h.get('fl-fast-checksum-field').hidden,true);
   const disk = h.get('fl-fast-storage'); disk.value = 'usb:0'; disk.emit('change');
   assert.equal(start.disabled,true);
   assert.equal(h.requests.length,0);
@@ -3433,6 +3432,23 @@ test('baseline helper streams system TAR, blocks unsupported intents and keeps t
   const stream = h.take('/api/flash-stream');
   assert.equal(stream.payload.url,url.value); assert.equal(stream.payload.system_storage,'auto');
   assert.deepEqual(stream.payload.media,['system']); assert.equal(stream.payload.verify_archive,false);
+});
+
+test('fast flash submits only the last URL and media entered in the draft', async () => {
+  const h = harness();
+  h.api.open(scopedUSB,null,false,'fast'); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:scopedUSB,capabilities:usbCapabilities}); await drain();
+  const url = h.get('fl-fast-url'), nor = h.get('fl-fast-nor'), digest = h.get('fl-fast-verify-archive');
+  const selected = 'https://images.example/selected.tar.gz';
+  url.value = selected; url.emit('input');
+  digest.checked = true; digest.emit('change');
+  assert.equal(h.get('fl-fast-start').disabled,false);
+  url.value = 'https://images.example/other.tar.gz'; nor.checked = true; digest.checked = false;
+  h.get('fl-fast-start').click();
+  const request = h.take('/api/flash-stream');
+  assert.equal(request.payload.url,selected);
+  assert.deepEqual(request.payload.media,['system']);
+  assert.equal(request.payload.verify_archive,true);
 });
 
 test('unadvertised EEPROM actions stay disabled while a baseline K3 can select its USB disk', async () => {
@@ -3634,18 +3650,18 @@ test('device fast flash enters download and submits exactly one stream with one 
   assert.equal(h.requests.some(r => r.payload),false);
 });
 
-test('an image changed during USB target preparation requires a fresh submission for that image', async () => {
+test('the locked image draft stays bound throughout USB target preparation', async () => {
   const h = harness(); await openWithoutUSB(h, 'fast');
-  const url = h.get('fl-fast-url'), start = h.get('fl-fast-start');
-  url.value = 'https://images.example/first.tar.gz'; url.emit('input');
+  const url = h.get('fl-fast-url');
+  const selected = 'https://images.example/first.tar.gz';
+  url.value = selected; url.emit('input');
   const preparing = confirmDownload(h, 'fl-fast-start');
+  assert.equal(url.disabled,true);
   url.value = 'https://images.example/replacement.tar.gz'; url.emit('input');
   await preparing;
+  assert.equal(h.take('/api/flash-stream').payload.url,selected);
+  assert.equal(url.value,selected);
   assert.equal(h.requests.some(r => r.url === '/api/flash-stream'),false);
-  assert.match(h.get('fl-status').textContent,/重新选择/);
-  assert.equal(start.disabled,false);
-  start.click();
-  assert.equal(h.take('/api/flash-stream').payload.url,url.value);
 });
 
 test('a USB helper with fewer capabilities retains the requested checksum and never substitutes a write', async () => {
@@ -3682,7 +3698,7 @@ test('a new ZIP can request the published archive checksum and offers ordinary f
   const h = harness(new Map()); await openWithoutUSB(h, 'fast');
   const url = 'https://images.example/Buildroot-next.zip';
   h.get('fl-fast-url').value = url; h.get('fl-fast-url').emit('input');
-  h.get('fl-fast-verify-archive').checked = true;
+  h.get('fl-fast-verify-archive').checked = true; h.get('fl-fast-verify-archive').emit('change');
   await confirmDownload(h, 'fl-fast-start');
   const start = h.take('/api/flash-stream');
   assert.equal(start.payload.url, url);
@@ -4041,7 +4057,7 @@ test('first-use fast flash offers binding and lets an unpaired BootROM be select
   h.take('/api/hardware').resolve({actions:[]}); await drain();
   assert.equal(h.get('fl-fast-bind').hidden,false);
   h.get('fl-fast-bind').click(); assert.deepEqual(bindings,[controlledBoard.serial]);
-  h.get('fl-fast-url').value='https://images.example/os.tar.gz';
+  h.get('fl-fast-url').value='https://images.example/os.tar.gz';h.get('fl-fast-url').emit('input');
   h.api.refreshUSB();
   const unpaired = {...scopedUSB,serial:'',console_link:{state:'paired'}};
   h.take('/api/flash-discover').resolve({targets:[unpaired,otherUSB]}); await drain();
@@ -4205,12 +4221,14 @@ test('fast flash explains a standard preparation hold and resumes only the origi
     flash:{operation:'nor-workspace', write_result:'not-started',
       selection_deadline:Date.now()/1000+600,
       inspection:{layout_digest:'read-only-layout', storages:[]}}};
-  h.api.open(target, null, false, 'fast');
+  h.api.open(null, null, true, 'fast');
+  h.take('/api/flash-discover').resolve({targets:[otherUSB,target]}); await drain();
+  const url = 'https://images.example/os.zip';
+  h.get('fl-fast-url').value = url; h.get('fl-fast-url').emit('input');
+  h.get('fl-device').value = target.target_id; h.get('fl-device').emit('change');
   h.take('/api/tasks').resolve({tasks:[preparation]}); await drain();
   h.take('/api/flash-events').resolve({events:[]});
   h.take('/api/flash-capabilities').resolve(usbCapabilities); await drain();
-  const url = 'https://images.example/os.zip';
-  h.get('fl-fast-url').value = url;
   assert.match(h.get('fl-task-id').textContent,/等待确认.*ordinary-preparation/);
   assert.match(h.get('fl-task-status').textContent,/等待普通刷机确认.*结束准备/);
   assert.equal(h.get('fl-select').hidden,true);
