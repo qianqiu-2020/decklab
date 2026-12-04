@@ -463,7 +463,8 @@
         const revision = ++state.revision;
         const current = () => replay.open && playback === state && state.revision === revision;
         const frameId = group.id;
-        const wanted = new Set(groups.slice(index, index + 4).map(({ id }) => id));
+        const firstCachedIndex = Math.max(0, index - 1);
+        const wanted = new Set(groups.slice(firstCachedIndex, firstCachedIndex + 4).map(({ id }) => id));
         for (const [id, entry] of state.images) {
             if (wanted.has(id))
                 continue;

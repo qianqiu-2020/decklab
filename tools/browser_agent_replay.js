@@ -117,6 +117,12 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
         [...canvas.getContext('2d').getImageData(10,10,1,1).data],document.activeElement === agentReplayFixture.slider];
     }),[true,400,240,[48,96,69,255],true]);
 
+    await click(player('previous'));
+    await shown(player('position'),'1 / 3');
+    assert.equal(await inPage(() => agentReplayFixture.frames.filter(entry => entry.query.frame_id === 'fixture-a').length),
+      1, 'stepping back uses the original frame already decoded');
+    await click(player('next'));
+    await shown(player('position'),'2 / 3');
     await click(player('next'));
     await shown(player('placeholder'),'无法读取此帧截图 · 显示上一帧');
     await shown(player('position'),'3 / 3');
@@ -157,6 +163,7 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
       document.querySelector('#device-agent-replay-image').width,agentReplayFixture.started]),[false,0,[]]);
 
     return {originalPixels:true, exactMarkerCoordinates:true, retainedPreviousFrame:true, pendingFramesPrefetched:true,
+      previousFrameCached:true,
       groupedReceipts:true, keyboardFocusPreserved:true, playbackRestartsAndStops:true, chatAndCaseScopes:true, closeCancelsReads:true};
   } finally {
     await evaluate('window.fetch = agentReplayFixture.original');
