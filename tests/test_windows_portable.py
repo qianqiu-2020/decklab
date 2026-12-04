@@ -269,6 +269,26 @@ class WindowsPortableTests(unittest.TestCase):
             retained, = manager.close()
             self.assertEqual({key: retained[key] for key in ('by_path', 'dev', 'serial', 'identity')},
                              {'by_path': 'usb-1-4.2-UART', 'dev': 'COM7', 'serial': 'SN1', 'identity': [1, 2, 3]})
+            self.assertEqual(manager.close(), [retained])
+
+    def test_console_close_refuses_superseded_handoff(self):
+        for changed in ('connection_id', 'identity', 'serial', 'device'):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as root, \
+                    mock.patch.object(device_module, 'LOG_ROOT', root):
+                manager = windows_manager.WindowsManager()
+                record = {'serial': 'SN1', 'label': 'board-one', 'info': {}, 'first_seen': 0,
+                          'last_seen': 0, 'last_path': 'usb-1-4.2-UART', 'last_dev': 'COM7'}
+                device = device_module.Device('usb-1-4.2-UART', 'COM7', manager, record)
+                device.identity, device.present = (1, 2, 3), True
+                manager.devices[device.by_path] = device
+                manager.release_ports(0)
+                if changed == 'device':
+                    manager.devices[device.by_path] = device_module.Device(device.by_path, 'COM7', manager, record)
+                elif changed == 'serial':
+                    device.detach_identity()
+                else:
+                    setattr(device, changed, 'new-connection' if changed == 'connection_id' else (3, 2, 1))
+                self.assertEqual(manager.close(), [])
 
     def test_stuck_reader_is_closed_directly_after_the_budget(self):
         manager = windows_manager.WindowsManager()

@@ -80,7 +80,10 @@ class WindowsManager(Manager):
             if self._console_handoff is None:
                 # COM readers mark their devices absent as soon as cancellation
                 # completes, before normal shutdown publishes the handoff.
-                self._console_handoff = super()._handoff_entries()
+                self._console_handoff = [
+                    (entry['device'].connection_id, entry) for entry in super()._handoff_entries()
+                    if not entry['device'].stop.is_set()
+                ]
             views = [self._board_view(board) for board in self.boards.values()]
             devices = list({id(d): d for d in list(self.devices.values()) + views}.values())
         for device in devices:
@@ -114,9 +117,17 @@ class WindowsManager(Manager):
         return released
 
     def _handoff_entries(self):
-        if self._console_handoff is not None:
-            return self._console_handoff
-        return super()._handoff_entries()
+        if self._console_handoff is None:
+            return super()._handoff_entries()
+        entries = []
+        for connection_id, entry in self._console_handoff:
+            device = entry['device']
+            if (self.devices.get(entry['by_path']) is device and device.connection_id == connection_id
+                    and device.serial == entry['serial'] and device.dev == entry['dev']
+                    and device.identity == tuple(entry['identity'])
+                    and self.armed_paths.get(device.by_path, 0) < time.monotonic()):
+                entries.append(dict(entry))
+        return entries
 
     @staticmethod
     def _close_reader(device):

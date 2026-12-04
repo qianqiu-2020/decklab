@@ -564,6 +564,8 @@ class Manager:
             from .flash_discovery import FlashDiscovery
             discovery = getattr(self, 'flash_discovery', None) or FlashDiscovery(self, None, ())
             with discovery.lock, self.lock, self.store.lock:
+                if self.stopping.is_set():
+                    raise IdentityError('采集器正在关闭，请重新打开后准备换板')
                 if not device.serial or not device.present:
                     raise IdentityError('只有已识别且在线的设备可以进入换板识别模式')
                 old_serial, old_record = device.serial, device.record
@@ -605,6 +607,8 @@ class Manager:
         try:
             discovery = getattr(self, 'flash_discovery', None)
             with (discovery.lock if discovery else nullcontext()), self.lock, self.control_slots.lock:
+                if self.stopping.is_set():
+                    raise TaskError('采集器正在关闭，请重新打开后准备换板', 409)
                 board = self.boards.get(serial)
                 if (board is None or board.connection is not device or not device.present or device.stop.is_set()
                         or device.serial != serial or device.connection_id != connection_id
