@@ -855,8 +855,11 @@ most 6 MiB of aggregate Base64 data for those observations. Each input trace
 includes the associated `frame_id` and action. Named keys and key combinations
 can appear in receipts. Typed text and individual printable keys are omitted.
 All evidence inherits the authorization of the same board and execution lease.
-The collector's `/api/desktop/reserved-close` is internal to the broker and
-allows cleanup of that round's session even when the board disconnects.
+The broker uses the private collector routes `/api/desktop/reserved-open`,
+`/api/desktop/reserved-frame`, `/api/desktop/reserved-input`, and
+`/api/desktop/reserved-close` for the original round's session. The close
+route can clean up that session after a board disconnects. These routes are
+accessible only through the private collector connection.
 
 The MCP tools `diagnose_board` and `run_board_visual_test` use these routes.
 They need the current `connection_id` from `list_devices`. For a graphical test,
