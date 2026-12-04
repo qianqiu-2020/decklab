@@ -170,7 +170,7 @@ function harness({owner = false} = {}) {
   bmc.requests[1].reply({...bmcCaps, management:{
     provider:'bmc', reachable:true, identity_verified:true, availability:'offline'}});
   await drain();
-  assert.equal(bmc.get('board-control-management').textContent, 'BMC 可达，板卡身份已核对 · 板卡离线');
+  assert.equal(bmc.get('board-control-management').textContent, 'BMC 可达，管理记录已匹配 · 管理代理离线');
   bmc.get('board-control-close').click();
   bmc.get('b-board-control').click();
   bmc.select({key:'other', serial:'SN-B', connectionId:'BMC-B'});

@@ -53,9 +53,9 @@ const deckLabBoardControl = (function (browser: Window) {
   function BmcObservation({status}: {status: Management}) {
     if (status.reachable === undefined) return h('p', {id:'board-control-management'}, '等待 BMC 观测');
     const controller = !status.reachable ? '未确认 BMC 可达'
-      : status.identity_verified ? 'BMC 可达，板卡身份已核对' : 'BMC 可达，未能核对板卡身份';
-    const availability = status.availability === 'online' ? '板卡在线'
-      : status.availability === 'offline' ? '板卡离线' : '板卡可用性未知';
+      : status.identity_verified ? 'BMC 可达，管理记录已匹配' : 'BMC 可达，未能匹配管理记录';
+    const availability = status.availability === 'online' ? '管理代理在线'
+      : status.availability === 'offline' ? '管理代理离线' : '管理代理状态未知';
     return h('p', {id:'board-control-management'}, h('span', null, controller), ' · ',
       h('span', null, availability), status.checked_at ? h('span', {'data-i18n-ignore':''},
         ' · ' + new Date(status.checked_at * 1000).toLocaleString()) : null);
