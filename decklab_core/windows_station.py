@@ -119,9 +119,10 @@ class _AgentLink(BackendLink):
 
 
 class _LocalStationWeb:
-    def __init__(self, link, agent_link=None):
+    def __init__(self, link, agent_link=None, *, web_updates=False):
         self.link = link
         self.agent_link = agent_link
+        self.web_updates = agent_link is not None and web_updates
 
     def web_update_status(self):
         from .windows_web_update import windows_has_admin_token
@@ -129,7 +130,7 @@ class _LocalStationWeb:
         if windows_has_admin_token():
             return 'administrator-token'
         agent = self.agent_link
-        if agent is not None:
+        if self.web_updates:
             try:
                 health = _request(agent.connection(1), '/healthz', headers={'X-DeckLab-Runner-Token': agent.token})
                 pid = health.get('pid') if isinstance(health, dict) else None
@@ -148,7 +149,7 @@ class _LocalStationWeb:
             return
         server.windows_web_update_status = self.web_update_status
         interactive = updates.interactive_windows_desktop()
-        if not interactive and self.agent_link is None:
+        if not interactive and not self.web_updates:
             return
         install_root = Path(sys.executable).resolve().parent
         update_lock = threading.Lock()
@@ -156,9 +157,9 @@ class _LocalStationWeb:
         def open_installer(version, *, desktop=False, titanx=False, web=False, launch_rollback=None):
             if not interactive and not web:
                 raise updates.UpdateError('请在控制机的 Windows 桌面运行完整安装器')
-            if web and self.agent_link is None:
+            if web and not self.web_updates:
                 raise updates.UpdateError('当前工位未启用独立 Web 更新')
-            if self.agent_link is not None and browser_status(BASE).get('state') in ('downloading', 'installing'):
+            if self.web_updates and browser_status(BASE).get('state') in ('downloading', 'installing'):
                 raise SettingsError('已有更新正在下载或安装', 409)
             if not update_lock.acquire(blocking=False):
                 raise SettingsError('已有更新正在下载或安装', 409)
@@ -207,7 +208,7 @@ class _LocalStationWeb:
 
         server.open_update_installer = open_installer
         server.web_update_only = not interactive
-        if self.agent_link is not None:
+        if self.web_updates:
             def open_web_rollback(version, token):
                 if self.web_update_status() != 'ready':
                     raise updates.UpdateError('当前工位未启用独立 Web 回滚')
@@ -365,6 +366,7 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
     from ssl import DER_cert_to_PEM_cert
 
     packaged = getattr(sys, 'frozen', False)
+    separate_agent = components is not None or (packaged and not options.demo)
     environment = dict(os.environ, DECKLAB_BASE=str(settings.path.parent))
     if options.demo:
         environment.update(DECKLAB_DEMO='1', DECKLAB_HTTPS_PORT='0', DECKLAB_MCP_ENABLED='0')
@@ -387,7 +389,7 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
     trust_root.write_text(DER_cert_to_PEM_cert(ca), encoding='ascii')
     link = BackendLink(backend_url, backend_token, str(trust_root))
     agent_overrides = {}
-    if components:
+    if separate_agent:
         agent_port = _available_port()
         while agent_port in (web_port, backend_port):
             agent_port = _available_port()
@@ -403,7 +405,7 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
               'bind': options.bind, 'web_port': web_port, 'backend_port': backend_port, 'web_compatibility': identity}
     if not options.demo and _remembered_split(base):
         record['preferred_launch'] = 'split'
-    if components:
+    if separate_agent:
         record['agent_port'] = agent_link.port
 
     def write_status(*, required=False, **changes):
@@ -505,7 +507,7 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
         write_status(required=True)
         backend = start_backend()
         write_status(backend_pid=backend.pid)
-        if components:
+        if separate_agent:
             agent = start_agent()
             write_status(agent_pid=agent.pid)
         try:
@@ -517,7 +519,7 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
             web = start_web(current)
         ready = {'state': 'running', 'web_pid': web.pid, 'web_root': str(current),
                  'web_component': component_status(live_assets)}
-        remember = components is not None and not options.demo
+        remember = separate_agent and not options.demo
         if remember:
             # The complete package can use the normal shortcuts after a first
             # successful split start. A failed first attempt keeps the old mode.
@@ -763,14 +765,16 @@ def child_main(argv=None):
     backend_link_keys = {'DECKLAB_BACKEND_URL', 'DECKLAB_BACKEND_TOKEN', 'DECKLAB_BACKEND_CA'}
     agent_link_keys = {'agent_url', 'agent_token'}
     change = document.get('web_update')
-    allowed = {'web': backend_link_keys | {'DECKLAB_STATIC'} | (agent_link_keys if change is not None else set()),
+    if not isinstance(overrides, dict):
+        raise RuntimeError('invalid station launch settings')
+    allowed = {'web': backend_link_keys | {'DECKLAB_STATIC'} | (agent_link_keys if agent_link_keys & overrides.keys() else set()),
                'agent': backend_link_keys | agent_link_keys | {'agent_certificate'},
                'backend': {'DECKLAB_BACKEND_URL', 'DECKLAB_BACKEND_BIND', 'DECKLAB_BACKEND_PORT',
                            'DECKLAB_BACKEND_TOKEN', 'DECKLAB_BACKEND_CERT', 'DECKLAB_BACKEND_KEY'}}
-    if role not in allowed or not isinstance(overrides, dict) or set(overrides) != allowed[role]:
+    if role not in allowed or set(overrides) != allowed[role]:
         raise RuntimeError('invalid station launch settings')
     if change is not None and (role != 'web' or not isinstance(change, dict)
-            or set(change) != {'digest', 'installation', 'cache'}
+            or set(change) != {'digest', 'installation', 'cache'} or not agent_link_keys.issubset(overrides)
             or not all(isinstance(change[key], str) for key in ('installation', 'cache'))):
         raise RuntimeError('invalid Web component selection')
     if role == 'backend':
@@ -804,7 +808,7 @@ def child_main(argv=None):
         # this station generation, independently of saved Web settings.
         os.environ['DECKLAB_STATIC'] = overrides['DECKLAB_STATIC']
         config.STATIC = overrides['DECKLAB_STATIC']
-        station = _LocalStationWeb(link, agent_link)
+        station = _LocalStationWeb(link, agent_link, web_updates=change is not None)
         asset = None
         if change is not None:
             from .windows_web_update import use_web_modules, windows_assets

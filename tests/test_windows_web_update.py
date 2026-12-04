@@ -101,7 +101,7 @@ class WindowsWebUpdateTests(unittest.TestCase):
               patch('decklab_core.updates.install_windows') as full):
             _LocalStationWeb(object()).configure_updates(server)
             self.assertFalse(hasattr(server, 'open_update_installer'))
-            _LocalStationWeb(object(), object()).configure_updates(server)
+            _LocalStationWeb(object(), object(), web_updates=True).configure_updates(server)
             self.assertTrue(server.web_update_only)
             self.assertTrue(callable(server.update_install_status))
             for mode in ({}, {'desktop': True}, {'titanx': True}):
@@ -116,7 +116,7 @@ class WindowsWebUpdateTests(unittest.TestCase):
         server = SimpleNamespace()
         process = Mock()
         process.wait.return_value = 0
-        station = _LocalStationWeb(object(), object())
+        station = _LocalStationWeb(object(), object(), web_updates=True)
         with (patch.object(sys, 'frozen', True, create=True),
               patch('decklab_core.updates.interactive_windows_desktop', return_value=True),
               patch('decklab_core.windows_web_update.launch_browser_update', return_value=process) as launch,
@@ -131,7 +131,7 @@ class WindowsWebUpdateTests(unittest.TestCase):
         from decklab_core.web_settings import SettingsError
 
         server = SimpleNamespace()
-        station = _LocalStationWeb(object(), object())
+        station = _LocalStationWeb(object(), object(), web_updates=True)
         wait_for_release = Event()
         process = Mock()
         process.wait.side_effect = lambda: 0 if wait_for_release.wait(5) else 1
@@ -203,7 +203,8 @@ class WindowsWebUpdateTests(unittest.TestCase):
         from decklab_core.windows_web_update import legacy_web_update_status
 
         agent = Mock(token='runner-fixture')
-        split = _LocalStationWeb(object(), agent)
+        split = _LocalStationWeb(object(), agent, web_updates=True)
+        without_cache = _LocalStationWeb(object(), agent)
         without_agent = _LocalStationWeb(object())
         with (patch.object(sys, 'frozen', True, create=True),
               patch('decklab_core.updates.interactive_windows_desktop', return_value=False),
@@ -211,6 +212,7 @@ class WindowsWebUpdateTests(unittest.TestCase):
               patch('decklab_core.windows_station._request') as request):
             self.assertEqual(legacy_web_update_status(), 'administrator-token')
             self.assertEqual(split.web_update_status(), 'administrator-token')
+            self.assertEqual(without_cache.web_update_status(), 'administrator-token')
             request.assert_not_called()
             admin.return_value = False
             self.assertEqual(legacy_web_update_status(), 'single-process')
@@ -219,6 +221,9 @@ class WindowsWebUpdateTests(unittest.TestCase):
             self.assertEqual(server.windows_web_update_status(), 'split-unavailable')
             self.assertFalse(hasattr(server, 'open_update_installer'))
             self.assertFalse(hasattr(server, 'open_web_rollback'))
+            without_cache.configure_updates(server)
+            self.assertEqual(server.windows_web_update_status(), 'split-unavailable')
+            self.assertFalse(hasattr(server, 'open_update_installer'))
             request.assert_not_called()
             split.configure_updates(server)
             request.return_value = {'pid':42}
@@ -232,6 +237,43 @@ class WindowsWebUpdateTests(unittest.TestCase):
             request.side_effect = OSError('agent disconnected')
             self.assertEqual(server.windows_web_update_status(), 'split-unavailable')
 
+    def test_interactive_split_without_a_web_cache_cannot_launch_web_updates(self):
+        server = SimpleNamespace()
+        station = _LocalStationWeb(object(), object())
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch('decklab_core.updates.interactive_windows_desktop', return_value=True),
+              patch('decklab_core.windows_web_update.launch_browser_update') as launch):
+            station.configure_updates(server)
+            self.assertFalse(server.web_update_only)
+            self.assertFalse(hasattr(server, 'web_rollback_offer'))
+            self.assertFalse(hasattr(server, 'open_web_rollback'))
+            self.assertFalse(hasattr(server, 'update_install_status'))
+            with self.assertRaisesRegex(UpdateError, '未启用独立 Web 更新'):
+                server.open_update_installer('1.19.118', web=True)
+        launch.assert_not_called()
+
+    def test_web_child_on_the_packaged_assets_accepts_a_separate_agent_link(self):
+        from decklab_core import config, windows_station
+
+        overrides = {'DECKLAB_BACKEND_URL': 'https://127.0.0.1:1', 'DECKLAB_BACKEND_TOKEN': 'collector-secret',
+                     'DECKLAB_BACKEND_CA': 'fixture-ca', 'DECKLAB_STATIC': str(ROOT),
+                     'agent_url': 'https://127.0.0.1:2', 'agent_token': 'agent-secret'}
+        document = dict(environment=overrides, private_state='fixture-private')
+        stdin = SimpleNamespace(buffer=BytesIO(json.dumps(document).encode() + b'\n'))
+        with (patch.object(sys, 'stdin', stdin), patch.object(sys, 'argv', ['station-child']),
+              patch.dict(os.environ, {}, clear=False), patch.object(config, 'STATIC', str(ROOT)),
+              patch.object(windows_station, 'BackendLink') as collector,
+              patch.object(windows_station, '_AgentLink') as agent,
+              patch('decklab_core.windows_web_update.windows_assets') as cache,
+              patch('decklab_core.control_server.main') as control):
+            windows_station.child_main(['web'])
+        cache.assert_not_called()
+        station = control.call_args.kwargs['local_station']
+        self.assertIs(station.link, collector.return_value)
+        self.assertIs(station.agent_link, agent.return_value)
+        self.assertFalse(station.web_updates)
+        self.assertFalse(control.call_args.kwargs['web_runtime_supported'])
+
     def test_installed_station_refuses_manual_assets_when_web_components_are_unavailable(self):
         from decklab_core import windows_station
 
@@ -244,9 +286,10 @@ class WindowsWebUpdateTests(unittest.TestCase):
             (staged / 'index.html').write_text('<p>Unverified fixture</p>')
             (staged / 'static' / 'app.js').touch()
             options = Namespace(demo=None, bind='127.0.0.1', port=0, no_browser=True)
-            backend, web = Mock(pid=101), Mock(pid=102)
+            backend, web, agent = Mock(pid=101), Mock(pid=102), Mock(pid=103)
             backend.poll.side_effect = (None, KeyboardInterrupt())
             web.poll.return_value = None
+            agent.poll.return_value = None
             titanx = Mock()
             titanx.tick.return_value = 'inactive'
             records = []
@@ -263,13 +306,15 @@ class WindowsWebUpdateTests(unittest.TestCase):
                   patch.dict(os.environ, {'DECKLAB_STATIC': str(ROOT)}),
                   patch('decklab_core.titanx_windows.StationTitanX', return_value=titanx),
                   patch.object(windows_station, '_write_record', side_effect=write),
-                  patch.object(windows_station, '_start', side_effect=(backend, web)) as start,
+                  patch.object(windows_station, '_start', side_effect=(backend, agent, web)) as start,
                   patch.object(windows_station, '_ready'),
                   patch.object(windows_station, '_stop') as stop,
                   patch.object(windows_station.time, 'sleep')):
                 windows_station._run_station(options, [], windows_station._settings(base), runtime, base)
-                self.assertEqual([call.args[1] for call in start.call_args_list], ['backend', 'web'])
-                self.assertEqual(stop.call_args_list, [call(web), call(None), call(backend)])
+                self.assertEqual([call.args[1] for call in start.call_args_list], ['backend', 'agent', 'web'])
+                self.assertIn('agent_url', start.call_args_list[-1].args[3])
+                self.assertIsNone(start.call_args_list[-1].kwargs['web_update'])
+                self.assertEqual(stop.call_args_list, [call(web), call(agent), call(backend)])
                 with patch.object(windows_station, '_reload') as reload, redirect_stderr(StringIO()):
                     with self.assertRaises(SystemExit) as rejected:
                         windows_station.reload_main([str(staged)])
@@ -278,6 +323,9 @@ class WindowsWebUpdateTests(unittest.TestCase):
             rejected = next(row for row in records if row.get('reload_result') == 'failed')
             self.assertEqual((rejected['backend_pid'], rejected['web_pid']), (101, 102))
             self.assertEqual(rejected['web_root'], str(ROOT))
+            self.assertEqual(rejected['agent_pid'], 103)
+            self.assertIsNone(rejected['web_compatibility'])
+            self.assertEqual(rejected['preferred_launch'], 'split')
 
     def prepare(self, parent):
         installation = parent / 'installed'
