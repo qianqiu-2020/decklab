@@ -170,6 +170,21 @@ func validateSerialRescueRecovery(t *testing.T, conn *sql.Conn, id string, req b
 	ctx := t.Context()
 	_, err := mutateBoardLease(ctx, conn, access)
 	checkDesktopFailure(t, err, 423)
+	// The durable hold is still authoritative at the physical path when
+	// an older rescue task loses its dispatch details.
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM flash_details WHERE task_id=?", id); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	err = checkPendingSlotUART(ctx, tx, strings.Repeat("c", 24), "", req.SerialRescue.Path)
+	if rollbackErr := tx.Rollback(); rollbackErr != nil {
+		t.Fatal(rollbackErr)
+	}
+	checkDesktopFailure(t, err, 423)
 	paths, err := readBoardDirectory(ctx, conn, boardDirectoryRequest{Action: "serial-rescue-blocked"})
 	if err != nil || paths.Paths == nil || !slices.Equal(*paths.Paths, []string{req.SerialRescue.Path}) {
 		t.Fatalf("retained blocked paths: %+v, %v", paths, err)

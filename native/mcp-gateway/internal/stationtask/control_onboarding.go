@@ -104,8 +104,9 @@ func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID, u
 	var held bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_resource_holds h
 		WHERE (h.resource=? OR h.resource=? AND EXISTS(
-			SELECT 1 FROM tasks owner JOIN flash_details d ON d.task_id=owner.id WHERE owner.id=h.task_id AND
-				(owner.kind=? OR owner.kind=? AND json_type(d.document,'$.identify_attachment.boot_marker')='text')))
+			SELECT 1 FROM tasks owner WHERE owner.id=h.task_id AND
+				(owner.kind=? OR owner.kind=? AND EXISTS(SELECT 1 FROM flash_details d
+					WHERE d.task_id=owner.id AND json_type(d.document,'$.identify_attachment.boot_marker')='text'))))
 		AND NOT (h.task_id=? AND h.state='active' AND EXISTS(
 			SELECT 1 FROM tasks t JOIN flash_details d ON d.task_id=t.id
 			WHERE t.id=h.task_id AND t.state='running' AND
