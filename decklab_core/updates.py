@@ -538,6 +538,16 @@ def install_windows(package, *, install_dir=None, language='en', launch_context=
         raise
 
 
+def _print_update_message(message, *, file=None, fallback=None):
+    # Frozen Windows commands inherit the legacy locale when redirected.
+    try:
+        print(message, file=file)
+    except UnicodeEncodeError:
+        if fallback is None:
+            fallback = message.encode('ascii', errors='backslashreplace').decode('ascii')
+        print(fallback, file=file)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version', nargs='?', help='install this exact version, or omit to check')
@@ -590,17 +600,18 @@ def main(argv=None):
             if args.titanx_archive:
                 from .titanx_component import install_archive
                 install_archive(archive, installation_root(), version=__version__, sha256=args.sha256.lower())
-                print('TitanX 组件已安装')
+                message, fallback = 'TitanX 组件已安装', 'TitanX component installed'
             else:
                 from .desktop_component import install_windows_archive
                 edition = 'internal' if packaged_update_base() else 'community'
                 install_windows_archive(archive, installation_root(), version=__version__,
                                         edition=edition, sha256=args.sha256.lower())
-                print('桌面组件已安装')
-            return 0
+                message, fallback = '桌面组件已安装', 'Desktop component installed'
         except (OSError, KeyError, ValueError, BadZipFile) as error:
-            print(f'DeckLab: {error}', file=sys.stderr)
+            _print_update_message(f'DeckLab: {error}', file=sys.stderr)
             return 1
+        _print_update_message(message, fallback=fallback)
+        return 0
     try:
         result = check_update()
         if args.version is None:

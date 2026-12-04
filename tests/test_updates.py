@@ -179,6 +179,27 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(updates.main(['1.19.1']), 1)
             install.assert_not_called()
 
+    def test_offline_windows_component_receipts_survive_redirected_legacy_output(self):
+        args = ['--desktop-archive', 'desktop.zip', '--sha256', 'a' * 64]
+        with io.TextIOWrapper(io.BytesIO(), encoding='cp1252') as stdout, \
+                io.TextIOWrapper(io.BytesIO(), encoding='cp1252') as stderr, \
+                patch('sys.stdout', stdout), patch('sys.stderr', stderr), \
+                patch.object(updates, 'platform_name', return_value='windows'), \
+                patch.object(updates, 'installation_root', return_value=Path('DeckLab')), \
+                patch.object(updates, 'packaged_update_base', return_value=''), \
+                patch('decklab_core.desktop_component.install_windows_archive') as install:
+            self.assertEqual(updates.main(args), 0)
+            install.assert_called_once_with(Path('desktop.zip'), Path('DeckLab'), version=updates.__version__,
+                                            edition='community', sha256='a' * 64)
+            stdout.flush()
+            self.assertEqual(stdout.buffer.getvalue(), b'Desktop component installed\n')
+            self.assertEqual(stderr.buffer.getvalue(), b'')
+
+            install.side_effect = OSError('Cannot read 镜像.zip')
+            self.assertEqual(updates.main(args), 1)
+            stderr.flush()
+            self.assertEqual(stderr.buffer.getvalue(), b'DeckLab: Cannot read \\u955c\\u50cf.zip\n')
+
     def test_windows_auto_update_checks_again_after_download_and_installs_in_current_directory(self):
         package = {'name': 'decklab-1.20.0-windows-x64-setup.exe'}
         with tempfile.TemporaryDirectory() as folder:
