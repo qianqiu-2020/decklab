@@ -10,7 +10,7 @@ function fixture() {
   const fast = {target_id:'usb-fast', target_generation:'generation-b', label:'Fixture B',
     chip:'k3', serial:'FIXTURE-B', mode:'loader', usb:{port_path:[2,4]}, usb_link_speed:4, present:true};
   const targets = [slow, fast], enumerations = [], probes = [];
-  let pending = null;
+  let pending = null, nextTarget = null;
   function serve(req, res, url, json) {
     if (req.method === 'GET' && url.pathname === '/api/flash-discover') {
       enumerations.push(targets.map(target => [target.target_id, target.usb_link_speed, target.usb.port_path.join('.')]));
@@ -36,6 +36,7 @@ function fixture() {
       const result = {target:structuredClone(target), capabilities:{supported:true, can_upload:true, chip:target.chip,
         target_id:target.target_id, target_generation:target.target_generation, modes:['full','partitions'],
         binding_revision:1, storages:[], artifacts:[], stream_flash_supported:target === fast, stream_flash_extended:true}};
+      if (nextTarget) { Object.assign(result.target, nextTarget); nextTarget = null; }
       if (pending?.id === target.target_id) {
         pending.release = () => json(result);
         pending = null;
@@ -44,6 +45,7 @@ function fixture() {
     return true;
   }
   return {targets, slow, fast, enumerations, probes, serve,
+    unexpectedTarget(fields) {nextTarget = fields;},
     hold(id) {pending = {id}; return pending;}
   };
 }
@@ -59,6 +61,7 @@ async function run({evaluate, rpc, out, mock, posts}) {
       board:byId('fl-board').textContent, speed:byId('fl-usb-speed').textContent,
       fastVisible:!byId('fl-usb-fast').hidden && !byId('fl-usb-link').hidden,
       hint:byId('fl-usb-hint').textContent, urlWritable:!byId('fl-fast-url').disabled,
+      planning:!byId('fl-plan').disabled, writing:!byId('fl-start').disabled,
       status:byId('fl-status').textContent};
   })()`);
   const persist = extra => fs.writeFileSync(path.join(out,'receipt.json'), JSON.stringify({browser, frames,
@@ -177,6 +180,14 @@ async function run({evaluate, rpc, out, mock, posts}) {
   assert.deepEqual(posts,[],'the workflow only reads simulated target capabilities');
   await frame('06-downgraded-link');
 
+  mock.unexpectedTarget({target_generation:'unrelated-generation'});
+  await choose(slow);
+  await until(async () => (await read()).status.includes('USB 刷机连接已变化'),'reject capabilities from a different USB connection');
+  view = await read();
+  assert.equal(view.planning,false);
+  assert.equal(view.writing,false);
+  await frame('07-unrelated-capability-reply');
+
   await click('fl-close');
   const unknown = [1, 2].map(n => ({...slow, target_id:'unknown-usb-' + n,
     target_generation:'unknown-generation-' + n, serial:'', usb:{port_path:[1, n]}}));
@@ -195,7 +206,7 @@ async function run({evaluate, rpc, out, mock, posts}) {
   assert.equal(mock.probes.length, beforeClose, 'one delayed BootROM reply must not probe another USB target after close');
   assert.equal((await read()).open, false);
 
-  persist({passed:true, closedBootromDiscoveryStopsProbing:true});
+  persist({passed:true, unexpectedProbeReplyRejected:true, closedBootromDiscoveryStopsProbing:true});
   console.log('USB target selection, live link details, reordering and stale capabilities passed.');
 }
 

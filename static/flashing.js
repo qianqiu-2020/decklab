@@ -102,6 +102,42 @@
       expectedSerial:function () { return pageBoard?.serial; }
     });
     var {loadHistory, operationReference, preparedStream, retainedTask, streamPreparation} = flashTasks;
+    var targetEntry = global.DeckLabFlashEvidence.createTargetEntry({
+      request:client.request, scope:scope, current:same, loadHistory:loadHistory,
+      view:function () { return {page:pageBoard, flow:flow, task:task, busy:busy, preparing:preparingBoard,
+        uncertain:submissionUnknown, transferring:imageTransfer.active, open:$('flash-dialog').open}; },
+      begin:beginTargetSelection, release:function () { busy = false; updateControls(); },
+      restorePage:function (page, original) {
+        if (original) { pageBoard = original; downloadTargets.allowManual(true); }
+        board = original || page || {}; busy = false; updateControls();
+      },
+      detachManualPage:function () {
+        pageBoard = null; downloadTargets.allowManual(false); downloadWiring = null; downloadControl.reset();
+      },
+      beginManualChoice:function () { workspaceSession = {}; if (flow === 'fast') storage.setFastDisks(null); },
+      clearManualChoice:clearTargetSelection,
+      manualAllowed:function () { return downloadTargets.manual; }, eligible:targetView.eligible, linkedSerial:targetView.linkedSerial,
+      showCapabilities:function (value) { capabilities = value; renderCapabilities(); },
+      showAttachment:function (selected) {
+        downloadTargets.update(selected.target_id, {chip:selected.chip, mode:selected.mode, usb_link_speed:selected.usb_link_speed});
+        renderTarget(); storage.restoreFastDisks(selected);
+      },
+      discover:discover, paint:updateControls, hasTarget:hasDownloadTarget,
+      readWiring:function (page) { return downloadControl.readWiring(page); },
+      showWiring:function (wiring) { downloadWiring = wiring; updateControls(); },
+      showUnselectedImage:function (selected, seq) {
+        imageInputs.setArtifacts(artifacts); renderFirmwareOptions('');
+        status('请选择下载模式设备。'); updateControls(); imageTransfer.resumeDownload(selected, seq);
+        return rememberedImage;
+      },
+      selectedImage:function () { return imageInputs.artifactId; },
+      restoreImage:function (image, saved) {
+        imageInputs.setMode(saved.mode || 'full'); addSource(image);
+        if (saved.firmware?.startsWith('table:')) { rememberedImage = saved; renderFirmwareOptions(saved.firmware); }
+        status(flow === 'ram' ? ramImageStatus() : imageWaitingForBoard());
+      },
+      status:status, translate:translate
+    });
     var storage = global.DeckLabFlashEvidence.createStorageInventory({
       view:function () { return {board:board, pageBoard:pageBoard, sequence:sequence, flow:flow, task:task,
         capabilities:capabilities, busy:busy, transferring:imageTransfer.active, submissionUnknown:submissionUnknown}; },
@@ -940,23 +976,7 @@
         finish:function () { if (same(selected, seq)) { busy = false; updateControls(); } }
       };
     }
-    function capabilityReason() {
-      var messages = {
-        'target-unavailable': '无法打开 USB 下载连接。请检查数据线、驱动或其他刷机程序是否占用了设备。',
-        'probe-protocol-failed': 'USB 数据传输失败，尚未读取芯片型号。请检查数据线和端口，重新进入下载模式后检测。',
-        'download-capability-unavailable': '设备尚未提供下载能力，无法确认下载模式。请重新进入下载模式后检测。',
-        'connection-generation-unavailable': '无法确认当前 USB 连接，请重新检测。',
-        'layout-discovery-unavailable': '当前下载环境没有提供可识别的存储布局。',
-        'live-layout-invalid': '现场存储布局校验失败，不能生成写入计划。',
-        'live-gpt-unavailable': '尚未读取到有效的现场 GPT，不能指定分区刷写。'
-      };
-      var reason = capabilities && capabilities.reason;
-      var message = translate(messages[reason] || reason || '此设备尚未配置刷机执行器。');
-      if (['probe-protocol-failed', 'target-unavailable'].includes(reason) && capabilities.diagnostic) {
-        message += ' (' + capabilities.diagnostic + ')';
-      }
-      return message;
-    }
+    function capabilityReason() { return targetEntry.capabilityReason(capabilities); }
     function renderCapabilities() {
       if (board && /^(k1|k3)$/i.test(capabilities.chip)) {
         board.chip = capabilities.chip;
@@ -1000,16 +1020,10 @@
         offerBinding:!!(pageBoard?.connection_id && !downloadWiring && options.canBind && options.canBind()),
         bindLocked:busy || preparingBoard || submissionUnknown || !!task});
     }
-    function manualFlashTarget(target) { return targetView.eligible(target, pageBoard); }
-    async function selectTarget(target, fresh, probed, manualBoard, automatic) {
-      if (!target || busy || imageTransfer.active || task && ['queued', 'running'].indexOf(task.state) >= 0) return;
-      var selected = { target_id: target.target_id || target.id, serialIdentity: pageBoard && pageBoard.serial,
-        discoveryGeneration: target.target_generation || target.generation,
-        stream_flash_extended: target.stream_flash_extended, eeprom_identity_supported: target.eeprom_identity_supported,
-        eeprom_identity_write_supported: target.eeprom_identity_write_supported,
-        target_generation: target.target_generation || target.generation, label: target.label, serial: target.serial || '',
-        present:target.present, product:target.product, usb:target.usb, chip:target.chip, mode:target.mode,
-        device:target.device, usb_location:target.usb_location, console_link:target.console_link, usb_link_speed:target.usb_link_speed };
+    function selectTarget(target, fresh, probed, manualBoard, automatic) {
+      return targetEntry.select(target, fresh, probed, manualBoard, automatic);
+    }
+    function beginTargetSelection(selected) {
       downloadTargets.prefer(selected.target_id);
       selectors.restoreDestination('');
       rememberImage(); board = selected; var seq = ++sequence; taskObservation.stopPolling();
@@ -1023,60 +1037,7 @@
       notices.task('');
       taskObservation.resetTrace();
       updateControls(); status('正在读取下载设备身份和刷机能力…');
-      try {
-        // Recover a running task before any USB probe tries to acquire its
-        // endpoint. A refreshed BootROM task keeps its initial generation.
-        // An explicit detection starts a new round after terminal tasks. Active
-        // and recovery tasks still own the endpoint and must be restored first.
-        if (await loadHistory(selected, seq, null, fresh) || automatic && !$('flash-dialog').open) return;
-        if (selected.present === false) {
-          status('设备未连接，原任务待处理'); return;
-        }
-        var result = probed || await client.request('/api/flash-target', scope(selected));
-        if (!same(selected, seq)) return;
-        var resolved = result.target || target;
-        var resolvedSerial = targetView.linkedSerial(resolved);
-        if (pageBoard && resolvedSerial !== pageBoard.serial || manualBoard && (
-            ['mismatch', 'ambiguous'].includes((resolved.console_link || {}).state) ||
-            resolvedSerial && manualBoard.serial && resolvedSerial !== manualBoard.serial)) {
-          if (manualBoard) { pageBoard = manualBoard; downloadTargets.allowManual(true); }
-          board = pageBoard || {}; busy = false; updateControls();
-          status('USB 设备身份已变化，请检查当前开发板的接线。', true); return;
-        }
-        selected.serial = resolved.serial || '';
-        selected.target_generation = resolved.target_generation || resolved.generation || selected.target_generation;
-        selected.label = resolved.label || selected.label;
-        capabilities = result.capabilities || result; renderCapabilities();
-        selected.chip = capabilities.chip || resolved.chip;
-        Object.assign(selected, {mode:resolved.mode, product:resolved.product || selected.product, console_link:resolved.console_link,
-          usb_location:resolved.usb_location, usb:resolved.usb, device:resolved.device,
-          usb_link_speed:resolved.usb_link_speed});
-        downloadTargets.update(selected.target_id, {chip:selected.chip, mode:selected.mode, usb_link_speed:selected.usb_link_speed});
-        renderTarget();
-        storage.restoreFastDisks(selected);
-        linkStatus(resolved.console_link);
-      } catch (error) {
-        if (same(selected, seq) && error.status === 423) {
-          try { if (await loadHistory(selected, seq, null, fresh) || automatic && !$('flash-dialog').open) return; } catch (_) { /* Keep the original endpoint error. */ }
-        }
-        if (same(selected, seq)) status(error.message);
-      }
-      finally { if (same(selected, seq)) { busy = false; updateControls(); } }
-    }
-    // The USB probe echoes a one-shot nonce on the board UART; only problems
-    // need the operator, a clean pairing is shown in the target name.
-    function linkStatus(link) {
-      if (!link) return;
-      var name = function (serial, label) { return (label ? label + ' · ' : '') + 'SN ' + serial; };
-      if (link.state === 'mismatch') {
-        status(translate('该 USB 口对应的串口记录为') + ' ' + name(link.serial, link.serial_label) + '，'
-          + translate('USB 读到') + ' ' + name(link.usb_serial, link.usb_label) + '。'
-          + translate('若已换板，请在该串口设备上点“准备换板”后重新检测。'), true);
-      } else if (link.state === 'ambiguous') {
-        status(translate('USB 配对暗号同时出现在多个串口上，未自动关联；请检查串口接线。'), true);
-      } else if (link.state === 'bind-failed') {
-        status(translate('已找到对应串口，但未能自动绑定：') + (link.reason || ''), true);
-      }
+      return seq;
     }
     function hasDownloadTarget() {
       return !!(board && board.target_id && board.present !== false && capabilities);
@@ -1611,54 +1572,7 @@
         await downloadControl.resume();
         if (downloadControl.recoverable || !same(selected, seq)) return;
       }
-      if (selected.target_id && existing) {
-        await loadHistory(selected, seq, existing);
-        return;
-      }
-      if (!selected.key && !selected.serial && !selected.target_id && !detect) {
-        imageInputs.setArtifacts(artifacts); renderFirmwareOptions('');
-        status('请选择下载模式设备。');
-        updateControls(); imageTransfer.resumeDownload(selected, seq);
-        var saved = rememberedImage;
-        if (saved) {
-          try {
-            var library = await client.request('/api/image-library');
-            if (!same(selected, seq) || imageTransfer.active || imageInputs.artifactId) return;
-            var main = library.artifacts.find(function (item) { return item.id === saved.id; });
-            if (main) {
-              main.firmware = library.artifacts.find(function (item) { return item.id === saved.firmware; });
-              imageInputs.setMode(saved.mode || 'full');
-              addSource(main);
-              if (saved.firmware && saved.firmware.startsWith('table:')) { rememberedImage = saved; renderFirmwareOptions(saved.firmware); }
-              status(flow === 'ram' ? ramImageStatus() : imageWaitingForBoard());
-            }
-          } catch (error) { if (same(selected, seq) && !imageInputs.artifactId) status(error.message, true); }
-        }
-        return;
-      }
-      if (!selected.serial || selected.target_id) {
-        updateControls();
-        if (selected.target_id) await selectTarget(selected);
-        else await discover();
-        return;
-      }
-      try {
-        var result = await client.request('/api/flash-capabilities?key=' + encodeURIComponent(selected.key));
-        if (!same(selected, seq)) return;
-        capabilities = result.capabilities || result;
-        pageBoard.controlled_download_supported = capabilities.controlled_download_supported === true
-          && capabilities.board_serial === pageBoard.serial;
-        pageBoard.stream_flash_extended = capabilities.stream_flash_extended === true;
-        pageBoard.eeprom_identity_supported = capabilities.eeprom_identity_supported === true;
-        renderCapabilities();
-        await loadHistory(selected, seq, existing);
-        if (!same(selected, seq) || task) return;
-        if (capabilities.supported === false || flow !== 'normal') await discover();
-        else if (pageBoard?.connection_id) {
-          var wiring = await downloadControl.readWiring(pageBoard).catch(function () { return null; });
-          if (same(selected, seq) && !hasDownloadTarget()) { downloadWiring = wiring; updateControls(); }
-        }
-      } catch (error) { if (same(selected, seq)) status(error.message); }
+      await targetEntry.loadOpened(selected, seq, existing, detect);
     }
     function setFirmware(firmware) {
       var main = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
@@ -1728,24 +1642,15 @@
         discover(task.flash.target_id);
       } else discover();
     }
-    function chooseTarget(target) {
-      var manualBoard = pageBoard;
-      if (pageBoard) {
-        if (!downloadTargets.manual || !target || !manualFlashTarget(target) || busy || preparingBoard || submissionUnknown) return;
-        pageBoard = null; downloadTargets.allowManual(false); downloadWiring = null; downloadControl.reset();
-      }
-      workspaceSession = {};
-      if (flow === 'fast') storage.setFastDisks(null);
-      if (target) selectTarget(target, true, null, manualBoard);
-      else if (!busy && !(task && ['queued', 'running'].indexOf(task.state) >= 0)) {
-        downloadTargets.prefer(''); board = {}; ++sequence; taskObservation.stopPolling();
-        task = null; capabilities = null; inspection = null; payloadCandidates = [];
-        sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
-        renderStorages();
-        taskObservation.resetTrace(); invalidatePlan(); clearPartitions();
-        evidence.clearTask();
-        status('选择下载模式设备');
-      }
+    function chooseTarget(target) { targetEntry.choose(target); }
+    function clearTargetSelection() {
+      downloadTargets.prefer(''); board = {}; ++sequence; taskObservation.stopPolling();
+      task = null; capabilities = null; inspection = null; payloadCandidates = [];
+      sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
+      renderStorages();
+      taskObservation.resetTrace(); invalidatePlan(); clearPartitions();
+      evidence.clearTask();
+      status('选择下载模式设备');
     }
     function selectArtifact(id) {
       var selected = artifacts.find(function (item) { return item.id === id; });

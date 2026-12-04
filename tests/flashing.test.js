@@ -1829,6 +1829,31 @@ test('multiple USB candidates require an explicit target and pin its generation'
   assert.equal(h.get('fl-start').disabled, true);
 });
 
+test('USB capability replies must still belong to the selected attachment', async () => {
+  const chosen = {target_id:'usb-chosen', target_generation:'original', serial:'SAME-SERIAL'};
+  for (const reply of [
+    {target:{...chosen,target_id:'another-port'}, capabilities},
+    {target:{...chosen,target_generation:'reconnected'}, capabilities},
+    {target:chosen, capabilities:{...capabilities,target_generation:'stale-capabilities'}},
+    {...capabilities, target_id:'another-port'},
+  ]) {
+    const h = harness();
+    h.api.open(chosen);
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    const request = h.take('/api/flash-target');
+    assert.equal(request.payload.target_id, chosen.target_id);
+    assert.equal(request.payload.target_generation, chosen.target_generation);
+    request.resolve(reply); await drain();
+    assert.match(h.get('fl-status').textContent,/USB 刷机连接已变化/);
+    h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+    h.get('fl-target-storage').value = 'disk-a';
+    assert.equal(h.get('fl-plan').disabled, true);
+    assert.equal(h.get('fl-start').disabled, true);
+    h.get('fl-plan').click(); h.get('fl-start').click();
+    assert.equal(h.requests.length,0);
+  }
+});
+
 async function selectDuplicateSerialPort(h, features={}) {
   const targets=[4,5].map(n=>({eeprom_identity_supported:true,target_id:'usb-'+n,target_generation:'gen-'+n,serial:'DUPLICATE',usb:{port_path:[1,n]},...features}));
   h.api.discover();h.take('/api/flash-discover').resolve({targets});await drain();
