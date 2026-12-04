@@ -25,14 +25,17 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     {flow:'fast', home:'b-fast-flash', board:'b-device-fast-flash', label:'URL 极速刷机', icon:'bolt'},
     {flow:'ram', home:'b-ram-boot', board:'b-device-ram-boot', label:'内存启动', icon:'cpu-2'},
   ] as const;
-  interface Options {
+  interface TerminalSearchMatch {found: boolean; status: string}
+  interface SearchOptions {
     selected(): boolean;
-    searchPreview(query: string, direction: Direction): boolean | null;
-    searchTerminal(direction: Direction): boolean;
+    searchPreview(query: string, direction: Direction): TerminalSearchMatch | null;
+    searchTerminal(query: string, direction: Direction): TerminalSearchMatch | null;
     searchAll(query: string): void;
-    searchBoots(): void;
+    searchBoots(query: string): void;
     resetMatch(): void;
-    clearSearch(focus: boolean): void;
+    focusTerminal(): void;
+  }
+  interface Options {
     resize(): void;
     syncSerialSize(): void;
     refreshPreview(): boolean;
@@ -47,9 +50,10 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
   }
 
   interface SearchActions {
+    draft: string;
     search(direction: Direction, includeArchiveOnMiss?: boolean): void;
     searchBoots(): void;
-    resetMatch(): void;
+    setDraft(value: string): void;
     clearSearch(focus: boolean): void;
   }
   interface BoardScope {key: string; serial?: string}
@@ -150,8 +154,9 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     return slot;
   }
 
-  function SearchControls({search, searchBoots, resetMatch, clearSearch}: SearchActions) {
+  function SearchControls({draft, search, searchBoots, setDraft, clearSearch}: SearchActions) {
     function handleKey(event: KeyboardEvent) {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter') {
         event.preventDefault();
         if (event.ctrlKey || event.metaKey) searchBoots();
@@ -163,7 +168,8 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     }
     return h(Fragment, null,
       h('input', {id:'terminal-search', type:'text', placeholder:'搜索关键词 · Ctrl+F', 'aria-label':'搜索关键词',
-        autoComplete:'off', spellcheck:false, onInput:resetMatch, onKeyDown:handleKey}),
+        autoComplete:'off', spellcheck:false, value:draft,
+        onInput:event => setDraft(event.currentTarget.value), onKeyDown:handleKey}),
       h('div', {class:'terminal-search-actions'},
         h('button', {id:'terminal-search-current', class:'terminal-search-scope-button', type:'button',
           title:'搜索当前终端（Enter）', 'aria-label':'搜索当前终端', onClick:() => search(1, true)}, icon('search-terminal')),
@@ -173,6 +179,58 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
           'aria-label':'上一个匹配', onClick:() => search(-1)}, '↑'),
         h('button', {id:'terminal-search-next', type:'button', title:'下一个匹配（Enter）',
           'aria-label':'下一个匹配', onClick:() => search(1)}, '↓')));
+  }
+
+  function mountSearch(options: SearchOptions) {
+    const field = () => $('terminal-search') as HTMLInputElement;
+    // The old station HTML also provides this search landmark and status slot.
+    const host = field().parentElement!, status = $('terminal-search-status');
+    status.setAttribute('role', 'status');
+    let draft = '';
+    const query = () => draft.trim();
+    const showStatus = (text: string) => render(text, status);
+
+    function paint() {
+      render(h(SearchControls, {draft, search, searchBoots:() => options.searchBoots(query()),
+        setDraft, clearSearch:clear}), host);
+    }
+
+    function setDraft(value: string) {
+      if (value === draft) return;
+      draft = value;
+      options.resetMatch();
+      showStatus('');
+      paint();
+    }
+
+    function search(direction: Direction, includeArchiveOnMiss = false) {
+      const phrase = query();
+      const result = options.searchPreview(phrase, direction) ?? options.searchTerminal(draft, direction);
+      if (includeArchiveOnMiss && phrase && !result?.found) {
+        showStatus('当前未匹配，正在搜索全部启动日志…');
+        options.searchAll(phrase);
+      } else if (result) {
+        showStatus(result.status);
+      }
+    }
+
+    function clear(focus: boolean) {
+      draft = '';
+      options.resetMatch();
+      showStatus('');
+      paint();
+      if (focus) options.focusTerminal();
+    }
+
+    paint();
+    document.addEventListener('keydown', event => {
+      if (!options.selected() || event.isComposing || event.keyCode === 229
+        || !(event.ctrlKey || event.metaKey) || event.key?.toLowerCase() !== 'f') return;
+      event.preventDefault();
+      field().focus();
+      field().select();
+    });
+    return {search, setDraft, clear};
   }
 
   function TerminalTools({options, display, expanded, toggle, setFont}: {
@@ -247,25 +305,6 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
       const menu = $('terminal-view-menu');
       if (menu.matches?.(':popover-open')) browser.DeckLabUI.positionActionMenu?.(menu);
     }
-    const field = () => $('terminal-search') as HTMLInputElement;
-
-    function search(direction: Direction, includeArchiveOnMiss = false) {
-      const query = field().value.trim();
-      const found = options.searchPreview(query, direction) ?? options.searchTerminal(direction);
-      if (includeArchiveOnMiss && query && !found) {
-        $('terminal-search-status').textContent = '当前未匹配，正在搜索全部启动日志…';
-        options.searchAll(query);
-      }
-    }
-    // The old station HTML provides this search landmark and its native input.
-    render(h(SearchControls, {search, searchBoots:options.searchBoots, resetMatch:options.resetMatch,
-      clearSearch:options.clearSearch}), field().parentElement!);
-    document.addEventListener('keydown', event => {
-      if (!options.selected() || !(event.ctrlKey || event.metaKey) || event.key?.toLowerCase() !== 'f') return;
-      event.preventDefault();
-      field().focus();
-      field().select();
-    });
 
     function togglePane() {
       layout.paneCollapsed = !layout.paneCollapsed;
@@ -313,7 +352,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
         controlHost('device-directory-close', 'b-close'));
     }
 
-    return {search, showDetail, detailVisible:() => layout.detailOpen, bindDirectoryNavigation,
+    return {showDetail, detailVisible:() => layout.detailOpen, bindDirectoryNavigation,
       setDisplayContext, updateTools:paintTools};
   }
 
@@ -397,7 +436,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     return {open, createView, viewSelected, focusTerminal};
   }
 
-  const registered = {create, createLifecycle};
+  const registered = {create, createLifecycle, mountSearch};
   Object.assign(browser, {DeckLabTerminalWorkspace:registered});
   return registered;
 })(window);

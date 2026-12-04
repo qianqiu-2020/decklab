@@ -85,6 +85,9 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   await key('f', 2);
   assert.ok(await evaluate('document.activeElement === workspaceInput'));
   await rpc('Input.insertText', {text:'workspace-marker'});
+  assert.equal(await evaluate(`workspaceInput.dispatchEvent(new KeyboardEvent('keydown',
+    {key:'Enter', isComposing:true, bubbles:true, cancelable:true}))`), true);
+  assert.deepEqual(await evaluate(`[workspaceSearches.length, ${id('terminal-search-status')}.textContent]`), [0,'']);
   await key('Enter');
   await wait(id('terminal-search-status') + '.textContent === "1 / 2"');
   await key('Enter', 8);

@@ -596,7 +596,7 @@ async function until(check, description) {
   await evaluate('document.querySelector("#d-tabs button").click()');
   await until(() => evaluate('!document.querySelector("#d-in").disabled'), 'back to live serial');
   assert.equal(await evaluate('document.querySelector("#archive-position").hidden'), true);
-  await evaluate(`document.querySelector('#terminal-search').value = '6.18.0-demo';
+  await evaluate(`document.querySelector('#terminal-search').value = '6.18.0-demo'; document.querySelector('#terminal-search').dispatchEvent(new Event('input', {bubbles:true}));
     document.querySelector('#terminal-search-boots').click();`);
   await until(() => evaluate(`document.querySelector('#boot-search-matches mark')?.textContent === '6.18.0-demo'`),
     'highlighted match in the boot search sidebar');

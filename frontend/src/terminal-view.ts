@@ -225,7 +225,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
     scheduleCommandNav(ctx: View): void;
     renderCommandNav(ctx: View): void;
     clearTerminalSearch(focus: boolean): void;
-    searchTerminal(direction: -1 | 1): void;
+    findArchiveMatch(query: string): void;
     loadCommands(): void;
     copyText(text: string, silent?: boolean): unknown;
     copySel(ctx: View): unknown;
@@ -1130,8 +1130,9 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
         if (payload.terminal_geometry && ctx.serialMode !== 'firmware') applySerialGeometry(ctx, payload.terminal_geometry);
         scheduleSerialSize(ctx);
         if (ctx.archiveSearchQuery) {
-          ($('terminal-search') as HTMLInputElement).value = ctx.archiveSearchQuery;
-          ctx.archiveSearchQuery = ''; options.searchTerminal(1);
+          const query = ctx.archiveSearchQuery;
+          ctx.archiveSearchQuery = '';
+          options.findArchiveMatch(query);
         }
         if (redraw || ctx.sid === 'serial' && ctx.serialMode === 'text') scheduleFullRefresh(ctx);
         options.scheduleCommandNav(ctx);

@@ -1075,9 +1075,9 @@ const deckLabTerminalView = (function (browser) {
                     applySerialGeometry(ctx, payload.terminal_geometry);
                 scheduleSerialSize(ctx);
                 if (ctx.archiveSearchQuery) {
-                    $('terminal-search').value = ctx.archiveSearchQuery;
+                    const query = ctx.archiveSearchQuery;
                     ctx.archiveSearchQuery = '';
-                    options.searchTerminal(1);
+                    options.findArchiveMatch(query);
                 }
                 if (redraw || ctx.sid === 'serial' && ctx.serialMode === 'text')
                     scheduleFullRefresh(ctx);

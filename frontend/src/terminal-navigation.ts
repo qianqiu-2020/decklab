@@ -56,8 +56,7 @@ const deckLabTerminalNavigation = (function (global: Window) {
   }
 
   interface NavigationOptions {
-    byId(id: 'terminal-search'): HTMLInputElement;
-    byId(id: 'terminal-search-status' | 'command-buffer-panel' | 'd-command-nav' | 'command-nav-count'
+    byId(id: 'command-buffer-panel' | 'd-command-nav' | 'command-nav-count'
       | 'd-commands' | 'd-command-history' | 'command-history-heading' | 'command-nav-prev'): HTMLElement;
     getView(): NavigationView | null;
     isCurrent(view: NavigationView | null): view is NavigationView;
@@ -174,18 +173,17 @@ const deckLabTerminalNavigation = (function (global: Window) {
       return matches;
     }
 
-    function searchTerminal(direction: number) {
+    function searchTerminal(query: string, direction: number) {
       var ctx = options.getView();
-      if (!isCurrent(ctx)) return false;
-      var query = $('terminal-search').value;
+      if (!isCurrent(ctx)) return null;
       if (!query) {
         ctx.term.clearSelection(); ctx.searchQuery = ''; ctx.searchMatch = -1;
-        $('terminal-search-status').textContent = ''; return false;
+        return {found:false, status:''};
       }
       var matches = terminalMatches(ctx, query);
       if (!matches.length) {
         ctx.term.clearSelection(); ctx.searchQuery = query; ctx.searchMatch = -1;
-        $('terminal-search-status').textContent = '无匹配'; return false;
+        return {found:false, status:'无匹配'};
       }
       if (ctx.searchQuery !== query || ctx.searchMatch < 0 || ctx.searchMatch >= matches.length) {
         ctx.searchMatch = direction < 0 ? matches.length - 1 : 0;
@@ -196,22 +194,14 @@ const deckLabTerminalNavigation = (function (global: Window) {
       var match = matches[ctx.searchMatch];
       ctx.term.select(match.col, match.row, query.length);
       ctx.term.scrollToLine(match.row);
-      $('terminal-search-status').textContent = (ctx.searchMatch + 1) + ' / ' + matches.length;
-      return true;
+      return {found:true, status:(ctx.searchMatch + 1) + ' / ' + matches.length};
     }
 
     function resetMatch() {
-      $('terminal-search-status').textContent = '';
       var view = options.getView();
       if (view && view.term) {
         view.searchQuery = ''; view.searchMatch = -1; view.term.clearSelection();
       }
-    }
-
-    function clearTerminalSearch(focusTerminal?: boolean) {
-      $('terminal-search').value = '';
-      resetMatch();
-      if (focusTerminal) options.getView()?.term.focus();
     }
 
     // Index what the shell actually echoed, never raw keystrokes that could be
@@ -440,7 +430,7 @@ const deckLabTerminalNavigation = (function (global: Window) {
     }
 
     return {
-      search: searchTerminal, clearSearch: clearTerminalSearch, resetMatch,
+      search: searchTerminal, resetMatch,
       clearDecorations: clearCommandDecorations, clearNavigation, renderNavigation: renderCommandNav,
       scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, renderArchived, mountCommands
     };

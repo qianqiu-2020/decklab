@@ -517,12 +517,10 @@ const deckLabArchives = (function (global) {
             query = query.trim().toLowerCase();
             const queryChanged = query !== view.searchQuery;
             view.searchQuery = query;
-            const status = $('terminal-search-status');
             if (!query) {
                 if (queryChanged)
                     paintPreviewPages();
-                status.textContent = '';
-                return true;
+                return { found: false, status: '' };
             }
             const matches = view.blocks.flatMap(block => block.lines).filter(line => line.text.toLowerCase().includes(query));
             if (matches.length) {
@@ -534,8 +532,7 @@ const deckLabArchives = (function (global) {
             }
             else if (queryChanged)
                 paintPreviewPages();
-            status.textContent = '已加载日志 · ' + matches.length + ' 个匹配';
-            return matches.length > 0;
+            return { found: matches.length > 0, status: '已加载日志 · ' + matches.length + ' 个匹配' };
         }
         function refreshPreview() {
             var view = lineView;
@@ -619,10 +616,10 @@ const deckLabArchives = (function (global) {
         function timeInput(date) {
             return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
         }
-        function searchBootLogs() {
+        function searchBootLogs(query) {
             const useDefault = !bootSearch || (bootSearch.recent && bootSearch.since === bootDraft.since
                 && bootSearch.until === bootDraft.until);
-            submitBootSearch($('terminal-search').value.trim(), useDefault);
+            submitBootSearch(query, useDefault);
         }
         function searchAllBootLogs(query) {
             if (bootSearch?.query === query && !bootSearch.since && !bootSearch.until
@@ -707,19 +704,19 @@ const deckLabArchives = (function (global) {
             const loading = !!search?.query && !page && !search?.error;
             const lastPage = search?.total == null ? undefined : Math.max(1, Math.ceil(search.total / bootPageSize));
             const currentPage = search?.pageSeq;
-            const query = () => search?.query || $('terminal-search').value.trim();
+            const query = search?.query || '';
             bootPanel.hidden = !search;
             render(h(Fragment, null, h('div', { className: 'boot-search-heading' }, h('strong', null, '搜索结果'), h('button', { id: 'boot-search-close', type: 'button', onClick: clearBootSearch }, '关闭搜索')), h('form', { id: 'boot-search-filter', className: 'boot-search-filter', 'aria-label': '按采集时间筛选',
                 onSubmit: (event) => {
                     event.preventDefault();
                     bootDraft.since = $('boot-search-since').value;
                     bootDraft.until = $('boot-search-until').value;
-                    submitBootSearch(query());
+                    submitBootSearch(query);
                 } }, h('div', { className: 'boot-search-times' }, h('label', null, '开始时间', h('input', { id: 'boot-search-since', type: 'datetime-local', step: 1, value: bootDraft.since,
                 onInput: event => { bootDraft.since = event.currentTarget.value; } })), h('label', null, '结束时间', h('input', { id: 'boot-search-until', type: 'datetime-local', step: 1, value: bootDraft.until,
                 onInput: event => { bootDraft.until = event.currentTarget.value; } }))), h('div', { className: 'boot-search-actions' }, h('small', null, '采集器本地时间'), h('button', { type: 'submit' }, '应用时间'), h('button', { id: 'boot-search-reset-time', type: 'button', onClick: () => {
                     bootDraft.since = bootDraft.until = '';
-                    submitBootSearch(query());
+                    submitBootSearch(query);
                 } }, '不限时间'))), h('div', { id: 'boot-search-summary', role: 'status' }, bootSearchSummary(search)), h('form', { id: 'boot-search-pager', className: 'boot-search-actions boot-search-pager',
                 'aria-label': '启动日志搜索分页', hidden: !offset && !page?.more, onSubmit: (event) => {
                     event.preventDefault();
@@ -734,7 +731,7 @@ const deckLabArchives = (function (global) {
                     if (!activeBootSearch(search) || search.pageSeq !== currentPage)
                         return;
                     openBootLog(options.getView(), match, search.query);
-                    $('terminal-search').value = search.query;
+                    options.setSearchDraft(search.query);
                 } }))), bootPanel);
         }
         function redirectToLastBootPage(search, matches) {

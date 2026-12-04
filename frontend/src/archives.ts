@@ -156,7 +156,7 @@ const deckLabArchives = (function (global: Window) {
     close(): void;
   }
   type InputId = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter'
-    | 'terminal-search' | 'boot-search-since' | 'boot-search-until' | 'boot-search-page';
+    | 'boot-search-since' | 'boot-search-until' | 'boot-search-page';
   interface Options {
     byId(id: InputId): HTMLInputElement;
     byId(id: 'archive-alias-dialog'): HTMLDialogElement;
@@ -167,6 +167,7 @@ const deckLabArchives = (function (global: Window) {
     getView(): ArchiveContext | null;
     logsVisible(): boolean;
     openLogs(): void;
+    setSearchDraft(query: string): void;
     canEdit(): boolean;
     openArchive(ctx: ArchiveContext, name: string, label: string, url: string, anchor?: LogAnchor | null, query?: string): void;
   }
@@ -657,11 +658,9 @@ const deckLabArchives = (function (global: Window) {
       query = query.trim().toLowerCase();
       const queryChanged = query !== view.searchQuery;
       view.searchQuery = query;
-      const status = $('terminal-search-status');
       if (!query) {
         if (queryChanged) paintPreviewPages();
-        status.textContent = '';
-        return true;
+        return {found:false, status:''};
       }
       const matches = view.blocks.flatMap(block => block.lines).filter(line => line.text.toLowerCase().includes(query));
       if (matches.length) {
@@ -671,8 +670,7 @@ const deckLabArchives = (function (global: Window) {
         chooseLine(view, match);
         match.element?.scrollIntoView({block:'center'});
       } else if (queryChanged) paintPreviewPages();
-      status.textContent = '已加载日志 · ' + matches.length + ' 个匹配';
-      return matches.length > 0;
+      return {found:matches.length > 0, status:'已加载日志 · ' + matches.length + ' 个匹配'};
     }
     function refreshPreview() {
       var view = lineView;
@@ -750,10 +748,10 @@ const deckLabArchives = (function (global: Window) {
       return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
     }
 
-    function searchBootLogs() {
+    function searchBootLogs(query: string) {
       const useDefault = !bootSearch || (bootSearch.recent && bootSearch.since === bootDraft.since
         && bootSearch.until === bootDraft.until);
-      submitBootSearch($('terminal-search').value.trim(), useDefault);
+      submitBootSearch(query, useDefault);
     }
 
     function searchAllBootLogs(query: string) {
@@ -832,7 +830,7 @@ const deckLabArchives = (function (global: Window) {
       const loading = !!search?.query && !page && !search?.error;
       const lastPage = search?.total == null ? undefined : Math.max(1, Math.ceil(search.total / bootPageSize));
       const currentPage = search?.pageSeq;
-      const query = () => search?.query || $('terminal-search').value.trim();
+      const query = search?.query || '';
       bootPanel.hidden = !search;
       render(h(Fragment, null,
         h('div', {className:'boot-search-heading'},
@@ -842,7 +840,7 @@ const deckLabArchives = (function (global: Window) {
             event.preventDefault();
             bootDraft.since = $('boot-search-since').value;
             bootDraft.until = $('boot-search-until').value;
-            submitBootSearch(query());
+            submitBootSearch(query);
           }},
           h('div', {className:'boot-search-times'},
             h('label', null, '开始时间', h('input', {id:'boot-search-since', type:'datetime-local', step:1, value:bootDraft.since,
@@ -853,7 +851,7 @@ const deckLabArchives = (function (global: Window) {
             h('small', null, '采集器本地时间'), h('button', {type:'submit'}, '应用时间'),
             h('button', {id:'boot-search-reset-time', type:'button', onClick:() => {
               bootDraft.since = bootDraft.until = '';
-              submitBootSearch(query());
+              submitBootSearch(query);
             }}, '不限时间'))),
         h('div', {id:'boot-search-summary', role:'status'}, bootSearchSummary(search)),
         h('form', {id:'boot-search-pager', className:'boot-search-actions boot-search-pager',
@@ -875,7 +873,7 @@ const deckLabArchives = (function (global: Window) {
           search && page && h(BootMatches, {matches:page.results, query:search.query, open:match => {
             if (!activeBootSearch(search) || search.pageSeq !== currentPage) return;
             openBootLog(options.getView(), match, search.query);
-            $('terminal-search').value = search.query;
+            options.setSearchDraft(search.query);
           }}))), bootPanel);
     }
 

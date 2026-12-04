@@ -40,7 +40,7 @@ module.exports = async function bootSearch({evaluate, until, boardKey, serial}) 
 
   try {
     await click('#grid > .dev[data-key=' + JSON.stringify(boardKey) + ']');
-    await evaluate("document.querySelector('#terminal-search').value = 'panic'; document.querySelector('#terminal-search-boots').click();");
+    await evaluate("document.querySelector('#terminal-search').value = 'panic'; document.querySelector('#terminal-search').dispatchEvent(new Event('input', {bubbles:true})); document.querySelector('#terminal-search-boots').click();");
     await assertSummary(/结果 1–20.*正在统计/);
     assert.equal(await evaluate("document.querySelector('#boot-search-matches mark').textContent"), 'panic');
     assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#boot-search-matches button'), button=>button.textContent)"),

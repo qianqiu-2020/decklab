@@ -65,25 +65,22 @@ const deckLabTerminalNavigation = (function (global) {
             }
             return matches;
         }
-        function searchTerminal(direction) {
+        function searchTerminal(query, direction) {
             var ctx = options.getView();
             if (!isCurrent(ctx))
-                return false;
-            var query = $('terminal-search').value;
+                return null;
             if (!query) {
                 ctx.term.clearSelection();
                 ctx.searchQuery = '';
                 ctx.searchMatch = -1;
-                $('terminal-search-status').textContent = '';
-                return false;
+                return { found: false, status: '' };
             }
             var matches = terminalMatches(ctx, query);
             if (!matches.length) {
                 ctx.term.clearSelection();
                 ctx.searchQuery = query;
                 ctx.searchMatch = -1;
-                $('terminal-search-status').textContent = '无匹配';
-                return false;
+                return { found: false, status: '无匹配' };
             }
             if (ctx.searchQuery !== query || ctx.searchMatch < 0 || ctx.searchMatch >= matches.length) {
                 ctx.searchMatch = direction < 0 ? matches.length - 1 : 0;
@@ -95,23 +92,15 @@ const deckLabTerminalNavigation = (function (global) {
             var match = matches[ctx.searchMatch];
             ctx.term.select(match.col, match.row, query.length);
             ctx.term.scrollToLine(match.row);
-            $('terminal-search-status').textContent = (ctx.searchMatch + 1) + ' / ' + matches.length;
-            return true;
+            return { found: true, status: (ctx.searchMatch + 1) + ' / ' + matches.length };
         }
         function resetMatch() {
-            $('terminal-search-status').textContent = '';
             var view = options.getView();
             if (view && view.term) {
                 view.searchQuery = '';
                 view.searchMatch = -1;
                 view.term.clearSelection();
             }
-        }
-        function clearTerminalSearch(focusTerminal) {
-            $('terminal-search').value = '';
-            resetMatch();
-            if (focusTerminal)
-                options.getView()?.term.focus();
         }
         // Index what the shell actually echoed, never raw keystrokes that could be
         // passwords or input to full-screen programs.
@@ -354,7 +343,7 @@ const deckLabTerminalNavigation = (function (global) {
             }, 350);
         }
         return {
-            search: searchTerminal, clearSearch: clearTerminalSearch, resetMatch,
+            search: searchTerminal, resetMatch,
             clearDecorations: clearCommandDecorations, clearNavigation, renderNavigation: renderCommandNav,
             scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, renderArchived, mountCommands
         };
@@ -624,8 +613,10 @@ const deckLabTerminalWorkspace = (function (browser) {
         legacy.remove();
         return slot;
     }
-    function SearchControls({ search, searchBoots, resetMatch, clearSearch }) {
+    function SearchControls({ draft, search, searchBoots, setDraft, clearSearch }) {
         function handleKey(event) {
+            if (event.isComposing || event.keyCode === 229)
+                return;
             if (event.key === 'Enter') {
                 event.preventDefault();
                 if (event.ctrlKey || event.metaKey)
@@ -639,11 +630,62 @@ const deckLabTerminalWorkspace = (function (browser) {
             }
         }
         return h(Fragment, null, h('input', { id: 'terminal-search', type: 'text', placeholder: '搜索关键词 · Ctrl+F', 'aria-label': '搜索关键词',
-            autoComplete: 'off', spellcheck: false, onInput: resetMatch, onKeyDown: handleKey }), h('div', { class: 'terminal-search-actions' }, h('button', { id: 'terminal-search-current', class: 'terminal-search-scope-button', type: 'button',
+            autoComplete: 'off', spellcheck: false, value: draft,
+            onInput: event => setDraft(event.currentTarget.value), onKeyDown: handleKey }), h('div', { class: 'terminal-search-actions' }, h('button', { id: 'terminal-search-current', class: 'terminal-search-scope-button', type: 'button',
             title: '搜索当前终端（Enter）', 'aria-label': '搜索当前终端', onClick: () => search(1, true) }, icon('search-terminal')), h('button', { id: 'terminal-search-boots', class: 'terminal-search-scope-button', type: 'button',
             title: '搜索全部启动日志（Ctrl+Enter）', 'aria-label': '搜索全部启动日志', onClick: searchBoots }, icon('search-archive')), h('button', { id: 'terminal-search-prev', type: 'button', title: '上一个匹配（Shift+Enter）',
             'aria-label': '上一个匹配', onClick: () => search(-1) }, '↑'), h('button', { id: 'terminal-search-next', type: 'button', title: '下一个匹配（Enter）',
             'aria-label': '下一个匹配', onClick: () => search(1) }, '↓')));
+    }
+    function mountSearch(options) {
+        const field = () => $('terminal-search');
+        // The old station HTML also provides this search landmark and status slot.
+        const host = field().parentElement, status = $('terminal-search-status');
+        status.setAttribute('role', 'status');
+        let draft = '';
+        const query = () => draft.trim();
+        const showStatus = (text) => render(text, status);
+        function paint() {
+            render(h(SearchControls, { draft, search, searchBoots: () => options.searchBoots(query()),
+                setDraft, clearSearch: clear }), host);
+        }
+        function setDraft(value) {
+            if (value === draft)
+                return;
+            draft = value;
+            options.resetMatch();
+            showStatus('');
+            paint();
+        }
+        function search(direction, includeArchiveOnMiss = false) {
+            const phrase = query();
+            const result = options.searchPreview(phrase, direction) ?? options.searchTerminal(draft, direction);
+            if (includeArchiveOnMiss && phrase && !result?.found) {
+                showStatus('当前未匹配，正在搜索全部启动日志…');
+                options.searchAll(phrase);
+            }
+            else if (result) {
+                showStatus(result.status);
+            }
+        }
+        function clear(focus) {
+            draft = '';
+            options.resetMatch();
+            showStatus('');
+            paint();
+            if (focus)
+                options.focusTerminal();
+        }
+        paint();
+        document.addEventListener('keydown', event => {
+            if (!options.selected() || event.isComposing || event.keyCode === 229
+                || !(event.ctrlKey || event.metaKey) || event.key?.toLowerCase() !== 'f')
+                return;
+            event.preventDefault();
+            field().focus();
+            field().select();
+        });
+        return { search, setDraft, clear };
     }
     function TerminalTools({ options, display, expanded, toggle, setFont }) {
         return h(Fragment, null, h('button', { id: 'terminal-tools-trigger', class: 'menu-trigger', type: 'button', popovertarget: 'terminal-view-menu',
@@ -706,25 +748,6 @@ const deckLabTerminalWorkspace = (function (browser) {
             if (menu.matches?.(':popover-open'))
                 browser.DeckLabUI.positionActionMenu?.(menu);
         }
-        const field = () => $('terminal-search');
-        function search(direction, includeArchiveOnMiss = false) {
-            const query = field().value.trim();
-            const found = options.searchPreview(query, direction) ?? options.searchTerminal(direction);
-            if (includeArchiveOnMiss && query && !found) {
-                $('terminal-search-status').textContent = '当前未匹配，正在搜索全部启动日志…';
-                options.searchAll(query);
-            }
-        }
-        // The old station HTML provides this search landmark and its native input.
-        render(h(SearchControls, { search, searchBoots: options.searchBoots, resetMatch: options.resetMatch,
-            clearSearch: options.clearSearch }), field().parentElement);
-        document.addEventListener('keydown', event => {
-            if (!options.selected() || !(event.ctrlKey || event.metaKey) || event.key?.toLowerCase() !== 'f')
-                return;
-            event.preventDefault();
-            field().focus();
-            field().select();
-        });
         function togglePane() {
             layout.paneCollapsed = !layout.paneCollapsed;
             try {
@@ -770,7 +793,7 @@ const deckLabTerminalWorkspace = (function (browser) {
             render(h(ReturnToDirectory, { brand: true, activate: returnToDirectory }), controlHost('device-directory-home', 'b-home'));
             render(h(ReturnToDirectory, { brand: false, activate: returnToDirectory }), controlHost('device-directory-close', 'b-close'));
         }
-        return { search, showDetail, detailVisible: () => layout.detailOpen, bindDirectoryNavigation,
+        return { showDetail, detailVisible: () => layout.detailOpen, bindDirectoryNavigation,
             setDisplayContext, updateTools: paintTools };
     }
     function createLifecycle(options) {
@@ -848,7 +871,7 @@ const deckLabTerminalWorkspace = (function (browser) {
         workspace.bindDirectoryNavigation(showDirectory);
         return { open, createView, viewSelected, focusTerminal };
     }
-    const registered = { create, createLifecycle };
+    const registered = { create, createLifecycle, mountSearch };
     Object.assign(browser, { DeckLabTerminalWorkspace: registered });
     return registered;
 })(window);

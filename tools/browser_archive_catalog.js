@@ -124,7 +124,7 @@ module.exports = async function archiveCatalog({evaluate, rpc, until}) {
     await focus(day(currentDate) + ' > summary');
     await press(' ', 'Space', 32);
     await until(() => evaluate(`!document.querySelector(${JSON.stringify(day(currentDate))}).open`), 'collapse the matched day before searching');
-    await evaluate(`document.querySelector('#terminal-search').value = ${JSON.stringify(searchTerm)}; document.querySelector('#terminal-search-boots').click()`);
+    await evaluate(`document.querySelector('#terminal-search').value = ${JSON.stringify(searchTerm)}; document.querySelector('#terminal-search').dispatchEvent(new Event('input', {bubbles:true})); document.querySelector('#terminal-search-boots').click()`);
     await waitText('#boot-search-matches .boot-search-match mark',searchTerm,'real archive search result for the following day');
     const anchor = await evaluate(`archiveCatalogFixture.search.find(result => result.excerpt.includes(${JSON.stringify(searchTerm)}))`);
     assert.deepEqual([anchor.date,anchor.id],[currentDate,current.id]);

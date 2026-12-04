@@ -2564,7 +2564,7 @@ test('a second search location in the same legacy archive reads the new offset w
   const h = await setup(); h.select('A');
   const file = 'serial-20260921.log';
   const result = {id:'same-boot',number:1,started:'2026-09-21 00:00:00',file,excerpt:'needle'};
-  h.get('terminal-search').value = 'needle';
+  h.get('terminal-search').value = 'needle'; h.get('terminal-search').emit('input');
   h.get('terminal-search-boots').click();
   h.take('/api/boot-search').resolve({results:[{...result,file_off:32},{...result,file_off:80}],more:false,total:2});
   await drain();
@@ -3347,7 +3347,7 @@ test('boot comparison preserves archive selection and rejects a result for an ea
 
 test('a terminal search miss opens an unfiltered archive search and retries after errors', async () => {
   const h = await setup(); h.select('A');
-  h.get('terminal-search').value = 'panic';
+  h.get('terminal-search').value = 'panic'; h.get('terminal-search').emit('input');
   h.get('terminal-search-current').click();
   const first = h.take('/api/boot-search');
   const params = new URL(first.url, 'https://example.test').searchParams;
@@ -3365,7 +3365,7 @@ test('a terminal search miss opens an unfiltered archive search and retries afte
 
 test('all-boot search pages results and opens a complete read-only boot', async () => {
   const h = await setup(); h.select('A');
-  h.get('terminal-search').value = 'panic';
+  h.get('terminal-search').value = 'panic'; h.get('terminal-search').emit('input');
   h.get('terminal-search-boots').click();
   const result = { id: 'boot-old', number: 4, started: '2026-09-20 10:00:00', line: 8,
     excerpt: 'kernel panic' };
@@ -3412,7 +3412,7 @@ test('all-boot search jumps with the submitted time range and opens the exact ma
     const req = h.take('/api/boot-search');
     return [req, new URL(req.url, 'https://example.test').searchParams];
   };
-  h.get('terminal-search').value = 'panic';
+  h.get('terminal-search').value = 'panic'; h.get('terminal-search').emit('input');
   h.get('terminal-search-boots').click();
   const [unfiltered] = request();
   unfiltered.resolve({results:[],more:false,total:0}); await drain();
@@ -3532,11 +3532,11 @@ test('detached archive controls cannot change another board selection', async ()
 
 test('superseded boot-search result buttons cannot open old archives', async () => {
   const h = await setup(); h.select('A');
-  h.get('terminal-search').value = 'old';
+  h.get('terminal-search').value = 'old'; h.get('terminal-search').emit('input');
   h.get('terminal-search-boots').click();
   h.take('/api/boot-search').resolve({ results: [{ id: 'old', number: 1, excerpt: 'old' }] });
   await drain(); const oldButton = h.get('boot-search-matches').children[0];
-  h.get('terminal-search').value = 'new'; h.get('terminal-search-boots').click();
+  h.get('terminal-search').value = 'new'; h.get('terminal-search').emit('input'); h.get('terminal-search-boots').click();
   h.take('/api/boot-search').resolve({ results: [] }); await drain();
   oldButton.click();
   assert.equal(h.requests.filter(r => r.url.startsWith('/api/boot-log')).length, 0);
@@ -3545,9 +3545,9 @@ test('superseded boot-search result buttons cannot open old archives', async () 
 
 test('late all-boot search responses cannot replace a newer search or device', async () => {
   const h = await setup(); h.select('A');
-  h.get('terminal-search').value = 'old';
+  h.get('terminal-search').value = 'old'; h.get('terminal-search').emit('input');
   h.get('terminal-search-boots').click(); const old = h.take('/api/boot-search');
-  h.get('terminal-search').value = 'new'; h.get('terminal-search-boots').click();
+  h.get('terminal-search').value = 'new'; h.get('terminal-search').emit('input'); h.get('terminal-search-boots').click();
   h.take('/api/boot-search').resolve({ results: [], more: false }); await drain();
   old.resolve({ results: [{ id: 'old', excerpt: 'old' }], more: false }); await drain();
   assert.equal(h.get('boot-search-matches').children.length, 0);
@@ -3812,7 +3812,7 @@ test('terminal search selects matches and wraps in both directions', async () =>
   const h = await setup(); const terminal = h.select('A');
   h.take('/api/session').resolve(readResponse('A', 'alpha root\nbeta\nroot gamma'));
   await drain(); terminal.flush();
-  h.get('terminal-search').value = 'root';
+  h.get('terminal-search').value = 'root'; h.get('terminal-search').emit('input');
   h.get('terminal-search-next').click();
   assert.deepEqual(terminal.selected, { col: 6, row: 0, length: 4 });
   assert.equal(h.get('terminal-search-status').textContent, '1 / 2');
@@ -3822,6 +3822,10 @@ test('terminal search selects matches and wraps in both directions', async () =>
   assert.deepEqual(terminal.selected, { col: 6, row: 0, length: 4 });
   h.get('terminal-search-prev').click();
   assert.deepEqual(terminal.selected, { col: 0, row: 2, length: 4 });
+  h.get('terminal-search').value = ' root'; h.get('terminal-search').emit('input');
+  h.get('terminal-search-next').click();
+  assert.deepEqual(terminal.selected, { col: 5, row: 0, length: 5 });
+  assert.equal(h.get('terminal-search-status').textContent, '1 / 1');
   h.get('terminal-search').emit('keydown', { type:'keydown', key: 'Escape', preventDefault() {} });
   assert.equal(h.get('terminal-search').value, '');
   assert.equal(h.get('terminal-search-status').textContent, '');

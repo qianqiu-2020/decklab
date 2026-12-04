@@ -176,12 +176,16 @@
         session: sessionList.find,
         takenOver: terminalSessions.takenOver,
         onSelect: function (key) { boardNavigation.viewSelected(key); },
-        clearTerminalSearch: function (focus) { clearTerminalSearch(focus); },
+        clearTerminalSearch: function (focus) { terminalSearch.clear(focus); },
         clearCommandDecorations: function (ctx) { clearCommandDecorations(ctx); },
         clearCommandNav: function () { terminalNavigation.clearNavigation(); },
         renderCommandNav: function (ctx) { renderCommandNav(ctx); },
         scheduleCommandNav: function (ctx) { scheduleCommandNav(ctx); },
-        searchTerminal: function (direction) { workspace.search(direction); }, loadCommands: function () { commandLists.frequent(); },
+        findArchiveMatch: function (query) {
+            terminalSearch.setDraft(query);
+            terminalSearch.search(1);
+        },
+        loadCommands: function () { commandLists.frequent(); },
         updatePortLabel: function (ctx, label) { boardActions.updatePort(ctx, label); },
         copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
         updateInputOwner: inputMode.fromStream
@@ -206,7 +210,6 @@
             return isCurrent(ctx) && terminalView.stageCommand(ctx, command, true) === 'staged';
         }
     });
-    const clearTerminalSearch = terminalNavigation.clearSearch;
     const clearCommandDecorations = terminalNavigation.clearDecorations;
     const renderCommandNav = terminalNavigation.renderNavigation;
     const scheduleCommandNav = terminalNavigation.scheduleNavigation;
@@ -224,6 +227,7 @@
         getView: function () { return terminalView.current; },
         logsVisible: function () { return records.visible('logs'); },
         openLogs: function () { records.open('logs'); },
+        setSearchDraft: function (query) { terminalSearch.setDraft(query); },
         openArchive: function (ctx, name, label, url, anchor, query) {
             if (isCurrent(ctx))
                 archiveTabs.open(ctx, name, label, url, anchor, query);
@@ -231,11 +235,14 @@
         canEdit: function () { return boardRecoveryAuthorized; }
     });
     const loadLogs = archives.load;
-    const workspace = window.DeckLabTerminalWorkspace.create({
+    const terminalSearch = window.DeckLabTerminalWorkspace.mountSearch({
         selected: function () { return !!deviceDirectory.selected; },
         searchPreview: archives.searchPreview, searchTerminal: terminalNavigation.search,
         searchAll: archives.searchAll, searchBoots: archives.search,
-        resetMatch: terminalNavigation.resetMatch, clearSearch: clearTerminalSearch,
+        resetMatch: terminalNavigation.resetMatch,
+        focusTerminal: function () { terminalView.current?.term.focus(); }
+    });
+    const workspace = window.DeckLabTerminalWorkspace.create({
         resize: resizeTerm, syncSerialSize: terminalView.syncSerialSize,
         refreshPreview: archives.refreshPreview, redraw: terminalView.redraw,
         fontSize: function () { return terminalView.fontSize; }, fontSizes: terminalView.fontSizes,
@@ -447,7 +454,7 @@
         closeDiagnostics: diagnostics.selectionChanged,
         closeBoardControls: function () { boardControl?.close(); desktop?.close(); },
         closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); },
-        clearTerminalSearch: clearTerminalSearch, resetSlowPaste: serialInputOwner.resetSlowPaste,
+        clearTerminalSearch: terminalSearch.clear, resetSlowPaste: serialInputOwner.resetSlowPaste,
         resetInputTools: function () { serialInputOwner.closeOptions(); terminalClipboard.reset(); },
         makeArchive: archiveTabs.make, readArchive: archiveTabs.read,
         refreshRecords: function () {
