@@ -8,13 +8,14 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from decklab_core import updates
-from tools.check_published_editions import audit_channel, candidate_assets, read_release, summarize
+from tools.check_published_editions import audit_channel, read_candidate, read_release, summarize
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
 
 class PublishedEditionTests(unittest.TestCase):
     version = '1.2.3'
     base = 'https://updates.example.test/repository/software/decklab'
+    commit = 'e' * 40
 
     def metadata(self, version=None):
         version = version or self.version
@@ -104,6 +105,48 @@ class PublishedEditionTests(unittest.TestCase):
         self.assertEqual(latest['installer_alias_downloads']['windows-station']['status'], 'verification_failed')
         self.assertEqual(summarize({'community': latest}, self.version)['result'], 'download_verification_failed')
 
+    def test_published_assets_require_the_reviewed_annotated_tag_with_a_candidate(self):
+        assets = self.metadata()['packages']
+        public = self.public_release_with_aliases(assets)
+        internal = audit_channel('latest', 'release', lambda _: self.response(self.metadata()),
+                                 self.base, self.version, assets)
+        api = updates.LATEST.split('/releases/', 1)[0] + '/git/'
+        tag = 'v' + self.version
+        tag_oid = 'a' * 40
+        ref = {'ref': 'refs/tags/' + tag, 'object': {'type': 'tag', 'sha': tag_oid}}
+        annotation = {'sha': tag_oid, 'tag': tag, 'object': {'type': 'commit', 'sha': self.commit}}
+        urls = ['latest', 'release', api + 'ref/tags/' + tag, api + 'tags/' + tag_oid]
+
+        def audit(*metadata):
+            opener = Mock(side_effect=[self.response(public), self.response(public), *metadata])
+            community = audit_channel('latest', 'release', opener, None, self.version, assets,
+                                      public_commit=self.commit)
+            self.assertEqual(community['candidate_asset_differences'], [])
+            result = summarize({'community': community, 'internal': internal}, self.version)
+            return community['public_tag'], result['result'], [call.args[0] for call in opener.call_args_list]
+
+        evidence, result, requested = audit(self.response(ref), self.response(annotation))
+        self.assertEqual(evidence, {'tag': tag, 'status': 'verified', 'expected_commit': self.commit,
+                                    'commit': self.commit, 'tag_object': tag_oid})
+        self.assertEqual(result, 'both_current')
+        self.assertEqual(requested, urls)
+
+        annotation['object']['sha'] = 'b' * 40
+        evidence, result, _ = audit(self.response(ref), self.response(annotation))
+        self.assertEqual(evidence['status'], 'commit_mismatch')
+        self.assertEqual(evidence['commit'], 'b' * 40)
+        self.assertEqual(result, 'artifact_mismatch')
+
+        ref['object'] = {'type': 'commit', 'sha': self.commit}
+        evidence, result, requested = audit(self.response(ref))
+        self.assertEqual(evidence['status'], 'not_annotated')
+        self.assertEqual(result, 'artifact_mismatch')
+        self.assertEqual(requested, urls[:3])
+
+        evidence, result, _ = audit(HTTPError(urls[2], 403, 'denied', {}, io.BytesIO()))
+        self.assertEqual(evidence['http_status'], 403)
+        self.assertEqual(result, 'check_failed')
+
     def test_missing_download_fails_even_when_release_and_candidate_match(self):
         data = self.metadata()
         missing = HTTPError(self.base + '/missing', 404, 'not found', {}, io.BytesIO())
@@ -183,8 +226,8 @@ class PublishedEditionTests(unittest.TestCase):
 
             def read_candidates():
                 path.write_text(json.dumps({'schema': 1, 'version': self.version, 'application_matches': True,
-                                            'assets': assets}))
-                return candidate_assets(path, self.version)
+                                            'public_commit': self.commit, 'assets': assets}))
+                return read_candidate(path, self.version)['assets']
 
             self.assertEqual(read_candidates(), assets)
             del assets['internal'][OFFLINE_ASSETS['installer']]
@@ -232,11 +275,11 @@ class PublishedEditionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'report.json'
             path.write_text(json.dumps({'schema': 1, 'version': self.version, 'application_matches': True,
-                                        'assets': {'community': {}, 'internal': {}}}))
+                                        'public_commit': self.commit, 'assets': {'community': {}, 'internal': {}}}))
             with self.assertRaisesRegex(ValueError, 'complete distributions'):
-                candidate_assets(path, self.version)
+                read_candidate(path, self.version)
             with self.assertRaisesRegex(ValueError, 'requested version'):
-                candidate_assets(path, '2.0.0')
+                read_candidate(path, '2.0.0')
 
     def test_candidate_with_matching_assets_must_pass_public_source_comparison(self):
         assets = {role: {} for role in ('linux', 'windows', 'center', 'linux-station', 'linux-desktop',
@@ -248,9 +291,16 @@ class PublishedEditionTests(unittest.TestCase):
                 with self.subTest(comparison=comparison):
                     path.write_text(json.dumps({**report, **comparison}))
                     with self.assertRaisesRegex(ValueError, 'match the public source'):
-                        candidate_assets(path, self.version)
-            path.write_text(json.dumps({**report, 'application_matches': True}))
-            self.assertEqual(candidate_assets(path, self.version), report['assets'])
+                        read_candidate(path, self.version)
+            report['application_matches'] = True
+            for malformed in (None, self.commit[:12], 'A' * 40):
+                path.write_text(json.dumps({**report, 'public_commit': malformed}))
+                with self.assertRaisesRegex(ValueError, 'full reviewed public commit'):
+                    read_candidate(path, self.version)
+            path.write_text(json.dumps({**report, 'public_commit': self.commit}))
+            self.assertEqual(read_candidate(path, self.version), {
+                'assets': report['assets'], 'public_commit': self.commit,
+                'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
 
     def test_only_the_explicit_installation_supplies_the_internal_ca(self):
         with tempfile.TemporaryDirectory() as tmp:

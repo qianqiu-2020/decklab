@@ -86,14 +86,14 @@ python3 tools/check_release_editions.py --version "$VERSION" \
 
 默认逐字节核对。如果待核验的社区 Windows 安装器及回执来自已确认会将检出文本转为 CRLF 的 GitHub Actions 构建，可显式传入 `--community-windows-checkout-crlf`。工具从固定公共提交的 Git blob 计算确切的 CRLF 字节摘要，仅用于社区 Windows 回执中的应用 Python、项目网页文本及三项明确列出的旧 xterm 网页资产。报告保留原始摘要、换行转换后的摘要、完整的安装回执摘要及实际安装器摘要。其他上游资源和二进制仍逐字节核对。若同次构建还转换了原生终端的 xterm-go 许可证，可在原参数中再加 `--xterm-go-source <固定版本的上游 Git 仓库>`。工具读取已审核的固定上游 Git 对象，核对原始摘要，再计算该许可证的 CRLF 摘要。终端程序、Go 版本和其余许可证保持原样核对。
 
-在内部工位执行以下只读命令，核对两边的默认更新版本、指定版本的发布记录以及附件名称、大小和 SHA-256。内部更新目录和 CA 取自已安装发行版。提供 `--candidates` 时，工具先确认配对报告已验证两版与公共源码一致，再与两渠道已验收的本地包分别核对。`--verify-downloads` 从两个渠道流式读回安装包和已声明的组件，计算实际大小与 SHA-256，将每项结果写入回执。只查询元数据时可以省略该参数。
+在内部工位执行以下只读命令，核对两边的默认更新版本、指定版本的发布记录以及附件名称、大小和 SHA-256。内部更新目录和 CA 取自已安装发行版。提供 `--candidates` 时，工具用配对报告核对两渠道的附件，并确认 GitHub 的正式版本标签是指向报告中公共提交的带注释标签。回执保留配对报告的 SHA-256、声明的提交和 GitHub 标签实际指向的提交。`--verify-downloads` 从两个渠道流式读回安装包和已声明的组件，计算实际大小与 SHA-256，将每项结果写入回执。只查询元数据时可以省略该参数。
 
 ```sh
 python3 tools/check_published_editions.py --version "$VERSION" \
   --internal-config /usr/lib/decklab --candidates paired-release.json --verify-downloads
 ```
 
-`both_current` 表示两个渠道都将指定版本作为当前正式更新，且已提供的候选摘要全部匹配。使用 `--candidates` 或 `--verify-downloads` 时也核对 GitHub 固定下载别名的大小和摘要。指定版本为当前正式版时，`--verify-downloads` 还从用户点击的 `releases/latest/download` 地址读回各别名，验证其内容与对应版本化安装包一致。`partially_published` 表示只有一边发出该版本。`published_not_current` 表示两边均有版本记录，但默认更新仍有差异。`artifact_mismatch` 给出与候选或同版清单不符的附件。`download_verification_failed` 表示已有附件的下载失败或内容不匹配。`check_failed` 保留各端点的请求错误及 HTTP 状态。仅 `both_current` 返回退出码 0。
+`both_current` 表示两个渠道都将指定版本作为当前正式更新，并通过本次启用的核对。使用 `--candidates` 或 `--verify-downloads` 时也核对 GitHub 固定下载别名的大小和摘要。指定版本为当前正式版时，`--verify-downloads` 还从用户点击的 `releases/latest/download` 地址读回各别名，验证其内容与对应版本化安装包一致。`partially_published` 表示只有一边发出该版本。`published_not_current` 表示两边均有版本记录，但默认更新仍有差异。`artifact_mismatch` 给出标签提交或附件与候选记录不一致的明细。`download_verification_failed` 表示已有附件的下载失败或内容不匹配。`check_failed` 保留各端点的请求错误及 HTTP 状态。仅 `both_current` 返回退出码 0。
 
 为 GitHub 草稿选用独立 Ubuntu 离线附件时，可将四个额外文件放入同一成功工作流的
 `decklab-ubuntu-offline-jammy-amd64` 工件。发布工作流仅在显式设置

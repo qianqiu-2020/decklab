@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime, timezone
 from functools import partial
+from hashlib import sha256
 from http.client import HTTPException
 import json
 from pathlib import Path
@@ -21,6 +22,7 @@ OPTIONAL_COMPONENTS = (*updates.MODBUS_COMPONENTS, *updates.ESPHOME_BOARD_COMPON
                          for kind in ('web-assets', 'web-assets-metadata')))
 UBUNTU_OFFLINE_ROLES = tuple(OFFLINE_ASSETS[key] for key in ('apt', 'manifest', 'installer'))
 SHARED_UBUNTU_ROLES = (OFFLINE_ASSETS['apt'], OFFLINE_ASSETS['hermes'])
+GIT_OBJECT_ID = re.compile(r'[0-9a-f]{40}')
 
 
 def read_ubuntu_offline_assets(data, version, base):
@@ -66,13 +68,50 @@ def read_ubuntu_offline_assets(data, version, base):
     return result
 
 
+def read_metadata(url, opener):
+    with opener(url) as response:
+        raw = response.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError('oversized metadata')
+    return json.loads(raw)
+
+
+def read_public_tag(version, expected_commit, opener):
+    tag = 'v' + version
+    api = updates.LATEST.split('/releases/', 1)[0] + '/git/'
+    result = {'tag': tag, 'expected_commit': expected_commit}
+    try:
+        ref = read_metadata(api + 'ref/tags/' + tag, opener)
+        if ref['ref'] != 'refs/tags/' + tag:
+            raise ValueError('wrong GitHub tag ref')
+        obj = ref['object']
+        oid = obj['sha']
+        if not GIT_OBJECT_ID.fullmatch(oid):
+            raise ValueError('invalid GitHub tag object ID')
+        if obj['type'] == 'commit':
+            return dict(result, status='not_annotated', commit=oid)
+        if obj['type'] != 'tag':
+            raise ValueError('unexpected GitHub tag object type')
+        annotation = read_metadata(api + 'tags/' + oid, opener)
+        target = annotation['object']
+        commit = target['sha']
+        if (annotation['tag'] != tag or annotation['sha'] != oid
+                or target['type'] != 'commit' or not GIT_OBJECT_ID.fullmatch(commit)):
+            raise ValueError('GitHub tag does not identify the expected commit type')
+        status = 'verified' if commit == expected_commit else 'commit_mismatch'
+        return dict(result, status=status, tag_object=oid, commit=commit)
+    except HTTPError as exc:
+        exc.close()
+        return dict(result, status='not_found' if exc.code == 404 else 'request_error', http_status=exc.code)
+    except (OSError, HTTPException) as exc:
+        return dict(result, status='request_error', error=type(exc).__name__)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        return dict(result, status='invalid_metadata', error=type(exc).__name__)
+
+
 def read_release(url, opener, base=None, requested=None):
     try:
-        with opener(url) as response:
-            raw = response.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            raise ValueError('oversized metadata')
-        data = json.loads(raw)
+        data = read_metadata(url, opener)
         if base:
             if data['schema'] != 1 or data.get('edition', 'internal') != 'internal':
                 raise ValueError('wrong release schema or edition')
@@ -163,13 +202,15 @@ def verify_downloads(assets, opener, prefix):
     return results
 
 
-def audit_channel(latest_url, target_url, opener, base, version, expected, *, downloads=False):
+def audit_channel(latest_url, target_url, opener, base, version, expected, *, downloads=False, public_commit=None):
     latest = read_release(latest_url, opener, base)
     target = read_release(target_url, opener, base, version)
     result = {'latest': latest, 'requested': target}
     if target['status'] == 'published' and expected is not None:
         result['candidate_asset_differences'] = sorted(kind for kind, item in expected.items()
                                                        if target['assets'].get(kind) != item)
+    if not base and target['status'] == 'published' and public_commit is not None:
+        result['public_tag'] = read_public_tag(version, public_commit, opener)
     if latest['status'] == target['status'] == 'published' and latest['version'] == target['version']:
         result['latest_matches_versioned_assets'] = (
             latest['assets'] == target['assets']
@@ -220,12 +261,14 @@ def summarize(channels, version):
     modbus = shared_modbus_differences(paired_assets) if paired_assets else []
     esphome = shared_driver_differences(paired_assets, updates.ESPHOME_BOARD_COMPONENTS) if paired_assets else []
     ubuntu_offline = shared_ubuntu_offline_differences(paired_assets) if paired_assets else []
+    public_tag_status = channels.get('community', {}).get('public_tag', {}).get('status')
     error = {'request_error', 'invalid_metadata', 'wrong_version'}
-    if any(state[key]['status'] in error for state in channels.values() for key in ('latest', 'requested')):
+    if (public_tag_status in error
+            or any(state[key]['status'] in error for state in channels.values() for key in ('latest', 'requested'))):
         outcome = 'check_failed'
-    elif any(state.get('candidate_asset_differences') or state.get('installer_alias_differences')
-             or state.get('latest_matches_versioned_assets') is False
-             for state in channels.values()):
+    elif (public_tag_status not in (None, 'verified')
+          or any(state.get('candidate_asset_differences') or state.get('installer_alias_differences')
+                 or state.get('latest_matches_versioned_assets') is False for state in channels.values())):
         outcome = 'artifact_mismatch'
     elif modbus or esphome or ubuntu_offline:
         outcome = 'artifact_mismatch'
@@ -254,14 +297,16 @@ def summarize(channels, version):
     return report
 
 
-def candidate_assets(path, version):
-    if path is None:
-        return {edition: None for edition in ('community', 'internal')}
-    report = json.loads(path.read_text(encoding='utf-8'))
+def read_candidate(path, version):
+    raw = path.read_bytes()
+    report = json.loads(raw)
     if report['schema'] != 1 or report['version'] != version:
         raise ValueError('Candidate report does not match the requested version')
     if report.get('application_matches') is not True:
         raise ValueError('Candidate report must confirm both editions match the public source')
+    commit = report.get('public_commit')
+    if not isinstance(commit, str) or not GIT_OBJECT_ID.fullmatch(commit):
+        raise ValueError('Candidate report needs the full reviewed public commit')
     required = {'linux', 'windows', 'center', *COMPONENTS}
     for edition in ('community', 'internal'):
         names = set(report['assets'][edition])
@@ -277,7 +322,7 @@ def candidate_assets(path, version):
         raise ValueError('Candidate report must contain the same two ESPHome board driver archives in both editions')
     if shared_ubuntu_offline_differences(report['assets']):
         raise ValueError('Candidate report must contain complete Ubuntu offline kits with matching shared assets')
-    return report['assets']
+    return {'assets': report['assets'], 'public_commit': commit, 'sha256': sha256(raw).hexdigest()}
 
 
 def main():
@@ -291,12 +336,14 @@ def main():
     args = parser.parse_args()
     try:
         updates.version_key(args.version)
-        candidates = candidate_assets(args.candidates, args.version)
+        candidate = read_candidate(args.candidates, args.version) if args.candidates is not None else {}
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         parser.exit(2, f'Invalid input: {exc}\n')
+    candidates = candidate.get('assets', {})
     github_tag = updates.LATEST.rsplit('/', 1)[0] + '/tags/v' + args.version
     channels = {'community': audit_channel(updates.LATEST, github_tag, updates.open_github, None,
-                                           args.version, candidates['community'], downloads=args.verify_downloads)}
+                                           args.version, candidates.get('community'), downloads=args.verify_downloads,
+                                           public_commit=candidate.get('public_commit'))}
     try:
         channel = updates.packaged_update_channel(args.internal_config)
         if not channel:
@@ -304,7 +351,7 @@ def main():
         base = channel['nexus_base']
         opener = partial(updates.open_nexus, base=base, config_root=args.internal_config)
         channels['internal'] = audit_channel(base + '/latest.json', f'{base}/v{args.version}/release.json',
-                                             opener, base, args.version, candidates['internal'],
+                                             opener, base, args.version, candidates.get('internal'),
                                              downloads=args.verify_downloads)
     except (OSError, ValueError) as exc:
         failure = {'status': 'request_error', 'error': type(exc).__name__, 'stage': 'installed_config'}
@@ -312,6 +359,8 @@ def main():
     report = summarize(channels, args.version)
     report['compared_to_local_assets'] = args.candidates is not None
     report['download_verification_requested'] = args.verify_downloads
+    if candidate:
+        report['paired_candidate'] = {key: candidate[key] for key in ('public_commit', 'sha256')}
     print(json.dumps(report, indent=2))
     return 0 if report['result'] == 'both_current' else 1
 
