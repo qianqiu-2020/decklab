@@ -106,7 +106,7 @@ const deckLabBoardLinks = (function () {
         return { tier, text: [translate(label), rate].filter(Boolean).join(' '), title: title ? translate(title) : undefined };
     }
     function bindUsbTopology(byId, fetch, openDevice) {
-        const { h, render: mount, Fragment, Component } = window.preact;
+        const { h, render: mount, Fragment, Component, createContext } = window.preact;
         const translate = window.DeckLabI18n?.translate || ((value) => value);
         const dialog = byId('usb-topology-dialog');
         // Older installed pages contain their original controls and tree hosts.
@@ -121,8 +121,8 @@ const deckLabBoardLinks = (function () {
         const boardTones = new Map(), groupTones = new Map();
         const recordedByPath = new Map(), pairedPortRates = new Map();
         const activeHubCompanions = new Set();
-        const rateLabels = new Map();
-        const boardButtons = new Map();
+        const LiveRates = createContext(false);
+        const HighlightedBoard = createContext('');
         const raw = { 'data-i18n-ignore': '' };
         function TopologyShell({ state, actions, layout }) {
             return h(Fragment, null, h('header', { class: 'board-tests-head' }, h('h2', { id: 'usb-topology-title' }, 'USB 拓扑'), h('div', { class: 'usb-topology-actions' }, h('button', { id: 'usb-throughput-toggle', type: 'button', disabled: !state.ready,
@@ -140,8 +140,8 @@ const deckLabBoardLinks = (function () {
             }
         }
         function draw() {
-            mount(h(TopologyShell, { state: { ready: !!data?.available, reading: !!topologyRequest, windows: data?.platform === 'windows',
-                    showBus, managed: onlyManaged, measuring, status, throughputStatus }, actions: controls, layout }), dialog);
+            mount(h(LiveRates.Provider, { value: measuring ? rates : false }, h(HighlightedBoard.Provider, { value: hoveredBoard || focusedBoard }, h(TopologyShell, { state: { ready: !!data?.available, reading: !!topologyRequest, windows: data?.platform === 'windows',
+                    showBus, managed: onlyManaged, measuring, status, throughputStatus }, actions: controls, layout }))), dialog);
         }
         function bytesPerSecond(bytes) {
             const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
@@ -152,30 +152,19 @@ const deckLabBoardLinks = (function () {
             }
             return value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + units[index];
         }
-        function showRates() {
-            for (const [path, { label, instance }] of rateLabels) {
-                label.hidden = !measuring;
-                if (!measuring)
-                    continue;
-                const rate = rates?.[path];
-                label.textContent = !rates ? '采样中…' : rate?.instance !== instance ? '连接已变化，请刷新拓扑'
-                    : rate.supported === false ? '实时速率不可用' : translate('发送') + ' ' + bytesPerSecond(rate.tx_bytes_per_second)
-                        + ' · ' + translate('接收') + ' ' + bytesPerSecond(rate.rx_bytes_per_second);
-            }
+        function Throughput({ path, instance }) {
+            // Only these badges subscribe to samples. The keyed port tree keeps its focus and expanded rows.
+            return h(LiveRates.Consumer, { children: samples => {
+                    const rate = samples ? samples[path] : undefined;
+                    const text = samples === false ? '' : samples === null ? '采样中…'
+                        : rate?.instance !== instance ? '连接已变化，请刷新拓扑'
+                            : rate.supported === false ? '实时速率不可用' : translate('发送') + ' ' + bytesPerSecond(rate.tx_bytes_per_second)
+                                + ' · ' + translate('接收') + ' ' + bytesPerSecond(rate.rx_bytes_per_second);
+                    return h('small', { class: 'usb-topology-throughput', hidden: samples === false }, text);
+                } });
         }
         function throughput(node) {
-            const instance = node.instance;
-            if (!instance)
-                return null;
-            // Sampling updates the individual badges without rebuilding the topology or stealing focus.
-            let previous = null;
-            return h('small', { class: 'usb-topology-throughput', ref: (label) => {
-                    if (label)
-                        rateLabels.set(node.path, { label, instance });
-                    else if (rateLabels.get(node.path)?.label === previous)
-                        rateLabels.delete(node.path);
-                    previous = label;
-                } });
+            return node.instance ? h(Throughput, { path: node.path, instance: node.instance }) : null;
         }
         function stopThroughput() {
             measuring = false;
@@ -186,7 +175,6 @@ const deckLabBoardLinks = (function () {
             sampleRequest?.abort();
             sampleRequest = null;
             throughputStatus = '';
-            showRates();
         }
         async function sampleThroughput(current) {
             const reading = sampleRequest = new AbortController();
@@ -200,7 +188,6 @@ const deckLabBoardLinks = (function () {
                 if (!result.pending) {
                     rates = result.devices || {};
                     throughputStatus = result.dropped ? '本轮有采样丢失，显示的速率可能偏低。' : '';
-                    showRates();
                     draw();
                 }
                 timer = window.setTimeout(() => sampleThroughput(current), 350);
@@ -217,40 +204,31 @@ const deckLabBoardLinks = (function () {
                     sampleRequest = null;
             }
         }
-        function highlightBoard() {
-            const active = hoveredBoard || focusedBoard;
-            for (const [serial, buttons] of boardButtons) {
-                for (const button of buttons)
-                    button.classList.toggle('same-board', serial === active);
-            }
-        }
-        function binding(row, history = false) {
+        function BoardBinding({ row, history }) {
             const serial = row.serial || '';
             const kind = row.state === 'unidentified' ? '串口待识别'
                 : { serial: '串口', adb: history ? 'ADB' : 'ADB / 刷机口', flash: '刷机口' }[row.kind];
             const label = [row.label, translate(kind), row.device].filter(Boolean).join(' · ');
-            let previous = null;
             const boardEvents = serial ? {
                 'data-board-tone': boardTones.get(serial),
-                ref(button) {
-                    if (previous)
-                        boardButtons.get(serial)?.delete(previous);
-                    if (button) {
-                        let buttons = boardButtons.get(serial);
-                        if (!buttons)
-                            boardButtons.set(serial, buttons = new Set());
-                        buttons.add(button);
-                    }
-                    previous = button;
-                },
-                onMouseEnter() { hoveredBoard = serial; highlightBoard(); },
-                onMouseLeave() { hoveredBoard = ''; highlightBoard(); },
-                onFocus() { focusedBoard = serial; highlightBoard(); },
-                onBlur() { focusedBoard = ''; highlightBoard(); },
+                onMouseEnter() { hoveredBoard = serial; draw(); },
+                onMouseLeave() { if (hoveredBoard === serial) {
+                    hoveredBoard = '';
+                    draw();
+                } },
+                onFocus() { focusedBoard = serial; draw(); },
+                onBlur() { if (focusedBoard === serial) {
+                    focusedBoard = '';
+                    draw();
+                } },
             } : {};
-            return h(Fragment, { key: [row.kind, row.key, history, row.device].join('/') }, h('button', { ...raw, ...boardEvents, type: 'button',
-                class: history ? 'usb-topology-binding usb-topology-history' : 'usb-topology-binding',
-                onClick: () => { closeDialog(); openDevice(row.key); } }, label), serial ? h('small', { ...raw, class: 'usb-topology-board-id' }, [row.key !== row.label ? 'ID ' + row.key : '', 'SN ' + serial].filter(Boolean).join(' · ')) : null);
+            return h(Fragment, null, h(HighlightedBoard.Consumer, { children: highlighted => h('button', { ...raw, ...boardEvents, type: 'button',
+                    class: ['usb-topology-binding', history && 'usb-topology-history', serial && serial === highlighted && 'same-board']
+                        .filter(Boolean).join(' '),
+                    onClick: () => { closeDialog(); openDevice(row.key); } }, label) }), serial ? h('small', { ...raw, class: 'usb-topology-board-id' }, [row.key !== row.label ? 'ID ' + row.key : '', 'SN ' + serial].filter(Boolean).join(' · ')) : null);
+        }
+        function binding(row, history = false) {
+            return h(BoardBinding, { key: [row.kind, row.key, history, row.device].join('/'), row, history });
         }
         function historyAt(paths) {
             return paths.flatMap(path => (recordedByPath.get(path) || []).map(row => h(Fragment, { key: path + '/' + row.kind + '/' + row.key }, binding(row, true))));
@@ -455,8 +433,6 @@ const deckLabBoardLinks = (function () {
             [...serials].sort().forEach((serial, index) => boardTones.set(serial, index % 6));
         }
         function paint() {
-            rateLabels.clear();
-            boardButtons.clear();
             boardTones.clear();
             groupTones.clear();
             recordedByPath.clear();
@@ -472,8 +448,6 @@ const deckLabBoardLinks = (function () {
                     layout.physical = physicalLinks(data);
             }
             draw();
-            highlightBoard();
-            showRates();
         }
         async function load() {
             if (!dialog.open || topologyRequest)
@@ -531,7 +505,6 @@ const deckLabBoardLinks = (function () {
                 return;
             measuring = true;
             throughputStatus = '';
-            showRates();
             draw();
             void sampleThroughput(++measurement);
         }

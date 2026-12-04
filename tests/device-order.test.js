@@ -649,10 +649,13 @@ test('USB topology shows companion buses once per physical connector and offers 
   const chips=rows.flatMap(row=>row.children.filter(el=>el.tagName==='button' && el.dataset.boardTone !== undefined));
   assert.equal(chips.length,2);
   assert.equal(chips[0].dataset.boardTone,chips[1].dataset.boardTone);
+  const highlighted = chip => chip.className.split(' ').includes('same-board');
   chips[0].emit('mouseenter');
-  assert.ok(chips.every(chip=>chip.classes.has('same-board')));
+  await Promise.resolve();
+  assert.ok(chips.every(highlighted));
   chips[0].emit('mouseleave');
-  assert.ok(chips.every(chip=>!chip.classes.has('same-board')));
+  await Promise.resolve();
+  assert.ok(!chips.some(highlighted));
   assert.doesNotMatch(physical.textContent, /Companion Hub|USB 总线|Missing Hub Board/);
   assert.match(h.byId('usb-topology-other-devices').textContent, /USB disk/);
   assert.match(h.byId('usb-topology-other-devices').textContent, /USB 存储驱动 \(uas\).*蓝牙驱动 \(btusb\)/);

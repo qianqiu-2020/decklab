@@ -230,7 +230,7 @@ const deckLabBoardLinks = (function () {
   }
 
   function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof window.fetch, openDevice: (key: string) => void) {
-    const {h, render: mount, Fragment, Component} = window.preact;
+    const {h, render: mount, Fragment, Component, createContext} = window.preact;
     const translate = window.DeckLabI18n?.translate || ((value: string) => value);
     const dialog = byId('usb-topology-dialog') as HTMLDialogElement;
     // Older installed pages contain their original controls and tree hosts.
@@ -245,8 +245,8 @@ const deckLabBoardLinks = (function () {
     const boardTones = new Map<string, number>(), groupTones = new Map<string, number>();
     const recordedByPath = new Map<string, RecordedBinding[]>(), pairedPortRates = new Map<string, number>();
     const activeHubCompanions = new Set<string>();
-    const rateLabels = new Map<string, {label: HTMLElement; instance: string}>();
-    const boardButtons = new Map<string, Set<HTMLButtonElement>>();
+    const LiveRates = createContext<Readonly<Record<string, UsbRate>> | null | false>(false);
+    const HighlightedBoard = createContext('');
     const raw = {'data-i18n-ignore':''};
 
     function TopologyShell({state, actions, layout}: {state: TopologyControls; actions: TopologyActions; layout: TopologyLayout}) {
@@ -290,8 +290,10 @@ const deckLabBoardLinks = (function () {
     }
 
     function draw() {
-      mount(h(TopologyShell, {state:{ready:!!data?.available, reading:!!topologyRequest, windows:data?.platform === 'windows',
-        showBus, managed:onlyManaged, measuring, status, throughputStatus}, actions:controls, layout}), dialog);
+      mount(h(LiveRates.Provider, {value:measuring ? rates : false},
+        h(HighlightedBoard.Provider, {value:hoveredBoard || focusedBoard},
+          h(TopologyShell, {state:{ready:!!data?.available, reading:!!topologyRequest, windows:data?.platform === 'windows',
+            showBus, managed:onlyManaged, measuring, status, throughputStatus}, actions:controls, layout}))), dialog);
     }
     function bytesPerSecond(bytes: number) {
       const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
@@ -299,26 +301,19 @@ const deckLabBoardLinks = (function () {
       while (value >= 1000 && index < units.length - 1) { value /= 1000; index++; }
       return value.toLocaleString(undefined, {maximumFractionDigits:1}) + ' ' + units[index];
     }
-    function showRates() {
-      for (const [path, {label, instance}] of rateLabels) {
-        label.hidden = !measuring;
-        if (!measuring) continue;
-        const rate = rates?.[path];
-        label.textContent = !rates ? '采样中…' : rate?.instance !== instance ? '连接已变化，请刷新拓扑'
+    function Throughput({path, instance}: {path: string; instance: string}) {
+      // Only these badges subscribe to samples. The keyed port tree keeps its focus and expanded rows.
+      return h(LiveRates.Consumer, {children:samples => {
+        const rate = samples ? samples[path] : undefined;
+        const text = samples === false ? '' : samples === null ? '采样中…'
+          : rate?.instance !== instance ? '连接已变化，请刷新拓扑'
           : rate.supported === false ? '实时速率不可用' : translate('发送') + ' ' + bytesPerSecond(rate.tx_bytes_per_second)
             + ' · ' + translate('接收') + ' ' + bytesPerSecond(rate.rx_bytes_per_second);
-      }
+        return h('small', {class:'usb-topology-throughput', hidden:samples === false}, text);
+      }});
     }
     function throughput(node: UsbNode) {
-      const instance = node.instance;
-      if (!instance) return null;
-      // Sampling updates the individual badges without rebuilding the topology or stealing focus.
-      let previous: HTMLElement | null = null;
-      return h('small', {class:'usb-topology-throughput', ref:(label: HTMLElement | null) => {
-        if (label) rateLabels.set(node.path, {label, instance});
-        else if (rateLabels.get(node.path)?.label === previous) rateLabels.delete(node.path);
-        previous = label;
-      }});
+      return node.instance ? h(Throughput, {path:node.path, instance:node.instance}) : null;
     }
     function stopThroughput() {
       measuring = false;
@@ -329,7 +324,6 @@ const deckLabBoardLinks = (function () {
       sampleRequest?.abort();
       sampleRequest = null;
       throughputStatus = '';
-      showRates();
     }
     async function sampleThroughput(current: number) {
       const reading = sampleRequest = new AbortController();
@@ -341,7 +335,6 @@ const deckLabBoardLinks = (function () {
         if (!result.pending) {
           rates = result.devices || {};
           throughputStatus = result.dropped ? '本轮有采样丢失，显示的速率可能偏低。' : '';
-          showRates();
           draw();
         }
         timer = window.setTimeout(() => sampleThroughput(current), 350);
@@ -354,40 +347,28 @@ const deckLabBoardLinks = (function () {
         if (sampleRequest === reading) sampleRequest = null;
       }
     }
-    function highlightBoard() {
-      const active = hoveredBoard || focusedBoard;
-      for (const [serial, buttons] of boardButtons) {
-        for (const button of buttons) button.classList.toggle('same-board', serial === active);
-      }
-    }
-    function binding(row: UsbBinding, history = false) {
+    function BoardBinding({row, history}: {row: UsbBinding; history: boolean}) {
       const serial = row.serial || '';
       const kind = row.state === 'unidentified' ? '串口待识别'
         : {serial:'串口', adb:history ? 'ADB' : 'ADB / 刷机口', flash:'刷机口'}[row.kind];
       const label = [row.label, translate(kind), row.device].filter(Boolean).join(' · ');
-      let previous: HTMLButtonElement | null = null;
       const boardEvents = serial ? {
         'data-board-tone':boardTones.get(serial),
-        ref(button: HTMLButtonElement | null) {
-          if (previous) boardButtons.get(serial)?.delete(previous);
-          if (button) {
-            let buttons = boardButtons.get(serial);
-            if (!buttons) boardButtons.set(serial, buttons = new Set());
-            buttons.add(button);
-          }
-          previous = button;
-        },
-        onMouseEnter() { hoveredBoard = serial; highlightBoard(); },
-        onMouseLeave() { hoveredBoard = ''; highlightBoard(); },
-        onFocus() { focusedBoard = serial; highlightBoard(); },
-        onBlur() { focusedBoard = ''; highlightBoard(); },
+        onMouseEnter() { hoveredBoard = serial; draw(); },
+        onMouseLeave() { if (hoveredBoard === serial) { hoveredBoard = ''; draw(); } },
+        onFocus() { focusedBoard = serial; draw(); },
+        onBlur() { if (focusedBoard === serial) { focusedBoard = ''; draw(); } },
       } : {};
-      return h(Fragment, {key:[row.kind, row.key, history, row.device].join('/')},
-        h('button', {...raw, ...boardEvents, type:'button',
-          class:history ? 'usb-topology-binding usb-topology-history' : 'usb-topology-binding',
-          onClick:() => { closeDialog(); openDevice(row.key); }}, label),
+      return h(Fragment, null,
+        h(HighlightedBoard.Consumer, {children:highlighted => h('button', {...raw, ...boardEvents, type:'button',
+          class:['usb-topology-binding', history && 'usb-topology-history', serial && serial === highlighted && 'same-board']
+            .filter(Boolean).join(' '),
+          onClick:() => { closeDialog(); openDevice(row.key); }}, label)}),
         serial ? h('small', {...raw, class:'usb-topology-board-id'},
           [row.key !== row.label ? 'ID ' + row.key : '', 'SN ' + serial].filter(Boolean).join(' · ')) : null);
+    }
+    function binding(row: UsbBinding, history = false) {
+      return h(BoardBinding, {key:[row.kind, row.key, history, row.device].join('/'), row, history});
     }
     function historyAt(paths: string[]) {
       return paths.flatMap(path => (recordedByPath.get(path) || []).map(row =>
@@ -611,8 +592,6 @@ const deckLabBoardLinks = (function () {
       [...serials].sort().forEach((serial, index) => boardTones.set(serial, index % 6));
     }
     function paint() {
-      rateLabels.clear();
-      boardButtons.clear();
       boardTones.clear();
       groupTones.clear();
       recordedByPath.clear();
@@ -626,8 +605,6 @@ const deckLabBoardLinks = (function () {
         else layout.physical = physicalLinks(data);
       }
       draw();
-      highlightBoard();
-      showRates();
     }
     async function load() {
       if (!dialog.open || topologyRequest) return;
@@ -669,7 +646,6 @@ const deckLabBoardLinks = (function () {
       if (!data?.available || !dialog.open) return;
       measuring = true;
       throughputStatus = '';
-      showRates();
       draw();
       void sampleThroughput(++measurement);
     }

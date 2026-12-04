@@ -86,8 +86,8 @@ module.exports = async function usbTopology({evaluate, rpc, until, boardKey = ua
         if (fixture.platform === 'windows') {
           return Promise.resolve(Response.json({available:false, reason:'Windows 实时测速需要管理员或性能日志权限。'}));
         }
-        return new Promise(resolve => fixture.pending.push((rate) => resolve(Response.json({
-          available:true, devices:{'3-4.2':{instance:'fixture-adb-instance',
+        return new Promise(resolve => fixture.pending.push((rate, instance = 'fixture-adb-instance') => resolve(Response.json({
+          available:true, devices:{'3-4.2':{instance,
             tx_bytes_per_second:rate, rx_bytes_per_second:1200000}},
         }))));
       }
@@ -146,25 +146,48 @@ module.exports = async function usbTopology({evaluate, rpc, until, boardKey = ua
     assert.doesNotMatch(managed, /Fixture camera|Unmanaged disk/);
 
     assert.equal(await evaluate('usbTopologyFixture.sampleCount'), 0);
+    const rateBadge = '#usb-topology-connections .usb-topology-throughput';
+    assert.ok(await evaluate(`document.querySelector('${rateBadge}').hidden`), 'the rate badge starts hidden');
     await click('usb-throughput-toggle');
     await until(() => evaluate('usbTopologyFixture.pending.length > 0'), 'throughput opts in');
+    await until(() => evaluate(`document.querySelector('${rateBadge}').textContent === '采样中…'`), 'pending sample');
     await evaluate(`document.querySelector('#usb-topology-connections .usb-topology-binding').focus()`);
     await evaluate('usbTopologyFixture.pending.shift()(32_000_000)');
     await until(() => evaluate(`Array.from(document.querySelectorAll('#usb-topology-connections .usb-topology-throughput'))
       .some(el => !el.hidden && el.textContent.includes('发送 32 MB/s · 接收 1.2 MB/s'))`), 'per-device throughput');
     assert.ok(await evaluate(`document.activeElement === document.querySelector('#usb-topology-connections .usb-topology-binding')`),
       'sampling preserves focus on the active board link');
-    await until(() => evaluate('usbTopologyFixture.pending.length > 0'), 'second sample pending');
+    assert.equal(await evaluate(`document.querySelectorAll('#usb-topology-connections .same-board').length`), 2,
+      'sampling preserves the selected board highlight');
     await click('usb-topology-managed');
+    await evaluate(`(() => {
+      const hint = document.querySelector('#usb-topology-connections .usb-topology-speed-hint');
+      hint.open = true;
+      usbTopologyFixture.hint = hint;
+    })()`);
+    await until(() => evaluate('usbTopologyFixture.pending.length > 0'), 'second sample pending');
+    await evaluate('usbTopologyFixture.pending.shift()(64_000_000)');
+    await until(() => evaluate(`document.querySelector('${rateBadge}').textContent.includes('64 MB/s')`), 'second live rate');
+    assert.ok(await evaluate(`usbTopologyFixture.hint.open &&
+      usbTopologyFixture.hint === document.querySelector('#usb-topology-connections .usb-topology-speed-hint')`),
+      'sampling preserves the mounted, expanded port hint');
+    await click('usb-topology-linux-view');
+    await until(() => evaluate(`document.querySelector('#usb-topology-tree .usb-topology-throughput').textContent.includes('64 MB/s')`),
+      'switching topology view keeps the latest sample');
+    await until(() => evaluate('usbTopologyFixture.pending.length > 0'), 'next sample pending');
+    await evaluate("usbTopologyFixture.pending.shift()(96_000_000, 're-enumerated-instance')");
+    await until(() => evaluate(`document.querySelector('#usb-topology-tree .usb-topology-throughput').textContent === '连接已变化，请刷新拓扑'`),
+      'another USB instance cannot populate the existing device badge');
+    await until(() => evaluate('usbTopologyFixture.pending.length > 0'), 'sample pending before close');
     await click('usb-topology-close');
 
     await evaluate("usbTopologyFixture.platform = 'windows'");
     await open();
     await until(() => evaluate(`document.querySelector('#usb-topology-linux-view').textContent === 'Windows USB 树' &&
       document.querySelector('#usb-topology-connections').textContent.includes('COM12')`), 'Windows wiring');
-    await evaluate(`usbTopologyFixture.pending.shift()(64_000_000); new Promise(requestAnimationFrame)`);
+    await evaluate(`usbTopologyFixture.pending.shift()(128_000_000); new Promise(requestAnimationFrame)`);
     assert.equal(await evaluate(`document.getElementById('usb-throughput-toggle').getAttribute('aria-pressed')`), 'false');
-    assert.doesNotMatch(await evaluate(`document.querySelector('#usb-topology-dialog').textContent`), /64 MB\/s/);
+    assert.doesNotMatch(await evaluate(`document.querySelector('#usb-topology-dialog').textContent`), /128 MB\/s/);
 
     assert.equal(await evaluate(`document.querySelector('#usb-topology-linux-view').focus(); document.activeElement.id`),
       'usb-topology-linux-view');
