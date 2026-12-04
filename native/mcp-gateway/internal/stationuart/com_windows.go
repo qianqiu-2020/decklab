@@ -1,6 +1,7 @@
 package stationuart
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -16,7 +17,8 @@ const COMAvailable = true
 
 type comHandle struct {
 	handle, readEvent, writeEvent windows.Handle
-	mu, writer                    sync.Mutex
+	mu                            sync.Mutex
+	writer                        chan struct{}
 	pending                       sync.WaitGroup
 	closed                        bool
 	original                      *windows.CommTimeouts
@@ -43,6 +45,11 @@ func openCOM(port string) (*comHandle, error) {
 	if err != nil {
 		return nil, comError(err)
 	}
+	return ownCOMHandle(handle)
+}
+
+// ownCOMHandle takes responsibility for the handle even if event setup fails.
+func ownCOMHandle(handle windows.Handle) (*comHandle, error) {
 	read, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		_ = windows.CloseHandle(handle)
@@ -54,7 +61,7 @@ func openCOM(port string) (*comHandle, error) {
 		_ = windows.CloseHandle(handle)
 		return nil, err
 	}
-	return &comHandle{handle: handle, readEvent: read, writeEvent: write}, nil
+	return &comHandle{handle: handle, readEvent: read, writeEvent: write, writer: make(chan struct{}, 1)}, nil
 }
 
 func comError(err error) error {
@@ -121,17 +128,40 @@ func (c *comHandle) Configure(req CaptureRequest) error {
 	}))
 }
 
-func (c *comHandle) Read(buffer []byte) (int, error) { return c.transfer(buffer, false) }
+func (c *comHandle) Read(buffer []byte) (int, error) { return c.transfer(buffer, false, nil) }
 
 func (c *comHandle) Write(buffer []byte) (int, error) {
-	c.writer.Lock()
-	defer c.writer.Unlock()
-	return c.transfer(buffer, true)
+	c.writer <- struct{}{}
+	defer func() { <-c.writer }()
+	return c.transfer(buffer, true, nil)
 }
 
-func (c *comHandle) transfer(buffer []byte, write bool) (int, error) {
+func (c *comHandle) WriteGuarded(ctx context.Context, buffer []byte, authorize func(context.Context, int) error) (int, error) {
 	if len(buffer) == 0 {
 		return 0, nil
+	}
+	if authorize == nil {
+		return 0, ErrWriteGuardsRequired
+	}
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case c.writer <- struct{}{}:
+	}
+	defer func() { <-c.writer }()
+	return writeCOMGuarded(ctx, buffer, authorize, func(remaining []byte) (int, error) {
+		return c.transfer(remaining, true, ctx)
+	})
+}
+
+// A guarded write can request cancellation of its own OVERLAPPED. The
+// unguarded read and write paths retain their configured COM timeouts.
+func (c *comHandle) transfer(buffer []byte, write bool, guarded context.Context) (int, error) {
+	if len(buffer) == 0 {
+		return 0, nil
+	}
+	if guarded != nil && uint64(len(buffer)) > 1<<32-1 {
+		return 0, errors.New("Windows COM 写入长度超出系统接口范围")
 	}
 	c.mu.Lock()
 	if c.closed {
@@ -166,19 +196,35 @@ func (c *comHandle) transfer(buffer []byte, write bool) (int, error) {
 	defer pin.Unpin()
 	var err error
 	if write {
+		if guarded != nil && guarded.Err() != nil {
+			c.mu.Unlock()
+			return 0, guarded.Err()
+		}
 		err = windows.WriteFile(c.handle, buffer, &count, &operation)
 	} else {
 		err = windows.ReadFile(c.handle, buffer, &count, &operation)
 	}
 	// Close cannot cancel until this specific operation has been submitted.
 	c.mu.Unlock()
-	if err == nil || errors.Is(err, windows.ERROR_IO_PENDING) {
-		err = windows.GetOverlappedResult(c.handle, &operation, &count, true)
+	wait := func() error { return windows.GetOverlappedResult(c.handle, &operation, &count, true) }
+	switch {
+	case guarded != nil && errors.Is(err, windows.ERROR_IO_PENDING):
+		err = finishGuardedCOMWrite(guarded, wait, func() { _ = windows.CancelIoEx(c.handle, &operation) })
+	case err == nil || errors.Is(err, windows.ERROR_IO_PENDING):
+		err = wait()
 	}
-	// On Windows the driver may still reference this slice while the I/O waits.
+	// The driver and cancellation callback have both finished using the
+	// overlapped request before Close can dispose of its event and handle.
 	runtime.KeepAlive(buffer)
+	if guarded != nil && err != nil {
+		return 0, errors.Join(ErrCOMWriteOutcomeUnknown, err, guarded.Err())
+	}
 	if count > uint32(len(buffer)) {
-		return 0, fmt.Errorf("Windows COM 返回无效长度 %d", count)
+		err = fmt.Errorf("Windows COM 返回无效长度 %d", count)
+		if guarded != nil {
+			err = errors.Join(ErrCOMWriteOutcomeUnknown, err)
+		}
+		return 0, err
 	}
 	return int(count), err
 }
