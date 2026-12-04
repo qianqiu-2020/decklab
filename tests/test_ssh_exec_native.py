@@ -40,6 +40,7 @@ class Peer(paramiko.ServerInterface):
         self.executing = threading.Event()
         self.channel_closed = threading.Event()
         self.input_received = threading.Event()
+        self.output_blocked = threading.Event()
 
     def get_allowed_auths(self, username):
         return 'password'
@@ -124,6 +125,19 @@ class NativeSSHExecTests(unittest.TestCase):
                             continue
                         with channel:
                             command = peer.pending.get(timeout=3)
+                            if mode == 'backpressure' and command == b'fixture-backpressure':
+                                channel.settimeout(.3)
+                                try:
+                                    for _ in range(256):
+                                        channel.sendall(b'x' * 65536)
+                                except socket.timeout:
+                                    peer.output_blocked.set()
+                                    deadline = time.monotonic() + 5
+                                    while not channel.closed and server.is_active() and time.monotonic() < deadline:
+                                        time.sleep(.02)
+                                    if channel.closed:
+                                        peer.channel_closed.set()
+                                continue
                             if mode == 'early-exit':
                                 channel.sendall(b'early exit\n')
                                 channel.send_exit_status(0)
@@ -302,5 +316,21 @@ class NativeSSHExecTests(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=4), 0)
                 self.assertEqual(process.stdout.read1(1024), b'early exit\n')
         self.assertEqual(peer.commands, [b'fixture-first', b'fixture-next'])
+        self.assertEqual(peer.logins, ['fixture'])
+        self.assertTrue(faults.empty())
+
+    def test_cancelled_backpressured_output_releases_only_the_command_channel(self):
+        peer, faults = self.server('backpressure')
+        with self.verified_connection() as channel:
+            process = channel.spawn('fixture-backpressure', subprocess.PIPE)
+            self.assertTrue(peer.output_blocked.wait(5))
+            process.kill()
+            self.assertEqual(process.wait(timeout=4), 255)
+            self.assertFalse(process.remote_exited)
+            self.assertTrue(peer.channel_closed.wait(3))
+            followup = channel.spawn("printf 'cleanup probe\\n'", subprocess.DEVNULL)
+            self.assertEqual(followup.wait(timeout=4), 0)
+            self.assertEqual(followup.stdout.read1(1024), b'cleanup probe\n')
+        self.assertEqual(peer.commands, [b'fixture-backpressure', b"printf 'cleanup probe\\n'"])
         self.assertEqual(peer.logins, ['fixture'])
         self.assertTrue(faults.empty())

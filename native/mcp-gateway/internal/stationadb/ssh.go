@@ -132,7 +132,13 @@ func (output sshOutput) Write(data []byte) (int, error) {
 		err = writeUARTFrame(output.local, part)
 	}
 	if err != nil {
-		_ = output.remote.Close()
+		if output.bulk {
+			// Wake the input relay so it closes this command channel. The
+			// verified SSH connection can still be used for guarded cleanup.
+			_ = output.local.Close()
+		} else {
+			_ = output.remote.Close()
+		}
 		return 0, err
 	}
 	return len(data), nil
