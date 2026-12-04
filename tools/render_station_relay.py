@@ -20,8 +20,11 @@ SECRETS = ('entry_tls_secret', 'reader_ingress_identity', 'connector_ingress_ide
 def validate(data):
     keys = {'namespace', 'name', 'ingress_class', 'public_host', 'connector_host',
             'backend_tls_name', 'relay_image', 'nginx_image', 'station_leaf_sha256', *SECRETS}
-    if not isinstance(data, dict) or set(data) != keys or not all(isinstance(v, str) for v in data.values()):
-        raise ValueError('Supply exactly the settings from overlay.example.json, using strings')
+    if (not isinstance(data, dict) or not keys <= data.keys() <= keys | {'node_arch'}
+            or not all(isinstance(v, str) for v in data.values())):
+        raise ValueError('Supply the string settings from overlay.example.json, with optional node_arch')
+    if 'node_arch' in data:
+        label(data['node_arch'])
     for key in ('namespace', 'name'):
         label(data[key])
     if not re.fullmatch(r'[a-z][a-z0-9-]{0,41}[a-z0-9]|[a-z]', data['name']):
@@ -116,6 +119,8 @@ def render(data):
     pod = {'automountServiceAccountToken': False, 'securityContext': {'runAsNonRoot': True,
            'runAsUser': 65532, 'runAsGroup': 65532, 'fsGroup': 65532, 'seccompProfile': {'type': 'RuntimeDefault'}},
            'containers': [broker, front], 'volumes': volumes}
+    if 'node_arch' in data:
+        pod['nodeSelector'] = {'kubernetes.io/arch': data['node_arch']}
     manifests = [object_('v1', 'ConfigMap', '-front', data={'nginx.conf': conf}),
                  object_('apps/v1', 'Deployment', '', spec={'replicas': 1, 'strategy': {'type': 'Recreate'},
                          'selector': {'matchLabels': labels}, 'template': {'metadata': {'labels': labels}, 'spec': pod}})]

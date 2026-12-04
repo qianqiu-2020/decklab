@@ -1,3 +1,4 @@
+import argparse
 import json
 import unittest
 
@@ -28,6 +29,22 @@ class StationRelayManifestTests(unittest.TestCase):
                          [('reader', 8445), ('connector', 8446)])
         self.assertTrue(all(c['securityContext']['capabilities']['drop'] == ['ALL'] for c in (broker, front)))
         self.assertEqual([o['spec']['ports'][0]['targetPort'] for o in items[2:4]], ['reader', 'connector'])
+
+    def test_pins_the_workload_to_the_architecture_of_its_images_when_requested(self):
+        for arch in ('amd64', 'riscv64'):
+            with self.subTest(arch=arch):
+                pod = relay.render(dict(self.overlay, node_arch=arch))['items'][1]['spec']['template']['spec']
+                self.assertEqual(pod['nodeSelector'], {'kubernetes.io/arch': arch})
+
+    def test_without_an_architecture_leaves_the_default_scheduler_behavior(self):
+        overlay = {key: value for key, value in self.overlay.items() if key != 'node_arch'}
+        pod = relay.render(overlay)['items'][1]['spec']['template']['spec']
+        self.assertNotIn('nodeSelector', pod)
+
+    def test_rejects_unusable_node_architecture_values(self):
+        for arch in ('linux/amd64', '', 'AMD64'):
+            with self.subTest(arch=arch), self.assertRaises(argparse.ArgumentTypeError):
+                relay.render(dict(self.overlay, node_arch=arch))
 
     def test_ingress_hosts_use_independent_client_trust_and_connector_only_routes(self):
         reader, enroll = relay.render(self.overlay)['items'][-2:]
