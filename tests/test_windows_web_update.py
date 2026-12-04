@@ -126,6 +126,38 @@ class WindowsWebUpdateTests(unittest.TestCase):
             launch.assert_called_once_with('1.19.118')
             lease.assert_not_called()
 
+    def test_windows_web_update_status_observes_role_privileges_and_live_agent(self):
+        from decklab_core.windows_web_update import legacy_web_update_status
+
+        agent = Mock(token='runner-fixture')
+        split = _LocalStationWeb(object(), agent)
+        without_agent = _LocalStationWeb(object())
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch('decklab_core.updates.interactive_windows_desktop', return_value=False),
+              patch('decklab_core.windows_web_update.windows_has_admin_token', return_value=True) as admin,
+              patch('decklab_core.windows_station._request') as request):
+            self.assertEqual(legacy_web_update_status(), 'administrator-token')
+            self.assertEqual(split.web_update_status(), 'administrator-token')
+            request.assert_not_called()
+            admin.return_value = False
+            self.assertEqual(legacy_web_update_status(), 'single-process')
+            server = SimpleNamespace()
+            without_agent.configure_updates(server)
+            self.assertEqual(server.windows_web_update_status(), 'split-unavailable')
+            self.assertFalse(hasattr(server, 'open_update_installer'))
+            request.assert_not_called()
+            split.configure_updates(server)
+            request.return_value = {'pid':42}
+            self.assertEqual(server.windows_web_update_status(), 'ready')
+            agent.connection.assert_called_once_with(1)
+            request.assert_called_once_with(agent.connection.return_value, '/healthz',
+                                            headers={'X-DeckLab-Runner-Token':'runner-fixture'})
+            for health in ({}, {'pid':True}, {'pid':0}, []):
+                request.return_value = health
+                self.assertEqual(server.windows_web_update_status(), 'split-unavailable')
+            request.side_effect = OSError('agent disconnected')
+            self.assertEqual(server.windows_web_update_status(), 'split-unavailable')
+
     def test_installed_station_refuses_manual_assets_when_web_components_are_unavailable(self):
         from decklab_core import windows_station
 

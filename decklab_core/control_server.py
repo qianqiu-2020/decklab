@@ -1700,7 +1700,15 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 local_update = (update['platform'] in ('linux', 'windows')
                                 and self._local_update_origin() is not None)
                 update['local_install'] = local_update and not getattr(self.server, 'web_update_only', False)
-                if local_update and self.web_assets_enabled and not self.collector_link:
+                web_update = local_update and self.web_assets_enabled and not self.collector_link
+                windows_status = getattr(self.server, 'windows_web_update_status', None)
+                if update['platform'] == 'windows' and callable(windows_status) and self._direct_loopback_origin():
+                    status = windows_status()
+                    if status == 'ready' and not (web_update and self.web_runtime_supported):
+                        status = 'split-unavailable'
+                    update['web_update_status'] = status
+                    web_update = status == 'ready'
+                if web_update:
                     from .web_assets_update import compatible_release
                     try:
                         root = installation_root() if update['platform'] == 'windows' else self.static_root

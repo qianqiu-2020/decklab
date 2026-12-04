@@ -123,6 +123,22 @@ class _LocalStationWeb:
         self.link = link
         self.agent_link = agent_link
 
+    def web_update_status(self):
+        from .windows_web_update import windows_has_admin_token
+
+        if windows_has_admin_token():
+            return 'administrator-token'
+        agent = self.agent_link
+        if agent is not None:
+            try:
+                health = _request(agent.connection(1), '/healthz', headers={'X-DeckLab-Runner-Token': agent.token})
+                pid = health.get('pid') if isinstance(health, dict) else None
+                if type(pid) is int and pid > 0:
+                    return 'ready'
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+        return 'split-unavailable'
+
     def configure_updates(self, server):
         from . import updates
         from .config import BASE, read_ui_language
@@ -130,6 +146,7 @@ class _LocalStationWeb:
 
         if not getattr(sys, 'frozen', False):
             return
+        server.windows_web_update_status = self.web_update_status
         interactive = updates.interactive_windows_desktop()
         if not interactive and self.agent_link is None:
             return

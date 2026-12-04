@@ -19,6 +19,7 @@ const installs = [], access = [], checks = [], errors = [];
 const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[reference](https://docs.example.test/release)\n\n![sample](/inert-update-image)\n\n<i data-note>raw text</i>';
 let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
 let holdInstall = false, deferredInstall, dropWebReply = false;
+let windowsWebStatus, webOffered = true;
 let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
@@ -44,7 +45,8 @@ const server = http.createServer(async (request, response) => {
       const code = checkStatus;
       const result = code === 200 ? {current:baseline, latest, available:true, platform, channel,
         local_install:true, package:{url:downloadURL}, notes,
-        web_component:{version:latest, size:123456, can_install:webStatus !== 'installed'}}
+        web_update_status:windowsWebStatus,
+        web_component:webOffered ? {version:latest, size:123456, can_install:webStatus !== 'installed'} : undefined}
         : {error:code === 403 ? '当前客户端无权更新' : '更新服务暂时不可用'};
       checks.push({code,channel});
       return json(response, result, code);
@@ -211,6 +213,26 @@ const server = http.createServer(async (request, response) => {
   assert.equal(await evaluate(notesBody+'.querySelectorAll("a,img,i[data-note]").length'), 0);
   assert.match(await evaluate(notesBody+'.textContent'), /<i data-note>raw text<\/i>/);
   await screenshot('choices.png');
+
+  if (platform === 'windows') {
+    const diagnosis = element('update-web-status');
+    webOffered = false;
+    for (const [mode, message] of [['administrator-token', 'Windows 标准账户'],
+      ['single-process', 'decklab.exe station'], ['split-unavailable', 'Agent 进程'],
+      ['ready', '暂无匹配组件']]) {
+      windowsWebStatus = mode;
+      await press('update-check');
+      await until(`${diagnosis}?.checkVisibility() && ${diagnosis}.textContent.includes(${JSON.stringify(message)}) &&
+        !${webButton}.checkVisibility() && ${fullButton}.checkVisibility()`, 'Windows station diagnosis ' + mode);
+    }
+    await evaluate('DeckLabI18n.setLocale("en")');
+    await until(`${diagnosis}.textContent.includes('has no compatible component available')`, 'translated station diagnosis');
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
+    webOffered = true;
+    await press('update-check');
+    await until(`${webButton}.checkVisibility() && ${diagnosis} === null`, 'compatible Web offer replaces guidance');
+    assert.equal(installs.length, 0, 'checking station capability sends no install request');
+  }
 
   channel = 'github';
   downloadURL = 'data:text/plain,inert-download';

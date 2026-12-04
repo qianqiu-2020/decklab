@@ -93,13 +93,22 @@ def use_web_modules(asset):
         sys.meta_path.insert(0, _WebModules(asset.root))
 
 
+def windows_has_admin_token():
+    from ctypes import windll
+
+    return bool(windll.shell32.IsUserAnAdmin())
+
+
+def legacy_web_update_status():
+    return 'administrator-token' if windows_has_admin_token() else 'single-process'
+
+
 def windows_assets(installation=None, *, cache=None):
     installation = Path(installation or installation_root()).resolve()
     if cache is None:
         if os.name != 'nt' or not getattr(sys, 'frozen', False):
             raise UpdateError('独立 Web 更新需要已安装的 Windows 工位')
-        from ctypes import windll
-        if windll.shell32.IsUserAnAdmin():
+        if windows_has_admin_token():
             raise UpdateError('请以启动工位的普通 Windows 用户更新网页')
         local = os.environ.get('LOCALAPPDATA')
         if not local or not Path(local).is_absolute():

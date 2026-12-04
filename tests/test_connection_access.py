@@ -170,6 +170,45 @@ class ConnectionAccessTests(unittest.TestCase):
             self.assertIsNone(access['web_component_version'])
             self.assertEqual(access['update_install_status'], receipt)
 
+    def test_windows_web_update_diagnostics_require_local_owner_and_verified_runtime(self):
+        with protected_connection() as fixture:
+            handler = fixture.control.RequestHandlerClass
+            handler.web_assets_enabled = True
+            handler.web_runtime_supported = True
+            update = {'current': '1.19.117', 'latest': '1.19.118', 'platform': 'windows'}
+            launch = fixture.control.open_update_installer = mock.Mock()
+            readiness = fixture.control.windows_web_update_status = mock.Mock()
+            with mock.patch('decklab_core.updates.check_update', side_effect=lambda: update.copy()), \
+                    mock.patch('decklab_core.web_assets_update.compatible_release', return_value=None) as binding:
+                for headers in ({'Host':'updates.example.test'}, {'X-Forwarded-For':'192.0.2.20'},
+                                {'Sec-Fetch-Site':'cross-site'}, {'Origin':'https://updates.example.test'}):
+                    code, offer = api_request(fixture.url, '/api/update-check', fixture.owner_token, headers=headers)
+                    self.assertEqual(code, 200)
+                    self.assertNotIn('web_update_status', offer)
+                self.assertEqual(api_request(fixture.url, '/api/update-check', fixture.token)[0], 403)
+                readiness.assert_not_called()
+                for status in ('administrator-token', 'single-process', 'split-unavailable'):
+                    with self.subTest(status=status):
+                        readiness.return_value = status
+                        code, offer = api_request(fixture.url, '/api/update-check', fixture.owner_token)
+                        self.assertEqual(code, 200)
+                        self.assertEqual(offer['web_update_status'], status)
+                        self.assertNotIn('web_component', offer)
+                        self.assertTrue(offer['local_install'])
+                readiness.return_value = 'ready'
+                handler.web_runtime_supported = False
+                self.assertEqual(api_request(fixture.url, '/api/update-check', fixture.owner_token)[1]
+                                 ['web_update_status'], 'split-unavailable')
+                binding.assert_not_called()
+                handler.web_runtime_supported = True
+                ready = api_request(fixture.url, '/api/update-check', fixture.owner_token)[1]
+                self.assertEqual(ready['web_update_status'], 'ready')
+                self.assertNotIn('web_component', ready)
+                binding.return_value = {'version':update['latest'],'size':128}
+                ready = api_request(fixture.url, '/api/update-check', fixture.owner_token)[1]
+                self.assertEqual(ready['web_component'], {'version':update['latest'],'size':128,'can_install':True})
+            launch.assert_not_called()
+
     def test_windows_headless_web_offer_uses_the_frozen_installation_and_local_origin(self):
         with protected_connection() as fixture:
             fixture.control.RequestHandlerClass.web_assets_enabled = True

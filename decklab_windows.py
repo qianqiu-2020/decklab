@@ -137,6 +137,9 @@ def main():
                 collector.manager = manager
                 configure_collector(collector, SETTINGS)
                 from decklab_core.updates import interactive_windows_desktop
+                if getattr(sys, 'frozen', False):
+                    from decklab_core.windows_web_update import legacy_web_update_status
+                    control.windows_web_update_status = legacy_web_update_status
                 if getattr(sys, 'frozen', False) and interactive_windows_desktop():
                     from decklab_core.updates import (check_update, desktop_package, install_windows,
                                                       install_windows_desktop, install_windows_titanx,

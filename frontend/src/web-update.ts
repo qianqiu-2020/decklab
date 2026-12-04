@@ -2,6 +2,7 @@ const deckLabWebUpdate = (function (browser: Window) {
   'use strict';
 
   type Component = 'web' | 'package';
+  type WebUpdateStatus = 'administrator-token' | 'single-process' | 'split-unavailable' | 'ready';
   interface WebCandidate {version: string; size: number; can_install: boolean}
   interface CheckResponse {
     current?: string;
@@ -13,11 +14,12 @@ const deckLabWebUpdate = (function (browser: Window) {
     package?: {url?: string};
     local_install?: boolean;
     web_component?: WebCandidate | null;
+    web_update_status?: WebUpdateStatus;
     error?: string;
   }
   interface PackageOffer {version: string; url: string; windows: boolean; local: boolean}
   type Notes = {text: string} | {html: string};
-  interface Offer {status: string; notes?: Notes; web?: WebCandidate; pkg?: PackageOffer}
+  interface Offer {status: string; notes?: Notes; web?: WebCandidate; webStatus?: string; pkg?: PackageOffer}
   interface DialogProps {
     offer: Offer;
     busy: boolean;
@@ -53,6 +55,12 @@ const deckLabWebUpdate = (function (browser: Window) {
   const targetVersion = /^[0-9]{1,6}(?:\.[0-9]{1,6}){2}$/;
   const installedVersion = /^[0-9][A-Za-z0-9.+~_-]{0,79}$/;
   const secureUrl = /^https:\/\/[^\s]+$/;
+  const windowsWebUpdateMessages: Record<WebUpdateStatus, string> = {
+    'administrator-token':'当前进程拥有管理员权限。请在工位空闲时改用 Windows 标准账户运行分离工位。',
+    'single-process':'当前工位为单进程模式。请在工位空闲时关闭 DeckLab，再从安装目录运行 decklab.exe station。',
+    'split-unavailable':'分离工位的网页更新功能尚未就绪。请确认网页和 Agent 进程都已启动，再检查更新。',
+    ready:'工位支持独立网页更新，当前发布渠道暂无匹配组件。',
+  };
 
   function message(error: unknown) {
     return error instanceof Error ? error.message : String(error);
@@ -63,7 +71,7 @@ const deckLabWebUpdate = (function (browser: Window) {
 
   const {h, Fragment, render} = global.preact;
   function UpdateDialog({offer, busy, hidePackage, hideWeb, installStatus, following, close, check, start, copy}: DialogProps) {
-    const {notes, web, pkg} = offer;
+    const {notes, web, webStatus, pkg} = offer;
     const command = pkg && !pkg.windows ? 'sudo decklab-update ' + pkg.version : '';
     const manualCommand = !!command && !pkg?.local;
     const instructions = !pkg ? '' : pkg.local ? '下载安装后，DeckLab 会自动重新启动。' : pkg.windows
@@ -78,11 +86,12 @@ const deckLabWebUpdate = (function (browser: Window) {
         h('h3', {id:'update-notes-title'}, '发布说明'),
         notes && 'html' in notes ? h('div', {...notesProps, dangerouslySetInnerHTML:{__html:notes.html}})
           : h('div', notesProps, notes?.text)),
-      h('section', {id:'update-web', className:'update-web', 'aria-label':'网页组件更新', hidden:!web},
+      h('section', {id:'update-web', className:'update-web', 'aria-label':'网页组件更新', hidden:!web && !webStatus},
         h('div', {id:'update-web-summary'}, web && h('p', null, h('strong', null, '网页组件'), ' ',
           h('span', {'data-i18n-ignore':''}, 'v' + web.version + ' · ' + global.DeckLabUI.formatBytes(web.size)))),
-        h('p', null, '网页更新期间，板卡任务继续运行。'),
-        h('div', {className:'agent-share-actions'}, h('button', {id:'update-open-web', className:'pri', type:'button',
+        webStatus && h('p', {id:'update-web-status'}, webStatus),
+        h('p', {hidden:!web}, '网页更新期间，板卡任务继续运行。'),
+        h('div', {className:'agent-share-actions', hidden:!web}, h('button', {id:'update-open-web', className:'pri', type:'button',
           disabled:busy, hidden:!web || hideWeb, onClick:() => start('web')}, '仅更新网页'))),
       h('section', {id:'update-install', hidden:!pkg},
         h('p', null, '请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。'),
@@ -125,6 +134,10 @@ const deckLabWebUpdate = (function (browser: Window) {
     if (platform && candidate?.can_install === true && typeof candidate.version === 'string'
         && targetVersion.test(candidate.version) && Number.isSafeInteger(candidate.size) && candidate.size > 0) {
       offer.web = candidate;
+    }
+    if (update.platform === 'windows' && !offer.web && update.web_update_status) {
+      const detail = windowsWebUpdateMessages[update.web_update_status];
+      if (typeof detail === 'string') offer.webStatus = detail;
     }
     const url = update.package?.url;
     if (!update.available) {
