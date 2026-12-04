@@ -339,6 +339,7 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
     from .web_tls import local_certificate
     from ssl import DER_cert_to_PEM_cert
 
+    packaged = getattr(sys, 'frozen', False)
     environment = dict(os.environ, DECKLAB_BASE=str(settings.path.parent))
     if options.demo:
         environment.update(DECKLAB_DEMO='1', DECKLAB_HTTPS_PORT='0', DECKLAB_MCP_ENABLED='0')
@@ -468,7 +469,7 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
             raise
 
     titanx = None
-    if getattr(sys, 'frozen', False) and not options.demo:
+    if packaged and not options.demo:
         from .titanx_windows import StationTitanX
         titanx = StationTitanX(Path(sys.executable).resolve().parent, base, link.connection)
     titanx_check = 0
@@ -546,8 +547,9 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
                     and len(reload_id) == 32 and reload_id != last_reload):
                 last_reload = reload_id
                 try:
-                    if components:
-                        if request.get('selection') is not True or compatibility(components.installation, 'windows') != identity:
+                    if packaged or components is not None:
+                        if (components is None or request.get('selection') is not True
+                                or compatibility(components.installation, 'windows') != identity):
                             raise ValueError('unverified Web components cannot be loaded by this station')
                         candidate, updated = current, components.selected(None)
                     else:
@@ -636,6 +638,8 @@ def reload_main(argv=None):
     parser = argparse.ArgumentParser(description='Reload only the running station Web process from staged assets')
     parser.add_argument('web_root')
     options = parser.parse_args(argv)
+    if getattr(sys, 'frozen', False):
+        parser.exit(1, 'DeckLab installations require a verified Web component. Use update-web.\n')
     root = _asset_root(options.web_root)
     settings = _settings(os.environ['DECKLAB_BASE'])
     base = Path(settings.effective()['environment']['BASE'])

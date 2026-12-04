@@ -1,9 +1,9 @@
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 import hashlib
 import http.client
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -125,6 +125,53 @@ class WindowsWebUpdateTests(unittest.TestCase):
             self.assertEqual(server.open_update_installer('1.19.118', web=True), 'install-started')
             launch.assert_called_once_with('1.19.118')
             lease.assert_not_called()
+
+    def test_installed_station_refuses_manual_assets_when_web_components_are_unavailable(self):
+        from decklab_core import windows_station
+
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            runtime = base / 'runtime'
+            runtime.mkdir()
+            staged = base / 'staged'
+            (staged / 'static').mkdir(parents=True)
+            (staged / 'index.html').write_text('<p>Unverified fixture</p>')
+            (staged / 'static' / 'app.js').touch()
+            options = Namespace(demo=None, bind='127.0.0.1', port=0, no_browser=True)
+            backend, web = Mock(pid=101), Mock(pid=102)
+            backend.poll.side_effect = (None, KeyboardInterrupt())
+            web.poll.return_value = None
+            titanx = Mock()
+            titanx.tick.return_value = 'inactive'
+            records = []
+            write_record = windows_station._write_record
+
+            def write(path, record):
+                write_record(path, record)
+                records.append(dict(record))
+                if record.get('state') == 'running' and 'reload_id' not in record:
+                    write_record(base / windows_station.RELOAD,
+                                 {'id': 'a' * 32, 'run_id': record['run_id'], 'web_root': str(staged)})
+
+            with (patch.object(sys, 'frozen', True, create=True),
+                  patch.dict(os.environ, {'DECKLAB_STATIC': str(ROOT)}),
+                  patch('decklab_core.titanx_windows.StationTitanX', return_value=titanx),
+                  patch.object(windows_station, '_write_record', side_effect=write),
+                  patch.object(windows_station, '_start', side_effect=(backend, web)) as start,
+                  patch.object(windows_station, '_ready'),
+                  patch.object(windows_station, '_stop') as stop,
+                  patch.object(windows_station.time, 'sleep')):
+                windows_station._run_station(options, [], windows_station._settings(base), runtime, base)
+                self.assertEqual([call.args[1] for call in start.call_args_list], ['backend', 'web'])
+                self.assertEqual(stop.call_args_list, [call(web), call(None), call(backend)])
+                with patch.object(windows_station, '_reload') as reload, redirect_stderr(StringIO()):
+                    with self.assertRaises(SystemExit) as rejected:
+                        windows_station.reload_main([str(staged)])
+                    self.assertEqual(rejected.exception.code, 1)
+                reload.assert_not_called()
+            rejected = next(row for row in records if row.get('reload_result') == 'failed')
+            self.assertEqual((rejected['backend_pid'], rejected['web_pid']), (101, 102))
+            self.assertEqual(rejected['web_root'], str(ROOT))
 
     def prepare(self, parent):
         installation = parent / 'installed'
