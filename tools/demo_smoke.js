@@ -679,8 +679,9 @@ async function until(check, description) {
     + ' && document.querySelector("#d-in").disabled'
     + ' && document.querySelector("#terminal-controller").textContent.endsWith(peerPage.contentWindow.DeckLabUI.clientId.slice(-6))'),
     'peer takes over and the original page becomes a spectator');
-  await evaluate(`peerPage.contentDocument.querySelector('#d-in').value='echo shared-ssh-output';
-    peerPage.contentDocument.querySelector('#b-send').click()`);
+  await evaluate(`peerPage.contentDocument.querySelector('#d-in').focus()`);
+  await rpc('Input.insertText', {text:'echo shared-ssh-output'});
+  await evaluate(`peerPage.contentDocument.querySelector('#b-send').click()`);
   await until(() => evaluate(contents + '.split("\\n").some(line => line.trim() === "shared-ssh-output")'),
     'original page sees the peer command result');
   const takeover = await rpc('Page.captureScreenshot', {format:'png'});
