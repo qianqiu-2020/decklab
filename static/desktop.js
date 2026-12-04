@@ -713,7 +713,7 @@ const deckLabDesktop = (function (browser) {
                             enqueue({ type: 'clipboard-read' }, false, true);
                     },
                     send: enqueue, requestAnimationFrame: options.requestAnimationFrame, cancelAnimationFrame: options.cancelAnimationFrame });
-                surface.scale($('desktop-scale').value || 'fit');
+                surface.scale(chrome.scale());
                 const url = new global.URL(query(ctx, 'stream'), global.location.href);
                 url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
                 url.username = '';

@@ -19,15 +19,22 @@ const deckLabDesktopUI = (function (global) {
         return { protocol: 'rdp', host: '', port: '3389', username: '', password: '', policy: 'accept',
             certificate: '', trust: true, allowAgent: false, candidate: '' };
     }
+    function credentialTarget(draft) {
+        return JSON.stringify([draft.protocol, draft.host.trim(), Number(draft.port),
+            draft.protocol === 'rdp' ? draft.username : '']);
+    }
     function DesktopEntry({ state, actions }) {
         return h(Fragment, null, h('button', { id: 'b-desktop-observe', type: 'button', 'aria-controls': 'desktop-panel',
             'aria-pressed': state.observing, hidden: !state.previewAllowed, onClick: actions.observe }, '旁观桌面'), h('button', { id: 'b-desktop', type: 'button', 'aria-controls': 'desktop-panel', 'aria-pressed': state.active,
             title: state.identified ? '' : translate('请先识别设备，再连接远程桌面'),
             disabled: !state.identified, onClick: actions.open }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-device-desktop' })), '桌面'));
     }
-    function DesktopControls({ state, actions }) {
-        return h(Fragment, null, h('button', { id: 'desktop-settings', type: 'button', hidden: !state.settings, onClick: actions.settings }, '连接设置'), h('span', { id: 'desktop-session-actions', className: 'desktop-actions', hidden: !state.actions }, h('label', { className: 'desktop-scale-label' }, '缩放 ', h('select', { id: 'desktop-scale', 'aria-label': '桌面缩放', defaultValue: 'fit',
-            onChange: (event) => actions.scale(event.currentTarget.value) }, scales.map(option))), h('button', { id: 'desktop-fullscreen', type: 'button', onClick: actions.fullscreen }, state.fullscreen ? '退出全屏' : '全屏'), h('button', { id: 'desktop-refresh', type: 'button', onClick: actions.reconnect }, '重新连接画面'), h('button', { id: 'desktop-replace', type: 'button', hidden: !state.replace, onClick: actions.replace }, '断开原连接并连接'), h('button', { id: 'desktop-disconnect', type: 'button', onClick: actions.disconnect }, '断开连接')));
+    function DesktopControls({ state, actions, onScale }) {
+        return h(Fragment, null, h('button', { id: 'desktop-settings', type: 'button', hidden: !state.settings, onClick: actions.settings }, '连接设置'), h('span', { id: 'desktop-session-actions', className: 'desktop-actions', hidden: !state.actions }, h('label', { className: 'desktop-scale-label' }, '缩放 ', h('select', { id: 'desktop-scale', 'aria-label': '桌面缩放', value: state.scale, onChange: (event) => {
+                const entry = scales.find(([value]) => value === event.currentTarget.value);
+                if (entry)
+                    onScale(entry[0]);
+            } }, scales.map(option))), h('button', { id: 'desktop-fullscreen', type: 'button', onClick: actions.fullscreen }, state.fullscreen ? '退出全屏' : '全屏'), h('button', { id: 'desktop-refresh', type: 'button', onClick: actions.reconnect }, '重新连接画面'), h('button', { id: 'desktop-replace', type: 'button', hidden: !state.replace, onClick: actions.replace }, '断开原连接并连接'), h('button', { id: 'desktop-disconnect', type: 'button', onClick: actions.disconnect }, '断开连接')));
     }
     function LoginGuide({ text, allowMove, onMove }) {
         return h(Fragment, null, h('span', { id: 'desktop-login-stage', role: 'status' }, translate(text)), h('button', { id: 'desktop-move-wizard', type: 'button', hidden: !allowMove, onClick: onMove }, '只看到壁纸？将向导移到远程屏'));
@@ -110,6 +117,7 @@ const deckLabDesktopUI = (function (global) {
         }
         function change(field, value) {
             const draft = state.draft;
+            const previous = credentialTarget(draft);
             draft[field] = value;
             edits++;
             if (field === 'protocol' || field === 'host' || field === 'port') {
@@ -127,6 +135,8 @@ const deckLabDesktopUI = (function (global) {
             }
             if (field === 'protocol' || field === 'host' || field === 'port')
                 updateSuggestion();
+            if (credentialTarget(draft) !== previous)
+                draft.password = '';
             draw();
         }
         function choose(id) {
@@ -135,8 +145,7 @@ const deckLabDesktopUI = (function (global) {
             edits++;
             draft.candidate = service?.id || '';
             if (service) {
-                if (draft.protocol !== service.provider || draft.host !== service.host || Number(draft.port) !== service.port)
-                    draft.password = '';
+                const previous = credentialTarget(draft);
                 draft.protocol = service.provider;
                 draft.host = service.host;
                 draft.port = String(service.port);
@@ -144,6 +153,8 @@ const deckLabDesktopUI = (function (global) {
                 draft.trust = true;
                 state.message = '';
                 updateSuggestion();
+                if (credentialTarget(draft) !== previous)
+                    draft.password = '';
             }
             draw();
         }
@@ -260,7 +271,7 @@ const deckLabDesktopUI = (function (global) {
         const componentRoot = byId('desktop-component'), errorRoot = byId('desktop-error');
         const connection = editor(byId, actions);
         const entryState = { available: false, identified: false, previewAllowed: false, active: false, observing: false };
-        const controlState = { settings: false, actions: true, replace: false, fullscreen: false };
+        const controlState = { settings: false, actions: true, replace: false, fullscreen: false, scale: 'fit' };
         let error = null;
         let guideText = '', allowMove = false;
         const emptyComponent = { visible: false, message: '', install: false, reconnect: false };
@@ -269,7 +280,12 @@ const deckLabDesktopUI = (function (global) {
             entry.hidden = !entryState.available;
             render(h(DesktopEntry, { state: entryState, actions }), entry);
         }
-        function drawControls() { render(h(DesktopControls, { state: controlState, actions }), controls); }
+        function drawControls() { render(h(DesktopControls, { state: controlState, actions, onScale: setScale }), controls); }
+        function setScale(value) {
+            controlState.scale = value;
+            drawControls();
+            actions.scale(value);
+        }
         function drawGuide() {
             guide.hidden = !guideText;
             render(h(LoginGuide, { text: guideText, allowMove, onMove: actions.moveWizard }), guide);
@@ -295,6 +311,7 @@ const deckLabDesktopUI = (function (global) {
             connection, draw,
             entry(patch) { Object.assign(entryState, patch); drawEntry(); },
             controls(patch) { Object.assign(controlState, patch); drawControls(); },
+            scale: () => controlState.scale,
             login(text, canMove) { guideText = text; allowMove = canMove; drawGuide(); },
             hideLogin() { guideText = ''; drawGuide(); },
             clearComponent() { component = { ...emptyComponent }; drawComponent(); },

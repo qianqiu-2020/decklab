@@ -11,6 +11,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     ['1.5', '150%'], ['2', '200%']] as const;
   type Protocol = typeof protocols[number][0];
   type Policy = typeof policies[number][0];
+  type Scale = typeof scales[number][0];
   type Provider = 'rdp' | 'vnc';
   type SelectChange = import('preact').TargetedEvent<HTMLSelectElement>;
   type Setup = DeckLabDesktopConnection.Setup;
@@ -45,7 +46,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     transport?: 'usb'; host?: string; port?: number; username?: string; password?: string; reuse_password?: boolean;
     certificate_policy?: Policy | ''; certificate_sha256?: string; trust_certificate?: boolean; candidate_id?: string};
   interface Entry {available: boolean; identified: boolean; previewAllowed: boolean; active: boolean; observing: boolean}
-  interface SessionControls {settings: boolean; actions: boolean; replace: boolean; fullscreen: boolean}
+  interface SessionControls {settings: boolean; actions: boolean; replace: boolean; fullscreen: boolean; scale: Scale}
   interface ComponentState {
     visible: boolean;
     message: string;
@@ -63,7 +64,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     replace: () => void;
     disconnect: () => void;
     fullscreen: () => void;
-    scale: (value: string) => void;
+    scale: (value: Scale) => void;
     moveWizard: () => void;
     install: () => void;
     reconnectComponent: () => void;
@@ -85,6 +86,10 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     return {protocol:'rdp', host:'', port:'3389', username:'', password:'', policy:'accept',
       certificate:'', trust:true, allowAgent:false, candidate:''};
   }
+  function credentialTarget(draft: Draft): string {
+    return JSON.stringify([draft.protocol, draft.host.trim(), Number(draft.port),
+      draft.protocol === 'rdp' ? draft.username : '']);
+  }
 
   function DesktopEntry({state, actions}: {state: Entry; actions: Actions}) {
     return h(Fragment, null,
@@ -96,13 +101,15 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
         h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-device-desktop'})), '桌面'));
   }
 
-  function DesktopControls({state, actions}: {state: SessionControls; actions: Actions}) {
+  function DesktopControls({state, actions, onScale}: {state: SessionControls; actions: Actions; onScale(value: Scale): void}) {
     return h(Fragment, null,
       h('button', {id:'desktop-settings', type:'button', hidden:!state.settings, onClick:actions.settings}, '连接设置'),
       h('span', {id:'desktop-session-actions', className:'desktop-actions', hidden:!state.actions},
         h('label', {className:'desktop-scale-label'}, '缩放 ',
-          h('select', {id:'desktop-scale', 'aria-label':'桌面缩放', defaultValue:'fit',
-            onChange:(event: SelectChange) => actions.scale(event.currentTarget.value)}, scales.map(option))),
+          h('select', {id:'desktop-scale', 'aria-label':'桌面缩放', value:state.scale, onChange:(event: SelectChange) => {
+            const entry = scales.find(([value]) => value === event.currentTarget.value);
+            if (entry) onScale(entry[0]);
+          }}, scales.map(option))),
         h('button', {id:'desktop-fullscreen', type:'button', onClick:actions.fullscreen}, state.fullscreen ? '退出全屏' : '全屏'),
         h('button', {id:'desktop-refresh', type:'button', onClick:actions.reconnect}, '重新连接画面'),
         h('button', {id:'desktop-replace', type:'button', hidden:!state.replace, onClick:actions.replace}, '断开原连接并连接'),
@@ -256,6 +263,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
 
     function change<K extends keyof Draft>(field: K, value: Draft[K]) {
       const draft = state.draft;
+      const previous = credentialTarget(draft);
       draft[field] = value;
       edits++;
       if (field === 'protocol' || field === 'host' || field === 'port') {
@@ -265,6 +273,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       if (field === 'username') suggested = false;
       if (field === 'certificate') { draft.candidate = ''; draft.trust = true; }
       if (field === 'protocol' || field === 'host' || field === 'port') updateSuggestion();
+      if (credentialTarget(draft) !== previous) draft.password = '';
       draw();
     }
 
@@ -274,8 +283,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       edits++;
       draft.candidate = service?.id || '';
       if (service) {
-        if (draft.protocol !== service.provider || draft.host !== service.host || Number(draft.port) !== service.port)
-          draft.password = '';
+        const previous = credentialTarget(draft);
         draft.protocol = service.provider;
         draft.host = service.host;
         draft.port = String(service.port);
@@ -283,6 +291,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
         draft.trust = true;
         state.message = '';
         updateSuggestion();
+        if (credentialTarget(draft) !== previous) draft.password = '';
       }
       draw();
     }
@@ -378,7 +387,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     const componentRoot = byId('desktop-component'), errorRoot = byId('desktop-error') as HTMLDetailsElement;
     const connection = editor(byId, actions);
     const entryState: Entry = {available:false, identified:false, previewAllowed:false, active:false, observing:false};
-    const controlState: SessionControls = {settings:false, actions:true, replace:false, fullscreen:false};
+    const controlState: SessionControls = {settings:false, actions:true, replace:false, fullscreen:false, scale:'fit'};
     let error: ErrorDetails | null = null;
     let guideText = '', allowMove = false;
     const emptyComponent = {visible:false, message:'', install:false, reconnect:false};
@@ -388,7 +397,12 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       entry.hidden = !entryState.available;
       render(h(DesktopEntry, {state:entryState, actions}), entry);
     }
-    function drawControls() { render(h(DesktopControls, {state:controlState, actions}), controls); }
+    function drawControls() { render(h(DesktopControls, {state:controlState, actions, onScale:setScale}), controls); }
+    function setScale(value: Scale) {
+      controlState.scale = value;
+      drawControls();
+      actions.scale(value);
+    }
     function drawGuide() {
       guide.hidden = !guideText;
       render(h(LoginGuide, {text:guideText, allowMove, onMove:actions.moveWizard}), guide);
@@ -409,6 +423,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       connection, draw,
       entry(patch: Partial<Entry>) { Object.assign(entryState, patch); drawEntry(); },
       controls(patch: Partial<SessionControls>) { Object.assign(controlState, patch); drawControls(); },
+      scale: () => controlState.scale,
       login(text: string, canMove: boolean) { guideText = text; allowMove = canMove; drawGuide(); },
       hideLogin() { guideText = ''; drawGuide(); },
       clearComponent() { component = {...emptyComponent}; drawComponent(); },

@@ -578,7 +578,7 @@ const deckLabDesktop = (function (browser: Window & typeof globalThis) {
             if ((capabilities.clipboard || {}).read) enqueue({type:'clipboard-read'}, false, true);
           },
           send: enqueue, requestAnimationFrame: options.requestAnimationFrame, cancelAnimationFrame: options.cancelAnimationFrame});
-        surface.scale(($('desktop-scale') as HTMLSelectElement).value || 'fit');
+        surface.scale(chrome.scale());
         const url = new global.URL(query(ctx, 'stream'), global.location.href);
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
         url.username = ''; url.password = '';

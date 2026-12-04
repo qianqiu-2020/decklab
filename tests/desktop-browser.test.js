@@ -249,6 +249,36 @@ let chrome, ws;
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   await until('window.fixture && fixture.ready && !document.getElementById("b-desktop").hidden', 'fixture startup');
   assert.equal(requests.includes(markdownRoute), false, 'startup does not download the assistant renderer');
+  if (process.argv.includes('--controls-only')) {
+    await evaluate(`fixture.configured=false; fixture.discovered=[];
+      fixture.connection={provider:'rdp',host:'192.0.2.10',port:3389,username:'rdp',password_saved:true};
+      $('b-desktop').click()`);
+    await until(`!$('desktop-connection').hidden && !$('desktop-detect').disabled`, 'saved network connection editor');
+    await evaluate(`fixture.editDesktop = (id, value, type='input') => {
+      $(id).value=value; $(id).dispatchEvent(new Event(type,{bubbles:true}));
+    }; fixture.editDesktop('desktop-password','fixture-password'); $('desktop-agent').click()`);
+    assert.equal(await evaluate(`$('desktop-password').value`), 'fixture-password', 'changing Agent access preserves the draft password');
+    for (const [id, value, event] of [['desktop-user','fixture-user','input'], ['desktop-host','192.0.2.11','input'],
+      ['desktop-port','3390','input'], ['desktop-protocol','vnc','change']]) {
+      await evaluate(`fixture.editDesktop('desktop-password','fixture-password'); fixture.editDesktop(${JSON.stringify(id)},${JSON.stringify(value)},${JSON.stringify(event)})`);
+      assert.equal(await evaluate(`$('desktop-password').value`), '', `${id} changes where the password would be sent`);
+    }
+    await evaluate(`$('desktop-connection').requestSubmit()`);
+    await until(`fixture.sockets.length===1 && $('desktop-overlay').hidden`, 'connect to the edited VNC address');
+    const saved = await evaluate(`fixture.posts.find(post=>post.url==='/api/desktop/configure').body`);
+    assert.deepEqual([saved.provider,saved.host,saved.port,saved.allow_agent], ['vnc','192.0.2.11',5900,true]);
+    assert.ok(!Object.hasOwn(saved,'password') && !Object.hasOwn(saved,'reuse_password'), 'no previous credentials reach the new endpoint');
+    await evaluate(`fixture.editDesktop('desktop-scale','0.5','change')`);
+    await until(`$('desktop-image').getBoundingClientRect().width===320`, '50 percent scales the live desktop');
+    await evaluate(`$('desktop-float').click(); $('desktop-scale').value='1.5'; $('desktop-refresh').click()`);
+    await until(`fixture.sockets.length===2 && $('desktop-overlay').hidden`, 'reconnect the floating desktop');
+    assert.equal(await evaluate(`$('desktop-scale').value`), '0.5', 'the selected scale survives reconnect');
+    assert.equal(await evaluate(`$('desktop-image').getBoundingClientRect().width`), 320, 'reconnect uses the selected scale');
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product,
+      credentialClearedAfterTargetChange:true, selectedScalePreserved:true}));
+    return;
+  }
   if (process.argv.includes('--connection-only')) {
     await evaluate(`fixture.holdSettings=true; fixture.configured=false;
       fixture.connection={host:'192.0.2.10'}; $('b-desktop').click(); $('b-desktop').click();`);
