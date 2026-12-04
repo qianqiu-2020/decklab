@@ -3296,8 +3296,108 @@
     'use strict';
     const { h, Fragment, Component, render } = browser.preact;
     const tr = (text) => browser.DeckLabI18n?.translate(text) ?? text;
-    const active = (job) => ['queued', 'running'].includes(job.state);
+    const active = (job) => job?.state === 'queued' || job?.state === 'running';
     const recoveryKey = ({ artifactId, job }) => JSON.stringify([artifactId, job.id, job.flash?.attempt_id]);
+    function errorText(error) {
+        return typeof error === 'object' && error && 'message' in error ? String(error.message) : String(error);
+    }
+    function isJob(value) {
+        return typeof value === 'object' && !!value && 'state' in value && typeof value.state === 'string';
+    }
+    function createImagePreparation(options) {
+        const jobs = new Map(), cancelling = new Set();
+        function isCancelling(job) {
+            return !!job && (!!job.cancel_requested || !!job.id && cancelling.has(job.id));
+        }
+        async function prepare(artifact, receipt, retry = false) {
+            if (!artifact || !options.canPrepare(!!receipt) || (!retry && jobs.has(artifact.id)))
+                return;
+            const id = artifact.id;
+            let marker = { state: 'queued' };
+            jobs.set(id, marker);
+            options.paint();
+            try {
+                const info = receipt?.result?.preparation;
+                if (info?.catalogue?.length && (!info.layout_version || info.layout_version < 2 && info.catalogue.some(t => t.format === 'mtd')))
+                    receipt = null;
+                const latest = receipt || (await options.request('/api/image-prepare', { id, ...(retry ? { request_id: options.requestId() } : {}) })).task;
+                if (jobs.get(id) !== marker)
+                    return;
+                await options.watch(latest, { key: '' }, value => {
+                    const known = jobs.get(id);
+                    if (!known || (known !== marker && known.id !== value.id))
+                        return;
+                    if (known.id === value.id && active(value)) {
+                        if (!active(known))
+                            return;
+                        if (known.cancel_requested)
+                            value.cancel_requested = true;
+                    }
+                    marker = value;
+                    jobs.set(id, value);
+                    if (options.selected(id))
+                        options.paint();
+                });
+            }
+            catch (error) {
+                const latest = jobs.get(id);
+                if (!latest || (latest !== marker && (latest.id !== marker.id || !active(latest))))
+                    return;
+                marker = typeof error === 'object' && error && 'task' in error && isJob(error.task)
+                    ? error.task : { ...latest, state: 'failed', error: errorText(error) };
+                jobs.set(id, marker);
+            }
+            if (jobs.get(id) === marker && options.selected(id)) {
+                options.paint();
+                if (marker.state === 'completed')
+                    options.completed(artifact);
+            }
+        }
+        async function cancel(artifactId) {
+            const current = jobs.get(artifactId), id = current?.id;
+            if (!id || !active(current) || isCancelling(current))
+                return;
+            cancelling.add(id);
+            options.paint();
+            try {
+                const result = await options.request('/api/task-cancel', { id });
+                const latest = jobs.get(artifactId);
+                if (latest?.id === id && active(latest) && result.task?.id === id)
+                    jobs.set(artifactId, result.task);
+            }
+            catch (error) {
+                if (options.visible(artifactId))
+                    options.status(errorText(error), true);
+            }
+            finally {
+                cancelling.delete(id);
+                options.paint();
+            }
+        }
+        async function recover(artifactId, current, reason) {
+            const original = jobs.get(artifactId), id = current.id, attempt = current.flash?.attempt_id;
+            if (!original || !id || !attempt || original.id !== id ||
+                original.flash?.attempt_id !== attempt || !original.flash.recovery_required)
+                return;
+            const errorVisible = options.recoveryErrorVisible(artifactId);
+            try {
+                const result = await options.request('/api/image-prepare', { action: 'recover', task_id: id, attempt_id: attempt, confirm_stopped: true, reason });
+                if (result.task?.id !== id || result.task.flash?.recovery_required !== false)
+                    throw new Error(tr('恢复占用尚未确认释放，请重新查询原任务。'));
+                const latest = jobs.get(artifactId);
+                if (latest?.id === id && latest.flash?.attempt_id === attempt)
+                    jobs.set(artifactId, result.task);
+                if (options.open() && options.visible(artifactId))
+                    options.paint();
+            }
+            catch (error) {
+                if (errorVisible())
+                    options.status(errorText(error), true);
+            }
+        }
+        return { prepare, cancel, recover, active, isCancelling, get: (id) => id ? jobs.get(id) : undefined,
+            forget: (id) => jobs.delete(id) };
+    }
     function Preparation({ view, presentation }) {
         const { artifactId, job, directory, cancelling } = view;
         const { state, error, progress = {} } = job;
@@ -3377,7 +3477,7 @@
         }
         return function show(view) { current = view; paint(); };
     }
-    Object.assign(browser.DeckLabFlashEvidence, { mountImagePreparation });
+    Object.assign(browser.DeckLabFlashEvidence, { createImagePreparation, mountImagePreparation });
 })(window);
 
 "use strict";

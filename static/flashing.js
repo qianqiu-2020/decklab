@@ -30,12 +30,24 @@
       artifact:function (id) { return artifacts.find(function (item) { return item.id === id; }); }
     });
     var showInspectedCatalogue = global.DeckLabFlashEvidence.mountInspectedCatalogue($('fl-package-contents'));
+    var imagePreparation = global.DeckLabFlashEvidence.createImagePreparation({
+      request:client.request, watch:client.watch, requestId:id,
+      canPrepare:function (hasReceipt) { return flow === 'normal' && (!capabilities || capabilities.image_preparation_supported || hasReceipt); },
+      selected:preparationSelected, open:function () { return $('flash-dialog').open; },
+      visible:function (artifactId) { return flow === 'normal' && preparationSelected(artifactId); },
+      recoveryErrorVisible:function (artifactId) {
+        var selected = board, seq = sequence;
+        return function () { return same(selected, seq) && artifactId === imageInputs.artifactId; };
+      },
+      paint:updateControls, status:status,
+      completed:function (artifact) { if (workspaceSelection() && packageFile(artifact)) inspectSource(); }
+    });
     var preparationView = global.DeckLabFlashEvidence.mountImagePreparation({
-      byId:$, format:format, timing:progressView.preparationStages, cancel:cancelImagePreparation,
-      recover:recoverImagePreparation,
+      byId:$, format:format, timing:progressView.preparationStages, cancel:imagePreparation.cancel,
+      recover:imagePreparation.recover,
       retry:function (artifactId) {
         var artifact = artifacts.find(function (item) { return item.id === artifactId; });
-        prepareSource(artifact, null, true);
+        imagePreparation.prepare(artifact, null, true);
       },
       copy:function (error) { status(options.copyText(error, true) ? '错误详情已复制' : '复制失败，请手动选中错误详情。'); }
     });
@@ -98,8 +110,8 @@
         rememberImage(); invalidatePlan();
         if (workspaceSelection()) inspectSource();
       },
-      firmwareOnly:selectFirmwareOnly, cancel:cancelImagePreparation,
-      retry:function (id) { var item = artifacts.find(function (source) { return source.id === id; }); if (item) prepareSource(item, null, true); },
+      firmwareOnly:selectFirmwareOnly, cancel:imagePreparation.cancel,
+      retry:function (id) { var item = artifacts.find(function (source) { return source.id === id; }); if (item) imagePreparation.prepare(item, null, true); },
       loaderChanged:function () { rememberImage(); invalidatePlan(); },
       ecChanged:function () { invalidatePlan(); if (workspaceSelection()) inspectSource(); },
       error:function (message) { status(message, true); }
@@ -227,7 +239,7 @@
     var renderedBackup = '';
     var previewTask = null, previewRequestId = '', pendingCancel = null;
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
-    var imagePreparations = Object.create(null), imagePreparationCancels = new Set(), rememberedImage = null, firmwareCatalogue = '';
+    var rememberedImage = null, firmwareCatalogue = '';
     try { rememberedImage = JSON.parse(global.sessionStorage && global.sessionStorage.getItem('decklab-flash-image') || 'null'); } catch (_) {}
     var writeOptions = {verify:'none', reset_after:true};
     var savedOptions = rememberedImage && rememberedImage.write_options;
@@ -252,13 +264,12 @@
         }
       } catch (_) {}
     }
-    function selectedPreparation() { return imagePreparations[imageInputs.artifactId]; }
-    function preparingImage(job) { return !!job && ['queued','running'].includes(job.state); }
-    function cancellingImage(job) { return !!job && (job.cancel_requested || imagePreparationCancels.has(job.id)); }
+    function selectedPreparation() { return imagePreparation.get(imageInputs.artifactId); }
+    function preparationSelected(artifactId) { return [imageInputs.artifactId, firmwareInputs.choice].includes(artifactId); }
     function imageReady() {
       if (!(capabilities && capabilities.image_preparation_supported)) return true;
       return [imageInputs.artifactId, imageInputs.mode() === 'full' && !firmwareInputs.table && firmwareInputs.choice].filter(Boolean).every(function (artifactId) {
-        return imagePreparations[artifactId] && imagePreparations[artifactId].state === 'completed';
+        return imagePreparation.get(artifactId)?.state === 'completed';
       });
     }
     function ramSource(item) {
@@ -281,7 +292,7 @@
       showInspectedCatalogue(workspaceSelection() && !current?.result?.preparation?.catalogue?.length
         ? sourceCatalogue?.catalogue : undefined);
       var directory = artifacts.some(function (item) { return item.id === artifactId && /\.directory$/i.test(item.name); });
-      preparationView(current ? {artifactId:artifactId, job:current, directory:directory, cancelling:cancellingImage(current)} : null);
+      preparationView(current ? {artifactId:artifactId, job:current, directory:directory, cancelling:imagePreparation.isCancelling(current)} : null);
       if (!current) { catalogueView.clear(); return; }
       var catalogueKey = JSON.stringify([artifactId, current.id, current.state]);
       if (firmwareCatalogue !== catalogueKey) {
@@ -293,11 +304,11 @@
       var sources = [artifactId];
       if (imageInputs.mode() === 'full' && !firmwareInputs.table && firmwareInputs.choice) sources.push(firmwareInputs.choice);
       catalogueView.show(sources.map(function (id) {
-        return {id:id, name:artifacts.find(item => item.id === id)?.name, job:imagePreparations[id]};
-      }), imageInputs.mode(), firmwareInputs.table, !!(busy || imageTransfer.active || submissionUnknown || preparingImage(task)));
+        return {id:id, name:artifacts.find(item => item.id === id)?.name, job:imagePreparation.get(id)};
+      }), imageInputs.mode(), firmwareInputs.table, !!(busy || imageTransfer.active || submissionUnknown || imagePreparation.active(task)));
     }
     function beginTableRevision() {
-      if (busy || imageTransfer.active || submissionUnknown || preparingImage(task)) return;
+      if (busy || imageTransfer.active || submissionUnknown || imagePreparation.active(task)) return;
       var seq = sequence, primary = imageInputs.artifactId, firmware = firmwareInputs.choice, mode = imageInputs.mode();
       busy = true; invalidatePlan();
       return {
@@ -315,77 +326,8 @@
         imageInputs.setArtifacts(artifacts, revised.id);
       }
       renderFirmwareOptions(previousId === firmware ? revised.id : firmware);
-      rememberImage(); renderPartitions(); prepareSource(revised, preparation); updateControls();
+      rememberImage(); renderPartitions(); imagePreparation.prepare(revised, preparation); updateControls();
       status('分区表已选择，请重新预览写入范围');
-    }
-    async function prepareSource(artifact, supplied, retry) {
-      if (flow !== 'normal' || !artifact || capabilities && !capabilities.image_preparation_supported && !supplied) return;
-      var previous = imagePreparations[artifact.id];
-      if (!retry && previous) return;
-      var marker = {state:'queued'}; imagePreparations[artifact.id] = marker;
-      renderPreparation(); updateControls();
-      try {
-        var suppliedInfo = supplied && supplied.result && supplied.result.preparation;
-        if (suppliedInfo && (suppliedInfo.catalogue || []).length && (!suppliedInfo.layout_version || suppliedInfo.layout_version < 2 && suppliedInfo.catalogue.some(t => t.format === 'mtd'))) supplied = null;
-        var current = supplied || (await client.request('/api/image-prepare', Object.assign({id:artifact.id},
-          retry ? {request_id:id()} : {}))).task;
-        if (imagePreparations[artifact.id] !== marker) return;
-        await client.watch(current, {key:''}, function (value) {
-          var known = imagePreparations[artifact.id];
-          if (known !== marker && known?.id !== value.id) return;
-          if (known?.id === value.id && preparingImage(value)) {
-            if (!preparingImage(known)) return;
-            if (known.cancel_requested) value.cancel_requested = true;
-          }
-          marker = value; imagePreparations[artifact.id] = value;
-          if ([imageInputs.artifactId, firmwareInputs.choice].includes(artifact.id)) updateControls();
-        });
-      } catch (error) {
-        var latest = imagePreparations[artifact.id];
-        if (latest !== marker && latest?.id !== marker.id) return;
-        if (latest !== marker && !preparingImage(latest)) return;
-        marker = error.task || Object.assign({}, latest, {state:'failed', error:error.message});
-        imagePreparations[artifact.id] = marker;
-      }
-      if ([imageInputs.artifactId, firmwareInputs.choice].includes(artifact.id)) {
-        updateControls();
-        if (marker.state === 'completed' && workspaceSelection() && packageFile(artifact)) inspectSource();
-      }
-    }
-    async function cancelImagePreparation(artifactId) {
-      var current = imagePreparations[artifactId];
-      if (!preparingImage(current) || !current.id || cancellingImage(current)) return;
-      imagePreparationCancels.add(current.id);
-      updateControls();
-      try {
-        var result = await client.request('/api/task-cancel', {id:current.id});
-        var latest = imagePreparations[artifactId];
-        if (latest?.id === current.id && preparingImage(latest) && result.task?.id === current.id)
-          imagePreparations[artifactId] = result.task;
-      } catch (error) {
-        if (flow === 'normal' && [imageInputs.artifactId, firmwareInputs.choice].includes(artifactId))
-          status(error.message, true);
-      } finally {
-        imagePreparationCancels.delete(current.id);
-        updateControls();
-      }
-    }
-    async function recoverImagePreparation(artifactId, current, reason) {
-      var selected = board, seq = sequence, original = imagePreparations[artifactId];
-      var attempt = current.flash?.attempt_id;
-      if (!original || !current.id || !attempt || current.id !== original.id ||
-          attempt !== original.flash?.attempt_id || !original.flash?.recovery_required) return;
-      try {
-        var result = await client.request('/api/image-prepare', {action:'recover', task_id:current.id,
-          attempt_id:attempt, confirm_stopped:true, reason:reason});
-        if (result.task?.id !== current.id || result.task.flash?.recovery_required !== false)
-          throw new Error(translate('恢复占用尚未确认释放，请重新查询原任务。'));
-        var latest = imagePreparations[artifactId];
-        if (latest?.id === current.id && latest.flash?.attempt_id === attempt) imagePreparations[artifactId] = result.task;
-        if ($('flash-dialog').open && flow === 'normal' && [imageInputs.artifactId, firmwareInputs.choice].includes(artifactId)) updateControls();
-      } catch (error) {
-        if (same(selected, seq) && artifactId === imageInputs.artifactId) status(error.message, true);
-      }
     }
     function previewUpdate(current) {
       previewTask = current;
@@ -564,7 +506,7 @@
     }
     function norOnlySource(artifact) {
       if (!packageFile(artifact)) return false;
-      var job = imagePreparations[artifact.id], result = job && job.result;
+      var job = imagePreparation.get(artifact.id), result = job && job.result;
       var tables = result && result.preparation && result.preparation.catalogue;
       if (!tables || !tables.length) return /(?:^|[-_])firmware(?:[-_.]|$)/i.test(artifact.name);
       return tables.some(function (table) { return table.format === 'mtd' && table.name !== 'partition_flash.json'; })
@@ -622,8 +564,8 @@
       if (artifact.firmware) artifacts = artifacts.filter(function (item) { return item.id !== artifact.firmware.id; }).concat([artifact.firmware]);
       renderFirmwareOptions(artifact.firmware ? artifact.firmware.id : source && source.id !== anchor ? '' : undefined);
       invalidatePlan(); renderReplacementInfo(null); rememberImage();
-      prepareSource(artifact, artifact.preparation_task);
-      if (artifact.firmware) prepareSource(artifact.firmware, artifact.firmware.preparation_task);
+      imagePreparation.prepare(artifact, artifact.preparation_task);
+      if (artifact.firmware) imagePreparation.prepare(artifact.firmware, artifact.firmware.preparation_task);
       if (!task && canAutoReadStorage()) readNOR();
     }
     function invalidatePlan() {
@@ -711,16 +653,16 @@
       var compatible = imageInputs.showCompatibility(chip, artifacts
         .filter(function (item) { return item === primary || item.id === selectedFirmware; })
         .map(function (item) {
-          return {name:item.name, families:imagePreparations[item.id]?.result?.preparation?.chip_families};
+          return {name:item.name, families:imagePreparation.get(item.id)?.result?.preparation?.chip_families};
         }));
       var onlyNOR = norOnlySource(primary), companion = artifacts.find(function (item) { return item.id === selectedFirmware; });
-      var ecSource = companion || primary, firmwarePreparation = imagePreparations[firmwareInputs.choice];
+      var ecSource = companion || primary, firmwarePreparation = imagePreparation.get(firmwareInputs.choice);
       var unsupportedK1NOR = firmwareInputs.show({flow:flow, mode:imageInputs.mode(), primary:primary, packaged:!!packageFile(primary),
         norOnly:!!onlyNOR, k1NorUnavailable:k1NorUnavailable, loaderSources:preparable && capabilities.loader_sources || [],
         pending:!!(busy || preparingBoard || imageTransfer.active || submissionUnknown), active:!!active, selecting:!!selecting,
         workspace:!!workspace, observing:!!board?.observingTask, pickingImage:!!pickingImage, retryLocked:!!(busy || imageTransfer.active || active),
-        preparation:firmwarePreparation, cancelling:!!cancellingImage(firmwarePreparation), companionNor:!!norOnlySource(companion),
-        ecSource:ecSource?.id, ec:imagePreparations[ecSource?.id]?.result?.preparation?.ec});
+        preparation:firmwarePreparation, cancelling:!!imagePreparation.isCancelling(firmwarePreparation), companionNor:!!norOnlySource(companion),
+        ecSource:ecSource?.id, ec:imagePreparation.get(ecSource?.id)?.result?.preparation?.ec});
       renderCurrentNOR();
       eeprom.showBoot();
       $('fl-task-details').hidden = !task;
@@ -975,7 +917,7 @@
         current:function () { return same(selected, seq) && $('flash-dialog').open; },
         request:function () { return client.request('/api/artifact-delete', payload); },
         removed:function () {
-          delete imagePreparations[artifact.id];
+          imagePreparation.forget(artifact.id);
           if (!artifacts.some(function (item) { return item.id === artifact.id; })) return;
           artifacts = artifacts.filter(function (item) { return item.id !== artifact.id; });
           if (capabilities) capabilities.artifacts = artifacts.slice();
@@ -1014,7 +956,7 @@
       imageInputs.setArtifacts(artifacts, saved && saved.id);
       renderFirmwareOptions(saved && saved.firmware);
       var retainedFirmware = artifacts.find(function (item) { return item.id === firmwareInputs.choice; });
-      if (retainedFirmware) prepareSource(retainedFirmware);
+      if (retainedFirmware) imagePreparation.prepare(retainedFirmware);
       imageTransfer.resumeDownload(board, sequence);
       renderPartitions(); renderStorages();
       var modes = preparationPending() ? capabilities.modes || ['partitions'] : capabilities.modes || ['full', 'partitions'];
@@ -1024,7 +966,7 @@
         firmwareInputs.restoreLoader(saved.loader_source || '');
       }
       var retainedSource = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
-      if (retainedSource) prepareSource(retainedSource);
+      if (retainedSource) imagePreparation.prepare(retainedSource);
       $('fl-storage-details').open = imageInputs.mode() === 'partitions';
       status(capabilities.supported === false && !preparationPending() ? capabilityReason()
         : flow === 'ram' ? ramImageStatus()
@@ -1898,7 +1840,7 @@
         var firmware = uploaded.find(function (item) { return /(?:^|[-_])firmware(?:[-_.]|$)/i.test(item.name); });
         var os = uploaded.find(function (item) { return item !== firmware && packageFile(item); });
         if (firmware && os && uploaded.length === 2) { os.firmware = firmware; addSource(os); }
-        else { addSource(uploaded[uploaded.length-1]); uploaded.forEach(function (item) { prepareSource(item,item.preparation_task); }); }
+        else { addSource(uploaded[uploaded.length-1]); uploaded.forEach(function (item) { imagePreparation.prepare(item,item.preparation_task); }); }
       }
       status(task && ['queued', 'running'].includes(task.state) && awaitingSelection(task)
         ? (norContext() ? '' : '载荷已准备，请在原任务选择实际分区并预览。')
@@ -2052,7 +1994,7 @@
       } else delete main.firmware;
       renderFirmwareOptions(firmware ? firmware.id : '');
       invalidatePlan(); rememberImage();
-      if (firmware) prepareSource(firmware, firmware.preparation_task);
+      if (firmware) imagePreparation.prepare(firmware, firmware.preparation_task);
       updateControls();
     }
     function firmwarePickScope() {
