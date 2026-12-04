@@ -3,8 +3,11 @@
 package stationtask
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -73,6 +76,10 @@ func TestPendingSlotSubmissionIsScopedToOneControllerAndAttachment(t *testing.T)
 	other.RequestID, other.ConnectionID = "another-slot-attempt", strings.Repeat("4", 24)
 	_, err = acceptBoard(ctx, conn, other)
 	checkDesktopFailure(t, err, 423)
+	var blocking *slotControlConflict
+	if !errors.As(err, &blocking) || blocking.TaskID != id {
+		t.Fatalf("same slot on another UART must identify the original running task: %v", err)
+	}
 	other.RequestID, other.ConnectionID = "same-console-another-slot", req.ConnectionID
 	other.SlotControl = &slotControlAdmission{SlotDigest: strings.Repeat("2", 64), Controller: "Fixture", SlotNumber: 2}
 	_, err = acceptBoard(ctx, conn, other)
@@ -162,6 +169,114 @@ func TestPendingSlotRefusesSecondIssueAndRetainsOriginalResourcesUntilRecovery(t
 	replayed, err = acceptBoard(ctx, conn, req)
 	if err != nil || replayed.TaskID != id || !replayed.Replayed {
 		t.Fatalf("recovery cannot restart the original control: %+v %v", replayed, err)
+	}
+}
+
+func TestPendingSlotCanUseCorrectedUARTAfterConfirmedStop(t *testing.T) {
+	for _, test := range []struct {
+		name, readerState                        string
+		acknowledged, stopped, readerClean, held bool
+		wantRelease                              bool
+	}{
+		{name: "no match and passive scan stopped", acknowledged: true, stopped: true, wantRelease: true},
+		{name: "wrong UART and reader stopped", acknowledged: true, readerState: "failed", readerClean: true, wantRelease: true},
+		{name: "controller did not acknowledge", stopped: true},
+		{name: "passive scan did not confirm stop", acknowledged: true},
+		{name: "reader still running", acknowledged: true, readerState: "running", readerClean: true},
+		{name: "reader cleanup unknown", acknowledged: true, readerState: "failed", held: true},
+		{name: "reader still holds USB", acknowledged: true, readerState: "failed", readerClean: true, held: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn, req, _ := setupPendingSlot(t)
+			ctx := t.Context()
+			id := claimBoardJournalTask(t, conn, req)
+			transition := func(event, result, outcome string) {
+				t.Helper()
+				if changed, err := pendingSlotTransition(t, conn, id, event, result, outcome); err != nil || !changed {
+					t.Fatalf("could not record %s: %t %v", event, changed, err)
+				}
+			}
+			transition("update", pendingSlotPrepared, "")
+			transition("issue", "", "")
+			if test.acknowledged {
+				transition("update", pendingSlotAcknowledged, "acknowledged")
+			}
+			if test.stopped {
+				progress := json.RawMessage(fmt.Sprintf(`{"phase":%q,"done":0,"total":0}`, slotUSBObservationStopped))
+				if changed, err := changeBoard(ctx, conn, boardTransition{Control: true, Progress: progress,
+					desktopTransition: desktopTransition{TaskID: id, Event: "update"}}); err != nil || !changed {
+					t.Fatalf("could not record confirmed end of USB observation: %v", err)
+				}
+			}
+			if test.readerState != "" {
+				reader := strings.Repeat("5", 24)
+				now := desktopJournalTime()
+				result := fmt.Sprintf(`{"cleanup_confirmed":%t}`, test.readerClean)
+				binding := fmt.Sprintf(`{"parent_task_id":%q,"operation":"eeprom-read","cleanup_confirmed":%t}`, id, test.readerClean)
+				if _, err := conn.ExecContext(ctx, `INSERT INTO tasks VALUES(?,?,'web','',?,'{}',?,'',?,?,0)`,
+					reader, flashProbeKind, test.readerState, result, now, now); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.ExecContext(ctx, `INSERT INTO flash_details VALUES (?,?,0)`, reader, binding); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.ExecContext(ctx, `UPDATE flash_details SET document=json_set(document,'$.slot_evidence.reader',?)
+					WHERE task_id=?`, reader, id); err != nil {
+					t.Fatal(err)
+				}
+				if test.held {
+					if _, err := conn.ExecContext(ctx, `INSERT INTO flash_resource_holds VALUES (?,?, 'recovery', ?)`,
+						"flash-usb:local:1.2", reader, now); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if changed, err := changeBoard(ctx, conn, boardTransition{Control: true,
+				desktopTransition: desktopTransition{TaskID: id, Event: "fail", Entered: true}}); err != nil || !changed {
+				t.Fatalf("could not end the original task: %t %v", changed, err)
+			}
+			var state string
+			var raw sql.NullString
+			if err := conn.QueryRowContext(ctx, "SELECT state,result FROM tasks WHERE id=?", id).Scan(&state, &raw); err != nil {
+				t.Fatal(err)
+			}
+			original, err := readJournalResult(raw)
+			wantOutcome := "unknown"
+			if test.wantRelease {
+				wantOutcome = "acknowledged"
+			}
+			if err != nil || state != "failed" || journalOutcome(original) != wantOutcome ||
+				string(original["cleanup_confirmed"]) != fmt.Sprint(test.wantRelease) {
+				t.Fatalf("unexpected original receipt: %s %s %v", state, raw.String, err)
+			}
+			if old, err := acceptBoard(ctx, conn, req); err != nil || !old.Replayed || old.TaskID != id {
+				t.Fatalf("original request did not replay its failed record: %+v %v", old, err)
+			}
+			other := req
+			other.RequestID, other.ConnectionID = "corrected-uart-attempt", strings.Repeat("4", 24)
+			header := registryHeader{Version: RegistryProtocolVersion, Sequence: 9, Operation: "accept-board"}
+			line, err := json.Marshal(struct {
+				registryHeader
+				boardAdmission
+			}{header, other})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := handleRegistryRequest(ctx, header, line, nil, nil, nil,
+				&boardRegistryHandlers{accept: func(ctx context.Context, admission boardAdmission) (desktopAdmissionResult, error) {
+					return acceptBoard(ctx, conn, admission)
+				}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.wantRelease {
+				if wire.Status != 200 || wire.BlockingTaskID != "" || wire.TaskID == id || wire.TaskID == "" {
+					t.Fatalf("could not admit the corrected UART: %+v", wire)
+				}
+			} else if wire.Status != 423 || wire.BlockingTaskID != id || wire.TaskID != "" {
+				t.Fatalf("uncertain work did not report the original slot holder: %+v", wire)
+			}
+		})
 	}
 }
 

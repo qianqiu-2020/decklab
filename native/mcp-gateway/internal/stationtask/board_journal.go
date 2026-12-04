@@ -450,10 +450,14 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			}
 		}
 		for _, name := range resources {
-			var held int
-			err := tx.QueryRowContext(ctx, "SELECT 1 FROM flash_resource_holds WHERE resource=?", name).Scan(&held)
+			var held string
+			err := tx.QueryRowContext(ctx, "SELECT task_id FROM flash_resource_holds WHERE resource=?", name).Scan(&held)
 			if err == nil {
-				return reply, &QueueFailure{423, "board or USB endpoint is reserved by another task"}
+				busy := &QueueFailure{423, "board or USB endpoint is reserved by another task"}
+				if req.SlotControl != nil && name == "control-slot:"+req.SlotControl.SlotDigest && taskReceiptID.MatchString(held) {
+					return reply, &slotControlConflict{QueueFailure: busy, TaskID: held}
+				}
+				return reply, busy
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return reply, err

@@ -170,7 +170,7 @@ func validControlPhase(phase string) bool {
 	switch phase {
 	case "checking-board-control-target", "preparing-board-controller", "sending-board-control",
 		"board-controller-acknowledged", "board-control-finished", "recording-existing-usb-targets", "checking-usb-identity",
-		"board-usb-identity-verified", "reading-board-serial":
+		"board-usb-identity-verified", "reading-board-serial", slotUSBObservationStopped:
 		return true
 	default:
 		return false
@@ -383,9 +383,20 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				state = "cancelled"
 			}
 			if binding.Issued {
+				acknowledged := outcome == "acknowledged" && before.Acknowledged
 				outcome, message = "unknown", "board control outcome unknown; inspect the original task and board before another action"
 				if binding.SlotControl != nil && before.Acknowledged {
 					message = "控制器已确认请求，但尚未核实 USB 与原串口的板卡身份，请查看原任务和读取回执"
+					if req.Entered && acknowledged && !binding.ControlCleanupFailed {
+						stopped, err := stoppedSlotIdentification(ctx, tx, req.TaskID, binding.SlotEvidence)
+						if err != nil {
+							return false, err
+						}
+						if stopped {
+							release, outcome = true, "acknowledged"
+							value["cleanup_confirmed"] = json.RawMessage("true")
+						}
+					}
 				}
 				if binding.Download != nil && binding.Download.Stopped && !binding.ControlCleanupFailed && before.Acknowledged {
 					release = true

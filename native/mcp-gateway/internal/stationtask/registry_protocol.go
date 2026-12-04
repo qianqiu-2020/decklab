@@ -54,6 +54,7 @@ type registryReply struct {
 	ReceiptReply
 	Changed          *bool  `json:"changed,omitempty"`
 	TaskID           string `json:"task_id,omitempty"`
+	BlockingTaskID   string `json:"blocking_task_id,omitempty"`
 	Replayed         *bool  `json:"replayed,omitempty"`
 	Stopped          *bool  `json:"stopped,omitempty"`
 	IdentityConflict *bool  `json:"identity_conflict,omitempty"`
@@ -754,6 +755,11 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		accepted, err := board.accept(ctx, req.boardAdmission)
 		if err == nil {
 			reply.TaskID, reply.Replayed = accepted.TaskID, &accepted.Replayed
+		} else {
+			var conflict *slotControlConflict
+			if errors.As(err, &conflict) {
+				reply.BlockingTaskID = conflict.TaskID
+			}
 		}
 		return mutationReply(ctx, reply, err)
 	case "titanx-evidence":

@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from decklab_core.control_slots import ControlSlots, _slot_digest
 from decklab_core.ha_slots import SlotAction, inventory
 from decklab_core.hardware import HardwareBook
+from decklab_core.native_slot_control import _wait_for_new_target
 from decklab_core.tasks import TaskError
 from decklab_core.tasks import TaskManager
 from decklab_core.storage import Store
@@ -55,6 +56,23 @@ class ControlSlotsTests(unittest.TestCase):
 
     def test_first_use_pulses_only_selected_empty_slot_and_requires_the_current_uart(self):
         self.check_slot_identification()
+
+    def test_native_slot_marks_stop_only_after_a_completed_unmatched_scan(self):
+        discovery, console = Mock(), Mock()
+        rows = [{'target_id': name, 'target_generation': 'generation', 'present': True} for name in ('one', 'two')]
+        for name, scan, times in (
+                ('ambiguous', {'available': True, 'targets': rows}, [1]),
+                ('missing', {'available': True, 'targets': []}, [1, 17]),
+                ('scan unavailable', {'available': False, 'reason': 'scan unavailable'}, [1])):
+            with self.subTest(name=name), patch('decklab_core.native_slot_control.time.monotonic', side_effect=times):
+                discovery.refresh.return_value = scan
+                console.reset_mock()
+                with self.assertRaises(TaskError):
+                    _wait_for_new_target(discovery, console, set())
+                if name == 'scan unavailable':
+                    console.parent.stage.assert_not_called()
+                else:
+                    console.parent.stage.assert_called_once_with('slot-usb-observation-stopped')
 
     def test_offline_slot_can_identify_replacement_but_online_slot_is_protected(self):
         self.save(self.scan(), {ONE: 'B'})

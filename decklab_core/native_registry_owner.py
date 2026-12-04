@@ -423,8 +423,13 @@ class NativeRegistryOwner:
                 if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
                                                     'accept-desktop', 'desktop-state', 'accept-transfer', 'transfer-state'):
                     detail = reply.get('detail')
-                    raise TaskError(detail if isinstance(detail, str) and detail in _BOARD_DENIALS
-                                    else 'board execution lease or resource unavailable', 423)
+                    error = TaskError(detail if isinstance(detail, str) and detail in _BOARD_DENIALS
+                                      else 'board execution lease or resource unavailable', 423)
+                    blocking = reply.get('blocking_task_id')
+                    if (operation == 'accept-board' and params.get('slot_control') is not None
+                            and isinstance(blocking, str) and TASK_ID.fullmatch(blocking)):
+                        error.blocking_task_id = blocking
+                    raise error
                 if status in _ERRORS:
                     detail = reply.get('detail')
                     known_input = status == 400 and isinstance(detail, str) and detail in _INPUT_ERRORS

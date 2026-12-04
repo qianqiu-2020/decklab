@@ -785,7 +785,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             try:
                 return self._json(200, self.manager.control_slots.execute(payload))
             except (TaskError, ValueError) as error:
-                return self._json(getattr(error, 'status', 400), {'error': str(error)})
+                failure = {'error': str(error)}
+                if getattr(error, 'blocking_task_id', None):
+                    failure['blocking_task_id'] = error.blocking_task_id
+                return self._json(getattr(error, 'status', 400), failure)
             except OSError:
                 return self._json(503, {'error': '无法保存或读取工位接线，请重新打开核对'})
         if route == '/api/image-workspace':

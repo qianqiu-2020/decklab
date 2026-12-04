@@ -17,6 +17,15 @@ type slotControlAdmission struct {
 	SlotNumber  int    `json:"slot_number"`
 }
 
+type slotControlConflict struct {
+	*QueueFailure
+	TaskID string
+}
+
+func (e *slotControlConflict) Unwrap() error { return e.QueueFailure }
+
+const slotUSBObservationStopped = "slot-usb-observation-stopped"
+
 func (slot slotControlAdmission) valid() bool {
 	return desktopDigest.MatchString(slot.SlotDigest) &&
 		(slot.PriorSerial == "" || validRegistrySerial(slot.PriorSerial)) &&
@@ -35,6 +44,27 @@ func (slot slotControlAdmission) resources(connection string) []string {
 func (slot slotControlAdmission) matchesReceipt(receipt controlReceipt) bool {
 	return receipt.Provider == "home-assistant" && receipt.Controller == slot.Controller &&
 		receipt.Slot != nil && *receipt.Slot == slot.SlotNumber
+}
+
+// A child reader can only start after its ID is journaled on the parent.
+// A registered reader needs its own terminal cleanup before the slot is reusable.
+func stoppedSlotIdentification(ctx context.Context, tx *sql.Tx, id string, proof *slotControlEvidence) (bool, error) {
+	if proof == nil || !proof.valid() {
+		return false, nil
+	}
+	var stopped bool
+	if proof.Reader == "" {
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?
+			AND json_extract(progress,'$.phase')=?)`, id, slotUSBObservationStopped).Scan(&stopped)
+		return stopped, err
+	}
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks t JOIN flash_details d ON d.task_id=t.id
+		WHERE t.id=? AND t.kind=? AND t.state IN ('completed','failed','cancelled')
+		AND json_extract(d.document,'$.parent_task_id')=? AND json_extract(d.document,'$.operation')=?
+		AND json_type(d.document,'$.cleanup_confirmed')='true' AND json_type(t.result,'$.cleanup_confirmed')='true'
+		AND NOT EXISTS(SELECT 1 FROM flash_resource_holds h WHERE h.task_id=t.id))`,
+		proof.Reader, flashProbeKind, id, flashEEPROMRead).Scan(&stopped)
+	return stopped, err
 }
 
 func validateUnboundUART(ctx context.Context, tx *sql.Tx, connection, taskID string) error {

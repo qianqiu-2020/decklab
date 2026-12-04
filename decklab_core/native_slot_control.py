@@ -214,9 +214,11 @@ def _wait_for_new_target(discovery, console, before):
         new = [(row['target_id'], row['target_generation']) for row in rows
                if (row['target_id'], row['target_generation']) not in before]
         if len(new) > 1:
+            console.parent.stage('slot-usb-observation-stopped')
             raise TaskError('发现多个新下载设备，未自动关联，请核对 USB 接线', 409)
         if new:
             return discovery.get(*new[0])
         if time.monotonic() >= deadline:
+            console.parent.stage('slot-usb-observation-stopped')
             raise TaskError('控制器已确认，但未发现新的下载设备，请核对 USB 接线', 409)
         console.parent.cancelled.wait(.25)
