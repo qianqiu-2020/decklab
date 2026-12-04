@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT))
 from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE, image_archive_id, image_inputs
 from decklab_core.legacy_components import FILENAME as LEGACY_COMPONENTS_FILE, read_legacy_components
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
-from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel, version_key
+from decklab_core.updates import (GITHUB_INSTALLER_ALIASES, MAX_PACKAGE, component_name,
+                                  packaged_update_channel, version_key)
 from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR, WEB_ENTRY, archive_manifest,
                                      compatibility, release_binding, validate_manifest)
 from tools.build_deb import TITANX_UNITS
@@ -613,13 +614,11 @@ def inspect_release(directory, version, require_components=False, require_center
     deb = f'decklab_{version}_amd64.deb'
     setup = f'decklab-{version}-windows-x64-setup.exe'
     windows_receipt = 'windows-install-verification.json'
-    aliases = {'decklab-windows-x64-setup.exe': setup,
-               'decklab_latest_amd64.deb': deb}
-    station_aliases = {'decklab-station_latest_amd64.deb': component_name('linux-station', version),
-                       'decklab-station-windows-x64-setup.exe': component_name('windows-station', version)}
-    for alias, canonical in station_aliases.items():
+    aliases = {GITHUB_INSTALLER_ALIASES['windows']: setup, GITHUB_INSTALLER_ALIASES['linux']: deb}
+    for role in ('linux-station', 'windows-station'):
+        alias = GITHUB_INSTALLER_ALIASES[role]
         if require_components or (directory / alias).exists():
-            aliases[alias] = canonical
+            aliases[alias] = component_name(role, version)
     component_dirs = {}
     extra_files = []
     from tools.ubuntu_offline import inspect_ubuntu_offline, offline_names

@@ -16,7 +16,11 @@ git tag -a v1.19.0 -m "DeckLab 1.19.0"
 git push github v1.19.0
 ```
 
-仓库以 `main` 为长期分支。GitHub 的 `main` 通过快进更新。已发布版本有自己的标签和附件，后续修订使用新版本号。
+## 主分支与发布渠道
+
+公共核心只维护一条长期分支 `main`。日常开发用短期工作分支；通过公开内容审查和应用验收后合入 `main`，GitHub 的 `main` 通过快进更新。每版在经审核的 `main` 提交上创建一个带注释的 `v<版本号>` 标签，后续修订使用新版本号。
+
+开源渠道从该标签构建并发布到 GitHub Releases。内部渠道的打包项目同样检出该标签对应的公共提交，构建时从私有输入注入组织配置和可选资源，再发布同版成品到 Nexus。内部打包项目保存自己的配置和流水线，并在封存记录中关联公共提交和私有输入摘要。公共核心的改动统一回到 `main`；两个渠道沿用相同的公共版本号和 Git 提交。
 
 ## 构建与草稿
 
@@ -87,7 +91,7 @@ python3 tools/check_published_editions.py --version "$VERSION" \
   --internal-config /usr/lib/decklab --candidates paired-release.json --verify-downloads
 ```
 
-`both_current` 表示两个渠道都将指定版本作为当前正式更新，且已提供的候选摘要全部匹配。`partially_published` 表示只有一边发出该版本。`published_not_current` 表示两边均有版本记录，但默认更新仍有差异。`artifact_mismatch` 给出与候选或同版清单不符的附件。`check_failed` 保留各端点的请求错误及 HTTP 状态。仅 `both_current` 返回退出码 0。
+`both_current` 表示两个渠道都将指定版本作为当前正式更新，且已提供的候选摘要全部匹配。使用 `--candidates` 或 `--verify-downloads` 时也核对 GitHub 固定下载别名的大小和摘要。指定版本为当前正式版时，`--verify-downloads` 还从用户点击的 `releases/latest/download` 地址读回各别名，验证其内容与对应版本化安装包一致。`partially_published` 表示只有一边发出该版本。`published_not_current` 表示两边均有版本记录，但默认更新仍有差异。`artifact_mismatch` 给出与候选或同版清单不符的附件。`download_verification_failed` 表示已有附件的下载失败或内容不匹配。`check_failed` 保留各端点的请求错误及 HTTP 状态。仅 `both_current` 返回退出码 0。
 
 为 GitHub 草稿选用独立 Ubuntu 离线附件时，可将四个额外文件放入同一成功工作流的
 `decklab-ubuntu-offline-jammy-amd64` 工件。发布工作流仅在显式设置

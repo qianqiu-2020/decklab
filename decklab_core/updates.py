@@ -27,6 +27,12 @@ MAX_PACKAGE = 512 * 1024 * 1024
 MAX_RELEASE_NOTES = 24000
 MODBUS_COMPONENTS = ('linux-modbus-driver', 'windows-modbus-driver')
 ESPHOME_BOARD_COMPONENTS = ('linux-esphome-board-driver', 'windows-esphome-board-driver')
+GITHUB_INSTALLER_ALIASES = {
+    'linux': 'decklab_latest_amd64.deb',
+    'windows': 'decklab-windows-x64-setup.exe',
+    'linux-station': 'decklab-station_latest_amd64.deb',
+    'windows-station': 'decklab-station-windows-x64-setup.exe',
+}
 UPDATE_CONFIG_ROOT = Path(__file__).resolve().parents[1]
 UPDATE_CHANNEL = 'update-channel.json'
 EDITION_FILE = 'release-edition.txt'
@@ -238,31 +244,33 @@ def release_package(data, version, base, target, component=None):
     name = component_name(component, version) if component else package_name(target, version)
     if not name:
         return None
-    if base:
-        items = data.get('components' if component else 'packages', {})
-        entry = items.get(component or target) if isinstance(items, dict) else None
-        if not isinstance(entry, dict) or entry.get('name') != name:
-            return None
-        url = f'{base}/v{version}/{name}'
-        size, digest = entry.get('size'), entry.get('sha256')
-    else:
-        url = f'{PROJECT}/releases/download/v{version}/{name}'
-        assets = data.get('assets')
-        if not isinstance(assets, list):
-            return None
-        matches = [a for a in assets if isinstance(a, dict) and a.get('name') == name]
-        if len(matches) != 1:
-            return None
-        entry = matches[0]
-        if entry.get('state') != 'uploaded' or entry.get('browser_download_url') != url:
-            return None
-        digest = entry.get('digest')
-        if not isinstance(digest, str) or not digest.startswith('sha256:'):
-            return None
-        size, digest = entry.get('size'), digest[7:]
+    if not base:
+        return github_release_asset(data, version, name)
+    items = data.get('components' if component else 'packages', {})
+    entry = items.get(component or target) if isinstance(items, dict) else None
+    if isinstance(entry, dict) and entry.get('name') == name:
+        return _package_metadata(name, f'{base}/v{version}/{name}', entry.get('size'), entry.get('sha256'))
+
+
+def github_release_asset(data, version, name):
+    url = f'{PROJECT}/releases/download/v{version}/{name}'
+    assets = data.get('assets')
+    if not isinstance(assets, list):
+        return None
+    matches = [asset for asset in assets if isinstance(asset, dict) and asset.get('name') == name]
+    if len(matches) != 1:
+        return None
+    entry = matches[0]
+    if entry.get('state') != 'uploaded' or entry.get('browser_download_url') != url:
+        return None
+    digest = entry.get('digest')
+    if isinstance(digest, str) and digest.startswith('sha256:'):
+        return _package_metadata(name, url, entry.get('size'), digest[7:])
+
+
+def _package_metadata(name, url, size, digest):
     if type(size) is int and 0 < size <= MAX_PACKAGE and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
         return {'name': name, 'url': url, 'size': size, 'sha256': digest}
-    return None
 
 
 def upgrade_package(data, version, base, target):

@@ -125,6 +125,15 @@ def read_release(url, opener, base=None, requested=None):
         result = {'status': 'published', 'version': version, 'assets': assets}
         if defaults is not None:
             result['default_installers'] = defaults
+        if not base:
+            aliases = {}
+            for kind, name in updates.GITHUB_INSTALLER_ALIASES.items():
+                if kind not in assets:
+                    continue
+                item = updates.github_release_asset(data, version, name)
+                if item is not None:
+                    aliases[kind] = {key: item[key] for key in ('name', 'size', 'sha256')}
+            result['installer_aliases'] = aliases
         return result
     except HTTPError as exc:
         exc.close()
@@ -135,11 +144,9 @@ def read_release(url, opener, base=None, requested=None):
         return {'status': 'invalid_metadata', 'error': type(exc).__name__}
 
 
-def verify_downloads(target, opener, base):
-    version = target['version']
-    prefix = f'{base}/v{version}/' if base else f'{updates.PROJECT}/releases/download/v{version}/'
+def verify_downloads(assets, opener, prefix):
     results = {}
-    for kind, asset in target['assets'].items():
+    for kind, asset in assets.items():
         row = {'name': asset['name']}
         try:
             with opener(prefix + asset['name']) as response:
@@ -164,10 +171,21 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
         result['candidate_asset_differences'] = sorted(kind for kind, item in expected.items()
                                                        if target['assets'].get(kind) != item)
     if latest['status'] == target['status'] == 'published' and latest['version'] == target['version']:
-        result['latest_matches_versioned_assets'] = (latest['assets'] == target['assets']
-                                                    and latest.get('default_installers') == target.get('default_installers'))
+        result['latest_matches_versioned_assets'] = (
+            latest['assets'] == target['assets']
+            and latest.get('default_installers') == target.get('default_installers')
+            and latest.get('installer_aliases') == target.get('installer_aliases'))
+    if not base and target['status'] == 'published' and (downloads or expected is not None):
+        aliases = target['installer_aliases']
+        result['installer_alias_differences'] = sorted(
+            kind for kind, name in updates.GITHUB_INSTALLER_ALIASES.items()
+            if kind in target['assets'] and aliases.get(kind) != {**target['assets'][kind], 'name': name})
+        if downloads and result.get('latest_matches_versioned_assets') and not result['installer_alias_differences']:
+            result['installer_alias_downloads'] = verify_downloads(
+                aliases, opener, f'{updates.PROJECT}/releases/latest/download/')
     if downloads and target['status'] == 'published':
-        result['downloads'] = verify_downloads(target, opener, base)
+        prefix = f'{base}/v{version}/' if base else f'{updates.PROJECT}/releases/download/v{version}/'
+        result['downloads'] = verify_downloads(target['assets'], opener, prefix)
     return result
 
 
@@ -195,7 +213,8 @@ def summarize(channels, version):
     status = {edition: state['requested']['status'] for edition, state in channels.items()}
     count = sum(value == 'published' for value in status.values())
     latest = {edition: state['latest'].get('version') for edition, state in channels.items()}
-    payload_status = {asset['status'] for channel in channels.values() for asset in channel.get('downloads', {}).values()}
+    payload_status = {asset['status'] for channel in channels.values()
+                      for key in ('downloads', 'installer_alias_downloads') for asset in channel.get(key, {}).values()}
     paired_assets = {edition: channel['requested']['assets'] for edition, channel in channels.items()} \
         if count == 2 and set(channels) == {'community', 'internal'} else {}
     modbus = shared_modbus_differences(paired_assets) if paired_assets else []
@@ -204,7 +223,8 @@ def summarize(channels, version):
     error = {'request_error', 'invalid_metadata', 'wrong_version'}
     if any(state[key]['status'] in error for state in channels.values() for key in ('latest', 'requested')):
         outcome = 'check_failed'
-    elif any(state.get('candidate_asset_differences') or state.get('latest_matches_versioned_assets') is False
+    elif any(state.get('candidate_asset_differences') or state.get('installer_alias_differences')
+             or state.get('latest_matches_versioned_assets') is False
              for state in channels.values()):
         outcome = 'artifact_mismatch'
     elif modbus or esphome or ubuntu_offline:

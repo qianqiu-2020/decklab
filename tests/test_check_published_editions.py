@@ -25,6 +25,13 @@ class PublishedEditionTests(unittest.TestCase):
     def response(self, obj):
         return io.BytesIO(json.dumps(obj).encode())
 
+    def public_release_with_aliases(self, assets):
+        aliases = [{**item, 'name': updates.GITHUB_INSTALLER_ALIASES[kind]} for kind, item in assets.items()]
+        return {'tag_name': 'v' + self.version, 'draft': False, 'prerelease': False, 'assets': [
+            {'name': item['name'], 'size': item['size'], 'state': 'uploaded', 'digest': 'sha256:' + item['sha256'],
+             'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + item['name']}
+            for item in (*assets.values(), *aliases)]}
+
     def test_real_update_urls_and_digests_required_for_public_assets(self):
         assets = [{'name': item['name'], 'state': 'uploaded', 'digest': 'sha256:' + item['sha256'],
                    'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + item['name'],
@@ -45,17 +52,17 @@ class PublishedEditionTests(unittest.TestCase):
         for kind, asset in assets.items():
             raw = package_bytes[kind]
             asset.update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
-        public = {'tag_name': 'v' + self.version, 'draft': False, 'prerelease': False, 'assets': [
-            {'name': asset['name'], 'size': asset['size'], 'state': 'uploaded', 'digest': 'sha256:' + asset['sha256'],
-             'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + asset['name']}
-            for asset in assets.values()]}
+        public = self.public_release_with_aliases(assets)
         metadata = {'community': public, 'internal': data}
         channels = {}
         for edition, descriptor in metadata.items():
             base = self.base if edition == 'internal' else None
             prefix = (f'{self.base}/v{self.version}/' if base else
                       f'{updates.PROJECT}/releases/download/v{self.version}/')
-            payloads = {prefix + asset['name']: package_bytes[kind] for kind, asset in assets.items()}
+            payloads = {} if base else {
+                f'{updates.PROJECT}/releases/latest/download/{updates.GITHUB_INSTALLER_ALIASES[kind]}': raw
+                for kind, raw in package_bytes.items()}
+            payloads.update({prefix + asset['name']: package_bytes[kind] for kind, asset in assets.items()})
             if edition == 'internal':
                 payloads[prefix + assets['linux-station']['name']] = b'x' * assets['linux-station']['size']
             opener = Mock(side_effect=lambda url: self.response(descriptor)
@@ -64,8 +71,38 @@ class PublishedEditionTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in opener.call_args_list], ['latest', 'tag', *payloads])
             self.assertEqual(channels[edition]['candidate_asset_differences'], [])
             self.assertEqual(channels[edition]['downloads']['windows'], {**assets['windows'], 'status': 'verified'})
+        self.assertEqual(channels['community']['installer_alias_downloads']['linux-station'], {
+            **assets['linux-station'], 'name': updates.GITHUB_INSTALLER_ALIASES['linux-station'], 'status': 'verified'})
         self.assertEqual(channels['internal']['downloads']['linux-station']['status'], 'verification_failed')
         self.assertEqual(summarize(channels, self.version)['result'], 'download_verification_failed')
+
+    def test_latest_alias_must_match_both_attachment_metadata_and_download(self):
+        contents = {kind: kind.encode() for kind in updates.GITHUB_INSTALLER_ALIASES}
+        assets = {kind: {'name': (updates.component_name(kind, self.version) if kind.endswith('-station')
+                                  else updates.package_name(kind, self.version)),
+                         'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+                  for kind, raw in contents.items()}
+        data = self.public_release_with_aliases(assets)
+        missing = updates.GITHUB_INSTALLER_ALIASES['windows-station']
+        alias = next(item for item in data['assets'] if item['name'] == missing)
+        data['assets'].remove(alias)
+        old = audit_channel('latest', 'tag', lambda _: self.response(data), None, self.version, assets)
+        self.assertEqual(old['installer_alias_differences'], ['windows-station'])
+        self.assertEqual(summarize({'community': old}, self.version)['result'], 'artifact_mismatch')
+
+        data['assets'].append(alias)
+        latest_urls = {f'{updates.PROJECT}/releases/latest/download/{name}': contents[kind]
+                       for kind, name in updates.GITHUB_INSTALLER_ALIASES.items()}
+        canonical_urls = {f'{updates.PROJECT}/releases/download/v{self.version}/{item["name"]}': contents[kind]
+                          for kind, item in assets.items()}
+        latest_urls[f'{updates.PROJECT}/releases/latest/download/{missing}'] = b'x' * alias['size']
+        payloads = {**latest_urls, **canonical_urls}
+        latest = audit_channel('latest', 'tag', lambda url: self.response(data) if url in ('latest', 'tag')
+                               else io.BytesIO(payloads[url]), None, self.version, assets, downloads=True)
+        self.assertEqual(latest['installer_alias_differences'], [])
+        self.assertEqual(latest['downloads']['windows-station']['status'], 'verified')
+        self.assertEqual(latest['installer_alias_downloads']['windows-station']['status'], 'verification_failed')
+        self.assertEqual(summarize({'community': latest}, self.version)['result'], 'download_verification_failed')
 
     def test_missing_download_fails_even_when_release_and_candidate_match(self):
         data = self.metadata()
