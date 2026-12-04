@@ -470,7 +470,8 @@
     sha256?: string;
   }
   interface EraseRange {storage: string; component?: string; name?: string; id?: string; offset: number; size: number}
-  interface Metadata {storage: string; partition?: string; sha256?: string; content: PayloadFacts}
+  interface Metadata {storage: string; partition?: string; sha256?: string; content: PayloadFacts;
+    board_comparison?: PayloadComparison & {backup_id?: string; backup_sha256?: string}}
   interface FlashPlan {
     id?: string; plan_id?: string;
     loader_source?: string;
@@ -873,7 +874,7 @@
   }
   interface PartitionControls {
     busy: boolean; nor: boolean; selecting: boolean; wholePackage: boolean;
-    payloads?: {storage: string; partition: string}[];
+    payloads?: {storage?: string; partition?: string}[];
   }
   interface PartitionEditorOptions {
     controls(): PartitionControls;
@@ -882,6 +883,151 @@
     beforeComparison(item: Metadata): PayloadComparison | null;
     change(): void;
     openFile?(row: PartitionEntry, current: () => boolean): void;
+  }
+  interface PartitionArtifact {id?: string; artifact_id?: string; name: string; size: number; sha256?: string}
+  interface PartitionCandidate extends PartitionArtifact {storage?: string; partition?: string}
+  interface PartitionLayout extends Storage {id: string; partitions?: (Partition & ({id: string} | {name: string}))[]}
+  interface PartitionSnapshot {artifact?: {id?: string; sha256?: string}; partitions?: Partition[]}
+  interface PartitionCatalogue {
+    catalogue?: {selected?: boolean; partitions?: {name: string; payload?: string}[]}[];
+    payload_metadata?: Metadata[];
+  }
+  interface PartitionWorkspaceBoard {serial?: string; target_generation?: string; generation?: string}
+  interface PartitionWorkspaceTask {id: string; state: string; flash?: {
+    nor_before?: PartitionSnapshot; nor_after?: PartitionSnapshot; selection_request?: object;
+    storage_inventory?: {storages?: Storage[]};
+  }}
+  interface PartitionWorkspaceOptions {
+    view(): {
+      board: PartitionWorkspaceBoard | null; sequence: number; task: PartitionWorkspaceTask | null;
+      busy: boolean; mode: string; nor: boolean; confirmedTaskId: string;
+      imageId: string; artifacts: PartitionArtifact[]; payloadCandidates: PartitionCandidate[];
+      storages: PartitionLayout[]; packageInspection?: {storages: Storage[]} | null;
+      catalogue?: PartitionCatalogue | null;
+    };
+    byId: EvidenceOptions['byId']; format: Bytes;
+    awaitingSelection(task: PartitionWorkspaceTask): boolean;
+    isPackage(item?: PartitionArtifact): boolean;
+    sourceIdentity(): string; destination(): string;
+    selectionChanged(): void;
+    openImageStore?(select: (item: PartitionArtifact) => void,
+      filter: {fileOnly: true; partition: string; serial: string}): void;
+    select(artifact: PartitionArtifact, target: {storage: string; partition: string}): void;
+    status(message: string): void;
+  }
+
+  function mountPartitionWorkspace(options: PartitionWorkspaceOptions) {
+    const {byId, format, view, isPackage} = options;
+    let preview: PartitionCatalogue | null | undefined;
+    const source = () => {
+      const {artifacts, imageId} = view();
+      return artifacts.find(item => item.id === imageId);
+    };
+    const attachment = (board: PartitionWorkspaceBoard | null) => board?.target_generation || board?.generation;
+    function controls(): PartitionControls {
+      const {task, nor, packageInspection, confirmedTaskId, busy, catalogue, mode, payloadCandidates} = view();
+      const active = !!task && ['queued', 'running'].includes(task.state);
+      const selecting = active && options.awaitingSelection(task) && task.id !== confirmedTaskId && !task.flash?.selection_request;
+      return {nor:nor && !packageInspection?.storages.some(item => item.physical_device), selecting,
+        wholePackage:!!catalogue && mode === 'full', busy:busy || active && !selecting,
+        payloads:catalogue ? payloadCandidates : undefined};
+    }
+    function beforeComparison(item: Metadata) {
+      const {task} = view();
+      const backup = task?.flash?.nor_after ? undefined : task?.flash?.nor_before?.artifact;
+      const comparison = item.board_comparison;
+      return backup?.id && backup.sha256 && comparison?.phase === 'before'
+        && comparison.backup_id === backup.id && comparison.backup_sha256 === backup.sha256
+        && comparison.size === item.content.size && comparison.expected_sha256 === item.sha256 ? comparison : null;
+    }
+    function openFile(row: PartitionEntry, currentRow: () => boolean) {
+      const {board, sequence, task} = view();
+      const generation = attachment(board), sourceKey = options.sourceIdentity(), disk = options.destination();
+      options.openImageStore?.(artifact => {
+        const current = view();
+        if (current.board !== board || current.sequence !== sequence || current.task?.id !== task?.id
+            || attachment(current.board) !== generation || options.sourceIdentity() !== sourceKey
+            || options.destination() !== disk || !currentRow())
+          throw new Error('当前设备或任务状态已变化，请重新选择。');
+        if (isPackage(artifact)) throw new Error('请选择直接写入该分区的文件；整包请在镜像来源中导入。');
+        options.select(artifact, {storage:row.storageId, partition:row.partitionId});
+        options.status('已选择分区文件；请预览写入范围。');
+      }, {fileOnly:true, partition:row.partitionName, serial:board?.serial || ''});
+    }
+    const editor = mountPartitions(byId, format, {
+      controls, beforeComparison,
+      source() {
+        const item = source();
+        return item?.id ? {id:item.id, packaged:isPackage(item)} : undefined;
+      },
+      matchesPreview(id, match) {
+        const artifact = view().artifacts.find(item => item.id === id);
+        return !artifact || isPackage(artifact) || artifact.sha256 === match.sha256;
+      },
+      change:options.selectionChanged,
+      openFile:options.openImageStore ? openFile : undefined
+    });
+
+    function choices(storage: string, partition: string) {
+      const {artifacts, catalogue, payloadCandidates} = view();
+      const selected = source(), packaged = !!selected && isPackage(selected);
+      const byArtifact = new Map<string, {id: string; label: string}>();
+      const add = (item: PartitionArtifact, mapped: boolean) => {
+        const id = item.id || item.artifact_id;
+        if (id && !byArtifact.has(id)) byArtifact.set(id, {id, label:mapped
+          ? translate('匹配包内分区') + ' ' + partition + ' · ' + item.name
+          : item.name + ' · ' + format(item.size)});
+      };
+      for (const artifact of artifacts) if (!isPackage(artifact)) add(artifact, false);
+      if (packaged && (!catalogue || payloadCandidates.some(item => item.storage === storage && item.partition === partition)))
+        add(selected, !!catalogue);
+      // Prepared candidates are bound to the executor's partition map.
+      for (const candidate of payloadCandidates) {
+        if ((candidate.storage && candidate.storage !== storage) || (candidate.partition && candidate.partition !== partition)) continue;
+        const known = artifacts.find(item => item.id === (candidate.id || candidate.artifact_id));
+        if (known && isPackage(known)) {
+          if (!packaged || selected.id === known.id) add(known, true);
+        } else add(known || candidate, !!(candidate.storage && candidate.partition));
+      }
+      return Array.from(byArtifact.values());
+    }
+    function paint() { editor.paint(preview?.payload_metadata); }
+    function clear() {
+      editor.replace([]);
+      preview = null;
+      editor.layout([], '分区选择范围');
+      paint();
+    }
+    function show() {
+      const {storages, task, catalogue, packageInspection, nor, mode} = view();
+      const after = task?.flash?.nor_after, existing = after || task?.flash?.nor_before;
+      const diskView = storages.some(item => item.physical_device);
+      byId('fl-current-heading').textContent = after && !diskView ? '写后回读内容' : '板上现有内容';
+      editor.layout(storages, packageInspection && mode === 'full' ? '整包拟写入布局' : '分区选择范围');
+      preview = null;
+      const members = catalogue?.catalogue?.filter(table => table.selected).flatMap(table => table.partitions || []) || [];
+      editor.replace(storages.flatMap(storage => {
+        const storageName = storage.capacity_source === 'spacemit-ram-v1' ? 'NOR' : storage.label || storage.name || storage.id;
+        const prefix = nor && storages.length === 1 ? '' : storageName + ' / ';
+        const snapshot = storage.physical_device
+          ? task?.flash?.storage_inventory?.storages?.find(disk => disk.id === storage.physical_device) : existing;
+        return (storage.partitions || []).flatMap(partition => {
+          const name = partition.name || partition.id, partitionId = partition.id || partition.name;
+          if (!name || !partitionId) return [];
+          const old = snapshot?.partitions?.find(part => part.name === name);
+          const member = members.find(part => part.name === partitionId && part.payload);
+          return [{key:JSON.stringify([storage.physical_device || storage.id, storage.id, partitionId]),
+            storageId:storage.id, partitionId, partitionName:name, name:prefix + name, accessibleName:storageName + ' / ' + name,
+            size:partition.size, offset:partition.offset, current:old?.content,
+            currentHashScope:existing && !storage.physical_device ? 'partition' : undefined,
+            currentLabel:translate(after && !storage.physical_device ? '写后回读内容' : '板上现有内容'),
+            sourceName:member?.payload || '本次不写入', choices:choices(storage.id, partitionId)}];
+        });
+      }));
+      paint();
+    }
+    return {editor, beforeComparison, show, clear, paint,
+      showPreview(value: PartitionCatalogue | null) { preview = value || view().catalogue; paint(); }};
   }
   function PartitionChoice({row, format}: {row: PartitionChoiceView; format: Bytes}) {
     const size = (row.size === undefined ? '—' : format(row.size)) +
@@ -1256,5 +1402,5 @@
     };
   }
 
-  Object.assign(global, {DeckLabFlashEvidence:{mount, mountReview, mountReadout, mountSelectors, mountPartitions}});
+  Object.assign(global, {DeckLabFlashEvidence:{mount, mountReview, mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace}});
 })(window);
