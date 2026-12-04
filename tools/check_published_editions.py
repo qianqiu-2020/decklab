@@ -207,8 +207,10 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
     target = read_release(target_url, opener, base, version)
     result = {'latest': latest, 'requested': target}
     if target['status'] == 'published' and expected is not None:
-        result['candidate_asset_differences'] = sorted(kind for kind, item in expected.items()
-                                                       if target['assets'].get(kind) != item)
+        published = target['assets']
+        result['candidate_asset_differences'] = sorted(
+            kind for kind in published.keys() | expected.keys()
+            if kind not in published or kind not in expected or published[kind] != expected[kind])
     if not base and target['status'] == 'published' and public_commit is not None:
         result['public_tag'] = read_public_tag(version, public_commit, opener)
     if latest['status'] == target['status'] == 'published' and latest['version'] == target['version']:

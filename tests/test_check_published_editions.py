@@ -244,6 +244,26 @@ class PublishedEditionTests(unittest.TestCase):
         result = summarize({'community': channel, 'internal': channel}, self.version)
         self.assertEqual(result['result'], 'artifact_mismatch')
 
+    def test_recognized_attachment_absent_from_candidate_fails_formal_readback(self):
+        data = self.metadata()
+        assets = data['packages']
+        roles = ['linux-web-assets', 'linux-web-assets-metadata']
+        data['components'] = {role: {'name': updates.component_name(role, self.version),
+                                     'size': 512, 'sha256': 'b' * 64} for role in roles}
+        community = audit_channel('latest', 'release', lambda _: self.response(self.public_release_with_aliases(assets)),
+                                  None, self.version, assets)
+        opener = lambda _: self.response(data)
+        internal = audit_channel('latest', 'release', opener, self.base, self.version, assets)
+        self.assertTrue(internal['latest_matches_versioned_assets'])
+        self.assertEqual(internal['candidate_asset_differences'], roles)
+        self.assertEqual(summarize({'community': community, 'internal': internal}, self.version)['result'],
+                         'artifact_mismatch')
+
+        approved = audit_channel('latest', 'release', opener, self.base, self.version,
+                                 {**assets, **data['components']})
+        self.assertEqual(summarize({'community': community, 'internal': approved}, self.version)['result'],
+                         'both_current')
+
     def test_mixed_versions_and_partial_publication_are_distinct(self):
         latest = self.metadata('1.2.1')
         missing = HTTPError('https://example.test/private', 404, 'not found', {}, io.BytesIO())
