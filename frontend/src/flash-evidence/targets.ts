@@ -350,6 +350,7 @@ const deckLabFlashTargets = (function (browser: Window) {
     readNormal(): void;
     readFast(includeVersions: boolean): void;
     toggleSlots(): void;
+    lockFastDisk(locked: boolean): void;
   }
   function partitionNote(v: StorageView) {
     if (v.normal.reading || v.preparing) return '正在准备设备并读取分区布局…';
@@ -377,7 +378,7 @@ const deckLabFlashTargets = (function (browser: Window) {
     const partition = $('fl-partition-setup'), note = $('fl-partition-setup-note');
     const details = $('fl-storage-details'), summary = $('fl-storage-summary'), limit = $('fl-storage-limit');
     summary.textContent = note.textContent = limit.textContent = '';
-    const fastDisk = $('fl-fast-disk'), fastOptions = $('fl-fast-storage') as HTMLSelectElement;
+    const fastDisk = $('fl-fast-disk');
     function action(id: Id, label: string, hidden: boolean, disabled: boolean, run: () => void, expanded?: boolean) {
       const header = id === 'fl-prepare-board';
       const primary = header || id === 'fl-partition-read';
@@ -405,7 +406,7 @@ const deckLabFlashTargets = (function (browser: Window) {
         listHidden, listLocked, () => actions.readFast(false));
       action('fl-fast-manual-disks', v.fast.manualOpen ? '收起手动槽位' : '手动指定槽位',
         disksHidden || !v.fast.manualSupported, listLocked, actions.toggleSlots, v.fast.manualOpen);
-      fastOptions.disabled = v.fast.locked;
+      actions.lockFastDisk(v.fast.locked);
       fastDisk.hidden = $('fl-fast-disk-status').hidden = disksHidden;
       details.hidden = fast ? !v.fast.readout : readHidden && !v.normal.readout;
       render(tr(fast ? '板上分区与系统版本' : '板上已有内容与备份'), summary);

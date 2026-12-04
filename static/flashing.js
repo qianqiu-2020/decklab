@@ -94,9 +94,13 @@ const deckLabFlashing = (function (browser) {
             invalidatePlan();
             if (workspaceSelection())
                 inspectSource();
+        }, function () {
+            renderSystemInventory();
+            updateControls();
         });
         var readout = global.DeckLabFlashEvidence.mountReadout({
             byId: $, format: format, workspaceSelection: workspaceSelection, norOnly: currentNOROnly,
+            fastDisk: selectors.fastDisk,
             showBoot: function (refresh) { eeprom.showBoot(refresh); }, showDestinations: selectors.showDestinations,
             view: function () {
                 return { flow: flow, task: task, board: board, capabilities: capabilities, inspection: inspection,
@@ -232,12 +236,11 @@ const deckLabFlashing = (function (browser) {
                 $('fl-storage-details').open = true;
                 status('已读取板上分区和系统版本。');
             },
-            fastDisk: function () { return $('fl-fast-storage').value; },
-            selectFastDisk: function (value) { $('fl-fast-storage').value = value; },
-            streamDiskSupported: streamDiskSupported, showFastDisks: selectors.showFastDisks
+            fastDisk: selectors.fastDisk, streamDiskSupported: streamDiskSupported, showFastDisks: selectors.showFastDisks
         });
         var showStorageControls = global.DeckLabFlashEvidence.mountStorageControls($, {
-            prepare: storage.prepareNormal, readNormal: storage.read, readFast: storage.prepareFast, toggleSlots: storage.toggleSlots
+            prepare: storage.prepareNormal, readNormal: storage.read, readFast: storage.prepareFast,
+            toggleSlots: storage.toggleSlots, lockFastDisk: selectors.lockFastDisk
         });
         var imageInputs = global.DeckLabFlashEvidence.mountImageInputs({
             byId: $, upload: imageTransfer.upload, directory: function () { openWorkspace(true); }, download: imageTransfer.downloadImage,
@@ -343,7 +346,7 @@ const deckLabFlashing = (function (browser) {
             disabled: function (mode) { return $(mode === 'fast' ? 'fl-fast-start' : 'fl-ram-boot').disabled; },
             values: fastSource.values,
             limitation: function (disk, draft) { return fastSource.limitation(streamDiskSupported(disk), draft); },
-            disk: function () { return $('fl-fast-storage').value; },
+            disk: selectors.fastDisk,
             resetAfter: function () { return imageInputs.resetAfter; },
             canChooseLayout: function () {
                 return !!canUseStreamBuiltinLayout() && !$('fl-stream-use-builtin').disabled && !downloadReview.isOpen();
@@ -377,7 +380,7 @@ const deckLabFlashing = (function (browser) {
                 accept: function (value) { selectionPlan = value; renderPlan(value); }
             },
             progress: progressView, showTask: function (current, layout, blocked) { return evidence.showTask(current, layout, blocked); },
-            restorePreparation: fastSource.restorePreparation
+            restorePreparation: fastSource.restorePreparation, restoreFastDisk: selectors.restoreFastDisk
         });
         var taskObservation = global.DeckLabFlashEvidence.createTaskObservation({
             view: function () {
@@ -436,7 +439,7 @@ const deckLabFlashing = (function (browser) {
                     confirmedTaskId: confirmedTaskId, preparingReviewId: preparingReviewTaskId, previewRequestId: previewRequestId,
                     previewProgress: previewProgress };
             },
-            byId: $, hasTarget: hasDownloadTarget, format: format, fastDisk: function () { return $('fl-fast-storage').value; },
+            byId: $, hasTarget: hasDownloadTarget, format: format, fastDisk: selectors.fastDisk,
             streamDiskSupported: streamDiskSupported, streamSource: fastSource, image: imageInputs, firmware: firmwareInputs,
             preparation: imagePreparation, packages: packageSource, transfer: imageTransfer, eeprom: eeprom, storage: storage, progress: progressView,
             storageView: showStorageControls, workspaceView: flashWorkspace.show, recoveryView: showRecovery, deleteView: imageDelete.show,
@@ -954,8 +957,6 @@ const deckLabFlashing = (function (browser) {
         function inspectSource() { return packageSource.inspect(); }
         function chooseSource(configuration) { packageSource.chooseSource(configuration); }
         function useNormalFlash() { return packageSource.useNormalFlash(); }
-        $('fl-fast-storage').addEventListener('input', updateControls);
-        $('fl-fast-storage').addEventListener('change', updateControls);
         if (global.addEventListener)
             global.addEventListener('decklab-language-change', function () {
                 if (!board || !$('flash-dialog').open)
@@ -963,6 +964,7 @@ const deckLabFlashing = (function (browser) {
                 renderTarget();
                 renderStorages();
                 renderPartitions();
+                selectors.refreshFastDisk();
                 $('fl-image-information').dataset.signature = '';
                 readout.refreshLanguage();
                 renderReplacementInfo(selectionPlan || plan);

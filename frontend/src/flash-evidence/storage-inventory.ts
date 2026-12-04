@@ -48,9 +48,8 @@ const deckLabFlashStorageInventory = (function (browser: Window) {
     reopenFast(target: Attachment, cached: {target: Attachment; capabilities: Capabilities} | null): Promise<void>;
     showVersions(): void;
     fastDisk(): string;
-    selectFastDisk(value: string): void;
     streamDiskSupported(id: string): boolean;
-    showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean): void;
+    showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean, choice: string): void;
   }
 
   const active = (task: Task | null) => task?.state === 'queued' || task?.state === 'running';
@@ -92,11 +91,10 @@ const deckLabFlashStorageInventory = (function (browser: Window) {
       const disks = inventory?.storages || [];
       const manual = options.streamDiskSupported('usb:0') && options.view().board?.fastManualDisks === true;
       const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id));
-      options.showFastDisks(disks, usable, !!inventory, manual);
       let chosen = !inventory || usable.length === 1 && disks.length === 1 ? 'auto' : '';
       if (usable.some(disk => disk.id === previous) || (manual && manualDisk(previous) && !disks.some(disk => disk.id === previous)))
         chosen = previous;
-      options.selectFastDisk(chosen);
+      options.showFastDisks(disks, usable, !!inventory, manual, chosen);
     }
 
     function toggleSlots() {

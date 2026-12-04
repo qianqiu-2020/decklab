@@ -153,16 +153,18 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.deepEqual(await checks(),[true,true,true]);
   await wait('!'+el('fl-fast-start')+'.disabled','valid combined ZIP source selected');
   await shot('extended-ready');
-  await evaluate(`window.fastSourceControls=['fl-fast-url','fl-fast-system','fl-fast-nor','fl-fast-verify-archive']
+  await evaluate(`window.fastSourceControls=['fl-fast-url','fl-fast-system','fl-fast-nor','fl-fast-verify-archive','fl-fast-storage']
     .map(id=>[id,document.getElementById(id)]); ${el('fl-fast-url')}.focus(); void 0`);
   await select('language-select','en');
   await select('language-select','zh-CN');
   assert.equal(await evaluate('window.fastSourceControls.every(([id,node])=>node===document.getElementById(id))'),true);
   assert.equal(await evaluate('document.activeElement==='+el('fl-fast-url')),true);
   assert.equal(await evaluate(el('fl-fast-url')+'.value'),zipURL);
+  assert.equal(await evaluate(storage+'.value'),'scsi:0');
   assert.deepEqual(await checks(),[true,true,true]);
   await evaluate(`${el('fl-fast-url')}.value='https://images.example.test/unselected.zip';
-    ${el('fl-fast-nor')}.checked=false; ${el('fl-fast-verify-archive')}.checked=false; void 0`);
+    ${el('fl-fast-nor')}.checked=false; ${el('fl-fast-verify-archive')}.checked=false;
+    ${storage}.value='nvme:0'; void 0`);
   await evaluate(el('fl-fast-start')+'.click(); '+el('fl-fast-start')+'.click()');
   await wait(el('flash-dialog')+'.dataset.taskState==="completed"','stream task receipt');
   const expected = {url:zipURL,system_storage:'scsi:0',media:['system','nor'],verify_archive:true,

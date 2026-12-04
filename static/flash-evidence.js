@@ -512,14 +512,15 @@ const deckLabFlashViews = (function (global) {
                 systemHost.dataset.signature = '';
                 return;
             }
-            const signature = JSON.stringify(inventory);
+            const fastSelection = flow === 'fast' ? options.fastDisk() : undefined;
+            const signature = JSON.stringify([inventory, fastSelection]);
             if (signature === systemHost.dataset.signature) {
                 options.showBoot();
                 return;
             }
             systemHost.dataset.signature = signature;
             options.showBoot(true);
-            showSystem(inventory, flow === 'fast' ? byId('fl-fast-storage').value : undefined);
+            showSystem(inventory, fastSelection);
         }
         function renderStorages() {
             const { task, board, inspection, capabilities, packageInspection } = options.view();
@@ -549,11 +550,15 @@ const deckLabFlashViews = (function (global) {
         return { hasLiveLayout: () => !live.hidden, renderBackups, renderCurrentNOR, renderSystemInventory, renderStorages,
             resetSystem, refreshLanguage };
     }
-    function mountSelectors(byId, format, changeDestination) {
+    function mountSelectors(byId, format, changeDestination, changeFastDisk) {
         const destination = () => byId('fl-target-storage');
         const field = byId('fl-target-storage-field');
-        field.textContent = '';
+        // Older station shells have the select inside the label without a mount ID.
+        const fastField = byId('fl-fast-disk-field') || byId('fl-fast-storage').parentElement;
+        field.textContent = fastField.textContent = '';
         let stores = [], inspected = false, locked = false, restored = '';
+        let fastDisks = [], fastUsable = [], fastManual = false, fastInspected = false, fastLocked = false;
+        let fastChoice = 'auto', preparedDisk = '';
         const diskId = (disk) => disk.physical_device || disk.id;
         const eligible = (disk) => !inspected || !!disk.size && disk.capacity_verified !== false;
         function paintDestination(value) {
@@ -570,7 +575,42 @@ const deckLabFlashViews = (function (global) {
                 return h('option', { ...unlocalized, key: id, value: id, disabled: !eligible(disk) }, name + ' · ' + format(disk.size || 0) + pending);
             }))), field);
         }
+        function paintFastDisk() {
+            const requireChoice = fastInspected && (fastDisks.length !== 1 || !fastUsable.length);
+            const manualSlots = [];
+            if (fastManual) {
+                for (let slot = 0; slot < 4; slot++) {
+                    for (const [medium, label] of [['usb', translate('板载 USB 存储')], ['mmc', 'eMMC / SD']]) {
+                        const id = medium + ':' + slot;
+                        if (!fastDisks.some(disk => disk.id === id))
+                            manualSlots.push({ id, label });
+                    }
+                }
+            }
+            function choose(event) {
+                const next = event.currentTarget.value;
+                const allowed = next === '' && requireChoice || next === 'auto' && !requireChoice
+                    || fastUsable.some(disk => disk.id === next) || manualSlots.some(slot => slot.id === next);
+                if (fastLocked || preparedDisk || !allowed) {
+                    event.currentTarget.value = fastChoice;
+                }
+                else if (fastChoice !== next) {
+                    fastChoice = next;
+                    changeFastDisk();
+                }
+            }
+            const showPrepared = preparedDisk && preparedDisk !== 'auto' && !fastDisks.some(disk => disk.id === preparedDisk)
+                && !manualSlots.some(slot => slot.id === preparedDisk);
+            render(h(Fragment, null, translate('目标系统盘'), h('select', { id: 'fl-fast-storage', value: fastChoice, disabled: fastLocked, onInput: choose, onChange: choose }, h('option', { value: 'auto', disabled: requireChoice }, translate('自动选择（仅在只有一块盘时）')), requireChoice ? h('option', { value: '' }, translate('请选择要覆盖的磁盘')) : null, fastDisks.map(disk => {
+                const medium = disk.id.split(':')[0];
+                return h('option', { ...unlocalized, key: disk.id, value: disk.id, disabled: !fastUsable.includes(disk) }, (diskMedia[medium] || medium) + ' · ' + disk.id + ' · ' +
+                    (disk.size ? format(disk.size) : translate('未能读取容量')));
+            }), fastManual ? h('optgroup', { label: translate('手动槽位（尚未探测）') }, manualSlots.map(({ id, label }) => h('option', { ...unlocalized, key: id, value: id }, label + ' · ' + id))) : null, showPrepared ? h('option', { ...unlocalized, value: preparedDisk }, preparedDisk) : null)), fastField);
+            render(translate(fastInspected ? fastUsable.length ? '请确认要覆盖的磁盘。' : '未发现容量已核验的系统盘。'
+                : '有多块盘时，先读取磁盘列表再选择。'), byId('fl-fast-disk-status'));
+        }
         paintDestination('');
+        paintFastDisk();
         return {
             destination: () => destination().value,
             restoreDestination(value) {
@@ -593,26 +633,28 @@ const deckLabFlashViews = (function (global) {
                     restored = '';
                 paintDestination(stores.some(disk => diskId(disk) === desired && eligible(disk)) ? desired : '');
             },
-            showFastDisks(disks, usable, inspected, manual) {
-                const requireChoice = inspected && (disks.length !== 1 || !usable.length);
-                const manualSlots = [];
-                if (manual) {
-                    for (let slot = 0; slot < 4; slot++) {
-                        for (const [medium, name] of [['usb', translate('板载 USB 存储')], ['mmc', 'eMMC / SD']]) {
-                            const id = medium + ':' + slot;
-                            if (!disks.some(disk => disk.id === id))
-                                manualSlots.push(h('option', { key: id, value: id }, name + ' · ' + id));
-                        }
-                    }
-                }
-                render(h(Fragment, null, h('option', { value: 'auto', disabled: requireChoice }, '自动选择（仅在只有一块盘时）'), requireChoice ? h('option', { value: '' }, '请选择要覆盖的磁盘') : null, disks.map(disk => {
-                    const medium = disk.id.split(':')[0];
-                    return h('option', { key: disk.id, value: disk.id, disabled: !usable.includes(disk) }, (diskMedia[medium] || medium) + ' · ' + disk.id + ' · ' +
-                        (disk.size ? format(disk.size) : translate('未能读取容量')));
-                }), manual ? h('optgroup', { label: translate('手动槽位（尚未探测）') }, manualSlots) : null), byId('fl-fast-storage'));
-                render(translate(inspected ? usable.length ? '请确认要覆盖的磁盘。' : '未发现容量已核验的系统盘。'
-                    : '有多块盘时，先读取磁盘列表再选择。'), byId('fl-fast-disk-status'));
+            fastDisk: () => fastChoice,
+            showFastDisks(disks, usable, inspected, manual, choice) {
+                fastDisks = disks;
+                fastUsable = usable;
+                fastInspected = inspected;
+                fastManual = manual;
+                fastChoice = choice;
+                preparedDisk = '';
+                paintFastDisk();
             },
+            restoreFastDisk(value) {
+                preparedDisk = value;
+                fastChoice = value || 'auto';
+                paintFastDisk();
+            },
+            lockFastDisk(value) {
+                if (fastLocked !== value) {
+                    fastLocked = value;
+                    paintFastDisk();
+                }
+            },
+            refreshFastDisk: paintFastDisk,
         };
     }
     function mountPartitionWorkspace(options) {
@@ -2631,7 +2673,7 @@ const deckLabFlashTargets = (function (browser) {
         const partition = $('fl-partition-setup'), note = $('fl-partition-setup-note');
         const details = $('fl-storage-details'), summary = $('fl-storage-summary'), limit = $('fl-storage-limit');
         summary.textContent = note.textContent = limit.textContent = '';
-        const fastDisk = $('fl-fast-disk'), fastOptions = $('fl-fast-storage');
+        const fastDisk = $('fl-fast-disk');
         function action(id, label, hidden, disabled, run, expanded) {
             const header = id === 'fl-prepare-board';
             const primary = header || id === 'fl-partition-read';
@@ -2654,7 +2696,7 @@ const deckLabFlashTargets = (function (browser) {
             action('fl-read-nor', fast ? '读取设备存储与系统版本' : v.inventorySupported && !v.preferBackup ? '读取设备存储' : '读取并备份 NOR', readHidden, fast ? listLocked : v.normal.readLocked, fast ? () => actions.readFast(true) : actions.readNormal);
             action('fl-fast-read-disks', v.enterDownload ? '进入下载模式并读取磁盘' : '读取磁盘列表', listHidden, listLocked, () => actions.readFast(false));
             action('fl-fast-manual-disks', v.fast.manualOpen ? '收起手动槽位' : '手动指定槽位', disksHidden || !v.fast.manualSupported, listLocked, actions.toggleSlots, v.fast.manualOpen);
-            fastOptions.disabled = v.fast.locked;
+            actions.lockFastDisk(v.fast.locked);
             fastDisk.hidden = $('fl-fast-disk-status').hidden = disksHidden;
             details.hidden = fast ? !v.fast.readout : readHidden && !v.normal.readout;
             render(tr(fast ? '板上分区与系统版本' : '板上已有内容与备份'), summary);
@@ -4506,11 +4548,10 @@ const deckLabFlashStorageInventory = (function (browser) {
             const disks = inventory?.storages || [];
             const manual = options.streamDiskSupported('usb:0') && options.view().board?.fastManualDisks === true;
             const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id));
-            options.showFastDisks(disks, usable, !!inventory, manual);
             let chosen = !inventory || usable.length === 1 && disks.length === 1 ? 'auto' : '';
             if (usable.some(disk => disk.id === previous) || (manual && manualDisk(previous) && !disks.some(disk => disk.id === previous)))
                 chosen = previous;
-            options.selectFastDisk(chosen);
+            options.showFastDisks(disks, usable, !!inventory, manual, chosen);
         }
         function toggleSlots() {
             const { board } = options.view();
@@ -6122,13 +6163,8 @@ const deckLabFlashTaskPresentation = (function (browser) {
         function showPreparedStream(prepared) {
             options.restorePreparation(prepared);
             writeOptions.applyWrite(undefined, prepared.reset_after === true);
-            const disk = options.byId('fl-fast-storage'), { media, system_storage: storage } = prepared;
-            if (media.includes('system') && !Array.from(disk.options || disk.children).some(item => item.value === storage)) {
-                const option = document.createElement('option');
-                option.textContent = option.value = storage;
-                disk.appendChild(option);
-            }
-            disk.value = storage;
+            const { media, system_storage: storage } = prepared;
+            options.restoreFastDisk(media.includes('system') ? storage : '');
             const targets = [];
             if (media.includes('system'))
                 targets.push(translate('目标系统盘') + ' · ' +

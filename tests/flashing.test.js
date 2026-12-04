@@ -18,6 +18,7 @@ class Element {
   get max() { return Number(this.getAttribute('max')) || 1; }
   set max(value) { this.setAttribute('max', String(value)); }
   get childElementCount() { return this.children.filter(child => child.nodeType === 1).length; }
+  get parentElement() { return this.parentNode ?? null; }
   get open() { return this.getAttribute('open') !== null; }
   set open(value) { if (value) this.setAttribute('open', ''); else this.removeAttribute('open'); }
   set textContent(value) { this.content = value; this.children = []; }
@@ -68,7 +69,11 @@ function dataKey(name) {
 function harness(storage, controls = {}, now = Date.now) {
   const elements = new Map(), requests = [], timers = new Map(); let timer = 0, imageChoice, imagePicker;
   const make = tag => new Element(tag, (id, node) => elements.set(id, node));
-  const get = id => { if (!elements.has(id)) elements.set(id, make('div')); return elements.get(id); };
+  const get = id => {
+    if (controls.legacyFastDiskField && id === 'fl-fast-disk-field') return null;
+    if (!elements.has(id)) elements.set(id, make('div'));
+    return elements.get(id);
+  };
   const sources = make('div'), summary = make('div');
   sources.appendChild(get('fl-local')); summary.appendChild(get('fl-source-summary'));
   get('fl-mode-field').appendChild(get('fl-mode'));
@@ -82,6 +87,13 @@ function harness(storage, controls = {}, now = Date.now) {
   get('fl-connect').appendChild(get('fl-read-nor'));
   get('fl-connect').appendChild(get('fl-fast-manual-disks'));
   get('fl-fast-disk').appendChild(get('fl-fast-read-disks'));
+  if (controls.legacyFastDiskField) {
+    const label = make('label');
+    get('fl-fast-disk').appendChild(label);
+    label.appendChild(get('fl-fast-storage'));
+  } else {
+    get('fl-fast-disk').appendChild(get('fl-fast-disk-field'));
+  }
   get('fl-partition-setup').appendChild(get('fl-partition-read'));
   const previewHeading = make('div');
   for (const field of ['fl-preview-phase', 'fl-overall-text']) previewHeading.appendChild(get(field));
@@ -3358,10 +3370,14 @@ test('an incomplete BootROM URL receipt cannot confirm a write with default or i
 
 test('refresh restores the original BootROM URL preparation only on its recorded USB generation', async () => {
   const storage = new Map(), h = harness(storage); await openStreamBootrom(h);
+  h.get('fl-fast-manual-disks').click();
+  const selectedDisk = h.get('fl-fast-storage');
+  selectedDisk.value = 'usb:2'; selectedDisk.emit('change');
   h.get('fl-fast-start').click();
   const request = h.take('/api/flash-stream'), ready = streamPreparation(request);
+  assert.equal(request.payload.system_storage, 'usb:2');
   request.resolve({task:ready},202); await drain();
-  const reopened = harness(new Map(storage));
+  const reopened = harness(new Map(storage), {legacyFastDiskField:true});
   reopened.api.open(streamLoader, null, false, 'fast');
   const lookup = reopened.take('/api/task?request_id=');
   assert.equal(new URL(lookup.url,'http://test').searchParams.get('request_id'),request.payload.request_id);
@@ -3369,7 +3385,16 @@ test('refresh restores the original BootROM URL preparation only on its recorded
   assert.equal(reopened.get('fl-fast-url').value,ready.result.stream_preparation.source_url);
   assert.equal(reopened.get('fl-fast-start').textContent,'确认覆盖并刷写');
   assert.equal(reopened.get('fl-fast-start').disabled,false);
+  const reopenedDisk = reopened.get('fl-fast-storage');
+  assert.equal(reopenedDisk.parentElement.tagName, 'label');
+  assert.equal(reopenedDisk.value, 'usb:2');
+  assert.ok(reopenedDisk.children.some(option => option.value === 'usb:2'));
+  assert.equal(reopenedDisk.disabled, true);
+  reopenedDisk.value = 'auto'; reopenedDisk.emit('change');
+  assert.equal(reopenedDisk.value, 'usb:2');
   assert.equal(reopened.requests.some(entry => entry.url === '/api/flash-stream'),false);
+  reopened.get('fl-fast-start').click();
+  assert.equal(reopened.take('/api/flash-stream').payload.system_storage, 'usb:2');
 
   const history = harness();
   history.api.open(streamLoader, ready, false, 'fast'); await drain();
@@ -3425,10 +3450,10 @@ test('baseline helper streams system TAR and rejects unsupported selections', as
   const verify = h.get('fl-fast-verify-archive'); verify.checked = true; verify.emit('change');
   assert.equal(start.disabled,false); assert.equal(h.get('fl-fast-checksum-field').hidden,true);
   const disk = h.get('fl-fast-storage'); disk.value = 'usb:0'; disk.emit('change');
-  assert.equal(start.disabled,true);
+  assert.equal(disk.value,'auto');
+  assert.equal(start.disabled,false);
   assert.equal(h.requests.length,0);
-  disk.value = 'auto'; disk.emit('change');
-  assert.equal(start.disabled,false); start.click();
+  start.click();
   const stream = h.take('/api/flash-stream');
   assert.equal(stream.payload.url,url.value); assert.equal(stream.payload.system_storage,'auto');
   assert.deepEqual(stream.payload.media,['system']); assert.equal(stream.payload.verify_archive,false);
@@ -4184,7 +4209,8 @@ test('fast disk picker restores verified disks only for the same USB generation 
     assert.match(manual.getAttribute('label'),/尚未探测/);
     assert.equal(manual.children[0].value,'usb:0');
     assert.equal(manual.children[1].value,'mmc:0');
-    select.value = 'usb:0';
+    select.value = 'usb:0'; select.emit('change');
+    assert.equal(select.value, 'usb:0');
     h.get('fl-fast-manual-disks').click();
     assert.deepEqual(select.children.map(option => option.value),expected);
     assert.notEqual(select.value,'usb:0');

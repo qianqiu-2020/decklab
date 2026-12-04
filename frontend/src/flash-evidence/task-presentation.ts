@@ -53,6 +53,7 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
     progress: Pick<ReturnType<typeof deckLabFlashProgress.mountProgress>, 'setPhase' | 'showExecution' | 'rememberStream' | 'showStream'>;
     showTask(task: Task, waitingLayout: boolean, blocked: boolean): boolean;
     restorePreparation(prepared: FlashStreamPreparationReceipt): void;
+    restoreFastDisk(value: string): void;
   }
 
   const active = (task: Task | null) => task?.state === 'queued' || task?.state === 'running';
@@ -214,11 +215,8 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
     function showPreparedStream(prepared: FlashStreamPreparationReceipt) {
       options.restorePreparation(prepared);
       writeOptions.applyWrite(undefined, prepared.reset_after === true);
-      const disk = options.byId('fl-fast-storage') as HTMLSelectElement, {media, system_storage:storage} = prepared;
-      if (media.includes('system') && !Array.from(disk.options || disk.children).some(item => (item as HTMLOptionElement).value === storage)) {
-        const option = document.createElement('option'); option.textContent = option.value = storage; disk.appendChild(option);
-      }
-      disk.value = storage;
+      const {media, system_storage:storage} = prepared;
+      options.restoreFastDisk(media.includes('system') ? storage : '');
       const targets: string[] = [];
       if (media.includes('system')) targets.push(translate('目标系统盘') + ' · ' +
         (storage === 'auto' ? translate('自动选择唯一可用系统盘') : storage));
