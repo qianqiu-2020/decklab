@@ -25,6 +25,56 @@ HOST = {"Host": "station.example.test"}
 HERE = Path(__file__).resolve().parent
 
 
+def mcp_call(name, arguments):
+    return {"jsonrpc": "2.0", "method": "tools/call", "id": 7,
+            "params": {"name": name, "arguments": arguments}}
+
+
+class Policy(unittest.TestCase):
+    def test_log_preview_and_share_remain_read_only(self):
+        for path in ("/api/logs?key=pico", "/api/log?key=pico&view=lines",
+                     "/api/boot-log?key=pico&id=boot-01", "/share/2000000000.fixture." + "a" * 64):
+            with self.subTest(path=path):
+                self.assertTrue(relay.allowed("GET", path, b""))
+                self.assertFalse(relay.allowed("POST", path, b"{}"))
+        self.assertFalse(relay.allowed("POST", "/api/share-link", b"{}"))
+        self.assertFalse(relay.allowed("POST", "/api/log-alias", b"{}"))
+        self.assertFalse(relay.allowed("GET", "/api/logs/../task-start", b""))
+
+    def test_mcp_reads_and_parameter_bounds(self):
+        for name, arguments in (
+                ("list_devices", {}),
+                ("read_terminal", {"device": "pico", "sid": "serial", "limit": 65536, "offset": 2 ** 63 - 1}),
+                ("list_logs", {"device": "pico"}),
+                ("read_boot", {"device": "pico", "boot_id": "boot-01"}),
+                ("read_archive_log", {"device": "pico", "file": "console.log", "offset": 0})):
+            with self.subTest(name=name):
+                self.assertTrue(relay.allowed("POST", "/mcp", json.dumps(mcp_call(name, arguments)).encode()))
+        for name, arguments in (
+                ("list_devices", {"token": "fixture"}),
+                ("read_terminal", {"device": "pico", "offset": -1}),
+                ("read_terminal", {"device": "pico", "offset": True}),
+                ("read_terminal", {"device": "pico", "limit": 65537}),
+                ("read_terminal", {"device": "pico", "data": "reset"}),
+                ("read_boot", {"device": "pico"}),
+                ("read_archive_log", {"device": "pico", "file": "../other.log"}),
+                ("send_input", {"device": "pico", "data": "reset"})):
+            with self.subTest(name=name, arguments=arguments):
+                self.assertFalse(relay.allowed("POST", "/mcp", json.dumps(mcp_call(name, arguments)).encode()))
+        self.assertFalse(relay.allowed("POST", "/mcp", (
+            b'{"jsonrpc":"2.0","method":"tools/call","params":'
+            b'{"name":"read_terminal","name":"send_input","arguments":{"device":"pico"}}}'
+        )))
+        self.assertFalse(relay.allowed("POST", "/mcp", (
+            b'{"jsonrpc":"2.0","method":"tools/list","METHOD":"tools/call","params":'
+            b'{"name":"send_input","arguments":{"device":"pico"}}}'
+        )))
+        call = mcp_call("read_terminal", {"device": "pico"})
+        call["params"]["_meta"] = {"progressToken": 1}
+        self.assertTrue(relay.allowed("POST", "/mcp", json.dumps(call).encode()))
+        self.assertFalse(relay.allowed("POST", "/mcp?", json.dumps(call).encode()))
+
+
 class Runtime(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
@@ -131,6 +181,67 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             await relay.connect(public, local, ORIGIN, "https://enroll.example.test", "https://127.0.0.1:9999")
         public.ws_connect.assert_not_called()
         self.assertEqual(local.get.call_args.kwargs["headers"], {"Host": HOST["Host"], "Origin": ORIGIN})
+
+    async def test_mcp_discovery_aligns_with_station_read_policy(self):
+        reached = []
+
+        async def access(request):
+            return web.json_response({"code": "unauthorized"}, status=401,
+                                     headers={"WWW-Authenticate": 'Basic realm="decklab"'})
+
+        async def mcp(request):
+            if request.headers.get("Authorization") != "Bearer fixture":
+                return web.json_response({"code": "unauthorized"}, status=401,
+                                         headers={"WWW-Authenticate": "Bearer"})
+            row = await request.json()
+            reached.append(row["method"])
+            if row["method"] == "tools/list":
+                tools = [{"name": name, "inputSchema": {"type": "object"}}
+                         for name in ("read_boot", "send_input", "read_terminal", "list_logs",
+                                      "list_devices", "read_archive_log", "write_board")]
+                result = {"tools": tools, "nextCursor": "another-page"}
+            else:
+                result = {"structuredContent": {"data": "marker\n"}}
+            return web.json_response({"jsonrpc": "2.0", "id": row["id"], "result": result})
+
+        app = web.Application()
+        app.router.add_get("/api/access", access)
+        app.router.add_post("/mcp", mcp)
+        self.enroll.headers.update(self.good)
+        async with TestServer(app) as native, aiohttp.ClientSession() as direct:
+            url = str(native.make_url("/")).rstrip("/")
+            running = asyncio.create_task(relay.connect(self.enroll, direct, ORIGIN, "http://localhost", url))
+            try:
+                for _ in range(100):
+                    async with self.reader.get("http://localhost/api/access", headers=HOST) as res:
+                        if res.status == 401:
+                            break
+                    await asyncio.sleep(.02)
+                else:
+                    self.fail("control not established")
+                request = {"jsonrpc": "2.0", "method": "tools/list", "id": 5}
+                address = "http://localhost/mcp"
+                agent = dict(HOST, Authorization="Bearer fixture")
+                async with self.reader.post(address, headers=agent, json=request) as catalog:
+                    self.assertEqual(catalog.status, 200)
+                    result = (await catalog.json())["result"]
+                    self.assertEqual({item["name"] for item in result["tools"]}, relay.MCP_READ_TOOLS.keys())
+                    self.assertEqual(result["tools"][0]["inputSchema"], {"type": "object"})
+                    self.assertEqual(result["nextCursor"], "another-page")
+                async with self.reader.post(address, headers=HOST, json=request) as denied:
+                    self.assertEqual(denied.status, 401)
+                    self.assertEqual(denied.headers["WWW-Authenticate"], "Bearer")
+                command = mcp_call("read_terminal", {"device": "pico"})
+                async with self.reader.post(address, headers=agent, json=command) as read:
+                    self.assertEqual(read.status, 200)
+                    self.assertEqual((await read.json())["result"]["structuredContent"]["data"], "marker\n")
+                command = mcp_call("send_input", {"device": "pico"})
+                async with self.reader.post(address, headers=agent, json=command) as denied:
+                    self.assertEqual(denied.status, 403)
+                self.assertEqual(reached, ["tools/list", "tools/call"])
+            finally:
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
 
     async def test_auth_challenge_format_and_size(self):
         normal = b'{"code":"unauthorized"}'

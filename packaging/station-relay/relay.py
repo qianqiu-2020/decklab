@@ -28,15 +28,24 @@ import display_flow as display
 LINK = "/__station/read-link"
 FLOW = "/__station/flow/"
 BLOCK = 16 * 1024
+MCP_RESPONSE_LIMIT = 8 * 1024 * 1024  # Same as the station's native MCP proxy.
 MAX_FLOWS = 32
 AUTH_RECHECK_SECONDS = 15
 HEADERS = ("Accept", "Authorization", "Content-Type", "Mcp-Session-Id",
            "MCP-Protocol-Version", "Last-Event-ID", "Cookie")
-RESULT = ("Content-Type", "Cache-Control", "Mcp-Session-Id", "MCP-Protocol-Version",
-          "Location", "Set-Cookie", "WWW-Authenticate")
+RESULT = ("Content-Type", "Content-Disposition", "Cache-Control", "Mcp-Session-Id",
+          "MCP-Protocol-Version", "Location", "Set-Cookie", "WWW-Authenticate", "Allow")
 READ = {"/", "/api/access", "/api/devices", "/api/session", "/api/session-events",
         "/api/sessions", "/api/desktop/sessions", "/api/health", "/api/input-owner",
-        "/api/terminal-settings", "/api/tasks", "/api/ssh-sessions", "/mcp"}
+        "/api/terminal-settings", "/api/tasks", "/api/ssh-sessions", "/api/logs",
+        "/api/log", "/api/boot-log", "/mcp"}
+MCP_READ_TOOLS = {
+    "list_devices": (set(), set()),
+    "read_terminal": ({"device"}, {"sid", "offset", "limit"}),
+    "list_logs": ({"device"}, set()),
+    "read_boot": ({"device", "boot_id"}, {"offset", "limit"}),
+    "read_archive_log": ({"device", "file"}, {"offset"}),
+}
 SHARE = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{1,64}\.[0-9a-f]{64}\Z")
 ASSET = re.compile(r"/(?:static|vendor)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.(?:js|css|woff2?|ttf|svg|png|ico)\Z")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_.:-]{1,128}\Z")
@@ -71,6 +80,34 @@ def origin_env(name, *, native=False):
     return value
 
 
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON member")
+        result[key] = value
+    return result
+
+
+def mcp_read_call(params):
+    if (not isinstance(params, dict) or params.keys() - {"name", "arguments", "_meta"} or
+            not isinstance(params.get("name"), str) or params["name"] not in MCP_READ_TOOLS):
+        return False
+    arguments = params.get("arguments", {})
+    required, optional = MCP_READ_TOOLS[params["name"]]
+    if not isinstance(arguments, dict) or not required <= arguments.keys() <= required | optional:
+        return False
+    for key, value in arguments.items():
+        if key in {"offset", "limit"}:
+            lower, upper = (0, 2 ** 63 - 1) if key == "offset" else (1, 65536)
+            if type(value) is not int or not lower <= value <= upper:
+                return False
+        elif (not isinstance(value, str) or not 1 <= len(value) <= 255 or
+              any(ord(c) < 32 or ord(c) == 127 or c in "/\\" for c in value)):
+            return False
+    return True
+
+
 def allowed(method, target, body):
     if (not isinstance(target, str) or len(target) > 2048 or not target.startswith("/") or
             target.startswith("//") or "#" in target or "\\" in target or
@@ -78,9 +115,9 @@ def allowed(method, target, body):
         return False
     parts = urlsplit(target)
     path = parts.path
-    if method == "POST" and path in ("/api/desktop/open", "/mcp") and not parts.query:
+    if method == "POST" and target in ("/api/desktop/open", "/mcp"):
         try:
-            row = json.loads(body)
+            row = json.loads(body, object_pairs_hook=unique_keys)
         except (UnicodeError, ValueError, RecursionError):
             return False
         if not isinstance(row, dict):
@@ -88,10 +125,10 @@ def allowed(method, target, body):
         if path == "/api/desktop/open":
             return (row.keys() == {"key", "serial", "client_id"} and
                     all(isinstance(v, str) and IDENTIFIER.fullmatch(v) for v in row.values()))
-        return row.get("jsonrpc") == "2.0" and (
-            row.get("method") in ("initialize", "notifications/initialized", "tools/list") or
-            (row.get("method") == "tools/call" and
-             row.get("params") == {"name": "list_devices", "arguments": {}}))
+        if row.keys() - {"jsonrpc", "method", "id", "params"} or row.get("jsonrpc") != "2.0":
+            return False
+        return (row.get("method") in ("initialize", "notifications/initialized", "tools/list") or
+                (row.get("method") == "tools/call" and mcp_read_call(row.get("params"))))
     if method != "GET" or body:
         return False
     return bool(path in READ or ASSET.fullmatch(path) or
@@ -305,6 +342,26 @@ async def serve():
         broker.lifecycle.record("stopping")
 
 
+async def mcp_read_catalog(response):
+    if response.content_type != "application/json":
+        raise ValueError("unexpected native MCP catalog content type")
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(BLOCK):
+        body.extend(chunk)
+        if len(body) > MCP_RESPONSE_LIMIT:
+            raise ValueError("native MCP catalog exceeded the response limit")
+    catalog = json.loads(body, object_pairs_hook=unique_keys)
+    if not isinstance(catalog, dict) or catalog.get("jsonrpc") != "2.0":
+        raise ValueError("invalid native MCP catalog")
+    if "error" not in catalog:
+        result = catalog.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+            raise ValueError("invalid native MCP tools")
+        result["tools"] = [tool for tool in result["tools"] if isinstance(tool, dict)
+                           and isinstance(tool.get("name"), str) and tool["name"] in MCP_READ_TOOLS]
+    return json.dumps(catalog, separators=(",", ":")).encode("utf-8")
+
+
 async def station_flow(public, station, origin, enroll, native, identifier, desktop):
     async with public.ws_connect(enroll + FLOW + identifier, max_msg_size=display.DISPLAY_MAX if desktop
                                  else 2 * BLOCK, compress=0) as ws:
@@ -325,6 +382,8 @@ async def station_flow(public, station, origin, enroll, native, identifier, desk
         body = base64.b64decode(query["body"], validate=True)
         if len(body) > BLOCK or not allowed(query["method"], query["path"], body):
             return
+        catalog = (query["method"] == "POST" and query["path"] == "/mcp"
+                   and json.loads(body)["method"] == "tools/list")
         headers["Accept-Encoding"] = "identity"
         headers["Host"] = urlsplit(origin).netloc
         headers["Origin"] = origin
@@ -334,10 +393,15 @@ async def station_flow(public, station, origin, enroll, native, identifier, desk
             async with station.request(query["method"], url, headers=headers, data=body or None,
                                        allow_redirects=False,
                                        timeout=aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=30)) as res:
+                filtered = await mcp_read_catalog(res) if catalog and res.status == 200 else None
                 await ws.send_json(dict(status=res.status, headers={k: res.headers[k] for k in RESULT
                                                                     if k in res.headers}))
-                async for data in res.content.iter_chunked(BLOCK):
-                    await asyncio.wait_for(ws.send_bytes(data), 8)
+                if filtered is None:
+                    async for data in res.content.iter_chunked(BLOCK):
+                        await asyncio.wait_for(ws.send_bytes(data), 8)
+                else:
+                    for start in range(0, len(filtered), BLOCK):
+                        await asyncio.wait_for(ws.send_bytes(filtered[start:start + BLOCK]), 8)
                 await ws.send_str("end")
 
         tasks = [asyncio.create_task(copy()), asyncio.create_task(ws.receive())]
