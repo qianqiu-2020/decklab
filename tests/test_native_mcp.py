@@ -31,7 +31,7 @@ class RegistryTests(unittest.TestCase):
             registry.call('set_log_alias', {}, token, owner=False)
         with mock.patch.object(adapter, 'visual_case_replay', return_value={'frame': '1', 'png_base64': 'YWJj'}):
             result = registry.call('get_visual_case_replay', {'run_id': 'r', 'case_id': 'c'}, token, owner=False)
-            self.assertEqual(result['content'][1], {'type': 'image', 'data': 'YWJj', 'mime_type': 'image/png'})
+            self.assertEqual(result['content'][1], {'type': 'image', 'data': 'YWJj', 'mimeType': 'image/png'})
             self.assertIn('"frame": "1"', result['content'][0]['text'])
         self.assertFalse(mcp.MCP_OWNER.get())
 
@@ -56,6 +56,25 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
+    def test_replay_image_preserves_mime_type_through_go_transport(self):
+        image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a31sAAAAASUVORK5CYII='
+        frame = {'id': 'fixture-frame', 'width': 1, 'height': 1}
+        result = {'run_id': 'fixture-run', 'case_id': 'FIXTURE', 'frame': frame, 'png_base64': image}
+        payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
+            'name': 'get_visual_case_replay', 'arguments': {
+                'run_id': 'fixture-run', 'case_id': 'FIXTURE', 'frame_id': frame['id']}}}
+        with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
+                protected_connection() as fixture, MCPHost(fixture.url, demo_gateway=Path(BINARY)) as host, \
+                mock.patch.object(mcp.Adapter, 'visual_case_replay', return_value=result):
+            fixture.control.mcp_host = host
+            self.assertTrue(host.snapshot()['mcp_enabled'], host.snapshot())
+            status, response = api_request(fixture.url, '/mcp', fixture.token, payload=payload, headers={
+                'MCP-Protocol-Version': '2025-11-25', 'Accept': 'application/json, text/event-stream'})
+        self.assertEqual(status, 200)
+        metadata, picture = response['result']['content']
+        self.assertEqual(json.loads(metadata['text'])['frame'], frame)
+        self.assertEqual(picture, {'type': 'image', 'data': image, 'mimeType': 'image/png'})
+
     @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
                          'the production registry fixture needs Linux pidfd support')
     def test_remote_file_transfers_preserve_channels_grants_and_registry_receipts(self):

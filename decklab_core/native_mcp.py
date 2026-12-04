@@ -41,12 +41,16 @@ def annotations(read_only_hint, destructive_hint, idempotent_hint, open_world_hi
             'idempotentHint': idempotent_hint, 'openWorldHint': open_world_hint}
 
 
+def image_content(*, type, data, mime_type):
+    return {'type': type, 'data': data, 'mimeType': mime_type}
+
+
 class ToolRegistry:
     def __init__(self, adapter):
         self.tools = []
         self.functions = {}
         self.parameters = {}
-        register_tools(self, adapter, SimpleNamespace, annotations, ClientError, dict, dict)
+        register_tools(self, adapter, SimpleNamespace, annotations, ClientError, dict, image_content)
 
     def tool(self, *, annotations, structured_output):
         def register(func):
