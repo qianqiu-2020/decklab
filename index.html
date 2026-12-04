@@ -466,19 +466,7 @@
     <div id="fl-review-backup"></div>
   </section>
   <section id="fl-execution" class="fl-section fl-execution" aria-labelledby="fl-execution-title" hidden>
-    <div class="fl-progress-heading"><h3 id="fl-execution-title">刷写与校验</h3><span id="fl-progress-text" role="status">尚未开始</span></div>
-    <progress id="fl-progress" max="1" value="0" aria-label="当前阶段进度"></progress>
-    <div id="fl-stream-progress" hidden>
-      <div class="fl-progress-heading"><strong>压缩包读取</strong><span id="fl-stream-read-count"></span></div>
-      <progress id="fl-stream-read-bar" max="1" aria-label="压缩包读取进度"></progress>
-      <div class="fl-progress-heading"><strong id="fl-stream-write-title">当前分区写入</strong><span id="fl-stream-write-count"></span></div>
-      <progress id="fl-stream-write-bar" max="1" aria-label="当前分区写入进度"></progress>
-      <span id="fl-stream-write-rate" class="fl-hint" hidden></span>
-    </div>
-    <div id="fl-write-partition" hidden><div class="fl-progress-heading"><strong id="fl-write-target"></strong><span id="fl-write-count"></span></div>
-      <progress id="fl-partition-progress" max="1" value="0" aria-label="当前分区写入进度"></progress>
-    </div>
-    <ol id="fl-firmware-steps" aria-label="固件刷写顺序" hidden></ol>
+    <div id="fl-execution-meters"></div>
     <dl id="fl-results" class="fl-connections"></dl>
     <p id="fl-result-firmware" class="fl-hint" data-i18n-ignore hidden></p>
     <div id="fl-result-backup"></div>

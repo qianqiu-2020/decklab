@@ -56,7 +56,7 @@ function view() {
       accessible:node.getAttribute('aria-valuetext') || ''};
   };
   return {title:text('fl-execution-title'), overall:text('fl-progress-text'), target:text('fl-write-target'),
-    count:text('fl-write-count'), partition:meter('fl-partition-progress'),
+    count:text('fl-write-count'), partition:meter('fl-partition-progress'), main:meter('fl-progress'),
     executionVisible:!el('fl-execution').hidden, overallVisible:!el('fl-progress').hidden,
     readStatus:text('fl-read-status'), readStatusVisible:!el('fl-read-status').hidden, detailsOpen:el('fl-storage-details').open,
     firmware:[...el('fl-firmware-steps').children].map(node => ({name:node.textContent, state:node.dataset.state})),
@@ -132,11 +132,16 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
   try {
     await evaluate('document.querySelector(\'[data-key="demo-k3"]\').click()');
     const now = await evaluate('Date.now()');
-    await reported(normal({storage:'EC', partition:'EC', done:0, step_started_ms:now - 5000}));
+    await reported(normal({phase:'preparing-loader', done:0, total:0}));
     await open();
+    const preparing = await capture('ordinary-preparing', s => /加载临时/.test(s.overall), 'fl-execution');
+    assert.equal(preparing.main.determinate, false);
+    assert.match(preparing.main.accessible, /加载临时/);
+    await reported(normal({storage:'EC', partition:'EC', done:0, step_started_ms:now - 5000}));
     const ec = await capture('ordinary-ec', s => s.target === 'EC' && s.firmware[0]?.state === 'running');
     assert.match(ec.count, /已用.*预计 20 秒/);
     assert.equal(ec.partition.max, 1);
+    assert.equal(ec.main.determinate, true);
 
     await reported(normal({...nor, partition:'uboot', done:512, partition_done:0, partition_total:3 * MiB,
       step_started_ms:now - 7000}));
@@ -150,6 +155,10 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
     const disk = await capture('ordinary-rootfs', s => /rootfs/.test(s.target) && s.partition?.value === 16 * MiB);
     assert.equal(disk.partition.max, 64 * MiB);
     assert.match(disk.count, /25%.*\/s/);
+    assert.equal(disk.main.value, 512 + 27 * MiB);
+    assert.equal(disk.main.max, total);
+    assert.match(disk.main.accessible, /整体写入/);
+    assert.deepEqual(disk.firmware, [], 'the inactive firmware step list is removed from the meter block');
 
     await reopen();
     const resumed = await capture('ordinary-resumed', s => /rootfs/.test(s.target) && s.partition?.value === disk.partition.value);
@@ -160,6 +169,7 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
     assert.match(written.overall, /7\.0/);
     assert.doesNotMatch(written.overall, /64/);
     assert.equal(written.overallVisible, false);
+    assert.equal(written.partition, null, 'a terminal receipt replaces prior work-in-progress meters');
     await close();
 
     await reported({...rootfs,id:'fixture-legacy-receipt'});
@@ -197,6 +207,8 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
     assert.match(streaming.readCount, /75%/);
     assert.match(streaming.writeCount, /25%/);
     assert.match(streaming.rate, /\/s.*本分区预计剩余 12 秒/);
+    assert.equal(streaming.partition, null);
+    assert.equal(streaming.overallVisible, false);
     await reported(stream(64 * MiB, {phase:'writing-nor', partition:'uboot', done:0, total:3 * MiB, step_started_ms:now - 6000}));
     const erase = await capture('stream-nor', s => s.stream && /NOR.*uboot/.test(s.writeTitle));
     assert.equal(erase.write.value, 0);
@@ -206,6 +218,7 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
     const replay = await capture('stream-resumed', s => s.stream && /NOR.*uboot/.test(s.writeTitle));
     assert.equal(replay.write.value, 0);
     assert.equal(replay.read.value, replay.read.max);
+    assert.equal(replay.title, 'URL 极速刷机');
 
     await finishTask();
     await close();

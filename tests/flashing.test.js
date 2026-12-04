@@ -15,6 +15,8 @@ class Element {
   }
   get id() { return this.elementId; }
   set id(value) { this.elementId = value; if (value && this.register) this.register(value, this); }
+  get max() { return Number(this.getAttribute('max')) || 1; }
+  set max(value) { this.setAttribute('max', String(value)); }
   get childElementCount() { return this.children.filter(child => child.nodeType === 1).length; }
   get open() { return this.getAttribute('open') !== null; }
   set open(value) { if (value) this.setAttribute('open', ''); else this.removeAttribute('open'); }
@@ -81,10 +83,8 @@ function harness(storage, controls = {}, now = Date.now) {
   get('fl-connect').appendChild(get('fl-fast-manual-disks'));
   get('fl-fast-disk').appendChild(get('fl-fast-read-disks'));
   get('fl-partition-setup').appendChild(get('fl-partition-read'));
-  for (const group of [['fl-execution-title', 'fl-progress-text'], ['fl-preview-phase', 'fl-overall-text']]) {
-    const heading = make('div');
-    for (const field of group) heading.appendChild(get(field));
-  }
+  const previewHeading = make('div');
+  for (const field of ['fl-preview-phase', 'fl-overall-text']) previewHeading.appendChild(get(field));
   const steps = make('ol'), footer = make('div');
   for (const name of ['setup', 'review', 'run']) steps.appendChild(get('fl-step-' + name));
   for (const name of ['edit', 'new', 'target-storage-field', 'confirm-options', 'fast-start', 'ram-boot', 'plan',

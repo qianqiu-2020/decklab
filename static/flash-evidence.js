@@ -1258,29 +1258,50 @@ const deckLabFlashProgress = (function (browser) {
             ? h('strong', { id: 'fl-preview-phase', role: 'status' }, props.title)
             : h('h3', { id: 'fl-execution-title' }, props.title), h('span', { id: props.preview ? 'fl-overall-text' : 'fl-progress-text', role: props.preview ? undefined : 'status' }, props.text));
     }
+    function ExecutionProgress({ view, format }) {
+        const { overall, partition, firmware, stream } = view;
+        return h(Fragment, null, h('div', { class: 'fl-progress-heading' }, h(ProgressHeading, { title: view.title, text: view.text })), h('progress', { id: 'fl-progress', hidden: overall.hidden, max: overall.max, value: overall.value,
+            'aria-label': '当前阶段进度', 'aria-valuetext': overall.label }), h('div', { id: 'fl-stream-progress', hidden: !stream }, stream && h(Stream, { ...stream, format })), h('div', { id: 'fl-write-partition', hidden: !partition,
+            'data-estimated': partition ? String(!!firmware && !firmware.confirmed) : undefined,
+            title: partition ? translate(firmware ? '按预计耗时显示，完成以板卡应答为准' : '按展开载荷字节计算') : undefined }, partition && h(Partition, { meter: partition })), h('ol', { id: 'fl-firmware-steps', hidden: !firmware, 'aria-label': '固件刷写顺序' }, firmware && h(FirmwareSteps, { estimate: firmware })));
+    }
+    function executionMeterHost(byId) {
+        const existing = byId('fl-execution-meters');
+        if (existing)
+            return existing;
+        // An independently upgraded Web can still be served with the original HTML.
+        const heading = byId('fl-execution-title').parentElement;
+        const host = heading.ownerDocument.createElement('div');
+        host.id = 'fl-execution-meters';
+        heading.before(host);
+        heading.remove();
+        for (const id of ['fl-progress', 'fl-stream-progress', 'fl-write-partition', 'fl-firmware-steps'])
+            byId(id).remove();
+        return host;
+    }
     function ImageTransfer({ meter, view, cancel }) {
         return h(Fragment, null, h('div', { class: 'fl-image-transfer-head' }, h('div', { id: 'fl-image-transfer-text' }, view.cancelling ? translate('正在取消上传…') : meter.text), h('button', { id: 'fl-upload-cancel', type: 'button', hidden: !view.canCancel, disabled: view.cancelling, onClick: cancel }, translate('取消上传'))), h('progress', { id: 'fl-image-transfer-progress', 'aria-labelledby': 'fl-image-transfer-text', max: meter.max, value: meter.value }));
     }
     function mountProgress(byId, format, cancelUpload) {
         let sample = null, transfer = null, timing;
         let counters = {};
-        let execution = { title: translate('刷写与校验'), text: translate('尚未开始') };
+        let execution = { title: translate('刷写与校验'), text: translate('尚未开始'),
+            overall: { hidden: false, max: 1, value: 0, label: '' } };
         let readTaskId = '';
         const progress = (id) => byId(id);
-        const streamBox = byId('fl-stream-progress'), partition = byId('fl-write-partition'), steps = byId('fl-firmware-steps');
-        const titleHost = byId('fl-execution-title').parentNode;
+        const executionHost = executionMeterHost(byId);
         const previewHost = byId('fl-preview-phase').parentNode;
         const readStatus = byId('fl-read-status');
         const transferHost = byId('fl-image-transfer');
         let transferView = { visible: false, canCancel: false, cancelling: false };
         let transferMeter = { text: '', max: 1 };
-        titleHost.textContent = previewHost.textContent = transferHost.textContent = '';
-        render(h(ProgressHeading, execution), titleHost);
+        previewHost.textContent = transferHost.textContent = '';
+        paintExecution(execution);
         render(h(ProgressHeading, { title: '', text: '', preview: true }), previewHost);
         paintTransfer();
-        function paintExecution(title, text) {
-            execution = { title, text };
-            render(h(ProgressHeading, execution), titleHost);
+        function paintExecution(view) {
+            execution = view;
+            render(h(ExecutionProgress, { view, format }), executionHost);
         }
         function showExecution(visible) { byId('fl-execution').hidden = !visible; }
         function resetPreview() {
@@ -1338,8 +1359,8 @@ const deckLabFlashProgress = (function (browser) {
             else if (view.builtinLayout) {
                 text = translate('已读取包头，等待确认后开始写入。');
             }
-            paintExecution(title, text);
-            progress('fl-progress').hidden = view.builtinLayout || finishedWrite || !task.progress?.total;
+            paintExecution({ title, text, overall: { ...execution.overall,
+                    hidden: view.builtinLayout || finishedWrite || !task.progress?.total } });
         }
         function paintTransfer() {
             transferHost.hidden = !transferView.visible;
@@ -1393,15 +1414,8 @@ const deckLabFlashProgress = (function (browser) {
         function setPhase(title, phase, done, total, active, report, task, device, preview) {
             done = Math.max(0, Number(done) || 0);
             total = Math.max(0, Number(total) || 0);
-            streamBox.hidden = true;
-            const bar = progress('fl-progress');
-            bar.hidden = phase === 'awaiting-selection';
-            showExecution(!!phase && !bar.hidden);
-            bar.max = Math.max(1, total);
-            if (active && !total && !bar.hidden)
-                bar.removeAttribute('value');
-            else
-                bar.value = total ? Math.min(done, total) : 0;
+            const hidden = phase === 'awaiting-selection';
+            showExecution(!!phase && !hidden);
             const counts = total ? (['prepare', 'preparing-loader', 'calibrating'].includes(phase)
                 ? done + ' / ' + total + ' ' + translate('步骤') : format(done) + ' / ' + format(total)) : done ? format(done) : '';
             let label = translate(phaseLabels[phase] || phase || '尚未开始') + (counts ? ' · ' + counts : '')
@@ -1433,17 +1447,9 @@ const deckLabFlashProgress = (function (browser) {
                     count: format(current) + ' / ' + format(size) + ' · ' + Math.floor(100 * current / size) + '% · '
                         + (speed > 0 ? translate('平均写入速率') + ' ' + format(speed) + '/s' : translate('测速中…')), max: size, value: current };
             }
-            partition.hidden = !meter;
-            if (meter) {
-                partition.dataset.estimated = String(!!estimate?.firmware && !estimate.confirmed);
-                partition.title = translate(estimate?.firmware ? '按预计耗时显示，完成以板卡应答为准' : '按展开载荷字节计算');
-                render(h(Partition, { meter }), partition);
-            }
-            steps.hidden = !estimate?.firmware;
-            if (estimate?.firmware)
-                render(h(FirmwareSteps, { estimate }), steps);
-            paintExecution(translate(title), label);
-            bar.setAttribute('aria-valuetext', label);
+            paintExecution({ title: translate(title), text: label, partition: meter, firmware: estimate?.firmware ? estimate : undefined,
+                overall: { hidden, max: Math.max(1, total), value: total ? Math.min(done, total) : active && !hidden ? undefined : 0,
+                    label } });
             setPreview(preview, label);
         }
         function rememberStream(report) {
@@ -1467,10 +1473,8 @@ const deckLabFlashProgress = (function (browser) {
                 || !['streaming-image', 'writing-gpt', 'writing', 'writing-nor'].includes(task.progress?.phase || ''))
                 return false;
             showExecution(true);
-            byId('fl-progress').hidden = partition.hidden = steps.hidden = true;
-            streamBox.hidden = false;
-            paintExecution(execution.title, translate(counters.write ? '边读边写' : '读取压缩包并准备写入'));
-            render(h(Stream, { counters, format, now: Date.now() }), streamBox);
+            paintExecution({ title: translate('URL 极速刷机'), text: translate(counters.write ? '边读边写' : '读取压缩包并准备写入'),
+                overall: { hidden: true, max: 1, value: 0, label: '' }, stream: { counters, now: Date.now() } });
             return true;
         }
         return { setPhase, setTransfer, setTransferNotice, showTransfer, preparationStages, rememberStream, showStream, showStage,
