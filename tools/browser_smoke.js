@@ -8,6 +8,7 @@ const http = require('node:http');
 const {launchBrowser, stopBrowser} = require('./browser_launch');
 const root = path.resolve(__dirname, '..');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-browser-'));
+const archivePreviewOwner = process.argv.includes('--archive-preview-only');
 const posts = [], errors = [];
 const identifyPosts = [], identifyReplies = [];
 const probeSettingsReplies = {GET:[], POST:[]};
@@ -300,7 +301,8 @@ const server = http.createServer((req, res) => {
     return json({ data: log, off: log.length, start_off: 0, size: log.length, more: false });
   }
   if (u.pathname === '/api/access') return json({ share_enabled: false, agent_share_enabled: true, lan_hosts: ['127.0.0.1'],
-    mcp_enabled: true, mcp_url: '/mcp', mcp_error: '' });
+    mcp_enabled: true, mcp_url: '/mcp', mcp_error: '',
+    ...(archivePreviewOwner ? {board_recovery_authorized:true} : {}) });
   if (u.pathname === '/api/agent-grants') return json({grants: []});
   if (u.pathname === '/api/probe-settings') return sendProbeSettings(() => probeSettings);
   if (u.pathname === '/api/flash-discover') return json({available:true,targets:flashUsbTargets});
@@ -445,7 +447,7 @@ let chrome, ws;
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
-  if (process.argv.includes('--archive-preview-only')) {
+  if (archivePreviewOwner) {
     const {key, serial} = fixtures[0];
     const until = async (test, label) => {
       for (let step = 0; step < 100; step++) {
