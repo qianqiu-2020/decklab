@@ -32,7 +32,7 @@ module.exports = async function agentDirectory({evaluate, rpc, until}) {
   const visualChat = chat('fixture-visual', '桌面检查 <img src=invalid>', 'visual');
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source:`(() => {
     const original = window.fetch;
-    const fixture = window.directoryFixture = {pending:[], writes:0};
+    const fixture = window.directoryFixture = {pending:[], chatReads:[], writes:0, holdChats:false};
     window.fetch = (input, options) => {
       const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
       if (url.pathname === '/api/device-agent') {
@@ -41,6 +41,9 @@ module.exports = async function agentDirectory({evaluate, rpc, until}) {
       }
       if (url.pathname !== '/api/device-agent/chats') return original(input, options);
       if (url.searchParams.get('chat_id') === 'fixture-visual') {
+        if (fixture.holdChats || url.searchParams.has('before')) return new Promise(resolve => fixture.chatReads.push({
+          resolve, before:url.searchParams.get('before'), signal:options?.signal,
+        }));
         return Promise.resolve(Response.json({chat:${JSON.stringify(visualChat)},
           turns:[{id:'archived', state:'completed', message:'检查所选板卡', answer:'图形用例的原始归档'}], previous:''}));
       }
@@ -99,6 +102,49 @@ module.exports = async function agentDirectory({evaluate, rpc, until}) {
   assert.ok(await evaluate(`document.querySelector('#device-agent-form').hidden &&
     document.querySelector('#device-agent-title').textContent === '图形用例执行器' && !directoryFixture.writes`));
 
+  const waitForChatRead = (count, description) => until(() => evaluate(`directoryFixture.chatReads.length === ${count}`), description);
+  const finishChatRead = (index, reply) => evaluate(`(() => {
+    const read = directoryFixture.chatReads[${index}];
+    read.resolve(Response.json(${JSON.stringify(reply)}));
+    return !!read.signal?.aborted;
+  })()`);
+  const fresh = {chat:visualChat, turns:[{id:'current',state:'completed',message:'当前检查',answer:'当前归档内容'}],
+    previous:'older-cursor'};
+  await evaluate('directoryFixture.holdChats = true');
+  await click(close);
+  assert.equal(await evaluate(`document.activeElement.id`),'b-device-agent');
+  await click(open);
+  assert.equal(await evaluate(`document.querySelector('${open}').getAttribute('aria-expanded')`),'true');
+  await waitForChatRead(1, 'first visit reads the archived conversation');
+  await click(close);
+  await click(open);
+  await waitForChatRead(2, 'reopening makes a fresh read for the same conversation');
+  await finishChatRead(1, fresh);
+  assert.equal(await finishChatRead(0,{chat:webChat, turns:[
+    {id:'stale',state:'completed',message:'其他会话',answer:'过期的可写对话'}], previous:''}),true);
+  await until(() => evaluate(`document.querySelector('#device-agent-log').textContent.includes('当前归档内容')`),'latest conversation snapshot stays visible');
+  assert.ok(await evaluate(`document.querySelector('#device-agent-form').hidden &&
+    !document.querySelector('#device-agent-log').textContent.includes('过期的可写对话') &&
+    document.querySelector('#device-agent-title').textContent === '图形用例执行器'`));
+
+  await click('.device-agent-earlier');
+  await waitForChatRead(3, 'archive pagination request starts');
+  await click(close);
+  await click(open);
+  await waitForChatRead(4, 'reopening reads the archive head again');
+  await finishChatRead(3,fresh);
+  assert.equal(await finishChatRead(2,{chat:visualChat,turns:[
+    {id:'old-stale',state:'completed',message:'已取消的游标',answer:'过期的历史消息'}],previous:''}),true);
+  await evaluate('new Promise(requestAnimationFrame)');
+  assert.ok(await evaluate(`!document.querySelector('#device-agent-log').textContent.includes('过期的历史消息')`),
+    'a history response from a closed visit cannot append to the reopened conversation');
+  await until(() => evaluate(`document.querySelector('.device-agent-earlier')?.disabled === false`), 'older messages available again');
+  await click('.device-agent-earlier');
+  await waitForChatRead(5, 'retry original older page');
+  assert.equal(await finishChatRead(4,{chat:visualChat,turns:[
+    {id:'original-old',state:'completed',message:'原有记录',answer:'有效的历史消息'}],previous:''}),false);
+  await until(() => evaluate(`document.querySelector('#device-agent-log').textContent.includes('有效的历史消息')`),'original archive remains pageable');
+
   await click(toggle);
   await pending('', 'Pico-ITX', 'visual');
   await resolve({chats:[visualChat], next:'protected-page'}, {q:'Pico-ITX', source:'visual'});
@@ -111,6 +157,10 @@ module.exports = async function agentDirectory({evaluate, rpc, until}) {
     'directory and saved rows hidden after access expires');
   assert.deepEqual(await titles(), []);
   assert.equal(await evaluate(`document.querySelector('${search}') === null && directoryFixture.writes === 0`), true);
+  await evaluate('DeckLabDeviceAgent.openArchive("fixture-visual")');
+  assert.equal(await evaluate('directoryFixture.chatReads.length'), 5,'a denied sidebar cannot read an archive');
+  assert.equal(await evaluate('document.activeElement.id'), 'device-agent-close');
   return {stable_input_and_role:true, pages_preserved:true, stale_results_ignored:true,
-    graphical_archive_read_only:true, clears_rows_on_forbidden:true, writes:0};
+    graphical_archive_read_only:true, clears_rows_on_forbidden:true, writes:0,
+    same_conversation_reopen_ignores_retired_reads:true, archive_paging_survives_reopen:true};
 };

@@ -6,13 +6,9 @@
     const { fetch } = global.DeckLabUI;
     const $ = global.DeckLabUI.byId;
     const { h, render, Fragment, Component, createRef } = global.preact;
-    const pane = $('device-agent'), toggle = $('b-device-agent'), form = $('device-agent-form');
+    const pane = $('device-agent'), entry = agentEntry();
+    let form, settings, history, log;
     const composer = createRef();
-    const restricted = $('device-agent-restricted'), newChat = $('device-agent-new');
-    const heading = $('device-agent-title'), targetLabel = $('device-agent-target'), close = $('device-agent-close');
-    const log = $('device-agent-log');
-    const history = $('device-agent-history'), historyToggle = $('device-agent-history-toggle');
-    const settings = $('device-agent-config');
     const replay = $('device-agent-replay'), replayCanvas = createRef();
     const selected = () => global.DeckLabShareSelection ? global.DeckLabShareSelection() : null;
     const labels = { call_model: '请求模型', list_devices: '读取设备列表', get_device_status: '读取设备状态',
@@ -52,7 +48,7 @@
             markdownLoading = false;
             if (ready)
                 markdown = makeMarkdown();
-            if (!markdown || pane.hidden || log.hidden || chatNotice)
+            if (!markdown || !chatVisible() || chatNotice)
                 return;
             const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 64;
             paintTimeline(chatTurns());
@@ -71,9 +67,34 @@
     let composerVersion = 0;
     let pollTimer;
     let playback = null;
-    let chatReadSeq = 0;
+    let panelOpen = false, panelMode = 'directory', panelAccess = 'checking';
+    let accessNotice = '', pendingArchive = '';
+    let chatEpoch = 0, chatRead = null, earlierRead = null;
+    let earlierError = '';
+    function agentEntry() {
+        const host = $('device-agent-entry');
+        if (host)
+            return host;
+        const button = $('b-device-agent');
+        const slot = document.createElement('span');
+        slot.id = 'device-agent-entry';
+        slot.style.display = 'contents';
+        button.before(slot);
+        button.remove();
+        return slot;
+    }
+    function chatVisible() {
+        return panelOpen && panelAccess === 'allowed' && panelMode === 'conversation';
+    }
+    function cancelChatReads() {
+        ++chatEpoch;
+        chatRead?.abort();
+        earlierRead?.abort();
+        chatRead = earlierRead = null;
+        earlierError = '';
+    }
     // Installed Web shells may still contain the original controls in these roots.
-    history.textContent = form.textContent = settings.textContent = replay.textContent = '';
+    pane.textContent = replay.textContent = '';
     function identity() {
         return Array.from(global.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     }
@@ -129,7 +150,7 @@
         const board = selected(), chat = conversation && conversation.chat;
         const readonly = Boolean(chat && chat.source !== 'web');
         const wrongBoard = Boolean(chat && !readonly && chat.board !== binding(board));
-        const hidden = !restricted.hidden || !history.hidden || readonly;
+        const hidden = panelAccess !== 'allowed' || panelMode === 'directory' || readonly;
         const loading = Boolean(active && !conversation && !pending.has(active));
         const working = running();
         const target = available ? approval(board) : null;
@@ -141,17 +162,33 @@
             note: wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : '',
         };
     }
+    function AgentShell({ heading, target, readOnly }) {
+        const allowed = panelAccess === 'allowed', directory = panelMode === 'directory';
+        return h(Fragment, null, h('header', null, h('div', null, h('h2', { id: 'device-agent-title' }, heading), h('p', { id: 'device-agent-target', className: 'log-note', hidden: !allowed }, target)), h('nav', { 'aria-label': '设备助手会话' }, h('button', { id: 'device-agent-history-toggle', type: 'button', hidden: !allowed,
+            'aria-controls': 'device-agent-history', 'aria-expanded': allowed && directory,
+            onClick: () => showHistory(!directory) }, '会话'), h('button', { id: 'device-agent-new', type: 'button', hidden: !allowed, onClick: () => selectChat('') }, '新建'), h('button', { id: 'device-agent-close', className: 'icon-button', type: 'button', 'aria-label': '关闭设备助手',
+            onClick: () => open(false) }, h('svg', { className: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-close' }))))), h('details', { id: 'device-agent-config', className: 'device-agent-config', hidden: !allowed }), h('section', { id: 'device-agent-restricted', className: 'device-agent-history',
+            'aria-label': '设备助手访问权限', hidden: allowed }, h('p', { id: 'device-agent-access-message', className: 'device-agent-empty', role: 'status' }, accessNotice), h('button', { id: 'device-agent-retry', type: 'button', hidden: panelAccess === 'checking',
+            onClick: () => loadSettings(true) }, '重新检查')), h('section', { id: 'device-agent-history', className: 'device-agent-history', 'aria-label': '所有会话',
+            hidden: !allowed || !directory }), h('section', { id: 'device-agent-log', className: 'device-agent-log', 'aria-label': '聊天记录', hidden: !allowed || directory }), h('form', { id: 'device-agent-form', hidden: !allowed || directory || readOnly,
+            onSubmit: (event) => {
+                event.preventDefault();
+                composer.current?.submit();
+            } }));
+    }
+    function paintShell() {
+        const { board, chat, readonly } = composerContext();
+        const name = (chat ? chat.target : board && (board.label || board.hostname || board.key)) || '设备概览';
+        const heading = panelAccess !== 'allowed' ? executors.web
+            : panelMode === 'directory' ? '会话' : executors[chat?.source || 'web'] || executors.web;
+        render(h(AgentShell, { heading, target: readonly ? name + ' · 只读' : name, readOnly: readonly }), pane);
+        render(h('button', { id: 'b-device-agent', type: 'button', hidden: panelAccess === 'checking',
+            'aria-controls': 'device-agent', 'aria-expanded': panelOpen, onClick: () => open(!panelOpen) }, h('svg', { className: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-robot' })), '设备助手'), entry);
+    }
     function refreshComposer() {
-        const { board, chat, readonly, hidden, access, unavailable, disabled, note } = composerContext();
-        form.hidden = hidden;
-        if (!restricted.hidden)
-            render(null, form);
-        else
-            render(h(Composer, { ref: composer, access, unavailable, disabled, note }), form);
-        heading.textContent = history.hidden ? executors[chat?.source || 'web'] || executors.web : '会话';
-        const target = chat ? chat.target : board && (board.label || board.hostname || board.key);
-        const name = target || '设备概览';
-        targetLabel.textContent = readonly ? name + ' · 只读' : name;
+        const { access, unavailable, disabled, note } = composerContext();
+        paintShell();
+        render(panelAccess === 'allowed' ? h(Composer, { ref: composer, access, unavailable, disabled, note }) : null, form);
     }
     function defaultPermissions({ target, desktop, commands }) {
         return { serial: Boolean(target), commands, desktop: desktop ? 'interact' : 'none', cases: commands };
@@ -526,7 +563,7 @@
     function ChatTimeline({ turns, source, cursor, notice, warnings }) {
         return h(Fragment, null, notice ? h('p', { className: notice.warning ? 'device-agent-warning' : 'device-agent-empty' }, notice.text) : [
             cursor ? h('button', { key: 'before:' + cursor, type: 'button', className: 'device-agent-earlier',
-                onClick: (event) => loadEarlier(event.currentTarget) }, '更早的消息') : null,
+                disabled: !!earlierRead, onClick: loadEarlier }, earlierError || '更早的消息') : null,
             turns.length === 0 && h('p', { className: 'device-agent-empty' }, '开始一段新会话，或从「会话」继续。'),
             ...turns.map(turn => h(TurnCard, { key: turn.id, turn, source })),
         ], warnings.map((warning, index) => h('p', { key: index, className: 'device-agent-warning' }, warning)));
@@ -561,18 +598,18 @@
     }
     function refreshLater() {
         clearTimeout(pollTimer);
-        if (pane.hidden)
-            return;
-        if (history.hidden && active && running())
+        if (chatVisible() && active && running())
             pollTimer = setTimeout(() => loadChat(active), pending.has(active) ? 450 : 850);
     }
     async function loadChat(id, force = false) {
-        if (!id || pane.hidden)
+        if (!id || !chatVisible())
             return;
-        const seq = ++chatReadSeq;
+        chatRead?.abort();
+        const request = chatRead = new AbortController();
+        const current = () => chatVisible() && active === id && chatRead === request && !request.signal.aborted;
         try {
-            const data = await api('/api/device-agent/chats?chat_id=' + encodeURIComponent(id));
-            if (active !== id || seq !== chatReadSeq)
+            const data = await api('/api/device-agent/chats?chat_id=' + encodeURIComponent(id), undefined, request.signal);
+            if (!current())
                 return;
             if (!conversation && data.chat.source !== 'web')
                 settings.open = false;
@@ -582,37 +619,57 @@
             renderChat(force);
         }
         catch (error) {
-            if (active !== id || seq !== chatReadSeq || pending.has(id))
+            if (!current())
                 return;
-            showChatNotice(errorMessage(error), true);
-            if (error instanceof AgentRequestError && error.status === 404)
-                remember('');
+            if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403)) {
+                showRestricted();
+                return;
+            }
+            if (!pending.has(id)) {
+                showChatNotice(errorMessage(error), true);
+                if (error instanceof AgentRequestError && error.status === 404)
+                    remember('');
+            }
         }
         finally {
-            if (active === id && seq === chatReadSeq)
+            if (current()) {
+                chatRead = null;
                 refreshLater();
+            }
         }
     }
-    async function loadEarlier(button) {
+    async function loadEarlier() {
         const id = active, cursor = previous;
-        if (!cursor)
+        if (!chatVisible() || !cursor || earlierRead)
             return;
-        button.disabled = true;
+        const request = earlierRead = new AbortController();
+        const current = () => chatVisible() && active === id && earlierRead === request && !request.signal.aborted;
+        earlierError = '';
+        paintTimeline(chatTurns());
+        let scrollAnchor = null;
         try {
-            const data = await api('/api/device-agent/chats?' + new URLSearchParams({ chat_id: id, before: cursor }));
-            if (active !== id || previous !== cursor)
+            const data = await api('/api/device-agent/chats?' + new URLSearchParams({ chat_id: id, before: cursor }), undefined, request.signal);
+            if (!current() || previous !== cursor)
                 return;
-            const height = log.scrollHeight, scroll = log.scrollTop;
+            scrollAnchor = { height: log.scrollHeight, scroll: log.scrollTop };
             olderTurns = [...data.turns, ...olderTurns];
             previous = data.previous;
-            renderChat();
-            log.scrollTop = scroll + log.scrollHeight - height;
         }
         catch (error) {
-            button.textContent = errorMessage(error);
+            if (!current())
+                return;
+            if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403))
+                showRestricted();
+            else
+                earlierError = errorMessage(error);
         }
         finally {
-            button.disabled = false;
+            if (current()) {
+                earlierRead = null;
+                paintTimeline(chatTurns());
+                if (scrollAnchor)
+                    log.scrollTop = scrollAnchor.scroll + log.scrollHeight - scrollAnchor.height;
+            }
         }
     }
     class ChatDirectory extends Component {
@@ -696,17 +753,30 @@
     function paintDirectory(visible) {
         render(h(ChatDirectory, { visible, selected: active, onSelect: selectChat }), history);
     }
-    function showHistory(show) {
-        history.hidden = !show;
-        log.hidden = show;
-        historyToggle.setAttribute('aria-expanded', String(show));
+    function showHistory(show, refresh = true) {
+        if (panelAccess !== 'allowed')
+            return;
+        const next = show ? 'directory' : 'conversation';
+        if (next !== panelMode)
+            cancelChatReads();
+        panelMode = next;
         refreshComposer();
-        paintDirectory(show);
-        if (!show)
+        paintDirectory(panelOpen && show);
+        if (!show) {
             composer.current?.focus();
+            if (refresh && active) {
+                if (conversation)
+                    paintTimeline(chatTurns());
+                void loadChat(active);
+                return;
+            }
+        }
         refreshLater();
     }
     function selectChat(id) {
+        if (panelAccess !== 'allowed')
+            return;
+        cancelChatReads();
         active = id;
         conversation = null;
         olderTurns = [];
@@ -715,54 +785,63 @@
         lastDisplay = '';
         remember(id);
         ++composerVersion;
-        showHistory(false);
+        showHistory(false, false);
         if (id) {
             showChatNotice('正在读取聊天记录…');
-            loadChat(id, true);
+            void loadChat(id, true);
         }
         else
             renderChat(true);
     }
     function open(show) {
-        if (show && pane.hidden)
+        if (show && !panelOpen)
             document.dispatchEvent(new Event('decklab:before-sidebar-open'));
-        pane.hidden = !show;
-        $('workspace').classList.toggle('agent-open', show);
-        toggle.setAttribute('aria-expanded', String(show));
-        if (show && restricted.hidden) {
-            loadMarkdown();
-            settings.open = !available && (!conversation || conversation.chat.source === 'web');
-            if (!active && remembered())
-                selectChat(remembered());
-            else if (!active || !history.hidden)
-                showHistory(true);
-            else {
-                refreshComposer();
-                loadChat(active);
-            }
-            if (!available && !configured)
-                $('device-agent-url').focus();
-            if (available && !boardCommandSupport)
-                loadSettings(false);
-        }
-        else if (show) {
-            close.focus();
-        }
-        else {
+        panelOpen = show;
+        pane.hidden = !panelOpen;
+        $('workspace').classList.toggle('agent-open', panelOpen);
+        paintShell();
+        if (!show) {
+            pendingArchive = '';
             clearTimeout(pollTimer);
-            if (restricted.hidden)
+            cancelChatReads();
+            if (panelAccess === 'allowed')
                 paintDirectory(false);
-            toggle.focus();
+            $('b-device-agent').focus();
+            return;
         }
+        if (panelAccess !== 'allowed') {
+            $('device-agent-close').focus();
+            return;
+        }
+        loadMarkdown();
+        settings.open = !available && (!conversation || conversation.chat.source === 'web');
+        if (pendingArchive) {
+            const id = pendingArchive;
+            pendingArchive = '';
+            selectChat(id);
+        }
+        else if (!active && remembered())
+            selectChat(remembered());
+        else if (!active || panelMode === 'directory')
+            showHistory(true);
+        else {
+            refreshComposer();
+            if (conversation)
+                paintTimeline(chatTurns());
+            void loadChat(active);
+        }
+        if (!available && !configured)
+            $('device-agent-url').focus();
+        if (available && !boardCommandSupport)
+            void loadSettings(false);
     }
-    toggle.onclick = () => open(pane.hidden);
-    close.onclick = () => open(false);
-    newChat.onclick = () => selectChat('');
-    historyToggle.onclick = () => showHistory(history.hidden);
     Object.assign(global, { DeckLabDeviceAgent: {
             selectionChanged: refreshComposer,
-            openArchive(id) { open(true); if (restricted.hidden)
-                selectChat(id); },
+            openArchive(id) {
+                if (panelAccess !== 'restricted')
+                    pendingArchive = id;
+                open(true);
+            },
             async openCaseReplay(run_id, case_id, current) {
                 const query = { run_id, case_id };
                 const data = await api('/api/visual-case-replay?' + new URLSearchParams(query));
@@ -781,19 +860,15 @@
         } });
     pane.addEventListener('keydown', event => {
         if (event.key === 'Escape' && !event.defaultPrevented) {
-            if (!history.hidden)
+            if (panelAccess === 'allowed' && panelMode === 'directory')
                 showHistory(false);
             else
                 open(false);
         }
     });
-    form.onsubmit = event => {
-        event.preventDefault();
-        composer.current?.submit();
-    };
     function submitTurn(text, access, permissions) {
         const { board, unavailable, access: current } = composerContext();
-        if (pane.hidden || unavailable)
+        if (!chatVisible() || unavailable)
             return false;
         const granted = Boolean(current.target) && current.target === access.target && current.version === access.version;
         const allowCases = granted && current.desktop && permissions.cases;
@@ -813,21 +888,23 @@
         return true;
     }
     async function sendTurn(payload) {
-        const id = payload.chat_id;
+        const id = payload.chat_id, epoch = chatEpoch;
+        const viewing = () => chatVisible() && id === active;
+        const current = () => viewing() && epoch === chatEpoch;
         try {
             const data = await api('/api/device-agent', payload);
             pending.delete(id);
-            if (active === id) {
+            if (viewing()) {
                 await loadChat(id);
-                if (active === id && data.history_error)
+                if (current() && data.history_error)
                     appendChatWarning(data.history_error);
             }
         }
         catch (error) {
             pending.delete(id);
-            if (active === id) {
+            if (viewing()) {
                 await loadChat(id);
-                if (active !== id)
+                if (!current())
                     return;
                 appendChatWarning(errorMessage(error));
                 if (!conversation) {
@@ -853,9 +930,9 @@
     }
     function paintModelSettings() { render(h(ModelSettings, null), settings); }
     function showRuntime(data, fill) {
-        const wasRestricted = !restricted.hidden;
-        restricted.hidden = true;
-        settings.hidden = historyToggle.hidden = newChat.hidden = targetLabel.hidden = false;
+        const firstAllowed = panelAccess !== 'allowed';
+        panelAccess = 'allowed';
+        accessNotice = '';
         clearTimeout(preparing);
         available = data.available === true;
         configured = data.configured === true;
@@ -875,9 +952,8 @@
             $('device-agent-url').value = data.url || '';
         if (data.runtime === 'preparing')
             preparing = setTimeout(() => loadSettings(false), 1500);
-        toggle.hidden = false;
         refreshComposer();
-        if (wasRestricted && !pane.hidden)
+        if (firstAllowed && panelOpen)
             open(true);
     }
     function showRestricted(reason) {
@@ -892,22 +968,23 @@
         olderTurns = [];
         previous = '';
         lastDisplay = '';
+        pending.clear();
         runtimeState = modelStatus = '';
         render(null, settings);
-        heading.textContent = executors.web;
+        cancelChatReads();
+        pendingArchive = '';
+        panelAccess = 'restricted';
+        panelMode = 'directory';
+        accessNotice = reason ||
+            '设备助手需要主访问权限。请在控制机使用本机地址访问，或为远程访问配置主访问凭证。';
         chatNotice = null;
         chatWarnings = [];
         render(null, history);
         render(null, log);
         render(null, form);
-        historyToggle.setAttribute('aria-expanded', 'false');
-        settings.hidden = historyToggle.hidden = newChat.hidden = targetLabel.hidden = true;
-        history.hidden = log.hidden = form.hidden = true;
-        restricted.hidden = toggle.hidden = false;
-        $('device-agent-access-message').textContent = reason ||
-            '设备助手需要主访问权限。请在控制机使用本机地址访问，或为远程访问配置主访问凭证。';
-        if (!pane.hidden)
-            close.focus();
+        paintShell();
+        if (panelOpen)
+            $('device-agent-close').focus();
     }
     async function loadSettings(fill) {
         if (modelAction)
@@ -928,9 +1005,8 @@
                 showRestricted(error instanceof AgentRequestError && error.status === 503 ? error.message : '暂时无法读取设备助手状态，请重新检查。');
         }
     }
-    $('device-agent-retry').onclick = () => loadSettings(true);
     async function updateModel(action, payload = {}) {
-        if (modelAction || !restricted.hidden || action === 'check' && !available ||
+        if (modelAction || panelAccess !== 'allowed' || action === 'check' && !available ||
             action === 'runtime' && (!configured || available || runtimeState === 'preparing'))
             return;
         modelAction = action;
@@ -972,5 +1048,10 @@
             }
         }
     }
-    loadSettings(true);
+    paintShell();
+    form = $('device-agent-form');
+    settings = $('device-agent-config');
+    history = $('device-agent-history');
+    log = $('device-agent-log');
+    void loadSettings(true);
 })(window);

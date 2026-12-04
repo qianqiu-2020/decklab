@@ -1002,7 +1002,8 @@
   .top h1{font-size:20px;letter-spacing:-.035em}
   .top .brand-logo{width:28px;height:28px}
   .top #decklab-version{color:#b6c8dc;margin-right:auto;font-size:11px}
-  .top>button{color:#e1ebf6}.top>button:hover{background:#2a4057;border-color:#466079;color:white}
+  .top>button,.top #b-device-agent{color:#e1ebf6}
+  .top>button:hover,.top #b-device-agent:hover{background:#2a4057;border-color:#466079;color:white}
   .top>.conn,.top>#share-status{color:#c1d0df}.top>.conn{margin-left:8px}
   .top>[data-language-select]{background:#22364a;color:#e1ebf6;border-color:#506176}
   .web-refresh-notice{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;flex:none;
@@ -1139,7 +1140,7 @@
   }
   @media(max-width:760px){
     .top{gap:4px 6px;padding:5px 9px}
-    .top>.conn{margin-left:0}.top>button{padding:5px}
+    .top>.conn{margin-left:0}.top>button,.top #b-device-agent{padding:5px}
   }
   @media(max-width:1200px){
     .console-layout{--records-default:max(300px,32vw)}

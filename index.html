@@ -26,7 +26,7 @@
     </div>
     <button id="b-shortcuts" type="button" aria-haspopup="dialog" aria-controls="device-shortcuts"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-keyboard"/></svg>快捷键</button>
     <button id="b-settings" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg>系统配置</button>
-    <button id="b-device-agent" type="button" aria-controls="device-agent" aria-expanded="false" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-robot"/></svg>设备助手</button>
+    <span id="device-agent-entry" style="display:contents"></span>
     <select id="language-select" aria-label="Language / 语言" title="Language / 语言" data-language-select data-i18n-ignore><option value="zh-CN">中文</option><option value="en">English</option></select>
     <span id="share-status" role="status"></span>
     <button class="conn" id="b-system-diagnostics" type="button" title="运行状态" aria-haspopup="dialog"><span class="dot" id="conn-dot"></span><span id="conn-txt">连接中…</span></button>
@@ -250,23 +250,7 @@
     </section>
     </div>
   </div>
-<aside id="device-agent" class="device-agent" aria-labelledby="device-agent-title" hidden>
-  <header><div><h2 id="device-agent-title">设备助手</h2><p id="device-agent-target" class="log-note"></p></div>
-    <nav aria-label="设备助手会话">
-      <button id="device-agent-history-toggle" type="button" aria-controls="device-agent-history" aria-expanded="false">会话</button>
-      <button id="device-agent-new" type="button">新建</button>
-      <button id="device-agent-close" class="icon-button" type="button" aria-label="关闭设备助手"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-close"/></svg></button>
-    </nav>
-  </header>
-  <details id="device-agent-config" class="device-agent-config"></details>
-  <section id="device-agent-restricted" class="device-agent-history" aria-label="设备助手访问权限" hidden>
-    <p id="device-agent-access-message" class="device-agent-empty" role="status"></p>
-    <button id="device-agent-retry" type="button">重新检查</button>
-  </section>
-  <section id="device-agent-history" class="device-agent-history" aria-label="所有会话" hidden></section>
-  <section id="device-agent-log" class="device-agent-log" aria-label="聊天记录"></section>
-  <form id="device-agent-form" hidden></form>
-</aside>
+<aside id="device-agent" class="device-agent" aria-labelledby="device-agent-title" hidden></aside>
   </div>
 </div>
 <dialog id="device-agent-replay" class="identity-association-dialog device-agent-replay" aria-labelledby="device-agent-replay-title"></dialog>
