@@ -86,6 +86,20 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 安装步骤参见 [ESPHome 板控驱动说明](../../packaging/esphome-board-driver/README.md)。
 
+#### Windows 串口接线与无动作核对
+
+1. 在设备管理器分别核对控制器的 USB 串口和目标板的日志串口。以下示例使用控制器 `COM12` 和目标板 `COM13`。按实际接线确认控制器的槽号，并从目标板档案取得已核实的板卡序列号。
+2. 将同版本独立驱动放到管理员维护的位置。把包里的 `manifest.example.json` 复制为 `manifest.json`，将 `argv` 改为 `["C:\\ProgramData\\DeckLab\\drivers\\esphome\\decklab-esphome-board-driver.exe", "--controller", "controller-a"]`。在工位的 PowerShell 中可以先核对驱动声明。下面只发送 `driver.describe`，收到回复后结束标准输入，驱动不会打开串口。
+
+   ```powershell
+   '{"jsonrpc":"2.0","id":"describe","method":"driver.describe","params":{"protocol":1}}' |
+     & 'C:\ProgramData\DeckLab\drivers\esphome\decklab-esphome-board-driver.exe' --controller controller-a
+   ```
+
+   回复应包含 `id: "esphome-board"`、协议 `1` 和动作 `reset`。协议里的 `status` 用于在复位前核对控制器类型，其返回位没有被用作目标板电源状态。此版串口驱动只开放复位。固件帮助中列出的 `fastboot` 和 `power` 需先确认实板的作用和回执，再开放相应动作。
+3. 以主访问身份打开「系统配置 → 刷机与接线 → 高级刷机设置 → 硬件动作（JSON）」。沿用上面的配置结构，在原有 `boards` 下添加或更新目标板的 `control`，保留其余配置。`manifest` 填 `C:\\ProgramData\\DeckLab\\drivers\\esphome\\manifest.json`，`port` 填控制器的 `COM12`。目标板 `COM13` 仍是日志口。
+4. 点「查看改动」和「保存配置」，等工位空闲后重启并应用。回到设备列表确认 `COM12` 已退出板卡发现，目标板仍以原序列号保留并继续采集 `COM13`。打开「电源与启动」确认有复位动作即可结束这次接线核对。实际按下复位是后续独立的硬件验收。
+
 ### 单独构建和安装 Go Modbus 驱动
 
 从对应版本附件下载 Linux 的 `decklab-modbus-driver-<版本>-linux-amd64.tar.gz` 或 Windows 的 `decklab-modbus-driver-<版本>-windows-amd64.zip`，按该版本的 `SHA256SUMS.txt` 核对摘要。源码构建使用 `python3 tools/build_modbus_driver.py --output dist`，在本机安装项目指定的 Go 工具链即可生成两个平台的包。
