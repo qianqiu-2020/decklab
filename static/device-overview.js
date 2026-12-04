@@ -13,6 +13,34 @@
         ['online', '在线'], ['offline', '历史 / 离线'],
     ];
     const sortOptions = [['status', '状态优先'], ['manual', '手动排序']];
+    function StationConnection({ status }) {
+        let text;
+        if (status.kind === 'connected') {
+            const time = new Date(status.checkedAt).toLocaleTimeString(global.DeckLabI18n?.locale ?? 'zh-CN');
+            const storage = status.storage === 'low' ? '日志磁盘空间不足' :
+                status.storage === 'unavailable' ? '日志磁盘状态不可用' : '';
+            text = translate('已连接 · ') + status.devices + translate(' 台设备 · ') + time;
+            if (storage)
+                text += ' · ' + translate(storage);
+        }
+        else {
+            text = translate(status.kind === 'unreachable' ? '服务不可达' : '连接中…');
+        }
+        const warning = status.kind === 'unreachable' || status.kind === 'connected' && !!status.storage;
+        return h(Fragment, null, h('span', { id: 'conn-dot', className: warning ? 'dot bad' : 'dot', 'aria-hidden': 'true' }), h('span', { id: 'conn-txt', 'data-i18n-ignore': '' }, text));
+    }
+    function mountConnection(host) {
+        if (!host)
+            return (_status) => { };
+        // The existing button is also the diagnostics entry and keeps native focus
+        // while Preact replaces the old package's static connection display.
+        host.textContent = '';
+        let status = { kind: 'connecting' };
+        const draw = () => render(h(StationConnection, { status }), host);
+        global.addEventListener?.('decklab-language-change', draw);
+        draw();
+        return (next) => { status = next; draw(); };
+    }
     function StatusCounts({ counts, filter, onChange }) {
         return states.map(([status, id, label]) => h('button', {
             key: status, type: 'button', 'data-filter': status, 'aria-pressed': filter === status,
@@ -337,7 +365,7 @@
         }
         return update;
     }
-    Object.assign(global, { DeckLabDeviceOverview: { mount, mountUsageHistory, usageMetrics, usageValue } });
+    Object.assign(global, { DeckLabDeviceOverview: { mount, mountConnection, mountUsageHistory, usageMetrics, usageValue } });
 }(window));
 
 "use strict";

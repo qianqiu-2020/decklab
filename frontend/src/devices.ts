@@ -133,6 +133,7 @@ const deckLabDevices = (function (global: Window) {
     DeckLabI18n?: {locale?: string; translate: Translate};
     DeckLabDeviceOverview: {
       mount(byId: ById, onChange: (changes: Partial<Filters>) => void): (view: Overview) => void;
+      mountConnection(host: HTMLElement | null): (status: DeviceConnectionStatus) => void;
       mountUsageHistory(host: HTMLElement, fetch: BrowserFetch): (board: Board | null | undefined) => void;
     };
     DeckLabDeviceCard: {
@@ -183,6 +184,7 @@ const deckLabDevices = (function (global: Window) {
     let primaryCounts = new Map<string, number>(), keyCounts = new Map<string, number>();
     const wiringExpanded = new Set<string>(), wiringChecks = new Map<string | undefined, WiringCheck>();
     const {DeckLabDeviceOverview: overview, DeckLabDeviceCard: card} = components;
+    const renderConnection = overview.mountConnection($('b-system-diagnostics'));
     const renderUsageHistory = overview.mountUsageHistory($('d-usage-history'), fetch);
     const grid = $('grid'), renderDirectory = card.mountDirectory(grid);
     const reorder = components.DeckLabDeviceOrder.mount(grid, {
@@ -534,14 +536,14 @@ const deckLabDevices = (function (global: Window) {
 
     function pollDevices() {
       const seq = ++pollSeq, ownerRevision = ownershipRevision;
-      void fetch('/api/devices', {cache: 'no-store'}).then(response => response.json()).then((reply: DeviceReply) => {
+      void fetch('/api/devices', {cache: 'no-store'}).then(response => {
+        if (!response.ok) throw new Error('inventory unavailable');
+        return response.json();
+      }).then((reply: DeviceReply) => {
         if (seq !== pollSeq) return;
         const list = reply.devices || [];
-        const warning = reply.storage?.warning;
-        const diskNote = !warning ? '' : reply.storage?.available ? ' · 日志磁盘空间不足' : ' · 日志磁盘状态不可用';
-        $('conn-dot').className = warning ? 'dot bad' : 'dot';
-        $('conn-txt').textContent = '已连接 · ' + list.length + ' 台设备 · '
-          + new Date().toLocaleTimeString('zh-CN') + diskNote;
+        const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
+        renderConnection({kind:'connected', devices:list.length, checkedAt:Date.now(), storage});
         showSerialWarnings(reply.usb_serial_warnings || []);
         lastDevices = list;
         indexAttachments(list);
@@ -554,9 +556,8 @@ const deckLabDevices = (function (global: Window) {
         options.loadActivity();
       }).catch(() => {
         if (seq !== pollSeq) return;
-        $('conn-dot').className = 'dot bad';
+        renderConnection({kind:'unreachable'});
         showSerialWarnings([]);
-        $('conn-txt').textContent = '服务不可达';
       });
     }
 

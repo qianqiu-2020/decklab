@@ -137,6 +137,10 @@ function harness(options = {}) {
       const field = findId(elements.get('diagnostics-dialog'), id);
       if (field) return field;
     }
+    if (id === 'conn-dot' || id === 'conn-txt') {
+      const field = findId(elements.get('b-system-diagnostics'), id);
+      if (field) return field;
+    }
     if (id === 'd-command-history' || id.startsWith('command-history-')) {
       const control = findId(commandHistory, id);
       if (control) return control;

@@ -26,7 +26,7 @@ function installFixture() {
     byId: id => document.getElementById(id), age: window.DeckLabUI.age,
     fetch: async url => {
       if (url !== '/api/devices') throw new Error('Unexpected fixture request');
-      return {json: async () => reply};
+      return {ok:true, json: async () => reply};
     },
     open: noop, loadSessions: noop, loadActivity: () => finish(), getView: () => null,
   });

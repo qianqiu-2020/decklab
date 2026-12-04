@@ -1,3 +1,7 @@
+type DeviceConnectionStatus =
+  | {kind: 'connecting' | 'unreachable'}
+  | {kind: 'connected'; devices: number; checkedAt: number; storage?: 'low' | 'unavailable'};
+
 (function (global: Window) {
   'use strict';
 
@@ -20,6 +24,34 @@
   interface Filters {query: string; filter: DeviceFilter; sort: DeviceSort}
   type ChangeFilters = (changes: Partial<Filters>) => void;
   type Overview = Counts & Filters;
+  function StationConnection({status}: {status: DeviceConnectionStatus}) {
+    let text: string;
+    if (status.kind === 'connected') {
+      const time = new Date(status.checkedAt).toLocaleTimeString(global.DeckLabI18n?.locale ?? 'zh-CN');
+      const storage = status.storage === 'low' ? '日志磁盘空间不足' :
+        status.storage === 'unavailable' ? '日志磁盘状态不可用' : '';
+      text = translate('已连接 · ') + status.devices + translate(' 台设备 · ') + time;
+      if (storage) text += ' · ' + translate(storage);
+    } else {
+      text = translate(status.kind === 'unreachable' ? '服务不可达' : '连接中…');
+    }
+    const warning = status.kind === 'unreachable' || status.kind === 'connected' && !!status.storage;
+    return h(Fragment, null,
+      h('span', {id:'conn-dot', className:warning ? 'dot bad' : 'dot', 'aria-hidden':'true'}),
+      h('span', {id:'conn-txt', 'data-i18n-ignore':''}, text));
+  }
+
+  function mountConnection(host: HTMLElement | null) {
+    if (!host) return (_status: DeviceConnectionStatus) => {};
+    // The existing button is also the diagnostics entry and keeps native focus
+    // while Preact replaces the old package's static connection display.
+    host.textContent = '';
+    let status: DeviceConnectionStatus = {kind:'connecting'};
+    const draw = () => render(h(StationConnection, {status}), host);
+    global.addEventListener?.('decklab-language-change', draw);
+    draw();
+    return (next: DeviceConnectionStatus) => { status = next; draw(); };
+  }
 
   function StatusCounts({counts, filter, onChange}: {
     counts: Counts; filter: DeviceFilter; onChange: ChangeFilters;
@@ -403,5 +435,5 @@
     return update;
   }
 
-  Object.assign(global, {DeckLabDeviceOverview: {mount, mountUsageHistory, usageMetrics, usageValue}});
+  Object.assign(global, {DeckLabDeviceOverview: {mount, mountConnection, mountUsageHistory, usageMetrics, usageValue}});
 }(window));

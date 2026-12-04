@@ -44,6 +44,43 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
   ]);
   await evaluate(`window.directoryFixture = {original:window.fetch, storage:localStorage.getItem('decklab.device-order.v1')}`);
   try {
+    const status = () => evaluate(`document.querySelector('#conn-txt').textContent`);
+    await evaluate(`(() => {
+      const fixture = directoryFixture;
+      const originalFetch = fixture.original;
+      fixture.language = localStorage.getItem('decklab-language');
+      fixture.locale = DeckLabI18n.locale;
+      fixture.healthButton = document.querySelector('#b-system-diagnostics');
+      fixture.healthButton.focus();
+      fixture.healthState = 'low';
+      window.fetch = async (resource, options) => {
+        if (new URL(resource, location.href).pathname !== '/api/devices') return originalFetch(resource, options);
+        if (fixture.healthState === 'down') return Response.json({error:'collector restarting'}, {status:503});
+        const reply = await originalFetch(resource, options);
+        const data = await reply.json();
+        data.storage = {available:fixture.healthState !== 'unknown', warning:fixture.healthState !== 'ready'};
+        return Response.json(data);
+      };
+    })()`);
+    await until(async () => (await status()).includes('日志磁盘空间不足'), 'connected with low log storage');
+    await evaluate(`DeckLabI18n.setLocale('en')`);
+    assert.match(await status(), /^Connected · 3 boards · .*Low log disk space$/);
+    await evaluate(`directoryFixture.healthState = 'down'`);
+    await until(async () => (await status()) === 'Service unreachable', 'failed inventory response');
+    assert.deepEqual(await order(), originalOrder, 'collector errors keep the most recently loaded directory');
+    assert.equal(await evaluate(`document.activeElement === directoryFixture.healthButton &&
+      document.querySelector('#conn-dot').classList.contains('bad')`), true);
+    await evaluate(`directoryFixture.healthState = 'unknown'`);
+    await until(async () => (await status()).includes('Log disk status unavailable'), 'inventory recovery with unavailable storage');
+    await evaluate(`directoryFixture.healthState = 'ready'`);
+    await until(() => evaluate(`document.querySelector('#conn-txt').textContent.startsWith('Connected · 3 boards · ') &&
+      !document.querySelector('#conn-dot').classList.contains('bad')`), 'healthy storage and connection');
+    assert.equal(await evaluate(`document.activeElement === directoryFixture.healthButton`), true);
+    await keyPress('Enter', 'Enter', 13, 0, '\r');
+    await until(() => evaluate(`document.querySelector('#diagnostics-dialog').open`), 'keyboard runtime diagnostics');
+    await click('#diagnostics-close');
+    await evaluate(`window.fetch = directoryFixture.original; DeckLabI18n.setLocale(directoryFixture.locale)`);
+
     await focus('demo-k1');
     await keyPress('Enter', 'Enter', 13);
     assert.equal(await selected(), 'demo-k1', 'Enter immediately selects the card');
@@ -256,8 +293,11 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     await rpc('Emulation.setTouchEmulationEnabled', {enabled:false});
     await rpc('Emulation.setDeviceMetricsOverride', desktop);
     await evaluate(`(() => {
-      const fixture = directoryFixture;
+      const fixture = window.directoryFixture;
+      if (!fixture) return;
       window.fetch = fixture.original;
+      if (fixture.language === null) localStorage.removeItem('decklab-language');
+      else if (fixture.language !== undefined) localStorage.setItem('decklab-language', fixture.language);
       if (fixture.storage === null) localStorage.removeItem('decklab.device-order.v1');
       else localStorage.setItem('decklab.device-order.v1', fixture.storage);
     })()`);
@@ -266,5 +306,5 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
       document.querySelectorAll('${grid}').length === 3`), 'restore the unmodified demo workbench');
     assert.deepEqual(await order(), originalOrder);
   }
-  console.log('ok - device directory keys, selection, drag and touch; log timestamps and selection; live CPU models, trend pixels, stale samples and history action');
+  console.log('ok - connection status, focus and diagnostics; device directory, log preview and usage');
 };
