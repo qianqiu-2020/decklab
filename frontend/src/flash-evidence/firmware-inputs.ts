@@ -7,6 +7,7 @@ interface FlashFirmwareInputView {
 }
 interface FlashFirmwareArtifact {id: string; name: string}
 interface FlashFirmwareJob {id?: string; state: string; error?: string}
+interface FlashFirmwareTable {name: string; format: string; partitions?: {name: string; payload?: string; available?: boolean}[]}
 
 (function (browser: Window) {
   'use strict';
@@ -14,7 +15,6 @@ interface FlashFirmwareJob {id?: string; state: string; error?: string}
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   type Mode = 'full' | 'partitions';
   type Artifact = FlashFirmwareArtifact;
-  interface Table {name: string; format: string; partitions?: {name: string; payload?: string; available?: boolean}[]}
   type Job = FlashFirmwareJob;
   interface PickScope {primary: string; serial: string; current(): boolean}
   type Choose = (artifact: Artifact) => void;
@@ -161,7 +161,7 @@ interface FlashFirmwareJob {id?: string; state: string; error?: string}
         }
         return fields;
       },
-      sources(primary: string, files: Artifact[], catalogue: Table[], selected = choice) {
+      sources(primary: string, files: Artifact[], catalogue: FlashFirmwareTable[], selected = choice) {
         packages = files.filter(item => item.id !== primary && accepts(item.name));
         tables = catalogue.some(table => table.format === 'gpt' && table.name === 'partition_universal.json')
           ? catalogue.filter(table => table.format === 'mtd' && table.name !== 'partition_flash.json'

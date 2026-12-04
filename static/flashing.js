@@ -163,12 +163,12 @@
       showUnselectedImage:function (selected, seq) {
         imageInputs.setArtifacts(artifacts); renderFirmwareOptions('');
         status('请选择下载模式设备。'); updateControls(); imageTransfer.resumeDownload(selected, seq);
-        return rememberedImage;
+        return imageSelection.saved;
       },
       selectedImage:function () { return imageInputs.artifactId; },
       restoreImage:function (image, saved) {
         imageInputs.setMode(saved.mode || 'full'); addSource(image);
-        if (saved.firmware?.startsWith('table:')) { rememberedImage = saved; renderFirmwareOptions(saved.firmware); }
+        if (saved.firmware?.startsWith('table:')) { imageSelection.restoreSaved(saved); renderFirmwareOptions(saved.firmware); }
         status(flow === 'ram' ? ramImageStatus() : imageWaitingForBoard());
       },
       status:status, translate:translate
@@ -206,12 +206,7 @@
     var imageDelete = global.DeckLabFlashEvidence.mountImageDelete({byId:$, format:format, begin:beginImageDelete, status:status});
     var firmwareInputs = global.DeckLabFlashEvidence.mountFirmwareInputs({
       byId:$, scope:firmwarePickScope, store:options.openImageStore, upload:imageTransfer.upload, accept:setFirmware, select:setFirmware,
-      selectTable:function () {
-        var main = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
-        if (main) delete main.firmware;
-        rememberImage(); invalidatePlan();
-        if (workspaceSelection()) inspectSource();
-      },
+      selectTable:function () { imageSelection.selectFirmwareTable(); },
       firmwareOnly:selectFirmwareOnly, cancel:imagePreparation.cancel,
       retry:function (id) { var item = artifacts.find(function (source) { return source.id === id; }); if (item) imagePreparation.prepare(item, null, true); },
       loaderChanged:function () { rememberImage(); invalidatePlan(); },
@@ -424,10 +419,26 @@
     var renderedBackup = '';
     var previewTask = null, previewRequestId = '';
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
-    var rememberedImage = null, firmwareCatalogue = '';
-    try { rememberedImage = JSON.parse(global.sessionStorage && global.sessionStorage.getItem('decklab-flash-image') || 'null'); } catch (_) {}
+    var imageSelection = global.DeckLabFlashEvidence.createImageSelection({
+      view:function () {
+        return {board:board, sequence:sequence, flow:flow, task:task, selecting:!!workspaceSelection(), reading:storage.isStorageRead(task),
+          busy:busy, transferring:imageTransfer.active, submissionUnknown:submissionUnknown};
+      },
+      artifacts:function () { return artifacts; }, replaceArtifacts:function (items) { artifacts = items; },
+      image:imageInputs, firmware:firmwareInputs, preparation:imagePreparation, preparationView:preparationView, catalogueView:catalogueView,
+      inspectedCatalogue:function () { return packageSource.catalogue?.catalogue; }, showInspectedCatalogue:showInspectedCatalogue,
+      isPackage:packageSource.isPackage, isNorOnly:packageSource.isNorOnly, clearPackage:packageSource.clear,
+      clearInspection:function () { payloadCandidates = []; inspection = task?.flash?.inspection || null; },
+      restoreTaskInspection:function () { inspection = task.flash.inspection; },
+      clearDestination:function () { selectors.restoreDestination(''); },
+      hasPartitionOverrides:function () { return !!partitionView.chosen().length; }, assignPartition:partitionView.assign,
+      canAutoRead:storage.canAutoRead, read:function () { storage.read(); }, inspect:inspectSource,
+      normalFlow:function () { applyFlow('normal'); }, renderPartitions:renderPartitions,
+      clearReplacement:function () { renderReplacementInfo(null); }, invalidatePlan:invalidatePlan,
+      busy:function (value) { busy = value; }, paint:updateControls, translate:translate, status:status
+    });
     var writeOptions = {verify:'none', reset_after:true};
-    var savedOptions = rememberedImage && rememberedImage.write_options;
+    var savedOptions = imageSelection.saved?.write_options;
     try {
       var preference = global.localStorage && global.localStorage.getItem('decklab.flash-options.v1');
       if (preference) savedOptions = JSON.parse(preference);
@@ -437,20 +448,9 @@
       if (typeof savedOptions.reset_after === 'boolean') writeOptions.reset_after = savedOptions.reset_after;
     }
     imageInputs.applyWrite(writeOptions.verify);
-    function rememberImage() {
-      var source = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
-      if (!source) return;
-      rememberedImage = source ? {id:source.id, mode:imageInputs.mode(), firmware:firmwareInputs.choice,
-        loader_source:firmwareInputs.loader} : null;
-      try {
-        if (global.sessionStorage) {
-          if (rememberedImage) global.sessionStorage.setItem('decklab-flash-image', JSON.stringify(rememberedImage));
-          else global.sessionStorage.removeItem('decklab-flash-image');
-        }
-      } catch (_) {}
-    }
-    function selectedPreparation() { return imagePreparation.get(imageInputs.artifactId); }
-    function preparationSelected(artifactId) { return [imageInputs.artifactId, firmwareInputs.choice].includes(artifactId); }
+    function rememberImage() { return imageSelection.remember(); }
+    function selectedPreparation() { return imageSelection.selectedPreparation(); }
+    function preparationSelected(artifactId) { return imageSelection.preparationSelected(artifactId); }
     function imageReady() { return workspaceControls.imageReady(); }
     function ramSource(item) {
       return packageSource.isRamImage(item);
@@ -462,53 +462,10 @@
       if (extendedStream() || !disk || disk === 'auto') return true;
       return (capabilities?.chip || board?.chip) === 'k3' ? /^(nvme|scsi|mmc|usb):[0-3]$/.test(disk) : disk === 'active';
     }
-    function renderFirmwareOptions(selected) {
-      var catalogue = selectedPreparation()?.result?.preparation?.catalogue || [];
-      firmwareInputs.sources(imageInputs.artifactId, artifacts, catalogue, selected);
-    }
-    function renderPreparation() {
-      var current = selectedPreparation(), artifactId = imageInputs.artifactId;
-      // The executor can report a catalogue when the cached image has no preparation metadata.
-      showInspectedCatalogue(workspaceSelection() && !current?.result?.preparation?.catalogue?.length
-        ? packageSource.catalogue?.catalogue : undefined);
-      var directory = artifacts.some(function (item) { return item.id === artifactId && /\.directory$/i.test(item.name); });
-      preparationView(current ? {artifactId:artifactId, job:current, directory:directory, cancelling:imagePreparation.isCancelling(current)} : null);
-      if (!current) { catalogueView.clear(); return; }
-      var catalogueKey = JSON.stringify([artifactId, current.id, current.state]);
-      if (firmwareCatalogue !== catalogueKey) {
-        firmwareCatalogue = catalogueKey;
-        var saved = rememberedImage && rememberedImage.id === imageInputs.artifactId && rememberedImage.firmware;
-        renderFirmwareOptions(firmwareInputs.choice || saved || '');
-        if (firmwareInputs.table) rememberImage();
-      }
-      var sources = [artifactId];
-      if (imageInputs.mode() === 'full' && !firmwareInputs.table && firmwareInputs.choice) sources.push(firmwareInputs.choice);
-      catalogueView.show(sources.map(function (id) {
-        return {id:id, name:artifacts.find(item => item.id === id)?.name, job:imagePreparation.get(id)};
-      }), imageInputs.mode(), firmwareInputs.table, !!(busy || imageTransfer.active || submissionUnknown || imagePreparation.active(task)));
-    }
-    function beginTableRevision() {
-      if (busy || imageTransfer.active || submissionUnknown || imagePreparation.active(task)) return;
-      var seq = sequence, primary = imageInputs.artifactId, firmware = firmwareInputs.choice, mode = imageInputs.mode();
-      busy = true; invalidatePlan();
-      return {
-        current:function () { return seq === sequence && primary === imageInputs.artifactId && firmware === firmwareInputs.choice
-          && mode === imageInputs.mode(); },
-        finish:function () { if (seq === sequence) { busy = false; updateControls(); } }
-      };
-    }
-    function useTableRevision(previousId, revised, preparation) {
-      var primary = imageInputs.artifactId, firmware = firmwareInputs.choice;
-      invalidatePlan();
-      artifacts = artifacts.filter(function (item) {return item.id !== revised.id;}).concat([revised]);
-      if (previousId === primary) {
-        packageSource.clear();
-        imageInputs.setArtifacts(artifacts, revised.id);
-      }
-      renderFirmwareOptions(previousId === firmware ? revised.id : firmware);
-      rememberImage(); renderPartitions(); imagePreparation.prepare(revised, preparation); updateControls();
-      status('分区表已选择，请重新预览写入范围');
-    }
+    function renderFirmwareOptions(selected) { return imageSelection.renderFirmwareOptions(selected); }
+    function renderPreparation() { return imageSelection.renderPreparation(); }
+    function beginTableRevision() { return imageSelection.beginTableRevision(); }
+    function useTableRevision(previousId, revised, preparation) { return imageSelection.useTableRevision(previousId, revised, preparation); }
     function previewUpdate(current) {
       previewTask = current;
       if (current.state === 'cancelled') {
@@ -634,52 +591,13 @@
       }
       return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     }
-    function selectPayloadMode(artifact) {
-      if (artifact && /\.(itb|ext[234]|f2fs|squashfs|ubifs|dtb)$/i.test(artifact.name || '')
-          && !(task && ['queued', 'running'].includes(task.state))) {
-        imageInputs.setMode('partitions');
-      }
-    }
     function packageFile(artifact) {
       return packageSource.isPackage(artifact);
     }
-    function norOnlySource(artifact) {
-      var tables = artifact && imagePreparation.get(artifact.id)?.result?.preparation?.catalogue;
-      return packageSource.isNorOnly(artifact, tables);
-    }
-    function currentNOROnly() {
-      return norOnlySource(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }));
-    }
-    function selectFirmwareOnly(artifact) {
-      if (flow === 'fast') applyFlow('normal');
-      imageInputs.setMode('full');
-      selectors.restoreDestination('');
-      renderFirmwareOptions('');
-      addSource(Object.assign({}, artifact, {firmware:null}));
-      if (workspaceSelection()) inspectSource();
-      status('已选择固件包。请预览并确认 NOR 写入范围。');
-    }
-    function addSource(artifact, target) {
-      var source = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
-      var replacingPartition = target || partitionView.chosen().length;
-      artifacts = artifacts.filter(function (item) { return item.id !== artifact.id; }).concat([artifact]);
-      selectPayloadMode(artifact);
-      // A partition override does not replace the package supplying other rows
-      // (or its RAM preparation materials).
-      var anchor = replacingPartition && packageFile(source) && !packageFile(artifact) && imageInputs.mode() === 'partitions' ? source.id : artifact.id;
-      if (source && anchor !== source.id) {
-        packageSource.clear();
-        if (workspaceSelection()) inspection=task.flash.inspection;
-      }
-      imageInputs.setArtifacts(artifacts, anchor); renderPartitions();
-      partitionView.assign(artifact.id, packageFile(artifact), target);
-      if (artifact.firmware) artifacts = artifacts.filter(function (item) { return item.id !== artifact.firmware.id; }).concat([artifact.firmware]);
-      renderFirmwareOptions(artifact.firmware ? artifact.firmware.id : source && source.id !== anchor ? '' : undefined);
-      invalidatePlan(); renderReplacementInfo(null); rememberImage();
-      imagePreparation.prepare(artifact, artifact.preparation_task);
-      if (artifact.firmware) imagePreparation.prepare(artifact.firmware, artifact.firmware.preparation_task);
-      if (!task && storage.canAutoRead()) storage.read();
-    }
+    function norOnlySource(artifact) { return imageSelection.isNorOnly(artifact); }
+    function currentNOROnly() { return imageSelection.currentNorOnly(); }
+    function selectFirmwareOnly(artifact) { return imageSelection.selectFirmwareOnly(artifact); }
+    function addSource(artifact, target) { return imageSelection.addSource(artifact, target); }
     function invalidatePlan() {
       imageDelete.dismiss();
       if (plan && board) operationReference(board, null);
@@ -762,14 +680,7 @@
     function diskSelectionMessage(artifact) { return workspaceControls.diskSelectionMessage(board, artifact); }
     function needsWorkspaceDisk() { return workspaceControls.needsWorkspaceDisk(); }
 
-    function clearSource() {
-      rememberedImage = null;
-      try { if (global.sessionStorage) global.sessionStorage.removeItem('decklab-flash-image'); } catch (_) {}
-      packageSource.clear(); payloadCandidates = [];
-      inspection = task && task.flash && task.flash.inspection || null;
-      imageInputs.setArtifacts(artifacts); renderFirmwareOptions('');
-      renderPartitions(); invalidatePlan();
-    }
+    function clearSource() { return imageSelection.clearSource(); }
     function beginImageDelete(artifact) {
       if (!$('flash-dialog').open || imageInputs.artifactId !== artifact.id) return null;
       var selected = board, seq = sequence, payload = Object.assign(scope(selected), {id:artifact.id});
@@ -797,7 +708,7 @@
       var storages = capabilities.storages || [];
       renderSystemInventory();
       imageInputs.applyWrite(writeOptions.verify, capabilities.reset_after_supported === true && writeOptions.reset_after);
-      var saved = rememberedImage;
+      var saved = imageSelection.saved;
       artifacts = (capabilities.artifacts || []).slice();
       imageInputs.setArtifacts(artifacts, saved && saved.id);
       renderFirmwareOptions(saved && saved.firmware);
@@ -1154,27 +1065,8 @@
       }
       await targetEntry.loadOpened(selected, seq, existing, detect);
     }
-    function setFirmware(firmware) {
-      var main = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
-      if (!main || firmware && (!firmwareInputs.accepts(firmware.name) || firmware.id === main.id))
-        throw new Error(translate('请选择与主镜像不同的固件包。'));
-      if (firmware) {
-        artifacts = artifacts.filter(function (item) { return item.id !== firmware.id; }).concat([firmware]);
-        main.firmware = firmware;
-      } else delete main.firmware;
-      renderFirmwareOptions(firmware ? firmware.id : '');
-      invalidatePlan(); rememberImage();
-      if (firmware) imagePreparation.prepare(firmware, firmware.preparation_task);
-      updateControls();
-    }
-    function firmwarePickScope() {
-      var selected = board, seq = sequence, mainId = imageInputs.artifactId, generation = board?.target_generation || board?.generation;
-      return {primary:mainId, serial:board?.serial || '', current:function () {
-        return same(selected, seq) && generation === (board?.target_generation || board?.generation)
-          && mainId === imageInputs.artifactId && flow === 'normal' && imageInputs.mode() === 'full'
-          && !(task && ['queued','running'].includes(task.state) && !workspaceSelection() && !storage.isStorageRead(task));
-      }};
-    }
+    function setFirmware(firmware) { return imageSelection.setFirmware(firmware); }
+    function firmwarePickScope() { return imageSelection.firmwarePickScope(); }
     function openWorkspace(empty) {
       if (!options.openImageWorkspace) return;
       var selected=board,seq=sequence,firmware=artifacts.find(function(item){return item.id===firmwareInputs.choice;});
@@ -1232,10 +1124,7 @@
       evidence.clearTask();
       status('选择下载模式设备');
     }
-    function selectArtifact(id) {
-      var selected = artifacts.find(function (item) { return item.id === id; });
-      if (selected) addSource(selected); else { renderPartitions(); invalidatePlan(); }
-    }
+    function selectArtifact(id) { return imageSelection.selectArtifact(id); }
     function changeWriteOption(verify) {
       if (verify) writeOptions.verify = $('fl-verify').value;
       else writeOptions.reset_after = $('fl-reset-after').checked;
