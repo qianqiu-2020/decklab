@@ -152,4 +152,109 @@ async function run({evaluate, rpc, out, catalogue, posts}) {
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify(receipt,null,2)+'\n');
   console.log('Normal flash catalogue passed with OS, NOR, EC and companion metadata, read-only preview, revision and restoration.');
 }
-module.exports={fixture,run};
+function inspectedFixture() {
+  const key = 'musepi2', serial = 'a1b2c3d4e5f60101', taskId = 'fixture-inspection';
+  const dos = {id:'active', physical_device:'usb:0', partitions:[{name:'rootfs',offset:1048576,size:4194304}]};
+  const inspection = {layout_digest:'fixture-live-layout',storages:[dos]};
+  const task = {id:taskId, kind:'flash', state:'running', created:1795500000, board_targets:[serial],
+    progress:{phase:'awaiting-selection'}, flash:{operation:'nor-workspace',inspection,write_result:'not-started'}};
+  const catalogue = [
+    {name:altLayout,format:'gpt',selected:false,partitions:[{name:'optional',payload:'optional.img',available:false}]},
+    {name:osLayout,format:'gpt',selected:true,partitions:[{name:'rootfs',payload:'<b>rootfs.ext4</b>'}]},
+    {name:norLayout,format:'mtd',selected:true,partitions:[{name:'uboot',payload:'u-boot.bin'}]},
+    {name:'partition_flash.json',format:'mtd',selected:false,partitions:[]}
+  ];
+  const requests = [];
+  let held;
+
+  function serve(req, res, url, json) {
+    if (req.method === 'GET') {
+      if (url.pathname === '/api/flash-capabilities') {
+        json({supported:true,binding_revision:2,artifacts:url.searchParams.get('key') === key ? [primary] : [],
+          storages:[],modes:['full','partitions']});
+      } else if (url.pathname === '/api/image-library') json({artifacts:[primary],tasks:[]});
+      else if (url.pathname === '/api/tasks') json({tasks:url.searchParams.get('target_serial') === serial ? [task] : []});
+      else if (url.pathname === '/api/task' && url.searchParams.get('id') === taskId) json({task});
+      else return false;
+      return true;
+    }
+    if (req.method !== 'POST' || url.pathname !== '/api/flash-selection') return false;
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      const payload = JSON.parse(body);
+      requests.push(payload);
+      if (payload.id !== taskId || payload.preview !== true || payload.serial !== serial || payload.artifact_id !== primary.id) {
+        res.statusCode = 409;
+        return json({error:'Fixture expects a preview of the original board and source'});
+      }
+      const response = {inspection,plan:{id:'fixture-inspected-plan',verify:payload.verify,writes:[],catalogue}};
+      if (requests.length === 1) json(response);
+      else held = () => json(response);
+    });
+    return true;
+  }
+  return {serve, key, serial, requests, resolve() { held(); }};
+}
+
+async function runInspected({evaluate, rpc, out, inspected, posts}) {
+  const host = '#fl-package-contents';
+  async function wait(expression) {
+    for (let i=0; i<100; i++) {
+      if (await evaluate(expression)) return;
+      await new Promise(resolve => setTimeout(resolve,50));
+    }
+    const state = await evaluate(`Object.fromEntries(['fl-board','fl-status','fl-task-id','fl-mode','fl-artifact',
+      'is-status','fl-package-contents'].map(id=>{const node=document.getElementById(id);return [id,node?.value||node?.textContent];}))`);
+    throw new Error('Timed out: ' + expression + ' · ' + JSON.stringify({state, requests:inspected.requests, posts}));
+  }
+  const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  await click('#grid [data-key="' + inspected.key + '"]');
+  await click('#b-flash');
+  await wait('document.querySelector("#fl-task-id").textContent.includes("fixture-inspection") && ' +
+    'document.querySelector("#fl-cache").checkVisibility() && !document.querySelector("#fl-cache").disabled');
+  await click('#fl-cache');
+  const use = 'Array.from(document.querySelectorAll("#is-list .is-row")).find(r=>r.querySelector("strong")?.textContent==="fixture-os.zip")?.querySelector("button")';
+  await wait(use + '?.textContent==="使用"');
+  await evaluate(use + '.click()');
+  await wait('document.querySelector("' + host + '")?.textContent.includes("u-boot.bin")');
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('${host} > div > strong'), x => x.textContent)`),
+    ['镜像包内系统分区','镜像包内 NOR 分区']);
+  assert.equal(await evaluate(`document.querySelector('${host} > details').open`),false);
+  assert.ok(await evaluate(`document.querySelector('${host}').textContent.includes('<b>rootfs.ext4</b>')`));
+  assert.equal(await evaluate(`document.querySelectorAll('${host} b').length`),0);
+  assert.equal(await evaluate(`document.querySelector('${host}').textContent.includes('partition_flash.json')`),false);
+  await evaluate(`window.inspectedSummary=document.querySelector('${host} > details > summary'); window.inspectedSummary.focus();`);
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await wait(`document.querySelector('${host} > details').open`);
+  await evaluate('DeckLabI18n.setLocale("en")');
+  await wait(`document.querySelector('${host}').textContent.includes('payload not bundled')`);
+  assert.ok(await evaluate(`window.inspectedSummary===document.activeElement &&
+    window.inspectedSummary.parentElement.open && window.inspectedSummary.parentElement.innerText.includes('optional.img')`));
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  fs.writeFileSync(path.join(out,'inspected-catalogue.png'),Buffer.from(
+    (await rpc('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await evaluate(`{const verify=document.querySelector('#fl-verify');verify.value='if-supported';
+    verify.dispatchEvent(new Event('change',{bubbles:true}));}`);
+  await wait(`document.querySelector('${host}').childElementCount===0 &&
+    document.querySelector('#fl-status').textContent.includes('正在解析')`);
+  for (let i=0; inspected.requests.length < 2 && i<100; i++) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(inspected.requests.length,2);
+  await click('#fl-close');
+  await click('#b-home');
+  await click('#grid [data-key="riscv-118"]');
+  await click('#b-flash');
+  await wait('document.querySelector("#flash-dialog").open && document.querySelector("#fl-board").textContent.includes("riscv-118")');
+  inspected.resolve();
+  await evaluate('new Promise(resolve=>setTimeout(resolve,200))');
+  assert.equal(await evaluate(`document.querySelector('${host}').childElementCount`),0);
+  assert.equal(await evaluate('document.querySelector("#fl-status").textContent.includes("已按刷机配置识别")'),false);
+  assert.deepEqual(posts,[], 'inspection only submits the scoped preview operations');
+  const receipt = {browser:(await rpc('Browser.getVersion')).product, previews:inspected.requests.length,
+    keyboard:true, localeKeepsFocus:true, lateReplyIgnored:true, otherPosts:posts};
+  fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify(receipt,null,2)+'\n');
+  console.log('Executor image catalogue passed: selected and bundled tables, literal paths, keyboard, live language and stale device replies.');
+}
+
+module.exports={fixture,run,inspectedFixture,runInspected};

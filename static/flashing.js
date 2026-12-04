@@ -9,6 +9,7 @@
       format:format, review:review, client:client, requestId:id, begin:beginTableRevision, apply:useTableRevision, status:status,
       artifact:function (id) { return artifacts.find(function (item) { return item.id === id; }); }
     });
+    var showInspectedCatalogue = global.DeckLabFlashEvidence.mountInspectedCatalogue($('fl-package-contents'));
     var preparationView = global.DeckLabFlashEvidence.mountImagePreparation({
       byId:$, format:format, timing:progressView.preparationStages, cancel:cancelImagePreparation,
       recover:recoverImagePreparation,
@@ -160,6 +161,9 @@
     }
     function renderPreparation() {
       var current = selectedPreparation(), artifactId = $('fl-artifact').value;
+      // The executor can report a catalogue when the cached image has no preparation metadata.
+      showInspectedCatalogue(workspaceSelection() && !current?.result?.preparation?.catalogue?.length
+        ? sourceCatalogue?.catalogue : undefined);
       var directory = artifacts.some(function (item) { return item.id === artifactId && /\.directory$/i.test(item.name); });
       preparationView(current ? {artifactId:artifactId, job:current, directory:directory, cancelling:cancellingImage(current)} : null);
       if (!current) { catalogueView.clear(); return; }
@@ -566,7 +570,7 @@
       // (or its RAM preparation materials).
       var anchor = replacingPartition && packageFile(source) && !packageFile(artifact) && $('fl-mode').value === 'partitions' ? source.id : artifact.id;
       if (source && anchor !== source.id) {
-        sourceCatalogue=null;sourceInspection=null;sourceAnalysedId='';$('fl-package-contents').textContent='';
+        sourceCatalogue=null;sourceInspection=null;sourceAnalysedId='';
         if (workspaceSelection()) inspection=task.flash.inspection;
       }
       artifactOptions($('fl-artifact'), anchor); renderPartitions();
@@ -1026,7 +1030,6 @@
       try { if (global.sessionStorage) global.sessionStorage.removeItem('decklab-flash-image'); } catch (_) {}
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = ''; payloadCandidates = [];
       inspection = task && task.flash && task.flash.inspection || null;
-      $('fl-package-contents').textContent = '';
       artifactOptions($('fl-artifact')); renderFirmwareOptions('');
       renderPartitions(); invalidatePlan();
     }
@@ -1201,7 +1204,7 @@
       selectors.restoreDestination('');
       rememberImage(); board = selected; var seq = ++sequence; clearTimeout(pollTimer); ++eventSequence;
       if (flow === 'fast') setFastDisks(null);
-      sourceInspection = null; sourceCatalogue = null; sourceAnalysedId=''; $('fl-package-contents').textContent='';
+      sourceInspection = null; sourceCatalogue = null; sourceAnalysedId='';
       busy = true; capabilities = null; task = null; inspection = null; payloadCandidates = [];
       eeprom.resetBoot();
       renderedBackup = ''; $('flash-dialog').dataset.taskState = ''; renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
@@ -1545,7 +1548,6 @@
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
       $('flash-dialog').dataset.taskState = '';
       selectors.restoreDestination('');
-      $('fl-package-contents').textContent = '';
       clearPartitions();
       renderStorages();
       $('fl-task-status').textContent = ''; evidence.clearTask();
@@ -1732,7 +1734,7 @@
     function renderTask(current) {
       if (!task || task.id !== current.id || task.state !== current.state
           || (task.progress || {}).phase !== (current.progress || {}).phase) status('');
-      if (task && task.id !== current.id) { sourceInspection=null; sourceCatalogue=null; sourceAnalysedId=''; $('fl-package-contents').textContent=''; }
+      if (task && task.id !== current.id) { sourceInspection=null; sourceCatalogue=null; sourceAnalysedId=''; }
       if ((!task || task.id !== current.id) && capabilities) {
         var original = taskWriteOptions(current);
         imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
@@ -2490,7 +2492,7 @@
       downloadReview.close();
       applyFlow(requestedFlow || (existing && existing.kind === 'ram-boot' ? 'ram'
         : existing && (existing.flash?.operation === 'stream' || streamPreparation(existing)) ? 'fast' : 'normal'));
-      sourceInspection = null; sourceCatalogue = null; sourceAnalysedId=''; $('fl-package-contents').textContent='';
+      sourceInspection = null; sourceCatalogue = null; sourceAnalysedId='';
       rememberImage();
       imageInputs.applyWrite(writeOptions.verify, writeOptions.reset_after);
       // Copy so task-scope restoration never mutates the caller's device row.
@@ -2677,7 +2679,7 @@
         preferredUSB = ''; board = {}; ++sequence; ++eventSequence; clearTimeout(pollTimer);
         task = null; capabilities = null; inspection = null; payloadCandidates = [];
         sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
-        $('fl-package-contents').textContent = ''; renderStorages();
+        renderStorages();
         resetEventLog(); invalidatePlan(); clearPartitions();
         evidence.clearTask();
         status('选择下载模式设备');
@@ -2722,7 +2724,6 @@
       // Keep the last observed storage kind while refreshing verification.
       // A NOR package must not inherit the system inventory's default disk.
       sourceCatalogue = null;
-      $('fl-package-contents').textContent = '';
       busy = true; updateControls(); status('正在解析包内目标分区并核对板上布局…');
       var started = Date.now();
       setProgress('解析镜像包', 0, 0, true);
@@ -2745,27 +2746,6 @@
         sourceCatalogue = Object.assign({}, result.plan, {requestedStorage: targetStorage}); sourceInspection = result.inspection; inspection = result.inspection;
         payloadCandidates = result.payload_candidates || [];
         renderPartitions(); renderStorages(); renderReplacementInfo(result.plan);
-        var extra = null;
-        var prepared = (selectedPreparation() || {}).result;
-        if (!(prepared && prepared.preparation && (prepared.preparation.catalogue || []).length)) (result.plan.catalogue || []).forEach(function (table) {
-          if (table.name === 'partition_flash.json') return;
-          var parent = $('fl-package-contents');
-          if (!table.selected) {
-            if (!extra) {
-              extra = text('details', '', parent);
-              text('summary', '附带分区表，不在本次刷机配置中', extra);
-            }
-            parent = extra;
-          }
-          var group = text('div', '', parent);
-          var heading = text('strong', table.selected
-            ? (table.format === 'mtd' ? '镜像包内 NOR 分区' : '镜像包内系统分区') : table.name, group);
-          if (!table.selected) heading.dataset.i18nIgnore = '';
-          text('p', (table.partitions || []).map(function (part) {
-            return part.name + (part.payload ? ' ← ' + part.payload
-              + (part.available === false ? '（' + translate('未附带载荷') + '）' : '') : '');
-          }).join(' · '), group).dataset.i18nIgnore = '';
-        });
         imageInputs.applyWrite(result.plan.verify || undefined);
         status('已按刷机配置识别包内目标分区；整包方式无需逐项勾选，确认前仍需预览。');
       } catch (error) { if (same(selected, seq)) status(error.message, true); }

@@ -209,5 +209,25 @@
     }
     return {show, clear};
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountCatalogue});
+
+  function InspectedCatalogue({tables}: {tables: Table[]}) {
+    const entries = tables.filter(table => table.name !== 'partition_flash.json');
+    const selected = entries.filter(table => table.selected);
+    const bundled = entries.filter(table => !table.selected);
+    function group(table: Table, index: number) {
+      const title = table.selected
+        ? tr(table.format === 'mtd' ? '镜像包内 NOR 分区' : '镜像包内系统分区')
+        : table.name;
+      const partitionList = (table.partitions || []).map(part => part.name + (part.payload
+        ? ' ← ' + part.payload + (part.available === false ? '（' + tr('未附带载荷') + '）' : '')
+        : '')).join(' · ');
+      return h('div', {key:table.name + ':' + index}, h('strong', raw, title), h('p', raw, partitionList));
+    }
+    return h(Fragment, null, selected.map(group), bundled.length > 0 && h('details', null,
+      h('summary', raw, tr('附带分区表，不在本次刷机配置中')), bundled.map(group)));
+  }
+  function mountInspectedCatalogue(host: HTMLElement) {
+    return (tables?: Table[]) => render(tables?.length ? h(InspectedCatalogue, {tables}) : null, host);
+  }
+  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountCatalogue, mountInspectedCatalogue});
 })(window);

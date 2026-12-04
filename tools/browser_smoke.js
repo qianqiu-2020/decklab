@@ -23,6 +23,8 @@ const hardwarePosts = [];
 const boardControlFixture = process.argv.includes('--board-control-only')
   ? require('./browser_board_control').fixture() : null;
 const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./browser_flash_catalogue').fixture() : null;
+const inspectedCatalogue = process.argv.includes('--flash-inspected-catalogue-only')
+  ? require('./browser_flash_catalogue').inspectedFixture() : null;
 const companionInputs = process.argv.includes('--flash-companions-only') ? require('./browser_flash_companions').fixture() : null;
 const partitionInputs = process.argv.includes('--flash-partitions-only') ? require('./browser_flash_partition_inputs').fixture() : null;
 const imageInputs = process.argv.includes('--flash-image-inputs-only') ? require('./browser_flash_image_inputs').fixture() : null;
@@ -90,6 +92,7 @@ const server = http.createServer((req, res) => {
   if (caseEditor?.serve(req, res, u, json)) return;
   if (commandHistory?.serve(req, u, json)) return;
   if (eeprom?.serve(req, res, u, json)) return;
+  if (inspectedCatalogue?.serve(req, res, u, json)) return;
   if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json) || fastSource?.serve(req, res, u, json)) return;
   if (req.method === 'POST') {
     posts.push(u.pathname);
@@ -591,6 +594,11 @@ let chrome, ws;
   }
   if (catalogue) {
     await require('./browser_flash_catalogue').run({evaluate, rpc, out, catalogue, posts});
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if (inspectedCatalogue) {
+    await require('./browser_flash_catalogue').runInspected({evaluate, rpc, out, inspected:inspectedCatalogue, posts});
     assert.deepEqual(errors, []);
     return;
   }
