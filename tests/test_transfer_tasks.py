@@ -19,7 +19,7 @@ from decklab_core.tasks import TaskError
 def local_file_pipe(command, timeout=45, *, check):
     """A local shell runs the same remote file protocol without touching hardware."""
     check()
-    with subprocess.Popen([board_shell(), '-c', command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen(board_shell(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process:
         class Pipe:
             def read(self, size):
@@ -120,7 +120,7 @@ class CopyTaskTests(unittest.TestCase):
                 check()
                 self.assertFalse(device.file_transfer.active)
                 self.assertTrue(device.file_transfer.external)
-                return subprocess.run([board_shell(), '-c', command], capture_output=True,
+                return subprocess.run(board_shell(command), capture_output=True,
                                       text=True, check=True, timeout=timeout).stdout
 
             @contextmanager

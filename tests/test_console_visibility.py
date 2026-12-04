@@ -44,7 +44,7 @@ class ConsoleVisibilityTests(unittest.TestCase):
     def shell_write(self, text):
         # Model the target TTY's CR/LF input conversion before invoking sh.
         script = text.replace('\r\n', '\n').replace('\r', '\n')
-        result = subprocess.run([board_shell(), '-c', script],
+        result = subprocess.run(board_shell(script),
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
         output = (result.stdout + result.stderr).replace(b'\n', b'\r\n')
         self.device.append(text.encode().replace(b'\r', b'\r\n') + output + b'root@fixture:~# ')

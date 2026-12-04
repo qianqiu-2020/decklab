@@ -8,7 +8,7 @@ import subprocess
 
 
 @functools.lru_cache(maxsize=1)
-def board_shell():
+def _shell_executable():
     if os.name != 'nt':
         return '/bin/sh'
     git = shutil.which('git')
@@ -20,10 +20,17 @@ def board_shell():
     raise FileNotFoundError('Git for Windows is required for the Linux board shell fixtures')
 
 
+def board_shell(script, *arguments):
+    # Starting sh.exe directly skips Git Bash's PATH initialization.
+    if os.name == 'nt':
+        script = 'export PATH="/usr/bin:$PATH"\n' + script
+    return [_shell_executable(), '-c', script, *arguments]
+
+
 def board_path(path):
     if os.name != 'nt':
         return str(path)
     return subprocess.run(
-        [board_shell(), '-c', 'cygpath -u "$1"', 'decklab-fixture', str(path)],
+        board_shell('cygpath -u "$1"', 'decklab-fixture', str(path)),
         capture_output=True, encoding='utf-8', check=True, timeout=5,
     ).stdout.rstrip('\r\n')
