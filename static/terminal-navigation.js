@@ -266,7 +266,7 @@ const deckLabTerminalNavigation = (function (global) {
                         if (!active)
                             return;
                         if (active.readonly) {
-                            $('d-status').textContent = '当前会话只读；请切换可输入的终端会话，或先介入该会话';
+                            global.DeckLabUI.showTerminalStatus('当前会话只读；请切换可输入的终端会话，或先介入该会话');
                             return;
                         }
                         const input = $('d-in');
@@ -751,7 +751,7 @@ const deckLabTerminalWorkspace = (function (browser) {
             workspace.showDetail(true);
             options.clearTerminalSearch(false);
             boardHeading.show(view, board);
-            $('d-status').textContent = '';
+            browser.DeckLabUI.showTerminalStatus('');
             $('d-hint').hidden = true;
             if (archives.clearCatalog)
                 archives.clearCatalog();

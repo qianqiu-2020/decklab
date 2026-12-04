@@ -78,6 +78,7 @@ const deckLabArchives = (function (global) {
     function create(options) {
         var $ = options.byId, fmt = options.formatBytes;
         var fetch = options.fetch, isCurrent = options.isCurrent;
+        const { showTerminalStatus } = global.DeckLabUI;
         var bootPageSize = 20;
         var bootSearch = null;
         let archiveState = freshArchiveState();
@@ -342,7 +343,7 @@ const deckLabArchives = (function (global) {
             view.loading = true;
             var succeeded = false;
             if (!appending)
-                $('d-status').textContent = '正在读取日志…';
+                showTerminalStatus('正在读取日志…');
             try {
                 var response = await fetch(url.pathname + url.search, { cache: 'no-store', signal: controller.signal });
                 var data = await response.json();
@@ -363,8 +364,8 @@ const deckLabArchives = (function (global) {
                     if (!view.followError && data.current !== false)
                         return;
                     view.followError = false;
-                    $('d-status').textContent = view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接'
-                        : '只读归档 · 点击日志行可复制定位链接';
+                    showTerminalStatus(view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接'
+                        : '只读归档 · 点击日志行可复制定位链接');
                     return;
                 }
                 view.followError = false;
@@ -425,14 +426,14 @@ const deckLabArchives = (function (global) {
                 }
                 if (focused?.element)
                     revealRow(focused.element, 'center');
-                $('d-status').textContent = view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接'
-                    : data.lines.length ? '只读归档 · 点击日志行可复制定位链接' : '此文件暂无日志行';
+                showTerminalStatus(view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接'
+                    : data.lines.length ? '只读归档 · 点击日志行可复制定位链接' : '此文件暂无日志行');
                 succeeded = true;
             }
             catch (error) {
                 if (lineView === view && view.controller === controller && isCurrent(view.ctx)) {
                     view.followError = appending;
-                    $('d-status').textContent = '读取日志失败：' + errorMessage(error);
+                    showTerminalStatus('读取日志失败：' + errorMessage(error));
                 }
             }
             finally {
@@ -463,7 +464,7 @@ const deckLabArchives = (function (global) {
             const selection = view.selected, selected = selection.line;
             var origin = typeof global.DeckLabPageShareOrigin === 'function' ? global.DeckLabPageShareOrigin() : '';
             if (!origin) {
-                $('d-status').textContent = '未发现局域网地址，无法生成同事可访问的链接';
+                showTerminalStatus('未发现局域网地址，无法生成同事可访问的链接');
                 return;
             }
             var url = new URL('/', origin), params = new URLSearchParams({ log: selected.file, at: String(selected.off) });
@@ -478,7 +479,7 @@ const deckLabArchives = (function (global) {
             const field = $('archive-copy-fallback');
             const showResult = (copied) => {
                 if (lineView === view && view.selected === selection) {
-                    $('d-status').textContent = copied ? '已复制此行链接' : '链接已选中，请按 Ctrl+C 或长按复制。';
+                    showTerminalStatus(copied ? '已复制此行链接' : '链接已选中，请按 Ctrl+C 或长按复制。');
                 }
             };
             if (global.isSecureContext && global.navigator?.clipboard?.writeText) {

@@ -64,7 +64,7 @@ const deckLabIdentityAssociation = (function (browser: Window) {
   }
   function create(options: Options) {
     const dialog = ui.byId('identity-association-dialog') as HTMLDialogElement;
-    const status = ui.byId('d-status');
+    const {showTerminalStatus} = ui;
     let active: Prompt | null = null;
     let request: IdentifyRequest | null = null;
     // Older installed shells include the same dialog fields as static HTML.
@@ -100,7 +100,7 @@ const deckLabIdentityAssociation = (function (browser: Window) {
       draw(prompt);
       dialog.showModal();
       ui.byId('ia-cancel').focus();
-      status.textContent = ' 请核实后确认关联已有档案';
+      showTerminalStatus(' 请核实后确认关联已有档案');
       return true;
     }
 
@@ -110,19 +110,19 @@ const deckLabIdentityAssociation = (function (browser: Window) {
       request = selection;
       const live = () => request === selection && options.currentConnection(selection.view, selection.connectionId);
       const label = proof ? '确认关联并重新识别' : '识别设备';
-      status.textContent = ' ' + label + '…（要往板子控制台打字，最多可能等一两分钟）';
+      showTerminalStatus(' ' + label + '…（要往板子控制台打字，最多可能等一两分钟）');
       try {
         const receipt = await options.run(view, proof);
         if (!live()) return;
         if (selection.promotedSerial && (receipt?.serial !== selection.promotedSerial || receipt.device_key !== selection.view.key)) return;
-        if (!receipt?.ok) { status.textContent = ' 失败：' + (receipt?.error || ''); return; }
+        if (!receipt?.ok) { showTerminalStatus(' 失败：' + (receipt?.error || '')); return; }
         if (receipt.serial !== undefined || receipt.ips !== undefined) {
           if (receipt.device_key) options.adopt(selection.view, receipt.device_key, receipt.serial);
           options.showInfo(receipt);
-          status.textContent = receipt.identified === false
-            ? ' 探测完成；尚未绑定设备身份，终端和 AI 共享可继续使用' : ' 识别完成';
+          showTerminalStatus(receipt.identified === false
+            ? ' 探测完成；尚未绑定设备身份，终端和 AI 共享可继续使用' : ' 识别完成');
         } else {
-          status.textContent = ' 完成：ssh d=' + (receipt.sshd || '?');
+          showTerminalStatus(' 完成：ssh d=' + (receipt.sshd || '?'));
         }
         options.refreshDevices();
       } catch (error) {
@@ -132,7 +132,7 @@ const deckLabIdentityAssociation = (function (browser: Window) {
         const failure = error as {message?: string; result?: {code?: string; identity_confirmation?: Offer}} | null;
         if (!proof && failure?.result?.code === 'identity-confirmation-required'
             && open(selection, failure.result.identity_confirmation)) return;
-        status.textContent = ' 请求失败：' + (failure?.message || String(error));
+        showTerminalStatus(' 请求失败：' + (failure?.message || String(error)));
       } finally {
         if (request === selection) request = null;
       }
@@ -141,7 +141,7 @@ const deckLabIdentityAssociation = (function (browser: Window) {
     const actions: Actions = {
       cancel(prompt) {
         if (active !== prompt) return;
-        if (current(prompt)) status.textContent = ' 已取消关联，设备保持待识别';
+        if (current(prompt)) showTerminalStatus(' 已取消关联，设备保持待识别');
         closePrompt();
       },
       confirm(prompt) {

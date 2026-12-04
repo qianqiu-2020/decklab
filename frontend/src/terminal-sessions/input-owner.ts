@@ -41,7 +41,7 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
   }
 
   function createMode(options: InputModeOptions) {
-    const {byId: $} = browser.DeckLabUI;
+    const {byId: $, showTerminalStatus} = browser.DeckLabUI;
 
     function renderMode(view: InputView) {
       if (!options.isCurrent(view)) return;
@@ -74,9 +74,9 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
       if (view.term) view.term.options.cursorBlink = !view.readonly;
       renderMode(view);
       if (changed) {
-        $('d-status').textContent = !owner ? '已恢复共享串口输入'
+        showTerminalStatus(!owner ? '已恢复共享串口输入'
           : owner.scope === 'board' ? '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
-          : owns(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看';
+          : owns(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看');
       }
     }
 
@@ -107,9 +107,8 @@ const deckLabTerminalInputOwner = (function (browser: Window) {
   }
 
   function create(options: Options) {
-    const {byId: $, fetch} = browser.DeckLabUI;
+    const {byId: $, fetch, showTerminalStatus: notice} = browser.DeckLabUI;
     const button = $('b-input-owner') as HTMLButtonElement;
-    const notice = (text: string) => { $('d-status').textContent = text; };
     const post = (route: string, payload: object) => fetch('/api/' + route, {
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
     });

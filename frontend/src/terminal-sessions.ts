@@ -148,7 +148,7 @@ const deckLabTerminalSessions = (function (browser: Window) {
     DeckLabUI: {clientId: string};
   };
   const {h, render, Fragment, createRef} = global.preact;
-  const {byId: $, fetch} = global.DeckLabUI;
+  const {byId: $, fetch, showTerminalStatus} = global.DeckLabUI;
 
   function shared(kind: Session['kind']) { return kind === 'adb' || kind === 'ssh'; }
   function errorMessage(error: unknown) { return error instanceof Error ? error.message : String(error); }
@@ -266,7 +266,7 @@ const deckLabTerminalSessions = (function (browser: Window) {
       if (!reopen && sid === options.current()?.sid) { focus(); return; }
       const session = find(sid);
       const view = options.createView(key, sid);
-      $('d-status').textContent = '';
+      showTerminalStatus('');
       options.resize();
       options.renderTabs();
       void refresh();
@@ -334,7 +334,7 @@ const deckLabTerminalSessions = (function (browser: Window) {
       renderedLegacy.set(view, snapshot);
       view.archiveSearchQuery = query;
       options.write(view, snapshot.payload);
-      $('d-status').textContent = snapshot.status;
+      showTerminalStatus(snapshot.status);
     }
 
     function read(view: ArchiveView, session: Session) {
@@ -526,7 +526,7 @@ const deckLabTerminalSessions = (function (browser: Window) {
       connecting.set(connectionId, attempt);
       view.connecting = true;
       options.refreshTabs();
-      $('d-status').textContent = ' 正在建立 SSH 会话…';
+      showTerminalStatus(' 正在建立 SSH 会话…');
       try {
         const request = options.run(view, credentials);
         credentials = undefined;
@@ -544,8 +544,8 @@ const deckLabTerminalSessions = (function (browser: Window) {
         const sessions = options.sessions();
         if (!sessions.some(session => session.sid === result.sid)) sessions.push({sid:result.sid, kind:'ssh', ip:result.ip});
         options.open(result.sid);
-        $('d-status').textContent = ' 已连接 ' + (result.ip || '') + (result.ssh_credentials_saved
-          ? ' · SSH 账号已保存' : result.ssh_credentials_note ? ' · ' + result.ssh_credentials_note : '');
+        showTerminalStatus(' 已连接 ' + (result.ip || '') + (result.ssh_credentials_saved
+          ? ' · SSH 账号已保存' : result.ssh_credentials_note ? ' · ' + result.ssh_credentials_note : ''));
         options.poll();
       } catch (cause) {
         view = attempt.view;
@@ -640,7 +640,7 @@ const deckLabTerminalSessions = (function (browser: Window) {
   function create(options: Options) {
     const takenOver = new Set<string>();
     const pendingControl = new Set<string>();
-    const takeoverNotices = new WeakMap<View, string>();
+    const takeoverNotices = new WeakMap<View, () => boolean>();
     const controls = sessionControlsHost();
     let closing = false;
 
@@ -684,7 +684,7 @@ const deckLabTerminalSessions = (function (browser: Window) {
       current.sessionsSeq++;
       options.setSessions(options.sessions().filter(session => !closed.has(session.sid)));
       if (closed.has(current.sid)) options.open('serial'); else renderTabs();
-      if (failures.length) $('d-status').textContent = '未能关闭 ' + failures.length + ' 个会话 · ' + failures[0];
+      if (failures.length) showTerminalStatus('未能关闭 ' + failures.length + ' 个会话 · ' + failures[0]);
     }
 
     function SessionTab({view, session}: {view: View; session: Session}) {
@@ -744,10 +744,7 @@ const deckLabTerminalSessions = (function (browser: Window) {
     function renderControls(view: View) {
       const notice = takeoverNotices.get(view);
       if (view.readonly && notice) {
-        const status = $('d-status');
-        if (status.textContent === notice || status.textContent === global.DeckLabI18n?.translate(notice)) {
-          status.textContent = '';
-        }
+        if (notice()) showTerminalStatus('');
         takeoverNotices.delete(view);
       }
       const serial = view.sid === 'serial' && view.inputOwner?.scope !== 'board' ? view.inputOwner : null;
@@ -801,11 +798,10 @@ const deckLabTerminalSessions = (function (browser: Window) {
         options.resize();
         if (!view.readonly) {
           const notice = (view.kind === 'adb' ? '已接管 ADB 输入' : '已接管 SSH 输入') + '，输入和输出继续记录';
-          $('d-status').textContent = notice;
-          takeoverNotices.set(view, notice);
+          takeoverNotices.set(view, showTerminalStatus(notice));
         }
       } catch (error) {
-        if (controlCurrent(view, identity)) $('d-status').textContent = ' 介入失败：' + errorMessage(error);
+        if (controlCurrent(view, identity)) showTerminalStatus(' 介入失败：' + errorMessage(error));
       } finally {
         finishControl(view, identity);
       }
@@ -828,9 +824,9 @@ const deckLabTerminalSessions = (function (browser: Window) {
         options.updateState(view, receipt);
         renderTabs();
         const controller = receipt.terminal_state?.controller;
-        $('d-status').textContent = controller ? '已交还输入控制权 · ' + controllerName(controller) : '已释放终端控制权';
+        showTerminalStatus(controller ? '已交还输入控制权 · ' + controllerName(controller) : '已释放终端控制权');
       } catch (error) {
-        if (controlCurrent(view, identity)) $('d-status').textContent = errorMessage(error);
+        if (controlCurrent(view, identity)) showTerminalStatus(errorMessage(error));
       } finally {
         finishControl(view, identity);
       }

@@ -101,7 +101,7 @@ const deckLabProbeSettings = (function (browser: Window) {
       const view = options.current();
       const connectionId = view?.connectionId;
       if (!view || !connectionId || !options.currentConnection(view, connectionId)) {
-        ui.byId('d-status').textContent = ' 当前连接不可用，请刷新设备列表后重试';
+        ui.showTerminalStatus(' 当前连接不可用，请刷新设备列表后重试');
         return;
       }
       const state: Editor = {view, connectionId, target:options.portLabel(view.key),

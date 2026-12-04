@@ -7,6 +7,7 @@ interface Window {
     formatBytes(bytes: number | null | undefined): string;
     age(timestamp?: number | null): string;
     copyText(text: string, silent?: boolean, container?: HTMLElement | null): boolean;
+    showTerminalStatus(content: string | import('preact').VNode, host?: HTMLElement): () => boolean;
     clientId: string;
     loadMarkdown?: () => Promise<boolean>;
   };

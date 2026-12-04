@@ -487,7 +487,7 @@ const deckLabProbeSettings = (function (browser) {
             const view = options.current();
             const connectionId = view?.connectionId;
             if (!view || !connectionId || !options.currentConnection(view, connectionId)) {
-                ui.byId('d-status').textContent = ' 当前连接不可用，请刷新设备列表后重试';
+                ui.showTerminalStatus(' 当前连接不可用，请刷新设备列表后重试');
                 return;
             }
             const state = { view, connectionId, target: options.portLabel(view.key),
@@ -596,7 +596,7 @@ const deckLabIdentityAssociation = (function (browser) {
     }
     function create(options) {
         const dialog = ui.byId('identity-association-dialog');
-        const status = ui.byId('d-status');
+        const { showTerminalStatus } = ui;
         let active = null;
         let request = null;
         // Older installed shells include the same dialog fields as static HTML.
@@ -634,7 +634,7 @@ const deckLabIdentityAssociation = (function (browser) {
             draw(prompt);
             dialog.showModal();
             ui.byId('ia-cancel').focus();
-            status.textContent = ' 请核实后确认关联已有档案';
+            showTerminalStatus(' 请核实后确认关联已有档案');
             return true;
         }
         async function identify(view, proof) {
@@ -644,7 +644,7 @@ const deckLabIdentityAssociation = (function (browser) {
             request = selection;
             const live = () => request === selection && options.currentConnection(selection.view, selection.connectionId);
             const label = proof ? '确认关联并重新识别' : '识别设备';
-            status.textContent = ' ' + label + '…（要往板子控制台打字，最多可能等一两分钟）';
+            showTerminalStatus(' ' + label + '…（要往板子控制台打字，最多可能等一两分钟）');
             try {
                 const receipt = await options.run(view, proof);
                 if (!live())
@@ -652,18 +652,18 @@ const deckLabIdentityAssociation = (function (browser) {
                 if (selection.promotedSerial && (receipt?.serial !== selection.promotedSerial || receipt.device_key !== selection.view.key))
                     return;
                 if (!receipt?.ok) {
-                    status.textContent = ' 失败：' + (receipt?.error || '');
+                    showTerminalStatus(' 失败：' + (receipt?.error || ''));
                     return;
                 }
                 if (receipt.serial !== undefined || receipt.ips !== undefined) {
                     if (receipt.device_key)
                         options.adopt(selection.view, receipt.device_key, receipt.serial);
                     options.showInfo(receipt);
-                    status.textContent = receipt.identified === false
-                        ? ' 探测完成；尚未绑定设备身份，终端和 AI 共享可继续使用' : ' 识别完成';
+                    showTerminalStatus(receipt.identified === false
+                        ? ' 探测完成；尚未绑定设备身份，终端和 AI 共享可继续使用' : ' 识别完成');
                 }
                 else {
-                    status.textContent = ' 完成：ssh d=' + (receipt.sshd || '?');
+                    showTerminalStatus(' 完成：ssh d=' + (receipt.sshd || '?'));
                 }
                 options.refreshDevices();
             }
@@ -676,7 +676,7 @@ const deckLabIdentityAssociation = (function (browser) {
                 if (!proof && failure?.result?.code === 'identity-confirmation-required'
                     && open(selection, failure.result.identity_confirmation))
                     return;
-                status.textContent = ' 请求失败：' + (failure?.message || String(error));
+                showTerminalStatus(' 请求失败：' + (failure?.message || String(error)));
             }
             finally {
                 if (request === selection)
@@ -688,7 +688,7 @@ const deckLabIdentityAssociation = (function (browser) {
                 if (active !== prompt)
                     return;
                 if (current(prompt))
-                    status.textContent = ' 已取消关联，设备保持待识别';
+                    showTerminalStatus(' 已取消关联，设备保持待识别');
                 closePrompt();
             },
             confirm(prompt) {
@@ -750,7 +750,7 @@ const deckLabIdentityAssociation = (function (browser) {
 /* The existing device heading and menu are shared with discovery and translation. */
 const deckLabBoardActions = (function (browser) {
     'use strict';
-    const { byId, fetch } = browser.DeckLabUI;
+    const { byId, fetch, showTerminalStatus } = browser.DeckLabUI;
     const { h, render, Fragment } = browser.preact;
     const translate = (text) => browser.DeckLabI18n?.translate(text) ?? text;
     const describe = (error) => error instanceof Error ? error.message : String(error);
@@ -820,7 +820,7 @@ const deckLabBoardActions = (function (browser) {
         return { setInfoAvailable(visible) { panel.hidden = info.disabled = !visible; } };
     }
     function bind(options) {
-        const status = byId('d-status'), hint = byId('d-hint');
+        const hint = byId('d-hint');
         const identityHost = mountSlot('terminal-board-identity', 'd-name', 'd-dev', 'd-key');
         const switchHost = mountSlot('terminal-board-switch', 'b-switch');
         const reconnectHost = mountSlot('terminal-board-reconnect', 'b-rescue');
@@ -880,7 +880,7 @@ const deckLabBoardActions = (function (browser) {
                     && !!board && board.serial === serial && board.connection_id === connectionId && (action !== 'switch-mode' || board.alive);
             };
             if (!matches()) {
-                status.textContent = changed;
+                showTerminalStatus(changed);
                 return;
             }
             return { view, key, serial, connectionId, lock, matches };
@@ -907,7 +907,7 @@ const deckLabBoardActions = (function (browser) {
                 if (!target.matches())
                     return;
                 if (!result.ok) {
-                    status.textContent = ' 改名失败：' + (result.error || '');
+                    showTerminalStatus(' 改名失败：' + (result.error || ''));
                     return;
                 }
                 if (!serial && !result.serial && result.label) {
@@ -927,7 +927,7 @@ const deckLabBoardActions = (function (browser) {
             }
             catch (error) {
                 if (target.matches())
-                    status.textContent = ' 改名失败：' + describe(error);
+                    showTerminalStatus(' 改名失败：' + describe(error));
             }
             finally {
                 pending.delete(lock);
@@ -944,19 +944,18 @@ const deckLabBoardActions = (function (browser) {
                 return;
             pending.add(lock);
             paint();
-            status.textContent = ' 正在解除串口和刷机关联…';
-            const waiting = status.firstChild;
+            const waiting = showTerminalStatus(' 正在解除串口和刷机关联…');
             try {
                 const result = await post('/api/switch-mode', { key, serial, connection_id: connectionId, actor: 'web' });
                 if (!options.isCurrent(view))
                     return;
                 if (!result.ok || !result.device_key) {
                     if (target.matches())
-                        status.textContent = ' 进入换板模式失败：' + (result.error || '');
+                        showTerminalStatus(' 进入换板模式失败：' + (result.error || ''));
                     return;
                 }
                 if (result.old_serial && result.old_serial !== serial) {
-                    status.textContent = changed;
+                    showTerminalStatus(changed);
                     options.refreshDevices();
                     return;
                 }
@@ -974,19 +973,19 @@ const deckLabBoardActions = (function (browser) {
                     return;
                 }
                 if (options.current()?.key === result.device_key) {
-                    status.textContent = ' 串口和刷机关联已解除。接好新板后可绑定控制槽位，或启动到登录提示后自动识别';
+                    showTerminalStatus(' 串口和刷机关联已解除。接好新板后可绑定控制槽位，或启动到登录提示后自动识别');
                 }
                 options.refreshDevices();
             }
             catch (error) {
                 if (target.matches())
-                    status.textContent = ' 进入换板模式失败：' + describe(error);
+                    showTerminalStatus(' 进入换板模式失败：' + describe(error));
             }
             finally {
                 pending.delete(lock);
                 paint();
-                if (options.isCurrent(view) && status.firstChild === waiting)
-                    status.textContent = changed;
+                if (options.isCurrent(view) && waiting())
+                    showTerminalStatus(changed);
             }
         }
         async function rescueSerial() {
@@ -997,8 +996,7 @@ const deckLabBoardActions = (function (browser) {
             const { view, key, serial, connectionId, lock } = target;
             pending.add(lock);
             paint();
-            status.textContent = ' 正在重新连接串口（USB 软拔插）…';
-            const waiting = status.firstChild;
+            const waiting = showTerminalStatus(' 正在重新连接串口（USB 软拔插）…');
             const requestId = Array.from(browser.crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
             try {
                 let reply;
@@ -1031,16 +1029,15 @@ const deckLabBoardActions = (function (browser) {
                 if (!result) {
                     const reference = task ? translate('任务编号') + ' ' + task.id : translate('请求编号') + ' ' + requestId;
                     const detail = task?.result?.note || task?.error;
-                    status.textContent = ' ' + [translate('结果未知'), reference, detail, translate('请先查看原任务并确认恢复。')]
-                        .filter(Boolean).join(' · ');
+                    showTerminalStatus(' ' + [translate('结果未知'), reference, detail, translate('请先查看原任务并确认恢复。')]
+                        .filter(Boolean).join(' · '));
                     hint.hidden = true;
                     return;
                 }
                 const detail = result.note || result.error;
                 const message = task?.state === 'cancelled' ? '已取消'
                     : result.ok && result.recovered ? '采集已恢复' : result.ok ? '步骤完成，尚未确认采集恢复' : '自愈失败';
-                status.textContent = ' ' + translate(message)
-                    + (detail ? '：' + detail : '');
+                showTerminalStatus(' ' + translate(message) + (detail ? '：' + detail : ''));
                 hint.hidden = !result.hint;
                 if (result.hint)
                     hint.textContent = result.hint;
@@ -1049,10 +1046,8 @@ const deckLabBoardActions = (function (browser) {
                 options.refreshDevices();
                 pending.delete(lock);
                 paint();
-                if (options.isCurrent(view)) {
-                    if (status.firstChild === waiting)
-                        status.textContent = changed;
-                }
+                if (options.isCurrent(view) && waiting())
+                    showTerminalStatus(changed);
             }
         }
         paint();

@@ -30,7 +30,7 @@ const deckLabBoardActions = (function (browser: Window) {
     id: string; kind: string; request_id: string; state: string; outcome?: string; result?: Receipt; error?: string;
   }
   interface RescueReply extends Receipt {task?: RescueTask}
-  const {byId, fetch} = browser.DeckLabUI;
+  const {byId, fetch, showTerminalStatus} = browser.DeckLabUI;
   const {h, render, Fragment} = browser.preact;
   const translate = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
   const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -104,7 +104,7 @@ const deckLabBoardActions = (function (browser: Window) {
   }
 
   function bind(options: Options) {
-    const status = byId('d-status'), hint = byId('d-hint');
+    const hint = byId('d-hint');
     const identityHost = mountSlot('terminal-board-identity', 'd-name', 'd-dev', 'd-key');
     const switchHost = mountSlot('terminal-board-switch', 'b-switch');
     const reconnectHost = mountSlot('terminal-board-reconnect', 'b-rescue');
@@ -168,7 +168,7 @@ const deckLabBoardActions = (function (browser: Window) {
         return options.isCurrent(view) && view.key === key && view.serial === serial && view.connectionId === connectionId
           && !!board && board.serial === serial && board.connection_id === connectionId && (action !== 'switch-mode' || board.alive);
       };
-      if (!matches()) { status.textContent = changed; return; }
+      if (!matches()) { showTerminalStatus(changed); return; }
       return {view, key, serial, connectionId, lock, matches};
     }
 
@@ -191,7 +191,7 @@ const deckLabBoardActions = (function (browser: Window) {
       try {
         const result = await post('/api/label', {key, serial, connection_id:connectionId, label});
         if (!target.matches()) return;
-        if (!result.ok) { status.textContent = ' 改名失败：' + (result.error || ''); return; }
+        if (!result.ok) { showTerminalStatus(' 改名失败：' + (result.error || '')); return; }
         if (!serial && !result.serial && result.label) {
           const board = options.board(key);
           if (!board) return;
@@ -204,7 +204,7 @@ const deckLabBoardActions = (function (browser: Window) {
         }
         options.refreshDevices();
       } catch (error) {
-        if (target.matches()) status.textContent = ' 改名失败：' + describe(error);
+        if (target.matches()) showTerminalStatus(' 改名失败：' + describe(error));
       } finally {
         pending.delete(lock);
         paint();
@@ -219,17 +219,16 @@ const deckLabBoardActions = (function (browser: Window) {
       if (!browser.confirm(question + '\n' + (heading?.label || options.board(key)?.label || key) + ' · SN ' + serial) || !target.matches()) return;
       pending.add(lock);
       paint();
-      status.textContent = ' 正在解除串口和刷机关联…';
-      const waiting = status.firstChild;
+      const waiting = showTerminalStatus(' 正在解除串口和刷机关联…');
       try {
         const result = await post('/api/switch-mode', {key, serial, connection_id:connectionId, actor:'web'});
         if (!options.isCurrent(view)) return;
         if (!result.ok || !result.device_key) {
-          if (target.matches()) status.textContent = ' 进入换板模式失败：' + (result.error || '');
+          if (target.matches()) showTerminalStatus(' 进入换板模式失败：' + (result.error || ''));
           return;
         }
         if (result.old_serial && result.old_serial !== serial) {
-          status.textContent = changed;
+          showTerminalStatus(changed);
           options.refreshDevices();
           return;
         }
@@ -245,15 +244,15 @@ const deckLabBoardActions = (function (browser: Window) {
           return;
         }
         if (options.current()?.key === result.device_key) {
-          status.textContent = ' 串口和刷机关联已解除。接好新板后可绑定控制槽位，或启动到登录提示后自动识别';
+          showTerminalStatus(' 串口和刷机关联已解除。接好新板后可绑定控制槽位，或启动到登录提示后自动识别');
         }
         options.refreshDevices();
       } catch (error) {
-        if (target.matches()) status.textContent = ' 进入换板模式失败：' + describe(error);
+        if (target.matches()) showTerminalStatus(' 进入换板模式失败：' + describe(error));
       } finally {
         pending.delete(lock);
         paint();
-        if (options.isCurrent(view) && status.firstChild === waiting) status.textContent = changed;
+        if (options.isCurrent(view) && waiting()) showTerminalStatus(changed);
       }
     }
 
@@ -264,8 +263,7 @@ const deckLabBoardActions = (function (browser: Window) {
       const {view, key, serial, connectionId, lock} = target;
       pending.add(lock);
       paint();
-      status.textContent = ' 正在重新连接串口（USB 软拔插）…';
-      const waiting = status.firstChild;
+      const waiting = showTerminalStatus(' 正在重新连接串口（USB 软拔插）…');
       const requestId = Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
         value => value.toString(16).padStart(2, '0')).join('');
       try {
@@ -297,25 +295,22 @@ const deckLabBoardActions = (function (browser: Window) {
         if (!result) {
           const reference = task ? translate('任务编号') + ' ' + task.id : translate('请求编号') + ' ' + requestId;
           const detail = task?.result?.note || task?.error;
-          status.textContent = ' ' + [translate('结果未知'), reference, detail, translate('请先查看原任务并确认恢复。')]
-            .filter(Boolean).join(' · ');
+          showTerminalStatus(' ' + [translate('结果未知'), reference, detail, translate('请先查看原任务并确认恢复。')]
+            .filter(Boolean).join(' · '));
           hint.hidden = true;
           return;
         }
         const detail = result.note || result.error;
         const message = task?.state === 'cancelled' ? '已取消'
           : result.ok && result.recovered ? '采集已恢复' : result.ok ? '步骤完成，尚未确认采集恢复' : '自愈失败';
-        status.textContent = ' ' + translate(message)
-          + (detail ? '：' + detail : '');
+        showTerminalStatus(' ' + translate(message) + (detail ? '：' + detail : ''));
         hint.hidden = !result.hint;
         if (result.hint) hint.textContent = result.hint;
       } finally {
         options.refreshDevices();
         pending.delete(lock);
         paint();
-        if (options.isCurrent(view)) {
-          if (status.firstChild === waiting) status.textContent = changed;
-        }
+        if (options.isCurrent(view) && waiting()) showTerminalStatus(changed);
       }
     }
     paint();

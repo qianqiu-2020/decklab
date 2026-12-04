@@ -247,6 +247,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
     DeckLabTerminalComposer: {mount(host: HTMLElement, send: (text: string) => void): Composer};
   };
   const {h, render: mount, Fragment} = global.preact;
+  const {showTerminalStatus} = global.DeckLabUI;
 
   function TerminalSurface({attach}: {attach(host: HTMLDivElement | null): void}) {
     // Preact owns the session mount. xterm exclusively owns children attached through the ref.
@@ -577,12 +578,12 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
         resetProgress(ctx);
         ctx.renderBusy = false; drainRenderQueue(ctx);
       });
-      $('d-status').textContent = ' 正在从采集缓冲完整重绘…';
+      showTerminalStatus(' 正在从采集缓冲完整重绘…');
       if (ctx.kind === 'log') {
         var archived = options.session(ctx.sid);
         if (archived && archived.payload) {
           writeTerminalPayload(ctx, archived.payload);
-          $('d-status').textContent = archived.status || ' 只读归档已重绘';
+          showTerminalStatus(archived.status || ' 只读归档已重绘');
         }
         return;
       }
@@ -721,7 +722,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
         setInputMode(ctx);
         if (controlChanged && options.onControlChange) options.onControlChange(ctx);
       }
-      if (state.error) $('d-status').textContent = ' 终端状态不可用：' + state.error;
+      if (state.error) showTerminalStatus(' 终端状态不可用：' + state.error);
     }
 
     function rememberLayout() {
@@ -1250,7 +1251,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
         })
         .catch(function (e: unknown) {
           if (!isCurrent(ctx) || readSeq !== ctx.readSeq || (e instanceof Error && e.name === 'AbortError')) return;
-          $('d-status').textContent = ' 读取失败：' + (e instanceof Error ? e.message : String(e));
+          showTerminalStatus(' 读取失败：' + (e instanceof Error ? e.message : String(e)));
         })
         .finally(function () {
           if (!isCurrent(ctx) || readSeq !== ctx.readSeq) return;
@@ -1272,7 +1273,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
         .then(function (d: SendReceipt) {
           if (!isCurrent(ctx)) return;
           if (!d.ok) {
-            $('d-status').textContent = ' 写入失败：' + (d.error || '');
+            showTerminalStatus(' 写入失败：' + (d.error || ''));
             if (d.code === 'session-controlled') {
               if (typeof d.terminal_state?.control_revision === 'number') {
                 updateTerminalState(ctx, {...d, terminal_writable:false});
@@ -1285,7 +1286,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
           else if (/[\r\n]/.test(item.data)) options.loadCommands();
         })
         .catch(function (e: unknown) {
-          if (isCurrent(ctx)) $('d-status').textContent = ' 写入失败：' + (e instanceof Error ? e.message : String(e));
+          if (isCurrent(ctx)) showTerminalStatus(' 写入失败：' + (e instanceof Error ? e.message : String(e)));
         }).finally(function () {
           ctx.inputSending = false;
           if (!isCurrent(ctx)) return;
@@ -1304,7 +1305,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
       ctx = ctx || view;
       if (!isCurrent(ctx)) return;
       if (ctx.readonly) {
-        $('d-status').textContent = ctx.kind === 'log' ? ' 当前是只读归档日志' : ' 当前会话由另一客户端控制，可介入后输入';
+        showTerminalStatus(ctx.kind === 'log' ? ' 当前是只读归档日志' : ' 当前会话由另一客户端控制，可介入后输入');
         return;
       }
       if (!paste && ctx.screenManaged && ctx.sid === 'serial' && !ctx.serialConfigured

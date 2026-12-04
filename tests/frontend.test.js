@@ -395,7 +395,7 @@ function harness(options = {}) {
   const timer = delay => [...timers.entries()].find(([, t]) => t.delay === delay);
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
-    clientId: sandbox.DeckLabUI.clientId, transfer: sandbox.DeckLabFileTransfer,
+    clientId: sandbox.DeckLabUI.clientId, showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent, bootCompare: sandbox.DeckLabBootCompare, taskOptions, flashCalls };
 }
 
@@ -418,6 +418,20 @@ function chooseSSH(h, sid = 'ssh1') {
 
 const tests = [];
 function test(name, fn) { tests.push([name, fn]); }
+
+test('a terminal notice with the same text still replaces the previous operation notice', () => {
+  const h = harness(), host = h.get('d-status');
+  const first = h.showTerminalStatus('正在读取日志…');
+  assert.equal(first(), true);
+  const node = host.firstChild;
+  const second = h.showTerminalStatus('正在读取日志…');
+  assert.equal(host.firstChild, node, 'the browser text node stays mounted');
+  assert.equal(first(), false, 'the previous operation cannot clear the current notice');
+  assert.equal(second(), true);
+  h.showTerminalStatus('');
+  assert.equal(host.firstChild, null);
+  assert.equal(second(), false);
+});
 
 test('assistant timeline retains each turn and its trace while streaming and loading earlier messages', async () => {
   const h = await setup({agent:true});
@@ -1219,7 +1233,7 @@ test('typing is ordered; unsent input and late send errors are discarded on swit
   assert.deepEqual(h.sends().map(r => r.body.data), ['1']);
   h.sends()[0].resolve({ ok: true }); await drain();
   assert.deepEqual(h.sends().map(r => r.body.data), ['1', '23']);
-  h.select('B'); h.get('d-status').textContent = 'B status';
+  h.select('B'); h.showTerminalStatus('B status');
   h.sends()[1].reject(new Error('old failure')); await drain();
   old.data('stale'); await drain();
   assert.equal(h.sends().length, 2);
@@ -1506,7 +1520,7 @@ test('ADB status offers one authorized retry for the failed task on the current 
     const h = await sshCredentialFixture();
     h.take('/api/access').resolve({board_recovery_authorized:authorized});
     await drain();
-    const buttons = () => h.get('d-status').children[0]?.children.filter(child => child.tagName === 'button') || [];
+    const buttons = () => h.get('d-status').children[0]?.children?.filter(child => child.tagName === 'button') || [];
     h.get('d-tabs').children.find(button => button.textContent === 'ADB').click();
     h.take('/api/task-start').resolve({task:failed});
     await drain();
@@ -1530,6 +1544,11 @@ test('ADB status offers one authorized retry for the failed task on the current 
     recover.click();
     assert.equal(h.requests.length, afterRetry, 'the removed retry button is inert even on the same connection');
     const stale = buttons()[0];
+    h.showTerminalStatus('正在查看任务记录');
+    assert.equal(h.get('d-status').textContent, '正在查看任务记录');
+    assert.equal(buttons().length, 0);
+    stale.click();
+    assert.equal(h.requests.length, afterRetry, 'a plain notice invalidates removed task controls');
     h.select('B');
     const requests = h.requests.length;
     stale.click(); recover.click();
@@ -1984,7 +2003,7 @@ test('a switch receipt follows the exact pending attachment when discovery has a
 
 test('late read failure cannot replace the new view status', async () => {
   const h = await setup(); h.select('A'); const oldRead = h.take('/api/session');
-  h.select('B'); h.get('d-status').textContent = 'B status';
+  h.select('B'); h.showTerminalStatus('B status');
   oldRead.reject(new Error('old network failure')); await drain();
   assert.equal(h.get('d-status').textContent, 'B status');
 });
@@ -2257,7 +2276,7 @@ test('right-click paste reuses bracketed paste and never changes the layout stat
   const h = await setup({clipboard:{readText:() => Promise.resolve('a\n  b')}});
   const term = h.select('A');
   term.bracketedPaste = true;
-  h.get('d-status').textContent = 'existing status';
+  h.showTerminalStatus('existing status');
   const gesture = {button:2, preventDefault(){this.prevented=true;}, stopImmediatePropagation(){this.stopped=true;}};
   h.get('d-term').emit('mousedown', gesture);
   assert.ok(gesture.prevented && gesture.stopped);
@@ -3976,7 +3995,7 @@ test('controlled ADB labels the browser and hands the same session back to its A
   h.take('/api/session-takeover').resolve({ok:true,sid,terminal_writable:true,terminal_state:{...state,control_revision:4}});
   await drain();
   assert.match(h.get('d-status').textContent,/已接管 ADB 输入/);
-  h.get('d-status').textContent = '正在查看任务记录';
+  h.showTerminalStatus('正在查看任务记录');
   h.streams.at(-1).emit({...readResponse('A','',0,sid),terminal_writable:false,
     terminal_state:{...state,control_revision:5,controller:{actor,client_id:''}}});
   assert.equal(h.get('d-in').disabled,true);
@@ -4109,7 +4128,7 @@ test('late serial resize failure cannot undo success or overwrite a newer action
     stream.emit({...readResponse('A','root@board:~# ',14),terminal_state:state});
     terminal.flush(); await drain(); h.get('b-serial-size').click();
     const request=h.take('/api/session-resize');
-    if(newerNotice) h.get('d-status').textContent=newerNotice;
+    if (newerNotice) h.showTerminalStatus(newerNotice);
     stream.emit({...readResponse('A','',30),terminal_state:{...state,serial_configured:true,
       geometry:{cols:140,rows:42},revision:2}});
     await drain();
@@ -4135,7 +4154,7 @@ test('completed serial size sync preserves unrelated failures and verifies the r
     geometry:{cols:100,rows:30},revision:2}});
   await drain();
   assert.equal(h.get('d-size-status').textContent,waiting,'a different grid does not satisfy the request');
-  h.get('d-status').textContent=' 写入失败：实际串口输入失败';
+  h.showTerminalStatus(' 写入失败：实际串口输入失败');
   stream.emit({...readResponse('A','',30),terminal_state:{...state,serial_configured:true,
     geometry:{cols:140,rows:42},revision:3}});
   await drain();

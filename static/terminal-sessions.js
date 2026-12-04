@@ -4,7 +4,7 @@ const deckLabTerminalSessions = (function (browser) {
     'use strict';
     const global = browser;
     const { h, render, Fragment, createRef } = global.preact;
-    const { byId: $, fetch } = global.DeckLabUI;
+    const { byId: $, fetch, showTerminalStatus } = global.DeckLabUI;
     function shared(kind) { return kind === 'adb' || kind === 'ssh'; }
     function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
     function owns(controller) {
@@ -120,7 +120,7 @@ const deckLabTerminalSessions = (function (browser) {
             }
             const session = find(sid);
             const view = options.createView(key, sid);
-            $('d-status').textContent = '';
+            showTerminalStatus('');
             options.resize();
             options.renderTabs();
             void refresh();
@@ -192,7 +192,7 @@ const deckLabTerminalSessions = (function (browser) {
             renderedLegacy.set(view, snapshot);
             view.archiveSearchQuery = query;
             options.write(view, snapshot.payload);
-            $('d-status').textContent = snapshot.status;
+            showTerminalStatus(snapshot.status);
         }
         function read(view, session) {
             const source = session.archive;
@@ -350,7 +350,7 @@ const deckLabTerminalSessions = (function (browser) {
             connecting.set(connectionId, attempt);
             view.connecting = true;
             options.refreshTabs();
-            $('d-status').textContent = ' 正在建立 SSH 会话…';
+            showTerminalStatus(' 正在建立 SSH 会话…');
             try {
                 const request = options.run(view, credentials);
                 credentials = undefined;
@@ -373,8 +373,8 @@ const deckLabTerminalSessions = (function (browser) {
                 if (!sessions.some(session => session.sid === result.sid))
                     sessions.push({ sid: result.sid, kind: 'ssh', ip: result.ip });
                 options.open(result.sid);
-                $('d-status').textContent = ' 已连接 ' + (result.ip || '') + (result.ssh_credentials_saved
-                    ? ' · SSH 账号已保存' : result.ssh_credentials_note ? ' · ' + result.ssh_credentials_note : '');
+                showTerminalStatus(' 已连接 ' + (result.ip || '') + (result.ssh_credentials_saved
+                    ? ' · SSH 账号已保存' : result.ssh_credentials_note ? ' · ' + result.ssh_credentials_note : ''));
                 options.poll();
             }
             catch (cause) {
@@ -538,7 +538,7 @@ const deckLabTerminalSessions = (function (browser) {
             else
                 renderTabs();
             if (failures.length)
-                $('d-status').textContent = '未能关闭 ' + failures.length + ' 个会话 · ' + failures[0];
+                showTerminalStatus('未能关闭 ' + failures.length + ' 个会话 · ' + failures[0]);
         }
         function SessionTab({ view, session }) {
             const active = session.sid === view.sid;
@@ -591,10 +591,8 @@ const deckLabTerminalSessions = (function (browser) {
         function renderControls(view) {
             const notice = takeoverNotices.get(view);
             if (view.readonly && notice) {
-                const status = $('d-status');
-                if (status.textContent === notice || status.textContent === global.DeckLabI18n?.translate(notice)) {
-                    status.textContent = '';
-                }
+                if (notice())
+                    showTerminalStatus('');
                 takeoverNotices.delete(view);
             }
             const serial = view.sid === 'serial' && view.inputOwner?.scope !== 'board' ? view.inputOwner : null;
@@ -655,13 +653,12 @@ const deckLabTerminalSessions = (function (browser) {
                 options.resize();
                 if (!view.readonly) {
                     const notice = (view.kind === 'adb' ? '已接管 ADB 输入' : '已接管 SSH 输入') + '，输入和输出继续记录';
-                    $('d-status').textContent = notice;
-                    takeoverNotices.set(view, notice);
+                    takeoverNotices.set(view, showTerminalStatus(notice));
                 }
             }
             catch (error) {
                 if (controlCurrent(view, identity))
-                    $('d-status').textContent = ' 介入失败：' + errorMessage(error);
+                    showTerminalStatus(' 介入失败：' + errorMessage(error));
             }
             finally {
                 finishControl(view, identity);
@@ -687,11 +684,11 @@ const deckLabTerminalSessions = (function (browser) {
                 options.updateState(view, receipt);
                 renderTabs();
                 const controller = receipt.terminal_state?.controller;
-                $('d-status').textContent = controller ? '已交还输入控制权 · ' + controllerName(controller) : '已释放终端控制权';
+                showTerminalStatus(controller ? '已交还输入控制权 · ' + controllerName(controller) : '已释放终端控制权');
             }
             catch (error) {
                 if (controlCurrent(view, identity))
-                    $('d-status').textContent = errorMessage(error);
+                    showTerminalStatus(errorMessage(error));
             }
             finally {
                 finishControl(view, identity);
@@ -714,7 +711,7 @@ const deckLabTerminalInputOwner = (function (browser) {
         return owner?.scope !== 'board' && owner?.actor === 'web' && owner.client_id === browser.DeckLabUI.clientId;
     }
     function createMode(options) {
-        const { byId: $ } = browser.DeckLabUI;
+        const { byId: $, showTerminalStatus } = browser.DeckLabUI;
         function renderMode(view) {
             if (!options.isCurrent(view))
                 return;
@@ -748,9 +745,9 @@ const deckLabTerminalInputOwner = (function (browser) {
                 view.term.options.cursorBlink = !view.readonly;
             renderMode(view);
             if (changed) {
-                $('d-status').textContent = !owner ? '已恢复共享串口输入'
+                showTerminalStatus(!owner ? '已恢复共享串口输入'
                     : owner.scope === 'board' ? '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
-                        : owns(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看';
+                        : owns(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看');
             }
         }
         function fromInventory(view, owner) {
@@ -775,9 +772,8 @@ const deckLabTerminalInputOwner = (function (browser) {
         return h(Fragment, null, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { id: 'input-owner-icon', href: '/static/icons.svg#i-' + (unlock ? 'lock-open' : 'lock') })), h('span', { id: 'input-owner-label' }, translate(label)));
     }
     function create(options) {
-        const { byId: $, fetch } = browser.DeckLabUI;
+        const { byId: $, fetch, showTerminalStatus: notice } = browser.DeckLabUI;
         const button = $('b-input-owner');
-        const notice = (text) => { $('d-status').textContent = text; };
         const post = (route, payload) => fetch('/api/' + route, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
         });
@@ -911,7 +907,7 @@ const deckLabTerminalActivity = (function (browser) {
     'use strict';
     const global = browser;
     const { h, render, Fragment } = global.preact;
-    const { byId: $, fetch } = global.DeckLabUI;
+    const { byId: $, fetch, showTerminalStatus } = global.DeckLabUI;
     function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
     const activityStates = new Map([['active', '已连接'], ['closed', '已关闭'], ['completed', '已完成'],
         ['interrupted', '已中断'], ['unknown', '结果未知']]);
@@ -1081,7 +1077,7 @@ const deckLabTerminalActivity = (function (browser) {
                             return logs.files.map(file => file.name);
                         },
                         openArchive: (file, label) => options.openArchive(view, file, label),
-                        fail: error => { $('d-status').textContent = '读取归档失败：' + errorMessage(error); }
+                        fail: error => { showTerminalStatus('读取归档失败：' + errorMessage(error)); }
                     } };
             }
             catch (error) {
@@ -1107,26 +1103,20 @@ const deckLabTerminalActivity = (function (browser) {
 const deckLabTerminalTaskStatus = (function (global) {
     'use strict';
     function mount(host) {
-        const { h, Fragment, render } = global.preact;
-        const container = (host.ownerDocument || global.document).createElement('span');
+        const { h } = global.preact;
+        const show = global.DeckLabUI.showTerminalStatus;
         return (message, details, recover) => {
             if (!details && !recover) {
-                render(null, container);
-                host.textContent = message;
+                show(message, host);
                 return;
             }
-            // Plain connection, archive and clipboard notices can still replace the whole status.
-            if (container.parentNode !== host) {
-                host.textContent = '';
-                host.appendChild(container);
-            }
             function action(key, label, callback) {
-                return h('button', { key, type: 'button', onClick: (event) => {
-                        if (container.parentNode === host && event.currentTarget?.parentNode === container)
+                return h('button', { key, type: 'button', onClick: () => {
+                        if (current())
                             callback();
                     } }, label);
             }
-            render(h(Fragment, null, message, details ? action('details', '任务详情', details) : null, recover ? action('recover', '重启 ADB 服务并重连', recover) : null), container);
+            const current = show(h('span', null, message, details ? action('details', '任务详情', details) : null, recover ? action('recover', '重启 ADB 服务并重连', recover) : null), host);
         };
     }
     const registered = { mount };

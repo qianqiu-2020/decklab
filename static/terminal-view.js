@@ -6,6 +6,7 @@ const deckLabTerminalView = (function (browser) {
     'use strict';
     const global = browser;
     const { h, render: mount, Fragment } = global.preact;
+    const { showTerminalStatus } = global.DeckLabUI;
     function TerminalSurface({ attach }) {
         // Preact owns the session mount. xterm exclusively owns children attached through the ref.
         return h('div', { class: 'terminal-session-surface', style: { width: '100%', height: '100%' }, ref: attach });
@@ -399,12 +400,12 @@ const deckLabTerminalView = (function (browser) {
                 ctx.renderBusy = false;
                 drainRenderQueue(ctx);
             });
-            $('d-status').textContent = ' 正在从采集缓冲完整重绘…';
+            showTerminalStatus(' 正在从采集缓冲完整重绘…');
             if (ctx.kind === 'log') {
                 var archived = options.session(ctx.sid);
                 if (archived && archived.payload) {
                     writeTerminalPayload(ctx, archived.payload);
-                    $('d-status').textContent = archived.status || ' 只读归档已重绘';
+                    showTerminalStatus(archived.status || ' 只读归档已重绘');
                 }
                 return;
             }
@@ -586,7 +587,7 @@ const deckLabTerminalView = (function (browser) {
                     options.onControlChange(ctx);
             }
             if (state.error)
-                $('d-status').textContent = ' 终端状态不可用：' + state.error;
+                showTerminalStatus(' 终端状态不可用：' + state.error);
         }
         function rememberLayout() {
             // Sidebar layouts clip this measured host in a separate scroll container.
@@ -1239,7 +1240,7 @@ const deckLabTerminalView = (function (browser) {
                 .catch(function (e) {
                 if (!isCurrent(ctx) || readSeq !== ctx.readSeq || (e instanceof Error && e.name === 'AbortError'))
                     return;
-                $('d-status').textContent = ' 读取失败：' + (e instanceof Error ? e.message : String(e));
+                showTerminalStatus(' 读取失败：' + (e instanceof Error ? e.message : String(e)));
             })
                 .finally(function () {
                 if (!isCurrent(ctx) || readSeq !== ctx.readSeq)
@@ -1264,7 +1265,7 @@ const deckLabTerminalView = (function (browser) {
                 if (!isCurrent(ctx))
                     return;
                 if (!d.ok) {
-                    $('d-status').textContent = ' 写入失败：' + (d.error || '');
+                    showTerminalStatus(' 写入失败：' + (d.error || ''));
                     if (d.code === 'session-controlled') {
                         if (typeof d.terminal_state?.control_revision === 'number') {
                             updateTerminalState(ctx, { ...d, terminal_writable: false });
@@ -1282,7 +1283,7 @@ const deckLabTerminalView = (function (browser) {
             })
                 .catch(function (e) {
                 if (isCurrent(ctx))
-                    $('d-status').textContent = ' 写入失败：' + (e instanceof Error ? e.message : String(e));
+                    showTerminalStatus(' 写入失败：' + (e instanceof Error ? e.message : String(e)));
             }).finally(function () {
                 ctx.inputSending = false;
                 if (!isCurrent(ctx))
@@ -1304,7 +1305,7 @@ const deckLabTerminalView = (function (browser) {
             if (!isCurrent(ctx))
                 return;
             if (ctx.readonly) {
-                $('d-status').textContent = ctx.kind === 'log' ? ' 当前是只读归档日志' : ' 当前会话由另一客户端控制，可介入后输入';
+                showTerminalStatus(ctx.kind === 'log' ? ' 当前是只读归档日志' : ' 当前会话由另一客户端控制，可介入后输入');
                 return;
             }
             if (!paste && ctx.screenManaged && ctx.sid === 'serial' && !ctx.serialConfigured
@@ -1377,7 +1378,7 @@ const deckLabTerminalClipboard = (function (browser) {
                 return;
             const selected = ctx.term.getSelection();
             if (!selected) {
-                $('d-status').textContent = ' 没有选中内容（鼠标拖选后重试）';
+                browser.DeckLabUI.showTerminalStatus(' 没有选中内容（鼠标拖选后重试）');
                 return;
             }
             options.copyText(selected, false);

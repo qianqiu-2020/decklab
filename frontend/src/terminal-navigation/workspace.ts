@@ -316,7 +316,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
       workspace.showDetail(true);
       options.clearTerminalSearch(false);
       boardHeading.show(view, board);
-      $('d-status').textContent = '';
+      browser.DeckLabUI.showTerminalStatus('');
       $('d-hint').hidden = true;
       if (archives.clearCatalog) archives.clearCatalog();
       else $('d-logs').textContent = '';

@@ -25,7 +25,7 @@ const deckLabTerminalActivity = (function (browser: Window) {
   interface View {gen: number; key: string; serial?: string; connectionId?: string}
   const global = browser as Window & {DeckLabTerminalSessions: object};
   const {h, render, Fragment} = global.preact;
-  const {byId: $, fetch} = global.DeckLabUI;
+  const {byId: $, fetch, showTerminalStatus} = global.DeckLabUI;
   function errorMessage(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
   const activityStates = new Map([['active','已连接'], ['closed','已关闭'], ['completed','已完成'],
@@ -218,7 +218,7 @@ const deckLabTerminalActivity = (function (browser: Window) {
             return logs.files.map(file => file.name);
           },
           openArchive:(file, label) => options.openArchive(view, file, label),
-          fail:error => { $('d-status').textContent = '读取归档失败：' + errorMessage(error); }
+          fail:error => { showTerminalStatus('读取归档失败：' + errorMessage(error)); }
         }};
       } catch (error) {
         if (request !== sequence || !current()) return;

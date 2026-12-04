@@ -56,7 +56,7 @@ const deckLabTerminalNavigation = (function (global: Window) {
 
   interface NavigationOptions {
     byId(id: 'terminal-search' | 'd-in'): HTMLInputElement;
-    byId(id: 'terminal-search-status' | 'd-command-nav' | 'command-nav-count' | 'd-commands' | 'd-command-history' | 'd-status' | 'command-history-heading' | 'command-nav-prev' | 'command-nav-next'): HTMLElement;
+    byId(id: 'terminal-search-status' | 'd-command-nav' | 'command-nav-count' | 'd-commands' | 'd-command-history' | 'command-history-heading' | 'command-nav-prev' | 'command-nav-next'): HTMLElement;
     getView(): NavigationView | null;
     isCurrent(view: NavigationView | null): view is NavigationView;
     navigationVisible(): boolean;
@@ -349,7 +349,7 @@ const deckLabTerminalNavigation = (function (global: Window) {
             const active = current(scope);
             if (!active) return;
             if (active.readonly) {
-              $('d-status').textContent = '当前会话只读；请切换可输入的终端会话，或先介入该会话';
+              global.DeckLabUI.showTerminalStatus('当前会话只读；请切换可输入的终端会话，或先介入该会话');
               return;
             }
             const input = $('d-in');

@@ -38,6 +38,15 @@
     return markdownRequest;
   }
   function byId(id: string) { return document.getElementById(id)!; }
+  const terminalNotices = new WeakMap<HTMLElement, object>();
+  function showTerminalStatus(content: string | import('preact').VNode, host = byId('d-status')) {
+    // A later notice can reuse the same text node and show the same message.
+    const notice = {};
+    terminalNotices.set(host, notice);
+    global.preact.render(content || null, host);
+    const child = host.firstChild;
+    return () => terminalNotices.get(host) === notice && host.firstChild === child;
+  }
   function formatBytes(n: number | null | undefined) {
     if (n == null) return '—';
     var units = ['B', 'KB', 'MB', 'GB'], index = 0;
@@ -74,7 +83,7 @@
     try { ok = document.execCommand('copy'); } catch (error) { ok = false; }
     area.remove();
     if (!silent) {
-      byId('d-status').textContent = ok ? (' 已复制 ' + text.length + ' 字符') : ' 复制失败（浏览器限制）';
+      showTerminalStatus(ok ? ' 已复制 ' + text.length + ' 字符' : ' 复制失败（浏览器限制）');
     }
     return ok;
   }
@@ -102,6 +111,6 @@
       });
     });
   }
-  global.DeckLabUI = { byId: byId, formatBytes: formatBytes, age: age, copyText: copyText,
+  global.DeckLabUI = { byId: byId, formatBytes: formatBytes, age: age, copyText: copyText, showTerminalStatus,
                       fetch: clientFetch, clientId: clientId, loadMarkdown: loadMarkdown };
 })(window);

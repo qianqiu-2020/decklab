@@ -298,7 +298,7 @@
     byId: $, fetch: fetch,
     getView: function () { return terminalView.current; },
     boardLabel: function (ctx) { return deviceDirectory.find(ctx.key)?.label || ctx.key; },
-    notice: function (message) { $('d-status').textContent = message; },
+    notice: UI.showTerminalStatus,
     refresh: function () { taskUI.refresh(); },
     openLogs: function () { records.open('logs'); },
     canRecover: function () { return boardRecoveryAuthorized; }

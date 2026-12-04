@@ -46,7 +46,7 @@ const deckLabTerminalClipboard = (function (browser: Window) {
     function copySelection(ctx: View) {
       if (options.current() !== ctx) return;
       const selected = ctx.term.getSelection();
-      if (!selected) { $('d-status').textContent = ' 没有选中内容（鼠标拖选后重试）'; return; }
+      if (!selected) { browser.DeckLabUI.showTerminalStatus(' 没有选中内容（鼠标拖选后重试）'); return; }
       options.copyText(selected, false);
       ctx.term.clearSelection();
     }
