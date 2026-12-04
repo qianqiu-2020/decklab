@@ -12,7 +12,6 @@ const deckLabTerminalRecords = (function (browser: Window) {
   const triggers = {logs:'b-records', inputs:'b-command-nav', commands:'b-commands', tasks:'b-tasks', usage:'b-usage'} as const;
   type Shortcut = keyof typeof triggers;
   const panels: readonly Panel[] = [...historyTabs, 'inputs', 'commands', 'tasks', 'usage'];
-  const shortcuts: readonly Shortcut[] = ['logs', 'inputs', 'commands', 'tasks', 'usage'];
 
   function isHistory(panel: Panel): panel is HistoryTab {
     return (historyTabs as readonly Panel[]).includes(panel);
@@ -25,6 +24,25 @@ const deckLabTerminalRecords = (function (browser: Window) {
     open(tab: HistoryTab): void;
     close(): void;
   }
+  function icon(name: string) {
+    return h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + name}));
+  }
+
+  function Navigation({selected, visible, toggle, compare}: {
+    selected: Panel; visible: boolean; toggle(tab: Shortcut): void; compare(): void;
+  }) {
+    function button(tab: 'logs' | 'tasks', label: string, glyph: string, title: string) {
+      const expanded = String(visible && shortcut(selected) === tab);
+      return h('button', {id:triggers[tab], type:'button', title, 'aria-controls':'d-records',
+        'aria-expanded':expanded, 'aria-pressed':expanded, onClick:() => toggle(tab)}, icon(glyph), label);
+    }
+    return h(Fragment, null,
+      button('logs', '历史日志', 'log', '查看串口日志、终端会话和操作记录'),
+      h('button', {id:'b-boot-compare', type:'button', title:'比较同一块或不同开发板的两次启动日志',
+        onClick:compare}, icon('file-diff'), '启动对比'),
+      button('tasks', '任务', 'list-check', '查看后台任务进度与结果'));
+  }
+
   function Header({selected, open, close}: HeaderProps) {
     const history = isHistory(selected);
     function handleKey(tab: HistoryTab, event: KeyboardEvent) {
@@ -49,8 +67,8 @@ const deckLabTerminalRecords = (function (browser: Window) {
           onClick:() => open(tab), onKeyDown:(event: KeyboardEvent) => handleKey(tab, event)}, titles[tab]))),
       h('strong', {id:'records-heading', hidden:history}, history ? '' : titles[selected]),
       h('button', {id:'task-refresh', type:'button', hidden:selected !== 'tasks'}, '刷新'),
-      h('button', {id:'b-records-close', class:'icon-button', type:'button', title:'关闭侧栏', 'aria-label':'关闭侧栏', onClick:close},
-        h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-close'}))));
+      h('button', {id:'b-records-close', class:'icon-button', type:'button', title:'关闭侧栏', 'aria-label':'关闭侧栏',
+        onClick:close}, icon('close')));
   }
 
   function resizeControl(layout: HTMLElement, panel: HTMLElement) {
@@ -121,25 +139,21 @@ const deckLabTerminalRecords = (function (browser: Window) {
     return cancelDrag;
   }
 
-  function create(load: Record<Panel, () => void>, paintTools?: () => void) {
+  function create(load: Record<Panel, () => void>, {compare, paintTools}: {compare(): void; paintTools(): void}) {
     const panel = $('d-records'), layout = $('console-layout');
     const header = $('history-tabs').parentElement!;
+    const navigation = $('terminal-primary-tools') || $('b-records').parentElement!;
     let selected: Panel = 'logs';
     // Take over the header before the task client binds the refresh button.
     header.textContent = '';
+    navigation.textContent = '';
     const cancelDrag = resizeControl(layout, panel);
-    const managed = paintTools ? shortcuts.filter(tab => tab === 'logs' || tab === 'tasks') : shortcuts;
 
     function paint() {
       render(h(Header, {selected, open, close:closeAndFocus}), header);
       for (const tab of panels) $('record-panel-' + tab).hidden = tab !== selected;
-      for (const name of managed) {
-        const expanded = !panel.hidden && name === shortcut(selected);
-        const button = $(triggers[name]);
-        button.setAttribute('aria-expanded', String(expanded));
-        button.setAttribute('aria-pressed', String(expanded));
-      }
-      paintTools?.();
+      render(h(Navigation, {selected, visible:!panel.hidden, toggle, compare}), navigation);
+      paintTools();
     }
     function open(tab: Panel) {
       if (panel.hidden) document.dispatchEvent(new Event('decklab:before-sidebar-open'));
@@ -166,7 +180,6 @@ const deckLabTerminalRecords = (function (browser: Window) {
       if (!panel.hidden && tab === shortcut(selected)) close();
       else open(tab);
     }
-    for (const tab of managed) $(triggers[tab]).addEventListener('click', () => toggle(tab));
     paint();
     return {open, toggle, visible:(tab: Panel) => !panel.hidden && selected === tab};
   }

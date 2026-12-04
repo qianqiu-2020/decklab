@@ -141,7 +141,13 @@
       commandLists.history(0);
     },
     commands: function () { commandLists.frequent(true); }
-  }, function () { updateWorkspaceTools?.(); });
+  }, {
+    compare: function () {
+      const selected = deviceDirectory.find(deviceDirectory.selected);
+      if (selected) window.DeckLabBootCompare?.open(selected, deviceDirectory.items);
+    },
+    paintTools: function () { updateWorkspaceTools?.(); }
+  });
   const adbConnection = window.DeckLabTerminalSessions.createAdbConnection({
     current: function () { return terminalView.current; }, currentConnection: connectionCurrent,
     canRecover: function () { return boardRecoveryAuthorized; }, recoverable: window.DeckLabTasks.adbRecoverable,
@@ -258,7 +264,15 @@
     resize: resizeTerm, syncSerialSize: terminalView.syncSerialSize,
     refreshPreview: archives.refreshPreview, redraw: terminalView.redraw,
     fontSize: function () { return terminalView.fontSize; }, fontSizes: terminalView.fontSizes,
-    setFontSize: terminalView.setFontSize, recordVisible: records.visible, toggleRecord: records.toggle
+    setFontSize: terminalView.setFontSize, recordVisible: records.visible, toggleRecord: records.toggle,
+    openTransfer: function () {
+      const selected = deviceDirectory.find(deviceDirectory.selected);
+      if (selected) window.DeckLabFileTransfer?.open(selected, deviceDirectory.items);
+    },
+    openFlash: function (flow, discover) {
+      const selected = discover ? null : deviceDirectory.find(deviceDirectory.selected);
+      if (discover || selected) flashing?.open(selected, null, discover, flow);
+    }
   });
   updateWorkspaceTools = workspace.updateTools;
   const diagnostics = window.DeckLabDiagnostics.create({
@@ -406,29 +420,6 @@
     if (!records.visible('usage')) return;
     deviceDirectory.renderUsageHistory(board);
   }
-  $('b-file-transfer').addEventListener('click', function () {
-    if (!deviceDirectory.selected) return;
-    const selected = deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0];
-    if (selected) window.DeckLabFileTransfer?.open(selected, deviceDirectory.items);
-  });
-  ([
-    ['b-flash', 'b-flash-discover', 'normal'],
-    ['b-device-fast-flash', 'b-fast-flash', 'fast'],
-    ['b-device-ram-boot', 'b-ram-boot', 'ram']
-  ] as const).forEach(function ([deviceButton, homeButton, operation]) {
-    $(deviceButton).addEventListener('click', function () {
-      const selected = deviceDirectory.find(deviceDirectory.selected);
-      if (selected && flashing) flashing.open(selected, null, false, operation);
-    });
-    $(homeButton).addEventListener('click', function () {
-      if (flashing) flashing.open(null, null, true, operation);
-    });
-  });
-  $('b-boot-compare').addEventListener('click', function () {
-    if (!deviceDirectory.selected) return;
-    const selected = deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0];
-    if (selected) window.DeckLabBootCompare?.open(selected, deviceDirectory.items);
-  });
   /* ---------- 动作 ---------- */
   const boardActions = window.DeckLabBoardActions.bind({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,

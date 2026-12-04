@@ -6,6 +6,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
   const $ = browser.DeckLabUI.byId;
   type Direction = 1 | -1;
   type ToolRecord = 'inputs' | 'usage' | 'commands';
+  type FlashFlow = 'normal' | 'fast' | 'ram';
   interface DisplayState {serial: boolean; readonly: boolean}
   interface LayoutState {
     detailOpen: boolean;
@@ -18,6 +19,11 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
       title:'跳转到当前终端或归档中的 shell 命令'},
     {panel:'usage', id:'b-usage', label:'性能历史', icon:'cpu-2'},
     {panel:'commands', id:'b-commands', label:'常用命令', icon:'bookmark'},
+  ] as const;
+  const flashTools = [
+    {flow:'normal', home:'b-flash-discover', board:'b-flash', label:'普通刷机', homeLabel:'刷机工作区', icon:'database-import'},
+    {flow:'fast', home:'b-fast-flash', board:'b-device-fast-flash', label:'URL 极速刷机', icon:'bolt'},
+    {flow:'ram', home:'b-ram-boot', board:'b-device-ram-boot', label:'内存启动', icon:'cpu-2'},
   ] as const;
   interface Options {
     selected(): boolean;
@@ -36,6 +42,8 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     setFontSize(value: string): void;
     recordVisible(panel: ToolRecord): boolean;
     toggleRecord(panel: ToolRecord): void;
+    openTransfer(): void;
+    openFlash(flow: FlashFlow, discover: boolean): void;
   }
 
   interface SearchActions {
@@ -87,6 +95,30 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
   }
   function icon(name: string) {
     return h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + name}));
+  }
+
+  function FlashLaunchers({discover, open}: {discover: boolean; open(flow: FlashFlow, discover: boolean): void}) {
+    const menuId = discover ? 'home-flash-menu' : 'flash-menu';
+    return h(Fragment, null,
+      h('button', {id:discover ? 'b-home-flash-menu' : 'b-device-flash-menu', type:'button', class:'menu-trigger',
+        popovertarget:menuId, 'aria-controls':menuId, 'aria-expanded':'false'}, icon('tools'), '刷机与启动'),
+      h('div', {id:menuId, class:'action-menu', popover:'auto', 'aria-label':'刷机与启动',
+        onClick:(event: import('preact').TargetedMouseEvent<HTMLDivElement>) => {
+          const menu = event.currentTarget;
+          if ((event.target as Element | null)?.closest?.('button') && menu.matches(':popover-open')) menu.hidePopover();
+        }}, flashTools.map(tool =>
+        h('button', {key:tool.flow, id:discover ? tool.home : tool.board, type:'button',
+          onClick:() => open(tool.flow, discover)}, icon(tool.icon),
+          discover && 'homeLabel' in tool ? tool.homeLabel : tool.label))));
+  }
+
+  function flashLaunchHost(discover: boolean) {
+    const id = discover ? 'directory-flash-actions' : 'board-flash-actions';
+    const existing = $(id);
+    if (existing) return existing;
+    const menuId = discover ? 'home-flash-menu' : 'flash-menu';
+    $(menuId).parentElement?.querySelector('[popovertarget="' + menuId + '"]')?.remove();
+    return controlHost(id, menuId);
   }
 
   function DevicePaneButton({collapsed, toggle}: {collapsed: boolean; toggle(): void}) {
@@ -192,6 +224,11 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
   function create(options: Options) {
     const workspace = $('workspace'), detail = $('detail'), info = $('b-info'), tools = displayHost();
     const paneHost = controlHost('device-pane-toggle', 'b-device-pane');
+    for (const discover of [true, false]) {
+      render(h(FlashLaunchers, {discover, open:options.openFlash}), flashLaunchHost(discover));
+    }
+    render(h('button', {id:'b-file-transfer', type:'button', title:'上传、下载或在开发板之间复制文件',
+      onClick:options.openTransfer}, icon('transfer'), '文件传输'), controlHost('terminal-transfer-action', 'b-file-transfer'));
     const storageKey = 'decklab-pane-collapsed';
     const layout: LayoutState = {detailOpen:!detail.hidden, paneCollapsed:workspace.classList.contains('pane-collapsed'),
       infoOpen:detail.classList.contains('info-open'), expanded:false};

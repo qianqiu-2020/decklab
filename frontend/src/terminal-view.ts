@@ -146,6 +146,10 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
     gen: number;
     off: number;
     readSeq: number;
+    readFailures?: number;
+    readNotice?: () => boolean;
+    streamFailures?: number;
+    streamRetryAt?: number;
     sessionsSeq: number;
     activitySeq: number;
     logsSeq: number;
@@ -564,6 +568,8 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
       if (ctx.ctrl) ctx.ctrl.abort();
       if (ctx.stream) { ctx.stream.close(); ctx.stream = null; }
       clearTimeout(ctx.loopTimer);
+      ctx.readFailures = ctx.streamFailures = 0;
+      ctx.streamRetryAt = undefined;
       if (ctx.refreshFrame && window.cancelAnimationFrame) {
         window.cancelAnimationFrame(ctx.refreshFrame); ctx.refreshFrame = 0;
       }
@@ -1183,29 +1189,49 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
       else $('d-dev').textContent = label;
     }
 
+    function readUrl(route: string, ctx: View) {
+      const query = new URLSearchParams({key:ctx.key, serial:ctx.serial || '', sid:ctx.sid,
+        off:String(ctx.off), screen:'1', terminal_rev:String(ctx.terminalRevision || 0),
+        client_id:global.DeckLabUI.clientId});
+      if (ctx.connectionId) query.set('connection_id', ctx.connectionId);
+      return route + '?' + query;
+    }
+
+    function readRecovered(ctx: View) {
+      ctx.readFailures = 0;
+      if (ctx.readNotice?.()) showTerminalStatus('');
+      ctx.readNotice = undefined;
+    }
+
     function startStream(ctx: View) {
       if (!isCurrent(ctx)) return;
       if (typeof window.EventSource !== 'function') { loop(ctx); return; }
-      var url = '/api/session-events?key=' + encodeURIComponent(ctx.key)
-        + '&serial=' + encodeURIComponent(ctx.serial || '')
-        + '&sid=' + encodeURIComponent(ctx.sid) + '&off=' + ctx.off
-        + '&screen=1&terminal_rev=' + (ctx.terminalRevision || 0)
-        + '&client_id=' + encodeURIComponent(global.DeckLabUI.clientId);
-      var stream = new window.EventSource(url);
+      const stream = new window.EventSource(readUrl('/api/session-events', ctx));
+      let received = false;
       ctx.stream = stream;
       function fallback() {
         if (ctx.stream !== stream) return;
         stream.close(); ctx.stream = null;
-        if (isCurrent(ctx)) loop(ctx); // Old services and transient SSE failures keep working.
+        const failures = ctx.streamFailures || 0;
+        // A healthy stream can resume as soon as one fallback read succeeds.
+        // Older servers without SSE remain on polling with occasional probes.
+        ctx.streamRetryAt = performance.now() + (received ? 0 : Math.min(30000, 1000 * 2 ** failures));
+        if (!received) ctx.streamFailures = Math.min(5, failures + 1);
+        if (isCurrent(ctx)) loop(ctx);
       }
       stream.onmessage = function (event) {
         if (!isCurrent(ctx) || ctx.stream !== stream) return;
         let d: Payload | null;
         try { d = JSON.parse(event.data); } catch (_) { fallback(); return; }
-        if (!d || d.sid !== ctx.sid || d.key !== ctx.key || typeof d.off !== 'number') {
+        if (!d || d.sid !== ctx.sid || d.key !== ctx.key || typeof d.off !== 'number'
+            || !Number.isSafeInteger(d.off) || d.off < 0) {
           fallback(); return;
         }
         if (d.off < ctx.off) return;
+        received = true;
+        ctx.streamFailures = 0;
+        ctx.streamRetryAt = undefined;
+        readRecovered(ctx);
         updateReadInputOwner(ctx, d);
         updateTerminalState(ctx, d, true);
         if (d.off === ctx.off && !d.data_b64 && !d.terminal_snapshot && d.alive !== false) return;
@@ -1215,6 +1241,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
         writeTerminalPayload(ctx, d);
         if (d.alive === false) {
           stream.close(); ctx.stream = null;
+          ctx.streamRetryAt = performance.now();
           ctx.loopTimer = browser.setTimeout(function () { loop(ctx); }, 500);
         }
       };
@@ -1232,22 +1259,31 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
       var readSeq = ++ctx.readSeq;
       const ownerRevision = ctx.inputOwnerRevision;
       var nextDelay = 10;
+      let retryStream = false;
       ctx.ctrl = new AbortController();
-      fetch('/api/session?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || '') + '&sid=' + encodeURIComponent(ctx.sid)
-            + '&off=' + ctx.off + '&screen=1&terminal_rev=' + (ctx.terminalRevision || 0)
-            + '&client_id=' + encodeURIComponent(global.DeckLabUI.clientId), { cache: 'no-store', signal: ctx.ctrl.signal })
-        .then(function (r) { return r.json(); })
+      fetch(readUrl('/api/session', ctx), {cache:'no-store', signal:ctx.ctrl.signal})
+        .then(async function (response) {
+          const payload = await response.json();
+          if (!response.ok) throw new Error(payload?.error || String(response.status));
+          return payload;
+        })
         .then(function (d: Payload | null) {
           if (!isCurrent(ctx) || readSeq !== ctx.readSeq) return; // 切换/重绘后的旧响应,丢弃
           if (!d || d.error) throw new Error(d && d.error || 'error');
           if ((d.key && d.key !== ctx.key) || (d.sid && d.sid !== ctx.sid)) {
             throw new Error('会话响应与请求不匹配');
           }
+          if (typeof d.off === 'number' && (!Number.isSafeInteger(d.off) || d.off < ctx.off)) {
+            throw new Error('会话读出位置已变化');
+          }
+          readRecovered(ctx);
           // An in-flight long poll cannot undo a newer local ownership receipt.
           if (ownerRevision !== undefined && ownerRevision === ctx.inputOwnerRevision) updateReadInputOwner(ctx, d);
           if (typeof d.off === 'number') ctx.off = d.off;
           updateTerminalState(ctx, d, true);
           nextDelay = d.alive === false ? 500 : 10;
+          retryStream = d.alive !== false && ctx.streamRetryAt !== undefined
+            && performance.now() >= ctx.streamRetryAt;
           showPort(ctx, d);
           // 原始字节直接交给 xterm —— 光标定位、颜色、备用屏幕缓冲都由它处理,
           // vim/htop 这类全屏程序才能正确重画(剥 ANSI 再追加会糊成一团)
@@ -1257,14 +1293,20 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
         })
         .catch(function (e: unknown) {
           if (!isCurrent(ctx) || readSeq !== ctx.readSeq || (e instanceof Error && e.name === 'AbortError')) return;
-          showTerminalStatus(' 读取失败：' + (e instanceof Error ? e.message : String(e)));
+          const failures = ctx.readFailures || 0;
+          nextDelay = Math.min(8000, 250 * 2 ** failures);
+          ctx.readFailures = Math.min(5, failures + 1);
+          ctx.readNotice = showTerminalStatus(' 读取失败：' + (e instanceof Error ? e.message : String(e)));
         })
         .finally(function () {
           if (!isCurrent(ctx) || readSeq !== ctx.readSeq) return;
           // 定时器本身也必须绑定视图，否则旧定时器会多开一条新会话轮询。
           // /api/session is already a long poll.  Start the next read promptly
           // after output so terminal echo is not held behind an extra 300 ms.
-          ctx.loopTimer = browser.setTimeout(function () { loop(ctx); }, nextDelay);
+          ctx.loopTimer = browser.setTimeout(function () {
+            if (retryStream) startStream(ctx);
+            else loop(ctx);
+          }, nextDelay);
         });
     }
 
@@ -1274,7 +1316,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
       if (!item) return;
       ctx.inputSending = true;
       fetch('/api/session-send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: ctx.key, serial: ctx.serial, sid: ctx.sid, data: item.data }) })
+        body: JSON.stringify({ key: ctx.key, serial: ctx.serial, connection_id: ctx.connectionId, sid: ctx.sid, data: item.data }) })
         .then(function (r) { return r.json(); })
         .then(function (d: SendReceipt) {
           if (!isCurrent(ctx)) return;

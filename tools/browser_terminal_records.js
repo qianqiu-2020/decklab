@@ -62,7 +62,8 @@ module.exports = async function terminalRecords({evaluate, rpc, out, marker}) {
     };
     document.querySelector('[data-key="milkv2"]').click()`);
   await wait('recordsHasOutput()', 'simulated serial output did not reach the terminal before opening the sidebar');
-  await evaluate('window.recordsTerminalNode = recordsTerminals[0].element');
+  await evaluate(`window.recordsTerminalNode = recordsTerminals[0].element;
+    window.recordsLaunchers = [${id('b-records')}, ${id('b-tasks')}, ${id('b-boot-compare')}, ${id('b-file-transfer')}];`);
 
   await click('b-records');
   await panel('logs');
@@ -80,6 +81,10 @@ module.exports = async function terminalRecords({evaluate, rpc, out, marker}) {
   await click('record-tab-events');
   await panel('events');
   await closeTo('b-records');
+  assert.deepEqual(await evaluate(`[recordsLaunchers[0] === ${id('b-records')}, recordsLaunchers[1] === ${id('b-tasks')},
+    recordsLaunchers[2] === ${id('b-boot-compare')}, recordsLaunchers[3] === ${id('b-file-transfer')},
+    ${id('b-records')}.getAttribute('aria-expanded'), ${id('b-tasks')}.getAttribute('aria-pressed')]`),
+  [true, true, true, true, 'false', 'false'], 'navigation patches the existing controls and closes their ARIA state');
 
   for (const name of ['inputs', 'commands', 'usage']) {
     await click('terminal-tools-trigger');

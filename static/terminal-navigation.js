@@ -375,12 +375,23 @@ const deckLabTerminalRecords = (function (browser) {
         inputs: '输入导航', commands: '常用命令', tasks: '后台任务', usage: '性能历史' };
     const triggers = { logs: 'b-records', inputs: 'b-command-nav', commands: 'b-commands', tasks: 'b-tasks', usage: 'b-usage' };
     const panels = [...historyTabs, 'inputs', 'commands', 'tasks', 'usage'];
-    const shortcuts = ['logs', 'inputs', 'commands', 'tasks', 'usage'];
     function isHistory(panel) {
         return historyTabs.includes(panel);
     }
     function shortcut(panel) {
         return isHistory(panel) ? 'logs' : panel;
+    }
+    function icon(name) {
+        return h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
+    }
+    function Navigation({ selected, visible, toggle, compare }) {
+        function button(tab, label, glyph, title) {
+            const expanded = String(visible && shortcut(selected) === tab);
+            return h('button', { id: triggers[tab], type: 'button', title, 'aria-controls': 'd-records',
+                'aria-expanded': expanded, 'aria-pressed': expanded, onClick: () => toggle(tab) }, icon(glyph), label);
+        }
+        return h(Fragment, null, button('logs', '历史日志', 'log', '查看串口日志、终端会话和操作记录'), h('button', { id: 'b-boot-compare', type: 'button', title: '比较同一块或不同开发板的两次启动日志',
+            onClick: compare }, icon('file-diff'), '启动对比'), button('tasks', '任务', 'list-check', '查看后台任务进度与结果'));
     }
     function Header({ selected, open, close }) {
         const history = isHistory(selected);
@@ -409,7 +420,8 @@ const deckLabTerminalRecords = (function (browser) {
         return h(Fragment, null, h('div', { class: 'records-tabs', id: 'history-tabs', role: 'tablist', 'aria-label': '历史日志', hidden: !history }, historyTabs.map(tab => h('button', { key: tab, id: 'record-tab-' + tab, type: 'button', role: 'tab',
             'aria-controls': 'record-panel-' + tab, 'aria-selected': String(tab === selected),
             tabIndex: tab === selected ? 0 : -1, class: tab === selected ? 'on' : undefined,
-            onClick: () => open(tab), onKeyDown: (event) => handleKey(tab, event) }, titles[tab]))), h('strong', { id: 'records-heading', hidden: history }, history ? '' : titles[selected]), h('button', { id: 'task-refresh', type: 'button', hidden: selected !== 'tasks' }, '刷新'), h('button', { id: 'b-records-close', class: 'icon-button', type: 'button', title: '关闭侧栏', 'aria-label': '关闭侧栏', onClick: close }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-close' }))));
+            onClick: () => open(tab), onKeyDown: (event) => handleKey(tab, event) }, titles[tab]))), h('strong', { id: 'records-heading', hidden: history }, history ? '' : titles[selected]), h('button', { id: 'task-refresh', type: 'button', hidden: selected !== 'tasks' }, '刷新'), h('button', { id: 'b-records-close', class: 'icon-button', type: 'button', title: '关闭侧栏', 'aria-label': '关闭侧栏',
+            onClick: close }, icon('close')));
     }
     function resizeControl(layout, panel) {
         const separator = $('records-resize'), storageKey = 'decklab-records-width';
@@ -496,25 +508,21 @@ const deckLabTerminalRecords = (function (browser) {
         });
         return cancelDrag;
     }
-    function create(load, paintTools) {
+    function create(load, { compare, paintTools }) {
         const panel = $('d-records'), layout = $('console-layout');
         const header = $('history-tabs').parentElement;
+        const navigation = $('terminal-primary-tools') || $('b-records').parentElement;
         let selected = 'logs';
         // Take over the header before the task client binds the refresh button.
         header.textContent = '';
+        navigation.textContent = '';
         const cancelDrag = resizeControl(layout, panel);
-        const managed = paintTools ? shortcuts.filter(tab => tab === 'logs' || tab === 'tasks') : shortcuts;
         function paint() {
             render(h(Header, { selected, open, close: closeAndFocus }), header);
             for (const tab of panels)
                 $('record-panel-' + tab).hidden = tab !== selected;
-            for (const name of managed) {
-                const expanded = !panel.hidden && name === shortcut(selected);
-                const button = $(triggers[name]);
-                button.setAttribute('aria-expanded', String(expanded));
-                button.setAttribute('aria-pressed', String(expanded));
-            }
-            paintTools?.();
+            render(h(Navigation, { selected, visible: !panel.hidden, toggle, compare }), navigation);
+            paintTools();
         }
         function open(tab) {
             if (panel.hidden)
@@ -544,8 +552,6 @@ const deckLabTerminalRecords = (function (browser) {
             else
                 open(tab);
         }
-        for (const tab of managed)
-            $(triggers[tab]).addEventListener('click', () => toggle(tab));
         paint();
         return { open, toggle, visible: (tab) => !panel.hidden && selected === tab };
     }
@@ -566,8 +572,33 @@ const deckLabTerminalWorkspace = (function (browser) {
         { panel: 'usage', id: 'b-usage', label: '性能历史', icon: 'cpu-2' },
         { panel: 'commands', id: 'b-commands', label: '常用命令', icon: 'bookmark' },
     ];
+    const flashTools = [
+        { flow: 'normal', home: 'b-flash-discover', board: 'b-flash', label: '普通刷机', homeLabel: '刷机工作区', icon: 'database-import' },
+        { flow: 'fast', home: 'b-fast-flash', board: 'b-device-fast-flash', label: 'URL 极速刷机', icon: 'bolt' },
+        { flow: 'ram', home: 'b-ram-boot', board: 'b-device-ram-boot', label: '内存启动', icon: 'cpu-2' },
+    ];
     function icon(name) {
         return h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
+    }
+    function FlashLaunchers({ discover, open }) {
+        const menuId = discover ? 'home-flash-menu' : 'flash-menu';
+        return h(Fragment, null, h('button', { id: discover ? 'b-home-flash-menu' : 'b-device-flash-menu', type: 'button', class: 'menu-trigger',
+            popovertarget: menuId, 'aria-controls': menuId, 'aria-expanded': 'false' }, icon('tools'), '刷机与启动'), h('div', { id: menuId, class: 'action-menu', popover: 'auto', 'aria-label': '刷机与启动',
+            onClick: (event) => {
+                const menu = event.currentTarget;
+                if (event.target?.closest?.('button') && menu.matches(':popover-open'))
+                    menu.hidePopover();
+            } }, flashTools.map(tool => h('button', { key: tool.flow, id: discover ? tool.home : tool.board, type: 'button',
+            onClick: () => open(tool.flow, discover) }, icon(tool.icon), discover && 'homeLabel' in tool ? tool.homeLabel : tool.label))));
+    }
+    function flashLaunchHost(discover) {
+        const id = discover ? 'directory-flash-actions' : 'board-flash-actions';
+        const existing = $(id);
+        if (existing)
+            return existing;
+        const menuId = discover ? 'home-flash-menu' : 'flash-menu';
+        $(menuId).parentElement?.querySelector('[popovertarget="' + menuId + '"]')?.remove();
+        return controlHost(id, menuId);
     }
     function DevicePaneButton({ collapsed, toggle }) {
         const label = collapsed ? '展开设备列表' : '收起设备列表';
@@ -648,6 +679,11 @@ const deckLabTerminalWorkspace = (function (browser) {
     function create(options) {
         const workspace = $('workspace'), detail = $('detail'), info = $('b-info'), tools = displayHost();
         const paneHost = controlHost('device-pane-toggle', 'b-device-pane');
+        for (const discover of [true, false]) {
+            render(h(FlashLaunchers, { discover, open: options.openFlash }), flashLaunchHost(discover));
+        }
+        render(h('button', { id: 'b-file-transfer', type: 'button', title: '上传、下载或在开发板之间复制文件',
+            onClick: options.openTransfer }, icon('transfer'), '文件传输'), controlHost('terminal-transfer-action', 'b-file-transfer'));
         const storageKey = 'decklab-pane-collapsed';
         const layout = { detailOpen: !detail.hidden, paneCollapsed: workspace.classList.contains('pane-collapsed'),
             infoOpen: detail.classList.contains('info-open'), expanded: false };

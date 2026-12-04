@@ -154,7 +154,13 @@ function harness(options = {}) {
       if (control) return control;
     }
     const workspaceControlHosts = {'b-device-pane':'device-pane-toggle', 'device-pane-icon':'device-pane-toggle',
-      'b-home':'device-directory-home', 'b-close':'device-directory-close'};
+      'b-home':'device-directory-home', 'b-close':'device-directory-close',
+      'b-records':'terminal-primary-tools', 'b-boot-compare':'terminal-primary-tools', 'b-tasks':'terminal-primary-tools',
+      'b-file-transfer':'terminal-transfer-action', 'b-home-flash-menu':'directory-flash-actions',
+      'b-flash-discover':'directory-flash-actions', 'b-fast-flash':'directory-flash-actions',
+      'b-ram-boot':'directory-flash-actions', 'home-flash-menu':'directory-flash-actions',
+      'b-device-flash-menu':'board-flash-actions', 'flash-menu':'board-flash-actions', 'b-flash':'board-flash-actions',
+      'b-device-fast-flash':'board-flash-actions', 'b-device-ram-boot':'board-flash-actions'};
     if (workspaceControlHosts[id]) {
       const control = findId(elements.get(workspaceControlHosts[id]), id);
       if (control) return control;
@@ -326,7 +332,7 @@ function harness(options = {}) {
       fit() { this.fitted = true; }
       proposeDimensions() { return { cols: 140, rows: 42 }; }
     } },
-    performance: { now: () => Date.now() },
+    performance: { now: options.performanceNow || (() => Date.now()) },
     Uint8Array, AbortController, Event, TextDecoder, URL, URLSearchParams, crypto: require('node:crypto').webcrypto,
     navigator: options.clipboard ? {clipboard: options.clipboard} : undefined,
     localStorage: options.storage ? {getItem:key=>options.storage.get(key) ?? null,
@@ -1264,6 +1270,70 @@ test('SSE pushes output and falls back to offset polling without leaking old vie
   const fallback = h.requests.filter(r => r.url.startsWith('/api/session?')).at(-1);
   assert.ok(fallback.url.includes('key=B'));
   assert.ok(fallback.url.includes('off=5'));
+});
+
+test('a Web disconnect resumes the same terminal and SSE cursor after bounded polling', async () => {
+  const h = harness({sse:true});
+  h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'board-generation-a',
+    label:'A', dev:'/mock/A', alive:true}]});
+  await drain();
+  const terminal = h.select('A'), original = h.streams.at(-1);
+  const query = url => new URL(url, 'http://fixture.test').searchParams;
+  assert.equal(query(original.url).get('connection_id'), 'board-generation-a');
+  original.emit(readResponse('A', 'hello', 5));
+  await drain(); terminal.flush();
+  original.fail();
+  const first = h.take('/api/session');
+  assert.equal(query(first.url).get('off'), '5');
+  assert.equal(query(first.url).get('connection_id'), 'board-generation-a');
+  first.resolve(readResponse('A', 'must not render', 20), 503);
+  await drain(); terminal.flush();
+  assert.equal(terminal.parsed, 'hello');
+  assert.match(h.get('d-status').textContent, /读取失败/);
+  h.fire(h.timer(250)[0]);
+  h.take('/api/session').reject(new Error('connection refused'));
+  await drain();
+  h.fire(h.timer(500)[0]);
+  h.take('/api/session').resolve(readResponse('A', ' world', 11));
+  await drain(); terminal.flush();
+  assert.equal(h.get('d-status').textContent, '');
+  h.fire(h.timer(10)[0]);
+  const resumed = h.streams.at(-1);
+  assert.notEqual(resumed, original);
+  assert.equal(query(resumed.url).get('off'), '11');
+  assert.equal(query(resumed.url).get('connection_id'), 'board-generation-a');
+  original.emit(readResponse('A', 'stale stream', 99));
+  resumed.emit(readResponse('A', '!', 12));
+  await drain(); terminal.flush();
+  assert.equal(terminal.parsed, 'hello world!');
+  assert.equal(h.terminals.length, 1);
+  terminal.data('x');
+  await drain();
+  assert.equal(h.sends().length, 1);
+  assert.equal(h.sends()[0].body.connection_id, 'board-generation-a');
+});
+
+test('old servers without SSE keep polling and probe it with backoff', async () => {
+  let clock = 0;
+  const h = await setup({sse:true, performanceNow:() => clock});
+  h.select('A');
+  h.streams.at(-1).fail();
+  h.take('/api/session').resolve(readResponse('A', '1', 1));
+  await drain();
+  h.fire(h.timer(10)[0]);
+  assert.equal(h.streams.length, 1);
+  clock = 1000;
+  h.take('/api/session').resolve(readResponse('A', '2', 2));
+  await drain();
+  h.fire(h.timer(10)[0]);
+  assert.equal(h.streams.length, 2);
+  h.streams.at(-1).fail();
+  clock = 2000;
+  h.take('/api/session').resolve(readResponse('A', '3', 3));
+  await drain();
+  h.fire(h.timer(10)[0]);
+  assert.equal(h.streams.length, 2);
+  assert.match(h.take('/api/session').url, /[?&]off=3(&|$)/);
 });
 
 test('typing is ordered; unsent input and late send errors are discarded on switch', async () => {
@@ -4527,6 +4597,34 @@ test('task-panel USB flash action opens its own original target without a select
   assert.equal(h.flashCalls[0][0].target_generation, 'initial-bootrom');
   assert.equal(h.flashCalls[0][1].id, current.id);
   assert.equal('key' in h.flashCalls[0][0], false, 'never associate it with an unrelated current UART');
+  assert.equal(h.requests.some(request => request.url === '/api/task-start'), false);
+});
+
+test('workbench launchers preserve USB-only and selected-board flashing scopes', async () => {
+  const h = harness({flashCapture:true});
+  const devices = ['A', 'B'].map(key => ({
+    key, label:key, alive:true, serial:'SN-' + key, connection_id:'connection-' + key
+  }));
+  h.take('/api/devices').resolve({devices});
+  await drain();
+  for (const [home, board, flow] of [
+    ['b-flash-discover', 'b-flash', 'normal'],
+    ['b-fast-flash', 'b-device-fast-flash', 'fast'],
+    ['b-ram-boot', 'b-device-ram-boot', 'ram'],
+  ]) {
+    const action = h.get(board);
+    action.click();
+    assert.equal(h.flashCalls.length, 0, 'board action requires a selected board');
+    h.get(home).click();
+    assert.deepEqual(h.flashCalls.splice(0)[0], [null, null, true, flow]);
+    h.select('B');
+    assert.equal(h.get(board), action, 'selecting another board does not replace the action');
+    action.click();
+    const [[target, task, discover, selectedFlow]] = h.flashCalls.splice(0);
+    assert.deepEqual([target.key, target.connection_id, task, discover, selectedFlow],
+      ['B', 'connection-B', null, false, flow]);
+    h.get('b-home').click();
+  }
   assert.equal(h.requests.some(request => request.url === '/api/task-start'), false);
 });
 

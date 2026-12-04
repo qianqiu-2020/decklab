@@ -45,12 +45,7 @@
   <div class="toolbar">
     <div id="device-filters"></div>
     <button id="b-usb-topology" type="button" aria-haspopup="dialog" aria-controls="usb-topology-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-plug-connected"/></svg>USB 拓扑</button>
-    <button id="b-home-flash-menu" type="button" class="menu-trigger" popovertarget="home-flash-menu" aria-controls="home-flash-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-tools"/></svg>刷机与启动</button>
-    <div id="home-flash-menu" class="action-menu" popover aria-label="刷机与启动">
-      <button id="b-flash-discover" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-database-import"/></svg>刷机工作区</button>
-      <button id="b-fast-flash" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-bolt"/></svg>URL 极速刷机</button>
-      <button id="b-ram-boot" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-cpu-2"/></svg>内存启动</button>
-    </div>
+    <span id="directory-flash-actions" style="display:contents"></span>
   </div>
   <details class="serial-warning" id="serial-warning" hidden></details>
   <div class="directory-columns" aria-hidden="true"><span>开发板</span><span>连接信息</span><span>最近输出</span><span>资源用量</span></div>
@@ -75,12 +70,7 @@
         </div>
         <span id="terminal-board-switch" style="display:contents"></span>
         <div class="board-operations">
-          <button type="button" class="menu-trigger" popovertarget="flash-menu" aria-controls="flash-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-tools"/></svg>刷机与启动</button>
-          <div id="flash-menu" class="action-menu" popover aria-label="刷机与启动">
-            <button id="b-flash" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-database-import"/></svg>普通刷机</button>
-            <button id="b-device-fast-flash" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-bolt"/></svg>URL 极速刷机</button>
-            <button id="b-device-ram-boot" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-cpu-2"/></svg>内存启动</button>
-          </div>
+          <span id="board-flash-actions" style="display:contents"></span>
           <button id="b-board-control" type="button" hidden title="电源与启动" aria-label="电源与启动"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>电源与启动</button>
         </div>
         <button id="b-board-tests" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-test-pipe"/></svg>用例库</button>
@@ -125,14 +115,10 @@
         </div>
       </div>
       <span id="terminal-search-status"></span>
-      <div class="terminal-nav-tools" aria-label="侧栏导航">
-        <button id="b-records" type="button" aria-expanded="false" aria-pressed="false" aria-controls="d-records" title="查看串口日志、终端会话和操作记录"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-log"/></svg>历史日志</button>
-        <button id="b-boot-compare" type="button" title="比较同一块或不同开发板的两次启动日志"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-file-diff"/></svg>启动对比</button>
-        <button id="b-tasks" type="button" aria-controls="d-records" aria-expanded="false" title="查看后台任务进度与结果"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-list-check"/></svg>任务</button>
-      </div>
+      <div id="terminal-primary-tools" class="terminal-nav-tools" aria-label="侧栏导航"></div>
       <div class="terminal-extra-tools" aria-label="终端工具">
         <span id="archive-preview-tools" style="display:contents"></span>
-        <button id="b-file-transfer" type="button" title="上传、下载或在开发板之间复制文件"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-transfer"/></svg>文件传输</button>
+        <span id="terminal-transfer-action" style="display:contents"></span>
         <span id="terminal-view-tools" style="display:contents"></span>
       </div>
     </div>

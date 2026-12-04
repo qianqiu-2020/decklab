@@ -17,8 +17,10 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   }
   async function key(name, modifiers = 0) {
     const keys = {f:70,Enter:13,Escape:27};
-    const params = {key:name,code:name === 'f' ? 'KeyF' : name,modifiers,windowsVirtualKeyCode:keys[name]};
-    await rpc('Input.dispatchKeyEvent',{...params,type:'keyDown'});
+    const params = {key:name,code:name === 'f' ? 'KeyF' : name,modifiers,
+      windowsVirtualKeyCode:keys[name],nativeVirtualKeyCode:keys[name]};
+    const text = name === 'Enter' && !modifiers ? {text:'\r', unmodifiedText:'\r'} : {};
+    await rpc('Input.dispatchKeyEvent',{...params,...text,type:'keyDown'});
     await rpc('Input.dispatchKeyEvent',{...params,type:'keyUp'});
   }
   async function checkToolsPosition(label) {
@@ -45,7 +47,18 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
     label + ' stays next to the tool button and inside the visible viewport: ' + JSON.stringify({button, popup, top, bottom}));
     assert.equal(bounds.expanded, 'true');
   }
+  async function checkFlashMenu(trigger, menu, expected) {
+    await evaluate(id(trigger) + '.focus()');
+    await key('Enter');
+    await wait(id(menu) + '.matches(":popover-open")');
+    assert.deepEqual(await evaluate(`Array.from(${id(menu)}.querySelectorAll('button'), button => button.id)`), expected);
+    assert.equal(await attr(trigger, 'aria-controls'), menu);
+    await key('Escape');
+    await wait('!' + id(menu) + '.matches(":popover-open")');
+    assert.equal(await evaluate('document.activeElement.id'), trigger);
+  }
 
+  await checkFlashMenu('b-home-flash-menu', 'home-flash-menu', ['b-flash-discover', 'b-fast-flash', 'b-ram-boot']);
   // Simulate a live serial stream and record only the query scope of archive searches.
   await evaluate(`window.workspaceTerminals = [];
     const Original = window.Terminal;
@@ -64,6 +77,8 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
     };
     document.querySelector('[data-key="milkv2"]').click();`);
   await wait('workspaceTerminals[0]?.buffer.active.getLine(0)?.translateToString(true).includes("workspace-marker")');
+  await checkFlashMenu('b-device-flash-menu', 'flash-menu', ['b-flash', 'b-device-fast-flash', 'b-device-ram-boot']);
+  assert.equal(await evaluate(id('b-board-control') + '.closest(".board-operations") !== null'), true);
   assert.equal(await evaluate('document.querySelectorAll("[role=search] #terminal-search").length'),1);
   // The workbench shortcut bubbles from its controls. xterm owns terminal control keys.
   await evaluate('window.workspaceInput = document.getElementById("terminal-search"); document.getElementById("terminal-search-current").focus()');
