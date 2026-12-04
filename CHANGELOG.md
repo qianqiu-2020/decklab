@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Windows 和 Linux 工位可以识别四槽位 ESPHome 串口控制器。在工位接线中绑定被控板，可为复位和下载模式设定 Home Assistant 兜底。
+
+### Fixed
+
+- USB 拓扑保留缺少内核配对信息的集线器分支。终端工具菜单从当前按钮展开。
+
 ## [1.19.121] - 2026-12-05
 
 ### Fixed
@@ -566,7 +574,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.120...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.121...HEAD
+[1.19.121]: https://github.com/qianqiu-2020/decklab/compare/v1.19.120...v1.19.121
 [1.19.120]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.120
 [1.19.119]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.119
 [1.19.117]: https://github.com/qianqiu-2020/decklab/compare/v1.19.113...v1.19.117

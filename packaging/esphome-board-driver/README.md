@@ -12,7 +12,7 @@ dedicated serial port, wired slot (0 to 3) and the `reset` action. The controlle
 name must match the driver's `--controller` argument.
 
 The default `reset-only` profile checks the controller's status before
-sending a reset. The optional `four-slot` profile checks both the `help` and
+sending `reset <slot>`. The optional `four-slot` profile checks both the `help` and
 `status` responses. To use it, append `"--profile", "four-slot"` to `argv`
 and set the manifest's `actions` to
 `["reset", "enter-download", "power-on", "power-off"]`. Slot numbering starts
