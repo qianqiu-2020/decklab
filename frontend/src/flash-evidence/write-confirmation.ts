@@ -96,6 +96,7 @@
     planSubmitted(task: Task, forReview: boolean): void;
     inspectSource(): Promise<void>;
     selectionFields(): SelectionFields;
+    selectionScope(): string;
     selectionRequestId(value: string): void;
     selectionPlan(plan: Plan): void;
     confirmSelection(task: Task): void;
@@ -165,6 +166,8 @@
       options.busy(true);
       options.status('正在提交分区选择…');
       const preview = !view.selectionPlan || previewOnly === true;
+      const reviewedScope = preview ? options.selectionScope() : '';
+      const ownsResponse = () => ownsTask() && (!preview || reviewedScope === options.selectionScope());
       try {
         const payload: SelectionRequest = {id:task.id,
           layout_digest:catalogue ? task.flash?.inspection?.layout_digest : view.inspection.layout_digest || task.flash?.layout_digest};
@@ -193,7 +196,7 @@
         }
         const response = await options.request<{task?: Task; plan?: Plan}>('/api/flash-selection',
           Object.assign(options.scope(board), payload));
-        if (!ownsTask()) return;
+        if (!ownsResponse()) return;
         if (response.plan) {
           if (!options.view().awaitingSelection) return;
           if (!(response.plan.id || response.plan.plan_id) || !Array.isArray(response.plan.writes) || !response.plan.writes.length)
@@ -206,7 +209,7 @@
           options.observe(response.task, board, sequence);
         }
       } catch (caught) {
-        if (!ownsTask()) return;
+        if (!ownsResponse()) return;
         const error = caught as RequestError;
         if (preview && error.status === 409 && error.message.includes('source image preview changed or expired')) {
           options.expireCatalogue();

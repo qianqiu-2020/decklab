@@ -165,7 +165,8 @@ function inspectedFixture() {
     {name:'partition_flash.json',format:'mtd',selected:false,partitions:[]}
   ];
   const requests = [];
-  let held;
+  let held, revisedPolls = 0;
+  const revisedLayout = 'fixture-revised-live-layout';
 
   function serve(req, res, url, json) {
     if (req.method === 'GET') {
@@ -174,7 +175,10 @@ function inspectedFixture() {
           storages:[],modes:['full','partitions']});
       } else if (url.pathname === '/api/image-library') json({artifacts:[primary],tasks:[]});
       else if (url.pathname === '/api/tasks') json({tasks:url.searchParams.get('target_serial') === serial ? [task] : []});
-      else if (url.pathname === '/api/task' && url.searchParams.get('id') === taskId) json({task});
+      else if (url.pathname === '/api/task' && url.searchParams.get('id') === taskId) {
+        if (task.flash.inspection.layout_digest === revisedLayout) revisedPolls++;
+        json({task});
+      }
       else return false;
       return true;
     }
@@ -188,13 +192,15 @@ function inspectedFixture() {
         res.statusCode = 409;
         return json({error:'Fixture expects a preview of the original board and source'});
       }
-      const response = {inspection,plan:{id:'fixture-inspected-plan',verify:payload.verify,writes:[],catalogue}};
+      const response = {inspection:task.flash.inspection,
+        plan:{id:'fixture-inspected-plan-' + requests.length,verify:payload.verify,writes:[],catalogue}};
       if (requests.length === 1) json(response);
       else held = () => json(response);
     });
     return true;
   }
-  return {serve, key, serial, requests, resolve() { held(); }};
+  return {serve, key, serial, requests, revisedLayout, get revisedPolls() { return revisedPolls; },
+    reviseLayout() { task.flash.inspection = {...inspection,layout_digest:revisedLayout}; }, resolve() { held(); }};
 }
 
 async function runInspected({evaluate, rpc, out, inspected, posts}) {
@@ -241,6 +247,21 @@ async function runInspected({evaluate, rpc, out, inspected, posts}) {
     document.querySelector('#fl-status').textContent.includes('正在解析')`);
   for (let i=0; inspected.requests.length < 2 && i<100; i++) await new Promise(resolve=>setTimeout(resolve,50));
   assert.equal(inspected.requests.length,2);
+  inspected.reviseLayout();
+  for (let i=0; inspected.revisedPolls < 1 && i<100; i++) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.ok(inspected.revisedPolls > 0, 'task polling read the revised board layout before the old reply');
+  inspected.resolve();
+  for (let i=0; inspected.requests.length < 3 && i<100; i++) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(inspected.requests.length,3,'the stale reply cannot mark the revised layout inspected');
+  assert.equal(inspected.requests[2].layout_digest,inspected.revisedLayout);
+  assert.equal(inspected.requests[2].plan_id,undefined);
+  assert.equal(await evaluate(`document.querySelector('${host}').childElementCount`),0);
+  inspected.resolve();
+  await wait('document.querySelector("' + host + '")?.textContent.includes("u-boot.bin")');
+  await evaluate(`{const verify=document.querySelector('#fl-verify');verify.value='none';
+    verify.dispatchEvent(new Event('change',{bubbles:true}));}`);
+  for (let i=0; inspected.requests.length < 4 && i<100; i++) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(inspected.requests.length,4);
   await click('#fl-close');
   await click('#b-home');
   await click('#grid [data-key="riscv-118"]');
@@ -252,7 +273,7 @@ async function runInspected({evaluate, rpc, out, inspected, posts}) {
   assert.equal(await evaluate('document.querySelector("#fl-status").textContent.includes("已按刷机配置识别")'),false);
   assert.deepEqual(posts,[], 'inspection only submits the scoped preview operations');
   const receipt = {browser:(await rpc('Browser.getVersion')).product, previews:inspected.requests.length,
-    keyboard:true, localeKeepsFocus:true, lateReplyIgnored:true, otherPosts:posts};
+    keyboard:true, localeKeepsFocus:true, lateReplyIgnored:true, revisedLayoutReinspected:true, otherPosts:posts};
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify(receipt,null,2)+'\n');
   console.log('Executor image catalogue passed: selected and bundled tables, literal paths, keyboard, live language and stale device replies.');
 }

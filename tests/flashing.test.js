@@ -995,6 +995,65 @@ test('a failed automatic package inspection is not retried on every task poll', 
   assert.match(h.get('fl-status').textContent,/not configured/);
 });
 
+test('a newer layout read discards an in-flight catalogue and allows a fresh inspection', async () => {
+  const h=harness(), pkg={id:'layout-package',name:'Firmware.tar.gz',size:1024};
+  h.api.open(norTarget,norReady);await drain();
+  h.get('fl-cache').click();h.chooseImage(pkg);
+  const first=h.take('/api/flash-selection');
+  assert.equal(first.payload.layout_digest,'nor-live');
+  const revised={...norReady,flash:{...norReady.flash,inspection:{...norReady.flash.inspection,layout_digest:'revised-live'}}};
+  const poll=[...h.timers.values()][0];poll();
+  h.take('/api/task?id=').resolve({task:revised});await drain();
+  first.resolve({plan:{id:'outdated-catalogue',writes:[]},inspection:norReady.flash.inspection});await drain();
+  h.get('fl-select').click();
+  const fresh=h.take('/api/flash-selection');
+  assert.equal(fresh.payload.layout_digest,'revised-live');
+  assert.equal(fresh.payload.plan_id,undefined);
+  assert.equal(fresh.payload.preview,true);
+  fresh.resolve({plan:{id:'current-catalogue',writes:[]},inspection:revised.flash.inspection});await drain();
+  const preview=h.take('/api/flash-selection');
+  assert.equal(preview.payload.plan_id,'current-catalogue');assert.equal(preview.payload.layout_digest,'revised-live');
+  assert.equal(preview.payload.preview,true);
+  assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+});
+
+test('a new layout invalidates an already reviewed package plan before confirmation', async () => {
+  const h=harness(), pkg={id:'reviewed-layout-package',name:'Firmware.tar.gz',size:1024};
+  h.api.open(norTarget,norReady);await drain();h.get('fl-cache').click();h.chooseImage(pkg);
+  h.take('/api/flash-selection').resolve({plan:{id:'reviewed-catalogue',writes:[]},inspection:norReady.flash.inspection});await drain();
+  h.get('fl-select').click();
+  h.take('/api/flash-selection').resolve({plan:{id:'reviewed-plan',writes:[{storage:'active',partition:'opensbi',size:32768}]}});await drain();
+  assert.match(h.get('fl-select').textContent,/确认包内全部/);
+  const revised={...norReady,flash:{...norReady.flash,inspection:{...norReady.flash.inspection,layout_digest:'revised-live'}}};
+  const poll=[...h.timers.values()][0];poll();
+  h.take('/api/task?id=').resolve({task:revised});await drain();
+  assert.equal(h.get('fl-select').disabled,true);
+  h.get('fl-select').click();
+  const fresh=h.take('/api/flash-selection');
+  assert.equal(fresh.payload.layout_digest,'revised-live');
+  assert.equal(fresh.payload.plan_id,undefined);
+  assert.equal(fresh.payload.preview,true);
+  assert.equal(h.requests.some(r=>r.url==='/api/flash-selection' && !r.payload.preview),false);
+});
+
+test('a reviewed preview returned after the live layout changes cannot reenable an old confirmation', async () => {
+  const h=harness(), pkg={id:'late-reviewed-package',name:'Firmware.tar.gz',size:1024};
+  h.api.open(norTarget,norReady);await drain();h.get('fl-cache').click();h.chooseImage(pkg);
+  h.take('/api/flash-selection').resolve({plan:{id:'original-catalogue',writes:[]},inspection:norReady.flash.inspection});await drain();
+  h.get('fl-select').click();
+  const earlier=h.take('/api/flash-selection');assert.equal(earlier.payload.plan_id,'original-catalogue');
+  const revised={...norReady,flash:{...norReady.flash,inspection:{...norReady.flash.inspection,layout_digest:'revised-live'}}};
+  const poll=[...h.timers.values()][0];poll();
+  h.take('/api/task?id=').resolve({task:revised});await drain();
+  earlier.resolve({plan:{id:'outdated-reviewed-plan',writes:[{storage:'active',partition:'opensbi',size:32768}]}});await drain();
+  assert.doesNotMatch(h.get('fl-select').textContent,/确认包内全部/);
+  h.get('fl-select').click();
+  const fresh=h.take('/api/flash-selection');
+  assert.equal(fresh.payload.layout_digest,'revised-live');
+  assert.equal(fresh.payload.plan_id,undefined);
+  assert.equal(fresh.payload.preview,true);
+});
+
 test('waiting storage read accepts a manual firmware and requests both scopes before confirming', async () => {
   const h=harness(); h.api.open(norTarget,JSON.parse(JSON.stringify(norReady))); await drain();
   h.get('fl-cache').click(); h.chooseImage({id:'os',name:'os.zip',size:1024});
