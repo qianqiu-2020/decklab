@@ -23,14 +23,16 @@ func readImageCache(ctx context.Context, db *sql.Conn, digest, workspace string)
 		return snapshot, badImagePrepare
 	}
 	planCutoff := desktopJournalTime() - 3600
-	rows, err := db.QueryContext(ctx, `WITH active_tasks AS (
+	// Evaluate task protection once before checking historical plans. Inlining
+	// the correlated lookup made the registry rescan the task history for each plan.
+	rows, err := db.QueryContext(ctx, `WITH active_tasks AS MATERIALIZED (
 		SELECT d.task_id,d.document FROM flash_details d JOIN tasks t ON t.id=d.task_id
 		WHERE t.state IN ('queued','running') OR EXISTS (SELECT 1 FROM flash_resource_holds h WHERE h.task_id=d.task_id)
-	), keep_documents AS (
+	), keep_documents AS MATERIALIZED (
 		SELECT document FROM active_tasks UNION ALL
-		SELECT p.document FROM flash_plans p WHERE p.created>=? OR EXISTS (
-			SELECT 1 FROM active_tasks d WHERE p.id=json_extract(d.document,'$.plan_id')
-			OR d.task_id=json_extract(p.document,'$.selection_task_id'))
+		SELECT p.document FROM flash_plans p WHERE p.created>=?
+			OR p.id IN (SELECT json_extract(document,'$.plan_id') FROM active_tasks)
+			OR json_extract(p.document,'$.selection_task_id') IN (SELECT task_id FROM active_tasks)
 	)
 	SELECT 'pool',resource FROM flash_resource_holds WHERE resource='flash-cache-pool:local'
 		OR (resource LIKE 'flash-image:%' AND state='recovery')

@@ -603,6 +603,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.ImagePrepare = &result
 		}
+		if req.Action == "cache" {
+			return registryReadReply(ctx, reply, err, "flash cache reference read timed out")
+		}
 		return mutationReply(ctx, reply, err)
 	case "flash-prepare":
 		var request struct {

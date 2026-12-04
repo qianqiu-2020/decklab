@@ -35,9 +35,10 @@ EXIT_TIMEOUT = 3
 _WORKER_EXIT_REASONS = {65: 'invalid-request-frame', 66: 'reply-failed', 67: 'worker-deadline',
                         68: 'database-connection-lost', 69: 'attachment-guard-lost',
                         70: 'worker-operation-failed'}
-_DOWNLOAD_DIAGNOSTIC_ACTIONS = {
+_FLASH_DIAGNOSTIC_ACTIONS = {
     'control-download': ('prepare', 'candidate', 'publish', 'stopped'),
     'flash-observation': ('snapshot', 'get', 'recoverable', 'presence'),
+    'image-prepare': ('cache',),
 }
 
 _ERRORS = {400: 'invalid task registry request', 403: 'task access denied', 404: 'task not found',
@@ -456,7 +457,7 @@ class NativeRegistryOwner:
             operation = request['operation']
             action = request.get('action')
             diagnostic = operation
-            if action in _DOWNLOAD_DIAGNOSTIC_ACTIONS.get(operation, ()):
+            if action in _FLASH_DIAGNOSTIC_ACTIONS.get(operation, ()):
                 diagnostic = f'{operation}/{action}'
             self._pending[sequence] = (pending, self._is_serial_authorization(operation, request), diagnostic)
             # An ordinary call or a bounded window of serial authorizations can
@@ -551,6 +552,9 @@ class NativeRegistryOwner:
                 if operation == 'transfer-state' and status == 409 and reply.get('detail') == '下载产物缺失或与传输回执不匹配':
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-observation' and reply.get('detail') in _FLASH_OBSERVATION_ERRORS.get(status, ()):
+                    raise TaskError(reply['detail'], status)
+                if (operation == 'image-prepare' and params.get('action') == 'cache' and status == 503
+                        and reply.get('detail') == 'flash cache reference read timed out'):
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-probe' and reply.get('detail') in _FLASH_PROBE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)

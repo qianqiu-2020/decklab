@@ -199,26 +199,42 @@ func TestRegistryKeepsServingAfterBoardDirectoryTimeout(t *testing.T) {
 	})
 }
 
-func TestRegistryFlashObservationDeadlineKeepsReadAndWriteOutcomesDistinct(t *testing.T) {
-	for _, action := range []string{"get", "presence", "recoverable", "snapshot"} {
-		t.Run(action, func(t *testing.T) {
+func TestRegistryFlashDeadlineKeepsReadAndWriteOutcomesDistinct(t *testing.T) {
+	for _, test := range []struct{ operation, action, detail string }{
+		{"flash-observation", "get", "USB flash target read timed out"},
+		{"flash-observation", "presence", "USB flash target read timed out"},
+		{"flash-observation", "recoverable", "USB flash target read timed out"},
+		{"flash-observation", "snapshot", ""},
+		{"image-prepare", "cache", "flash cache reference read timed out"},
+		{"image-prepare", "accept", ""},
+	} {
+		t.Run(test.operation+"/"+test.action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				first := `{"version":1,"sequence":1,"operation":"flash-observation","action":"` + action + `"}`
+				first := `{"version":1,"sequence":1,"operation":"` + test.operation + `","action":"` + test.action + `"}`
 				second := `{"version":1,"sequence":2,"operation":"flash-observation","action":"presence"}`
 				var output bytes.Buffer
 				calls := 0
-				board := &boardRegistryHandlers{observeFlash: func(ctx context.Context, _ flashObservationRequest) (flashObservationReply, error) {
+				advance := func(ctx context.Context) {
 					calls++
-					targets := []flashObservationRow{}
 					if calls == 1 {
 						<-ctx.Done()
 					}
-					return flashObservationReply{Targets: &targets}, nil
-				}}
+				}
+				board := &boardRegistryHandlers{
+					observeFlash: func(ctx context.Context, _ flashObservationRequest) (flashObservationReply, error) {
+						advance(ctx)
+						targets := []flashObservationRow{}
+						return flashObservationReply{Targets: &targets}, nil
+					},
+					imagePrepare: func(ctx context.Context, _ imagePrepareRequest) (imagePrepareReply, error) {
+						advance(ctx)
+						return imagePrepareReply{Cache: new(imageCacheSnapshot)}, nil
+					},
+				}
 				err := serveRegistryWithRuntime(t.Context(), strings.NewReader(first+"\n"+second+"\n"), &output, nil, nil, nil, board, nil)
-				if action == "snapshot" {
+				if test.detail == "" {
 					if RegistryFailureCode(err) != 67 || calls != 1 || output.Len() != 0 {
-						t.Fatalf("uncertain snapshot unexpectedly acknowledged: calls=%d, replies=%s, err=%v", calls, &output, err)
+						t.Fatalf("uncertain write unexpectedly acknowledged: calls=%d, replies=%s, err=%v", calls, &output, err)
 					}
 					return
 				}
@@ -228,7 +244,7 @@ func TestRegistryFlashObservationDeadlineKeepsReadAndWriteOutcomesDistinct(t *te
 				decoder := json.NewDecoder(&output)
 				var timedOut, next registryReply
 				if err := decoder.Decode(&timedOut); err != nil || timedOut.Version != 1 || timedOut.Sequence != 1 ||
-					timedOut.Status != 503 || timedOut.Detail != "USB flash target read timed out" || timedOut.FlashObservation != nil {
+					timedOut.Status != 503 || timedOut.Detail != test.detail || timedOut.FlashObservation != nil || timedOut.ImagePrepare != nil {
 					t.Fatalf("unexpected timed-out read reply: %+v, %v", timedOut, err)
 				}
 				if err := decoder.Decode(&next); err != nil || next.Sequence != 2 || next.Status != 200 || next.FlashObservation == nil {

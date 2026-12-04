@@ -320,6 +320,24 @@ class NativeRegistryTransportTests(unittest.TestCase):
             self.assertTrue(owner.available())
             self.assertEqual(owner.flash_observation('presence'), [])
 
+    def test_flash_cache_reference_timeout_skips_cleanup_and_keeps_owner_available(self):
+        from decklab_core.native_image_cache import _snapshot
+
+        program = '''
+            request = read()
+            assert request['operation'] == 'image-prepare' and request['action'] == 'cache'
+            write(dict(version=1, sequence=request['sequence'], status=503, detail='flash cache reference read timed out'))
+            request = read()
+            assert request['operation'] == 'flash-observation' and request['action'] == 'presence'
+            reply(request, flash_observation={'targets': []})
+        '''
+        with self.owner(program) as owner:
+            with self.assertRaisesRegex(TaskError, 'flash cache reference read timed out') as timed_out:
+                _snapshot(owner, consume=lambda _: self.fail('cleanup ran without a reference snapshot'))
+            self.assertEqual(timed_out.exception.status, 503)
+            self.assertTrue(owner.available())
+            self.assertEqual(owner.flash_observation('presence'), [])
+
     def test_oversized_flash_preview_is_rejected_before_sending(self):
         program = '''
             request = read()
