@@ -16,6 +16,7 @@
   interface View {
     board: Target | null; sequence: number; flow: FlashWorkspaceFlow; task: FlashWorkspaceTaskView | null;
     selecting: boolean; reading: boolean; busy: boolean; transferring: boolean; submissionUnknown: boolean;
+    capabilities: {supported?: boolean} | null; preparingFromImage: boolean; awaitingSelection: boolean; nor: boolean;
   }
   interface Options {
     view(): View;
@@ -39,8 +40,11 @@
     hasPartitionOverrides(): boolean;
     assignPartition(id: string, packaged: boolean, target?: Partition): void;
     canAutoRead(): boolean;
-    read(): void;
-    inspect(): void;
+    read(): Promise<void>;
+    inspect(): Promise<void>;
+    ramStatus(): string;
+    waitingStatus(): string;
+    capabilityReason(): string;
     normalFlow(): void;
     renderPartitions(): void;
     clearReplacement(): void;
@@ -230,10 +234,52 @@
       else { options.renderPartitions(); options.invalidatePlan(); }
     }
 
+    async function inspectPackage(artifact?: Artifact) {
+      if (!options.view().selecting || !options.isPackage(artifact)) return;
+      image.setMode('full');
+      await options.inspect();
+    }
+
+    async function downloaded(artifact: Artifact) {
+      addSource(artifact);
+      const {flow, capabilities} = options.view();
+      options.status(flow === 'ram' ? options.ramStatus() : capabilities
+        ? '镜像已下载并校验 SHA-256；请选择写入范围并预览。' : options.waitingStatus());
+      await inspectPackage(artifact);
+    }
+
+    function uploadStatus(view: View) {
+      if (running(view.task) && view.awaitingSelection) return view.nor ? '' : '载荷已准备，请在原任务选择实际分区并预览。';
+      if (view.flow === 'ram') return options.ramStatus();
+      if (!view.capabilities) return options.waitingStatus();
+      if (view.preparingFromImage) return '镜像已准备；请预览仅加载临时环境和读取布局的准备步骤。';
+      if (view.capabilities.supported === false) return '镜像已准备；设备尚未提供刷机所需能力：' + options.capabilityReason();
+      return '镜像已准备，服务端已计算 SHA-256；请生成写入预览。';
+    }
+
+    function uploaded(files: Artifact[]) {
+      if (!files.length) return;
+      const companion = files.find(item => /(?:^|[-_])firmware(?:[-_.]|$)/i.test(item.name));
+      const system = files.find(item => item !== companion && options.isPackage(item));
+      if (files.length === 2 && companion && system) {
+        system.firmware = companion;
+        addSource(system);
+      } else {
+        addSource(files[files.length - 1]);
+        if (files.length > 1) for (const item of files) preparation.prepare(item, item.preparation_task);
+      }
+      options.status(uploadStatus(options.view()));
+    }
+
+    async function afterUpload(companion: boolean, fileCount: number) {
+      if (!options.view().task && options.canAutoRead()) await options.read();
+      else if (!companion && fileCount === 1) await inspectPackage(find(image.artifactId));
+    }
+
     return {get saved() { return saved; }, restoreSaved(value: SavedImage) { saved = value; }, remember, renderFirmwareOptions,
       selectedPreparation, preparationSelected, renderPreparation, beginTableRevision, useTableRevision,
       isNorOnly, currentNorOnly: () => isNorOnly(find(image.artifactId)), addSource, clearSource, setFirmware, selectFirmwareTable,
-      selectFirmwareOnly, firmwarePickScope, selectArtifact};
+      selectFirmwareOnly, firmwarePickScope, selectArtifact, downloaded, uploaded, afterUpload};
   }
 
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createImageSelection});

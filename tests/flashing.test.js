@@ -1557,6 +1557,30 @@ test('image upload uses bounded artifact chunks and seals before offering a prev
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false, 'staging never writes board storage');
 });
 
+test('uploading an OS and firmware together keeps the OS selected through preview', async () => {
+  const h = harness(); await open(h);
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  const system = {id:'uploaded-os', name:'Debian-13-GNOME-K3.tar.gz', size:bytes.length, sha256:'a'.repeat(64)};
+  const firmware = {id:'uploaded-fw', name:'Debian-13-Firmware-K3.tar.gz', size:bytes.length, sha256:'b'.repeat(64)};
+  h.get('fl-files').files = [system, firmware].map(({name, size}) => ({name, size,
+    slice: () => ({arrayBuffer: async () => bytes.buffer})}));
+  h.get('fl-files').emit('change');
+  for (const expected of [system, firmware]) {
+    const create = h.take('/api/artifact-create');
+    assert.equal(create.payload.name, expected.name);
+    create.resolve({artifact:{id:expected.id}}); await drain();
+    h.take('/api/artifact-append').resolve({artifact:{received:expected.size}}); await drain();
+    h.take('/api/artifact-seal').resolve({artifact:expected}); await drain();
+  }
+  assert.equal(h.get('fl-artifact').value, system.id);
+  assert.equal(h.get('fl-firmware').value, firmware.id);
+  h.get('fl-plan').click();
+  const preview = h.take('/api/flash-plan');
+  assert.equal(preview.payload.artifact_id, system.id);
+  assert.equal(preview.payload.firmware_artifact_id, firmware.id);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
+});
+
 test('event cursors resume without replay and untrusted event text remains text', async () => {
   const h = harness(); const current = {id: 'cursor-task', kind: 'flash', state: 'running', progress: {phase: 'writing'}, flash: {}};
   h.api.open(board, current); h.take('/api/flash-capabilities').resolve(capabilities); await drain();

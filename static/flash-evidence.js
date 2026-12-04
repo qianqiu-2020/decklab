@@ -3731,6 +3731,18 @@
         let downloadRequest = null;
         let autoStarted = '', retry = false;
         let cancellation = null;
+        function imageScope(board) {
+            const { task, awaitingSelection, readingStorage, canStageForBoard } = options.view();
+            // Inventory can share the UI with an image draft without claiming the board for staging.
+            if (task?.flash?.operation === 'storage-inventory' || readingStorage)
+                return {};
+            return awaitingSelection || canStageForBoard ? options.scope(board) : {};
+        }
+        function selectionTask(activeOnly) {
+            const { task, awaitingSelection } = options.view();
+            if (task && awaitingSelection && (!activeOnly || running(task)))
+                return task.id;
+        }
         function setBusy(value) {
             active = value;
             options.busy(value);
@@ -3797,7 +3809,7 @@
             void watchDownload(view, task.id);
         }
         async function resumeDownload(board, sequence) {
-            if (active || options.activeBoardTask() || (restore?.board === board && restore.sequence === sequence))
+            if (active || running(options.view().task) || (restore?.board === board && restore.sequence === sequence))
                 return;
             const id = reference(board);
             if (!id)
@@ -3806,7 +3818,7 @@
             restore = view;
             try {
                 const result = await request('/api/task?id=' + encodeURIComponent(id));
-                if (!current(view) || active || options.activeBoardTask())
+                if (!current(view) || active || running(options.view().task))
                     return;
                 if (result.task?.id !== id || result.task.kind !== 'image-download') {
                     reference(board, null);
@@ -3854,8 +3866,8 @@
             progress(translate('正在提交镜像下载任务…'));
             const bound = { ...view, board };
             try {
-                const payload = { ...options.imageScope(board), url, sha256, request_id: downloadRequest.id, client_id: options.clientId };
-                const taskId = board.target_id && options.selectionTask(false);
+                const payload = { ...imageScope(board), url, sha256, request_id: downloadRequest.id, client_id: options.clientId };
+                const taskId = board.target_id && selectionTask(false);
                 const result = await request('/api/image-download', taskId ? { ...payload, task_id: taskId } : payload);
                 if (!current(bound))
                     return;
@@ -3902,7 +3914,7 @@
                 progress(label, 0, file.size);
             let stagedId = '', sealed = false;
             try {
-                const taskId = options.selectionTask(true);
+                const taskId = selectionTask(true);
                 const staging = { ...binding, name: file.name, size: file.size, ...(taskId ? { task_id: taskId } : {}) };
                 const { artifact } = binding.target_id || binding.key
                     ? await request('/api/artifact-create', staging)
@@ -3964,7 +3976,7 @@
                 status('请选择要上传的镜像文件。');
                 return;
             }
-            const bound = { ...view, board }, binding = options.imageScope(board);
+            const bound = { ...view, board }, binding = imageScope(board);
             const attempt = { controller: new AbortController(), sealing: false, cleanupFailed: false };
             uploadAttempt = attempt;
             setBusy(true);
@@ -6030,10 +6042,59 @@
                 options.invalidatePlan();
             }
         }
+        async function inspectPackage(artifact) {
+            if (!options.view().selecting || !options.isPackage(artifact))
+                return;
+            image.setMode('full');
+            await options.inspect();
+        }
+        async function downloaded(artifact) {
+            addSource(artifact);
+            const { flow, capabilities } = options.view();
+            options.status(flow === 'ram' ? options.ramStatus() : capabilities
+                ? '镜像已下载并校验 SHA-256；请选择写入范围并预览。' : options.waitingStatus());
+            await inspectPackage(artifact);
+        }
+        function uploadStatus(view) {
+            if (running(view.task) && view.awaitingSelection)
+                return view.nor ? '' : '载荷已准备，请在原任务选择实际分区并预览。';
+            if (view.flow === 'ram')
+                return options.ramStatus();
+            if (!view.capabilities)
+                return options.waitingStatus();
+            if (view.preparingFromImage)
+                return '镜像已准备；请预览仅加载临时环境和读取布局的准备步骤。';
+            if (view.capabilities.supported === false)
+                return '镜像已准备；设备尚未提供刷机所需能力：' + options.capabilityReason();
+            return '镜像已准备，服务端已计算 SHA-256；请生成写入预览。';
+        }
+        function uploaded(files) {
+            if (!files.length)
+                return;
+            const companion = files.find(item => /(?:^|[-_])firmware(?:[-_.]|$)/i.test(item.name));
+            const system = files.find(item => item !== companion && options.isPackage(item));
+            if (files.length === 2 && companion && system) {
+                system.firmware = companion;
+                addSource(system);
+            }
+            else {
+                addSource(files[files.length - 1]);
+                if (files.length > 1)
+                    for (const item of files)
+                        preparation.prepare(item, item.preparation_task);
+            }
+            options.status(uploadStatus(options.view()));
+        }
+        async function afterUpload(companion, fileCount) {
+            if (!options.view().task && options.canAutoRead())
+                await options.read();
+            else if (!companion && fileCount === 1)
+                await inspectPackage(find(image.artifactId));
+        }
         return { get saved() { return saved; }, restoreSaved(value) { saved = value; }, remember, renderFirmwareOptions,
             selectedPreparation, preparationSelected, renderPreparation, beginTableRevision, useTableRevision,
             isNorOnly, currentNorOnly: () => isNorOnly(find(image.artifactId)), addSource, clearSource, setFirmware, selectFirmwareTable,
-            selectFirmwareOnly, firmwarePickScope, selectArtifact };
+            selectFirmwareOnly, firmwarePickScope, selectArtifact, downloaded, uploaded, afterUpload };
     }
     Object.assign(browser.DeckLabFlashEvidence, { createImageSelection });
 })(window);

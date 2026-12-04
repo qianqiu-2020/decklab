@@ -6,11 +6,11 @@
     var progressView = global.DeckLabFlashEvidence.mountProgress($, format, function () { return imageTransfer.cancelUpload(); });
     var notices = global.DeckLabFlashEvidence.mountFlashNotices($), status = notices.status;
     var imageTransfer = global.DeckLabFlashEvidence.createImageTransfer({
-      request:client.request, current:same, scope:scope, imageScope:imageScope,
-      view:function () { return {board:board, sequence:sequence, flow:flow, busy:busy}; },
-      activeBoardTask:function () { return !!task && ['queued', 'running'].includes(task.state); },
-      selectionTask:function (activeOnly) {
-        if (task && (!activeOnly || ['queued', 'running'].includes(task.state)) && awaitingSelection(task)) return task.id;
+      request:client.request, current:same, scope:scope,
+      view:function () {
+        return {board:board, sequence:sequence, flow:flow, busy:busy, task:task,
+          awaitingSelection:awaitingSelection(task), readingStorage:storage.isStorageRead(task),
+          canStageForBoard:!!capabilities && (capabilities.supported !== false || preparationPending())};
       },
       canUpload:function (companion) { return !$(companion ? 'fl-firmware-local' : 'fl-files').disabled; },
       canDownload:function () { return !$('fl-download').disabled; },
@@ -21,7 +21,9 @@
       repaint:updateControls, invalidate:invalidatePlan, status:status,
       progress:progressView.setTransfer, notice:progressView.setTransferNotice,
       acceptUpload:function (artifact) { artifacts.push(artifact); },
-      uploaded:selectUploadedImages, downloaded:selectDownloadedImage, afterUpload:afterImageUpload,
+      uploaded:function (items) { imageSelection.uploaded(items); },
+      downloaded:function (artifact) { return imageSelection.downloaded(artifact); },
+      afterUpload:function (companion, fileCount) { return imageSelection.afterUpload(companion, fileCount); },
       refreshUploadSelection:function () { imageInputs.setArtifacts(artifacts, imageInputs.artifactId); }
     });
     var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
@@ -421,7 +423,8 @@
     var imageSelection = global.DeckLabFlashEvidence.createImageSelection({
       view:function () {
         return {board:board, sequence:sequence, flow:flow, task:task, selecting:!!workspaceSelection(), reading:storage.isStorageRead(task),
-          busy:busy, transferring:imageTransfer.active, submissionUnknown:submissionUnknown};
+          busy:busy, transferring:imageTransfer.active, submissionUnknown:submissionUnknown, capabilities:capabilities,
+          preparingFromImage:preparationPending(), awaitingSelection:awaitingSelection(task), nor:norContext()};
       },
       artifacts:function () { return artifacts; }, replaceArtifacts:function (items) { artifacts = items; },
       image:imageInputs, firmware:firmwareInputs, preparation:imagePreparation, preparationView:preparationView, catalogueView:catalogueView,
@@ -431,7 +434,8 @@
       restoreTaskInspection:function () { inspection = task.flash.inspection; },
       clearDestination:function () { selectors.restoreDestination(''); },
       hasPartitionOverrides:function () { return !!partitionView.chosen().length; }, assignPartition:partitionView.assign,
-      canAutoRead:storage.canAutoRead, read:function () { storage.read(); }, inspect:inspectSource,
+      canAutoRead:storage.canAutoRead, read:storage.read, inspect:inspectSource,
+      ramStatus:ramImageStatus, waitingStatus:imageWaitingForBoard, capabilityReason:capabilityReason,
       normalFlow:function () { applyFlow('normal'); }, renderPartitions:renderPartitions,
       clearReplacement:function () { renderReplacementInfo(null); }, invalidatePlan:invalidatePlan,
       busy:function (value) { busy = value; }, paint:updateControls, translate:translate, status:status
@@ -908,41 +912,6 @@
         return;
       }
       await taskObservation.findOriginal(selected, seq, requestId);
-    }
-    async function selectDownloadedImage(artifact) {
-      addSource(artifact);
-      status(flow === 'ram' ? ramImageStatus() : capabilities ? '镜像已下载并校验 SHA-256；请选择写入范围并预览。' : imageWaitingForBoard());
-      if (workspaceSelection() && packageFile(artifact)) { imageInputs.setMode('full'); await inspectSource(); }
-    }
-    function imageScope(selected) {
-      if (task?.flash?.operation === 'storage-inventory' || storage.isStorageRead(task)) return {};
-      if ((task && awaitingSelection(task)) || (capabilities && (capabilities.supported !== false || preparationPending()))) return scope(selected);
-      return {};
-    }
-    function selectUploadedImages(uploaded) {
-      if (uploaded.length === 1) addSource(uploaded[0]);
-      else {
-        var firmware = uploaded.find(function (item) { return /(?:^|[-_])firmware(?:[-_.]|$)/i.test(item.name); });
-        var os = uploaded.find(function (item) { return item !== firmware && packageFile(item); });
-        if (firmware && os && uploaded.length === 2) { os.firmware = firmware; addSource(os); }
-        else { addSource(uploaded[uploaded.length-1]); uploaded.forEach(function (item) { imagePreparation.prepare(item,item.preparation_task); }); }
-      }
-      status(task && ['queued', 'running'].includes(task.state) && awaitingSelection(task)
-        ? (norContext() ? '' : '载荷已准备，请在原任务选择实际分区并预览。')
-        : flow === 'ram' ? ramImageStatus()
-        : !capabilities ? imageWaitingForBoard()
-        : preparationPending()
-        ? '镜像已准备；请预览仅加载临时环境和读取布局的准备步骤。'
-        : capabilities && capabilities.supported === false
-        ? '镜像已准备；设备尚未提供刷机所需能力：' + capabilityReason()
-        : '镜像已准备，服务端已计算 SHA-256；请生成写入预览。');
-    }
-    async function afterImageUpload(companion, fileCount) {
-      if (!task && storage.canAutoRead()) await storage.read();
-      else if (!companion && fileCount === 1 && workspaceSelection()
-          && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) {
-        imageInputs.setMode('full'); await inspectSource();
-      }
     }
     function ramImageStatus() {
       if (pageBoard && !board.target_id) return '';

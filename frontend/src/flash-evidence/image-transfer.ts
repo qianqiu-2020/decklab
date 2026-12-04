@@ -4,7 +4,11 @@
 
   interface Board {key?: string; serial?: string; target_id?: string}
   interface Scope extends Board {actor?: string; target_generation?: string}
-  interface View {board: Board | null; sequence: number; flow: 'normal' | 'fast' | 'ram'; busy: boolean}
+  interface View {
+    board: Board | null; sequence: number; flow: FlashWorkspaceFlow; busy: boolean;
+    task: {id: string; state: string; flash?: {operation?: string}} | null;
+    awaitingSelection: boolean; readingStorage: boolean; canStageForBoard: boolean;
+  }
   interface BoundView extends View {board: Board}
   interface Artifact {id: string; name: string; size: number; state?: string; sha256: string; preparation_task?: Preparation}
   interface Preparation {id: string; state: string}
@@ -23,9 +27,6 @@
     view(): View;
     current(board: Board, sequence: number): boolean;
     scope(board: Board): Scope;
-    imageScope(board: Board): Scope;
-    activeBoardTask(): boolean;
-    selectionTask(activeOnly: boolean): string | undefined;
     canUpload(companion: boolean): boolean;
     canDownload(): boolean;
     draft(): {url: string; sha256: string};
@@ -74,6 +75,18 @@
     let downloadRequest: {identity: string; id: string} | null = null;
     let autoStarted = '', retry = false;
     let cancellation: PendingCancel | null = null;
+
+    function imageScope(board: Board): Scope {
+      const {task, awaitingSelection, readingStorage, canStageForBoard} = options.view();
+      // Inventory can share the UI with an image draft without claiming the board for staging.
+      if (task?.flash?.operation === 'storage-inventory' || readingStorage) return {};
+      return awaitingSelection || canStageForBoard ? options.scope(board) : {};
+    }
+
+    function selectionTask(activeOnly: boolean) {
+      const {task, awaitingSelection} = options.view();
+      if (task && awaitingSelection && (!activeOnly || running(task))) return task.id;
+    }
 
     function setBusy(value: boolean) {
       active = value;
@@ -141,14 +154,14 @@
     }
 
     async function resumeDownload(board: Board, sequence: number) {
-      if (active || options.activeBoardTask() || (restore?.board === board && restore.sequence === sequence)) return;
+      if (active || running(options.view().task) || (restore?.board === board && restore.sequence === sequence)) return;
       const id = reference(board);
       if (!id) return;
       const view = {...options.view(), board, sequence};
       restore = view;
       try {
         const result = await request<{task?: Download}>('/api/task?id=' + encodeURIComponent(id));
-        if (!current(view) || active || options.activeBoardTask()) return;
+        if (!current(view) || active || running(options.view().task)) return;
         if (result.task?.id !== id || result.task.kind !== 'image-download') {
           reference(board, null);
           return;
@@ -180,8 +193,8 @@
       progress(translate('正在提交镜像下载任务…'));
       const bound = {...view, board};
       try {
-        const payload = {...options.imageScope(board), url, sha256, request_id:downloadRequest.id, client_id:options.clientId};
-        const taskId = board.target_id && options.selectionTask(false);
+        const payload = {...imageScope(board), url, sha256, request_id:downloadRequest.id, client_id:options.clientId};
+        const taskId = board.target_id && selectionTask(false);
         const result = await request<{task: Download}>('/api/image-download', taskId ? {...payload, task_id:taskId} : payload);
         if (!current(bound)) return;
         reference(board, result.task.id);
@@ -221,7 +234,7 @@
       if (current(view)) progress(label, 0, file.size);
       let stagedId = '', sealed = false;
       try {
-        const taskId = options.selectionTask(true);
+        const taskId = selectionTask(true);
         const staging = {...binding, name:file.name, size:file.size, ...(taskId ? {task_id:taskId} : {})};
         const {artifact} = binding.target_id || binding.key
           ? await request<{artifact: {id: string}}>('/api/artifact-create', staging)
@@ -271,7 +284,7 @@
         input.value = ''; status('请选择 tar.gz、tgz、tar 或 zip 固件包。', true); return;
       }
       if (!files.length) { status('请选择要上传的镜像文件。'); return; }
-      const bound = {...view, board}, binding = options.imageScope(board);
+      const bound = {...view, board}, binding = imageScope(board);
       const attempt = {controller:new AbortController(), sealing:false, cleanupFailed:false};
       uploadAttempt = attempt;
       setBusy(true);
