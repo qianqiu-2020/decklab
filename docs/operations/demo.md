@@ -27,6 +27,11 @@ it using the standard Go cache and restart only the simulated backend after a
 successful build. Invalid Go edits leave the previously built gateway available.
 Python and frontend edits reuse the current gateway binary.
 
+Run `python3 tools/dev.py --native-registry` to exercise the same Go registry
+owner as an installed station. This mode also enables the native MCP gateway.
+Check that `/api/health` reports `registry_owner: "go"` before testing owner-specific
+routes. The boards, database, and logs are simulated and temporary in both modes.
+
 ## Run the demo
 
 From a checkout, run:

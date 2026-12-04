@@ -42,7 +42,7 @@ def _registry_file(path):
 
 
 @contextmanager
-def station_registry(lock):
+def station_registry(lock, *, gateway=None):
     path = lock.path.with_name('registry.sqlite3')
     if not lock.native_attachment:
         with closing(Store.for_collector(path)) as store:
@@ -54,7 +54,7 @@ def station_registry(lock):
     from .native_registry_owner import NativeRegistryOwner, production_registry_identity
     from .tasks import TaskStore
 
-    binary = bundled_gateway()
+    binary = gateway if gateway is not None else bundled_gateway()
     if binary is None:
         raise RuntimeError('Go station registry requires the installed native gateway')
     before = production_registry_identity(path) if _registry_file(path) is not None else None

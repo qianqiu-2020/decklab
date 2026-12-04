@@ -162,13 +162,15 @@ class DesktopSetup:
                 'protocols': ['vnc', 'rdp']}
 
     def quick_eligible(self, device, fields):
-        return (bool(device.present and platform_tools.adb_executable())
+        return (not getattr(device, 'simulated', False) and bool(device.present and platform_tools.adb_executable())
                 and (fields.get('transport') == 'usb' or not self.desktop.book.boards.get(device.serial)
                      or fields.get('provider') == 'rdp' and fields.get('host') in hosts_for(device)
                      and fields.get('port') in (3389, 3390) and fields.get('username') == 'rdp'))
 
     def quick_config(self, device, previous, *, stage_only=False, actor='web', system_login=False,
                      initial_setup=False, lxqt_only=False):
+        if getattr(device, 'simulated', False):
+            return None, ''
         from .adb_session import usb_endpoints
         from .board_cases import READ_IDENTITY, USB_PORT, adb_command, find_transport
         required_stage = 'login' if system_login else 'initial' if initial_setup else ''

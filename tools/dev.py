@@ -47,7 +47,7 @@ def stop_process(process):
         process.wait()
 
 
-def serve(node, port, scratch, native_gateway):
+def serve(node, port, scratch, native_gateway, *, native_registry=False):
     # Use a new bytecode prefix. Same-size saves within one second must not reuse
     # an existing __pycache__ file when the development process starts again.
     demo = [sys.executable, '-B', '-X', f'pycache_prefix={scratch / "pycache"}',
@@ -62,6 +62,8 @@ def serve(node, port, scratch, native_gateway):
 
     def start_backend():
         args = demo + (['--native-gateway', str(gateway)] if gateway else [])
+        if native_registry:
+            args.append('--native-registry')
         return subprocess.Popen(args, cwd=ROOT)
 
     frontend = subprocess.Popen([node, str(ROOT / 'frontend' / 'dev.mjs'), str(scratch)], cwd=ROOT)
@@ -129,6 +131,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8899, help='local browser port (default: 8899)')
     parser.add_argument('--native-gateway', action='store_true', help='build and watch the native Go MCP gateway')
+    parser.add_argument('--native-registry', action='store_true',
+                        help='build and watch Go and let it own the temporary board registry')
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('--port must be between 1 and 65535')
@@ -144,7 +148,8 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     try:
         with tempfile.TemporaryDirectory(prefix='decklab-dev-') as directory:
-            return serve(node, args.port, Path(directory), args.native_gateway)
+            return serve(node, args.port, Path(directory), args.native_gateway or args.native_registry,
+                         native_registry=args.native_registry)
     except KeyboardInterrupt:
         return 0
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:

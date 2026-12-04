@@ -19,6 +19,7 @@ from .profiles import ProfileBook
 from .config import SSH_LIMIT
 from .storage import IdentityError
 from .terminal_backend import SharedTerminal
+from .native_terminal_journal import terminal_journal
 
 
 def _digest(data):
@@ -143,12 +144,23 @@ class DemoDevice(Device):
             self.append(''.join(echo))
         return True, ''
 
-    def run_probe(self, init_boot_marker=False, association=None, actor='web', *, on_stage=None):
+    def run_probe(self, init_boot_marker=False, association=None, actor='web', *, on_stage=None,
+                  identify_task=None, marker_attempt=None):
         if not self.present:
             return {'ok': False, 'error': 'Demo board is offline'}
         if on_stage is not None:
             on_stage('reading-probe-result')
-        return dict(self.probe_info, ok=True)
+        facts = dict(self.probe_info)
+        if identify_task is not None:
+            if init_boot_marker or marker_attempt is not None:
+                return {'ok': False, 'error': 'Demo does not create board boot markers'}
+            if on_stage is not None:
+                on_stage('applying-probe-result')
+            try:
+                self.manager.identify(self, facts, association, actor, identify_task=identify_task)
+            except IdentityError as error:
+                return {'ok': False, 'error': str(error)}
+        return dict(facts, ok=True)
 
     def configure_root_ssh(self):
         return False, 'Demo does not change passwords or sshd configuration'
@@ -229,7 +241,7 @@ class DemoSession(DemoDevice):
         self.takeovers = set()
         self.last_touch = time.monotonic()
         self.auto_configured = False
-        self.manager.store.open_session(self.sid, self.serial, actor, title, self.ip)
+        terminal_journal(self.manager).open_session(self.sid, self.serial, actor, title, self.ip)
         self.append('DeckLab simulated SSH session\r\n' + self.prompt())
 
     def open_log(self):
@@ -268,7 +280,7 @@ class DemoSession(DemoDevice):
         self.fd = None
         self.close_log()
         self.terminal.screen.close()
-        self.manager.store.close_session(self.sid)
+        terminal_journal(self.manager).close_session(self.sid)
         with self.cv:
             self.cv.notify_all()
 
@@ -283,15 +295,15 @@ class DemoSession(DemoDevice):
 class DemoManager(Manager):
     simulated = True
 
-    def __init__(self, store):
+    def __init__(self, store, *, registry_owner=None):
         super().__init__(store, profiles=ProfileBook({'profiles': {
-            'demo': {'auto_configure_ssh': False}}, 'default': 'demo'}))
+            'demo': {'auto_configure_ssh': False}}, 'default': 'demo'}), registry_owner=registry_owner)
         for index, label in enumerate(('demo-k1', 'demo-k3', 'demo-offline')):
             info = {'serial': 'DEMO-%03d' % (index + 1), 'hostname': label,
                     'serial_source': 'verified-manual', 'identity_status': 'confirmed',
                     'ips': ['eth0 192.0.2.%d/24' % (10 + index)], 'sshd': 'active',
                     'model': 'Simulated development board'}
-            record = store.bind(info, 'demo-usb-%d' % index, 'demo://%d' % index, label)
+            record = self.board_registry.bind(info, 'demo-usb-%d' % index, 'demo://%d' % index, label)
             device = DemoDevice('demo-usb-%d' % index, self, record)
             self.devices[device.by_path] = device
             device.board.attach(device)
@@ -301,6 +313,8 @@ class DemoManager(Manager):
                 device.present = False
                 device.fd = None
             else:
+                if registry_owner is not None:
+                    self.board_registry.attach_connection(device.serial, device.connection_id)
                 device.append('DeckLab demo: no real hardware or shell execution\r\n' + device.prompt())
 
     @staticmethod

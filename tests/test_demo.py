@@ -53,6 +53,13 @@ class DemoTests(unittest.TestCase):
             session.close()
             self.assertFalse(session.write('echo closed\r'))
 
+    def test_simulated_desktop_quick_open_does_not_find_real_adb(self):
+        setup = self.manager.desktop.setup
+        with mock.patch('decklab_core.desktop_setup.platform_tools.adb_executable',
+                        side_effect=AssertionError('real adb lookup')):
+            self.assertFalse(setup.quick_eligible(self.device, {}))
+            self.assertEqual(setup.quick_config(self.device, {}, initial_setup=True), (None, ''))
+
     def test_agent_command_frame_and_boot_archives(self):
         frame = decklabctl.frame_command('echo hello-agent', 'abc123')
         self.assertTrue(self.device.send(frame)[0])
@@ -111,10 +118,20 @@ class DemoTests(unittest.TestCase):
 
 class DemoHttpTests(unittest.TestCase):
     def test_launcher_http_cli_and_production_path_isolation(self):
+        self.check_launcher()
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set the native gateway under test')
+    def test_native_launcher_http_cli_and_production_path_isolation(self):
+        self.check_launcher(os.environ['DECKLAB_TEST_NATIVE_GATEWAY'])
+
+    def check_launcher(self, native_gateway=None):
         with tempfile.TemporaryDirectory() as forbidden:
             env = dict(os.environ, DECKLAB_BASE=forbidden,
                        DECKLAB_PROFILES='/does/not/exist', DECKLAB_AUTH_TOKEN='production-token')
-            process = subprocess.Popen([sys.executable, str(ROOT / 'decklab_demo.py'), '--port', '0'],
+            args = [sys.executable, str(ROOT / 'decklab_demo.py'), '--port', '0']
+            if native_gateway:
+                args += ['--native-registry', '--native-gateway', native_gateway]
+            process = subprocess.Popen(args,
                                        cwd=ROOT, env=env, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True)
             try:
@@ -132,6 +149,7 @@ class DemoHttpTests(unittest.TestCase):
                         return json.load(response)
 
                 devices = request('/api/devices')['devices']
+                self.assertEqual(request('/api/health')['registry_owner'], 'go' if native_gateway else 'python')
                 self.assertTrue(request('/api/capabilities')['features']['operation_cancel'])
                 diagnostics = request('/api/diagnostics')
                 self.assertEqual(len(diagnostics['boards']), 3)
@@ -155,18 +173,20 @@ class DemoHttpTests(unittest.TestCase):
                                      capture_output=True, encoding='utf-8', timeout=10)
                 self.assertEqual(cli.returncode, 0, cli.stderr)
                 self.assertIn('demo-k1', cli.stdout)
-                def run_cli(device, *arguments):
+                def run_cli(device, *arguments, actor='agent'):
                     result = subprocess.run([sys.executable, str(ROOT / 'decklabctl.py'),
-                                             '--url', url, '--device', device, *arguments],
+                                             '--url', url, '--device', device, '--actor', actor, *arguments],
                                             capture_output=True, encoding='utf-8', timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                     return result.stdout
 
                 self.assertIn('hello-agent', run_cli('demo-k1', 'exec', '--command', 'echo hello-agent'))
-                task = json.loads(run_cli('demo-k1', 'task-start', 'identify'))['task']
+                # On the Go owner, changing identification is a Web-owner operation.
+                identify_actor = 'web' if native_gateway else 'agent'
+                task = json.loads(run_cli('demo-k1', 'task-start', 'identify', actor=identify_actor))['task']
                 # A real HTTP/CLI task can be discovered again by a separate client invocation.
                 for _ in range(20):
-                    record = json.loads(run_cli('demo-k1', 'task', task['id']))['task']
+                    record = json.loads(run_cli('demo-k1', 'task', task['id'], actor=identify_actor))['task']
                     if record['state'] not in ('queued', 'running'):
                         break
                 self.assertEqual(record['state'], 'completed')
