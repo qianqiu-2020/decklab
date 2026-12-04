@@ -2354,6 +2354,61 @@ test('multiple archived logs open as cached read-only terminal tabs', async () =
     'switching back must use the cached archive snapshot');
 });
 
+test('a second search location in the same legacy archive reads the new offset without duplicating text', async () => {
+  const h = await setup(); h.select('A');
+  const file = 'serial-20260921.log';
+  const result = {id:'same-boot',number:1,started:'2026-09-21 00:00:00',file,excerpt:'needle'};
+  h.get('terminal-search').value = 'needle';
+  h.get('terminal-search-boots').click();
+  h.take('/api/boot-search').resolve({results:[{...result,file_off:32},{...result,file_off:80}],more:false,total:2});
+  await drain();
+  const matches = () => h.get('boot-search-matches').children;
+  const offset = request => new URL(request.url, 'https://example.test').searchParams.get('off');
+  const logReads = () => h.requests.filter(request => request.url.startsWith('/api/boot-log?'));
+
+  matches()[0].click();
+  const first = h.take('/api/boot-log');
+  assert.equal(offset(first),'32');
+  const initial = h.terminals.at(-1);
+  first.resolve({data:'needle first\n',start_off:32,off:45,size:100});
+  await drain(); initial.flush();
+  matches()[0].click();
+  await drain(); initial.flush();
+  assert.equal(logReads().length,1);
+  assert.equal(initial.parsed,'needle first\n');
+
+  matches()[1].click();
+  const second = h.take('/api/boot-log');
+  assert.equal(offset(second),'80');
+  const replacement = h.terminals.at(-1);
+  assert.equal(initial.disposed,true);
+  second.resolve({data:'needle second\n',start_off:80,off:94,size:100});
+  await drain(); replacement.flush();
+  assert.equal(replacement.parsed,'needle second\n');
+  assert.equal(h.get('terminal-search').value,'needle');
+  assert.equal(h.get('d-tabs').children.filter(tab => tab.dataset.kind === 'log').length,1);
+  assert.equal(h.sends().length,0);
+});
+
+test('opening the current daily log after an anchored preview follows latest output in the same tab', async () => {
+  const file = 'serial-20260921.log';
+  const h = harness({hash:'#device=SN-B&log='+file+'&at=57'});
+  h.take('/api/devices').resolve({devices:sshBoards()});
+  await drain();
+  const terminal = h.terminals.at(-1);
+  h.take('/api/log').resolve({file,lines:[],range:{start:57,end:57,size:100}});
+  h.take('/api/logs').resolve({key:'B',serial:'SN-B',current_serial_log:file,
+    files:[{name:file,kind:'serial',date:'2026-09-21',size:100}]});
+  await drain();
+  assert.equal(h.get('d-archive').hidden,false,'an empty line page is still an active preview');
+  dailyRow(archiveDay(h)).children[0].click();
+  const latest = new URL(h.take('/api/log').url,'https://example.test').searchParams;
+  assert.equal(latest.get('tail'),'1');
+  assert.equal(latest.get('off'),null);
+  assert.equal(h.terminals.at(-1),terminal);
+  assert.equal(h.get('d-tabs').children.filter(tab => tab.dataset.kind === 'log').length,1);
+});
+
 test('remote session close selects serial and retains the original cached archive tab', async () => {
   const h = await sshCredentialFixture();
   const serial = {sid:'serial',kind:'serial'};

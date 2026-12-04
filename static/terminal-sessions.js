@@ -110,11 +110,11 @@
         reset();
         function find(sid) { return sessions.find(session => session.sid === sid); }
         function focus() { $('d-term').scrollIntoView?.({ behavior: 'smooth', block: 'start' }); }
-        function open(sid) {
+        function open(sid, reopen = false) {
             const key = options.selected();
             if (!key)
                 return;
-            if (sid === options.current()?.sid) {
+            if (!reopen && sid === options.current()?.sid) {
                 focus();
                 return;
             }
@@ -162,6 +162,79 @@
             }
         }
         return { reset, find, open, refresh, sessions: () => sessions, setSessions: (list) => { sessions = list; } };
+    }
+    function createArchiveTabs(options) {
+        const renderedLegacy = new WeakMap();
+        function sourceURL(view, source) {
+            return source.url || ('/api/log?key=' + encodeURIComponent(view.key)
+                + '&serial=' + encodeURIComponent(view.serial || '') + '&file=' + encodeURIComponent(source.name));
+        }
+        function target(view, source) {
+            return JSON.stringify([sourceURL(view, source), source.anchor?.file, source.anchor?.off, source.query]);
+        }
+        function make(name, label, url, anchor, query = '') {
+            const sid = 'log:' + name;
+            const existing = options.find(sid);
+            if (existing?.archive) {
+                if (url !== undefined)
+                    existing.archive.url = url;
+                existing.archive.anchor = anchor;
+                existing.archive.query = query;
+                return existing;
+            }
+            const session = { sid, kind: 'log', label: label || name, archive: { name, url: url || '', anchor, query } };
+            options.sessions().push(session);
+            return session;
+        }
+        function showLegacy(view, snapshot, query) {
+            if (renderedLegacy.get(view) === snapshot)
+                return;
+            renderedLegacy.set(view, snapshot);
+            view.archiveSearchQuery = query;
+            options.write(view, snapshot.payload);
+            $('d-status').textContent = snapshot.status;
+        }
+        function read(view, session) {
+            const source = session.archive;
+            if (!source || !options.isCurrent(view) || view.sid !== session.sid)
+                return;
+            const selectedTarget = target(view, source), query = source.query;
+            if (source.snapshot?.target === selectedTarget) {
+                showLegacy(view, source.snapshot, query);
+                return;
+            }
+            options.preview(view, sourceURL(view, source), source.anchor, reply => {
+                if (!options.isCurrent(view) || view.sid !== session.sid || target(view, source) !== selectedTarget)
+                    return;
+                if (reply.error)
+                    throw new Error(reply.error);
+                // The preview owns paged rows. Only older raw responses need a local terminal snapshot.
+                source.snapshot = {
+                    target: selectedTarget, payload: { data_b64: reply.data_b64, data: reply.data },
+                    status: ' 只读归档 · 字节 ' + reply.start_off + '–' + reply.off + ' / ' + reply.size
+                        + (reply.more ? '（内容未读完）' : '（完整文件）'),
+                };
+                showLegacy(view, source.snapshot, query);
+            }, query);
+        }
+        function open(view, name, label, url, anchor, query = '') {
+            if (!options.isCurrent(view))
+                return;
+            const previous = options.find('log:' + name)?.archive;
+            const previousTarget = previous && target(view, previous);
+            const session = make(name, label, url, anchor, query);
+            const changed = previousTarget !== target(view, session.archive);
+            if (view.sid !== session.sid)
+                options.open(session.sid);
+            // Replacing legacy text needs a fresh xterm so two archive slices never append to one another.
+            else if (changed && renderedLegacy.has(view))
+                options.open(session.sid, true);
+            else if (anchor || query || changed)
+                read(view, session);
+            else
+                options.open(session.sid);
+        }
+        return { make, read, open };
     }
     function CredentialFields({ message, user, password, cancel }) {
         return h(Fragment, null, h('div', { className: 'ssh-credentials-fields' }, h('label', null, 'SSH 用户', h('input', { id: 'ssh-credentials-user', type: 'text', autoComplete: 'username', ref: user,
@@ -626,7 +699,7 @@
         }
         return { renderTabs, renderControls, controllerName, takenOver: (sid) => takenOver.has(sid) };
     }
-    global.DeckLabTerminalSessions = { create, createSsh, createAdbConnection, createSessionList };
+    global.DeckLabTerminalSessions = { create, createSsh, createAdbConnection, createSessionList, createArchiveTabs };
 })(window);
 
 "use strict";

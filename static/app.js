@@ -38,7 +38,7 @@
     selected: function () { return deviceDirectory.selected; },
     connection: function (key) { var board = deviceDirectory.find(key); return board?.alive ? board.connection_id : undefined; },
     createView: createView, renderTabs: function () { renderTabs(); }, resize: function () { resizeTerm(); },
-    startArchive: loadArchivedLog, startLive: function (ctx) { startStream(ctx); },
+    startArchive: function (ctx, archive) { archiveTabs.read(ctx, archive); }, startLive: function (ctx) { startStream(ctx); },
     refreshRecords: function () {
       loadLogs();
       commandLists.frequent();
@@ -46,6 +46,12 @@
     }
   });
   var switchSession = sessionList.open, loadSessions = sessionList.refresh;
+  var archiveTabs = window.DeckLabTerminalSessions.createArchiveTabs({
+    isCurrent: function (ctx) { return isCurrent(ctx); }, find: sessionList.find,
+    sessions: sessionList.sessions, open: switchSession,
+    preview: function (ctx, url, anchor, fallback, query) { archives.openPreview(ctx, url, anchor, fallback, query); },
+    write: function (ctx, payload) { terminalView.write(ctx, payload); }
+  });
   var records = window.DeckLabTerminalRecords.create({
     logs: function () { loadLogs(); },
     sessions: loadActivity, events: loadActivity,
@@ -85,7 +91,7 @@
       if (!sessionList.find(entry.sid)) sessionList.sessions().push(Object.assign({kind:kind}, entry));
       switchSession(entry.sid);
     },
-    openArchive: openArchivedLog
+    openArchive: archiveTabs.open
   });
   var deviceDirectory = window.DeckLabDevices.create({
     byId: $, fetch: fetch, age: ago,
@@ -140,7 +146,7 @@
   });
   function createView(key, sid) { return boardNavigation.createView(key, sid); }
   var resizeTerm = terminalView.resize;
-  var writeTerminalPayload = terminalView.write, startStream = terminalView.start, send = terminalView.send;
+  var startStream = terminalView.start, send = terminalView.send;
   var terminalNavigation = window.DeckLabTerminalNavigation.create({
     byId: $, isCurrent: isCurrent,
     getView: function () { return terminalView.current; },
@@ -159,7 +165,7 @@
     getView: function () { return terminalView.current; },
     logsVisible: function () { return records.visible('logs'); },
     openLogs: function () { records.open('logs'); },
-    openArchive: openArchivedLog,
+    openArchive: archiveTabs.open,
     canEdit: function () { return boardRecoveryAuthorized; }
   });
   var loadLogs = archives.load;
@@ -341,50 +347,6 @@
     sessions: sessionList.sessions, open: switchSession, poll: pollDevices
   });
 
-  function openArchivedLog(ctx, name, label, url, anchor, searchQuery = '') {
-    if (!isCurrent(ctx)) return;
-    var archived = archiveSession(name, label, url, anchor, searchQuery);
-    if (ctx.sid === archived.sid && (anchor || searchQuery)) loadArchivedLog(ctx, archived);
-    else switchSession(archived.sid);
-  }
-
-  function archiveSession(name, label, url, anchor, searchQuery = '') {
-    var sid = 'log:' + name;
-    var archived = sessionList.find(sid);
-    if (!archived) {
-      archived = { sid: sid, kind: 'log', name: name, label: label || name, url: url || '',
-                   loaded: false, payload: null };
-      sessionList.sessions().push(archived);
-    }
-    archived.anchor = anchor || null;
-    archived.searchQuery = searchQuery;
-    return archived;
-  }
-
-  function loadArchivedLog(ctx, archived) {
-    if (!isCurrent(ctx) || !archived || archived.kind !== 'log') return;
-    if (archived.loaded && archived.payload) {
-      ctx.archiveSearchQuery = archived.searchQuery || '';
-      writeTerminalPayload(ctx, archived.payload);
-      $('d-status').textContent = archived.status;
-      return;
-    }
-    var url = archived.url || ('/api/log?key=' + encodeURIComponent(ctx.key)
-      + '&serial=' + encodeURIComponent(ctx.serial || '')
-      + '&file=' + encodeURIComponent(archived.name));
-    archives.openPreview(ctx, url, archived.anchor, function (d) {
-        if (!isCurrent(ctx) || ctx.sid !== archived.sid) return;
-        if (d.error) throw new Error(d.error);
-        archived.loaded = true;
-        archived.payload = { data_b64: d.data_b64, data: d.data };
-        archived.status = ' 只读归档 · 字节 ' + d.start_off + '–' + d.off + ' / ' + d.size
-          + (d.more ? '（内容未读完）' : '（完整文件）');
-        ctx.archiveSearchQuery = archived.searchQuery || '';
-        writeTerminalPayload(ctx, archived.payload);
-        $('d-status').textContent = archived.status;
-      }, archived.searchQuery);
-  }
-
   function loadActivity() { return activityHistory.load(); }
   function updateUsageHistory(board) {
     if (!records.visible('usage')) return;
@@ -450,7 +412,7 @@
     closeBoardControls: function () { boardControl?.close(); desktop?.close(); },
     closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); },
     clearTerminalSearch: clearTerminalSearch, resetClipboard: terminalClipboard.reset,
-    makeArchive: archiveSession, readArchive: loadArchivedLog,
+    makeArchive: archiveTabs.make, readArchive: archiveTabs.read,
     refreshRecords: function () {
       activityHistory.reset();
       terminalNavigation.renderFrequent('');
