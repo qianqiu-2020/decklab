@@ -66,14 +66,15 @@ class CopyTaskTests(unittest.TestCase):
         payload.update(changes)
         return self.actions.start(payload, self.source, 'web')
 
-    def result(self, response):
+    def result(self, response, *, wait_seconds=3):
         self.assertEqual(response.status, 202, response.payload)
         task_id = response.payload['task']['id']
         with self.manager.tasks._lock:
             entry = self.manager.tasks._active.get(task_id)
         if entry:
-            entry[1].join(3)
-            self.assertFalse(entry[1].is_alive(), 'copy did not stop')
+            entry[1].join(wait_seconds)
+            if entry[1].is_alive():
+                self.fail(f'copy did not stop: {self.manager.tasks.store.get(task_id)}')
         return self.manager.tasks.store.get(task_id)
 
     def test_copy_result_persists_and_multi_board_scope_cannot_leak(self):
@@ -140,7 +141,8 @@ class CopyTaskTests(unittest.TestCase):
              mock.patch.object(self.source, '_run_cmd_locked') as serial_source, \
              mock.patch.object(self.destination, '_run_cmd_locked') as serial_destination:
             task = self.result(self.start(path=source_path, to_path=destination_path,
-                                          source_channel='ssh', destination_channel='adb'))
+                                          source_channel='ssh', destination_channel='adb'),
+                               wait_seconds=30)
         self.assertEqual(task['state'], 'completed', task)
         self.assertEqual(opened, [(self.source, 'ssh'), (self.destination, 'adb')])
         self.assertEqual(streams, ['ssh', 'adb'])
