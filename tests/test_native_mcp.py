@@ -805,6 +805,38 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
 
+    def test_team_test_groups_share_the_web_catalogue_and_owner_scope(self):
+        from decklab_core.team_cases import TeamCases
+
+        route = '/api/team-test-cases'
+        with self.https_owner_gateway() as (fixture, _, rpc, _), \
+                mock.patch.object(TeamCases, 'configured', return_value=TeamCases('https://example.test', 'fixture')), \
+                mock.patch.object(TeamCases, 'request') as request:
+            groups = [{'id': 4, 'groupName': 'Resume checks'}]
+            members = [
+                {'caseGroupId': 4, 'caseId': 7, 'caseName': 'Wake', 'caseCode': 'Q7',
+                 'executeOrder': 1, 'times': 12},
+                {'caseGroupId': 4, 'caseId': 3, 'caseName': 'Sleep', 'caseCode': 'Q3',
+                 'executeOrder': 2, 'times': 8},
+            ]
+            request.side_effect = lambda path, body=None: groups if path == '/caseGroup/list' else members
+            for tool, arguments, query in (
+                ('list_team_test_groups', {}, {'view': 'groups'}),
+                ('list_team_test_group_members', {'group_id': 4}, {'view': 'members', 'id': 4}),
+            ):
+                with self.subTest(tool=tool):
+                    status, web = api_request(fixture.url, route, fixture.owner_token, query=query)
+                    self.assertEqual(status, 200)
+                    params = {'name': tool, 'arguments': arguments}
+                    result = rpc(fixture.owner_token, 'tools/call', params)['result']['structuredContent']
+                    self.assertEqual(result, web)
+                    upstream_calls = request.call_count
+                    self.assertIn('error', rpc(fixture.token, 'tools/call', params))
+                    self.assertEqual(request.call_count, upstream_calls)
+                    if 'members' in result:
+                        self.assertEqual([(row['id'], row['order'], row['times']) for row in result['members']],
+                                         [(7, 1, 12), (3, 2, 8)])
+
     def test_local_cases_share_definitions_and_run_receipts_with_web(self):
         from decklab_core.models import Board
 

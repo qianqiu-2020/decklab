@@ -65,7 +65,7 @@ const deckLabBoardTests = (function (browser: Window) {
     test_case_connection?: {usb_port: string; uart: string};
   }
   type ReceiptKind = 'serial-command' | 'ssh-command' | 'adb-command';
-  interface TeamEntry {id: number; name: string; code?: string; automated?: boolean; review_status?: number | null; order?: number; times?: number}
+  type TeamEntry = DeckLabTeamCatalogue.Entry;
   interface TeamReceipt {id: string; round?: number; exit_code?: number; state: string; command_id?: string}
   interface TeamDetails {
     case: TeamEntry & {runnable?: boolean; prerequisite?: string; steps: CaseCommand[]};
@@ -437,7 +437,7 @@ const deckLabBoardTests = (function (browser: Window) {
       group:'', groups:null, draft:'', query:'', page:1, pages:0, items:[], picked:null, busy:false, status:'',
     };
     let teamCase: TeamCaseView | null = null;
-    const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
+    const {reviewStates} = DeckLabTeamCatalogue;
     function linkedRetry(serial: string): RetryTarget | null {
       const params = new URLSearchParams((global.location?.hash || '').slice(1));
       const plan = params.get('plan'), job = params.get('job'), record = params.get('record');
@@ -1036,42 +1036,19 @@ const deckLabBoardTests = (function (browser: Window) {
       if (observation.busy) await followVisual(observation);
     }
     function renderTeamBrowser() {
-      mount(h('form', {id:'board-tests-team-search', class:'team-search', onSubmit:(event: FormSubmit) => {
-        event.preventDefault();
-        team.draft = String(new FormData(event.currentTarget).get('name') || '');
-        team.query = team.draft.trim();
-        loadTeam(1);
-      }},
-      h('label', {class:'ft-field'}, '用例组', h('select', {id:'board-tests-team-group', value:team.group,
-        onChange:(event: ControlEvent<HTMLSelectElement>) => {
-          team.group = event.currentTarget.value;
-          loadTeam(1);
-        }}, h('option', {value:''}, '全部用例'),
-        (team.groups || []).map(group => h('option', {key:group.id, value:String(group.id)}, group.name)))),
-      h('label', {class:'ft-field'}, '用例名称',
-        h('input', {id:'board-tests-team-name', name:'name', type:'search', value:team.draft, maxLength:200, placeholder:'输入用例名称',
-          onInput:event => { team.draft = event.currentTarget.value; }})),
-      h('button', {type:'submit'}, '搜索')), teamControlsHost);
-      mount(h(Fragment, null,
-        h('p', {id:'board-tests-team-status', role:'status'}, team.status),
-        h('ul', {id:'board-tests-team-list', class:'board-tests-team-list', 'aria-busy':team.busy}, team.items.map(item => {
-          const subtitle = team.group ? item.code + ' · 顺序 ' + item.order + ' · ' + item.times + ' 次'
-            : [item.code, item.automated ? '已自动化' : '待自动化',
-              reviewStates[item.review_status ?? -1] || '评审状态未知'].filter(Boolean).join(' · ');
-          return h('li', {key:item.id}, h('button', {type:'button', 'aria-current':team.picked === item.id ? 'true' : undefined,
-            onClick:() => {
-              team.picked = item.id;
-              renderTeamBrowser();
-              showTeamCase(item.id);
-              if (global.matchMedia('(max-width: 700px)').matches)
-                teamCaseHost.querySelector('#board-tests-team-detail')?.scrollIntoView({block:'nearest'});
-            }}, h('strong', {'data-i18n-ignore':''}, item.name), h('small', null, subtitle)));
-        })),
-        h('div', {class:'team-pagination'},
-          h('button', {id:'board-tests-team-prev', type:'button', disabled:team.busy || team.page <= 1 || !team.pages,
-            onClick:() => loadTeam(team.page - 1)}, '上一页'),
-          h('button', {id:'board-tests-team-next', type:'button', disabled:team.busy || team.page >= team.pages,
-            onClick:() => loadTeam(team.page + 1)}, '下一页'))), teamResultsHost);
+      mount(h(DeckLabTeamCatalogue.Search, {
+        group:team.group, groups:team.groups || [], draft:team.draft,
+        changeGroup(group) { team.group = group; loadTeam(1); },
+        changeDraft(draft) { team.draft = draft; },
+        search(draft) { team.draft = draft; team.query = draft.trim(); loadTeam(1); },
+      }), teamControlsHost);
+      mount(h(DeckLabTeamCatalogue.Results, {...team, loadPage:loadTeam, select(id) {
+        team.picked = id;
+        renderTeamBrowser();
+        showTeamCase(id);
+        if (global.matchMedia('(max-width: 700px)').matches)
+          teamCaseHost.querySelector('#board-tests-team-detail')?.scrollIntoView({block:'nearest'});
+      }}), teamResultsHost);
     }
 
     async function loadTeam(page: number) {

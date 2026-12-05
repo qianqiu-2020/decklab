@@ -25,6 +25,9 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
    结束后用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮执行通道、脚本、标准输出和同期串口。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后可读取 `result.platform_task_id` 和 `result.recent_rounds` 核对 TitanX 计划和逐轮结果。
 
+工位主访问凭据可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
+`list_team_test_group_members(group_id)` 读取组内用例、执行顺序和各自配置的轮次。
+
 ### 先添加客户端，再在对话里发任务
 
 MCP 在客户端配置一次，连接成功后，对话里只需描述任务。按下面对应客户端的步骤添加服务，

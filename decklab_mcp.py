@@ -44,7 +44,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'check_station_update', 'list_device_agent_chats', 'read_device_agent_chat',
                          'get_device_agent_frame', 'get_station_diagnostics', 'rename_device',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
-                         'import_controller_image', 'list_image_workspace'})
+                         'import_controller_image', 'list_image_workspace', 'list_team_test_groups',
+                         'list_team_test_group_members'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -537,6 +538,12 @@ class Adapter:
         if case_id is None:
             return client.get('/api/team-test-cases', view='cases', name=name, page=page)
         return client.get('/api/team-test-cases', view='detail', id=case_id)
+
+    def team_test_groups(self, group_id=None, token=None):
+        client = self.client(token)
+        if group_id is None:
+            return client.request('/api/team-test-cases', query={'view': 'groups'})
+        return client.request('/api/team-test-cases', query={'view': 'members', 'id': group_id})
 
     def team_round(self, device, task_id, round_number, token=None):
         return self.client(token, device).get('/api/team-test-cases', view='round',
@@ -1535,6 +1542,16 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def list_team_test_cases(device: str, ctx: Context, name: str = '', page: int = 1) -> dict[str, Any]:
         """Search the TitanX case catalogue for a registered board by name. Returns case IDs and execution eligibility."""
         return call(ctx, adapter.team_cases, device=device, name=name, page=page)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_team_test_groups(ctx: Context) -> dict[str, Any]:
+        """List team test groups from the station's TitanX catalogue. Requires station owner access."""
+        return owner_call(ctx, adapter.team_test_groups)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_team_test_group_members(group_id: int, ctx: Context) -> dict[str, Any]:
+        """Read a team test group's cases with their configured execution order and round counts. Requires station owner access."""
+        return owner_call(ctx, adapter.team_test_groups, group_id=group_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_team_test_case(device: str, case_id: int, ctx: Context) -> dict[str, Any]:
