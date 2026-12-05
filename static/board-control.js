@@ -12,6 +12,7 @@ const deckLabBoardControl = (function (browser) {
     ];
     const global = browser;
     const { h, Fragment, render } = global.preact;
+    const glyph = (name) => h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
     function BmcObservation({ status }) {
         if (status.reachable === undefined)
             return h('p', { id: 'board-control-management' }, '等待 BMC 观测');
@@ -30,7 +31,7 @@ const deckLabBoardControl = (function (browser) {
             const route = global.DeckLabTasks.configuredControlRoute?.(capability.routes?.[action]);
             return h('button', { key: action, id, type: 'button', 'aria-labelledby': id + '-label',
                 'aria-describedby': route ? id + '-route' : undefined,
-                hidden: !capability.actions.includes(action), disabled: phase !== 'ready', onClick: () => actions.submit(selection, action) }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + icon })), h('span', { id: id + '-label' }, label), route ? h('small', { id: id + '-route', class: 'board-control-route' }, route) : null);
+                hidden: !capability.actions.includes(action), disabled: phase !== 'ready', onClick: () => actions.submit(selection, action) }, glyph(icon), h('span', { id: id + '-label' }, label), route ? h('small', { id: id + '-route', class: 'board-control-route' }, route) : null);
         })), h('p', { id: 'board-control-status', role: 'status' }, selection.transport ? h('span', { id: 'board-control-used-route' }, '实际通路 · ' + selection.transport + ' · ') : null, status, phase === 'failed' && selection.taskId && showDetails ? h('button', { type: 'button',
             onClick: () => actions.details(selection) }, '任务详情') : null));
     }
@@ -40,6 +41,7 @@ const deckLabBoardControl = (function (browser) {
     function create(options) {
         const $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
         const dialog = $('board-control-dialog');
+        const powerLauncher = $('board-power-launcher'), slotLauncher = $('board-slot-launcher');
         const pending = new Set();
         let observed = null, active = null, retryCapabilities = false;
         dialog.textContent = '';
@@ -70,6 +72,14 @@ const deckLabBoardControl = (function (browser) {
             const query = new URLSearchParams({ key: view.key, serial: view.serial || '', connection_id: view.connectionId || '' });
             return client.request('/api/hardware?' + query);
         }
+        function drawLaunchers(capability, loaded = false) {
+            const canBind = !!(capability?.scope && capability.owner);
+            const showPower = loaded && (!!capability?.actions.length || canBind);
+            render(h('button', { id: 'b-board-control', type: 'button', hidden: !showPower, title: '电源与启动',
+                'aria-label': '电源与启动', onClick: open }, glyph('power'), '电源与启动'), powerLauncher);
+            render(h('button', { id: 'b-board-slot-bind', type: 'button', hidden: !canBind || !!capability?.wiring && !capability.handoff,
+                onClick: () => bind(options.getView()) }, glyph('device-usb'), '绑定控制槽位'), slotLauncher);
+        }
         function refresh(view) {
             const key = scope(view), canBind = owner();
             if (!retryCapabilities && observed?.scope === key && observed.owner === canBind)
@@ -78,8 +88,7 @@ const deckLabBoardControl = (function (browser) {
             const capability = { scope: key, owner: canBind, actions: [] };
             observed = capability;
             retryCapabilities = false;
-            $('b-board-control').hidden = true;
-            $('b-board-slot-bind').hidden = !key || !canBind;
+            drawLaunchers(capability);
             if (!view?.serial || !view.connectionId)
                 return;
             readHardware(view).then(data => {
@@ -90,8 +99,7 @@ const deckLabBoardControl = (function (browser) {
                 capability.management = data.management;
                 capability.routes = data.routes;
                 capability.actions = data.supported ? buttons.map(item => item.action).filter(action => data.actions?.includes(action)) : [];
-                $('b-board-control').hidden = !capability.actions.length && !canBind;
-                $('b-board-slot-bind').hidden = !canBind || !!capability.wiring && !capability.handoff;
+                drawLaunchers(capability, true);
             }).catch(() => { if (observed === capability)
                 retryCapabilities = true; });
         }
@@ -175,8 +183,7 @@ const deckLabBoardControl = (function (browser) {
                 options.openTaskDetails?.(options.getView(), selection.taskId); },
             submit,
         };
-        $('b-board-control').addEventListener('click', open);
-        $('b-board-slot-bind').addEventListener('click', () => bind(options.getView()));
+        drawLaunchers(null);
         dialog.addEventListener('cancel', close);
         dialog.addEventListener('close', () => { if (!dialog.open && active)
             clear(); });

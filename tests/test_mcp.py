@@ -313,11 +313,25 @@ class AdapterTests(APICase):
     def test_hardware_discovery_and_typed_control_tasks_use_authenticated_api(self):
         self.adapter.hardware('board-B', token=TOKEN_B)
         self.assertEqual(self.api.calls[-1][1], '/api/hardware')
-        for kind in ('hardware-reset', 'hardware-power-on', 'hardware-power-off', 'hardware-enter-download'):
+        for kind in ('hardware-reset', 'hardware-power-on', 'hardware-power-off', 'hardware-enter-download', 'hardware-wake'):
             self.assertEqual(self.adapter.start_task('board-B', kind, token=TOKEN_B)['task']['kind'], kind)
             self.assertEqual(self.api.calls[-1][0], TOKEN_B)
         with self.assertRaises(ClientError):
             self.adapter.start_task('board-B', 'hardware-flash', token=TOKEN_B)
+
+    def test_mcp_can_pin_the_same_wiring_revision_as_web_power_controls(self):
+        revision = 'a' * 64
+        accepted = self.adapter.start_task('board-B', 'hardware-wake', connection_id='connection-B',
+                                           request_id='wake-original-request', wiring_revision=revision, token=TOKEN_B)
+        self.assertEqual(accepted['task']['request_id'], 'wake-original-request')
+        token, route, payload = self.api.calls[-1]
+        self.assertEqual((token, route), (TOKEN_B, '/api/task-start'))
+        self.assertEqual((payload['kind'], payload['connection_id'], payload['wiring_revision']),
+                         ('hardware-wake', 'connection-B', revision))
+        before = len(self.api.calls)
+        with self.assertRaisesRegex(ClientError, 'wiring_revision'):
+            self.adapter.start_task('board-B', 'hardware-wake', wiring_revision='malformed', token=TOKEN_B)
+        self.assertEqual(len(self.api.calls), before)
 
     def test_bounds_and_no_serial_close(self):
         for kwargs in ({'offset': -1}, {'offset': True}, {'limit': 65537}):

@@ -9,16 +9,17 @@ import subprocess
 import sys
 import time
 
+from .api_contract import BOARD_POWER_ACTIONS
 from .ha_slots import active_slot_for_serial, add_slots
 from .profiles import _unique_object
 from .external_control import validate_external_routes
 from .serial_relay import reserved_ports, validate_routes
 from .tasks import TaskError, TaskCancelled
 from .transactions import transactions_for, TransactionError
-from .board_control import CONTROL_ACTIONS, ControlAction, bmc_control, control_actions
+from .board_control import ControlAction, bmc_control, control_actions
 from .esphome_control import PowerKeyBusy, SerialControllerAction
 
-ACTIONS = CONTROL_ACTIONS + ('wake', 'flash')
+ACTIONS = BOARD_POWER_ACTIONS + ('flash',)
 
 
 def host_adapter():

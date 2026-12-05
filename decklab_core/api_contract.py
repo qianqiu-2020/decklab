@@ -10,6 +10,7 @@ CONTRACT_REVISION = 1
 RESERVED_COMMAND_MAX_SECONDS = 7 * 24 * 60 * 60
 ADB_STDIN_MAX_BYTES = 1024 ** 2
 FILE_TRANSFER_CHANNELS = ('serial', 'adb', 'ssh')
+BOARD_POWER_ACTIONS = ('power-on', 'power-off', 'reset', 'enter-download', 'wake')
 DESKTOP_STREAM_PROTOCOL = 'decklab-desktop-v1'
 DESKTOP_VIEW_PROTOCOL = 'decklab-desktop-view-v1'
 

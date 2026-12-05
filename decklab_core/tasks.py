@@ -18,15 +18,14 @@ import tempfile
 import threading
 import time
 
-from .api_contract import FILE_TRANSFER_CHANNELS, OUTCOMES
+from .api_contract import BOARD_POWER_ACTIONS, FILE_TRANSFER_CHANNELS, OUTCOMES
 
 
 _OUTCOME_FIELD = '_task_outcome'
 FILE_TRANSFER_TASK_KINDS = ('file-copy', 'file-upload', 'file-download')
 BOARD_COMMAND_TASK_KINDS = ('adb-command', 'ssh-command', 'serial-command', 'ssh-enable')
 TERMINAL_OPEN_TASK_KINDS = ('ssh-connect', 'adb-connect')
-BOARD_CONTROL_TASK_KINDS = ('hardware-reset', 'hardware-power-on', 'hardware-power-off', 'hardware-wake',
-                            'hardware-enter-download', 'hardware-flash')
+BOARD_CONTROL_TASK_KINDS = (*('hardware-' + action for action in BOARD_POWER_ACTIONS), 'hardware-flash')
 TASK_ID = re.compile(r'[0-9a-f]{24}')
 DISCRETE_TASK_KINDS = ('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', 'file-copy', 'file-upload',
                        'file-download', *BOARD_CONTROL_TASK_KINDS)

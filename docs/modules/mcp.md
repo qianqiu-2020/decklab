@@ -232,10 +232,11 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `read_terminal` | 读取串口或指定 SSH 会话；返回字节游标及丢失/截断信息 |
 | `send_input` | 向当前终端发送原始文本或控制字符，可选追加回车；不要求特定操作系统 |
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
-| `start_task` | 提交识别、建立 SSH、启用 SSH，以及管理员明确允许的复位／上下电／进入下载模式任务 |
-| `hardware_actions` | 查询当前授权可用的板卡控制动作、适配类型和最近已保存的单板 BMC 观察结果 |
+| `start_task` | 提交设备识别、建立终端或板卡控制。控制动作有复位、上电、断电、唤醒和进入下载模式，按目标的授权和能力启用 |
+| `hardware_actions` | 查询当前授权可用的控制动作、配置的通路、接线版本和已保存的管理控制器观测 |
 | `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务 |
 | `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |
+| `compare_boots` | 返回网页「启动对比」同一份变化与线索。两块板都须在当前授权范围内 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
 | `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
 | `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率 |

@@ -62,6 +62,8 @@ const deckLabBoardControl = (function (browser: Window) {
       details?: ((id: string) => void) | null, targetPort?: string): void};
   };
   const {h, Fragment, render} = global.preact;
+  const glyph = (name: string) => h('svg', {class:'icon', 'aria-hidden':'true'},
+    h('use', {href:'/static/icons.svg#i-' + name}));
 
   function BmcObservation({status}: {status: Management}) {
     if (status.reachable === undefined) return h('p', {id:'board-control-management'}, '等待 BMC 观测');
@@ -92,7 +94,7 @@ const deckLabBoardControl = (function (browser: Window) {
           return h('button', {key:action, id, type:'button', 'aria-labelledby':id + '-label',
             'aria-describedby':route ? id + '-route' : undefined,
             hidden:!capability.actions.includes(action), disabled:phase !== 'ready', onClick:() => actions.submit(selection, action)},
-            h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + icon})),
+            glyph(icon),
             h('span', {id:id + '-label'}, label),
             route ? h('small', {id:id + '-route', class:'board-control-route'}, route) : null);
         })),
@@ -109,6 +111,7 @@ const deckLabBoardControl = (function (browser: Window) {
   function create<CurrentView extends View>(options: Options<CurrentView>) {
     const $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
     const dialog = $('board-control-dialog') as HTMLDialogElement;
+    const powerLauncher = $('board-power-launcher'), slotLauncher = $('board-slot-launcher');
     const pending = new Set<string>();
     let observed: Capability | null = null, active: Selection | null = null, retryCapabilities = false;
     dialog.textContent = '';
@@ -137,6 +140,14 @@ const deckLabBoardControl = (function (browser: Window) {
       const query = new URLSearchParams({key:view.key, serial:view.serial || '', connection_id:view.connectionId || ''});
       return client.request('/api/hardware?' + query);
     }
+    function drawLaunchers(capability: Capability | null, loaded = false) {
+      const canBind = !!(capability?.scope && capability.owner);
+      const showPower = loaded && (!!capability?.actions.length || canBind);
+      render(h('button', {id:'b-board-control', type:'button', hidden:!showPower, title:'电源与启动',
+        'aria-label':'电源与启动', onClick:open}, glyph('power'), '电源与启动'), powerLauncher);
+      render(h('button', {id:'b-board-slot-bind', type:'button', hidden:!canBind || !!capability?.wiring && !capability.handoff,
+        onClick:() => bind(options.getView())}, glyph('device-usb'), '绑定控制槽位'), slotLauncher);
+    }
     function refresh(view: View | null) {
       const key = scope(view), canBind = owner();
       if (!retryCapabilities && observed?.scope === key && observed.owner === canBind) return;
@@ -144,8 +155,7 @@ const deckLabBoardControl = (function (browser: Window) {
       const capability: Capability = {scope:key, owner:canBind, actions:[]};
       observed = capability;
       retryCapabilities = false;
-      $('b-board-control').hidden = true;
-      $('b-board-slot-bind').hidden = !key || !canBind;
+      drawLaunchers(capability);
       if (!view?.serial || !view.connectionId) return;
       readHardware(view).then(data => {
         if (!current(capability)) return;
@@ -154,8 +164,7 @@ const deckLabBoardControl = (function (browser: Window) {
         capability.management = data.management;
         capability.routes = data.routes;
         capability.actions = data.supported ? buttons.map(item => item.action).filter(action => data.actions?.includes(action)) : [];
-        $('b-board-control').hidden = !capability.actions.length && !canBind;
-        $('b-board-slot-bind').hidden = !canBind || !!capability.wiring && !capability.handoff;
+        drawLaunchers(capability, true);
       }).catch(() => { if (observed === capability) retryCapabilities = true; });
     }
     function open() {
@@ -226,8 +235,7 @@ const deckLabBoardControl = (function (browser: Window) {
       details(selection) { if (present(selection) && selection.taskId) options.openTaskDetails?.(options.getView(), selection.taskId); },
       submit,
     };
-    $('b-board-control').addEventListener('click', open);
-    $('b-board-slot-bind').addEventListener('click', () => bind(options.getView()));
+    drawLaunchers(null);
     dialog.addEventListener('cancel', close);
     dialog.addEventListener('close', () => { if (!dialog.open && active) clear(); });
     return {refresh, close, bind, invalidate() { retryCapabilities = true; refresh(options.getView()); }};

@@ -25,6 +25,16 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
+    def test_power_task_schema_covers_the_station_power_and_boot_actions(self):
+        from decklab_core.api_contract import BOARD_POWER_ACTIONS
+
+        registry = ToolRegistry(mcp.Adapter(mcp.Settings()))
+        tool = next(item for item in registry.tools if item['name'] == 'start_task')
+        properties = tool['inputSchema']['properties']
+        self.assertEqual({kind for kind in properties['kind']['enum'] if kind.startswith('hardware-')},
+                         {'hardware-' + action for action in BOARD_POWER_ACTIONS})
+        self.assertIn('wiring_revision', properties)
+
     def test_mcp_owner_can_save_input_limits_for_a_custom_graphical_case(self):
         adapter = mcp.Adapter(mcp.Settings())
         registry = ToolRegistry(adapter)
@@ -90,6 +100,46 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
+    def test_boot_comparison_reuses_web_result_and_respects_board_scope(self):
+        from test_flash_discovery_integration import automatic_flashing
+
+        baseline = {'id': 'before', 'size': 16, 'parts': []}
+        changed = {'id': 'after', 'size': 16, 'parts': []}
+        gateway = Path(BINARY)
+        with (
+            tempfile.TemporaryDirectory() as base,
+            mock.patch('decklab_core.mcp_host.BASE', base),
+            automatic_flashing([('ARCHIVE-A', 'archive-a'), ('ARCHIVE-B', 'archive-b')]) as fixture,
+            MCPHost(fixture.url, demo_gateway=gateway) as host,
+            mock.patch('decklab_core.device.Device.boot_epochs', return_value=[baseline, changed]),
+            mock.patch('decklab_core.web.read_epoch', side_effect=[b'U-Boot\nready\n', b'U-Boot\nfailed\n'] * 3) as read,
+        ):
+            fixture.control.mcp_host = host
+            token, _ = fixture.grants.issue('device', serial='ARCHIVE-A')
+            all_devices, _ = fixture.grants.issue('all')
+            arguments = {'baseline_device': 'archive-a', 'baseline_boot': 'before',
+                         'target_device': 'archive-a', 'target_boot': 'after'}
+
+            def compare(credential, **changes):
+                status, reply = api_request(fixture.url, '/mcp', credential, payload={
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': 'compare_boots', 'arguments': dict(arguments, **changes)}},
+                    headers={'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25'})
+                self.assertEqual(status, 200, reply)
+                return reply['result']
+
+            status, web = api_request(fixture.url, '/api/boot-compare', token, query={
+                'left_key': 'archive-a', 'left_serial': 'ARCHIVE-A', 'left_id': 'before',
+                'right_key': 'archive-a', 'right_serial': 'ARCHIVE-A', 'right_id': 'after'})
+            self.assertEqual(status, 200, web)
+            self.assertEqual(compare(token)['structuredContent'], web)
+            self.assertEqual(web['counts']['changed'], 1)
+            read.reset_mock()
+            self.assertTrue(compare(token, target_device='archive-b')['isError'])
+            read.assert_not_called()
+            self.assertEqual(compare(all_devices, target_device='archive-b')['structuredContent']['right']['serial'],
+                             'ARCHIVE-B')
+
     def test_private_pipe_keeps_parallel_calls_and_their_results_separate(self):
         gateway = Path(BINARY)
         if not MCPHost._tool_pipe_supported(gateway):

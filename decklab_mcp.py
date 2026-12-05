@@ -20,6 +20,7 @@ import time
 from decklabctl import (
     Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, execute, environment_setting, validate_request_id,
 )
+from decklab_core.api_contract import BOARD_POWER_ACTIONS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
 
 SDK_IMPORT_ERROR = ''
@@ -27,6 +28,9 @@ MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
 OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_case',
                          'save_visual_case', 'inspect_flash_disks'})
 FileChannel = Literal['serial', 'adb', 'ssh']
+MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
+MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
+StationTaskKind = Literal[MCP_TASK_KINDS]
 
 
 def _sdk_server_class():
@@ -449,16 +453,20 @@ class Adapter:
             return client.submit_task('board-test', request_id, source='titanx', case=case_id,
                                       rounds=rounds, connection_id=client.connection_id)
 
-    def start_task(self, device, kind, connection_id='', token=None, request_id=''):
-        if kind not in ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', 'hardware-reset',
-                        'hardware-power-on', 'hardware-power-off', 'hardware-enter-download'):
+    def start_task(self, device, kind, connection_id='', token=None, request_id='', wiring_revision=None):
+        if kind not in MCP_TASK_KINDS:
             raise ClientError('Unsupported task kind; hardware control must be explicitly enabled by the administrator')
+        if wiring_revision is not None and (kind not in MCP_POWER_TASKS or
+                not isinstance(wiring_revision, str) or wiring_revision and not re.fullmatch('[0-9a-f]{64}', wiring_revision)):
+            raise ClientError('wiring_revision must match the value returned by hardware_actions')
         client = self.client(token, device, connection_id, writing=True)
+        parameters = {'connection_id': client.connection_id}
+        if wiring_revision is not None:
+            parameters['wiring_revision'] = wiring_revision
         with self.writing(client):
             if request_id:
-                return client.submit_task(kind, request_id, connection_id=client.connection_id)
-            parameters = {'kind': kind, 'connection_id': client.connection_id}
-            return client.post('/api/task-start', **parameters)
+                return client.submit_task(kind, request_id, **parameters)
+            return client.post('/api/task-start', kind=kind, **parameters)
 
     def adb_command(self, device, command, request_id, timeout=60, connection_id='', token=None):
         bounded(timeout, 1, 3600, 'timeout')
@@ -728,6 +736,16 @@ class Adapter:
         if count:
             parameters['count'] = '1'
         return self.client(token, device).get('/api/boot-search', **parameters)
+
+    def compare_boots(self, baseline_device, baseline_boot, target_device, target_boot, token=None):
+        baseline = self.client(token, baseline_device)
+        target = baseline if baseline_device == target_device else self.client(token, target_device)
+        if not baseline.serial or not target.serial:
+            raise ClientError('Boot comparison requires identified boards')
+        return baseline.request('/api/boot-compare', query={
+            'left_key': baseline.key, 'left_serial': baseline.serial, 'left_id': baseline_boot,
+            'right_key': target.key, 'right_serial': target.serial, 'right_id': target_boot,
+        })
 
     def read_archive_log(self, device, file, offset=0, token=None):
         bounded(offset, 0, 2 ** 63 - 1, 'offset')
@@ -1034,13 +1052,12 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                     case_id=case_id, request_id=request_id, rounds=rounds)
 
     @server.tool(annotations=write, structured_output=True)
-    def start_task(device: str, kind: Literal['identify', 'ssh-connect', 'adb-connect', 'ssh-enable', 'hardware-reset',
-                   'hardware-power-on', 'hardware-power-off', 'hardware-enter-download'], ctx: Context,
+    def start_task(device: str, kind: StationTaskKind, ctx: Context,
                    connection_id: str = '', request_id: str = '',
-                   execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Start a durable device task. Hardware actions require admin allow_agent. Supply request_id to query the original submission after a lost response; keep the same ID and input, never invent another ID to recover status."""
+                   execution_lease: dict[str, Any] | None = None, wiring_revision: str | None = None) -> dict[str, Any]:
+        """Start a durable device task. For hardware actions, read hardware_actions and supply its wiring revision when present. The board must permit Agent control. Supply request_id to query the original task after a lost response; keep the same ID and input."""
         return call(ctx, adapter.start_task, device=device, kind=kind, connection_id=connection_id,
-                    request_id=request_id, execution_lease=execution_lease)
+                    request_id=request_id, wiring_revision=wiring_revision, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
     def hardware_actions(device: str, ctx: Context) -> dict[str, Any]:
@@ -1113,6 +1130,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Search boot archives newest first. Optional since/until are inclusive collector-local times (YYYY-MM-DDTHH:MM[:SS]); blank bounds search all retained time. Use next_offset to continue. Set count=true only when an exact total is needed. Results include file and file_off for read_archive_log."""
         return call(ctx, adapter.search_boots, device=device, query=query, offset=offset, limit=limit,
                     since=since, until=until, count=count)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def compare_boots(baseline_device: str, baseline_boot: str, target_device: str, target_boot: str,
+                      ctx: Context) -> dict[str, Any]:
+        """Compare two archived boots using the same clues and changed lines as the Web workbench. Use boot IDs from list_logs. Both boards must be within the caller's grant."""
+        return call(ctx, adapter.compare_boots, baseline_device=baseline_device, baseline_boot=baseline_boot,
+                    target_device=target_device, target_boot=target_boot)
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_archive_log(device: str, file: str, ctx: Context, offset: int = 0) -> dict[str, Any]:

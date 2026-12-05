@@ -633,7 +633,7 @@ let chrome, ws;
   if (boardControlFixture) {
     await require('./browser_board_control').run({evaluate, rpc, out, fixtures, mock:boardControlFixture});
     assert.deepEqual(errors, []);
-    console.log('Board control browser checks passed: four scoped actions, binding, task receipts, duplicate prevention, and stale replies.');
+    console.log('Board control browser checks passed: scoped power and boot actions, binding, task receipts, duplicate prevention, and stale replies.');
     return;
   }
   if (process.argv.includes('--terminal-records-only')) {

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const actions = ['reset', 'enter-download', 'power-on', 'power-off'];
+const actions = ['reset', 'enter-download', 'power-on', 'power-off', 'wake'];
 
 function fixture() {
   const starts = [], reads = [], slots = [], taskReads = [], replies = new Map();
@@ -141,11 +141,12 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   }
   await select(first);
   await open();
+  await evaluate('window.originalPowerLauncher = ' + entrance);
   assert.deepEqual(mock.reads.at(-1), {key:first.key, serial:first.serial, connection_id:first.connection_id});
   assert.equal(mock.starts.length, 0);
   assert.equal(await evaluate(el('board-control-target') + '.textContent'), first.serial + ' · Bench <fixture> / 2');
   assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#board-control-actions button:not([hidden])')).map(b=>[b.id,b.querySelector('use').getAttribute('href')])"),
-    actions.map((name, index) => ['board-control-' + name, '/static/icons.svg#i-' + ['refresh','device-usb','power','power-off'][index]]));
+    actions.map((name, index) => ['board-control-' + name, '/static/icons.svg#i-' + ['refresh','device-usb','power','power-off','bolt'][index]]));
   const resetRoute = el('board-control-reset-route');
   assert.equal(await evaluate(resetRoute + '.textContent'), 'USB 串口 · 备用 Home Assistant（网络）');
   assert.equal(await evaluate(el('board-control-power-on-route') + '.textContent'), 'USB 串口');
@@ -159,8 +160,7 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   const shot = await rpc('Page.captureScreenshot', {format:'png'});
   fs.writeFileSync(path.join(out, 'ui-board-control.png'), Buffer.from(shot.data, 'base64'));
 
-  // Drive the existing wiring picker. Saving a mapping must never submit any
-  // of the four power controls.
+  // Saving a wiring mapping must never submit a power or boot action.
   await click('board-slot-bind');
   await until("document.querySelector('.wiring-source select option[value=Bench]')");
   await evaluate(`{
@@ -213,10 +213,10 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   await evaluate(status + ".querySelector('button').click()");
   await until(el('diagnostics-dialog') + '.open');
   await until(el('diagnostics-body') + '.textContent.includes("Controller rejected fixture operation")');
-  assert.equal(mock.taskReads.at(-1).id, 'board-control-fixture-5');
+  assert.equal(mock.taskReads.at(-1).id, 'board-control-fixture-' + (actions.length + 1));
   await click('diagnostics-close');
   await click('board-control-reset');
-  assert.equal(mock.starts.length, 5);
+  assert.equal(mock.starts.length, actions.length + 1);
   await click('board-control-close');
 
   // The current board can operate while an older board has a response in flight.
@@ -228,6 +228,7 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   assert.equal(await evaluate(dlg + '.open'), false, 'same connection stays pending after dismissal');
   await select(second);
   await open();
+  assert.ok(await evaluate(entrance + ' === originalPowerLauncher'));
   await evaluate('detachedControlClose.click()');
   assert.equal(await evaluate(dlg + '.open'), true, 'dismissed controls cannot affect the replacement');
   assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#board-control-actions button:not([hidden])')).map(b => b.id)"),
@@ -263,21 +264,22 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   await until(status + '?.textContent.includes("提交结果未知")');
   await click('board-control-reset');
   await frames();
-  assert.equal(mock.starts.length, 8, 'a lost response never triggers an application retry');
+  assert.equal(mock.starts.length, actions.length + 4, 'a lost response never triggers an application retry');
   await click('board-control-close');
 
   // Chromium can transparently resend a POST on a reused HTTP connection that
   // goes down before the response headers. Both transports must refer to one
   // durable task; a different explicit click must get its own identifier.
   await open();
+  const beforeLastAction = mock.starts.length;
   const next = await act('reset', second);
   await next.send({drop:true});
   await until('!' + dlg + '.open || ' + status + '?.textContent.includes("提交结果未知")');
-  const attempted = mock.starts.slice(8);
+  const attempted = mock.starts.slice(beforeLastAction);
   assert.ok(attempted.length >= 1);
   assert.equal(new Set(attempted.map(p => p.request_id)).size, 1, 'a transport replay retains its request ID');
-  assert.equal(mock.requestIds.size, 9, 'each of the nine explicit actions has a distinct ID');
-  assert.equal(mock.tasks.size, 9, 'one durable task per action, even if the transport resends the POST');
+  assert.equal(mock.requestIds.size, beforeLastAction + 1, 'each explicit action has a distinct ID');
+  assert.equal(mock.tasks.size, beforeLastAction + 1, 'one durable task per action, even if the transport resends the POST');
   console.log('Simulated board actions:', mock.tasks.size, 'HTTP POSTs:', mock.starts.length,
     'POSTs after dropping the last socket:', attempted.length);
 }
