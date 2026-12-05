@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 import zlib
 
 from decklab_core.desktop import DesktopBook, DesktopSessions, check_reservation, reservation_activity
@@ -252,6 +253,42 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(code, 400)
                 self.assertEqual(json.loads(path.read_bytes())['key'], 'fixture-secret')
                 self.assertEqual(self.request(f, route, {'url': url})[0], 200)
+
+    def test_remote_mcp_recovers_original_desktop_input_after_lost_http_response(self):
+        from decklabctl import urlopen
+        from decklab_core.native_mcp import ToolRegistry
+
+        with fixture.automatic_flashing([('GRAPHICS-SN', 'graphics')]) as f:
+            screen, adapter, _ = setup(f)
+            sid = adapter.desktop('GRAPHICS-SN', 'open')['session']['id']
+            frame = adapter.desktop('GRAPHICS-SN', 'frame', sid)['frame']
+            request_id = 'desktop-lost-http-receipt'
+            sent = []
+            looked_up = []
+
+            def drop_response(request, **options):
+                response = urlopen(request, **options)
+                url = urlsplit(request.full_url)
+                if url.path == '/api/desktop/input':
+                    with response:
+                        sent.append(json.load(response)['task']['id'])
+                    raise TimeoutError('simulated response loss')
+                if url.path == '/api/task' and 'request_id' in (query := parse_qs(url.query)):
+                    looked_up.append(query)
+                return response
+
+            with mock.patch('decklabctl.urlopen', side_effect=drop_response):
+                result = ToolRegistry(adapter).call('desktop_input', {
+                    'device': 'GRAPHICS-SN', 'sid': sid, 'frame_id': frame['id'],
+                    'request_id': request_id, 'action': 'click', 'x': 2, 'y': 3, 'screenshot': False,
+                }, 'Bearer ' + adapter.settings.token, owner=False)
+            task = json.loads(result['content'][0]['text'])['task']
+            self.assertEqual((task['request_id'], task['state'], task['outcome']),
+                             (request_id, 'completed', 'acknowledged'))
+            self.assertEqual(sent, [task['id']])
+            self.assertEqual([(q['request_id'], q['serial']) for q in looked_up],
+                             [([request_id], ['GRAPHICS-SN'])])
+            self.assertEqual(screen.inputs, [{'action': 'click', 'x': 2, 'y': 3, 'button': 'left'}])
 
     def test_tasks_observations_unknown_input_and_modes_are_not_replayed(self):
         with fixture.automatic_flashing([('GRAPHICS-SN', 'graphics')]) as f:

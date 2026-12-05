@@ -24,6 +24,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .agent_tool_catalog import DESKTOP_INPUTS, tool_catalog
+from .desktop_actions import DesktopInputUnconfirmed, submit_desktop_input
 from .hermes_component import docker_command, docker_runtime_state, image_inputs
 from .station_defaults import model_url
 
@@ -999,22 +1000,13 @@ class DesktopTurn:
         self.screenshot = None
         receipt = {}
         try:
-            result = self.request('/api/desktop/input', {'sid': self.session_id, 'frame_id': frame_id,
-                                  'request_id': request_id, **operation}, write=True)
-            task = result.get('task') or {}
-            until = time.monotonic() + 12
-            while True:
-                receipt = {k: task[k] for k in ('id', 'state', 'outcome') if k in task}
-                if task.get('state') not in ('queued', 'running') or not task.get('id') or time.monotonic() >= until:
-                    break
-                time.sleep(.15)
-                task = self.request('/api/task', {'id': task['id']}).get('task') or {}
-        except (OSError, ValueError, http.client.HTTPException, AgentError):
-            if not receipt or receipt.get('state') in ('queued', 'running'):
-                with suppress(OSError, ValueError, http.client.HTTPException, AgentError):
-                    task = self.request('/api/task', {'request_id': request_id}).get('task') or {}
-                    if task:
-                        receipt = {k: task[k] for k in ('id', 'state', 'outcome') if k in task}
+            payload = {'sid': self.session_id, 'frame_id': frame_id, 'request_id': request_id, **operation}
+            task = submit_desktop_input(lambda data: self.request('/api/desktop/input', data, write=True),
+                lambda query: self.request('/api/task', query), payload, timeout=12, poll_interval=.15,
+                transport_errors=(AgentError, OSError, http.client.HTTPException))
+            receipt = {k: task[k] for k in ('id', 'state', 'outcome') if k in task}
+        except (AgentError, DesktopInputUnconfirmed):
+            pass
         safe_input = {k: v for k, v in operation.items() if k not in ('text', 'keys')}
         reply = {'request_id': request_id, 'frame_id': frame_id, 'session_id': self.session_id,
                  'input': safe_input, **receipt}

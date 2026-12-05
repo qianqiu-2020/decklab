@@ -17,8 +17,10 @@ import weakref
 from pathlib import Path
 import time
 
-from decklabctl import Client, ClientError, DEFAULT_URL, execute, environment_setting, validate_request_id
-from decklab_core.desktop_actions import PUBLIC_INPUT_FIELDS
+from decklabctl import (
+    Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, execute, environment_setting, validate_request_id,
+)
+from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
 
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
@@ -381,14 +383,19 @@ class Adapter:
         client = self.client(token, device, writing=True)
         if not client.serial:
             raise ClientError('Desktop access requires an identified board')
+        payload = dict(sid=sid, frame_id=frame_id, request_id=request_id, action=action, **parameters)
+
+        def read_task(query):
+            if 'request_id' in query:
+                query = dict(query, lookup_actor=client.actor)
+            return client.get('/api/task', serial=client.serial, **query)
+
         with self.writing(client):
-            result = client.post('/api/desktop/input', sid=sid, frame_id=frame_id,
-                request_id=request_id, action=action, **parameters)
-            task = result['task']
-            deadline = time.monotonic() + 35
-            while task['state'] in ('queued', 'running') and time.monotonic() < deadline:
-                time.sleep(.1)
-                task = client.get('/api/task', id=task['id'])['task']
+            try:
+                task = submit_desktop_input(lambda data: client.post('/api/desktop/input', **data),
+                    read_task, payload, timeout=35, poll_interval=.1, transport_errors=(ClientError,))
+            except DesktopInputUnconfirmed as error:
+                raise SubmissionUnconfirmed(request_id, 'desktop input receipt unavailable') from error
             result = {'task': task}
             if screenshot:
                 try:

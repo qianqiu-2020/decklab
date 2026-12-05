@@ -811,6 +811,31 @@ class DesktopTurnTests(unittest.TestCase):
         self.assertIn('error', self.turn.call('click_desktop', dict(click, frame_id='new-frame')))
         self.assertEqual(self.turn.request.call_count, 2)
 
+    def test_lost_desktop_response_can_only_recover_the_original_task(self):
+        click = {'frame_id': 'fixture-frame', 'x': 2, 'y': 3}
+        for same_request in (True, False):
+            with self.subTest(same_request=same_request):
+                sent = []
+                self.turn.frame = {'id': 'fixture-frame', 'height': 18, 'width': 24}
+                self.turn.input_unconfirmed = False
+
+                def request(route, payload, write=False):
+                    if write:
+                        sent.append(payload['request_id'])
+                        self.assertEqual(route, '/api/desktop/input')
+                        raise TimeoutError('simulated response loss')
+                    self.assertEqual((route, payload), ('/api/task', {'request_id': sent[0]}))
+                    return {'task': {'request_id': sent[0] if same_request else 'another-request',
+                                     'kind': 'desktop-input', 'id': 'fixture-task',
+                                     'state': 'completed', 'outcome': 'acknowledged'}}
+
+                self.turn.request = Mock(side_effect=request)
+                result = self.turn.call('click_desktop', click)
+                self.assertEqual(result['outcome'], 'acknowledged' if same_request else 'unknown')
+                self.assertEqual(result['request_id'], sent[0])
+                self.assertEqual(self.turn.request.call_count, 2)
+                self.assertEqual(self.turn.input_unconfirmed, not same_request)
+
     def test_structured_verdict_requires_a_frame_after_the_last_input(self):
         capture = {'tool': 'capture_desktop', 'ok': True}
         click = {'tool': 'click_desktop', 'ok': True}

@@ -39,48 +39,53 @@ or the [Windows upgrade instructions](docs/operations/install-windows.md#升级�
 
 ```mermaid
 flowchart TB
-    Browser["Browser or script"] -->|"HTTP /api/..."| WebAPI["Workstation Web API"]
-    Remote["External Hermes or another MCP client"] -->|"Streamable HTTP /mcp"| WebMCP["Workstation Web entry · checks credentials"]
-    WebMCP -->|"Loopback HTTP /mcp"| Gateway["Go MCP gateway"]
-    Gateway -->|"Private process pipes · tool catalog and calls"| Bridge["MCP tool adapter in the Web process"]
-    Bridge -->|"Web API call with the original credential"| WebAPI
-    WebAPI -->|"Board request · private /api/..."| Collector["Collector"]
-    WebAPI -->|"Start a turn · private POST /api/device-agent"| Runner["Host agent execution service"]
+    Browser["Browser or script"] -->|"HTTP /api/..."| Web["Workstation Web · checks credentials"]
+    Remote["External Hermes or another MCP client"] -->|"Streamable HTTP /mcp"| Web
+    Web -->|"Forward /mcp over host loopback"| Gateway["Go MCP gateway"]
+    Gateway -->|"Tool catalog and calls over process pipes"| Adapter["Tool adapter in the Web process"]
+    Adapter -->|"Call /api/... with the original credential"| Web
+    Web -->|"Device APIs"| Station["Station hardware backend"]
+    Web -->|"Start the device assistant or a graphical test"| Runner["Host agent execution service"]
     subgraph Container["Per-turn Hermes container"]
-        Hermes["Built-in Hermes"] -->|"Container loopback Streamable HTTP /mcp"| Tools["Per-turn MCP tool service"]
+        Hermes["Built-in Hermes"] -->|"Streamable HTTP /mcp over container loopback"| Tools["MCP endpoint with per-turn tools"]
     end
     Runner -.->|"Starts container"| Hermes
-    Tools -->|"Tool requests over process pipes"| Runner
-    Runner -->|"Private board API · e.g. /api/desktop/reserved-frame"| Collector
+    Tools -->|"Tool requests over container process pipes"| Runner
+    Runner -->|"Device APIs within the turn's grant"| Station
 ```
 
-External Hermes with the workstation's `/mcp` URL goes through Web and the Go
-MCP gateway. The device assistant and graphical tests use built-in Hermes. Web
-starts the turn. Each tool call then goes from the container's MCP service to
-the host agent execution service, which calls the collector API. Tool results
-return along the same path.
+The workstation publishes one `/mcp` URL. Built-in Hermes runs without network
+access and connects to an endpoint on its own loopback interface. The host agent
+execution service supplies the tools for the turn, forwards board operations and
+records the results. Both paths use Streamable HTTP and reach the same hardware
+backend through separate tool handlers. The diagram shows the current source's
+pipe connection to the Go gateway. See the
+[internal interfaces](docs/modules/architecture.md#这些内部接口分别做什么) for older gateways.
 
-### Collector, Go workstation core and board connections
+### How the hardware backend captures output and runs tasks
 
 ```mermaid
 flowchart TB
-    API["Web API or host agent execution service"] -->|"Private API · e.g. POST /api/task-start"| Collector["Collector · manages connections, sessions and execution"]
-    Collector -->|"Private JSON pipes · board-lease, accept-board"| Core["Go workstation core · station-registry-service"]
+    API["Web API or host agent execution service"] -->|"e.g. POST /api/task-start"| Station["Station hardware backend · manages connections and dispatch"]
+    Station -->|"Reservations and task state over process pipes"| Core["Go workstation core · station-registry-service"]
     Core -->|"Reads and writes devices, reservations and tasks"| DB[("registry.sqlite3")]
-    Collector -->|"Dispatches operations"| Links["Connection executors · serial, USB, SSH, desktop or board control"]
-    Links -->|"Serial, ADB, Fastboot, SSH, RDP or VNC"| Board["Development board"]
-    Links -->|"Serial, Home Assistant or Redfish"| Controller["Board controller"]
+    Station -->|"Manages each serial port"| Capture["Serial capture · one reader per port"]
+    Station -->|"Selects the connection for each task"| Exec["Connection executors · sessions, flashing processes and board control drivers"]
+    Exec -->|"Serial writes, ADB, Fastboot, SSH, RDP or VNC"| Board["Development board"]
+    Exec -->|"Serial board control, Home Assistant or Redfish"| Controller["Board controller"]
     Controller -->|"Power, reset or download mode"| Board
-    Collector -->|"Saves terminal output"| Logs[("Log archive")]
+    Board -->|"Continuous serial output"| Capture
+    Capture -->|"Append by connection"| Logs[("Log archive")]
+    Capture -->|"Feed by session"| Parser["Shared Go terminal parser · per-session queues"]
 ```
 
-For an ADB command, the collector sends `accept-board` to the Go workstation
-core over the private pipe. The core checks the board, reservation and request
-identity and returns the recorded task ID. The collector dispatches the command
-over the selected connection and updates the same task with the result.
-The collector starts the Go workstation core as a child process. The separate
-Go MCP gateway serves MCP requests. In a local split deployment, the
-private APIs use local sockets on Linux and loopback connections on Windows.
+For an ADB command, the hardware backend sends `accept-board` to the Go
+workstation core. The core checks the board, reservation and request identity,
+then records the task. The hardware backend dispatches the command over ADB
+and updates the same task with its output and exit code. Other serial ports
+continue capturing output. Flashing runs in a separate process. Writes to the
+same serial port follow its reservation and ordering rules. The shared terminal
+parser, log storage and database can affect throughput under load.
 See the [task sequence and process boundaries](docs/modules/architecture.md)
 and [the board connection model](docs/development/board-links.md).
 

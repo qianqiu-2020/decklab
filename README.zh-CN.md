@@ -20,38 +20,41 @@ DeckLab 是运行在 Windows 和 Ubuntu 上的开发板工作台。它统一管�
 
 ```mermaid
 flowchart TB
-    Browser["浏览器或脚本"] -->|"HTTP /api/..."| WebAPI["工位 Web API"]
-    Remote["外部 Hermes 或其他 MCP 客户端"] -->|"Streamable HTTP /mcp"| WebMCP["工位 Web 入口 · 校验凭据"]
-    WebMCP -->|"回环 HTTP /mcp"| Gateway["Go MCP 网关"]
-    Gateway -->|"私有进程管道 · 工具目录与调用"| Bridge["Web 进程内的 MCP 工具适配器"]
-    Bridge -->|"按工具调用 Web API · 沿用原凭据"| WebAPI
-    WebAPI -->|"板卡请求 · 私有 /api/..."| Collector["采集服务"]
-    WebAPI -->|"发起对话 · 私有 POST /api/device-agent"| Runner["宿主 Agent 执行服务"]
+    Browser["浏览器或脚本"] -->|"HTTP /api/..."| Web["工位 Web · 校验凭据"]
+    Remote["外部 Hermes 或其他 MCP 客户端"] -->|"Streamable HTTP /mcp"| Web
+    Web -->|"转发 /mcp · 宿主回环"| Gateway["Go MCP 网关"]
+    Gateway -->|"工具目录、工具调用 · 进程管道"| Adapter["Web 进程内的工具适配器"]
+    Adapter -->|"用原凭据调用 /api/..."| Web
+    Web -->|"设备相关 API"| Station["工位硬件后端"]
+    Web -->|"启动助手或图形用例"| Runner["宿主 Agent 执行服务"]
     subgraph Container["本轮 Hermes 容器"]
-        Hermes["内置 Hermes"] -->|"容器回环 Streamable HTTP /mcp"| Tools["本轮 MCP 工具服务"]
+        Hermes["内置 Hermes"] -->|"Streamable HTTP /mcp · 容器回环"| Tools["MCP 入口 · 本轮工具"]
     end
     Runner -.->|"启动容器"| Hermes
-    Tools -->|"进程管道 · 工具请求"| Runner
-    Runner -->|"私有板卡 API · 如 /api/desktop/reserved-frame"| Collector
+    Tools -->|"工具请求 · 容器进程管道"| Runner
+    Runner -->|"本轮授权内的设备 API"| Station
 ```
 
-外部 Hermes 配置工位的 `/mcp` 地址时，请求经过 Web 和 Go MCP 网关。网页里的设备助手和图形用例使用内置 Hermes，Web 发起本轮执行，随后每次工具调用经容器内的 MCP 服务交给宿主 Agent 执行服务，再由它请求采集服务。工具回执沿原路径返回。
+对外只有一个工位 `/mcp` 地址。内置 Hermes 的容器关闭网络，只能使用自己回环上的 `/mcp`。宿主 Agent 执行服务按轮次提供工具目录，转发板卡操作并保存回执。两条调用路径都用 Streamable HTTP，分别处理工具调用，最终进入同一个工位硬件后端。图中 Go 网关使用当前源码的进程管道，旧网关的兼容方式见[内部接口说明](docs/modules/architecture.md#这些内部接口分别做什么)。
 
-### 采集服务、Go 工位核心和板卡通路
+### 工位硬件后端怎样采集和执行
 
 ```mermaid
 flowchart TB
-    API["Web API 或宿主 Agent 执行服务"] -->|"私有 API · 如 POST /api/task-start"| Collector["采集服务 · 管理连接、会话和操作执行"]
-    Collector -->|"私有管道 JSON · board-lease、accept-board"| Core["Go 工位核心 · station-registry-service"]
+    API["Web API 或宿主 Agent 执行服务"] -->|"如 POST /api/task-start"| Station["工位硬件后端 · 管理连接与调派任务"]
+    Station -->|"进程管道 · 占用与任务状态"| Core["Go 工位核心 · station-registry-service"]
     Core -->|"读写设备、占用、任务"| DB[("registry.sqlite3")]
-    Collector -->|"按任务下发操作"| Links["通路执行器 · 选择串口、USB、SSH、桌面或板控"]
-    Links -->|"串口、ADB、Fastboot、SSH、RDP 或 VNC"| Board["开发板"]
-    Links -->|"串口、Home Assistant 或 Redfish"| Controller["板卡控制器"]
-    Controller -->|"上电、复位或进入下载模式"| Board
-    Collector -->|"保存终端输出"| Logs[("日志归档")]
+    Station -->|"逐端口管理"| Capture["串口采集 · 每口一个读者"]
+    Station -->|"按任务选择通路"| Exec["通路执行 · 终端会话、刷机进程、板控驱动"]
+    Exec -->|"串口写入、ADB、Fastboot、SSH、RDP 或 VNC"| Board["开发板"]
+    Exec -->|"串口板控、Home Assistant 或 Redfish"| Controller["板卡控制器"]
+    Controller -->|"电源、复位或下载模式"| Board
+    Board -->|"连续串口输出"| Capture
+    Capture -->|"按连接追加"| Logs[("日志归档")]
+    Capture -->|"按会话送入"| Parser["共享 Go 终端解析 · 每会话独立队列"]
 ```
 
-例如运行一条 ADB 命令，采集服务通过管道发送 `accept-board` 给 Go 工位核心。Go 检查板卡、占用和重复请求，返回已入库的任务编号。采集服务再调用对应的通路，获得结果后更新原任务。Go MCP 网关处理 MCP 请求，Go 工位核心管理工位状态，两者是独立进程。单机分进程时，私有 API 在 Linux 走本机套接字，在 Windows 走回环连接。[完整任务时序与进程边界](docs/modules/architecture.md) · [板卡通路](docs/development/board-links.md)
+例如运行一条 ADB 命令，硬件后端通过 `accept-board` 让 Go 工位核心检查板卡、占用和重复请求，并登记任务。硬件后端再经 ADB 下发命令，用输出和退出码更新原任务。其他板卡的串口继续采集。刷机有独立执行进程，同一串口的写入仍按占用和顺序协调。共享终端解析、日志磁盘和数据库是需要实测的共同资源。[完整任务时序与进程边界](docs/modules/architecture.md) · [板卡通路](docs/development/board-links.md)
 
 ## 多工位如何调度
 
