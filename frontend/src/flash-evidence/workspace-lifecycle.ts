@@ -75,7 +75,6 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
 
   const identity = (board: Board | null) => board?.target_id || board?.serial || board?.key;
   const generation = (board: Board | null) => board?.target_generation || board?.generation;
-  const titles: Record<Flow, string> = {ram:'内存启动', fast:'URL 极速刷机', normal:'刷机工作区'};
 
   function sameEntry(view: View, requested: Board | null) {
     if (!requested) return !view.page;
@@ -97,7 +96,6 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
     function setFlow(flow: Flow) {
       options.setFlow(flow);
       dialog.dataset.flow = flow;
-      byId('fl-title').textContent = translate(titles[flow]);
       byId('fl-image-title').textContent = translate(flow === 'ram' ? '启动镜像' : '待刷镜像');
     }
 

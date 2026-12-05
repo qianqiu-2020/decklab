@@ -74,6 +74,7 @@ const deckLabFlashWorkspace = (function (browser: Window) {
   type Action = typeof editActions[number] | typeof runActions[number];
   type Handlers = Record<Action, () => void>;
   interface Button {label: string; hidden?: boolean; disabled?: boolean; primary?: boolean; title?: string}
+  const titles: Record<FlashWorkspaceFlow, string> = {normal:'刷机工作区', fast:'URL 极速刷机', ram:'内存启动'};
 
   function actionButtons(v: View, phase: ReturnType<typeof workspacePhase>): Record<Action, Button> {
     const {task, preview, active, selecting} = v, {stage, preparingReview} = phase;
@@ -129,22 +130,31 @@ const deckLabFlashWorkspace = (function (browser: Window) {
     }));
   }
 
+  function mountWorkspaceFrame(byId: (id: string) => HTMLElement, close: () => void) {
+    render(h(Fragment, null,
+      h('div', null, h('strong', {id:'fl-title'}), h('small', {id:'fl-board', 'data-i18n-ignore':''}),
+        h('div', {id:'fl-usb-link', class:'fl-usb-link', hidden:true, 'aria-live':'polite'})),
+      h('div', null, h('button', {id:'fl-history', type:'button'}, tr('刷机记录')), ' ',
+        h('button', {id:'fl-close', type:'button', onClick:close}, tr('关闭')))), byId('fl-heading'));
+    render(h(Fragment, null,
+      h('div', {class:'fl-messages'}, h('p', {id:'fl-status', role:'status'}),
+        h('p', {id:'fl-task-status', role:'status'})),
+      h('span', {id:'fl-edit-actions', style:'display:contents'}),
+      h('label', {id:'fl-target-storage-field', hidden:true}), h('div', {id:'fl-confirm-options'}),
+      h('span', {id:'fl-run-actions', style:'display:contents'})), byId('fl-footer'));
+    render(h(StageSteps, {stage:'setup'}), byId('fl-stage-navigation'));
+    const title = byId('fl-title');
+    function setTitle(flow: FlashWorkspaceFlow) { render(tr(titles[flow]), title); }
+    setTitle('normal');
+    return setTitle;
+  }
+
   interface Panels {
     progress(view: FlashWorkspaceProgress): void;
     confirmation(visible: boolean): void;
   }
   function mountWorkspace(byId: (id: string) => HTMLElement, handlers: Handlers, panels: Panels) {
-    // Older installers interleave action buttons and live disk/verification fields in the same flex row.
-    function buttonSlot(actions: readonly Action[]) {
-      const first = byId('fl-' + actions[0]), host = document.createElement('span');
-      host.style.display = 'contents';
-      first.parentNode!.insertBefore(host, first);
-      for (const name of actions) byId('fl-' + name).remove();
-      return host;
-    }
-    const edit = buttonSlot(editActions), run = buttonSlot(runActions);
-    const navigation = byId('fl-step-setup').parentNode as HTMLOListElement;
-    navigation.textContent = '';
+    const edit = byId('fl-edit-actions'), run = byId('fl-run-actions'), navigation = byId('fl-stage-navigation');
     const backupSlots = {setup:byId('fl-board-backup'), review:byId('fl-review-backup'), run:byId('fl-result-backup')};
     const links = byId('fl-backup-files'), backupField = byId('fl-keep-field');
     backupField.textContent = '';
@@ -286,5 +296,5 @@ const deckLabFlashWorkspace = (function (browser: Window) {
     };
   }
 
-  return {mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices};
+  return {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices};
 })(window);

@@ -97,13 +97,8 @@ function harness(storage, controls = {}, now = Date.now) {
   get('fl-partition-setup').appendChild(get('fl-partition-read'));
   const previewHeading = make('div');
   for (const field of ['fl-preview-phase', 'fl-overall-text']) previewHeading.appendChild(get(field));
-  const steps = make('ol'), footer = make('div');
-  for (const name of ['setup', 'review', 'run']) steps.appendChild(get('fl-step-' + name));
-  for (const name of ['edit', 'new', 'target-storage-field', 'confirm-options', 'fast-start', 'ram-boot', 'plan',
-    'reenter', 'stream-use-builtin', 'stream-use-normal', 'recover', 'skip-verify', 'cancel', 'select', 'start'])
-    footer.appendChild(get('fl-' + name));
   get('fl-setup').children = ['fl-preview-overall', 'fl-image-section', 'fl-connect', 'fl-fast'].map(get);
-  get('fl-mode').value = 'full'; get('fl-verify').value = 'none';
+  get('fl-mode').value = 'full';
   const Clock = class extends Date { static now() { return now(); } };
   const sandbox = {document: {createElement: make, createElementNS: (_, tag) => make(tag)}, Uint8Array, Date: Clock, Math, URL, AbortController,
     btoa: value => Buffer.from(value, 'binary').toString('base64'),

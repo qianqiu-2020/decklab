@@ -111,6 +111,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
     await wait(el('flash-dialog')+'.dataset.flow==='+JSON.stringify(flow)+' && '+el('flash-dialog')+'.dataset.stage==='+JSON.stringify(name),'stage '+flow+'/'+name);
     await wait('Array.from(document.querySelectorAll(".fl-stage-list [aria-current=step]"), x=>x.id).join(",")==='+JSON.stringify('fl-step-'+name),
       'current accessible step matches '+flow+'/'+name);
+    const titles = {normal:'刷机工作区', fast:'URL 极速刷机', ram:'内存启动'};
+    assert.equal(await evaluate(el('fl-title')+'.textContent'), titles[flow]);
   }
   async function open(flow,port) {
     await click({normal:'b-flash-discover',fast:'b-fast-flash',ram:'b-ram-boot'}[flow]);
@@ -128,6 +130,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
     fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(data,'base64'));shots.push(name);
   };
   await open('normal',2);
+  const frameIds = ['fl-title','fl-close','fl-history','fl-verify','fl-target-storage'];
+  await evaluate(`void (window.flashFrame = ${JSON.stringify(frameIds)}.map(id => document.getElementById(id)));`);
   assert.equal(await evaluate(el('fl-start')+'.disabled'),true);
   await click('fl-start');
   assert.equal(hits('/api/task-start').length,0);
@@ -144,6 +148,10 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await capture('01-review-before-write');
   await click('fl-edit');
   await stage('normal','setup');
+  assert.ok(await evaluate(`${JSON.stringify(frameIds)}.every((id, index) => {
+    const nodes = document.querySelectorAll('#' + id);
+    return nodes.length === 1 && nodes[0] === flashFrame[index];
+  })`), 'normal preview and back preserve the heading and native controls');
   await click('fl-start');
   assert.equal(hits('/api/task-start').length,0);
   const pendingPlan=mock.hold('/api/flash-plan');

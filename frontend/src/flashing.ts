@@ -43,6 +43,10 @@ const deckLabFlashing = (function (browser: Window) {
     function $(id: Dialog): HTMLDialogElement;
     function $(id: string): HTMLElement;
     function $(id: string): HTMLElement { return options.byId(id); }
+    const setWorkspaceTitle = global.DeckLabFlashEvidence.mountWorkspaceFrame($, () => {
+      closeDownloadConfirmation();
+      $('flash-dialog').close();
+    });
     const client = global.DeckLabTasks.createClient(options.fetch);
     const resultClient = {request:client.request, watch:client.watchResult};
     var progressView = global.DeckLabFlashEvidence.mountProgress($, format, function () { return imageTransfer.cancelUpload(); });
@@ -518,7 +522,7 @@ const deckLabFlashing = (function (browser: Window) {
           hasPlan:!!plan, hasPreview:!!previewTask, hasPreparation:!!selectedPreparation(),
           reviewingDownload:downloadReview.isOpen(), unresolvedDownload:downloadControl.unresolved};
       },
-      setFlow:function (next) { flow = next; }, retained:retainedTask, streamPreparation:streamPreparation,
+      setFlow:function (next) { flow = next; setWorkspaceTitle(next); }, retained:retainedTask, streamPreparation:streamPreparation,
       recoverableDownload:function () { return downloadControl.recoverable; },
       resumeDownload:downloadControl.resume, loadTarget:targetEntry.loadOpened,
       image:function () { return artifacts.find(item => item.id === imageInputs.artifactId); },
@@ -838,7 +842,6 @@ const deckLabFlashing = (function (browser: Window) {
     function openWorkspace(empty: boolean) { workspaceLifecycle.openImageWorkspace(empty); }
     function closeDownloadConfirmation() { recoveryNavigation.closeDownloadConfirmation(); }
     function resumeHistoryLayout(...args: Parameters<typeof recoveryNavigation.resumeHistoryLayout>) { return recoveryNavigation.resumeHistoryLayout(...args); }
-    $('fl-close').addEventListener('click', function () { closeDownloadConfirmation(); $('flash-dialog').close(); });
     $('flash-dialog').addEventListener('close', function () {
       if (!$('flash-dialog').open) {
         closeDownloadConfirmation();

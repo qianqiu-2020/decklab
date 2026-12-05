@@ -2108,6 +2108,7 @@ const deckLabFlashWorkspace = (function (browser) {
     const editActions = ['edit', 'new'];
     const runActions = ['fast-start', 'ram-boot', 'plan', 'reenter', 'stream-use-builtin', 'stream-use-normal',
         'recover', 'skip-verify', 'cancel', 'select', 'start'];
+    const titles = { normal: '刷机工作区', fast: 'URL 极速刷机', ram: '内存启动' };
     function actionButtons(v, phase) {
         const { task, preview, active, selecting } = v, { stage, preparingReview } = phase;
         const locked = v.busy || v.uploading || v.submissionUnknown, preparing = locked || v.preparingBoard;
@@ -2160,19 +2161,17 @@ const deckLabFlashWorkspace = (function (browser) {
                 } }, tr(button.label));
         }));
     }
+    function mountWorkspaceFrame(byId, close) {
+        render(h(Fragment, null, h('div', null, h('strong', { id: 'fl-title' }), h('small', { id: 'fl-board', 'data-i18n-ignore': '' }), h('div', { id: 'fl-usb-link', class: 'fl-usb-link', hidden: true, 'aria-live': 'polite' })), h('div', null, h('button', { id: 'fl-history', type: 'button' }, tr('刷机记录')), ' ', h('button', { id: 'fl-close', type: 'button', onClick: close }, tr('关闭')))), byId('fl-heading'));
+        render(h(Fragment, null, h('div', { class: 'fl-messages' }, h('p', { id: 'fl-status', role: 'status' }), h('p', { id: 'fl-task-status', role: 'status' })), h('span', { id: 'fl-edit-actions', style: 'display:contents' }), h('label', { id: 'fl-target-storage-field', hidden: true }), h('div', { id: 'fl-confirm-options' }), h('span', { id: 'fl-run-actions', style: 'display:contents' })), byId('fl-footer'));
+        render(h(StageSteps, { stage: 'setup' }), byId('fl-stage-navigation'));
+        const title = byId('fl-title');
+        function setTitle(flow) { render(tr(titles[flow]), title); }
+        setTitle('normal');
+        return setTitle;
+    }
     function mountWorkspace(byId, handlers, panels) {
-        // Older installers interleave action buttons and live disk/verification fields in the same flex row.
-        function buttonSlot(actions) {
-            const first = byId('fl-' + actions[0]), host = document.createElement('span');
-            host.style.display = 'contents';
-            first.parentNode.insertBefore(host, first);
-            for (const name of actions)
-                byId('fl-' + name).remove();
-            return host;
-        }
-        const edit = buttonSlot(editActions), run = buttonSlot(runActions);
-        const navigation = byId('fl-step-setup').parentNode;
-        navigation.textContent = '';
+        const edit = byId('fl-edit-actions'), run = byId('fl-run-actions'), navigation = byId('fl-stage-navigation');
         const backupSlots = { setup: byId('fl-board-backup'), review: byId('fl-review-backup'), run: byId('fl-result-backup') };
         const links = byId('fl-backup-files'), backupField = byId('fl-keep-field');
         backupField.textContent = '';
@@ -2295,7 +2294,7 @@ const deckLabFlashWorkspace = (function (browser) {
             }
         };
     }
-    return { mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices };
+    return { mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices };
 })(window);
 
 "use strict";
@@ -6480,7 +6479,6 @@ const deckLabFlashWorkspaceLifecycle = (function (browser) {
     'use strict';
     const identity = (board) => board?.target_id || board?.serial || board?.key;
     const generation = (board) => board?.target_generation || board?.generation;
-    const titles = { ram: '内存启动', fast: 'URL 极速刷机', normal: '刷机工作区' };
     function sameEntry(view, requested) {
         if (!requested)
             return !view.page;
@@ -6503,7 +6501,6 @@ const deckLabFlashWorkspaceLifecycle = (function (browser) {
         function setFlow(flow) {
             options.setFlow(flow);
             dialog.dataset.flow = flow;
-            byId('fl-title').textContent = translate(titles[flow]);
             byId('fl-image-title').textContent = translate(flow === 'ram' ? '启动镜像' : '待刷镜像');
         }
         function beginWorkspace(selected, page, preserveDownload, flow) {
