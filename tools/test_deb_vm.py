@@ -41,6 +41,9 @@ def install(path):
     result = command('dpkg', '--force-confold', '-i', path)
     print(result, flush=True)
     return result
+def installed_version():
+    return command('dpkg-query', '-W', '-f=${Version}', 'decklab').strip()
+
 def agent_ready():
     unit = 'decklab-agent-runner.service'
     socket = pathlib.Path('/run/decklab-agent-runner/control.sock')
@@ -109,6 +112,9 @@ previous = pathlib.Path('/tmp/decklab-previous.deb').is_file()
 initial = '/tmp/decklab-previous.deb' if previous else '/tmp/decklab.deb'
 # The VM harness uses ip to disconnect Internet routing after installing the test package.
 subprocess.run(['apt-get', 'install', '-y', initial, 'iproute2'], check=True)
+if previous:
+    # Stage new dependencies while leaving the predecessor installed and running.
+    subprocess.run(['apt-get', 'install', '-y', '--download-only', '/tmp/decklab.deb'], check=True)
 # Keep the connected SSH path on the local virtual subnet, but remove Internet
 # routing before MCP acceptance and upgrades. No pip or SDK is installed here.
 for family in ('-4', '-6'):
@@ -128,9 +134,22 @@ config = pathlib.Path('/etc/decklab/decklab.env')
 saved = config.read_bytes() + b'\n# VM conffile preservation\n'
 config.write_bytes(saved)
 if previous:
-    with urlopen('http://127.0.0.1:8898/api/access', timeout=3) as response:
-        assert not json.load(response)['mcp_enabled']
-    upgrade = install('/tmp/decklab.deb')
+    original_version = installed_version()
+    wrong_edition = pathlib.Path('/tmp/decklab-other-edition.deb')
+    if wrong_edition.is_file():
+        rejected = subprocess.run(['dpkg', '--force-confold', '-i', str(wrong_edition)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert rejected.returncode != 0 and 'DeckLab edition mismatch' in rejected.stdout, rejected.stdout
+        assert installed_version() == original_version and fingerprint.read_bytes() == installed_id
+        assert config.read_bytes() == saved and marker.read_text() == 'preserve runtime across service upgrades'
+        assert ready() == first
+        print('PASS: the alternate edition was rejected before changing the predecessor', flush=True)
+    # Jammy APT needs its local file transport even with every remote dependency
+    # already cached. The guest has no default routes at this point.
+    upgrade = command('apt-get', 'install', '-y', '-o', 'Acquire::Retries=0',
+                      '-o', 'Dpkg::Options::=--force-confold', '/tmp/decklab.deb')
+    print(upgrade, flush=True)
+    assert installed_version() == command('dpkg-deb', '-f', '/tmp/decklab.deb', 'Version').strip()
     collector_changed = fingerprint.read_bytes() != installed_id
     upgraded = ready()
     if collector_changed:
@@ -145,7 +164,7 @@ if previous:
     assert marker.read_text() == 'preserve runtime across service upgrades'
     assert not pathlib.Path('/run/decklab-collector-restart-required').exists()
     first = upgraded
-    print('PASS: published 1.7.0 thin package upgrade preserves configuration and runtime data', flush=True)
+    print(f'PASS: upgrade from {original_version} to {installed_version()} preserves configuration and runtime data', flush=True)
 agent_ready()
 subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:8898'],
                check=True, timeout=30)
@@ -248,13 +267,16 @@ def main():
     parser.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     parser.add_argument('--runtime', type=Path, help='prepared native MCP runtime directory')
     parser.add_argument('--package', type=Path, help='test this already-built package instead of building')
-    parser.add_argument('--upgrade-from', type=Path, help='published 1.7.0 thin package to install first')
+    parser.add_argument('--upgrade-from', type=Path, help='previously released package to install first')
+    parser.add_argument('--wrong-edition', type=Path, help='alternate-channel package to reject before that upgrade')
     parser.add_argument('--web-archive', type=Path, help='Web component bound to the package under test')
     parser.add_argument('--web-metadata', type=Path, help='reviewed metadata for --web-archive')
     args = parser.parse_args()
     if bool(args.web_archive) != bool(args.web_metadata):
         parser.error('--web-archive and --web-metadata must be provided together')
-    for package_path in (args.package, args.upgrade_from, args.web_archive, args.web_metadata):
+    if args.wrong_edition and not args.upgrade_from:
+        parser.error('--wrong-edition requires --upgrade-from')
+    for package_path in (args.package, args.upgrade_from, args.wrong_edition, args.web_archive, args.web_metadata):
         if package_path is not None and not package_path.is_file():
             parser.error('package must be an existing regular file: ' + str(package_path))
     image = args.image.resolve()
@@ -325,6 +347,8 @@ def main():
                           'installed_ssh_credentials_check.py')]
                 if args.upgrade_from:
                     files.append((args.upgrade_from.resolve(), 'decklab-previous.deb'))
+                if args.wrong_edition:
+                    files.append((args.wrong_edition.resolve(), 'decklab-other-edition.deb'))
                 if args.web_archive:
                     files.extend(((args.web_archive.resolve(), 'decklab-web-fixture.zip'),
                                   (args.web_metadata.resolve(), 'decklab-web-fixture.json')))
