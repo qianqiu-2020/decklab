@@ -18,15 +18,19 @@ DeckLab 是运行在 Windows 和 Ubuntu 上的开发板工作台。它统一管�
 
 ```mermaid
 flowchart LR
-    User[浏览器或 HTTP API 客户端] --> Web
-    Client[MCP 客户端] -->|Streamable HTTP /mcp| Web
+    User[浏览器或自动化脚本] -->|HTTP API| API
+    Client[外部 MCP 客户端] -->|Streamable HTTP| Entry
     subgraph Station[Windows 或 Ubuntu 工位]
-        Web[Web 与权限入口<br/>Preact 和 TypeScript 界面] <-->|授权工具调用| MCP[Go MCP 网关]
-        Web --> Backend[硬件后端]
-        Web -.-> Agent[可选 Hermes 执行器<br/>设备助手和图形用例]
-        Agent --> Backend
-        Backend --> Core[Go 核心<br/>设备登记、占用和任务]
-        Backend --> Store[(设备与任务记录<br/>串口归档和执行回执)]
+        Entry[Web /mcp 入口<br/>验证凭证] -->|本机转发| Gateway[Go MCP 网关]
+        Gateway -->|按授权调用 HTTP API| API[Web API]
+        API --> Backend[采集与执行服务]
+        API -.-> Runner[可选 Agent 执行服务]
+        Runner -->|启动每轮容器| Hermes[Hermes]
+        Hermes -->|容器内 Streamable HTTP MCP| Turn[本轮获准的工具]
+        Turn -->|转发工具请求| Runner
+        Runner -->|调用采集服务 API| Backend
+        Backend -->|登记、占用决策和任务状态| Core[Go 工位核心]
+        Backend --> Logs[(串口归档与执行回执)]
     end
     Backend -->|串口、USB ADB／Fastboot、SSH| Board[开发板]
     Backend -.->|可选 RDP 或 VNC| Board
@@ -34,7 +38,7 @@ flowchart LR
     Control -->|上电、复位或进入下载模式| Board
 ```
 
-有权限的用户可以旁观共享终端、接管输入并交还。任务详情会展示工位记录的实际通路和原始回执。不同操作系统的驱动通过硬件后端接入。[进程与代码模块](docs/modules/architecture.md) · [板卡通路](docs/development/board-links.md)
+浏览器上的 Preact 和 TypeScript 界面调用 Web API。远程 Agent 进工位公开的 `/mcp`，Go 网关再调用 Web API。内置 Hermes 用容器内的 MCP 接口，工具请求由执行服务转给采集服务。Go 工位核心负责设备登记、占用和任务状态。串口、刷机、桌面和板控由采集与执行服务按各自通路处理。用户可以旁观共享终端、接管并交还，任务详情保留实际通路和原始回执。[进程与代码模块](docs/modules/architecture.md) · [板卡通路](docs/development/board-links.md)
 
 ## 多工位如何调度
 
@@ -71,6 +75,21 @@ Ubuntu 22.04 离线介质
 ```
 
 固定下载名对应同版安装包，摘要和安装回执用于发布核验。[Windows 完整离线介质](docs/operations/install-windows.md#windows-x64-完整离线安装)另需原厂提供的 WSL 和 Docker Desktop 安装文件。GitHub 发布社区版，组织可从同一公共源码构建内部版，私有配置在打包时注入，使用独立更新渠道。[构建与发布流程](docs/operations/release.md)
+
+### 按文件名选包
+
+`版本` 代表发布号，例如 `1.19.135`。两列里的 `x64` 和 `amd64` 都表示 64 位 x86。新工位从前两行选一个安装包。
+
+| 用途 | Windows x64 | Ubuntu amd64 |
+| --- | --- | --- |
+| 轻装工位 | `decklab-版本-station-windows-x64-setup.exe` | `decklab-station_版本_amd64.deb` |
+| 完整工位，含远程桌面 | `decklab-版本-windows-x64-setup.exe` | `decklab_版本_amd64.deb` |
+| 给轻装工位补装远程桌面 | `decklab-版本-desktop-windows-amd64.zip` | `decklab-desktop_版本_amd64.deb` |
+| 单独更新工位网页 | `decklab-版本-web-windows-amd64.zip` | `decklab-web-assets_版本_amd64.zip` |
+
+`desktop` 是连接开发板远程桌面的工位端组件。它处理 RDP、VNC 的连接、画面、键盘和鼠标。轻装工位已经能打开 DeckLab 网页、终端、刷机和 MCP。`web` 更新附件提供 DeckLab 自己的界面和相应的 Web 服务，可包含 HTML、脚本、样式和 Web 服务代码。使用网页更新附件时还需要同名的兼容清单 `.json`。[远程桌面与协议](docs/modules/remote-desktop.md)
+
+Modbus 是常见的工业设备通信协议。DeckLab 的 `modbus-driver` 通过串口向支持 Modbus RTU 的继电器发指令，用于复位板卡。`esphome-board-driver` 用于相应的 ESPHome 串口控制板。需要哪个取决于实物控制器，控制机系统决定选 `linux-amd64.tar.gz` 还是 `windows-amd64.zip`。[板控驱动安装](docs/modules/hardware-control.md)
 
 ## 按任务查文档
 

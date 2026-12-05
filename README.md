@@ -37,15 +37,19 @@ or the [Windows upgrade instructions](docs/operations/install-windows.md#升级�
 
 ```mermaid
 flowchart LR
-    User[Browser or HTTP API client] --> Web
-    Client[MCP client] -->|Streamable HTTP /mcp| Web
+    User[Browser or automation script] -->|HTTP API| API
+    Client[External MCP client] -->|Streamable HTTP| Entry
     subgraph Station[Windows or Ubuntu workstation]
-        Web[Web and access control<br/>Preact and TypeScript UI] <-->|Authorized tools| MCP[Go MCP gateway]
-        Web --> Backend[Hardware backend]
-        Web -.-> Agent[Optional Hermes runner<br/>Device assistant and graphical tests]
-        Agent --> Backend
-        Backend --> Core[Go core<br/>Device registry, reservations and tasks]
-        Backend --> Store[(Device and task records<br/>Serial logs and execution receipts)]
+        Entry[Web /mcp entry<br/>Checks credentials] -->|Local proxy| Gateway[Go MCP gateway]
+        Gateway -->|Authorized HTTP API requests| API[Web API]
+        API --> Backend[Collection and execution service]
+        API -.-> Runner[Optional agent service]
+        Runner -->|Starts a container for each turn| Hermes[Hermes]
+        Hermes -->|Container-local Streamable HTTP MCP| Turn[Tools allowed for this turn]
+        Turn -->|Relays tool requests| Runner
+        Runner -->|Collection service API| Backend
+        Backend -->|Registry, reservation decisions and task state| Core[Go workstation core]
+        Backend --> Logs[(Serial archives and execution receipts)]
     end
     Backend -->|Serial, USB ADB and Fastboot, SSH| Board[Development board]
     Backend -.->|Optional RDP or VNC| Board
@@ -53,9 +57,14 @@ flowchart LR
     Control -->|Power, reset or download mode| Board
 ```
 
-Authorized users can watch a shared terminal, take control and hand it back. A
-task shows the connections reported by the workstation and links back to its
-original record. Platform-specific drivers connect through the hardware backend.
+The Preact and TypeScript UI calls the Web API. External MCP clients connect to
+the station's `/mcp`, and the Go gateway invokes the Web API. Built-in Hermes
+uses its container-local MCP endpoint, and the agent service relays tool
+requests to the collector. The Go core owns the device registry, reservations
+and task state. The collector handles serial, flashing, desktop and board
+control through their respective connections. Authorized users can watch a
+shared terminal, take control and hand it back. Task details show the actual
+connections and original receipts.
 See [process boundaries and code ownership](docs/modules/architecture.md) and
 [the board connection model](docs/development/board-links.md).
 
@@ -104,6 +113,30 @@ uses the full installer, the Hermes image and separately sourced WSL and Docker
 Desktop installers. GitHub carries the community edition. An organization can
 build its own edition from the reviewed public core with private inputs and
 publish it on a separate update channel. [Build and publish](docs/operations/release.md)
+
+### Recognize the files by name
+
+`VERSION` stands for a release number such as `1.19.135`. Both `x64` and
+`amd64` mean 64-bit x86. For a new workstation, pick one of the first two rows.
+
+| Purpose | Windows x64 | Ubuntu amd64 |
+| --- | --- | --- |
+| Light workstation | `decklab-VERSION-station-windows-x64-setup.exe` | `decklab-station_VERSION_amd64.deb` |
+| Full workstation with remote desktop | `decklab-VERSION-windows-x64-setup.exe` | `decklab_VERSION_amd64.deb` |
+| Add remote desktop to a light workstation | `decklab-VERSION-desktop-windows-amd64.zip` | `decklab-desktop_VERSION_amd64.deb` |
+| Update the Web layer separately | `decklab-VERSION-web-windows-amd64.zip` | `decklab-web-assets_VERSION_amd64.zip` |
+
+The `desktop` add-on handles board display, keyboard and mouse over RDP or
+VNC. The light workstation already provides the DeckLab Web page, terminals,
+flashing and MCP. A `web` update can include DeckLab's HTML, scripts, styles
+and Web service code. The Web ZIP needs its matching compatibility JSON.
+[Remote desktop and protocols](docs/modules/remote-desktop.md)
+
+Modbus is an industrial device protocol. DeckLab's `modbus-driver` sends
+serial commands to a Modbus RTU relay to reset a board. Use
+`esphome-board-driver` with the corresponding ESPHome serial controller.
+Pick the driver by controller hardware and the archive by workstation OS.
+[Install board-control drivers](docs/modules/hardware-control.md)
 
 ## Choose the operation
 

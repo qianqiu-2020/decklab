@@ -12,10 +12,14 @@ flowchart LR
     Web -->|受控回环| Gateway[Go MCP 网关]
     Gateway -->|已授权工具调用| Web
     Web -->|本机套接字或受认证的 HTTPS| Backend[硬件后端]
-    Web -->|Linux 私有套接字| Agent[Agent 和图形用例执行]
-    Agent -->|板卡占用和操作任务| Backend
+    Web -->|私有进程通信| Agent[Agent 和图形用例执行]
+    Agent -->|启动每轮容器| Hermes[Hermes]
+    Hermes -->|容器内 Streamable HTTP MCP| Tools[本轮工具接口]
+    Tools -->|受控消息转发| Agent
+    Agent -->|采集服务 API：占用、任务和执行回执| Backend
     Agent --> RunFiles[对话和用例回放归档]
     Backend -->|UART、USB、SSH、ADB| Board[开发板]
+    Backend -->|设备登记、占用和任务状态| Core[Go 工位核心]
     Backend --> Files[设备数据库、任务和归档]
     Backend --> Flasher[刷机执行器]
     Flasher -->|Fastboot| Board
@@ -32,7 +36,9 @@ Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形�
 
 执行服务常驻，每轮 Hermes 对话用完即销毁容器。聊天消息、流式回复、步骤回执和聊天回放截图保存在 `DECKLAB_BASE/device-agent-chats.sqlite3`。图形用例的运行状态、结果和执行产物保存在 `DECKLAB_BASE/visual-runs/<run_id>/`。Web 按授权直接读取图形执行历史。
 
-外部 Agent 和同机 MCP 客户端都连接工位网页提供的 `/mcp`。Web 校验访问凭据，Go 网关处理 Streamable HTTP 协议，调用原有的板卡工具。工位的 MCP 服务可独立于桌面组件运行。网页和网关并行启动。已授权的日志请求可先读取归档，首次查询 MCP 可用状态或调用 MCP 时会等待同一次网关启动。Hermes 容器也使用 HTTP MCP，地址指向容器自己的回环接口，设备助手和图形执行器各自只能调用该轮获准的工具。
+外部 Agent 和同机 MCP 客户端连接工位的 `/mcp`。Web 校验访问凭据，通过本机回环把 Streamable HTTP 请求交给 Go 网关。网关按令牌范围调用 Web API，板卡操作再到硬件后端。工位的 MCP 服务可独立于桌面组件运行。网页和网关并行启动。已授权的日志请求可先读取归档，首次查询 MCP 可用状态或调用 MCP 时会等待同一次网关启动。
+
+Hermes 连接容器自己回环地址上的 Streamable HTTP MCP。容器内的工具接口只公布本轮获准的工具，通过受控消息把调用交给宿主执行服务。宿主执行服务通过采集服务 API 操作板卡并取回回执。设备助手和图形执行器使用各自的工具范围。
 
 ## 模块职责
 
