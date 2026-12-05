@@ -56,9 +56,6 @@ function fixture(configuration = {}) {
   }
   prepareElements(Element);
   const $ = id => nodes[id] || new Element('div', id);
-  const desktopActions = new Element('div');
-  desktopActions.appendChild(new Element('button', 'desktop-float'));
-  desktopActions.appendChild(new Element('button', 'desktop-close'));
   class Display {
     constructor(canvas) { this.canvas = canvas; this.rectangles = []; displays.push(this); }
     resize(w, h) { this.canvas.width = w; this.canvas.height = h; }

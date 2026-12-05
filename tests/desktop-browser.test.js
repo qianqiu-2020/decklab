@@ -298,7 +298,8 @@ let chrome, ws;
       $('b-desktop').click(); $('b-desktop').click();`);
     await until("fixture.sent.some(message => message.type === 'observed')", 'owner quick-opens one session');
     assert.equal(await evaluate("fixture.posts.filter(post => post.url === '/api/desktop/quick-open').length"), 1);
-    await evaluate(`$('desktop-settings').click(); fixture.holdDiscovery=true;
+    await evaluate(`fixture.sessionCanvas=$('desktop-image'); fixture.sessionControls=$('desktop-controls');
+      $('desktop-settings').click(); fixture.holdDiscovery=true;
       fixture.discovered=[{id:'previous',provider:'vnc',host:'192.0.2.12',port:5900}]; $('desktop-detect').click();`);
     await until('fixture.discoveryReads?.length === 1', 'hold discovery during a live-session settings visit');
     await evaluate(`$('desktop-setup-close').click(); $('desktop-settings').click();
@@ -306,6 +307,8 @@ let chrome, ws;
     await until('fixture.discoveryReads.length === 2', 'reopened settings can start fresh discovery');
     await evaluate('fixture.discoveryReads[1]()');
     await until("$('desktop-host').value === '192.0.2.13'", 'latest discovery fills the form');
+    assert.equal(await evaluate("fixture.sessionCanvas===$('desktop-image') && fixture.sessionControls===$('desktop-controls')"), true,
+      'changing desktop layout keeps the canvas and session controls mounted');
     await evaluate('fixture.discoveryReads[0]()');
     await delay(100);
     assert.equal(await evaluate("$('desktop-services').value"), 'current');

@@ -42,6 +42,7 @@ const deckLabDesktop = (function (browser) {
         let componentView = null, installingComponent = '', componentPoll, componentDeadline = 0;
         const componentClient = global.DeckLabTasks.createClient(function (url, init) { return global.fetch(url, init); });
         const ackTimeout = options.ackTimeout || 8000;
+        const updateVisibility = global.DeckLabDesktopUI.mountPanel($('desktop-panel'));
         const chrome = global.DeckLabDesktopUI.mount($, {
             open: openFromEntry, observe: startPreview, settings: function () { configuration.openSettings(); },
             reconnect: reconnectFromToolbar, replace: replaceSession, disconnect: disconnect,
@@ -83,6 +84,7 @@ const deckLabDesktop = (function (browser) {
         });
         const presentation = global.DeckLabDesktopUI.mountPresentation($, {
             request: client.request, getView: options.getView, canPreview: options.canPreview, close: hidePanel,
+            updateVisibility,
             inputStatus: inputs.status, onLayout: function (active, observing) { chrome.entry({ active: active, observing: observing }); }
         });
         const connectionLabel = global.DeckLabDesktopUI.transportLabel;

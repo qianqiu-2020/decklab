@@ -265,9 +265,24 @@ const deckLabDesktopUI = (function (global) {
             },
         };
     }
+    function DesktopPanelLayout({ observing, screen, input }) {
+        // Each anchor's children are rendered by the component that owns its state.
+        return h(Fragment, null, h('div', { className: 'desktop-toolbar' }, h('div', { id: 'desktop-drag-handle', className: 'desktop-heading' }), h('div', { id: 'desktop-window-actions', className: 'desktop-actions' })), h('div', { id: 'desktop-control-bar', className: 'desktop-control-bar', hidden: observing }, h('div', { id: 'desktop-controls', className: 'desktop-actions' })), h('div', { id: 'desktop-login-guide', className: 'log-note', hidden: true }), h('section', { id: 'desktop-component', className: 'desktop-component', 'aria-label': '桌面组件', hidden: true }), h('details', { id: 'desktop-error', className: 'desktop-error', hidden: true }), h('div', { id: 'desktop-screen', className: 'desktop-screen', hidden: observing || !screen }), h('div', { id: 'desktop-preview', className: 'desktop-preview', hidden: !observing }), h('div', { id: 'desktop-input-tools', className: 'desktop-input-tools', hidden: observing || !input }), h('div', { id: 'desktop-clipboard', className: 'desktop-clipboard', hidden: true }));
+    }
+    function mountPanel(panel) {
+        let previous;
+        function update(state) {
+            if (previous?.observing === state.observing && previous.screen === state.screen && previous.input === state.input)
+                return;
+            render(h(DesktopPanelLayout, state), panel);
+            previous = state;
+        }
+        update({ observing: false, screen: true, input: true });
+        return update;
+    }
     function mount(byId, actions) {
         const entry = byId('desktop-entry'), guide = byId('desktop-login-guide');
-        const controls = byId('desktop-controls') || byId('desktop-control-bar').querySelector('.desktop-actions');
+        const controls = byId('desktop-controls');
         const componentRoot = byId('desktop-component'), errorRoot = byId('desktop-error');
         const connection = editor(byId, actions);
         const entryState = { available: false, identified: false, previewAllowed: false, active: false, observing: false };
@@ -347,9 +362,7 @@ const deckLabDesktopUI = (function (global) {
     }
     function mountPresentation(byId, options) {
         const panel = byId('desktop-panel'), detail = byId('detail'), handle = byId('desktop-drag-handle');
-        const windowActions = byId('desktop-float').parentElement;
-        const preview = byId('desktop-preview'), liveStatus = options.inputStatus ? null : byId('desktop-status');
-        const controls = byId('desktop-control-bar'), screen = byId('desktop-screen'), input = byId('desktop-input-tools');
+        const windowActions = byId('desktop-window-actions'), preview = byId('desktop-preview'), screen = byId('desktop-screen');
         let live = false, floating = false, liveScreen = true, inputTools = true;
         let observer = null, position = null, drag = null;
         let metadata = [], status = '点击画面后控制桌面', overlay = '连接后显示远程桌面';
@@ -365,14 +378,7 @@ const deckLabDesktopUI = (function (global) {
             render(h(DesktopHeading, { observing: !!observer, metadata }), handle);
         }
         function drawPreview() {
-            preview.hidden = !observer;
             render(h(DesktopPreview, { state: previewState }), preview);
-        }
-        function drawStatus() {
-            if (options.inputStatus)
-                options.inputStatus(status);
-            else if (liveStatus)
-                render(h(Fragment, null, translate(status)), liveStatus);
         }
         function drawScreen() {
             render(h(DesktopScreen, { generation: canvasGeneration, overlay, readOnly, bindCanvas }), screen);
@@ -405,14 +411,15 @@ const deckLabDesktopUI = (function (global) {
             floating = !floating;
             layout();
         }
+        function updateVisibility() {
+            options.updateVisibility({ observing: !!observer, screen: liveScreen, input: inputTools });
+        }
         function layout() {
             const show = live || !!observer;
             panel.hidden = !show;
             detail.classList.toggle('desktop-active', show && !floating);
             detail.classList.toggle('desktop-floating', show && floating);
-            controls.hidden = !!observer;
-            screen.hidden = !!observer || !liveScreen;
-            input.hidden = !!observer || !inputTools;
+            updateVisibility();
             render(h(DesktopWindowActions, { floating, toggle, close: options.close }), windowActions);
             options.onLayout(live, !!observer);
             place();
@@ -420,7 +427,7 @@ const deckLabDesktopUI = (function (global) {
         function redraw() {
             drawHeading();
             drawPreview();
-            drawStatus();
+            options.inputStatus(status);
             drawScreen();
             layout();
         }
@@ -436,6 +443,7 @@ const deckLabDesktopUI = (function (global) {
             global.clearTimeout(previous.timer);
             previewState = { note: waitingForDesktop };
             liveScreen = inputTools = true;
+            updateVisibility();
             drawPreview();
             drawHeading();
             return true;
@@ -530,7 +538,7 @@ const deckLabDesktopUI = (function (global) {
         redraw();
         return {
             setMetadata, redraw, observe, stopObservation, renewCanvas,
-            status(text) { status = text; drawStatus(); },
+            status(text) { status = text; options.inputStatus(status); },
             overlay(text) { overlay = text || ''; drawScreen(); },
             setReadOnly(value) { readOnly = value; drawScreen(); },
             live(active) { live = active; layout(); },
@@ -538,11 +546,11 @@ const deckLabDesktopUI = (function (global) {
             isFloating() { return floating; },
             observing() { return !!observer; },
             matches(target) { return observer ? sameTarget(target, observer) : false; },
-            screen(show) { liveScreen = show; screen.hidden = !!observer || !show; },
-            inputTools(show) { inputTools = show; input.hidden = !!observer || !show; },
+            screen(show) { liveScreen = show; updateVisibility(); },
+            inputTools(show) { inputTools = show; updateVisibility(); },
         };
     }
-    const desktopUI = { mount, mountPresentation, transportLabel };
+    const desktopUI = { mountPanel, mount, mountPresentation, transportLabel };
     Object.assign(global, { DeckLabDesktopUI: desktopUI });
     return desktopUI;
 })(window);
