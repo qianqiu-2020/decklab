@@ -389,7 +389,7 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 
 主访问客户端从 `list_desktop_sessions` 读取 `setup.revision` 和已保存的连接信息。网络连接可先通过 `discover_desktop_endpoint` 取得候选服务。保存时使用 `configure_desktop`，并明确是否允许已获设备授权的 Agent 使用该连接。USB 自动读取板端配置，可省略主机、端口、登录和证书字段。已有活动桌面会阻止保存。网络 RDP 的固定指纹需要显式确认首次观察到的新指纹。连接密码由工位保存，工具只返回是否已保存的状态。提交新密码时应使用有保密参数支持的客户端。
 
-主访问客户端可从 `list_devices` 获取当前 `connection_id`，并生成一个 32 位小写十六进制的随机 `control_id`。用两者调用 `quick_open_desktop`。如果返回 `manual: true`，按返回的 `login_stage` 查看板卡状态，再决定是否在网页手动配置。自动打开响应丢失时，从 `list_desktop_sessions` 传入原 `control_id` 查找 `owned_session`。成功连接后，在查询首次设置阶段、截图、输入以及关闭时沿用同一 `control_id`。
+主访问客户端可从 `list_devices` 获取当前 `connection_id`，并生成一个 32 位小写十六进制的随机 `control_id`。用两者调用 `quick_open_desktop`。如果返回 `manual: true`，按返回的 `login_stage` 查看板卡状态，再决定是否在网页手动配置。自动打开响应丢失时，从 `list_desktop_sessions` 传入原 `control_id` 查找 `owned_session`。较旧采集器可能返回 `unverified_session`，它能确认原操作者，连接归属仍需核对。客户端可用原 `control_id` 和会话编号关闭该会话。成功连接后，在查询首次设置阶段、截图、输入以及关闭时沿用同一 `control_id`。
 
 使用已配置入口时，图形操作先 `list_desktop_sessions` → `open_desktop` → `capture_desktop`，保留返回的
 会话 ID 和 `frame.id`；随后调用 `desktop_input`，每个新操作使用唯一 `request_id`，

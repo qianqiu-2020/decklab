@@ -451,9 +451,13 @@ class Adapter:
             return client.post(route, sid=sid, **caller)
         result = client.get(route, sid=sid, **caller)
         if action == 'sessions' and caller:
-            result['owned_session'] = next((session for session in result.get('sessions', [])
-                if session.get('actor') == 'web' and session.get('client_id') == caller['client_id']
-                and client.connection_id and session.get('connection_id') == client.connection_id), None)
+            session = next((session for session in result.get('sessions', [])
+                if session.get('actor') == 'web' and session.get('client_id') == caller['client_id']), None)
+            attachment = session.get('connection_id') if session else None
+            result['owned_session'] = session if attachment and attachment == client.connection_id else None
+            if session and not attachment:
+                # Older collectors can prove the controller but omit the session's attachment.
+                result['unverified_session'] = session
         return result
 
     def discover_desktop_endpoint(self, device, provider, host, port, token=None):
@@ -1554,7 +1558,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=read_only, structured_output=True)
     def list_desktop_sessions(device: str, ctx: Context, discover: bool = False,
                               control_id: str = '') -> dict[str, Any]:
-        """List graphical capabilities and permitted sessions. A station owner can pass its original control_id to find owned_session on the current board connection after a lost reply. discover=true identifies VNC/RDP on known board IPs and standard ports without trying credentials."""
+        """List graphical capabilities and permitted sessions. With the original owner control_id, owned_session identifies a session on the current board connection. A legacy collector may return unverified_session for the same controller. Inspect or close that session by ID before retrying. discover=true checks known board IPs and standard ports without credentials."""
         return call(ctx, adapter.desktop, device=device, action='discover' if discover else 'sessions',
                     control_id=control_id)
 

@@ -1690,6 +1690,15 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIsNone(success('list_desktop_sessions', {**actor, 'control_id': 'b' * 32})['owned_session'])
                 self.assertNotIn(device.serial, desktop.book.boards)
 
+                public = desktop.public
+                with mock.patch.object(desktop, 'public', side_effect=lambda session: {
+                        key: value for key, value in public(session).items() if key != 'connection_id'}):
+                    recovered = success('list_desktop_sessions', actor)
+                    self.assertIsNone(recovered['owned_session'])
+                    self.assertEqual(recovered['unverified_session']['id'], owner_session['sid'])
+                    stranger = success('list_desktop_sessions', {**actor, 'control_id': 'b' * 32})
+                    self.assertNotIn('unverified_session', stranger)
+
                 stage = {**identity, 'sid': owner_session['sid']}
                 denied('get_desktop_login_stage', {**stage, 'control_id': 'b' * 32})
                 denied('close_desktop', other_viewer)
