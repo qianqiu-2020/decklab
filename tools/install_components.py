@@ -1,7 +1,7 @@
 """Offline, hash-pinned inputs for a complete standalone installation.
 
-These inputs belong to the package builder, never the browser or target board.
-No validation step runs an executor, installs a driver or downloads anything.
+These inputs belong to the package builder. Manifest validation only reads files.
+The separate native capability check runs the reviewed executable without opening USB.
 """
 import hashlib
 import json
@@ -9,12 +9,16 @@ from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.package_flash_loaders import publish as publish_loaders
 MACHINES = {'linux-amd64': 62, 'linux-arm64': 183, 'windows-amd64': 0x8664}
+INTERNAL_FLASH_CAPABILITIES = frozenset((
+    'eeprom_identity', 'k3_usb_speed', 'ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'stream_flash_v2',
+))
 
 
 def digest(path):
@@ -51,6 +55,30 @@ def executor_metadata(path, platform):
     if not valid:
         raise ValueError('flashing executor architecture does not match ' + platform)
     return {'sha256': digest(path), 'size': path.stat().st_size, 'platform': platform}
+
+
+def verify_internal_flash_executor(path, platform, config_root):
+    """Check the reviewed helper on its native build host without opening USB."""
+    from decklab_core.legacy_components import read_legacy_components
+
+    metadata = executor_metadata(path, platform)
+    try:
+        result = subprocess.run([str(Path(path).resolve()), '--capabilities'], stdin=subprocess.DEVNULL,
+                                capture_output=True, check=True, timeout=5)
+        declared = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise ValueError(f'Could not read flash executor capabilities for {platform}') from error
+    if not isinstance(declared, dict):
+        raise ValueError(f'Invalid flash executor capabilities for {platform}')
+    available = {name for name in INTERNAL_FLASH_CAPABILITIES if declared.get(name) is True}
+    if ('stream_flash_v2' not in declared
+            and metadata['sha256'] in read_legacy_components(config_root)['stream_v2_executors']):
+        available.add('stream_flash_v2')
+    missing = INTERNAL_FLASH_CAPABILITIES - available
+    if missing:
+        raise ValueError(f'Internal {platform} flash executor is missing {", ".join(sorted(missing))}. '
+                         'Supply the reviewed internal flashing components for this platform.')
+    return {'sha256': metadata['sha256'], 'capabilities': sorted(available)}
 
 
 def tree_inventory(directory):

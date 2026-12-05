@@ -52,19 +52,22 @@ def build_linux(args, extra, version):
     if not args.release_compression:
         recipe.append('--local-fast')
     arch = run('dpkg', '--print-architecture', capture_output=True, text=True).stdout.strip()
+    verification = ['--edition', args.edition, '--require-go-terminal']
+    if args.edition == 'internal':
+        verification.append('--require-internal-flash')
     packages = []
     if args.profile in ('complete', 'both'):
         run(*recipe)
         complete = DIST / f'decklab_{version}_{arch}.deb'
         run(sys.executable, 'tools/verify_release.py', str(complete), '--linux-package', '--version', version,
-            '--edition', args.edition, '--require-go-terminal')
+            *verification)
         packages.append(complete)
     if args.profile in ('station', 'both'):
         run(*recipe, '--separate-desktop')
         station = DIST / f'decklab-station_{version}_{arch}.deb'
         desktop = DIST / f'decklab-desktop_{version}_{arch}.deb'
         run(sys.executable, 'tools/verify_release.py', str(station), '--linux-package', '--version', version,
-            '--edition', args.edition, '--require-go-terminal', '--desktop-component', str(desktop))
+            *verification, '--desktop-component', str(desktop))
         packages.extend((station, desktop))
         if any(option.split('=', 1)[0] == '--titanx-tools' for option in extra):
             packages.append(DIST / f'decklab-titanx_{version}_{arch}.deb')
@@ -72,6 +75,8 @@ def build_linux(args, extra, version):
 
 
 def build_windows(args, extra, version):
+    from tools.install_components import verify_internal_flash_executor
+
     recipe = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
               '-File', 'tools/build_windows.ps1', '-LocalFast', '-TerminalWorker', str(args.terminal_worker), *extra]
     if not args.release_compression:
@@ -83,6 +88,8 @@ def build_windows(args, extra, version):
         edition = (stage / '_internal/release-edition.txt').read_text(encoding='ascii').strip()
         if metadata.get('profile') != profile or edition != args.edition or metadata.get('terminal_engine') != 'go':
             raise ValueError('Windows build has the wrong profile, edition or terminal engine.')
+        if edition == 'internal':
+            verify_internal_flash_executor(stage / '_internal/decklab-flash.exe', 'windows-amd64', stage / '_internal')
 
     packages = []
     if args.profile in ('complete', 'both'):

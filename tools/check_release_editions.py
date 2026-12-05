@@ -17,6 +17,7 @@ from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATF
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
 from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker_source, check_worker_provenance,
                                          terminal_source_digests)
+from tools.install_components import INTERNAL_FLASH_CAPABILITIES
 from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_source_digest, browser_source_files,
                                   check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
                                   read_web_predecessors, release_file, source_digest)
@@ -182,9 +183,10 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
     native = {} if collect_native else None
     linux_workers = {}
     windows_workers = {}
+    verify_flash_executor = edition == 'internal'
     complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native,
                                       terminal_sources=terminal_sources, terminal_manifests=linux_workers,
-                                      station_registry=station_registry)
+                                      station_registry=station_registry, verify_flash_executor=verify_flash_executor)
     station = {}
     complete_name = WINDOWS_COMPLETE_RECEIPT
     complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'],
@@ -195,7 +197,7 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
                                     terminal_sources=terminal_sources, terminal_manifests=linux_workers,
                                     windows_terminal_manifest=windows_terminal_manifest, station_registry=station_registry,
                                     require_web_components=require_web_components, web_source_digests=web_source_digests,
-                                    web_predecessors=web_predecessors))
+                                    web_predecessors=web_predecessors, verify_flash_executor=verify_flash_executor))
     assets['center'] = release_file(directory / public_center['name'])
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
@@ -207,6 +209,12 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
                                    ('station', STATION_RECEIPT, station_receipt)):
         if receipt.get('profile') != profile or receipt.get('platform') != 'windows-amd64':
             raise ValueError('Expected matching Windows profile and platform: ' + name)
+        if verify_flash_executor:
+            executor = receipt.get('flash_executor')
+            digest = executor.get('sha256') if isinstance(executor, dict) else None
+            if (not isinstance(executor, dict) or executor.get('capabilities') != sorted(INTERNAL_FLASH_CAPABILITIES)
+                    or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+                raise ValueError('Windows internal flash executor capability check is missing from ' + name)
         if terminal_sources is not None:
             if receipt.get('terminal_engine') != 'go':
                 raise ValueError('Expected a Windows Go terminal worker: ' + name)

@@ -1,4 +1,4 @@
-"""Verify downloaded draft release packages without running their executables."""
+"""Verify downloaded draft packages, with an optional native flash capability check."""
 import argparse
 import hashlib
 import json
@@ -23,7 +23,7 @@ from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR,
 from tools.build_deb import TITANX_UNITS
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
 from tools.collect_linux_mcp_notices import verify as verify_linux_notices
-from tools.install_components import executor_metadata, tree_inventory
+from tools.install_components import executor_metadata, tree_inventory, verify_internal_flash_executor
 from tools.package_flash_loaders import publish as inspect_loaders
 from tools.build_linux_mcp import DESKTOP_RUNTIME, SOURCES, check_target_scripts
 from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, verify_gateway
@@ -291,7 +291,7 @@ def check_linux_go_payload(root, packages):
 
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
                            terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY,
-                           hermes_inputs=None, web_compatibility=None):
+                           hermes_inputs=None, web_compatibility=None, verify_flash_executor=False):
     profile = 'station' if addon else 'complete'
     inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
@@ -299,6 +299,8 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
         installation = inspect_complete_install(root, 'linux-amd64', profile=profile)
         code = root / 'usr/lib/decklab'
+        if verify_flash_executor:
+            verify_internal_flash_executor(root / 'usr/libexec/decklab/decklab-flash', 'linux-amd64', code)
         if web_compatibility is not None:
             web_compatibility.update(compatibility(code))
         if hermes_inputs is not None:
@@ -589,7 +591,7 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
                        native_sources=None, windows_sdk_manifest=None, terminal_sources=None,
                        windows_terminal_manifest=None, terminal_manifests=None, windows_terminal_files=None,
                        station_registry=PACKAGE_STATION_REGISTRY, require_web_components=False, web_source_digests=None,
-                       web_predecessors=None):
+                       web_predecessors=None, verify_flash_executor=False):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -605,7 +607,7 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
             result = inspect_linux_packages(station, version, edition, desktop, collect_sources=station_sources is not None,
                                             native_sources=native_sources, terminal_sources=terminal_sources,
                                             terminal_manifests=terminal_manifests, station_registry=station_registry,
-                                            web_compatibility=web_compatibility)
+                                            web_compatibility=web_compatibility, verify_flash_executor=verify_flash_executor)
             if station_sources is not None:
                 station_sources.update(result)
         else:
@@ -787,11 +789,15 @@ def main():
                         help='require independently installable ESPHome board drivers for both platforms')
     parser.add_argument('--require-go-terminal', action='store_true',
                         help='require the verified Go terminal worker from this checkout in every selected installer')
+    parser.add_argument('--require-internal-flash', action='store_true',
+                        help='run --capabilities on the reviewed internal Debian flash executor without opening USB')
     parser.add_argument('--windows-terminal-manifest', type=Path,
                         help='original Windows terminal-worker/source.json for a receipt without the embedded manifest')
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
     parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
+    if args.require_internal_flash and (not args.linux_package or args.edition != 'internal'):
+        parser.error('--require-internal-flash needs --linux-package --edition internal on the matching build host')
     if args.web_component and args.base_installation is None:
         parser.error('--web-component requires --base-installation')
     proof_fields = (args.base_installer, args.base_profile, args.base_installer_sha256)
@@ -866,7 +872,7 @@ def main():
             return
         if args.linux_package:
             inspect_linux_packages(args.directory, args.version, args.edition, args.desktop_component,
-                                   terminal_sources=terminal_sources)
+                                   terminal_sources=terminal_sources, verify_flash_executor=args.require_internal_flash)
             print('Debian package verification passed')
             return
         if args.desktop_component or args.edition != 'community':

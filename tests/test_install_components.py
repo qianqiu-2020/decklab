@@ -4,7 +4,9 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
-from tools.install_components import load, tree_inventory, digest, executor_metadata
+from unittest.mock import patch
+from tools.install_components import (INTERNAL_FLASH_CAPABILITIES, digest, executor_metadata, load,
+                                      tree_inventory, verify_internal_flash_executor)
 
 
 class ComponentTests(unittest.TestCase):
@@ -37,6 +39,27 @@ class ComponentTests(unittest.TestCase):
             try: (Path(directory)/'notices/link').symlink_to(binary)
             except OSError: return  # Windows without CreateSymbolicLink privilege
             with self.assertRaisesRegex(ValueError,'symbolic'):tree_inventory(Path(directory)/'notices')
+
+    def test_internal_release_requires_the_native_executor_capabilities(self):
+        with tempfile.TemporaryDirectory() as directory, patch('tools.install_components.subprocess.run') as run:
+            root = self.bundle(directory).parent
+            executor = root / 'decklab-flash'
+            run.return_value.stdout = b'{"ram_boot":true,"ram_boot_k1":true}'
+            with self.assertRaisesRegex(ValueError, 'eeprom_identity, k3_usb_speed, ram_boot_k3_stock, stream_flash_v2'):
+                verify_internal_flash_executor(executor, 'linux-amd64', root)
+            self.assertEqual(run.call_args.args[0], [str(executor), '--capabilities'])
+
+            declared = dict.fromkeys(INTERNAL_FLASH_CAPABILITIES - {'stream_flash_v2'}, True)
+            run.return_value.stdout = json.dumps(declared).encode()
+            with self.assertRaisesRegex(ValueError, 'missing stream_flash_v2'):
+                verify_internal_flash_executor(executor, 'linux-amd64', root)
+
+            (root / 'legacy-components.json').write_text(json.dumps({'stream_v2_executors': [digest(executor)]}))
+            self.assertEqual(verify_internal_flash_executor(executor, 'linux-amd64', root),
+                             {'sha256': digest(executor), 'capabilities': sorted(INTERNAL_FLASH_CAPABILITIES)})
+            run.return_value.stdout = json.dumps({**declared, 'stream_flash_v2': False}).encode()
+            with self.assertRaisesRegex(ValueError, 'missing stream_flash_v2'):
+                verify_internal_flash_executor(executor, 'linux-amd64', root)
 
     def test_archive_rejects_traversal_links_and_unreviewed_payloads(self):
         import io

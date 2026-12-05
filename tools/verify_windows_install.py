@@ -18,6 +18,7 @@ from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, insp
 from tools.verify_release import browser_source_files, source_digest
 from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, verify_gateway
 from tools.installed_desktop_check import check_pixel_executable
+from tools.install_components import verify_internal_flash_executor
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST
 from tools.windows_desktop_component import verify as verify_desktop_component
 from decklab_core.titanx_component import DIRECTORY as TITANX_ADDON, installed as installed_titanx
@@ -43,6 +44,10 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
         if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
             raise ValueError('Installed source differs from release checkout: ' + relative)
     layout = inspect_complete_install(installation, 'windows-amd64', profile)
+    flash_executor = None
+    if edition == 'internal':
+        flash_executor = verify_internal_flash_executor(
+            installation / '_internal/decklab-flash.exe', 'windows-amd64', installation / '_internal')
     bundled_titanx = layout.get('titanx_worker') is True
     if (bundled_titanx != (installation / 'titanx/edge.exe').is_file()
             or profile == 'station' and (installation / 'titanx').exists()
@@ -91,6 +96,8 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
               'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
     report['terminal_engine'] = terminal_engine
+    if flash_executor is not None:
+        report['flash_executor'] = flash_executor
     if terminal_worker is not None:
         raw = (installation / '_internal/terminal-worker/source.json').read_bytes()
         if hashlib.sha256(raw).hexdigest() != terminal_worker['manifest_sha256']:
