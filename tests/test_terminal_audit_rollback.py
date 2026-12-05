@@ -114,3 +114,25 @@ class TerminalAuditRollbackTests(unittest.TestCase):
             self.assertEqual(copied.execute('PRAGMA user_version').fetchone(), (15,))
             self.assertEqual(copied.execute('SELECT serial,command,use_count FROM commands').fetchall(),
                              [('BOARD-A', 'uname', 1)])
+
+    def test_schema_13_copy_keeps_data_for_the_next_upgrade(self):
+        with closing(sqlite3.connect(self.origin)) as source, source:
+            source.execute('INSERT INTO log_aliases VALUES (?,?,?,?)', ('BOARD-A', 'serial', 'boot.log', 'boot'))
+            source.execute('INSERT INTO board_usage_history VALUES (?,?,?)', ('BOARD-A', 11, '{}'))
+            source.execute('INSERT INTO fleet_claims VALUES (?,?,?,?,?)',
+                           ('claim-a', 'BOARD-A', 'fixture-connection', 'fleet/test', 3))
+        original = [path.read_bytes() for path in (self.origin, self.file_a, self.file_b)]
+
+        report = export_legacy_registry(self.base, self.output, target_schema=13)
+        with closing(sqlite3.connect(report['path'])) as legacy:
+            self.assertEqual(legacy.execute('PRAGMA user_version').fetchone(), (13,))
+            self.assertEqual(legacy.execute('PRAGMA quick_check').fetchone(), ('ok',))
+            self.assertEqual(legacy.execute("SELECT use_count FROM commands WHERE serial='BOARD-A' AND command='uname'")
+                             .fetchone(), (3,))
+        with patch.dict(os.environ, {'DECKLAB_TERMINAL_AUDIT_PER_BOARD': '0'}):
+            with closing(Store(report['path'])) as newer:
+                self.assertEqual(newer.db.execute('PRAGMA user_version').fetchone()[0], 16)
+                self.assertEqual(newer.db.execute('SELECT alias FROM log_aliases').fetchone()[0], 'boot')
+                self.assertEqual(newer.db.execute('SELECT sampled_at FROM board_usage_history').fetchone()[0], 11)
+                self.assertEqual(newer.db.execute('SELECT id FROM fleet_claims').fetchone()[0], 'claim-a')
+        self.assertEqual(original, [path.read_bytes() for path in (self.origin, self.file_a, self.file_b)])

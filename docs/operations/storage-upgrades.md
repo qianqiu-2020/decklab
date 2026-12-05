@@ -114,12 +114,12 @@ export-legacy-registry --output <new-private-directory>`. On Windows, use
 `decklab-admin.cmd`. The default export creates a schema-16 copy with the
 committed terminal audits and merged command history.
 
-DeckLab 1.19.109 accepts schema 15. Add `--target-schema 15` when returning to
-that release. This export also accepts an existing schema-16 registry, such
-as a registry upgraded from 1.19.109 with per-board writes still disabled.
-The copy retains fleet claim IDs for a future upgrade, and the exporter
-preserves the original registry and audit files. Use the verified copy as
-the registry for the older release.
+For DeckLab 1.19.50, add `--target-schema 13`. For DeckLab 1.19.109, add
+`--target-schema 15`. The exporter also accepts a schema-16 registry when
+per-board auditing is disabled. The copy retains log aliases, device resource
+history, and fleet claim IDs for a later upgrade. Older releases use the data
+their version supports. The exporter preserves the original registry and audit
+files. Follow the recovery steps above to install the copy for the older release.
 
 ## Adding a migration
 

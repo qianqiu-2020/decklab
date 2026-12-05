@@ -12,6 +12,9 @@ from .storage import _private_registry_files
 from .terminal_audit import TerminalAudit
 
 
+ROLLBACK_SCHEMAS = (13, 15, 16)
+
+
 def _copy_board_audit(destination, audit, serial, key):
     with closing(sqlite3.connect(audit._read_uri(audit._path(key)), uri=True)) as source:
         source.execute('BEGIN')
@@ -35,8 +38,8 @@ def _copy_board_audit(destination, audit, serial, key):
 
 def export_legacy_registry(base, directory, *, target_schema=16):
     """Publish a new rollback copy while preserving the source registry and audit files."""
-    if type(target_schema) is not int or target_schema not in (15, 16):
-        raise ValueError('回退副本只支持 schema 15 或 16')
+    if type(target_schema) is not int or target_schema not in ROLLBACK_SCHEMAS:
+        raise ValueError('回退副本支持第 13、15 和 16 版数据库结构')
     base = Path(base).resolve(strict=True)
     source_path = base / 'registry.sqlite3'
     if not source_path.is_file() or source_path.is_symlink():
@@ -69,8 +72,8 @@ def export_legacy_registry(base, directory, *, target_schema=16):
                     if source_schema == 17:
                         destination.execute('DROP TABLE terminal_audit_routes')
                         destination.execute('DROP TABLE IF EXISTS ' + TERMINAL_AUDIT_POLICY_TABLE)
-                    # Schema 16 only adds fleet_claims. Keep it in a schema 15
-                    # copy so restarting newer software preserves claim IDs.
+                    # Schemas 14–16 add tables. Older readers ignore them, and
+                    # keeping them lets a later upgrade recover their rows.
                     destination.execute('PRAGMA user_version={}'.format(target_schema))
                     if (destination.execute('PRAGMA quick_check').fetchone() != ('ok',)
                             or destination.execute('PRAGMA foreign_key_check').fetchone() is not None):
