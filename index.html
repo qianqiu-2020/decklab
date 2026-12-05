@@ -27,10 +27,7 @@
     <span id="share-status" role="status"></span>
     <button class="conn" id="b-system-diagnostics" type="button" title="运行状态" aria-haspopup="dialog"><span class="dot" id="conn-dot"></span><span id="conn-txt">连接中…</span></button>
   </div>
-  <div id="web-refresh-notice" class="web-refresh-notice" hidden>
-    <span role="status"><span id="web-refresh-label">DeckLab 服务端已更新</span> <span id="web-refresh-version" data-i18n-ignore></span></span>
-    <button id="web-refresh-page" type="button">刷新页面</button>
-  </div>
+  <div id="web-refresh-notice" class="web-refresh-notice" hidden></div>
   <div class="directory-heading">
     <h2>设备工作台</h2>
     <div id="device-overview" class="overview" role="group" aria-label="按设备状态筛选"></div>
@@ -134,21 +131,7 @@
 <dialog id="titanx-setup" class="board-tests-dialog" aria-labelledby="titanx-title"></dialog>
 <dialog id="board-tests-dialog" class="board-tests-dialog" aria-labelledby="board-tests-title"></dialog>
 <dialog id="board-control-dialog" class="identity-association-dialog" aria-labelledby="board-control-title"></dialog>
-<dialog id="identity-association-dialog" class="identity-association-dialog" aria-labelledby="ia-title" aria-describedby="ia-intro ia-warning">
-  <div class="agent-share-head"><strong id="ia-title">关联已有设备档案</strong><button id="ia-close" type="button" aria-label="关闭">关闭</button></div>
-  <p id="ia-intro">当前编号曾发生冲突。请核实此连接对应的开发板与已有档案属于同一块硬件。</p>
-  <dl class="ia-details">
-    <div><dt>当前串口</dt><dd id="ia-port" data-i18n-ignore></dd></div>
-    <div><dt>已有档案</dt><dd id="ia-board" data-i18n-ignore></dd></div>
-    <div><dt>板卡序列号</dt><dd id="ia-serial" data-i18n-ignore></dd></div>
-    <div><dt>最近连接</dt><dd id="ia-last" data-i18n-ignore></dd></div>
-  </dl>
-  <p id="ia-warning">确认后将重新读取板载编号，保留原标签，并把本次连接的日志关联到该档案。仍有其他在线串口报告相同编号时会拒绝关联。</p>
-  <label class="ia-check"><input id="ia-verified" type="checkbox">我已核实旧日志属于此板，其他重复板已使用独立编号</label>
-  <label class="ft-field">核实说明<input id="ia-reason" type="text" maxlength="600" placeholder="填写如何确认板卡与档案归属" autocomplete="off"></label>
-  <p id="ia-status" role="status"></p>
-  <div class="ft-actions"><button id="ia-cancel" type="button">取消</button><button id="ia-confirm" class="pri" type="button" disabled>确认关联并重新识别</button></div>
-</dialog>
+<dialog id="identity-association-dialog" class="identity-association-dialog" aria-labelledby="ia-title" aria-describedby="ia-intro ia-warning"></dialog>
 <dialog id="file-transfer-dialog" class="file-transfer-dialog" aria-labelledby="ft-title"></dialog>
 <dialog id="ft-review-dialog" class="ft-review-dialog" aria-labelledby="ft-review-title"></dialog>
 <dialog id="image-store-dialog" class="image-store-dialog" aria-labelledby="is-title"></dialog>
@@ -262,62 +245,10 @@
 <dialog id="image-workspace-dialog" class="ft-dialog" aria-labelledby="iw-title"></dialog>
 <dialog id="archive-alias-dialog" class="identity-association-dialog" aria-labelledby="archive-alias-title"></dialog>
 <dialog id="diagnostics-dialog" class="agent-share-dialog" aria-labelledby="diagnostics-title"></dialog>
-<dialog id="update-dialog" class="agent-share-dialog" aria-labelledby="update-title">
-  <div class="agent-share-head"><strong id="update-title">DeckLab 更新</strong><button id="update-close" type="button">关闭</button></div>
-  <p id="update-status" role="status"></p>
-  <section id="update-notes" class="update-notes" aria-labelledby="update-notes-title" hidden>
-    <h3 id="update-notes-title">发布说明</h3>
-    <div id="update-notes-body" class="device-agent-markdown" data-i18n-ignore></div>
-  </section>
-  <section id="update-web" class="update-web" aria-label="网页组件更新" hidden>
-    <div id="update-web-summary"></div>
-    <p>网页更新期间，板卡任务继续运行。</p>
-    <div class="agent-share-actions"><button id="update-open-web" class="pri" type="button" hidden>仅更新网页</button></div>
-  </section>
-  <section id="update-install" hidden>
-    <p>请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。</p>
-    <p id="update-instructions"></p>
-    <p id="update-command-row" hidden><code id="update-command" data-i18n-ignore></code></p>
-    <div class="agent-share-actions"><button id="update-open-installer" class="pri" type="button" hidden>立即更新</button>
-      <button id="update-copy" type="button" hidden>复制安装命令</button>
-      <a id="update-download" rel="noopener noreferrer">下载安装包</a></div>
-  </section>
-  <p id="update-install-status" role="status" hidden></p>
-  <div class="agent-share-actions"><button id="update-check" type="button">检查更新</button></div>
-</dialog>
-<dialog id="probe-settings-dialog" class="probe-settings-dialog" aria-labelledby="probe-settings-title">
-  <div class="agent-share-head"><strong id="probe-settings-title">探测设置</strong><button id="probe-settings-close" type="button">关闭</button></div>
-  <p id="probe-settings-target" data-i18n-ignore></p>
-  <p>设置保存在当前串口位置，换板后仍沿用。识别不是终端访问或分享给 AI 的前提。</p>
-  <label class="probe-settings-field">探测方式<select id="probe-settings-mode"><option value="linux">内置 Linux 探测</option><option value="custom">自定义 shell 命令</option><option value="manual">仅使用终端，不自动探测</option></select></label>
-  <section id="probe-settings-login" hidden>
-    <p id="probe-settings-os"></p>
-    <p id="probe-settings-login-policy"></p>
-  </section>
-  <div id="probe-settings-default" hidden>
-    <p>内置探测在登录后读取设备身份和系统信息。</p>
-    <details><summary>查看内置探测命令</summary><pre id="probe-settings-default-command" data-i18n-ignore></pre></details>
-  </div>
-  <label id="probe-settings-command-field" class="probe-settings-field">探测命令<textarea id="probe-settings-command" spellcheck="false" maxlength="16384" data-i18n-ignore></textarea></label>
-  <p id="probe-settings-custom-help">自定义命令在板端 POSIX shell 中执行，可输出 HOST=、SERIAL=、MODEL=、SSHD= 和 IP= 字段。不输出序列号也能保留探测结果；不会据此合并设备档案。</p>
-  <div class="agent-share-actions"><button class="pri" id="probe-settings-save" type="button" disabled>保存设置</button><span id="probe-settings-status" role="status"></span></div>
-  <p>保存不会发送命令；点击“识别设备”时执行。其他控制台可选择仅使用终端。</p>
-</dialog>
+<dialog id="update-dialog" class="agent-share-dialog" aria-labelledby="update-title"></dialog>
+<dialog id="probe-settings-dialog" class="probe-settings-dialog" aria-labelledby="probe-settings-title"></dialog>
 <dialog id="agent-share-dialog" class="agent-share-dialog" aria-labelledby="agent-share-title"></dialog>
-<dialog id="boot-compare-dialog" class="boot-compare-dialog" aria-labelledby="bc-title">
-  <div class="bc-head"><div><strong id="bc-title">启动日志对比</strong><small>左侧基准 · 右侧异常或目标启动</small></div><button id="bc-close" type="button">关闭</button></div>
-  <div class="bc-pickers">
-    <div><h3>基准启动</h3><label>设备<select id="bc-left-device"></select></label><label>启动次数<select id="bc-left-boot"></select></label></div>
-    <div><h3>目标启动</h3><label>设备<select id="bc-right-device"></select></label><label>启动次数<select id="bc-right-boot"></select></label></div>
-  </div>
-  <div class="bc-actions"><span id="bc-status" role="status">选择两次启动后比较。</span><button class="pri" id="bc-run" type="button">比较差异</button></div>
-  <div id="bc-results" class="bc-results" hidden>
-    <div id="bc-summary" class="bc-summary"></div>
-    <div id="bc-clues" class="bc-clues"></div>
-    <div class="bc-diff-head"><span>基准日志</span><span>目标日志</span></div>
-    <div id="bc-diff" class="bc-diff"></div>
-  </div>
-</dialog>
+<dialog id="boot-compare-dialog" class="boot-compare-dialog" aria-labelledby="bc-title"></dialog>
 <script src="vendor/xterm.js"></script>
 <script src="vendor/addon-fit.js"></script>
 <script src="/vendor/preact/preact.umd.js"></script>

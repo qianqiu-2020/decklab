@@ -212,10 +212,17 @@ const server = http.createServer(async (request, response) => {
   await until(element('decklab-version') + `?.textContent === 'v${baseline}'`, 'initial package version');
   assert.equal(await evaluate(refreshNotice + '.hidden'), true);
   const initialClient = await evaluate('DeckLabUI.clientId');
+  await evaluate(element('decklab-version') + '.focus()');
   await press('decklab-version');
   await until(element('update-open-installer') + '?.checkVisibility()', 'whole-package update offer');
+  assert.equal(await evaluate('document.activeElement.id'), 'update-close', 'the focused close control survives the first offer');
+  assert.equal(await evaluate('document.querySelectorAll("#update-title").length'), 1);
   assert.equal(await evaluate(element('update-web') + '.hidden'), true);
   assert.equal(await evaluate(element('update-rollback') + '.hidden'), true);
+  await rpc('Input.dispatchKeyEvent', {type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+  await rpc('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+  await until('!document.getElementById("update-dialog").open', 'Escape closes the update dialog');
+  assert.equal(await evaluate('document.activeElement.id'), 'decklab-version');
   componentFixture = true;
   await rpc('Page.navigate', {url:address});
   await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(initialClient)} && ${element('decklab-version')}?.textContent === 'v${baseline}'`, 'component test fixture');

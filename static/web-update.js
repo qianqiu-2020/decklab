@@ -81,6 +81,9 @@ const deckLabWebUpdate = (function (browser) {
         const { byId: $, fetch, copyText } = global.DeckLabUI;
         const dialog = $('update-dialog');
         const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version');
+        // Previously installed HTML can still contain the static dialog and notice.
+        dialog.textContent = '';
+        refreshNotice.textContent = '';
         let offer = { status: '' }, installStatus = '', hidePackage = false, hideWeb = false;
         let rollback, checkingRollback;
         let checking, starting = false, installing = null;
@@ -323,9 +326,8 @@ const deckLabWebUpdate = (function (browser) {
         trigger.addEventListener('click', () => {
             if (!dialog.open) {
                 discardCheck();
+                draw();
                 dialog.showModal();
-                if (starting || installing)
-                    draw();
             }
             void check();
         });

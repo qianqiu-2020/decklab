@@ -4522,10 +4522,8 @@ test('archive confirmation copy is translated while board metadata remains liter
   assert.equal(translated.DeckLabI18n.translate('关联已有设备档案'), 'Link existing board archive');
   assert.equal(translated.DeckLabI18n.translate('确认关联并重新识别'), 'Confirm link and identify again');
   assert.equal(translated.DeckLabI18n.translate('核实说明'), 'Verification details');
-  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const h = await associationFixture(); await openAssociation(h);
   for (const id of ['ia-port', 'ia-board', 'ia-serial', 'ia-last']) {
-    assert.match(html, new RegExp('id="' + id + '" data-i18n-ignore'));
     assert.equal(h.get(id).getAttribute('data-i18n-ignore'), '');
   }
 });
