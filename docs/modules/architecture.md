@@ -4,37 +4,7 @@ DeckLab 把浏览器上的操作交给连接开发板的控制机。浏览器发
 
 ## 进程和通信
 
-```mermaid
-flowchart LR
-    Browser[浏览器和 CLI] -->|HTTP /api/...| API
-    Clients[外部 MCP 客户端] -->|Streamable HTTP /mcp| Entry
-    subgraph Web[Web 进程]
-        Entry[工位 /mcp]
-        Bridge[私有工具桥接]
-        API[Web API]
-    end
-    Entry -->|本机 HTTP /mcp| Gateway[Go MCP 网关进程]
-    Gateway -->|本机 HTTP POST /catalog 和 /call| Bridge
-    Bridge -->|HTTP /api/...| API
-    API -->|私有 HTTP /api/...| Backend[采集服务]
-    API -->|私有 HTTP /api/device-agent| Agent[Agent 执行服务]
-    subgraph Container[本轮 Hermes 容器]
-        Hermes[Hermes] -->|容器回环 HTTP /mcp| Tools[本轮工具接口]
-    end
-    Agent -.->|启动容器| Hermes
-    Tools -->|进程管道中的 JSON 消息| Agent
-    Agent -->|私有 HTTP /api/desktop/reserved-* 等| Backend
-    Agent --> RunFiles[对话和用例回放归档]
-    Backend -->|UART、USB、SSH、ADB| Board[开发板]
-    Backend -->|私有进程管道中的逐行 JSON| Core[Go 工位核心子进程]
-    Core -->|读写 SQLite| Registry[(registry.sqlite3)]
-    Backend --> Files[串口归档]
-    Backend --> Flasher[刷机执行器]
-    Flasher -->|Fastboot| Board
-    API -->|工位主动登记、同步与领取任务| Center[可选的资源调度中心]
-```
-
-在 Linux 单机部署中，Web 和采集服务通过本机套接字通信。在 Windows 单机部署中，主程序管理私有回环连接。分离部署时 Web 节点使用固定 HTTPS 地址、信任的证书和节点令牌访问后端。[分离部署](distributed-nodes.md)
+[单工位接口图](../../README.zh-CN.md#单工位的接口调用)展示了请求从浏览器或 Agent 到达采集服务，以及采集服务如何调用 Go 工位核心和板卡通路。单进程模式下，同一进程也可以提供 Web 和采集服务。分进程运行时，Web 和 Agent 执行服务在 Linux 通过本机套接字访问采集服务，在 Windows 通过私有回环连接访问。Web 和采集服务部署在不同主机时，Web 用固定 HTTPS 地址、证书信任和节点令牌访问采集服务。[分离部署](distributed-nodes.md)
 
 新构建的 Linux 和 Windows 完整包及轻装工位包默认由 Go 接管注册库，源码和兼容安装可以设置 `DECKLAB_REGISTRY_OWNER=go`。采集器先持有原工位锁，再检查和初始化原数据库。初始化连接关闭后，Go 子进程在同一工位锁下接管数据库并恢复任务。Windows 的 Go 注册库需要支持稳定文件标识的本地存储。Go 未就绪时采集器启动失败。独立升级 Web 时采集器保留原注册库连接。切回 Python 前先停止工位，再以 `DECKLAB_REGISTRY_OWNER=python` 启动并检查原任务。 [数据库升级和备份](../operations/storage-upgrades.md)
 
@@ -44,13 +14,18 @@ Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形�
 
 执行服务常驻，每轮 Hermes 对话用完即销毁容器。聊天消息、流式回复、步骤回执和聊天回放截图保存在 `DECKLAB_BASE/device-agent-chats.sqlite3`。图形用例的运行状态、结果和执行产物保存在 `DECKLAB_BASE/visual-runs/<run_id>/`。Web 按授权直接读取图形执行历史。
 
-外部 Agent 和同机 MCP 客户端连接工位的 `/mcp`。Web 校验访问凭据，通过本机回环把 Streamable HTTP 请求交给 Go 网关。网关调用 Web 进程内私有桥接的 `POST /catalog` 和 `POST /call`。桥接按原令牌调用 Web API，板卡操作再到采集服务。工位的 MCP 服务可独立于桌面组件运行。网页和网关并行启动。已授权的日志请求可先读取归档，首次查询 MCP 可用状态或调用 MCP 时会等待同一次网关启动。
+### 两个 MCP 入口
 
-Hermes 连接容器自己回环地址上的 Streamable HTTP MCP。容器内的工具接口只公布本轮获准的工具，通过受控消息把调用交给宿主执行服务。宿主执行服务通过采集服务 API 操作板卡并取回回执。设备助手和图形执行器使用各自的工具范围。
+| 调用者 | 发给谁 | 工具在哪里执行 |
+| --- | --- | --- |
+| 外部 Hermes 或其他 MCP 客户端 | 工位 Web 的 Streamable HTTP `/mcp`。Web 校验凭据后，通过本机回环把请求交给 Go MCP 网关。 | Go 网关向 Web 进程内的工具桥接发送 `POST /catalog` 或 `POST /call`。桥接查询工具目录，或用调用者的凭据请求 Web API。需要操作板卡时，Web API 转发到采集服务。 |
+| 内置 Hermes | 同一容器内的 Streamable HTTP `/mcp`。网页先调用 `POST /api/device-agent`，由宿主 Agent 执行服务启动本轮容器。 | 容器中的工具服务经进程管道把板卡请求交给宿主 Agent 执行服务。例如图形用例的截图请求通过私有 `POST /api/desktop/reserved-frame` 交给采集服务。宿主再将结果交回容器。设备助手和图形用例使用各自的工具范围。 |
+
+工位对外的 MCP 服务可以独立于桌面组件运行。网页和 Go 网关并行启动。已授权的日志请求可先读取归档，首次查询 MCP 可用状态或调用 MCP 时会等待同一次网关启动。
 
 ### 一次板卡任务怎样执行
 
-`station-registry-service` 是采集服务启动的 Go 子进程，与处理远程 `/mcp` 的 Go 网关是独立进程。采集服务使用子进程的标准输入和标准输出传逐行 JSON，请求模型由 `operation` 和 `params` 指定。对外接口仍是 HTTP API 和 MCP。
+`station-registry-service` 是采集服务启动的 Go 子进程，与处理远程 `/mcp` 的 Go 网关是独立进程。采集服务使用子进程的标准输入和标准输出传逐行 JSON，每条请求用 `operation` 指定操作，用 `params` 传参数。Go 管理任务和占用记录，采集服务根据返回的结果安排通路执行。采集服务可以调用 Go 串口、SSH 等通路实现，也可以调用独立的刷机执行器和板控驱动。下面以带板级占用的 ADB 命令为例。
 
 ```mermaid
 sequenceDiagram
@@ -86,8 +61,9 @@ sequenceDiagram
 | 板卡控制 | `board_control.py` 将可用动作绑定到目标槽位，`redfish.py` 和 `serial_relay.py` 分别处理机柜管理控制器与串口继电器的动作和回执 |
 | 会话 | `terminal_backend.py`、`sessions*.py`、`adb_session.py` 和 `desktop*.py` 管理共享终端、SSH、ADB 与远程桌面 |
 | 刷机 | `flash_tasks.py`、`flash_runner.py` 将镜像检查、设备探测、计划确认和写入串起来，调用固定执行器 |
-| 任务和占用 | `tasks.py`、`transactions.py` 和 `board_maintenance.py` 保存原请求、状态、进度和资源占用 |
-| 授权和接口 | `agent_grants.py`、`decklabctl.py`、`decklab_mcp.py` 给人和自动化提供受控操作 |
+| 工位核心与任务执行 | `native_registry_owner.py` 负责采集服务和 Go 子进程之间的调用。Go 管理设备、占用和任务记录，`tasks.py`、`transactions.py` 和 `board_maintenance.py` 协调任务执行、进度和恢复 |
+| 工位 MCP 网关与工具桥接 | `mcp_host.py` 启动 Go 网关，`native_mcp.py` 和 `decklab_mcp.py` 提供工具目录并按调用方授权调用 Web API |
+| 授权 | `agent_grants.py` 管理设备授权，`decklabctl.py` 给命令行提供受控操作 |
 | 配置和存储 | `web_settings.py`、`storage.py` 和 `schema.py` 管理配置、设备记录和数据库升级 |
 | 多工位调度 | `decklab_fleet/` 保存项目、资源分配和操作记录。`fleet_node.py` 从工位主动同步，`fleet_node_execution.py` 通过原采集器申请占用、执行操作和读取回执 |
 

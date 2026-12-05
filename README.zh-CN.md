@@ -16,40 +16,42 @@ DeckLab 是运行在 Windows 和 Ubuntu 上的开发板工作台。它统一管�
 
 ## 单工位的接口调用
 
+### 浏览器、外部 MCP 和内置 Hermes
+
 ```mermaid
 flowchart TB
-    User[浏览器或脚本] -->|HTTP /api/...| API
-    Client[外部 MCP 客户端] -->|Streamable HTTP /mcp| Entry
-    subgraph Station[Windows 或 Ubuntu 工位]
-        subgraph Web[Web 进程]
-            Entry[工位 /mcp]
-            Bridge[私有工具桥接]
-            API[工位 HTTP API]
-        end
-        Entry -->|本机 HTTP /mcp| Gateway[Go MCP 网关进程]
-        Gateway -->|本机 HTTP POST /catalog 和 /call| Bridge
-        Bridge -->|转为 HTTP /api/...| API
-        API -->|私有 HTTP /api/...| Collector[采集服务<br/>保持通路并执行硬件操作]
-        API -->|私有 HTTP /api/device-agent| Runner[Agent 执行服务]
-        subgraph Container[本轮 Hermes 容器]
-            Hermes[Hermes] -->|容器回环 HTTP /mcp| Tools[本轮工具接口]
-        end
-        Runner -.->|启动容器| Hermes
-        Tools -->|进程管道中的 JSON 消息| Runner
-        Runner -->|私有 HTTP /api/...| Collector
-        Collector -->|进程管道 JSON 请求：board-lease、accept-board 等| Core[Go 工位核心子进程<br/>设备、占用、任务]
-        Core -->|读写 SQLite| DB[(registry.sqlite3)]
-        Collector --> Logs[(串口归档)]
+    Browser["浏览器或脚本"] -->|"HTTP /api/..."| WebAPI["工位 Web API"]
+    Remote["外部 Hermes 或其他 MCP 客户端"] -->|"Streamable HTTP /mcp"| WebMCP["工位 Web 入口 · 校验凭据"]
+    WebMCP -->|"回环 HTTP /mcp"| Gateway["Go MCP 网关"]
+    Gateway -->|"回环 HTTP POST /catalog、POST /call"| Bridge["Web 进程内的 MCP 工具桥接"]
+    Bridge -->|"按工具调用 Web API · 沿用原凭据"| WebAPI
+    WebAPI -->|"板卡请求 · 私有 /api/..."| Collector["采集服务"]
+    WebAPI -->|"发起对话 · 私有 POST /api/device-agent"| Runner["宿主 Agent 执行服务"]
+    subgraph Container["本轮 Hermes 容器"]
+        Hermes["内置 Hermes"] -->|"容器回环 Streamable HTTP /mcp"| Tools["本轮 MCP 工具服务"]
     end
-    Collector -->|串口、USB ADB／Fastboot、SSH| Board[开发板]
-    Collector -.->|可选 RDP 或 VNC| Board
-    Collector -->|USB 串口、Home Assistant 或 Redfish| Control[板卡控制器]
-    Control -->|上电、复位或进入下载模式| Board
+    Runner -.->|"启动容器"| Hermes
+    Tools -->|"进程管道 · 工具请求"| Runner
+    Runner -->|"私有板卡 API · 如 /api/desktop/reserved-frame"| Collector
 ```
 
-用工位地址配置的远程 Hermes，和其他外部 MCP 客户端走同一条入口。DeckLab 内置 Hermes 只连自己容器的 `/mcp`，宿主执行服务再调采集服务的 API。两条路径都受板卡授权和占用约束。
+外部 Hermes 配置工位的 `/mcp` 地址时，请求经过 Web 和 Go MCP 网关。网页里的设备助手和图形用例使用内置 Hermes，Web 发起本轮执行，随后每次工具调用经容器内的 MCP 服务交给宿主 Agent 执行服务，再由它请求采集服务。工具回执沿原路径返回。
 
-采集服务启动并管理 Go 工位核心子进程。例如收到 `POST /api/task-start` 后，采集服务经私有管道发送 `accept-board` 请求。Go 核对板卡、占用与重复请求并写入任务记录，采集服务再调用实际通路执行。图中的私有 HTTP 表示分离运行时的接口。在单进程模式下，Web 和采集职责也可以由同一进程提供。[进程与代码模块](docs/modules/architecture.md) · [板卡通路](docs/development/board-links.md)
+### 采集服务、Go 工位核心和板卡通路
+
+```mermaid
+flowchart TB
+    API["Web API 或宿主 Agent 执行服务"] -->|"私有 API · 如 POST /api/task-start"| Collector["采集服务 · 管理连接、会话和操作执行"]
+    Collector -->|"私有管道 JSON · board-lease、accept-board"| Core["Go 工位核心 · station-registry-service"]
+    Core -->|"读写设备、占用、任务"| DB[("registry.sqlite3")]
+    Collector -->|"按任务下发操作"| Links["通路执行器 · 选择串口、USB、SSH、桌面或板控"]
+    Links -->|"串口、ADB、Fastboot、SSH、RDP 或 VNC"| Board["开发板"]
+    Links -->|"串口、Home Assistant 或 Redfish"| Controller["板卡控制器"]
+    Controller -->|"上电、复位或进入下载模式"| Board
+    Collector -->|"保存终端输出"| Logs[("日志归档")]
+```
+
+例如运行一条 ADB 命令，采集服务通过管道发送 `accept-board` 给 Go 工位核心。Go 检查板卡、占用和重复请求，返回已入库的任务编号。采集服务再调用对应的通路，获得结果后更新原任务。Go MCP 网关处理 MCP 请求，Go 工位核心管理工位状态，两者是独立进程。单机分进程时，私有 API 在 Linux 走本机套接字，在 Windows 走回环连接。[完整任务时序与进程边界](docs/modules/architecture.md) · [板卡通路](docs/development/board-links.md)
 
 ## 多工位如何调度
 
