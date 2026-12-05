@@ -1231,32 +1231,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     and action != 'export'):
                 raise SettingsError('正在应用配置，请稍候', 409)
             if action in ('titanx-status', 'titanx-labs', 'titanx-initialize', 'titanx-add-board', 'titanx-maintain'):
-                from . import titanx_setup
-                runtime = getattr(self.server, 'titanx_runtime', None)
-                if getattr(self.server, 'local_station_link', None) is not None and sys.platform == 'win32':
-                    from .titanx_windows import addon_status
-                    from .updates import installation_root
-                    runtime = addon_status(installation_root(), BASE)
-                if self.collector_link or not titanx_setup.available(runtime):
-                    if action == 'titanx-status' and self._titanx_component_pending():
-                        local = self._local_package_install_available()
-                        updater = getattr(self.server, 'linux_update_status', None)
-                        status = updater() if local and updater is not None else {}
-                        component = {'version': __version__, 'local_install': local}
-                        if status.get('component') == 'titanx' and status.get('version') == __version__:
-                            component['state'] = status.get('state')
-                            if status.get('state') == 'failed':
-                                component['error'] = status.get('error')
-                        return self._json(200, {'component': component})
-                    raise SettingsError('此入口需要在单机 DeckLab 上安装含 TitanX 组件的工位包', 409)
-                if action == 'titanx-labs':
-                    return self._json(200, {'labs': titanx_setup.labs(payload)})
-                if action in ('titanx-add-board', 'titanx-maintain'):
-                    titanx_setup.update_station(payload, self._collector_connection)
-                if action == 'titanx-initialize':
-                    titanx_setup.initialize(payload.get('configuration'), self._collector_connection)
-                return self._json(200, titanx_setup.status(
-                    self._collector_connection, check_platform=action == 'titanx-status', runtime=runtime))
+                return self._titanx_settings(action, payload)
             if action == 'export':
                 if type(payload.get('include_secrets', False)) is not bool:
                     raise SettingsError('include_secrets 必须为布尔值')
@@ -1298,6 +1273,38 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             # helper arguments out of diagnostics at this owner API boundary.
             message = str(error) if isinstance(error, SettingsError) else '配置校验或读写失败，请检查字段和配置文档'
             return self._json(getattr(error, 'status', 400), {'error': message})
+
+    def _titanx_settings(self, action, payload):
+        from . import titanx_setup
+        runtime = getattr(self.server, 'titanx_runtime', None)
+        if getattr(self.server, 'local_station_link', None) is not None and sys.platform == 'win32':
+            from .titanx_windows import addon_status
+            from .updates import installation_root
+            runtime = addon_status(installation_root(), BASE)
+        if self.collector_link or not titanx_setup.available(runtime):
+            if action == 'titanx-status' and self._titanx_component_pending():
+                local = self._local_package_install_available()
+                updater = getattr(self.server, 'linux_update_status', None)
+                status = updater() if local and updater is not None else {}
+                component = {'version': __version__, 'local_install': local}
+                if status.get('component') == 'titanx' and status.get('version') == __version__:
+                    component['state'] = status.get('state')
+                    if status.get('state') == 'failed':
+                        component['error'] = status.get('error')
+                return self._json(200, {'component': component})
+            raise SettingsError('此入口需要在单机 DeckLab 上安装含 TitanX 组件的工位包', 409)
+        if action == 'titanx-labs':
+            use_saved = payload.get('use_saved', False)
+            if type(use_saved) is not bool or use_saved and any(key in payload for key in ('api_url', 'api_token')):
+                raise SettingsError('读取实验室时请选择使用已保存配置或填写平台凭据')
+            labs = titanx_setup.saved_labs() if use_saved else titanx_setup.labs(payload)
+            return self._json(200, {'labs': labs})
+        if action in ('titanx-add-board', 'titanx-maintain'):
+            titanx_setup.update_station(payload, self._collector_connection)
+        if action == 'titanx-initialize':
+            titanx_setup.initialize(payload.get('configuration'), self._collector_connection)
+        return self._json(200, titanx_setup.status(
+            self._collector_connection, check_platform=action == 'titanx-status', runtime=runtime))
 
     def _collector_connection(self, timeout=30):
         local_station = getattr(getattr(self, 'server', None), 'local_station_link', None)

@@ -125,6 +125,17 @@ body of at most 2 MiB. Supported actions:
   changes preserve the collector. Other changes refuse active tasks, recovery
   holds, transactions and input reservations before restarting the collector.
   Successful activation may change the address/password and disconnect HTTP.
+- `titanx-status` reads the standalone station, configured and applied board
+  assignments, the next slot, and platform registration. `titanx-labs` accepts
+  `use_saved:true` for the station's configured platform or the explicit
+  `api_url` and `api_token` used during first setup.
+- `titanx-initialize` takes the first station `configuration` including
+  the lab, broker, board slots and platform credential. `titanx-add-board`
+  takes the current `revision`, `node_id`, `lab_id`, `serial`, `project`,
+  `slot` and `com`. `titanx-maintain` takes the current `revision` and an
+  `operation` of `pause` or `resume` with `slot` and `serial`, `connection`
+  with a settings patch, or `retry` to reconcile the original registration.
+  Installation requires local Web access. State and changes never echo stored credentials.
 
 `GET /api/settings-health` and `POST /api/settings-activate` are private
 collector coordination routes. Public control returns 404 for them. They check

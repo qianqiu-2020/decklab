@@ -48,6 +48,14 @@ def labs(settings):
             and type(r.get('id')) is int and isinstance(r.get('name'), str)]
 
 
+def saved_labs():
+    try:
+        settings = worker.read_config()
+    except FileNotFoundError:
+        raise SettingsError('请先在网页完成 TitanX 工位配置', 409) from None
+    return labs(settings)
+
+
 def inventory(connect):
     connection = connect(5)
     try:

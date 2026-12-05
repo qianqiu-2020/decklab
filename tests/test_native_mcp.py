@@ -14,6 +14,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
@@ -844,6 +845,101 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
 
+    def test_titanx_tools_share_web_assignments_revision_and_saved_credentials(self):
+        from decklab_core import titanx_setup as setup, updates
+        from decklab_core.web_settings import WebSettings
+
+        route = '/api/settings'
+        config = {'node_id': 'fixture-node', 'lab_id': 3, 'first_com': 7, 'slots': {'1': 'FIXTURE-A'},
+                  'project': 'K1', 'broker': 'tcp://mqtt.example.test:1883', 'username': 'fixture-user',
+                  'password': 'fixture-mqtt-password',
+                  'api_url': 'https://platform.example.test', 'api_token': 'fixture-platform-token'}
+        inventory = [{'serial': serial, 'online': True, 'busy': False} for serial in ('FIXTURE-A', 'FIXTURE-B')]
+        boards = [{'nodeId': 9, 'code': 'fixture-node:1', 'remoteComserver': 100, 'remoteCom': 7, 'state': 'idle'}]
+        labs = [{'id': 3, 'name': 'Fixture lab'}]
+        upstream = {'/deviceNamespace/list': labs, '/deviceBoard/unregistered': [],
+                    '/deviceNode/listVO': [{'id': 9, 'originNodeId': config['node_id'], 'deviceBoards': boards}]}
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base), ExitStack() as patches:
+            file = Path(base) / 'titanx.json'
+            settings = WebSettings(Path(base) / 'settings.json', {})
+            fixture.control.titanx_runtime = SimpleNamespace(state='active')
+            for target in (
+                mock.patch.object(setup.worker, 'config_path', return_value=file),
+                mock.patch.object(setup.worker, 'gui_config_path', return_value=file),
+                mock.patch.object(setup, 'inventory', return_value=inventory),
+                mock.patch.object(setup, 'available', return_value=True),
+                mock.patch.object(fixture.control.RequestHandlerClass, 'settings', settings),
+                mock.patch('decklab_core.config.BASE', base),
+                mock.patch.object(updates, 'station_profile', return_value=True),
+                mock.patch.object(updates, 'desktop_installed', return_value=False),
+            ):
+                patches.enter_context(target)
+
+            def platform_request(client, path, body):
+                self.assertEqual(client.token, config['api_token'])
+                return upstream[path]
+
+            read_upstream = patches.enter_context(mock.patch.object(setup.TeamCases, 'request', autospec=True,
+                                                                     side_effect=platform_request))
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def web(**values):
+                return api_request(fixture.url, route, fixture.owner_token, values)
+
+            self.assertEqual(success('get_titanx_station'), web(action='titanx-status')[1])
+            self.assertTrue(tool('list_titanx_labs')['result']['isError'])
+            read_upstream.assert_not_called()
+            self.assertEqual(web(action='titanx-initialize', configuration=config)[0], 200)
+            original = success('get_titanx_station')
+            self.assertEqual(original, web(action='titanx-status')[1])
+            self.assertEqual(success('list_titanx_labs'), {'labs': labs})
+            self.assertEqual(web(action='titanx-labs', use_saved=True, api_token='different')[0], 400)
+            self.assertEqual(success('get_desktop_component'),
+                             api_request(fixture.url, '/api/components/desktop', fixture.owner_token, query={'status': 1})[1])
+            self.assertNotIn(config['password'], json.dumps(original))
+            self.assertNotIn(config['api_token'], json.dumps(original))
+            self.assertEqual(original['next_slot'], 2)
+            add = dict(revision=original['revision'], node_id=config['node_id'], lab_id=3, slot=2, com=8,
+                       serial='FIXTURE-B', project='K3')
+            self.assertIn('error', tool('add_titanx_board', token=fixture.token, **add))
+            boards[0]['state'] = 'busy'
+            self.assertTrue(tool('add_titanx_board', **add)['result']['isError'])
+            boards[0]['state'] = 'idle'
+            after_add = success('add_titanx_board', **add)
+            self.assertEqual(after_add['slots'], {'1': 'FIXTURE-A', '2': 'FIXTURE-B'})
+            self.assertTrue(tool('add_titanx_board', **add)['result']['isError'])
+
+            paused = success('set_titanx_board_participation', revision=after_add['revision'],
+                             slot=2, serial='FIXTURE-B', operation='pause')
+            self.assertEqual(paused['paused_slots'], ['2'])
+            self.assertEqual(web(action='titanx-status')[1]['paused_slots'], ['2'])
+            resumed = web(action='titanx-maintain', revision=paused['revision'],
+                          slot=2, serial='FIXTURE-B', operation='resume')[1]
+            self.assertEqual(resumed['paused_slots'], [])
+            saved = success('configure_titanx_station', revision=resumed['revision'], accept_dispatch=True)
+            self.assertIs(saved['connection']['accept_dispatch'], True)
+            self.assertEqual(setup.worker.read_config()['api_token'], config['api_token'])
+            self.assertEqual(setup.worker.read_config()['password'], config['password'])
+            self.assertEqual(success('retry_titanx_registration', revision=saved['revision'])['slots'], after_add['slots'])
+            fixture.probe.assert_not_called()
+
+            fixture.control.open_update_installer = mock.Mock()
+            with mock.patch.object(setup, 'available', return_value=False), mock.patch.object(
+                    fixture.control.RequestHandlerClass, '_titanx_component_pending', return_value=True):
+                local = web(action='titanx-status')[1]['component']
+                remote = success('get_titanx_station')['component']
+                self.assertTrue(local['local_install'])
+                self.assertEqual(remote, dict(local, local_install=False))
+                fixture.control.open_update_installer.assert_not_called()
+
     def test_visual_login_account_management_shares_web_state_without_returning_the_password(self):
         from decklab_core.visual_login import load_account
         from test_flash_discovery_integration import automatic_flashing
@@ -1549,13 +1645,16 @@ class InstalledGatewayTests(unittest.TestCase):
                           'channel': 'community', 'release_notes': 'Fixture release notes'}
         with self.https_owner_gateway() as (fixture, _, rpc, _), \
                 mock.patch('decklab_core.updates.check_update', side_effect=lambda: fixture_update.copy()) as check:
+            fixture.control.open_update_installer = mock.Mock()
             arguments = {'name': 'check_station_update', 'arguments': {}}
             self.assertIn('error', rpc(fixture.token, 'tools/call', arguments))
             check.assert_not_called()
             status, web = api_request(fixture.url, '/api/update-check', fixture.owner_token)
             self.assertEqual(status, 200, web)
+            self.assertTrue(web['local_install'])
             reply = rpc(fixture.owner_token, 'tools/call', arguments)
-            self.assertEqual(reply['result']['structuredContent'], web)
+            self.assertEqual(reply['result']['structuredContent'], dict(web, local_install=False))
+            fixture.control.open_update_installer.assert_not_called()
             self.assertEqual(check.call_count, 2)
 
     def test_agent_archive_reads_original_frame_without_the_execution_process(self):

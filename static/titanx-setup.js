@@ -25,17 +25,6 @@
     function errorText(error) {
         return error instanceof Error ? error.message : String(error);
     }
-    async function post(fetcher, path, values) {
-        const response = await fetcher(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(values) });
-        const data = await response.json();
-        if (!response.ok || data.error)
-            throw new Error(data.error || '工位请求失败');
-        return data;
-    }
-    function request(action, values = {}) {
-        return post(clientFetch, '/api/settings', { ...values, action: 'titanx-' + action });
-    }
     function prospects(view, station) {
         return (station.available_boards || []).filter(candidate => !view.board || candidate.serial === view.board.serial);
     }
@@ -84,7 +73,7 @@
         view.reload = false;
         show(view, '正在读取工位…');
         try {
-            const status = await request('status');
+            const status = await DeckLabTitanXStation.status(clientFetch);
             if (!live(view) || id !== view.loadId)
                 return false;
             view.loading = false;
@@ -110,7 +99,7 @@
         paint(view);
         try {
             // The local installer requires an exact version payload and checks Origin itself.
-            await post(global.fetch.bind(global), '/api/components/titanx/install', { version: component.version });
+            await DeckLabTitanXStation.install(global.fetch.bind(global), component.version);
             if (live(view) && id === view.loadId)
                 await load(view);
         }
@@ -144,9 +133,7 @@
         view.listingLabs = true;
         show(view, '正在读取实验室…');
         try {
-            const { labs } = await request('labs', {
-                api_url: value(data, 'api_url').trim(), api_token: value(data, 'api_token'),
-            });
+            const { labs } = await DeckLabTitanXStation.labs(clientFetch, value(data, 'api_url').trim(), value(data, 'api_token'));
             if (!valid())
                 return;
             view.labs = labs;
@@ -194,7 +181,7 @@
         view.saving = true;
         show(view, '正在初始化工位…');
         try {
-            const status = await request('initialize', { configuration });
+            const status = await DeckLabTitanXStation.initialize(clientFetch, configuration);
             if (live(view) && generation === view.loadId) {
                 display(view, status);
                 show(view, '已保存。执行器启动后会逐板登记，可刷新查看结果。');
@@ -209,14 +196,14 @@
             paint(view);
         }
     }
-    async function apply(view, station, action, values, success) {
+    async function apply(view, station, change, success) {
         if (!live(view) || view.status !== station || view.saving)
             return;
         const generation = view.loadId;
         view.saving = true;
         show(view, '正在核对工位并应用配置…');
         try {
-            await request(action, { ...values, revision: station.revision });
+            await DeckLabTitanXStation.update(clientFetch, station.revision, change);
             if (live(view) && generation === view.loadId && await load(view) && live(view)) {
                 show(view, [success, view.message].filter(Boolean).join(' '), view.error);
             }
@@ -253,7 +240,7 @@
             show(view, '连接配置没有改动。');
             return;
         }
-        void apply(view, station, 'maintain', { operation: 'connection', connection: changes }, '连接配置已保存。');
+        void apply(view, station, { action: 'maintain', operation: 'connection', connection: changes }, '连接配置已保存。');
     }
     function icon(name) {
         return h('svg', { className: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
@@ -322,7 +309,7 @@
                     return;
                 if (!paused && !global.confirm('暂停 ' + serial + ' 的 TitanX 接入？档案和测试历史将保留。'))
                     return;
-                void apply(view, station, 'maintain', { operation: paused ? 'resume' : 'pause', slot, serial }, paused ? '已请求按原槽位和 COM 恢复接入。' : '已保存暂停设置，档案和历史已保留。');
+                void apply(view, station, { action: 'maintain', operation: paused ? 'resume' : 'pause', slot, serial }, paused ? '已请求按原槽位和 COM 恢复接入。' : '已保存暂停设置，档案和历史已保留。');
             } }, paused ? '恢复接入' : '暂停接入'));
     }
     function AddBoard({ view, station }) {
@@ -343,7 +330,7 @@
                 if (!valid || hidden)
                     return;
                 const project = value(new FormData(event.currentTarget), 'project').trim();
-                void apply(view, station, 'add-board', { node_id: station.node_id, lab_id: station.lab_id,
+                void apply(view, station, { action: 'add-board', node_id: station.node_id, lab_id: station.lab_id,
                     serial: selected.serial, project, slot, com }, '板卡配置已保存。执行器重新连接后自动登记，离线板将在上线后登记。');
             } }, h('div', { className: 'settings-grid' }, h('label', { className: 'ft-field' }, '板卡', h('select', { id: 'titanx-add-serial', required: true, value: view.addSerial, onChange: (event) => {
                 view.addSerial = event.currentTarget.value;
@@ -356,7 +343,7 @@
         const connection = station.connection || {};
         return h('section', { className: 'tx-section', id: 'titanx-maintenance', hidden: view.tab !== 'connection' }, h('h3', null, '连接设置'), h('form', { key: view.formId, id: 'titanx-connection', onSubmit: (event) => changeConnection(view, station, event) }, h('div', { className: 'settings-grid' }, field('平台 HTTPS 地址', { name: 'api_url', type: 'url', required: true, readOnly: !!connection.api_url, defaultValue: connection.api_url || '' }), field('实验室编号', { name: 'lab_id', type: 'number', min: 1, required: true, readOnly: !!connection.lab_id,
             defaultValue: connection.lab_id || '' }), field('平台访问令牌', { name: 'api_token', type: 'password', autoComplete: 'new-password', placeholder: '留空保留现有值' }), field('MQTT 地址', { name: 'broker', required: true, defaultValue: connection.broker || '' }), field('默认项目类型', { name: 'project', maxLength: 80, required: true, defaultValue: connection.project || '' })), h(MqttCredentials, { connection }), h('label', null, h('input', { name: 'accept_dispatch', type: 'checkbox', defaultChecked: !!connection.accept_dispatch }), ' 允许 TitanX 自动调度新登记的板卡'), h('div', { className: 'board-tests-actions' }, h('button', { type: 'submit', className: 'pri' }, '保存连接配置'), h('button', { type: 'button', id: 'titanx-retry', onClick: () => {
-                void apply(view, station, 'maintain', { operation: 'retry' }, '已请求重新连接并核对登记。');
+                void apply(view, station, { action: 'maintain', operation: 'retry' }, '已请求重新连接并核对登记。');
             } }, '重新连接并核对登记'))));
     }
     function Readback({ view, station }) {
@@ -410,3 +397,37 @@
     });
     Object.assign(global, { DeckLabTitanX: { open: () => open(), openBoard: open } });
 })(window);
+
+"use strict";
+var DeckLabTitanXStation;
+(function (DeckLabTitanXStation) {
+    async function post(fetcher, path, values) {
+        const response = await fetcher(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(values) });
+        const data = await response.json();
+        if (!response.ok || data.error)
+            throw new Error(data.error || '工位请求失败');
+        return data;
+    }
+    function status(fetcher) {
+        return post(fetcher, '/api/settings', { action: 'titanx-status' });
+    }
+    DeckLabTitanXStation.status = status;
+    function labs(fetcher, api_url, api_token) {
+        return post(fetcher, '/api/settings', { action: 'titanx-labs', api_url, api_token });
+    }
+    DeckLabTitanXStation.labs = labs;
+    function initialize(fetcher, configuration) {
+        return post(fetcher, '/api/settings', { action: 'titanx-initialize', configuration });
+    }
+    DeckLabTitanXStation.initialize = initialize;
+    function update(fetcher, revision, change) {
+        const { action, ...fields } = change;
+        return post(fetcher, '/api/settings', { ...fields, revision, action: 'titanx-' + action });
+    }
+    DeckLabTitanXStation.update = update;
+    function install(fetcher, version) {
+        return post(fetcher, '/api/components/titanx/install', { version });
+    }
+    DeckLabTitanXStation.install = install;
+})(DeckLabTitanXStation || (DeckLabTitanXStation = {}));

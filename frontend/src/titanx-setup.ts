@@ -3,37 +3,13 @@
   'use strict';
 
   interface BoardScope {serial?: string; label?: string; key?: string}
-  interface Candidate {serial: string; label: string; online: boolean; project?: string}
-  interface Lab {id: number; name: string}
-  interface InitializeStatus {configured: false; node_id: string; boards: Candidate[]}
-  interface ComponentStatus {state?: string; version: string; local_install: boolean; error?: string}
-  interface Connection {
-    broker?: string | null; api_url?: string | null; lab_id?: number | null;
-    username?: string | null; project?: string | null; accept_dispatch?: boolean | null;
-  }
-  interface StationStatus {
-    configured: true;
-    node_id?: string | null;
-    lab_id?: number | null;
-    lab_name?: string;
-    revision?: string;
-    worker_state?: string;
-    platform_state?: string | null;
-    platform_error?: string;
-    first_com: number;
-    slots: Record<string, string>;
-    registered?: string[];
-    reported_slots?: string[];
-    paused_slots?: string[];
-    applied_slots?: Record<string, string>;
-    board_states?: Record<string, string | null>;
-    enrollment?: {state: string; slot?: string} | null;
-    connection?: Connection;
-    available_boards?: Candidate[];
-    default_project?: string;
-    next_slot?: number | null;
-  }
-  type Status = InitializeStatus | StationStatus | {component: ComponentStatus};
+  type Candidate = DeckLabTitanXStation.Candidate;
+  type Lab = DeckLabTitanXStation.Lab;
+  type InitializeStatus = DeckLabTitanXStation.InitializeStatus;
+  type ComponentStatus = DeckLabTitanXStation.ComponentStatus;
+  type Connection = DeckLabTitanXStation.Connection;
+  type StationStatus = DeckLabTitanXStation.StationStatus;
+  type Status = DeckLabTitanXStation.Status;
   type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
   type InputEvent = import('preact').TargetedEvent<HTMLInputElement>;
   type SelectEvent = import('preact').TargetedEvent<HTMLSelectElement>;
@@ -88,18 +64,6 @@
     return error instanceof Error ? error.message : String(error);
   }
 
-  async function post<T>(fetcher: typeof fetch, path: string, values: object) {
-    const response = await fetcher(path, {method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(values)});
-    const data = await response.json() as T & {error?: string};
-    if (!response.ok || data.error) throw new Error(data.error || '工位请求失败');
-    return data;
-  }
-
-  function request<T>(action: 'status' | 'labs' | 'initialize' | 'add-board' | 'maintain', values: object = {}) {
-    return post<T>(clientFetch, '/api/settings', {...values, action:'titanx-' + action});
-  }
-
   function prospects(view: View, station: StationStatus) {
     return (station.available_boards || []).filter(candidate => !view.board || candidate.serial === view.board.serial);
   }
@@ -147,7 +111,7 @@
     view.reload = false;
     show(view, '正在读取工位…');
     try {
-      const status = await request<Status>('status');
+      const status = await DeckLabTitanXStation.status(clientFetch);
       if (!live(view) || id !== view.loadId) return false;
       view.loading = false;
       display(view, status);
@@ -171,7 +135,7 @@
     paint(view);
     try {
       // The local installer requires an exact version payload and checks Origin itself.
-      await post(global.fetch.bind(global), '/api/components/titanx/install', {version:component.version});
+      await DeckLabTitanXStation.install(global.fetch.bind(global), component.version);
       if (live(view) && id === view.loadId) await load(view);
     } catch (error) {
       if (live(view) && id === view.loadId) show(view, errorText(error), true);
@@ -203,9 +167,7 @@
     view.listingLabs = true;
     show(view, '正在读取实验室…');
     try {
-      const {labs} = await request<{labs: Lab[]}>('labs', {
-        api_url:value(data, 'api_url').trim(), api_token:value(data, 'api_token'),
-      });
+      const {labs} = await DeckLabTitanXStation.labs(clientFetch, value(data, 'api_url').trim(), value(data, 'api_token'));
       if (!valid()) return;
       view.labs = labs;
       view.pickedLab = labs.length === 1 ? String(labs[0].id) : '';
@@ -233,10 +195,10 @@
       const project = value(data, 'project:' + item.serial).trim();
       if (project) projects[index + 1] = project;
     });
-    const configuration: Record<string, unknown> = {
+    const configuration: DeckLabTitanXStation.InitialConfiguration = {
       slots, projects, first_com:firstCom, lab_id:lab, accept_dispatch:data.has('accept_dispatch'),
     };
-    for (const name of ['api_url','api_token','node_id','broker','username','password','project']) {
+    for (const name of ['api_url','api_token','node_id','broker','username','password','project'] as const) {
       const raw = value(data, name);
       const setting = name === 'api_token' || name === 'password' ? raw : raw.trim();
       if (setting) configuration[name] = setting;
@@ -245,7 +207,7 @@
     view.saving = true;
     show(view, '正在初始化工位…');
     try {
-      const status = await request<StationStatus>('initialize', {configuration});
+      const status = await DeckLabTitanXStation.initialize(clientFetch, configuration);
       if (live(view) && generation === view.loadId) {
         display(view, status);
         show(view, '已保存。执行器启动后会逐板登记，可刷新查看结果。');
@@ -258,13 +220,13 @@
     }
   }
 
-  async function apply(view: View, station: StationStatus, action: 'maintain' | 'add-board', values: object, success: string) {
+  async function apply(view: View, station: StationStatus, change: DeckLabTitanXStation.StationChange, success: string) {
     if (!live(view) || view.status !== station || view.saving) return;
     const generation = view.loadId;
     view.saving = true;
     show(view, '正在核对工位并应用配置…');
     try {
-      await request<StationStatus>(action, {...values, revision:station.revision});
+      await DeckLabTitanXStation.update(clientFetch, station.revision, change);
       if (live(view) && generation === view.loadId && await load(view) && live(view)) {
         show(view, [success, view.message].filter(Boolean).join(' '), view.error);
       }
@@ -291,7 +253,7 @@
     }
     if (values.has('clear_mqtt')) { changes.username = ''; changes.password = ''; }
     if (!Object.keys(changes).length) { show(view, '连接配置没有改动。'); return; }
-    void apply(view, station, 'maintain', {operation:'connection', connection:changes}, '连接配置已保存。');
+    void apply(view, station, {action:'maintain', operation:'connection', connection:changes}, '连接配置已保存。');
   }
 
   function icon(name: string) {
@@ -399,7 +361,7 @@
       station.revision && h('button', {type:'button', onClick:() => {
         if (!live(view) || view.status !== station || view.saving) return;
         if (!paused && !global.confirm('暂停 ' + serial + ' 的 TitanX 接入？档案和测试历史将保留。')) return;
-        void apply(view, station, 'maintain', {operation:paused ? 'resume' : 'pause', slot, serial},
+        void apply(view, station, {action:'maintain', operation:paused ? 'resume' : 'pause', slot, serial},
           paused ? '已请求按原槽位和 COM 恢复接入。' : '已保存暂停设置，档案和历史已保留。');
       }}, paused ? '恢复接入' : '暂停接入'));
   }
@@ -422,7 +384,7 @@
       event.preventDefault();
       if (!valid || hidden) return;
       const project = value(new FormData(event.currentTarget), 'project').trim();
-      void apply(view, station, 'add-board', {node_id:station.node_id, lab_id:station.lab_id,
+      void apply(view, station, {action:'add-board', node_id:station.node_id, lab_id:station.lab_id,
         serial:selected.serial, project, slot, com}, '板卡配置已保存。执行器重新连接后自动登记，离线板将在上线后登记。');
     }},
     h('div', {className:'settings-grid'},
@@ -461,7 +423,7 @@
         h('div', {className:'board-tests-actions'},
           h('button', {type:'submit', className:'pri'}, '保存连接配置'),
           h('button', {type:'button', id:'titanx-retry', onClick:() => {
-            void apply(view, station, 'maintain', {operation:'retry'}, '已请求重新连接并核对登记。');
+            void apply(view, station, {action:'maintain', operation:'retry'}, '已请求重新连接并核对登记。');
           }}, '重新连接并核对登记'))));
   }
 
