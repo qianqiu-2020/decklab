@@ -72,6 +72,50 @@ func TestNativeUSBControllerCompletesWithoutFalselyAcknowledging(t *testing.T) {
 	assertControlRecord(t, conn, id, "completed", "issued", "")
 }
 
+func TestNativePowerKeyBusyReleasesOnlyOnSerialRejection(t *testing.T) {
+	const binding = `"provider":"esphome-board","observation":"not-checked","controller":"controller-id","slot":0,"transport":"serial"`
+	const prepared = `{"control":{` + binding + `}}`
+	const written = `{"control":{` + binding + `,"serial_written":true},"control_result":"written"}`
+	for _, tc := range []struct {
+		name, kind, errorCode, outcome, hold string
+		wrote                                bool
+	}{
+		{"busy", "hardware-power-on", "esphome-power-key-busy", "not-issued", "", true},
+		{"wrong-action", "hardware-reset", "esphome-power-key-busy", "unknown", "recovery", true},
+		{"no-write-receipt", "hardware-power-on", "esphome-power-key-busy", "unknown", "recovery", false},
+		{"lost-reply", "hardware-power-on", "controller disconnected", "unknown", "recovery", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, req := boardJournalFixture(t)
+			req.Kind, req.USBPort = tc.kind, ""
+			id, change := prepareControlTaskWithReceipt(t, conn, req, prepared)
+			if changed, err := change("issue", "", ""); err != nil || !changed {
+				t.Fatalf("issue hardware task: %v", err)
+			}
+			if tc.wrote {
+				if changed, err := change("update", written, ""); err != nil || !changed {
+					t.Fatalf("record UART write: %v", err)
+				}
+			}
+			changed, err := changeBoard(t.Context(), conn, boardTransition{Control: true,
+				desktopTransition: desktopTransition{TaskID: id, Event: "fail", Error: tc.errorCode, Entered: true}})
+			if err != nil || !changed {
+				t.Fatalf("record failed power press: %v", err)
+			}
+			assertControlRecord(t, conn, id, "failed", tc.outcome, tc.hold)
+			if tc.hold == "" {
+				var message string
+				var cleanup bool
+				err := conn.QueryRowContext(t.Context(), "SELECT error,json_extract(result,'$.cleanup_confirmed') FROM tasks WHERE id=?", id).
+					Scan(&message, &cleanup)
+				if err != nil || !cleanup || message != "电源键仍在执行上一次操作，请等按键释放后再试。" {
+					t.Fatalf("missing rejection receipt: %q, cleanup=%t, err=%v", message, cleanup, err)
+				}
+			}
+		})
+	}
+}
+
 func assertControlRecord(t *testing.T, conn *sql.Conn, id, state, outcome, hold string) {
 	t.Helper()
 	var gotState, gotOutcome string

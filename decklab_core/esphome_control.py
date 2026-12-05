@@ -77,6 +77,15 @@ class SerialUnavailable(TaskError):
     """A transport preflight failed before the action could be sent."""
 
 
+class PowerKeyBusy(TaskError):
+    """The controller rejected this power request before pressing the key."""
+
+    message = '电源键仍在执行上一次操作，请等按键释放后再试。'
+
+    def __init__(self):
+        super().__init__('esphome-power-key-busy', 423)
+
+
 def wait_line(device, offset, timeout, check, expected, *, action=False):
     deadline = time.monotonic() + timeout
     while True:
@@ -156,7 +165,12 @@ class BoundSerialController:
                 raise TaskError('串口写入结果未知，请核对原任务和设备', 502)
             lease.input_written = True
             outcome('written')
-            if wait_line(device, offset, confirm_timeout, verify_link,
-                         lambda line: command_acknowledged(command, line), action=True):
+
+            def match_reply(line):
+                if route.action in POWER_DURATIONS and line == 'err: power key busy':
+                    raise PowerKeyBusy()
+                return command_acknowledged(command, line)
+
+            if wait_line(device, offset, confirm_timeout, verify_link, match_reply, action=True):
                 outcome('acknowledged')
             return {}

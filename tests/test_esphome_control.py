@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from decklab_core.device import Device
-from decklab_core.esphome_control import PROVIDER, SerialUnavailable, actions
+from decklab_core.esphome_control import PROVIDER, PowerKeyBusy, SerialUnavailable, actions
 from decklab_core.tasks import TaskError
 from decklab_core.transactions import TransactionError
 
@@ -109,6 +109,18 @@ class SerialControllerTests(unittest.TestCase):
                 if confirmed:
                     expected.append(call('acknowledged'))
                 self.assertEqual(self.trace.outcome.call_args_list, expected)
+        self.fallback.run.assert_not_called()
+
+    def test_busy_power_key_is_explicitly_rejected_without_retry_or_fallback(self):
+        def write(command):
+            if command == 'power 0 3\n':
+                self.device.append(b'err: power key busy\r\n')
+            return self.write(command)
+
+        with patch.object(self.device, '_write', side_effect=write) as uart, self.assertRaises(PowerKeyBusy):
+            self.run_route(self.route('power-on', fallback=self.fallback))
+        self.assertEqual(uart.call_args_list, [call('status\n'), call('power 0 3\n')])
+        self.assertEqual(self.trace.outcome.call_args_list, [call('issued'), call('written')])
         self.fallback.run.assert_not_called()
 
     def test_preflight_without_status_uses_only_an_explicitly_authorized_fallback(self):

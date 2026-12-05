@@ -162,6 +162,14 @@ func (r controlReceipt) dispatched(outcome string) bool {
 	return r.Acknowledged && outcome == "acknowledged" || r.SerialWritten && outcome == "issued"
 }
 
+func (r controlReceipt) rejectedPowerPress(action, errorCode string) bool {
+	if action != "power-on" && action != "power-off" && action != "wake" {
+		return false
+	}
+	return errorCode == "esphome-power-key-busy" && r.Provider == "esphome-board" &&
+		r.Transport == "serial" && r.Slot != nil && *r.Slot == 0 && r.SerialWritten && !r.Acknowledged
+}
+
 func (value controlResult) completed(action string) bool {
 	receipt := value.Control
 	return value.OK && value.Action == action && (receipt.Acknowledged || receipt.SerialWritten) &&
@@ -419,6 +427,12 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				state = "cancelled"
 			}
 			if binding.Issued {
+				if outcome == "issued" && !binding.ControlCleanupFailed && before.rejectedPowerPress(action, req.Error) {
+					release, outcome = true, "not-issued"
+					message = "电源键仍在执行上一次操作，请等按键释放后再试。"
+					value["cleanup_confirmed"] = json.RawMessage("true")
+					break
+				}
 				acknowledged := outcome == "acknowledged" && before.Acknowledged
 				outcome, message = "unknown", "board control outcome unknown; inspect the original task and board before another action"
 				if binding.SlotControl != nil && before.Acknowledged {

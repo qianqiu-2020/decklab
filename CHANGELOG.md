@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [1.19.134] - 2026-12-05
+
+### Fixed
+
+- ESPHome 串口控制器明确拒绝重叠的电源按键请求时，显示电源键繁忙并释放本次任务的板卡占用。
+
 ## [1.19.133] - 2026-12-05
 
 ### Fixed
@@ -677,7 +683,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.133...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.134...HEAD
+[1.19.134]: https://github.com/qianqiu-2020/decklab/compare/v1.19.133...v1.19.134
 [1.19.133]: https://github.com/qianqiu-2020/decklab/compare/v1.19.132...v1.19.133
 [1.19.132]: https://github.com/qianqiu-2020/decklab/compare/v1.19.131...v1.19.132
 [1.19.131]: https://github.com/qianqiu-2020/decklab/compare/v1.19.130...v1.19.131

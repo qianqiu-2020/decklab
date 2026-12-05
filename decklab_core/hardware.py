@@ -16,6 +16,7 @@ from .serial_relay import reserved_ports, validate_routes
 from .tasks import TaskError, TaskCancelled
 from .transactions import transactions_for, TransactionError
 from .board_control import CONTROL_ACTIONS, ControlAction, bmc_control, control_actions
+from .esphome_control import PowerKeyBusy
 
 ACTIONS = CONTROL_ACTIONS + ('wake', 'flash')
 
@@ -428,6 +429,9 @@ class HardwareOperation:
                     context.retain_cleanup_failure(self.serial)
                 if not native:
                     self.manager.store.event(self.serial, self.actor, 'hardware-stopped', self.action)
+                    if isinstance(error, PowerKeyBusy):
+                        context.mark_outcome('not-issued')
+                        raise TaskError(error.message, error.status) from error
                 if isinstance(error, TransactionError) and error.code == 'cancelled':
                     raise TaskCancelled('hardware operation cancelled; outcome may be partial') from error
                 raise

@@ -754,6 +754,7 @@
     '写入已完成，请重新连接后核对校验或启动结果。': 'Writing completed. Reconnect to check verification or boot results.',
     '写入结果需要核对，请查看原任务后再操作。': 'Review the original task and check the write result before continuing.',
     '请先处理恢复占用。': 'Resolve the pending recovery before continuing.',
+    '电源键仍在执行上一次操作，请等按键释放后再试。': 'The previous power press is still active. Wait for the key to be released and try again.',
     '请检查刷机 USB 连接，然后点击「重新检测设备」。': 'Check the USB flashing connection and select Detect device again.',
     '重新检测设备后可继续读取分区。': 'Detect the device again to continue reading its partitions.',
     '下载镜像并改用普通刷机': 'Download image and use standard flashing',
