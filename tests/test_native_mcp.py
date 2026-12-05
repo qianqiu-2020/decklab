@@ -79,6 +79,37 @@ class RegistryTests(unittest.TestCase):
             self.assertIn('"frame": "1"', result['content'][0]['text'])
         self.assertFalse(mcp.MCP_OWNER.get())
 
+    def test_control_slot_identification_recovers_only_the_original_task(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        receipt = {'task': {'id': 'original-slot-task', 'request_id': 'slot-fixture-1',
+                            'kind': 'hardware-enter-download', 'state': 'running', 'outcome': 'issued',
+                            'targets': [{'connection_id': 'pending-link'}]}}
+        args = {'key': 'pending-tty', 'connection_id': 'pending-link', 'revision': 'wire-rev',
+                'controller_key': 'controller-tty', 'controller_connection_id': 'controller-link',
+                'slot': 0, 'request_id': 'slot-fixture-1'}
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.request.side_effect = mcp.ClientError('disconnected')
+            client.task_by_request.return_value = receipt
+            self.assertEqual(adapter.identify_control_slot(**args), receipt)
+            client.request.assert_called_once_with('/api/control-slots', payload={**args, 'action': 'identify-serial-slot'})
+            client.task_by_request.assert_called_once_with('slot-fixture-1')
+
+            client.task_by_request.return_value = {'task': {**receipt['task'], 'kind': 'hardware-reset'}}
+            with self.assertRaises(mcp.SubmissionUnconfirmed):
+                adapter.identify_control_slot(**args)
+            self.assertEqual(client.request.call_count, 2)
+
+            client.task_by_request.return_value = {'task': {**receipt['task'], 'targets': [{'connection_id': 'other'}]}}
+            with self.assertRaises(mcp.SubmissionUnconfirmed):
+                adapter.identify_control_slot(**args)
+
+            client.task_by_request.reset_mock()
+            client.request.side_effect = mcp.ClientError('stale connection', status=409)
+            with self.assertRaisesRegex(mcp.ClientError, 'stale connection'):
+                adapter.identify_control_slot(**args)
+            client.task_by_request.assert_not_called()
+
     @unittest.skipUnless(mcp.MCPServer, 'official reference SDK not installed')
     def test_all_schemas_descriptions_and_annotations_match_reference(self):
         settings = mcp.Settings()
@@ -670,6 +701,73 @@ class InstalledGatewayTests(unittest.TestCase):
                 sample.assert_called_once()
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
+
+    def test_control_slot_edits_are_shared_with_web_and_keep_saved_credentials_at_the_station(self):
+        from types import SimpleNamespace
+
+        from decklab_core.models import Board
+        from decklab_core.web_settings import WebSettings
+        from test_control_slots import ONE, TOKEN, URL, slot
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base):
+            slots = fixture.manager.control_slots
+            slots.settings = WebSettings(Path(base) / 'wiring.json', {})
+            device = fixture.device
+            record = fixture.manager.store.bind({'serial': 'WIRE-FIXTURE', 'hostname': 'fixture',
+                'identity_status': 'confirmed', 'serial_source': 'device-tree'}, device.by_path, device.dev)
+            board = Board(record)
+            fixture.manager.boards[board.serial] = board
+            board.attach(device)
+            controller = SimpleNamespace(connection_id='fixture-link', label='fixture controller', dev='COM7')
+
+            def web(**payload):
+                status, result = api_request(fixture.url, '/api/control-slots', fixture.owner_token, payload=payload)
+                self.assertEqual(status, 200, result)
+                return result
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                result = tool(name, **arguments)
+                self.assertIn('structuredContent', result.get('result', {}), result)
+                self.assertNotIn(TOKEN, json.dumps(result))
+                return result['result']['structuredContent']
+
+            with mock.patch.object(slots, '_serial_controllers',
+                                   return_value={'fixture-controller': (controller, 'fixture-unit')}), \
+                    mock.patch('decklab_core.ha_slots.inventory', return_value={ONE: slot('controllerA')}) as inventory:
+                state = success('list_control_slots')
+                self.assertEqual(state, web(action='list'))
+                scanned = web(action='discover', origin=URL, token=TOKEN, controller='controllerA',
+                              revision=state['revision'])
+                saved = web(action='save', scan=scanned['scan'], revision=scanned['revision'], changes={})
+                scan = success('scan_home_assistant_slots', origin=URL, controller='controllerA',
+                               revision=saved['revision'])
+                inventory.assert_called_with(URL, TOKEN)
+                saved = success('save_home_assistant_slots', scan=scan['scan'], revision=scan['revision'],
+                                changes={ONE: {'serial': board.serial, 'allow_agent': False}})
+                self.assertEqual(web(action='list')['bindings'][0]['serial'], board.serial)
+
+                target = {'controller_key': 'fixture-controller', 'controller_connection_id': 'fixture-link'}
+                success('number_serial_controller', **target, number=1, revision=saved['revision'])
+                self.assertEqual(web(action='list')['serial_controllers'][0]['number'], 1)
+                args = {**target, 'serial': board.serial, 'slot': 0, 'allow_agent': False}
+                self.assertIn('error', tool('bind_serial_control_slot', token=fixture.token,
+                                            **args, revision=saved['revision']))
+                self.assertEqual(web(action='list')['serial_bindings'], [])
+                bound = success('bind_serial_control_slot', **args, revision=saved['revision'])
+                state = web(action='list')
+                self.assertEqual(state['serial_bindings'], [{
+                    'serial': board.serial, 'controller_key': 'fixture-controller', 'slot': 0,
+                    'allow_agent': False, 'fallback': True}])
+                stale = tool('unbind_serial_control_slot', serial=board.serial, revision=saved['revision'])
+                self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
+                self.assertEqual(web(action='list'), state)
+                success('unbind_serial_control_slot', serial=board.serial, revision=bound['revision'])
+                state = web(action='list')
+                self.assertEqual(state['serial_bindings'], [])
+                self.assertEqual(state['bindings'][0]['serial'], board.serial)
 
     def test_shared_terminal_handoff_uses_the_browser_session_and_rejects_stale_clients(self):
         from decklab_core.models import Board

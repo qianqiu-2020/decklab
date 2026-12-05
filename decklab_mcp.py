@@ -18,7 +18,8 @@ from pathlib import Path
 import time
 
 from decklabctl import (
-    Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, execute, environment_setting, validate_request_id,
+    Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, TaskReceipt, execute, environment_setting,
+    validate_request_id,
 )
 from decklab_core.api_contract import BOARD_POWER_ACTIONS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
@@ -26,7 +27,10 @@ from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_F
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
 OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_case',
-                         'save_visual_case', 'inspect_flash_disks', 'manage_terminal_input'})
+                         'save_visual_case', 'inspect_flash_disks', 'manage_terminal_input',
+                         'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
+                         'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
+                         'identify_board_at_control_slot'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -529,6 +533,48 @@ class Adapter:
 
     def hardware(self, device, token=None):
         return self.client(token, device).get('/api/hardware')
+
+    def control_slots(self, action, token=None, **fields):
+        return self.client(token).request('/api/control-slots', payload={'action': action, **fields})
+
+    def identify_control_slot(self, key, connection_id, revision, request_id, *,
+                              slot, scan='', controller_key='', controller_connection_id='', token=None):
+        request_id = validate_request_id(request_id)
+        payload = {'key': key, 'connection_id': connection_id, 'revision': revision,
+                   'request_id': request_id, 'slot': slot}
+        if isinstance(slot, str) and slot and scan and not (controller_key or controller_connection_id):
+            payload.update(action='identify-slot', scan=scan)
+        elif type(slot) is int and controller_key and controller_connection_id and not scan:
+            payload.update(action='identify-serial-slot', controller_key=controller_key,
+                           controller_connection_id=controller_connection_id)
+        else:
+            raise ClientError('Provide either a Home Assistant scan and slot key or a serial controller and slot number')
+        client = self.client(token)
+
+        def verified(result):
+            TaskReceipt.from_response(result, request_id)
+            task = result['task']
+            targets = task.get('targets')
+            if (task.get('kind') != 'hardware-enter-download' or not isinstance(targets, list)
+                    or len(targets) != 1 or not isinstance(targets[0], dict)
+                    or targets[0].get('connection_id') != connection_id):
+                raise ClientError('The receipt does not match the slot identification and pending UART connection')
+            return result
+
+        try:
+            result = client.request('/api/control-slots', payload=payload)
+        except ClientError as error:
+            if error.status is not None and error.status < 500 and error.status != 408:
+                raise
+        else:
+            try:
+                return verified(result)
+            except ClientError:
+                pass
+        try:
+            return verified(client.task_by_request(request_id))
+        except ClientError as error:
+            raise SubmissionUnconfirmed(request_id, error) from error
 
     def tasks(self, device, offset=0, limit=20, token=None, category=''):
         bounded(offset, 0, 2 ** 31 - 1, 'offset')
@@ -1411,6 +1457,55 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_usb_diagnostics(view: Literal['topology', 'throughput'], ctx: Context) -> dict[str, Any]:
         """Owner only. Read the collector's physical wiring and USB buses, or sample one second of USB traffic. Join rates by path and enumeration instance. Topology may verify already available ADB bindings."""
         return owner_call(ctx, adapter.usb_diagnostics, view=view)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_control_slots(ctx: Context, serial: str = '') -> dict[str, Any]:
+        """Owner only. Read station wiring, available serial controllers and attachment IDs, saved Home Assistant bindings, and the current wiring revision. Optionally include the suspended slot matching one board. No action is sent to any board."""
+        return owner_call(ctx, adapter.control_slots, action='list', serial=serial)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def scan_home_assistant_slots(origin: str, controller: str, revision: str, ctx: Context,
+                                  live: bool = True) -> dict[str, Any]:
+        """Owner only. Read slots of a configured Home Assistant controller using its stored credential. With live=false read saved wiring only. Use the returned scan and revision for confirmed changes. Add or change credentials in the station Web settings."""
+        if type(live) is not bool:
+            raise ToolError('live must be a boolean')
+        return owner_call(ctx, adapter.control_slots, action='discover' if live else 'saved',
+                          origin=origin, controller=controller, revision=revision)
+
+    @server.tool(annotations=write, structured_output=True)
+    def save_home_assistant_slots(scan: str, revision: str, changes: dict[str, dict[str, Any]],
+                                  ctx: Context) -> dict[str, Any]:
+        """Owner only. Apply reviewed edits to the scanned controller. Key changes by returned slot key. Each value contains serial and allow_agent. Use serial='' to remove a binding. For a confirmed move from another controller, add move_from with its origin and key from list_control_slots. After an uncertain response re-read wiring before any new save."""
+        return owner_call(ctx, adapter.control_slots, action='save', scan=scan, revision=revision, changes=changes)
+
+    @server.tool(annotations=write, structured_output=True)
+    def bind_serial_control_slot(serial: str, controller_key: str, controller_connection_id: str, slot: int,
+                                 revision: str, allow_agent: bool, ctx: Context) -> dict[str, Any]:
+        """Owner only. Bind a verified board to the selected serial controller slot. Use controller key, attachment ID and revision from list_control_slots. Confirm the wiring and whether Agents should be able to operate the slot before saving."""
+        return owner_call(ctx, adapter.control_slots, action='save-serial', serial=serial,
+                          controller_key=controller_key, connection_id=controller_connection_id,
+                          slot=slot, revision=revision, allow_agent=allow_agent)
+
+    @server.tool(annotations=write, structured_output=True)
+    def unbind_serial_control_slot(serial: str, revision: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Remove the board's saved serial slot binding using the revision from list_control_slots. Any saved Home Assistant binding stays available."""
+        return owner_call(ctx, adapter.control_slots, action='remove-serial', serial=serial, revision=revision)
+
+    @server.tool(annotations=write, structured_output=True)
+    def number_serial_controller(controller_key: str, controller_connection_id: str, number: int,
+                                  revision: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Save the local label number (1 through 9999) for a verified serial controller. Use the key, attachment ID and revision from list_control_slots."""
+        return owner_call(ctx, adapter.control_slots, action='number-serial', controller_key=controller_key,
+                          connection_id=controller_connection_id, number=number, revision=revision)
+
+    @server.tool(annotations=write, structured_output=True)
+    def identify_board_at_control_slot(key: str, connection_id: str, revision: str, slot: int | str,
+                                       request_id: str, ctx: Context, scan: str = '', controller_key: str = '',
+                                       controller_connection_id: str = '') -> dict[str, Any]:
+        """Owner only. With explicit user approval reset a pending board into USB download mode and verify the original UART. Select the exact pending key and connection_id from list_devices. For a serial controller pass its key, attachment ID and an integer slot. For Home Assistant pass a live scan ID and string slot key. Use get_task to poll the original request. Identification does not save wiring."""
+        return owner_call(ctx, adapter.identify_control_slot, key=key, connection_id=connection_id,
+                          revision=revision, slot=slot, request_id=request_id, scan=scan,
+                          controller_key=controller_key, controller_connection_id=controller_connection_id)
 
     @server.tool(annotations=staging, structured_output=True)
     def draft_visual_case(description: str, ctx: Context, current: dict[str, str] | None = None) -> dict[str, Any]:
