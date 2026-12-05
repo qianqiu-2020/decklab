@@ -523,12 +523,16 @@ class TaskActions:
                 raise TaskError('select a task ID or request ID, not both')
             reader = self._receipt_reader()
             if reader is not None:
-                return response(200, reader.query(task_id=task_id, request_id=request_id, actor=actor,
-                                                  serial=serial, limit=limit, offset=offset,
-                                                  connection_id=connection_id, target_serial=target_serial,
-                                                  target_id=target_id, flash_history=flash_history,
-                                                  file_transfer_history=file_transfer_history,
-                                                  connection_scope=connection_scope))
+                result = reader.query(task_id=task_id, request_id=request_id, actor=actor,
+                                      serial=serial, limit=limit, offset=offset,
+                                      connection_id=connection_id, target_serial=target_serial,
+                                      target_id=target_id, flash_history=flash_history,
+                                      file_transfer_history=file_transfer_history,
+                                      connection_scope=connection_scope)
+                if request_id is not None and 'task' in result:
+                    # Older collectors resolve the right task but may echo a different cache alias.
+                    result['task']['request_id'] = request_id
+                return response(200, result)
             if request_id is not None:
                 task_id = self.tasks.store.find_request(actor, request_id)
                 if task_id is None:

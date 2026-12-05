@@ -287,10 +287,11 @@ const deckLabTerminalSessions = (function (browser) {
             if (failures.length)
                 showTerminalStatus('未能关闭 ' + failures.length + ' 个会话 · ' + failures[0]);
         }
-        function SessionTab({ view, session }) {
+        function describeTab(view, session) {
             const active = session.sid === view.sid;
-            const readonly = session.kind === 'log' || (active && view.readonly)
-                || (!active && session.actor && session.actor !== 'web' && !takenOver.has(session.sid));
+            const controller = controllerOn(view, session);
+            const remote = controller ? !owns(controller) : session.actor && session.actor !== 'web' && !takenOver.has(session.sid);
+            const readonly = session.kind === 'log' || (active ? view.readonly ?? remote : remote);
             let label = session.kind === 'adb'
                 ? 'ADB · ' + (session.actor?.startsWith('device-agent/') ? '设备助手 · ' : '') + session.sid.slice(-6)
                 : session.kind === 'serial' ? '串口'
@@ -305,35 +306,36 @@ const deckLabTerminalSessions = (function (browser) {
                     : session.kind === 'log' ? '归档日志快照，只读显示在终端中'
                         : session.persistent ? 'agent 持久 SSH 会话；同一 agent 后续命令复用此标签，直到手动关闭'
                             : 'SSH 会话，独立记录到 ssh-*.log';
-            const controller = controllerOn(view, session);
             const closeHint = session.kind === 'adb' ? '关闭 ADB 会话' : session.kind === 'log' ? '关闭这个归档标签'
                 : session.persistent ? '关闭这个 agent 持久 SSH 会话' : '关闭这条 SSH 会话';
-            return h(Fragment, null, h('button', { type: 'button', className: active ? 'on' : '', 'data-kind': session.kind,
-                title: hint + (controller ? ' · ' + controllerName(controller) : ''),
-                onClick: () => { if (options.isCurrent(view))
-                    options.open(session.sid); } }, label), (canClose(view, session) || shared(session.kind) && session.persistent) &&
-                h('button', { type: 'button', className: 'x', title: closeHint, disabled: closing,
-                    onClick: (event) => { event.stopPropagation(); void close(view, [session]); } }, '×'));
-        }
-        function SessionTabs({ view }) {
-            const sessions = options.sessions();
-            const closable = sessions.filter(session => canClose(view, session));
-            const saved = options.sshSaved(view);
-            const adbEnabled = !!(view.serial && view.connectionId);
-            const canConnectAdb = options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting);
-            return h(Fragment, null, sessions.map(session => h(SessionTab, { key: session.sid, view, session })), h('button', { type: 'button', disabled: !canConnectAdb,
-                title: adbEnabled || view.adbConnecting ? '打开独立的 USB ADB 终端' : '请先连接并识别板卡',
-                onClick: () => options.connectAdb(view) }, sessions.some(session => session.kind === 'adb') ? '+ ADB 会话' : 'ADB'), h('span', { className: 'sp' }, closable.length > 1 &&
-                h('button', { type: 'button', className: 'session-close-all', disabled: closing,
-                    title: '关闭当前板卡的可操作终端和归档标签，保留串口和日志',
-                    onClick: () => { void close(view, closable); } }, '关闭全部会话'), h('button', { type: 'button', disabled: !!view.connecting, onClick: () => options.connectSsh(view),
-                title: '创建独立 SSH 会话；认证失败后可填写账号和密码' }, '+ SSH 会话'), h('button', { type: 'button', disabled: !!view.connecting, onClick: () => options.openSshSettings(view),
-                title: saved ? '修改服务端已保存的 SSH 账号和密码' : '填写 SSH 用户和密码' }, saved ? 'SSH 设置 · 已保存' : 'SSH 设置')));
+            return { id: session.sid, kind: session.kind, label, active,
+                hint: hint + (controller ? ' · ' + controllerName(controller) : ''),
+                closeHint: canClose(view, session) || shared(session.kind) && session.persistent ? closeHint : undefined };
         }
         function renderTabs() {
             const view = options.current();
-            if (options.isCurrent(view))
-                render(h(SessionTabs, { view }), $('d-tabs'));
+            if (!options.isCurrent(view))
+                return;
+            const sessions = options.sessions();
+            const closable = sessions.filter(session => canClose(view, session));
+            const adbEnabled = !!(view.serial && view.connectionId);
+            render(h(DeckLabTerminalTabs.Tabs, {
+                tabs: sessions.map(session => describeTab(view, session)), closing, closable: closable.length,
+                adbEnabled: adbEnabled || !!view.adbConnecting,
+                adbAvailable: options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting),
+                sshSaved: options.sshSaved(view), sshBusy: !!view.connecting,
+                open(id) { if (options.isCurrent(view))
+                    options.open(id); },
+                close(id) {
+                    const session = sessions.find(item => item.sid === id);
+                    if (session)
+                        void close(view, [session]);
+                },
+                closeAll() { void close(view, closable); },
+                connectAdb: () => options.connectAdb(view),
+                connectSsh: () => options.connectSsh(view),
+                configureSsh: () => options.openSshSettings(view),
+            }), $('d-tabs'));
         }
         function renderControls(view) {
             const notice = takeoverNotices.get(view);
@@ -1176,3 +1178,21 @@ const deckLabTerminalTaskStatus = (function (global) {
     Object.assign(global, { DeckLabTerminalTaskStatus: registered });
     return registered;
 })(window);
+
+"use strict";
+var DeckLabTerminalTabs;
+(function (DeckLabTerminalTabs) {
+    const { h, Fragment } = window.preact;
+    function Tabs({ tabs, closing, closable, adbEnabled, adbAvailable, sshBusy, sshSaved, open, close, closeAll, connectAdb, connectSsh, configureSsh }) {
+        return h(Fragment, null, tabs.map(tab => h(Fragment, { key: tab.id }, h('button', { type: 'button', className: tab.active ? 'on' : '', 'data-kind': tab.kind,
+            title: tab.hint, onClick: () => open(tab.id) }, tab.label), tab.closeHint && h('button', { type: 'button', className: 'x', title: tab.closeHint, disabled: closing,
+            onClick: (event) => { event.stopPropagation(); close(tab.id); } }, '×'))), h('button', { type: 'button', disabled: !adbAvailable,
+            title: adbEnabled ? '打开独立的 USB ADB 终端' : '请先连接并识别板卡',
+            onClick: connectAdb }, tabs.some(tab => tab.kind === 'adb') ? '+ ADB 会话' : 'ADB'), h('span', { className: 'sp' }, closable > 1 &&
+            h('button', { type: 'button', className: 'session-close-all', disabled: closing,
+                title: '关闭当前板卡的可操作终端和归档标签，保留串口和日志', onClick: closeAll }, '关闭全部会话'), h('button', { type: 'button', disabled: sshBusy, onClick: connectSsh,
+            title: '创建独立 SSH 会话；认证失败后可填写账号和密码' }, '+ SSH 会话'), h('button', { type: 'button', disabled: sshBusy, onClick: configureSsh,
+            title: sshSaved ? '修改服务端已保存的 SSH 账号和密码' : '填写 SSH 用户和密码' }, sshSaved ? 'SSH 设置 · 已保存' : 'SSH 设置')));
+    }
+    DeckLabTerminalTabs.Tabs = Tabs;
+})(DeckLabTerminalTabs || (DeckLabTerminalTabs = {}));

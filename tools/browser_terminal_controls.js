@@ -28,7 +28,9 @@ module.exports = async function terminalControls({evaluate, rpc, until, boardKey
       if (url.searchParams.get('key') === board && url.pathname === '/api/sessions') {
         fixture.reads++;
         return Promise.resolve(Response.json({sessions:[{sid:'serial',kind:'serial'},
-          {sid,kind:'ssh',actor:remote.actor,ip:'192.0.2.42',terminal_state:state()}]}));
+          {sid,kind:'ssh',actor:remote.actor,ip:'192.0.2.42',terminal_state:state()},
+          {sid:'adb123',kind:'adb',actor:'web',ip:'usb-fixture',
+            terminal_state:{controller:{actor:'web',client_id:'mcp-fixture-remote'},control_revision:1}}]}));
       }
       if (url.searchParams.get('sid') === sid && url.pathname === '/api/session') {
         return Promise.resolve(Response.json({key:board, sid, alive:true,
@@ -57,6 +59,10 @@ module.exports = async function terminalControls({evaluate, rpc, until, boardKey
   try {
     await click('#grid [data-key="' + boardKey + '"]');
     await until(() => evaluate(`!!document.querySelector('${sshTab}')`), 'shared SSH tab is present');
+    assert.ok(await evaluate(`(() => {
+      const adb = document.querySelector('#d-tabs [data-kind="adb"]');
+      return adb?.textContent.includes('只读') && adb.title.includes('远程 MCP');
+    })()`));
     await click(sshTab);
     await until(() => evaluate(`!document.querySelector('${takeover}').hidden &&
       document.querySelector('#d-in').disabled && document.querySelector('#terminal-controller').textContent.includes(${JSON.stringify(previousLabel)})`),
@@ -106,7 +112,7 @@ module.exports = async function terminalControls({evaluate, rpc, until, boardKey
       document.querySelector('#terminal-controller').textContent.includes(${JSON.stringify(previousLabel)})`), 'hand-back restores the spectator view');
     assert.equal(await evaluate('terminalControlFixture.inputPosts'), 0);
     return {duplicate_takeover_blocked:true, failed_takeover_retried:true, reopened_session_reconciled:true,
-      keyboard_handback:true, control_posts:3, board_input_posts:0};
+      keyboard_handback:true, inactive_mcp_session_is_readonly:true, control_posts:3, board_input_posts:0};
   } finally {
     await evaluate('window.fetch = terminalControlFixture.original; window.EventSource = terminalControlFixture.source;');
   }

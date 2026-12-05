@@ -553,6 +553,23 @@ class Adapter:
             return client.post('/api/session-send', sid=sid, data=data + ('\r' if enter else ''),
                                connection_id=client.connection_id, **self._terminal_client(control_id))
 
+    def resize_terminal(self, device, sid, connection_id, cols, rows, control_id='', observed_off=None, token=None):
+        if not connection_id:
+            raise ClientError('Use the current connection_id returned by list_devices')
+        bounded(cols, 20, 500, 'cols')
+        bounded(rows, 5, 200, 'rows')
+        fields = {}
+        if sid == 'serial':
+            bounded(observed_off, 0, 2 ** 63 - 1, 'observed_off')
+            fields['observed_off'] = observed_off
+        elif not re.fullmatch(r'(?:adb|ssh)[0-9a-f]+', sid) or observed_off is not None:
+            raise ClientError('Use a listed SSH or ADB session ID, or serial with its current output offset')
+        caller = self._terminal_client(control_id)
+        client = self.client(token, device, connection_id, writing=True)
+        with self.writing(client):
+            return client.post('/api/session-resize', sid=sid, cols=cols, rows=rows,
+                               connection_id=client.connection_id, **fields, **caller)
+
     def command(self, device, command, timeout=60, connection_id='', token=None):
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 3600:
             raise ClientError('timeout must be greater than 0 and at most 3600 seconds')
@@ -625,19 +642,26 @@ class Adapter:
         with self.writing(client):
             return client.submit_task('board-test', request_id, **fields)
 
-    def start_task(self, device, kind, connection_id='', token=None, request_id='', wiring_revision=None):
+    def start_task(self, device, kind, connection_id='', token=None, request_id='', wiring_revision=None, control_id=''):
         if kind not in MCP_TASK_KINDS:
             raise ClientError('Unsupported task kind; hardware control must be explicitly enabled by the administrator')
         if wiring_revision is not None and (kind not in MCP_POWER_TASKS or
                 not isinstance(wiring_revision, str) or wiring_revision and not re.fullmatch('[0-9a-f]{64}', wiring_revision)):
             raise ClientError('wiring_revision must match the value returned by hardware_actions')
+        if control_id and (kind not in ('ssh-connect', 'adb-connect') or not connection_id or not request_id):
+            raise ClientError('A terminal control_id requires an SSH or ADB connection task, its attachment and a request ID')
+        caller = self._terminal_client(control_id)
         client = self.client(token, device, connection_id, writing=True)
-        parameters = {'connection_id': client.connection_id}
+        parameters = {'connection_id': client.connection_id, **caller}
         if wiring_revision is not None:
             parameters['wiring_revision'] = wiring_revision
         with self.writing(client):
             if request_id:
-                return client.submit_task(kind, request_id, **parameters)
+                result = client.submit_task(kind, request_id, **parameters)
+                if control_id and result['task'].get('client_id') != caller['client_id']:
+                    raise ClientError('Use the original control_id or take over the existing session',
+                                      status=409, code='terminal-controller-mismatch')
+                return result
             return client.post('/api/task-start', kind=kind, **parameters)
 
     def adb_command(self, device, command, request_id, timeout=60, connection_id='', token=None):
@@ -1583,6 +1607,15 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return call(ctx, adapter.read, device=device, sid=sid, offset=offset, limit=limit, control_id=control_id)
 
     @server.tool(annotations=write, structured_output=True)
+    def resize_terminal(device: str, sid: str, connection_id: str, cols: int, rows: int, ctx: Context,
+                        control_id: str = '', observed_off: int | None = None,
+                        execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Resize a shared terminal through the same operation as the Web. Use the current input controller's control_id. For serial, use the observed idle shell output offset. A skipped response leaves the current size in place."""
+        return call(ctx, adapter.resize_terminal, device=device, sid=sid, connection_id=connection_id,
+                    cols=cols, rows=rows, control_id=control_id, observed_off=observed_off,
+                    execution_lease=execution_lease)
+
+    @server.tool(annotations=write, structured_output=True)
     def send_input(device: str, data: str, ctx: Context, sid: str = 'serial', enter: bool = False,
                    connection_id: str = '', execution_lease: dict[str, Any] | None = None,
                    control_id: str = '') -> dict[str, Any]:
@@ -1682,10 +1715,12 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=write, structured_output=True)
     def start_task(device: str, kind: StationTaskKind, ctx: Context,
                    connection_id: str = '', request_id: str = '',
-                   execution_lease: dict[str, Any] | None = None, wiring_revision: str | None = None) -> dict[str, Any]:
-        """Start a durable device task. For hardware actions, read hardware_actions and supply its wiring revision when present. The board must permit Agent control. Supply request_id to query the original task after a lost response; keep the same ID and input."""
+                   execution_lease: dict[str, Any] | None = None, wiring_revision: str | None = None,
+                   control_id: str = '') -> dict[str, Any]:
+        """Start a durable device task. Hardware actions use the wiring revision from hardware_actions. Station owners opening SSH or ADB can supply a control_id for the new terminal and reuse it for input. Use the original request_id for lookup after a lost response."""
         return call(ctx, adapter.start_task, device=device, kind=kind, connection_id=connection_id,
-                    request_id=request_id, wiring_revision=wiring_revision, execution_lease=execution_lease)
+                    request_id=request_id, wiring_revision=wiring_revision, control_id=control_id,
+                    execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
     def hardware_actions(device: str, ctx: Context) -> dict[str, Any]:

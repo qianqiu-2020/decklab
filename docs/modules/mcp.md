@@ -239,6 +239,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_devices` | 获取授权范围内设备、当前连接 ID 和身份状态 |
 | `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
 | `read_terminal` | 读取串口、ADB 或 SSH 会话，返回字节游标和截断信息 |
+| `resize_terminal` | 通过网页使用的同一接口调整终端尺寸，遵守当前会话的输入控制权 |
 | `send_input` | 向当前终端发送原始文本或控制字符，可选追加回车；不要求特定操作系统 |
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
 | `start_task` | 提交设备识别、建立终端或板卡控制。控制动作有复位、上电、断电、唤醒和进入下载模式，按目标的授权和能力启用 |
@@ -339,6 +340,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 `read_terminal` 默认最多返回 16 KiB，下一次使用返回的 `off`。
 
 旁观已有会话时，先调用 `list_terminal_sessions`，再用其中的 `sid` 读取输出。确需输入时，主访问客户端为自己生成一个随机的 32 位小写十六进制字符串作为 `control_id`。接管时传当前 `connection_id`，并把 ADB 或 SSH 的 `terminal_state.control_revision` 填入 `observed`。串口使用 `serial_input_owner.id`，空闲时传空字符串。后续读、写、关闭及交还沿用同一个 `control_id`。交还使用接管后返回的版本或串口占用编号。设备连接或控制者变化、接管应答丢失时，重新读取会话状态后再决定下一步。分享令牌沿用原授权范围，可以旁观该范围内的终端。
+
+如果主访问客户端用 `start_task` 新建 SSH 或 ADB 会话，可以在创建时传入 `control_id`、`connection_id` 和 `request_id`，随后直接以同一客户端身份操作原会话。`resize_terminal` 也使用这个身份。调整串口尺寸时请等待空闲的 Linux shell 提示符，并传入该次 `read_terminal` 返回的 `off` 作为 `observed_off`。如果返回 `skipped`，会话尺寸保持原值。
 `gap` 表示已丢失服务缓冲中的历史数据，`truncated_bytes` 表示本次输出超出工具上限，
 `start_off` 是实际返回数据的开始位置。`read_boot` 默认返回 32 KiB，`more=true` 时继续使用 `off`，
 同一次读取应始终使用相同 `boot_id`。文本按 UTF-8 解码；字节分页边界可能出现替代字符。

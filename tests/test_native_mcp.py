@@ -2132,6 +2132,9 @@ class InstalledGatewayTests(unittest.TestCase):
             def _dispose_transport(self, fd):
                 pass
 
+            def _resize(self, fd):
+                pass
+
         class ADBShell(TestShell):
             kind = 'adb'
 
@@ -2187,6 +2190,14 @@ class InstalledGatewayTests(unittest.TestCase):
                         self.assertIn('shared shell output', peer['data'])
                         self.assertFalse(peer['terminal_writable'])
                         self.assertTrue(success('read_terminal', **read, control_id='a' * 32)['terminal_writable'])
+                        dimensions = {**target, 'sid': sid, 'cols': 96, 'rows': 32}
+                        with mock.patch.object(session, '_resize') as resized:
+                            refused = success('resize_terminal', **dimensions, control_id='b' * 32)
+                            self.assertTrue(refused['skipped'])
+                            resized.assert_not_called()
+                            size = success('resize_terminal', **dimensions, control_id='a' * 32)
+                            self.assertEqual((size['cols'], size['rows']), (96, 32))
+                            resized.assert_called_once_with(session.fd)
                         with mock.patch.object(session, '_send') as send:
                             unpinned = tool('send_input', **read, control_id='a' * 32, data='missing connection')
                             self.assertTrue(unpinned.get('error') or unpinned['result'].get('isError'), unpinned)
@@ -2206,6 +2217,11 @@ class InstalledGatewayTests(unittest.TestCase):
                         state = returned['terminal_state']
                         controller = state['controller']
                         release_fields = {'sid': sid, 'control_revision': state['control_revision']}
+                        skipped = success('resize_terminal', **dict(dimensions, cols=100), control_id='a' * 32)
+                        self.assertEqual((skipped['skipped'], skipped['cols']), (True, 96))
+                        status, resized = api_request(fixture.url, '/api/session-resize', fixture.owner_token,
+                                                     payload={**browser, 'sid': sid, 'cols': 108, 'rows': 36})
+                        self.assertEqual((status, resized['cols'], resized['rows']), (200, 108, 36))
                     else:
                         controller = returned['input_owner']
                         release_fields = {'id': controller['id']}
@@ -2213,6 +2229,78 @@ class InstalledGatewayTests(unittest.TestCase):
                     status, released = api_request(fixture.url, release_route, fixture.owner_token,
                                                    payload={**browser, **release_fields})
                     self.assertEqual(status, 200, released)
+
+    def test_mcp_terminal_open_reuses_client_identity_for_input_and_close(self):
+        from decklab_core.models import Board
+        from decklab_core.results import response
+        from decklab_core.session_base import SessionBase
+        from decklab_core.terminal_backend import control_session
+
+        class TestShell(SessionBase):
+            def _dispose_transport(self, fd):
+                pass
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base), ExitStack() as cleanup:
+            device = fixture.device
+            saved = fixture.manager.store.bind({'serial': 'OPEN-FIXTURE', 'identity_status': 'confirmed',
+                                               'serial_source': 'device-tree'}, device.by_path, device.dev)
+            board = Board(saved)
+            fixture.manager.boards[board.serial] = board
+            board.attach(device)
+            target = {'device': device.key, 'connection_id': device.connection_id}
+            control_id = 'c' * 32
+            client_id = 'mcp-' + hashlib.sha256(control_id.encode()).hexdigest()
+            opened = []
+
+            def opener(kind):
+                def open_shell(manager, device, payload, actor, **kwargs):
+                    sid = kind.removesuffix('-connect') + '123'
+                    opened.append((sid, device.transactions.client_id, actor))
+                    session = TestShell(sid, '192.0.2.15', 'fixture', base)
+                    session.kind = kind.removesuffix('-connect')
+                    session.fd = object()
+                    control_session(session, actor, device.transactions.client_id)
+                    device.ssh_sessions[sid] = session
+                    cleanup.callback(session.close)
+                    return response(200, {'ok': True, 'sid': sid, 'serial': device.serial})
+                return open_shell
+
+            def tool(name, **args):
+                return rpc(fixture.owner_token, 'tools/call', {'name': name, 'arguments': args})
+
+            def success(name, **args):
+                reply = tool(name, **args)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            with mock.patch('decklab_core.actions.session_opener', side_effect=lambda kind:
+                            opener(kind) if kind in ('ssh-connect', 'adb-connect') else None):
+                for kind in ('ssh-connect', 'adb-connect'):
+                    launch = {**target, 'kind': kind, 'request_id': 'fixture-' + kind, 'control_id': control_id}
+                    task_id = success('start_task', **launch)['task']['id']
+                    self.assertEqual(success('start_task', **launch)['task']['id'], task_id)
+                    mismatch = tool('start_task', **dict(launch, control_id='b' * 32))
+                    self.assertTrue(mismatch['result']['isError'], mismatch)
+                    self.assertIn('terminal-controller-mismatch', json.dumps(mismatch))
+                    for _ in range(100):
+                        task = success('get_task', task_id=task_id)['task']
+                        if task['state'] not in ('queued', 'running'):
+                            break
+                        time.sleep(.025)
+                    self.assertEqual(task['state'], 'completed', task)
+                    self.assertEqual(task['client_id'], client_id)
+                    sid = task['result']['sid']
+                    session = device.ssh_sessions[sid]
+                    session.append_marker('original terminal')
+                    latest = success('read_terminal', device=device.key, sid=sid, control_id=control_id)
+                    self.assertTrue(latest['terminal_writable'])
+                    other = success('read_terminal', device=device.key, sid=sid, control_id='b' * 32)
+                    self.assertFalse(other['terminal_writable'])
+                    with mock.patch.object(session, '_send') as send:
+                        success('send_input', **target, sid=sid, control_id=control_id, data='owner input')
+                        send.assert_called_once_with(session.fd, b'owner input')
+                    success('close_' + session.kind, **target, sid=sid, control_id=control_id)
+            self.assertEqual(opened, [('ssh123', client_id, 'web'), ('adb123', client_id, 'web')])
 
 
 if __name__ == '__main__':
