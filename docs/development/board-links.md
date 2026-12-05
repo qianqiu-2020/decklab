@@ -43,6 +43,8 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 `links` 给出每条链路的状态和能力。例如，USB 从 ADB 切换到 Fastboot 后，同一物理口的 ADB 记录可以是 `last_seen`，Fastboot 在核实新枚举后显示 `connected`。SSH 的 `observed` 表示在线板卡最近一次识别发现 sshd 已运行且有可用地址，`connected` 表示工位有活动的 SSH 会话。固定刷机绑定和板控动作遵循原有的 Agent 授权设置。仅获串口连接授权的令牌只能看到该连接的串口能力。实际执行继续核对目标、代次与占用。
 
+`links.control.routes` 和 `/api/hardware` 的 `routes` 按动作给出已配置且对当前来访者授权的通路。列表第一项优先使用，其余项在该动作尚未下发且优先通路不可用时兜底。例如，`reset` 可按 `esphome-board` 和 `home-assistant` 的顺序执行。设备信息可查看各动作的配置，实际通路以任务回执为准。
+
 增加链路时，在随包的 Python 模块里实现观测函数，按需要实现持久任务或打开共享终端，再用一个 `LinkAdapter` 登记标识、名称及这些函数。注册表启动时检查标识和任务名是否重复。实现文件可参考 `adb_session.open_terminal`、`adb_tasks.start_adb` 和 `flash_tasks.FlashActions.start`。新增对外操作还需定义 API、授权范围和回执；替换已有操作的实现可以复用原 API。仅有连接授权时只展示串口挂接；登记只读观测不会额外赋予执行权。工位仍可识别未上报 `links` 的旧设备快照。
 
 ## 前后端技术栈

@@ -141,6 +141,8 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
         data.devices.find(device => device.key === 'demo-offline').system_usage = latest[0];
         const board = data.devices.find(device => device.key === 'demo-k3');
         board.system_usage = latest[fixture.snapshot];
+        board.links = {...board.links, control:{state:'configured', capabilities:['hardware-reset','hardware-power-on'],
+          routes:{reset:['esphome-board','home-assistant'],'power-on':['esphome-board']}}};
         board.recent_output = fixture.snapshot
           ? [retained, previous, {text:'new live fixture line', at:time}]
           : [{text:'--- 以下为历史串口日志 ---', at:archived}, {text:'old archived fixture line', at:archived, archived:true},
@@ -281,6 +283,13 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     await until(() => evaluate(`document.querySelector('#record-panel-usage').checkVisibility()`), 'focused performance-history action');
     assert.equal(await selected(), 'demo-k3');
     assert.equal(await evaluate(`document.querySelector('#d-key').textContent`), 'SN DEMO-002');
+    await click('#b-info');
+    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#d-info .board-link-list dd > div'),
+      row => row.textContent)`), ['复位 · USB 串口 · 备用 Home Assistant（网络）', '上电 · USB 串口']);
+    await evaluate('DeckLabI18n.setLocale("en")');
+    assert.match(await evaluate(`document.querySelector('#d-info .board-link-list').textContent`),
+      /USB serial · Fallback Home Assistant \(network\)/);
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
     await click('#b-home');
 
     await rpc('Emulation.setDeviceMetricsOverride', mobile);

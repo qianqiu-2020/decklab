@@ -26,6 +26,7 @@ const deckLabBoardControl = (function (browser) {
         const wiring = capability.wiring;
         return h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'board-control-title' }, '板卡控制'), h('button', { id: 'board-control-close', type: 'button', onClick: () => actions.close(selection) }, '关闭')), h('p', { id: 'board-control-target', 'data-i18n-ignore': '' }, (view.serial || view.key) + (wiring ? ' · ' + wiring.name + ' / ' + wiring.number : '')), capability.management?.provider === 'bmc' ? h(BmcObservation, { status: capability.management }) : null, h('button', { id: 'board-slot-bind', type: 'button', hidden: !capability.owner,
             onClick: () => actions.bind(selection) }, capability.handoff ? '确认换板接线' : '绑定控制槽位'), h('div', { id: 'board-control-actions', role: 'group', 'aria-label': '电源与启动' }, buttons.map(({ action, label, icon }) => h('button', { key: action, id: 'board-control-' + action, type: 'button',
+            title: global.DeckLabTasks.configuredControlRoute?.(capability.routes?.[action]) || undefined,
             hidden: !capability.actions.includes(action), disabled: phase !== 'ready', onClick: () => actions.submit(selection, action) }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + icon })), h('span', null, label)))), h('p', { id: 'board-control-status', role: 'status' }, status, phase === 'failed' && selection.taskId && showDetails ? h('button', { type: 'button',
             onClick: () => actions.details(selection) }, '任务详情') : null));
     }
@@ -83,6 +84,7 @@ const deckLabBoardControl = (function (browser) {
                 capability.wiring = data.wiring;
                 capability.handoff = data.slot_handoff;
                 capability.management = data.management;
+                capability.routes = data.routes;
                 capability.actions = data.supported ? buttons.map(item => item.action).filter(action => data.actions?.includes(action)) : [];
                 $('b-board-control').hidden = !capability.actions.length && !canBind;
                 $('b-board-slot-bind').hidden = !canBind || !!capability.wiring && !capability.handoff;

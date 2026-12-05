@@ -178,6 +178,10 @@ class ControlSlotsTests(unittest.TestCase):
         self.slots.execute(self.serial_payload(slot=0, allow_agent=True))
         route = self.manager.hardware.command('A', 'reset', 'agent')
         self.assertEqual((route.provider, route.fallback.key), ('esphome-board', ONE))
+        self.assertEqual(self.manager.hardware.available('A', 'agent')['routes']['reset'],
+                         ['esphome-board', 'home-assistant'])
+        self.assertEqual(self.manager.hardware.available('A', 'web')['routes']['power-on'], ['esphome-board'])
+        self.assertEqual(self.manager.hardware.available('B', 'web')['routes']['reset'], ['esphome-board'])
         self.assertTrue(self.slots.execute({})['serial_bindings'][0]['fallback'])
         controller = self.manager.devices.pop('COM7')
         transport, outcome, check = Mock(), Mock(), Mock()
@@ -190,6 +194,7 @@ class ControlSlotsTests(unittest.TestCase):
         revision = self.manager.hardware.wiring('A')['revision']
         self.save(self.scan(), {ONE:''})
         self.assertIsNone(self.manager.hardware.command('A', 'reset', 'agent').fallback)
+        self.assertEqual(self.manager.hardware.available('A', 'agent')['routes']['reset'], ['esphome-board'])
         self.assertNotEqual(self.manager.hardware.wiring('A')['revision'], revision)
         self.save(self.scan(), {ONE:'A'})
         self.assertEqual(self.manager.hardware.command('A', 'reset', 'agent').fallback.key, ONE)
@@ -219,6 +224,15 @@ class ControlSlotsTests(unittest.TestCase):
         self.assertEqual([(row['serial'], row['slot'], row['fallback']) for row in inventory['serial_bindings']],
                          [('A', 1, True)])
         self.assertEqual(self.manager.hardware.command('A', 'reset', 'web').fallback.key, TWO)
+
+    def test_control_routes_exclude_network_fallback_without_agent_permission(self):
+        config = {'boards': {'A': {'control': {'provider':'esphome-board', 'controller_key':'controller-usb',
+                                               'controller_identity':'fixture-unit', 'slot':1, 'allow_agent':True}}},
+                  'home_assistant': {URL:{'secret_token':TOKEN,
+                                          'slots':{ONE:dict(slot('controllerA'), serial='A', allow_agent=False)}}}}
+        book = HardwareBook(config)
+        self.assertEqual(book.available('A', 'web')['routes']['reset'], ['esphome-board', 'home-assistant'])
+        self.assertEqual(book.available('A', 'agent')['routes']['reset'], ['esphome-board'])
 
     def test_slot_zero_attaches_both_home_assistant_power_fallbacks(self):
         self.connect_board()

@@ -38,6 +38,9 @@ def control_capabilities(manager, serial, actor):
         result['providers'] = {action: provider for action, provider in result['providers'].items()
                                if provider != 'redfish' or action in supported}
         result['actions'] = list(result['providers'])
+        if 'routes' in result:
+            result['routes'] = {action: route for action, route in result['routes'].items()
+                                if action in result['providers']}
     return result
 
 
@@ -121,8 +124,11 @@ def _control(ctx):
         state = 'connected'
     else:
         state = 'configured' if actions else 'unknown'
-    return {'state': state, 'capabilities': ['hardware-' + action for action in actions],
+    link = {'state': state, 'capabilities': ['hardware-' + action for action in actions],
             'providers': sorted(set(hardware['providers'].values()))}
+    if actions and hardware.get('routes'):
+        link['routes'] = hardware['routes']
+    return link
 
 
 # Listing an idle board must not load the flash, shell or USB executors. Keep
@@ -271,6 +277,7 @@ def _link_evidence(ctx, serial_only):
                     ssh_saved=bool((snapshot.get('ssh_settings') or {}).get('saved')),
                     control_actions=control['actions'] if control['supported'] else [],
                     control_providers=list(control['providers'].values()),
+                    control_routes=control.get('routes', {}),
                     management_reached=bool(management.get('provider') and management.get('reachable')))
     return evidence
 

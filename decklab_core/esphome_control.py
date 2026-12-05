@@ -70,6 +70,11 @@ class SerialControllerAction:
     def bind(self, device):
         return BoundSerialController(self, device.manager)
 
+    def fallback_for(self, actor):
+        if self.fallback is not None and (actor == 'web' or self.fallback.allow_agent):
+            return self.fallback
+        return None
+
 
 class SerialUnavailable(TaskError):
     """A transport preflight failed before the action could be sent."""
@@ -127,8 +132,8 @@ class BoundSerialController:
         try:
             return self.run_serial(check, outcome, transport)
         except SerialUnavailable:
-            fallback = self.route.fallback
-            if fallback is None or actor != 'web' and not fallback.allow_agent:
+            fallback = self.route.fallback_for(actor)
+            if fallback is None:
                 raise
             check()
             transport('home-assistant')

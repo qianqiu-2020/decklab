@@ -25,6 +25,8 @@ type LinkEvidence struct {
 	ControlActions    []string `json:"control_actions"`
 	ControlProviders  []string `json:"control_providers"`
 	ManagementReached bool     `json:"management_reached"`
+
+	ControlRoutes map[string][]string `json:"control_routes"`
 }
 
 type Link struct {
@@ -34,6 +36,8 @@ type Link struct {
 	Configured   *bool     `json:"configured,omitempty"`
 	Providers    *[]string `json:"providers,omitempty"`
 	Label        string    `json:"label"`
+
+	Routes map[string][]string `json:"routes,omitempty"`
 }
 
 type BoardLinks struct {
@@ -121,6 +125,12 @@ func projectLinks(evidence LinkEvidence) BoardLinks {
 	}
 	for _, action := range evidence.ControlActions {
 		control.Capabilities = append(control.Capabilities, "hardware-"+action)
+		if route := evidence.ControlRoutes[action]; len(route) != 0 {
+			if control.Routes == nil {
+				control.Routes = make(map[string][]string)
+			}
+			control.Routes[action] = route
+		}
 	}
 	providers := []string{}
 	seen := map[string]bool{}

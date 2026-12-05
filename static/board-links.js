@@ -10,6 +10,24 @@ const deckLabBoardLinks = (function () {
     function lookup(table, key) {
         return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
     }
+    function controlDetails(link) {
+        const taskUi = window.DeckLabTasks;
+        if (!link.routes || !taskUi?.configuredControlRoute)
+            return [];
+        const groups = new Map();
+        for (const capability of link.capabilities || []) {
+            if (typeof capability !== 'string' || !capability.startsWith('hardware-'))
+                continue;
+            const route = taskUi.configuredControlRoute(link.routes[capability.slice('hardware-'.length)]);
+            if (!route)
+                continue;
+            const label = lookup(actions, capability) || capability;
+            const labels = groups.get(route) || [];
+            labels.push(label);
+            groups.set(route, labels);
+        }
+        return [...groups].map(([route, labels]) => window.preact.h('div', { key: route }, labels.join(' / ') + ' · ' + route));
+    }
     function boardLinks(links) {
         if (!links)
             return null;
@@ -24,7 +42,9 @@ const deckLabBoardLinks = (function () {
             const details = Array.isArray(link.capabilities)
                 ? link.capabilities.filter(value => typeof value === 'string').map(value => lookup(actions, value) || value)
                 : [];
-            rows.push(h(Fragment, { key: kind }, h('dt', { 'data-i18n-ignore': name !== legacyLabel ? '' : undefined }, name), h('dd', { title: link.location }, [lookup(states, link.state) || states.unknown, ...details].join(' · '))));
+            const routes = kind === 'control' ? controlDetails(link) : [];
+            rows.push(h(Fragment, { key: kind }, h('dt', { 'data-i18n-ignore': name !== legacyLabel ? '' : undefined }, name), h('dd', { title: link.location }, routes.length ? [lookup(states, link.state) || states.unknown, routes]
+                : [lookup(states, link.state) || states.unknown, ...details].join(' · '))));
         }
         return rows.length ? h('div', { key: 'links' }, h('span', { className: 'k' }, '设备链路'), h('dl', { className: 'board-link-list' }, rows)) : null;
     }

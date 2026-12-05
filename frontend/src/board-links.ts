@@ -6,6 +6,7 @@ const deckLabBoardLinks = (function () {
     label?: string;
     capabilities?: string[];
     location?: string;
+    routes?: Record<string, string[]>;
   }
 
   const legacyLabels: Record<string, string> = {serial: '串口', adb: 'ADB', fastboot: 'Fastboot', ssh: 'SSH', control: '板卡控制'};
@@ -16,6 +17,23 @@ const deckLabBoardLinks = (function () {
 
   function lookup(table: Record<string, string>, key: string) {
     return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+  }
+
+  function controlDetails(link: BoardLink) {
+    const taskUi = (window as Window & {DeckLabTasks?: Pick<typeof deckLabTasks, 'configuredControlRoute'>}).DeckLabTasks;
+    if (!link.routes || !taskUi?.configuredControlRoute) return [];
+    const groups = new Map<string, string[]>();
+    for (const capability of link.capabilities || []) {
+      if (typeof capability !== 'string' || !capability.startsWith('hardware-')) continue;
+      const route = taskUi.configuredControlRoute(link.routes[capability.slice('hardware-'.length)]);
+      if (!route) continue;
+      const label = lookup(actions, capability) || capability;
+      const labels = groups.get(route) || [];
+      labels.push(label);
+      groups.set(route, labels);
+    }
+    return [...groups].map(([route, labels]) => window.preact.h('div', {key:route},
+      labels.join(' / ') + ' · ' + route));
   }
 
   function boardLinks(links: Record<string, BoardLink> | undefined) {
@@ -30,8 +48,10 @@ const deckLabBoardLinks = (function () {
       const details = Array.isArray(link.capabilities)
         ? link.capabilities.filter(value => typeof value === 'string').map(value => lookup(actions, value) || value)
         : [];
+      const routes = kind === 'control' ? controlDetails(link) : [];
       rows.push(h(Fragment, {key:kind}, h('dt', {'data-i18n-ignore':name !== legacyLabel ? '' : undefined}, name),
-        h('dd', {title:link.location}, [lookup(states, link.state) || states.unknown, ...details].join(' · '))));
+        h('dd', {title:link.location}, routes.length ? [lookup(states, link.state) || states.unknown, routes]
+          : [lookup(states, link.state) || states.unknown, ...details].join(' · '))));
     }
     return rows.length ? h('div', {key:'links'}, h('span', {className:'k'}, '设备链路'),
       h('dl', {className:'board-link-list'}, rows)) : null;

@@ -254,15 +254,23 @@ class NativeUartTests(unittest.TestCase):
             self.assertFalse(manager._matches(attachment))
 
     def test_go_projection_is_shared_by_web_cli_and_remote_mcp_with_existing_scope(self):
+        from decklab_core.hardware import HardwareBook
         from decklab_core.mcp_host import MCPHost
         from test_board_links import BoardLinksTests
         from test_connection_access import api_request, protected_connection
+        from test_control_slots import slot, ONE, URL, TOKEN
 
         with tempfile.TemporaryDirectory() as base, patch('decklab_core.mcp_host.BASE', base), \
                 patch.object(MCPHost, '_native_gateway', return_value=self.binary), protected_connection() as fixture, \
                 MCPHost(fixture.url) as host:
             fixture.control.mcp_host = host
             board = BoardLinksTests.attach_board(fixture)
+            fixture.manager.hardware = HardwareBook({
+                'boards': {board.serial:{'control':{'provider':'esphome-board', 'controller_key':'controller-usb',
+                                                  'controller_identity':'fixture-unit', 'slot':1, 'allow_agent':True}}},
+                'home_assistant': {URL:{'secret_token':TOKEN,
+                                        'slots':{ONE:dict(slot('controllerA'), serial=board.serial, allow_agent=True)}}},
+            })
             token, _ = fixture.grant_store.issue('device', board.serial)
             with patch.object(fixture.manager.adb_discovery, 'start', side_effect=AssertionError('probe requested')), \
                     patch('decklab_core.board_links._python_links', side_effect=AssertionError('used Python capabilities')):
@@ -271,6 +279,8 @@ class NativeUartTests(unittest.TestCase):
                 cli = subprocess.check_output([sys.executable, str(Path(__file__).resolve().parents[1] / 'decklabctl.py'),
                     '--url', fixture.url, 'devices'], env={**os.environ, 'DECKLAB_TOKEN': token}, text=True, encoding='utf-8')
                 links = web['devices'][0]['links']
+                self.assertEqual(links['control']['routes']['reset'], ['esphome-board','home-assistant'])
+                self.assertNotIn(TOKEN, json.dumps(links))
                 self.assertEqual(json.loads(cli)['devices'][0]['links'], links)
                 rpc = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
                        'params': {'name': 'list_devices', 'arguments': {}}}

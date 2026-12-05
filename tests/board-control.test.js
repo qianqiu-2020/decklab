@@ -67,12 +67,14 @@ function harness({owner = false} = {}) {
   h.select({key: 'B', serial: 'SN-B', connectionId: 'B1'});
   h.requests[0].reply({supported: true, actions: ['reset']}); await drain();
   assert.equal(h.get('b-board-control').hidden, true, 'stale capabilities stay hidden');
-  h.requests[1].reply({supported: true, actions: ['reset', 'enter-download', 'flash']}); await drain();
+  h.requests[1].reply({supported: true, actions: ['reset', 'enter-download', 'flash'],
+    routes:{reset:['esphome-board','home-assistant'], 'enter-download':['esphome-board']}}); await drain();
   h.get('b-board-control').click();
   assert.equal(h.get('board-control-dialog').open, true);
   assert.equal(h.get('board-control-target').textContent, 'SN-B');
   assert.equal(h.get('board-control-reset').hidden, false);
   assert.equal(h.get('board-control-enter-download').hidden, false);
+  assert.equal(h.get('board-control-reset').title, 'USB 串口 · 备用 Home Assistant（网络）');
   assert.equal(h.get('board-control-power-off').hidden, true);
   assert.equal(h.requests.length, 2, 'opening confirmation sends no mutation');
   h.get('board-control-reset').click(); h.get('board-control-enter-download').click();

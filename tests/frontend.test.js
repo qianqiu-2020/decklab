@@ -1428,6 +1428,16 @@ test('device information shows the selected board links and refreshes them when 
   assert.doesNotMatch(h.get('d-info').textContent, /ADB已连接/);
 });
 
+test('device information groups configured control routes by action without dropping serial-only actions', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:[{key:'fixture', serial:'SAMPLE-A', connection_id:'original', alive:true,
+    links:{control:{state:'configured', capabilities:['hardware-reset','hardware-enter-download','hardware-power-on'],
+      routes:{reset:['esphome-board','home-assistant'],'enter-download':['esphome-board','home-assistant'],'power-on':['esphome-board']}}}}]});
+  await drain(); h.select('fixture');
+  const info = h.get('d-info').textContent;
+  assert.match(info, /板卡控制已配置复位 \/ 进入下载模式 · USB 串口 · 备用 Home Assistant（网络）上电 · USB 串口/);
+});
+
 test('pending view follows its promoted board after collector restart', async () => {
   const h = harness();
   h.take('/api/devices').resolve({ devices: [{

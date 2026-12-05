@@ -73,6 +73,17 @@ const deckLabTasks = (function (browser) {
             return 'Home Assistant（网络）';
         return lookup({ 'serial-relay': '串口（Modbus）', bmc: 'BMC（网络）', redfish: 'Redfish（网络）' }, control?.provider);
     }
+    function configuredControlRoute(providers) {
+        if (!Array.isArray(providers))
+            return '';
+        return providers.map((provider, index) => {
+            if (typeof provider !== 'string')
+                return '';
+            const label = (provider === 'esphome-board' ? 'USB 串口' : controlTransportLabel({ provider }))
+                || lookup({ external: '外置板控驱动', command: '控制机程序' }, provider);
+            return label ? (index ? '备用 ' : '') + label : '';
+        }).filter(Boolean).join(' · ');
+    }
     function taskControlTransport(task) {
         const result = task.result || {}, control = result.control;
         const dispatched = ['issued', 'acknowledged', 'observed', 'verified'].includes(task.outcome || '') ||
@@ -618,7 +629,7 @@ const deckLabTasks = (function (browser) {
     }
     const taskModule = { create: create, createClient: createClient, createAdb: createAdb, errorMessage: errorMessage,
         phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
-        controlTransportLabel, taskControlTransport, taskStageTransport, taskTransportRoute,
+        controlTransportLabel, configuredControlRoute, taskControlTransport, taskStageTransport, taskTransportRoute,
         fileTransferName: fileTransferName, stateLabel: (state) => lookup(states, state), isActive: active };
     global.DeckLabTasks = taskModule;
     return taskModule;

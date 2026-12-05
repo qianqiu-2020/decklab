@@ -19,8 +19,10 @@ const deckLabBoardControl = (function (browser: Window) {
     availability?: 'online' | 'offline' | 'unknown';
     checked_at?: number;
   }
-  interface Hardware {supported?: boolean; actions?: string[]; wiring?: Wiring; slot_handoff?: boolean; management?: Management}
-  interface Capability {scope: string; owner: boolean; actions: Action[]; wiring?: Wiring; handoff?: boolean; management?: Management}
+  interface Hardware {supported?: boolean; actions?: string[]; wiring?: Wiring; slot_handoff?: boolean; management?: Management;
+    routes?: Partial<Record<Action, string[]>>}
+  interface Capability {scope: string; owner: boolean; actions: Action[]; wiring?: Wiring; handoff?: boolean; management?: Management;
+    routes?: Hardware['routes']}
   interface Selection {
     view: View & {connectionId: string}; capability: Capability; phase: 'ready' | 'running' | 'failed'; status: string; taskId: string;
   }
@@ -52,6 +54,7 @@ const deckLabBoardControl = (function (browser: Window) {
   const global = browser as Window & {
     DeckLabTasks: {createClient(fetch: typeof browser.fetch): Client;
       taskControlTransport(task: ControlTask): string;
+      configuredControlRoute(providers?: string[]): string;
       controlTransportLabel(control?: ControlReceipt['control']): string};
     DeckLabControlSlots: {open(serial?: string, pending?: {key: string; connection_id: string} | null,
       details?: ((id: string) => void) | null, targetPort?: string): void};
@@ -82,6 +85,7 @@ const deckLabBoardControl = (function (browser: Window) {
         onClick:() => actions.bind(selection)}, capability.handoff ? '确认换板接线' : '绑定控制槽位'),
       h('div', {id:'board-control-actions', role:'group', 'aria-label':'电源与启动'},
         buttons.map(({action, label, icon}) => h('button', {key:action, id:'board-control-' + action, type:'button',
+          title:global.DeckLabTasks.configuredControlRoute?.(capability.routes?.[action]) || undefined,
           hidden:!capability.actions.includes(action), disabled:phase !== 'ready', onClick:() => actions.submit(selection, action)},
           h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + icon})), h('span', null, label)))),
       h('p', {id:'board-control-status', role:'status'}, status,
@@ -138,6 +142,7 @@ const deckLabBoardControl = (function (browser: Window) {
         capability.wiring = data.wiring;
         capability.handoff = data.slot_handoff;
         capability.management = data.management;
+        capability.routes = data.routes;
         capability.actions = data.supported ? buttons.map(item => item.action).filter(action => data.actions?.includes(action)) : [];
         $('b-board-control').hidden = !capability.actions.length && !canBind;
         $('b-board-slot-bind').hidden = !canBind || !!capability.wiring && !capability.handoff;

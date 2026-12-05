@@ -31,7 +31,8 @@ class BoardLinksTests(unittest.TestCase):
         providers = {'reset': 'redfish', 'power-on': 'redfish'}
         if actor == 'web':
             providers['enter-download'] = 'serial-relay'
-        return {'supported': True, 'actions': list(providers), 'providers': providers}
+        return {'supported': True, 'actions': list(providers), 'providers': providers,
+                'routes': {action:[provider] for action, provider in providers.items()}}
 
     def links(self, actor='web'):
         return board_links(self.manager, self.device, self.snapshot, actor, self.book)
@@ -62,7 +63,7 @@ class BoardLinksTests(unittest.TestCase):
         self.assertEqual(links['serial']['state'], 'unknown')
         self.assertEqual(links['ssh']['state'], 'connected')
         self.assertEqual(links['control'], {'state':'connected', 'capabilities':['hardware-reset'],
-                                            'providers':['redfish'], 'label':'板卡控制'})
+                                            'providers':['redfish'], 'routes':{'reset':['redfish']}, 'label':'板卡控制'})
         self.device.ssh_sessions['original'].closed = True
         self.assertEqual(self.links()['ssh']['capabilities'], [])
         self.assertIn('hardware-enter-download', self.links()['control']['capabilities'])

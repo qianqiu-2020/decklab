@@ -16,7 +16,7 @@ from .serial_relay import reserved_ports, validate_routes
 from .tasks import TaskError, TaskCancelled
 from .transactions import transactions_for, TransactionError
 from .board_control import CONTROL_ACTIONS, ControlAction, bmc_control, control_actions
-from .esphome_control import PowerKeyBusy
+from .esphome_control import PowerKeyBusy, SerialControllerAction
 
 ACTIONS = CONTROL_ACTIONS + ('wake', 'flash')
 
@@ -277,11 +277,18 @@ class HardwareBook:
         return None
 
     def available(self, serial, actor):
-        return {'actions': [action for action, command in self.boards.get(serial, {}).items()
-                            if actor == 'web' or command.allow_agent],
-                'supported': os.name in ('posix', 'nt'), 'adapter': host_adapter(),
-                'providers': {action: command.provider for action, command in self.boards.get(serial, {}).items()
-                              if actor == 'web' or command.allow_agent}}
+        providers, routes = {}, {}
+        for action, command in self.boards.get(serial, {}).items():
+            if actor != 'web' and not command.allow_agent:
+                continue
+            providers[action] = command.provider
+            routes[action] = [command.provider]
+            if isinstance(command, SerialControllerAction):
+                fallback = command.fallback_for(actor)
+                if fallback is not None:
+                    routes[action].append(fallback.provider)
+        return {'actions': list(providers), 'supported': os.name in ('posix', 'nt'),
+                'adapter': host_adapter(), 'providers': providers, 'routes': routes}
 
 
 def run_command(argv, timeout, check, cleanup_failed=None, outcome=None):
