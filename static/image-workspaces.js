@@ -5,7 +5,7 @@ const deckLabImageWorkspaces = (function (browser) {
     'use strict';
     const global = browser;
     const { h, render, Fragment } = global.preact;
-    const phases = { 'copying-image-directory': '创建可编辑副本', 'importing-image': '正在导入镜像包' };
+    const phases = { 'copying-image-directory': '创建可编辑副本', 'importing-image': '正在导入镜像' };
     const endpoint = '/api/image-workspace';
     const textFormats = ['json', 'yaml', 'yml', 'txt', 'cfg', 'conf', 'md'];
     function message(error) {
@@ -61,30 +61,6 @@ const deckLabImageWorkspaces = (function (browser) {
                 h('details', { key: 'folder:' + entry.name, class: 'iw-folder', open: true }, h('summary', { 'data-i18n-ignore': '' }, entry.name + '/'), entry.files.map(file => h(WorkspaceFile, { key: file.name, file }))) :
                 h(WorkspaceFile, { key: entry.name, file: entry })));
         }
-        function HostDirectoryRow({ item, folder, canChooseDirectory }) {
-            return h('div', { class: 'iw-source-row' }, h('button', { type: 'button', class: 'iw-directory-row ' + (folder ? 'iw-directory-folder' : 'iw-directory-archive'),
-                title: item.path, disabled: busy, onClick: () => {
-                    if (busy)
-                        return;
-                    if (folder) {
-                        directoryInput.value = item.path;
-                        browse();
-                    }
-                    else
-                        importPath(item.path);
-                } }, h('span', { 'data-i18n-ignore': '' }, item.name), h('small', null, folder ? '›' : typeof item.size === 'number' && Number.isFinite(item.size) ? options.formatBytes(item.size) : ''), !folder && h('span', { class: 'iw-source-action' }, '选择文件')), folder && canChooseDirectory && h('button', { type: 'button', class: 'iw-source-action',
-                disabled: busy, onClick: () => importPath(item.path) }, '选择目录'));
-        }
-        function DirectoryBrowser({ result }) {
-            const atRoot = result.parent === result.directory, canChooseDirectory = !artifact && !archiveOnly;
-            const directories = result.directories || [], archives = artifact ? [] : result.archives || [], other = result.files || [];
-            return h(Fragment, null, h('div', { class: 'iw-directory-head' }, h('button', { type: 'button', disabled: busy || atRoot, 'data-at-root': String(atRoot),
-                onClick: () => { if (!busy && !atRoot) {
-                    directoryInput.value = result.parent;
-                    browse();
-                } } }, '↑ 上一级'), h('span', { title: result.directory, 'data-i18n-ignore': '' }, result.directory), canChooseDirectory && h('button', { type: 'button', class: 'pri iw-use-directory',
-                disabled: busy, onClick: () => importPath(result.directory) }, '选择当前目录')), h('div', { class: 'iw-directory-list' }, directories.map(item => h(HostDirectoryRow, { key: 'directory:' + item.path, item, folder: true, canChooseDirectory })), archives.map(item => h(HostDirectoryRow, { key: 'archive:' + item.path, item, folder: false, canChooseDirectory: false })), other.map(item => h('div', { key: 'file:' + item.name, class: 'iw-directory-row iw-directory-file' }, h('span', { title: item.name, 'data-i18n-ignore': '' }, item.name), h('small', null, options.formatBytes(item.size)))), !directories.length && !archives.length && !other.length && h('p', { class: 'iw-placeholder' }, '此目录为空。')));
-        }
         function status(value) {
             feedback = value;
             controls();
@@ -108,7 +84,9 @@ const deckLabImageWorkspaces = (function (browser) {
                     else
                         void browse();
                 } })), h('div', { class: 'fl-source-actions' }, h('button', { id: 'iw-browse', type: 'button', disabled: busy, onClick: browse }, '浏览控制机'), h('button', { id: 'iw-copy', type: 'button', onClick: () => options.copyText(directoryInput.value) }, '复制路径'), h('button', { id: 'iw-import', type: 'button', hidden: !!artifact, disabled: busy,
-                onClick: () => importPath(directoryInput.value.trim()) }, '导入路径')), h('p', { id: 'iw-import-hint', class: 'log-note', hidden: !!artifact || !archiveOnly }, '内存启动请选择原始镜像包。'), h('div', { id: 'iw-directories', class: 'iw-directories', hidden: !directory }, directory && h(DirectoryBrowser, { result: directory }))), h('div', { id: 'iw-status-row', class: 'iw-status-row' }, h('p', { id: 'iw-status', role: 'status' }, feedback), h('button', { id: 'iw-cancel', type: 'button', hidden: !activeTask, disabled: cancelling, onClick: cancelTask }, cancelling ? '正在取消…' : '取消准备')), h('div', { id: 'iw-workspace', class: 'iw-workspace', hidden: !artifact }, h('section', { class: 'iw-file-panel', 'aria-label': '镜像文件' }, h('div', { class: 'iw-file-head' }, h('strong', null, '镜像文件'), h('button', { id: 'iw-refresh', type: 'button', disabled: busy, title: '刷新文件列表', 'aria-label': '刷新文件列表', onClick: load }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-refresh' })))), h('div', { id: 'iw-files', class: 'iw-files' }, h(WorkspaceFiles, null))), h('section', { class: 'iw-preview', 'aria-label': '文件预览' }, h('div', { id: 'iw-placeholder', class: 'iw-placeholder', hidden: !!filePreview }, '选择左侧文件查看内容'), h('section', { id: 'iw-editor', hidden: !filePreview }, h('div', { class: 'iw-editor-head' }, h('strong', { id: 'iw-name', 'data-i18n-ignore': '' }, filePreview?.file.name || ''), h('span', { id: 'iw-meta', class: 'log-note', 'data-i18n-ignore': '' }, filePreview ? options.formatBytes(filePreview.file.size) : '')), h('p', { id: 'iw-binary', class: 'iw-placeholder', hidden: filePreview?.mode !== 'binary' }, '二进制文件。可上传文件替换。'), h('div', { id: 'iw-code', class: 'iw-code', hidden: filePreview?.mode !== 'ace' }), h('textarea', { id: 'iw-text', rows: 14, spellcheck: false, 'aria-label': '文件内容',
+                onClick: () => importPath(directoryInput.value.trim()) }, '导入路径')), h('p', { id: 'iw-import-hint', class: 'log-note', hidden: !!artifact || !archiveOnly }, '内存启动请选择原始镜像包。'), h('div', { id: 'iw-directories', class: 'iw-directories', hidden: !directory }, directory && h(deckLabImageSources.DirectoryBrowser, { result: directory, busy,
+                canChooseDirectory: !artifact && !archiveOnly, showArchives: !artifact, formatBytes: options.formatBytes,
+                browse: (path) => { directoryInput.value = path; void browse(); }, choose: importPath }))), h('div', { id: 'iw-status-row', class: 'iw-status-row' }, h('p', { id: 'iw-status', role: 'status' }, feedback), h('button', { id: 'iw-cancel', type: 'button', hidden: !activeTask, disabled: cancelling, onClick: cancelTask }, cancelling ? '正在取消…' : '取消准备')), h('div', { id: 'iw-workspace', class: 'iw-workspace', hidden: !artifact }, h('section', { class: 'iw-file-panel', 'aria-label': '镜像文件' }, h('div', { class: 'iw-file-head' }, h('strong', null, '镜像文件'), h('button', { id: 'iw-refresh', type: 'button', disabled: busy, title: '刷新文件列表', 'aria-label': '刷新文件列表', onClick: load }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-refresh' })))), h('div', { id: 'iw-files', class: 'iw-files' }, h(WorkspaceFiles, null))), h('section', { class: 'iw-preview', 'aria-label': '文件预览' }, h('div', { id: 'iw-placeholder', class: 'iw-placeholder', hidden: !!filePreview }, '选择左侧文件查看内容'), h('section', { id: 'iw-editor', hidden: !filePreview }, h('div', { class: 'iw-editor-head' }, h('strong', { id: 'iw-name', 'data-i18n-ignore': '' }, filePreview?.file.name || ''), h('span', { id: 'iw-meta', class: 'log-note', 'data-i18n-ignore': '' }, filePreview ? options.formatBytes(filePreview.file.size) : '')), h('p', { id: 'iw-binary', class: 'iw-placeholder', hidden: filePreview?.mode !== 'binary' }, '二进制文件。可上传文件替换。'), h('div', { id: 'iw-code', class: 'iw-code', hidden: filePreview?.mode !== 'ace' }), h('textarea', { id: 'iw-text', rows: 14, spellcheck: false, 'aria-label': '文件内容',
                 hidden: filePreview?.mode !== 'text', readOnly: busy || reading }), h('div', { class: 'fl-source-actions iw-edit-actions' }, h('button', { id: 'iw-replace', type: 'button', disabled: busy, onClick: () => {
                     if (!busy)
                         fileInput.click();
@@ -326,12 +304,13 @@ const deckLabImageWorkspaces = (function (browser) {
             controls();
             status('正在导入镜像…');
             try {
-                const result = await client.request(endpoint, { ...data, request_id: pendingImport.id });
+                const request = { ...data, request_id: pendingImport.id };
+                const result = await deckLabImageSources.submit(client, endpoint, request);
                 await use(result, false, '正在导入镜像…');
                 pendingImport = null;
             }
             catch (error) {
-                if (finalError(error))
+                if (deckLabImageSources.definitiveError(error))
                     pendingImport = null;
                 status(message(error));
             }
@@ -431,3 +410,52 @@ const deckLabImageWorkspaces = (function (browser) {
     Object.assign(global, { DeckLabImageWorkspaces: registered });
     return registered;
 })(window);
+
+"use strict";
+// Controller-side directory browsing and submission of the selected image.
+var deckLabImageSources;
+(function (deckLabImageSources) {
+    function DirectoryBrowser({ result, busy, canChooseDirectory, showArchives, formatBytes, browse, choose }) {
+        const { h, Fragment } = window.preact;
+        const atRoot = result.parent === result.directory;
+        const directories = result.directories || [], archives = showArchives ? result.archives || [] : [];
+        const files = result.files || [];
+        function row(item, folder) {
+            return h('div', { class: 'iw-source-row', key: item.path }, h('button', { type: 'button', class: 'iw-directory-row ' + (folder ? 'iw-directory-folder' : 'iw-directory-archive'),
+                title: item.path, disabled: busy, onClick: () => { if (!busy)
+                    (folder ? browse : choose)(item.path); } }, h('span', { 'data-i18n-ignore': '' }, item.name), h('small', null, folder ? '›' : item.size === undefined ? '' : formatBytes(item.size)), !folder && h('span', { class: 'iw-source-action' }, '选择文件')), folder && canChooseDirectory && h('button', { type: 'button', class: 'iw-source-action',
+                disabled: busy, onClick: () => { if (!busy)
+                    choose(item.path); } }, '选择目录'));
+        }
+        return h(Fragment, null, h('div', { class: 'iw-directory-head' }, h('button', { type: 'button', disabled: busy || atRoot, 'data-at-root': String(atRoot),
+            onClick: () => { if (!busy && !atRoot)
+                browse(result.parent); } }, '↑ 上一级'), h('span', { title: result.directory, 'data-i18n-ignore': '' }, result.directory), canChooseDirectory && h('button', { type: 'button', class: 'pri iw-use-directory',
+            disabled: busy, onClick: () => { if (!busy)
+                choose(result.directory); } }, '选择当前目录')), h('div', { class: 'iw-directory-list' }, directories.map(item => row(item, true)), archives.map(item => row(item, false)), files.map(item => h('div', { key: 'file:' + item.name, class: 'iw-directory-row iw-directory-file' }, h('span', { title: item.name, 'data-i18n-ignore': '' }, item.name), h('small', null, formatBytes(item.size)))), !directories.length && !archives.length && !files.length && h('p', { class: 'iw-placeholder' }, '此目录为空。')));
+    }
+    deckLabImageSources.DirectoryBrowser = DirectoryBrowser;
+    function definitiveError(error) {
+        if (!(error instanceof Error))
+            return false;
+        if ('permanent' in error && error.permanent === true)
+            return true;
+        const status = 'status' in error ? error.status : undefined;
+        return typeof status === 'number' && status >= 400 && status < 500 && status !== 408;
+    }
+    deckLabImageSources.definitiveError = definitiveError;
+    async function submit(client, endpoint, request) {
+        try {
+            return await client.request(endpoint, request);
+        }
+        catch (error) {
+            if (definitiveError(error))
+                throw error;
+            // The lookup validates the path against the saved request without queueing another import.
+            const original = await client.request(endpoint, { ...request, action: 'import-status' }).catch(() => null);
+            if (original?.task?.id && original.task.request_id === request.request_id)
+                return original;
+            throw error;
+        }
+    }
+    deckLabImageSources.submit = submit;
+})(deckLabImageSources || (deckLabImageSources = {}));

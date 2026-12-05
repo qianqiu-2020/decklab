@@ -40,7 +40,7 @@ def public_directory_info(artifact_path):
         return {'directory':True}
 
 
-def members(root):
+def members(root, check=None):
     if not isinstance(root, (str, Path)) or not str(root).strip() or not Path(root).is_absolute():
         raise TaskError('请选择控制机上的绝对目录', 400)
     root = Path(root).absolute()
@@ -49,6 +49,8 @@ def members(root):
     root = root.resolve(strict=True)
     result = []
     for parent, directories, files in os.walk(root, followlinks=False):
+        if check:
+            check()
         for name in directories + files:
             path = Path(parent) / name
             info = path.lstat()
@@ -99,12 +101,12 @@ class ImageWorkspaces:
     def __init__(self, manager):
         self.manager = manager
 
-    def register(self, directory, name=None, table_choice=None, *, context=None):
+    def register(self, directory, name=None, table_choice=None, *, context=None, importing=False):
         from .flash_tasks import _services
         from .image_preparation import for_manager
         _services(self.manager)
         with self.manager._flash_plans_lock:
-            artifact = self._seal_directory(directory, name, table_choice, context)
+            artifact = self._seal_directory(directory, name, table_choice, context, importing)
         try:
             task = for_manager(self.manager).after_upload(artifact)
             return {'artifact': artifact, 'preparation_task': task}
@@ -116,8 +118,11 @@ class ImageWorkspaces:
                 self.manager.artifacts.remove(artifact['id'])
             raise
 
-    def _seal_directory(self, directory, name, table_choice, context=None):
-        root, files = members(directory)
+    def _seal_directory(self, directory, name, table_choice, context, importing):
+        check = context.check if context else None
+        if check:
+            check()
+        root, files = members(directory, check)
         if not any(Path(item['name']).name == 'fastboot.yaml' for item in files):
             raise TaskError('镜像目录缺少 fastboot.yaml', 409)
         if sum(item['size'] for item in files) > 32 * 1024 ** 3:
@@ -135,9 +140,15 @@ class ImageWorkspaces:
         artifact = artifacts.create('upload', (name or root.name)[:220] + '.directory', len(data), 'web', '', task_id)
         artifact_id = artifact['id']
         try:
-            if context is not None:
+            if importing:
+                if self.manager.tasks.registry_owner is not None:
+                    context.store.bind_import_output(task_id, artifact_id)
+                artifacts._update(artifact_id, state='writing')
+            elif context is not None:
                 context.store.bind_workspace_output(task_id, artifact_id)
             for offset in range(0, len(data), 1024 ** 2):
+                if check:
+                    check()
                 artifacts.append(artifact_id, offset, data[offset:offset + 1024 ** 2], task_id=task_id)
             sidecar = origin_path(artifacts._path(artifact_id, '.bin'))
             fd = os.open(sidecar, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -145,11 +156,16 @@ class ImageWorkspaces:
                 json.dump(document, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-            artifact = artifacts.seal(artifact_id, task_id=task_id)
+            if importing:
+                artifact = artifacts.finish_import(artifact_id, task_id, check=check)
+            else:
+                artifact = artifacts.seal(artifact_id, task_id=task_id, check=check)
         except RegistryUnavailable:
             raise
         except BaseException:
-            if context is None:
+            if importing:
+                artifacts.fail(artifact_id, task_id)
+            elif context is None:
                 artifacts.remove(artifact_id)
             else:
                 context.store.discard_workspace_output(task_id, artifact_id)
@@ -159,27 +175,46 @@ class ImageWorkspaces:
         artifact['directory_bytes'] = sum(item['size'] for item in files)
         return artifact
 
-    def import_archive(self, path, payload):
-        from .image_preparation import for_manager
+    def import_digest(self, path, name=None):
+        data = {'operation': 'controller-image-import', 'path': str(path)}
+        if name:
+            data['name'] = name
+        return self.manager.tasks.store.request_digest(data)
+
+    def find_import(self, request_id, digest):
         from .native_image_preparation import image_preparation
         runtime = self.manager.tasks
         owner = runtime.registry_owner
+        if owner is not None:
+            return image_preparation(owner, 'match-import', 'web', request_id=request_id,
+                                     input_digest=digest).get('task_id')
+        return runtime.store.find_request('web', request_id, digest)
+
+    def import_image(self, path, payload, digest):
+        runtime = self.manager.tasks
+        owner = runtime.registry_owner
         request_id = payload.get('request_id')
-        digest = runtime.store.request_digest({'operation':'controller-image-import', 'path':str(path)})
-        if request_id is not None:
-            previous = (image_preparation(owner, 'match-import', 'web', request_id=request_id, input_digest=digest).get('task_id')
-                        if owner is not None else runtime.store.find_request('web', request_id, digest))
-            if previous:
-                return runtime.store.get(previous)
-        elif owner is not None:
+        if request_id is None and owner is not None:
             request_id = 'image-import-' + secrets.token_hex(12)
+        client_id = payload.get('client_id', '')
+        if payload.get('action') == 'import' and path.is_dir():
+            def run(context):
+                context.progress(0, 0, 'importing-image')
+                return self.register(str(path), payload.get('name'), context=context, importing=True)
+        else:
+            run = self._archive_import(path, owner, client_id)
+        return runtime.start('image-prepare', 'web', client_id,
+            [{'serial':'', 'connection_id':'image-import'}], run,
+            request_id=request_id, input_digest=digest, tracks_outcome=owner is not None)
+
+    def _archive_import(self, path, owner, client_id):
+        from .image_preparation import for_manager
         if not path.name.lower().endswith(IMAGE_ARCHIVES) or path.resolve(strict=True) != path:
             raise TaskError('请选择控制机上的普通镜像包（tar.gz、tgz、tar 或 zip）', 400)
         initial = path.lstat()
         if not stat.S_ISREG(initial.st_mode) or not initial.st_size:
             raise TaskError('镜像包为空或不是普通文件', 400)
         artifacts = self.manager.artifacts
-        client_id = payload.get('client_id', '')
 
         def identity(info):
             return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
@@ -221,9 +256,7 @@ class ImageWorkspaces:
             prepared = for_manager(self.manager).after_upload(artifact, 'web', client_id)
             return {'artifact': artifact, 'preparation_task': prepared}
 
-        return runtime.start('image-prepare', 'web', client_id,
-            [{'serial':'', 'connection_id':'image-import'}], run,
-            request_id=request_id, input_digest=digest, tracks_outcome=owner is not None)
+        return run
 
     def locate(self, artifact_id):
         from .flash_tasks import _services
@@ -315,13 +348,21 @@ class ImageWorkspaces:
                                       'directories':directories,'archives':archives,'files':files})
             if action == 'stage':
                 return response(200, {'ok':True, 'artifact':self.manager.artifacts.create('upload', payload.get('name'), payload.get('size'), 'web', '')})
-            if action in ('import', 'import-archive'):
+            if action in ('import', 'import-archive', 'import-status'):
                 path = Path(payload.get('path') or payload.get('directory') or '')
                 if not path.is_absolute():
                     raise TaskError('请输入控制机上的绝对路径', 400)
-                if action == 'import' and path.is_dir():
+                digest = self.import_digest(path, payload.get('name'))
+                if request_id is not None:
+                    previous = self.find_import(request_id, digest)
+                    if previous:
+                        return response(200 if action == 'import-status' else 202,
+                                        {'ok':True, 'task':runtime.store.get(previous)})
+                if action == 'import-status':
+                    raise TaskError('找不到与路径和请求编号匹配的镜像导入', 404)
+                if request_id is None and action == 'import' and path.is_dir():
                     return response(202, dict(ok=True, **self.register(str(path), payload.get('name'))))
-                return response(202, {'ok':True, 'task':self.import_archive(path, payload)})
+                return response(202, {'ok':True, 'task':self.import_image(path, payload, digest)})
             row, executor, root, files, editable = self.locate(payload.get('id'))
             revision = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
             if action == 'list':

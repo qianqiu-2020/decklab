@@ -31,7 +31,7 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
     """Return fresh JSON-compatible data; never inspect an active device."""
     submitted = list(BASE_TASK_KINDS) + ['hardware-' + action for action in hardware_actions]
     produced = [kind for kind in submitted if kind != 'nor-backup'] + [
-        'flash-inspect', 'flash-preview', 'desktop-input', 'image-download', 'ram-boot']
+        'flash-inspect', 'flash-preview', 'desktop-input', 'image-download', 'image-prepare', 'ram-boot']
     return {
         'api_version': API_VERSION, 'version': version,
         'contract': {
@@ -69,7 +69,7 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
             'custom_probe_commands': True, 'unidentified_terminal_access': True,
             'operation_status': True, 'operation_cancel': True, 'durable_tasks': True,
             'desktop': True, 'flashing': True, 'nor_workspace': True,
-            'image_catalog': True, 'managed_artifacts': True,
+            'image_catalog': True, 'managed_artifacts': True, 'durable_controller_image_import': True,
         },
         'tasks': {
             # Keep kinds as the accepted /api/task-start values for old clients.
@@ -80,6 +80,7 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
                 '/api/desktop/input': ['desktop-input'],
                 '/api/image-download': ['image-download'],
                 '/api/image-prepare': ['image-prepare'],
+                '/api/image-workspace': ['image-prepare'],
                 '/api/flash-plan': ['flash-preview'],
             },
             'kind_aliases': {'nor-backup': 'flash'},

@@ -1363,6 +1363,110 @@ class InstalledGatewayTests(unittest.TestCase):
 
         return automatic_flashing(open_registry=open_registry)
 
+    def test_controller_image_import_shares_web_tasks_and_recovers_a_lost_reply(self):
+        from zipfile import ZipFile
+        from test_image_workspaces import WorkspaceTests
+
+        route = '/api/image-workspace'
+        with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, base):
+            directory = WorkspaceTests().directory(base)
+            archive = Path(base) / 'system.zip'
+            with ZipFile(archive, 'w') as package:
+                for file in directory.iterdir():
+                    package.write(file, file.name)
+            grant, _ = fixture.grants.issue('all')
+
+            def tool(name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                result = tool(name, **arguments)['result']
+                self.assertFalse(result.get('isError'), result)
+                return result['structuredContent']
+
+            def finished(task_id, state='completed'):
+                for _ in range(100):
+                    code, reply = api_request(fixture.url, '/api/task', fixture.token, query={'id': task_id})
+                    self.assertEqual(code, 200, reply)
+                    task = reply['task']
+                    if task['state'] not in ('queued', 'running'):
+                        self.assertEqual(task['state'], state, task)
+                        return task
+                    time.sleep(.025)
+                self.fail('controller import did not complete')
+
+            web_listing = api_request(fixture.url, route, fixture.token,
+                                      payload={'action': 'directories', 'directory': base})[1]
+            self.assertEqual(success('list_controller_image_sources', directory=base), web_listing)
+            for name in ('list_controller_image_sources', 'import_controller_image', 'list_image_workspace'):
+                self.assertIn('error', tool(name, token=grant))
+
+            args = {'path': str(directory), 'request_id': 'mcp-controller-directory'}
+            requests = []
+            original = mcp.Client.request
+
+            def lose_import_reply(client, path, **kwargs):
+                reply = original(client, path, **kwargs)
+                if path == route:
+                    action = kwargs['payload']['action']
+                    requests.append(action)
+                    if action == 'import':
+                        raise mcp.ClientError('connection reset after submission')
+                return reply
+
+            with mock.patch.object(mcp.Client, 'request', lose_import_reply):
+                listing_task = success('import_controller_image', **args)['task']
+            self.assertEqual(requests, ['import', 'import-status'])
+            image = finished(listing_task['id'])['result']['artifact']
+            self.assertTrue(image['directory'])
+            workspace = success('list_image_workspace', artifact_id=image['id'])
+            self.assertEqual(workspace, api_request(fixture.url, route, fixture.token,
+                                                   payload={'action': 'list', 'id': image['id']})[1])
+            self.assertEqual({row['name'] for row in workspace['files']}, {file.name for file in directory.iterdir()})
+            self.assertEqual(success('get_task', request_id=args['request_id'])['task']['id'], listing_task['id'])
+
+            moved = directory.rename(directory.with_name('moved'))
+            code, web_replay = api_request(fixture.url, route, fixture.token, payload={'action': 'import', **args})
+            self.assertEqual((code, web_replay['task']['id']), (202, listing_task['id']))
+            rejected = tool('import_controller_image', **dict(args, path=str(archive)))
+            self.assertIn('409', json.dumps(rejected))
+
+            code, web_archive = api_request(fixture.url, route, fixture.token, payload={
+                'action': 'import-archive', 'path': str(archive), 'request_id': 'web-controller-archive'})
+            self.assertEqual(code, 202, web_archive)
+            archive_task = finished(web_archive['task']['id'])
+            self.assertEqual(success('import_controller_image', path=str(archive),
+                                     request_id='web-controller-archive')['task']['id'], archive_task['id'])
+            self.assertEqual(archive_task['result']['artifact']['sha256'], hashlib.sha256(archive.read_bytes()).hexdigest())
+
+            artifacts = fixture.manager.artifacts
+            writing = threading.Event()
+            resume = threading.Event()
+            staged = []
+            append = artifacts.append
+
+            def pause_append(artifact_id, *args, **kwargs):
+                staged.append(artifact_id)
+                writing.set()
+                if not resume.wait(5):
+                    raise AssertionError('directory import cancellation was not tested')
+                return append(artifact_id, *args, **kwargs)
+
+            with mock.patch.object(artifacts, 'append', side_effect=pause_append):
+                task_id = success('import_controller_image', path=str(moved),
+                                  request_id='mcp-cancel-controller-directory')['task']['id']
+                try:
+                    self.assertTrue(writing.wait(3))
+                    status, reply = api_request(fixture.url, '/api/task-cancel', fixture.token, payload={'id': task_id})
+                    self.assertEqual(status, 200, reply)
+                finally:
+                    resume.set()
+                finished(task_id, 'cancelled')
+            artifact_id, = staged
+            self.assertEqual(artifacts.get(artifact_id)['state'], 'failed')
+            for suffix in ('.part', '.bin', '.directory.json'):
+                self.assertFalse(artifacts._path(artifact_id, suffix).exists())
+
     def test_image_partition_table_uses_prepared_catalogue_and_preserves_original(self):
         from decklab_core.flash_runner import LocalFlashExecutor
         from decklab_core.image_tables import describe

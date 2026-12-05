@@ -2,16 +2,9 @@
 const deckLabImageWorkspaces = (function (browser: Window) {
   'use strict';
   interface FileEntry {name: string; size: number}
-  interface HostEntry {name: string; path: string; size?: number}
-  interface HostDirectory {
-    directory: string;
-    parent: string;
-    directories?: HostEntry[];
-    archives?: HostEntry[];
-    files?: FileEntry[];
-  }
+  type HostDirectory = deckLabImageSources.Directory;
   type ImageArtifact = FlashImageArtifact;
-  interface WorkspaceTask extends FlashImagePreparationJob {id: string}
+  interface WorkspaceTask extends FlashImagePreparationJob {id: string; request_id?: string}
   interface WorkspaceResult {artifact?: ImageArtifact; task?: WorkspaceTask; preparation_task?: WorkspaceTask}
   interface EditableWorkspace {directory: string; revision: string; files?: FileEntry[]; editable: boolean}
   interface FilePreview {file: FileEntry; mode: 'loading' | 'binary' | 'ace' | 'text' | 'failed'}
@@ -51,7 +44,7 @@ const deckLabImageWorkspaces = (function (browser: Window) {
     ace?: {edit(container: HTMLElement, options: object): Editor};
   };
   const {h, render, Fragment} = global.preact;
-  const phases: Record<string, string> = {'copying-image-directory':'创建可编辑副本', 'importing-image':'正在导入镜像包'};
+  const phases: Record<string, string> = {'copying-image-directory':'创建可编辑副本', 'importing-image':'正在导入镜像'};
   const endpoint = '/api/image-workspace';
   const textFormats = ['json', 'yaml', 'yml', 'txt', 'cfg', 'conf', 'md'];
 
@@ -108,40 +101,6 @@ const deckLabImageWorkspaces = (function (browser: Window) {
           entry.files.map(file => h(WorkspaceFile, {key:file.name, file}))) :
         h(WorkspaceFile, {key:entry.name, file:entry})));
     }
-    function HostDirectoryRow({item, folder, canChooseDirectory}: {
-      item: HostEntry; folder: boolean; canChooseDirectory: boolean
-    }) {
-      return h('div', {class:'iw-source-row'},
-        h('button', {type:'button', class:'iw-directory-row ' + (folder ? 'iw-directory-folder' : 'iw-directory-archive'),
-          title:item.path, disabled:busy, onClick:() => {
-            if (busy) return;
-            if (folder) { directoryInput.value = item.path; browse(); }
-            else importPath(item.path);
-          }},
-          h('span', {'data-i18n-ignore':''}, item.name),
-          h('small', null, folder ? '›' : typeof item.size === 'number' && Number.isFinite(item.size) ? options.formatBytes(item.size) : ''),
-          !folder && h('span', {class:'iw-source-action'}, '选择文件')),
-        folder && canChooseDirectory && h('button', {type:'button', class:'iw-source-action',
-          disabled:busy, onClick:() => importPath(item.path)}, '选择目录'));
-    }
-    function DirectoryBrowser({result}: {result: HostDirectory}) {
-      const atRoot = result.parent === result.directory, canChooseDirectory = !artifact && !archiveOnly;
-      const directories = result.directories || [], archives = artifact ? [] : result.archives || [], other = result.files || [];
-      return h(Fragment, null,
-        h('div', {class:'iw-directory-head'},
-          h('button', {type:'button', disabled:busy || atRoot, 'data-at-root':String(atRoot),
-            onClick:() => { if (!busy && !atRoot) { directoryInput.value = result.parent; browse(); } }}, '↑ 上一级'),
-          h('span', {title:result.directory, 'data-i18n-ignore':''}, result.directory),
-          canChooseDirectory && h('button', {type:'button', class:'pri iw-use-directory',
-            disabled:busy, onClick:() => importPath(result.directory)}, '选择当前目录')),
-        h('div', {class:'iw-directory-list'},
-          directories.map(item => h(HostDirectoryRow, {key:'directory:' + item.path, item, folder:true, canChooseDirectory})),
-          archives.map(item => h(HostDirectoryRow, {key:'archive:' + item.path, item, folder:false, canChooseDirectory:false})),
-          other.map(item => h('div', {key:'file:' + item.name, class:'iw-directory-row iw-directory-file'},
-            h('span', {title:item.name, 'data-i18n-ignore':''}, item.name),
-            h('small', null, options.formatBytes(item.size)))),
-          !directories.length && !archives.length && !other.length && h('p', {class:'iw-placeholder'}, '此目录为空。')));
-    }
     function status(value: string) {
       feedback = value;
       controls();
@@ -176,7 +135,9 @@ const deckLabImageWorkspaces = (function (browser: Window) {
               onClick:() => importPath(directoryInput.value.trim())}, '导入路径')),
           h('p', {id:'iw-import-hint', class:'log-note', hidden:!!artifact || !archiveOnly}, '内存启动请选择原始镜像包。'),
           h('div', {id:'iw-directories', class:'iw-directories', hidden:!directory},
-            directory && h(DirectoryBrowser, {result:directory}))),
+            directory && h(deckLabImageSources.DirectoryBrowser, {result:directory, busy,
+              canChooseDirectory:!artifact && !archiveOnly, showArchives:!artifact, formatBytes:options.formatBytes,
+              browse:(path: string) => { directoryInput.value = path; void browse(); }, choose:importPath}))),
         h('div', {id:'iw-status-row', class:'iw-status-row'},
           h('p', {id:'iw-status', role:'status'}, feedback),
           h('button', {id:'iw-cancel', type:'button', hidden:!activeTask, disabled:cancelling, onClick:cancelTask},
@@ -359,11 +320,12 @@ const deckLabImageWorkspaces = (function (browser: Window) {
       ++generation;
       busy = true; controls(); status('正在导入镜像…');
       try {
-        const result = await client.request<WorkspaceResult>(endpoint, {...data, request_id:pendingImport.id});
+        const request = {...data, request_id:pendingImport.id};
+        const result = await deckLabImageSources.submit<WorkspaceResult>(client, endpoint, request);
         await use(result, false, '正在导入镜像…');
         pendingImport = null;
       } catch (error) {
-        if (finalError(error)) pendingImport = null;
+        if (deckLabImageSources.definitiveError(error)) pendingImport = null;
         status(message(error));
       } finally { busy = false; controls(); }
     }

@@ -43,7 +43,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'preview_station_settings', 'save_station_settings', 'activate_station_settings',
                          'check_station_update', 'list_device_agent_chats', 'read_device_agent_chat',
                          'get_device_agent_frame', 'get_station_diagnostics', 'rename_device',
-                         'prepare_device_replacement', 'reconnect_serial'})
+                         'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
+                         'import_controller_image', 'list_image_workspace'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -941,20 +942,51 @@ class Adapter:
     def image_library(self, device='', token=None):
         return self.client(token, device or None).get('/api/image-library')
 
+    def controller_image_sources(self, directory='', token=None):
+        return self.client(token).request('/api/image-workspace', payload={
+            'action': 'directories', 'directory': directory})
+
+    def image_workspace(self, artifact_id, token=None):
+        return self.client(token).request('/api/image-workspace', payload={'action': 'list', 'id': artifact_id})
+
+    def import_controller_image(self, path, request_id, token=None):
+        request_id = validate_request_id(request_id)
+        client = self.client(token)
+        features = client.negotiate('image-prepare').get('features', {})
+        if features.get('durable_controller_image_import') is not True:
+            raise ClientError('The collector does not advertise durable controller image imports',
+                              code='unsupported-contract')
+        route = '/api/image-workspace'
+        fields = {'path': path, 'request_id': request_id}
+        with self.writing(client, identity='image-import:' + request_id):
+            try:
+                reply = client.request(route, payload={'action': 'import', **fields})
+                return self._checked_image_task(reply, request_id, 'image-import')
+            except ClientError as error:
+                if error.status is not None and error.status < 500 and error.status != 408:
+                    raise
+            try:
+                # This checks the original inputs in the collector's journal.
+                reply = client.request(route, payload={'action': 'import-status', **fields})
+                return self._checked_image_task(reply, request_id, 'image-import')
+            except ClientError as error:
+                raise SubmissionUnconfirmed(request_id, error) from error
+
+    @staticmethod
+    def _checked_image_task(result, request_id, attachment):
+        TaskReceipt.from_response(result, request_id)
+        task = result['task']
+        targets = task.get('targets')
+        if (task.get('kind') != 'image-prepare' or not isinstance(targets, list) or len(targets) != 1
+                or not isinstance(targets[0], dict) or targets[0].get('connection_id') != attachment):
+            raise ClientError('Receipt does not belong to the requested image operation')
+        return result
+
     def _submit_image_preparation(self, route, artifact_id, request_id, connection_kind, token, **fields):
         validate_request_id(request_id)
         client = self.client(token)
         client.negotiate('image-prepare')
         attachment = connection_kind + ':' + artifact_id
-
-        def checked(result):
-            TaskReceipt.from_response(result, request_id)
-            task = result['task']
-            targets = task.get('targets')
-            if (task.get('kind') != 'image-prepare' or not isinstance(targets, list) or len(targets) != 1
-                    or not isinstance(targets[0], dict) or targets[0].get('connection_id') != attachment):
-                raise ClientError('Receipt does not belong to the requested image operation')
-            return result
 
         with self.writing(client, identity=artifact_id):
             try:
@@ -964,11 +996,11 @@ class Adapter:
                     raise
             else:
                 try:
-                    return checked(result)
+                    return self._checked_image_task(result, request_id, attachment)
                 except ClientError:
                     pass
             try:
-                return checked(client.task_by_request(request_id))
+                return self._checked_image_task(client.task_by_request(request_id), request_id, attachment)
             except ClientError as error:
                 raise SubmissionUnconfirmed(request_id, error) from error
 
@@ -1827,6 +1859,21 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def list_downloaded_images(ctx: Context, device: str = '') -> dict[str, Any]:
         """List ready uploaded/downloaded images and active imports owned by this grant, optionally filtered by device. Other users' images are not exposed."""
         return call(ctx, adapter.image_library, device=device)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_controller_image_sources(ctx: Context, directory: str = '') -> dict[str, Any]:
+        """Owner only. List folders, supported archives and other entries from the station's image import browser. Paths refer to the controller, not the MCP client."""
+        return owner_call(ctx, adapter.controller_image_sources, directory=directory)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def import_controller_image(path: str, request_id: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Import an extracted image directory or archive on the controller into its image library. Poll get_task using the original request ID and read the output artifact from the task. No board is written."""
+        return owner_call(ctx, adapter.import_controller_image, path=path, request_id=request_id)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_image_workspace(artifact_id: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. List the files and current revision of an imported directory or prepared archive, using the same workspace as the Web."""
+        return owner_call(ctx, adapter.image_workspace, artifact_id=artifact_id)
 
     @server.tool(annotations=staging, structured_output=True)
     def prepare_cached_image(artifact_id: str, request_id: str, ctx: Context) -> dict[str, Any]:

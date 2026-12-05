@@ -17,6 +17,7 @@ let delayNextWorkspaceRead=false, releaseWorkspaceRead;
 let nativeShortcut=false, nativeControl, releaseNativeCapabilities;
 const nativeLookups=[];
 let cancelCount=0, cancelPhase='running', releaseCancel;
+let directoryImport, directoryStatusQueries=0;
 const importTask=()=>({id:'cancel-fixture-import',kind:'image-import',state:cancelPhase,
   error:cancelPhase==='cancelled'?'模拟镜像导入已取消':'',progress:{phase:'importing-image',done:512,total:1024}});
 const prepared=artifact=>({id:'prepare-'+artifact.id,kind:'image-prepare',state:'completed',result:{artifact,preparation:{payload_metadata:[{partition:'rootfs',content:{size:12000000000,filesystem:{type:'ext4'},version:'Debian GNU/Linux 13（模拟）',version_state:'identified'}}]}}});
@@ -61,7 +62,15 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
    assert.match(p.request_id,/^image-import-/);
    if(p.path==='/data/simulated/cancel-test.tar.gz')return json({task:importTask()});
    if(p.path==='/data/simulated/'+controllerArchive.name)return json({task:{id:'import-archive',state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
-   assert.equal(p.path,'/data/simulated/manual-directory');return json({artifact:directory,preparation_task:prepared(directory)});
+   assert.equal(p.path,'/data/simulated/manual-directory');assert.equal(directoryImport,undefined);
+   directoryImport={path:p.path,request_id:p.request_id};
+   res.statusCode=502;return json({error:'模拟网关丢失已提交的回执'});
+  }
+  if(p.action==='import-status'){
+   directoryStatusQueries++;
+   assert.deepEqual({path:p.path,request_id:p.request_id},directoryImport);
+   return json({task:{id:'import-directory',kind:'image-prepare',request_id:p.request_id,state:'completed',
+     result:{artifact:directory,preparation_task:prepared(directory)}}});
   }
   if(p.action==='import-archive'){
    assert.equal(p.path,'/data/simulated/'+controllerArchive.name);
@@ -252,6 +261,8 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await wait('document.querySelector("#iw-directories .iw-directory-head span").title==="/data/simulated/manual-directory"');
  await evaluate('document.querySelector("#iw-directories .iw-use-directory").click()');
  await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="directory-fixture"');
+ assert.ok(directoryImport,'the browser recovered the directory task after a dropped submission response');
+ assert.equal(directoryStatusQueries,1);
  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});assert.equal(await evaluate('document.querySelector("#flash-dialog").scrollWidth<=document.querySelector("#flash-dialog").clientWidth+1'),true);await shot('mobile-pair-simulated');
  await evaluate('document.querySelector("#fl-workspace").click()');
  await wait('document.querySelector("#iw-files button") !== null');
@@ -334,5 +345,5 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  assert.equal(count('POST /api/flash-stream'),0);
  await shot('controlled-download-recovered');
 
- assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,automatic_optional_firmware_association:true,paired_downloads:downloads.length,copy_host_path:true,edit_partition_table:true,stale_workspace_read_ignored:true,replace_partition_file:true,control_host_directory_selection:true,control_host_archive_selection:true,combined_preview:true,fast_flash_store_url:true,device_first_layout:true,home_image_first_layout:true,download_shortcut_tasks:shortcutTasks,native_request_recovered:nativeControl.request_id,native_cached_usb_reads:nativeLookups,no_write_submitted:true,mobile_fits:true},null,2));console.log('Image workspaces, legacy download shortcut and original native control recovery passed');
+ assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,automatic_optional_firmware_association:true,paired_downloads:downloads.length,copy_host_path:true,edit_partition_table:true,stale_workspace_read_ignored:true,replace_partition_file:true,control_host_directory_selection:true,control_host_archive_selection:true,directory_import_receipt_recovered:directoryStatusQueries===1,combined_preview:true,fast_flash_store_url:true,device_first_layout:true,home_image_first_layout:true,download_shortcut_tasks:shortcutTasks,native_request_recovered:nativeControl.request_id,native_cached_usb_reads:nativeLookups,no_write_submitted:true,mobile_fits:true},null,2));console.log('Image workspaces, legacy download shortcut and original native control recovery passed');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(releaseWorkspaceRead)releaseWorkspaceRead();if(releaseNativeCapabilities)releaseNativeCapabilities();if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});

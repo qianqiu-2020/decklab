@@ -301,6 +301,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
+| `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录，选择压缩包或已解压的镜像目录，以后台任务导入网页共用的镜像库 |
+| `list_image_workspace` | 读取已导入的目录或已准备的镜像中的文件、大小和当前目录版本 |
 
 用例库网页和 MCP 共用定义和任务记录。先用 `list_local_test_cases` 查看定义，再从 `list_devices` 取目标设备的 `connection_id`。运行自定义用例需要传 `case_revision`，并且只填写 `rounds` 或 `seconds` 之一。通过 `get_task(request_id=原编号)` 取原任务，跟踪进度、轮次和回执。Shell 用例在指定板卡上以 root 执行。
 
