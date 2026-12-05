@@ -276,12 +276,14 @@ jobs:
           for module in "${modules[@]}"; do
             case "$module" in
               test_console_visibility|test_sse|test_terminal_backend|test_terminal_geometry|test_terminal_state) terminal+=("$module") ;;
-              test_websocket_io|test_ha_native) protocol+=("$module") ;;
+              test_desktop_proxy|test_desktop_stream_wire|test_ha_native|test_home_assistant_control|test_station_https|test_websocket_io)
+                protocol+=("$module") ;;
               *) remaining+=("$module") ;;
             esac
           done
           if (( ${#terminal[@]} )); then python -m unittest "${terminal[@]}"; fi
-          # The pinned wheel must be loaded before the MCP stack imports h11.
+          # These tests load the pinned vendor wheels in a process separate
+          # from MCP adapter tests, which can import site-packages h11 first.
           if (( ${#protocol[@]} )); then python -m unittest "${protocol[@]}"; fi
           python -m unittest "${remaining[@]}"
   browser:
