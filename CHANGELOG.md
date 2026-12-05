@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.131] - 2026-12-05
+
 ### Changed
 
 - 控制槽位识别让板卡进入下载模式，核对刷机 USB 与原串口后读取板号，无需等待系统登录。
@@ -663,7 +665,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.130...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.131...HEAD
+[1.19.131]: https://github.com/qianqiu-2020/decklab/compare/v1.19.130...v1.19.131
 [1.19.130]: https://github.com/qianqiu-2020/decklab/compare/v1.19.129...v1.19.130
 [1.19.129]: https://github.com/qianqiu-2020/decklab/compare/v1.19.128...v1.19.129
 [1.19.128]: https://github.com/qianqiu-2020/decklab/compare/v1.19.127...v1.19.128
