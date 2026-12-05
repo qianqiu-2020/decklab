@@ -59,6 +59,7 @@ class FlashWriteProgress:
 
 PHASES = ('checking-upload', 'checking-image-sha256', 'expanding-image',
           'checking-payloads', 'checking-layout', 'reading-payload-metadata')
+SEALING_PREVIEW = 'sealing-preview'
 
 
 class PreviewProgress:
@@ -71,8 +72,9 @@ class PreviewProgress:
         # Conservative initial costs; use measured stage seconds per input byte
         # from recent successful previews on this executor when available.
         mib = 1024 ** 2
-        defaults = [self.size/(150*mib), self.size/(150*mib), self.size/(60*mib),
-                    self.size*3.5/(175*mib), 5, 3]
+        defaults = dict(zip(PHASES, (self.size/(150*mib), self.size/(150*mib), self.size/(60*mib),
+                                    self.size*3.5/(175*mib), 5, 3)))
+        defaults[SEALING_PREVIEW] = .2
         histories = []
         if records is None:
             with store.store.lock:
@@ -92,7 +94,7 @@ class PreviewProgress:
                              and step.get('state') == 'completed' and step.get('elapsed_seconds', 0) > .1), None)
                 if step:
                     samples.append(step['elapsed_seconds'] * (self.size/old['source_bytes'] if phase in PHASES[:4] else 1))
-            self.estimates.append(max(.2, statistics.median(samples) if samples else defaults[PHASES.index(phase)]))
+            self.estimates.append(max(.2, statistics.median(samples) if samples else defaults[phase]))
         self.value = {'source_bytes': self.size, 'executor': executor, 'compressed': compressed,
                       'sample_count': len(histories), 'started': time.time(), 'state': 'running', 'active': True,
                       'stages': [{'phase': phase, 'state': 'pending', 'elapsed_seconds': 0,

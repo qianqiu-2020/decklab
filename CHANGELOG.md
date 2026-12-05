@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [1.19.129] - 2026-12-05
+
+### Fixed
+
+- 普通刷机可预览带确认提示的固件包和系统包。设备检查完成后显示实际写入范围，确认后才开始刷写。
+
 ## [1.19.128] - 2026-12-05
 
 ### Changed
@@ -640,6 +646,7 @@
   while preserving horizontal scrolling for long lines.
 
 [Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.123...HEAD
+[1.19.129]: https://github.com/qianqiu-2020/decklab/compare/v1.19.128...v1.19.129
 [1.19.128]: https://github.com/qianqiu-2020/decklab/compare/v1.19.127...v1.19.128
 [1.19.127]: https://github.com/qianqiu-2020/decklab/compare/v1.19.126...v1.19.127
 [1.19.126]: https://github.com/qianqiu-2020/decklab/compare/v1.19.125...v1.19.126

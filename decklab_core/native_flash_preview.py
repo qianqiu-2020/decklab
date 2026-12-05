@@ -8,7 +8,7 @@ import time
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _encoded
-from .flash_progress import PreviewProgress
+from .flash_progress import PHASES, SEALING_PREVIEW, PreviewProgress
 from .flash_runner import public_plan
 from .flash_store import AUDIT_EVENTS, encode_document, validate_request
 from .native_flash_prepare import adopt_prepared_loader
@@ -122,6 +122,7 @@ class Preview:
             recent = self.owner.query(actor=self.actor, flash_history=True, limit=20)['tasks']
             timing = PreviewProgress(self, self.task_id, source, self.binding.endpoint,
                                      source['name'].lower().endswith(('.gz', '.tgz', '.zip')),
+                                     phases=PHASES + (SEALING_PREVIEW,),
                                      records=[row.get('flash', {}) for row in recent if row['state'] == 'completed'])
             record = self.actions._make_plan(self.binding, self.executor, self.intent, self.actor,
                 self.binding.serial, check, inspection_scope=inspect, on_event=event, put_plan=seal,
@@ -156,6 +157,8 @@ class Preview:
                 self.actions._retain_sources(failure, self.task_id, self.actor, self.binding.serial, claimed)
 
         if timing is not None:
+            if receipt is not None:
+                event({'event': 'phase', 'phase': SEALING_PREVIEW})
             timing.finish(receipt is not None)
         if receipt is not None:
             try:
@@ -163,7 +166,11 @@ class Preview:
             except TaskError as failure:
                 if failure.status not in (400, 409, 413):
                     raise
-                self.call('finish', cleanup=True, cancelled=str(failure) == 'task cancelled', error=str(failure))
+                if timing is not None:
+                    timing.finish(False)
+                cancelled = str(failure) == 'task cancelled'
+                detail = str(failure) if cancelled else '设备检查完成，DeckLab 保存预览失败（%s）' % failure
+                self.call('finish', cleanup=True, cancelled=cancelled, error=detail)
         else:
             self.call('finish', cleanup=stopped, cancelled=cancelled, error=error)
 

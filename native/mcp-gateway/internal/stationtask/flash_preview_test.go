@@ -3,12 +3,55 @@
 package stationtask
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestReadyFullFirmwarePreviewKeepsConfirmationAndCanBeStarted(t *testing.T) {
+	db, req, artifact := flashPreviewFixture(t)
+	ctx := t.Context()
+	var err error
+	if err = db.QueryRowContext(ctx, `SELECT json_set(?,'$.executor_plan.ready',json('true'),
+		'$.executor_plan.confirm_after_prepare',json('true'))`, req.PlanDocument).Scan(&req.PlanDocument); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(req.PlanDocument)))
+	req.Result = json.RawMessage(fmt.Sprintf(`{"ok":true,"requires_prepare":false,"plan":
+		{"id":%q,"plan_id":%q,"digest":%q,"binding_revision":1,"target_id":%q,"target_generation":%q}}`,
+		req.PlanID, req.PlanID, digest, req.TargetID, req.Generation))
+	if _, err = flashPreviewJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE transfer_artifacts SET state='claimed',task_id=? WHERE id=?", req.TaskID, artifact); err != nil {
+		t.Fatal(err)
+	}
+	req.Action = "issue"
+	if _, err = flashPreviewJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+	req.Action, req.Cleanup = "finish", true
+	if _, err = flashPreviewJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+	start := flashPrepareRequest{Action: "execute-accept", TaskID: strings.Repeat("8", 24), Actor: req.Actor,
+		ClientID: req.ClientID, Serial: req.Serial, TargetID: req.TargetID, Generation: req.Generation,
+		BindingRevision: req.BindingRevision, Selector: req.Selector, Proof: req.Proof,
+		RequestID: "confirmed-firmware-preview", InputDigest: req.InputDigest, PlanID: req.PlanID,
+		PlanDigest: digest, Details: json.RawMessage(`{"plan":{"writes":[{"kind":"partition"}]}}`)}
+	if _, err = flashPrepareJournal(ctx, db, start); err != nil {
+		t.Fatal(err)
+	}
+	var state, write string
+	if err = db.QueryRowContext(ctx, `SELECT t.state,json_extract(f.document,'$.write_result')
+		FROM tasks t JOIN flash_details f ON t.id=f.task_id WHERE t.id=?`, start.TaskID).Scan(&state, &write); err != nil ||
+		state != "running" || write != "not-started" {
+		t.Fatalf("write ran during admission: %q %q %v", state, write, err)
+	}
+}
 
 func flashPreviewFixture(t *testing.T) (*sql.Conn, flashPreviewRequest, string) {
 	t.Helper()

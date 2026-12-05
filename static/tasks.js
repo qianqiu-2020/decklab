@@ -44,7 +44,7 @@ const deckLabTasks = (function (browser) {
         'reserving-image-cache': '预留镜像缓存', 'image-download': '接收镜像文件',
         'sealing-image-cache': '计算 SHA-256 并保存镜像', 'image-ready': '镜像已缓存',
         'checking-image-sha256': '校验镜像', 'expanding-image': '解压镜像', 'checking-payloads': '校验包内文件',
-        'reading-payload-metadata': '读取基本信息', 'reclaiming-image-cache': '回收镜像准备缓存',
+        'reading-payload-metadata': '读取基本信息', 'sealing-preview': 'DeckLab 保存预览', 'reclaiming-image-cache': '回收镜像准备缓存',
         'image-preparation-ready': '镜像准备完成',
         'checking-board-control-target': '核对板卡和控制权限', 'preparing-board-controller': '准备控制器',
         'sending-board-control': '交付控制请求', 'board-controller-acknowledged': '收到控制器回执',

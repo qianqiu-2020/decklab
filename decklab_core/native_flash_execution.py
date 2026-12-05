@@ -86,7 +86,7 @@ def start(actions, payload, operation, details, client, input_digest):
     record = operation.record
     plan = record['executor_plan']
     if (record.get('operation') or record.get('selection_task_id') or record['requires_prepare']
-            or plan.get('confirm_after_prepare') is True or plan.get('ready') is False or not plan.get('writes')
+            or plan.get('ready') is False or not plan.get('writes')
             or record['intent']['mode'] == 'partitions' and not record['intent']['selections']):
         raise TaskError('ordinary flashing requires the original ready write preview', 409)
 

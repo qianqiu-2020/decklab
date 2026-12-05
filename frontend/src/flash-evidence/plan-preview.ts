@@ -122,7 +122,7 @@ const deckLabFlashPlanPreview = (function (browser: Window) {
         || !task.flash_targets.some(target => target?.target_id === targetId && target.generation === original)
         || !sameBoard || generation && generation !== original && generation !== prepared
         || !value || value.target_id !== targetId || value.target_generation !== prepared
-        || result.requires_prepare || value.requires_prepare || value.ready === false || value.confirm_after_prepare
+        || result.requires_prepare || value.requires_prepare || value.ready === false
         || !(value.id || value.plan_id) || !Array.isArray(value.writes) || !value.writes.length)
       throw new Error(changed);
     const target = {target_id: targetId, target_generation: prepared, serial};

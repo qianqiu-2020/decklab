@@ -34,7 +34,8 @@ const deckLabFlashProgress = (function (browser: Window) {
   const phaseLabels: Record<string, string> = {
     'checking-upload':'核对上传文件 SHA-256', 'checking-image-sha256':'核对镜像 SHA-256',
     'expanding-image':'解压镜像（压缩包读取）', 'checking-payloads':'核对包内载荷', 'checking-layout':'核对现场布局',
-    'reading-payload-metadata':'读取分区文件系统信息', 'reading-nor':'读取整片 NOR', 'checking-nor-baseline':'检查备份后板上内容是否变化',
+    'reading-payload-metadata':'读取分区文件系统信息', 'sealing-preview':'DeckLab 保存预览',
+    'reading-nor':'读取整片 NOR', 'checking-nor-baseline':'检查备份后板上内容是否变化',
     'checking-image':'核对写入计划与载荷', verifying:'回读校验', 'verifying-nor':'回读整片 NOR 并校验',
     'verifying-system':'回读所选系统盘分区', writing:'整体写入', resetting:'刷写完成，正在复位', 'preparing-loader':'加载临时刷机器',
     prepare:'准备临时刷机器', calibrating:'实测刷写参数', 'awaiting-selection':'等候核对写入范围', 'writing-nor':'写入 NOR',

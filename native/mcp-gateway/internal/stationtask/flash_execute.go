@@ -82,6 +82,13 @@ type flashExecutePlan struct {
 	} `json:"executor_plan"`
 }
 
+// The executor keeps the confirmation flag on a ready full image so it can show
+// the NOR or partition-table warnings. A plan still waiting for a loader is not ready.
+func (p flashExecutePlan) readyForPreview() bool {
+	return (p.ExecutorPlan.Ready == nil || *p.ExecutorPlan.Ready) &&
+		(!p.ExecutorPlan.Review || p.ExecutorPlan.Ready != nil && p.Intent.Mode == "full")
+}
+
 func (d flashExecuteBinding) valid(id string) bool {
 	return d.Marker == flashExecuteMarker && d.Attempt == id && validRegistrySerial(d.Serial) &&
 		taskReceiptID.MatchString(d.TargetID) && taskReceiptID.MatchString(d.Generation) &&
@@ -189,10 +196,22 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding) (fl
 		!desktopDigest.MatchString(plan.BindingDigest) || plan.RequiresPrepare == nil || *plan.RequiresPrepare ||
 		(!d.SelectionWorkspace && plan.SelectionTask != "" || d.SelectionWorkspace &&
 			(plan.SelectionTask != d.Attempt || plan.BindingDigest != d.SelectionBinding)) ||
-		plan.ExecutorPlan.Review || plan.ExecutorPlan.Ready != nil && !*plan.ExecutorPlan.Ready ||
+		!plan.readyForPreview() ||
 		len(plan.ExecutorPlan.Writes) == 0 || !artifactID.MatchString(plan.Intent.Artifact) ||
 		plan.Intent.Firmware != "" && !artifactID.MatchString(plan.Intent.Firmware) {
 		return plan, nil, flashExecuteStale
+	}
+	if plan.ExecutorPlan.Review {
+		var sealedByPreview bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_details f JOIN tasks t ON t.id=f.task_id
+			WHERE t.kind='flash-preview' AND t.state='completed' AND t.actor=?
+			AND json_extract(f.document,'$.native_preview')=? AND json_extract(f.document,'$.plan_id')=?
+			AND json_extract(f.document,'$.plan_digest')=?)`, actor, flashPreviewMarker, d.PlanID, digest).Scan(&sealedByPreview); err != nil {
+			return plan, nil, err
+		}
+		if !sealedByPreview {
+			return plan, nil, flashExecuteStale
+		}
 	}
 	if plan.Intent.Mode != "full" && plan.Intent.Mode != "partitions" ||
 		(plan.Intent.Mode == "partitions") != (len(plan.Intent.Selections) != 0) ||

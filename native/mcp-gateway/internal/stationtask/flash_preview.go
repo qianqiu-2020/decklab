@@ -331,7 +331,7 @@ func insertFlashPreviewPlan(ctx context.Context, tx *sql.Tx, req flashPreviewReq
 		!safeFlashExecuteValue(json.RawMessage(req.PlanDocument)) || json.Unmarshal([]byte(req.PlanDocument), &plan) != nil ||
 		plan.Actor != req.Actor || plan.Serial != d.Serial || plan.TargetID != d.TargetID || plan.Generation != generation ||
 		plan.Revision != d.Revision || !desktopDigest.MatchString(plan.BindingDigest) || plan.RequiresPrepare == nil || *plan.RequiresPrepare ||
-		plan.SelectionTask != "" || plan.ExecutorPlan.Review || plan.ExecutorPlan.Ready != nil && !*plan.ExecutorPlan.Ready ||
+		plan.SelectionTask != "" || !plan.readyForPreview() ||
 		len(plan.ExecutorPlan.Writes) == 0 || plan.Intent.Mode != "full" && plan.Intent.Mode != "partitions" ||
 		plan.Intent.Mode == "partitions" && len(plan.Intent.Selections) == 0 || !artifactID.MatchString(plan.Intent.Artifact) ||
 		plan.Intent.Firmware != "" && !artifactID.MatchString(plan.Intent.Firmware) || !validFlashPreviewWorkspace(plan.Workspace) ||
