@@ -275,12 +275,18 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `set_log_alias` | 给日志文件或单次启动设置或清除别名 |
 | `manage_terminal_input` | 接管终端输入、交还给原操作者或释放，使用网页的同一份控制记录 |
 | `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
+| `get_device_preferences` / `change_device_preferences` | 查询、预览和保存板卡标签及端口探测偏好。使用同一份包含连接状态的版本号，适合提交少量变更 |
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本 |
 | `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，设置本地控制器编号 |
 | `scan_home_assistant_slots` / `save_home_assistant_slots` | 使用工位已保存的凭据查询网络控制槽位，提交已核对的接线更改 |
 | `identify_board_at_control_slot` | 使用已核对的槽位让待识别板卡进入下载模式，按原任务查询 USB 和串口核对结果 |
+| `list_local_test_cases` | 读取内置和自定义 Shell 用例，指定设备时查询该设备当前可用的测试连接 |
+| `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
+| `run_local_test_case` | 在指定连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。更新现有自定义用例需要提供其编号和当前版本 |
 | `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
+
+用例库网页和 MCP 共用定义和任务记录。先用 `list_local_test_cases` 查看定义，再从 `list_devices` 取目标设备的 `connection_id`。运行自定义用例需要传 `case_revision`，并且只填写 `rounds` 或 `seconds` 之一。通过 `get_task(request_id=原编号)` 取原任务，跟踪进度、轮次和回执。Shell 用例在指定板卡上以 root 执行。
 
 单机默认仍可直接使用；平台或 Agent 需要跨连接执行占用时，先查询能力，再申请板级占用。
 占用只约束当前 collector，不能代替云平台的业务设备申请。到期、撤销或 collector 重启后进入恢复，

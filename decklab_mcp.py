@@ -31,7 +31,9 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
                          'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
-                         'delete_fastboot_sequence', 'run_fastboot_sequence', 'read_board_eeprom', 'save_board_eeprom'})
+                         'delete_fastboot_sequence', 'run_fastboot_sequence', 'read_board_eeprom', 'save_board_eeprom',
+                         'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
+                         'get_device_preferences', 'change_device_preferences'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -510,6 +512,39 @@ class Adapter:
             return client.submit_task('board-test', request_id, source='titanx', case=case_id,
                                       rounds=rounds, connection_id=client.connection_id)
 
+    def local_test_cases(self, device='', token=None):
+        client = self.client(token, device or None)
+        library = client.request('/api/board-test-cases')
+        if device:
+            hardware = client.get('/api/hardware', test_cases=1)
+            library.update({name: hardware[name] for name in
+                            ('test_cases', 'test_cases_reason', 'test_case_connection') if name in hardware})
+        return library
+
+    def save_local_test_case(self, name, commands, timeout, case_id=None, revision=None, token=None):
+        fields = {'name': name, 'commands': commands, 'timeout': timeout}
+        if case_id is not None or revision is not None:
+            fields.update(id=case_id, revision=revision)
+        return self.client(token).request('/api/board-test-cases', payload=fields)
+
+    def delete_local_test_case(self, case_id, revision, token=None):
+        return self.client(token).request('/api/board-test-cases',
+                                          payload={'action': 'delete', 'id': case_id, 'revision': revision})
+
+    def run_local_test_case(self, device, connection_id, case_id, request_id, case_revision=None,
+                            rounds=None, seconds=None, token=None):
+        if not connection_id:
+            raise ClientError('Use the selected connection_id from list_devices')
+        validate_request_id(request_id)
+        client = self.client(token, device, connection_id, writing=True)
+        if not client.serial:
+            raise ClientError('Local test cases require an identified board')
+        fields = {'case': case_id, 'connection_id': client.connection_id}
+        fields.update({name: value for name, value in
+                       (('case_revision', case_revision), ('rounds', rounds), ('seconds', seconds)) if value is not None})
+        with self.writing(client):
+            return client.submit_task('board-test', request_id, **fields)
+
     def start_task(self, device, kind, connection_id='', token=None, request_id='', wiring_revision=None):
         if kind not in MCP_TASK_KINDS:
             raise ClientError('Unsupported task kind; hardware control must be explicitly enabled by the administrator')
@@ -941,6 +976,16 @@ class Adapter:
         route = '/api/usb-topology' if view == 'topology' else '/api/usb-throughput'
         return self.client(token).request(route)
 
+    def device_preferences(self, token=None):
+        return self.client(token).request('/api/device-preferences')
+
+    def change_device_preferences(self, action, revision, configuration, token=None):
+        if action not in ('preview', 'save'):
+            raise ClientError('Choose preview or save for device preferences')
+        return self.client(token).request('/api/device-preferences',
+                                          payload={'action': action, 'revision': revision,
+                                                   'configuration': configuration})
+
     def activity(self, device, session_offset=0, event_offset=0, limit=20, token=None):
         bounded(session_offset, 0, 2 ** 31 - 1, 'session_offset')
         bounded(event_offset, 0, 2 ** 31 - 1, 'event_offset')
@@ -1228,6 +1273,32 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         Query get_task with the same request_id after a lost reply. Edge claims the board for the job."""
         return call(ctx, adapter.run_team_case, device=device, connection_id=connection_id,
                     case_id=case_id, request_id=request_id, rounds=rounds)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_local_test_cases(ctx: Context, device: str = '') -> dict[str, Any]:
+        """List the station's built-in and saved Shell cases with their definitions and revisions. Supply a device to check which built-in cases its current test connection supports."""
+        return owner_call(ctx, adapter.local_test_cases, device=device)
+
+    @server.tool(annotations=write, structured_output=True)
+    def save_local_test_case(name: str, commands: list[dict[str, str]], timeout: int, ctx: Context,
+                             case_id: str | None = None, revision: int | None = None) -> dict[str, Any]:
+        """Save a Shell case. Each entry contains command and optional literal UART text in expected. Timeout is per round in seconds. Supply the case ID and current revision when editing. Saving does not run the case."""
+        return owner_call(ctx, adapter.save_local_test_case, name=name, commands=commands, timeout=timeout,
+                          case_id=case_id, revision=revision)
+
+    @server.tool(annotations=write, structured_output=True)
+    def delete_local_test_case(case_id: str, revision: int, ctx: Context) -> dict[str, Any]:
+        """Delete a saved Shell case at the given revision. Existing run records remain available."""
+        return owner_call(ctx, adapter.delete_local_test_case, case_id=case_id, revision=revision)
+
+    @server.tool(annotations=write, structured_output=True)
+    def run_local_test_case(device: str, connection_id: str, case_id: str, request_id: str,
+                            ctx: Context, case_revision: int | None = None, rounds: int | None = None,
+                            seconds: int | None = None) -> dict[str, Any]:
+        """Run a saved Shell or built-in case on the selected board. Shell cases run as root, and built-in cases can suspend or reboot the board. Specify exactly one of rounds or seconds and the revision for saved Shell cases. Follow the original request with get_task."""
+        return owner_call(ctx, adapter.run_local_test_case, device=device, connection_id=connection_id,
+                          case_id=case_id, request_id=request_id, case_revision=case_revision,
+                          rounds=rounds, seconds=seconds)
 
     @server.tool(annotations=write, structured_output=True)
     def start_task(device: str, kind: StationTaskKind, ctx: Context,
@@ -1520,6 +1591,18 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_usb_diagnostics(view: Literal['topology', 'throughput'], ctx: Context) -> dict[str, Any]:
         """Owner only. Read the collector's physical wiring and USB buses, or sample one second of USB traffic. Join rates by path and enumeration instance. Topology may verify already available ADB bindings."""
         return owner_call(ctx, adapter.usb_diagnostics, view=view)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_device_preferences(ctx: Context) -> dict[str, Any]:
+        """Read station board labels and pending UART port preferences with their configuration revision and connection proofs."""
+        return owner_call(ctx, adapter.device_preferences)
+
+    @server.tool(annotations=write, structured_output=True)
+    def change_device_preferences(action: Literal['preview', 'save'], revision: str,
+                                  configuration: dict[str, Any], ctx: Context) -> dict[str, Any]:
+        """Preview or save a patch from get_device_preferences. Provide version=1, boards keyed by serial and ports keyed by attachment. The revision also covers the observed connections. Omitted entries are preserved."""
+        return owner_call(ctx, adapter.change_device_preferences, action=action,
+                          revision=revision, configuration=configuration)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_control_slots(ctx: Context, serial: str = '') -> dict[str, Any]:

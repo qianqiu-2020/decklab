@@ -757,6 +757,117 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
 
+    def test_local_cases_share_definitions_and_run_receipts_with_web(self):
+        from decklab_core.models import Board
+
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            record = fixture.manager.store.bind({'serial': 'CASE-FIXTURE', 'identity_status': 'confirmed',
+                                                 'serial_source': 'device-tree'}, device.by_path, device.dev)
+            board = Board(record)
+            fixture.manager.boards[board.serial] = board
+            board.attach(device)
+            grant, _ = fixture.grant_store.issue('all')
+            route = '/api/board-test-cases'
+
+            def tool(tool_name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': tool_name, 'arguments': arguments})
+
+            def success(tool_name, **arguments):
+                reply = tool(tool_name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def failure(reply, message):
+                self.assertTrue(reply.get('error') or reply['result'].get('isError'), reply)
+                self.assertIn(message, json.dumps(reply, ensure_ascii=False))
+
+            draft = {'name': 'Fixture case', 'commands': [{'command': 'printf ready', 'expected': 'ready'}],
+                     'timeout': 5}
+            code, saved = api_request(fixture.url, route, fixture.owner_token, payload=draft)
+            self.assertEqual(code, 200, saved)
+            original = saved['case']
+            self.assertIn(original, success('list_local_test_cases')['cases'])
+            self.assertIn('error', tool('list_local_test_cases', token=grant))
+            self.assertIn('error', tool('save_local_test_case', token=grant, **draft))
+            updated = success('save_local_test_case', **{**draft, 'name': 'Updated fixture case'},
+                              case_id=original['id'], revision=original['revision'])['case']
+            self.assertIn(updated, api_request(fixture.url, route, fixture.owner_token)[1]['cases'])
+            failure(tool('delete_local_test_case', case_id=original['id'], revision=original['revision']), '409')
+
+            run = {'device': device.key, 'connection_id': device.connection_id, 'case_id': updated['id'],
+                   'case_revision': updated['revision'], 'request_id': 'test-local-case-run-01', 'rounds': 2}
+            wiring = {'usb_port': '1-2', 'uart': device.dev, 'cases': ['rtc-wake']}
+
+            def observe_case(operation, context):
+                context.check()
+                return {'case': operation.case, 'case_revision': operation.custom['revision'],
+                        'completed_rounds': operation.rounds}
+
+            with mock.patch('decklab_core.board_cases.platform_tools.adb_executable', return_value='fixture-adb'), \
+                    mock.patch('decklab_core.board_cases.resolve_connection', return_value=wiring), \
+                    mock.patch('decklab_core.board_cases.BoardCase.run', autospec=True, side_effect=observe_case) as execute:
+                availability = success('list_local_test_cases', device=device.key)
+                self.assertEqual(availability['test_cases'], ['rtc-wake'])
+                self.assertEqual(availability['test_case_connection']['usb_port'], '1-2')
+                self.assertIn('error', tool('run_local_test_case', token=grant, **run))
+                failure(tool('run_local_test_case', **dict(run, connection_id='stale-connection')), 'changed')
+                failure(tool('run_local_test_case', **dict(run, case_revision=original['revision'])), '409')
+                execute.assert_not_called()
+                task_id = success('run_local_test_case', **run)['task']['id']
+                self.assertEqual(success('run_local_test_case', **run)['task']['id'], task_id)
+                for _ in range(100):
+                    code, response = api_request(fixture.url, '/api/task?id=' + task_id, fixture.owner_token)
+                    self.assertEqual(code, 200, response)
+                    task = response['task']
+                    if task['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.assertEqual(task['state'], 'completed', task)
+                self.assertEqual(task['result']['case_revision'], updated['revision'])
+                self.assertEqual(task['result']['completed_rounds'], 2)
+                execute.assert_called_once()
+
+            result = success('delete_local_test_case', case_id=updated['id'], revision=updated['revision'])
+            self.assertEqual(result['deleted']['id'], updated['id'])
+            self.assertNotIn(updated, api_request(fixture.url, route, fixture.owner_token)[1]['cases'])
+            self.assertEqual(success('get_task', task_id=task_id)['task']['id'], task_id)
+
+    def test_device_preferences_share_preview_and_revision_with_web(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            grant, _ = fixture.grant_store.issue('all')
+            route = '/api/device-preferences'
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            status, before = api_request(fixture.url, route, fixture.owner_token)
+            self.assertEqual(status, 200, before)
+            self.assertEqual(success('get_device_preferences'), before)
+            self.assertIn('error', tool('get_device_preferences', token=grant))
+            port = fixture.device.by_path
+            patch = {'revision': before['revision'],
+                     'configuration': {'version': 1, 'ports': {port: {'label': 'pico-serial-fixture'}}}}
+            preview = success('change_device_preferences', action='preview', **patch)
+            self.assertTrue(preview['preview'])
+            self.assertEqual(api_request(fixture.url, route, fixture.owner_token)[1], before)
+            self.assertIn('error', tool('change_device_preferences', token=grant, action='save', **patch))
+            saved = success('change_device_preferences', action='save', **patch)
+            _, readback = api_request(fixture.url, route, fixture.owner_token)
+            self.assertEqual(readback['revision'], saved['revision'])
+            self.assertEqual(readback['configuration'], preview['configuration'])
+            self.assertEqual(fixture.device.label, 'pico-serial-fixture')
+            stale = tool('change_device_preferences', action='save', **patch)
+            self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
+            self.assertIn('409', json.dumps(stale))
+            fixture.send.assert_not_called()
+            fixture.probe.assert_not_called()
+
     @staticmethod
     def native_flash_station():
         from decklab_core.collector_runtime import station_lock, station_registry

@@ -1,5 +1,6 @@
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
+  ['board-tests.js', ['board-tests/local-definition.js']],
   ['device-card.js', ['device-card/order.js']],
   ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
   ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js', 'desktop-ui/connection.js']],
@@ -25,14 +26,18 @@ const fleetDashboard = 'fleet-dashboard.js';
 
 export function bundleAssets(emitted) {
   const bundles = new Map();
+  const remaining = new Set(emitted.keys());
+  remaining.delete(fleetDashboard);
   for (const file of [...emitted.keys()].filter(file => !file.includes('/') && file !== fleetDashboard).sort()) {
     const modules = [file, ...(companionModules.get(file) || [])];
     const contents = modules.map(name => {
       if (!emitted.has(name)) throw new Error('Missing TypeScript output: ' + name);
+      if (!remaining.delete(name)) throw new Error('Multiple browser assets include: ' + name);
       return emitted.get(name);
     });
     bundles.set(file, banner + contents.join('\n'));
   }
+  if (remaining.size) throw new Error('TypeScript output has no browser asset: ' + [...remaining].sort().join(', '));
   return bundles;
 }
 

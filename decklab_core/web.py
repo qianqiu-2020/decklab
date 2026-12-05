@@ -821,12 +821,14 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             from .board_cases import delete_case, save_case
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
                 return self._json(403, {'error': '用例库仅限主访问身份'})
+            # The adapter's actor belongs to the request envelope.
+            definition = {key: value for key, value in payload.items() if key != 'actor'}
             removing = payload.get('action') == 'delete'
             try:
                 owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
                 if removing:
-                    return self._json(200, {'deleted': delete_case(self.manager.store, payload, registry_owner=owner)})
-                return self._json(200, {'case': save_case(self.manager.store, payload, registry_owner=owner)})
+                    return self._json(200, {'deleted': delete_case(self.manager.store, definition, registry_owner=owner)})
+                return self._json(200, {'case': save_case(self.manager.store, definition, registry_owner=owner)})
             except RegistryOutcomeUnknown:
                 return self._json(503, {'error': '无法确认用例是否删除，请重新打开用例库核对' if removing
                                                 else '无法确认用例是否保存，请重新打开用例库核对'})
