@@ -392,7 +392,8 @@ function harness(options = {}) {
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
-    wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent, bootCompare: sandbox.DeckLabBootCompare, taskOptions, flashCalls };
+    wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent, bootCompare: sandbox.DeckLabBootCompare,
+    tasks: sandbox.DeckLabTasks, taskOptions, flashCalls };
 }
 
 async function drain() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
@@ -5187,11 +5188,22 @@ test('board control task details show controller confirmation independently from
   h.take('/api/devices').resolve({devices: [{key: 'A', serial: 'SN-A', connection_id: 'current', alive: true}]});
   await drain(); h.select('A');
   const task = {id: 'board-reset', kind: 'hardware-reset', actor: 'web', state: 'completed', outcome: 'acknowledged',
-    result: {control: {provider:'home-assistant', controller:'Fixture controller',slot:0,acknowledged:true,observation:'not-checked'}}};
+    result: {control: {provider:'esphome-board', transport:'home-assistant', controller:'Fixture controller',slot:0,
+      acknowledged:true,observation:'not-checked'}}};
   h.take('/api/tasks').resolve({tasks: [task]}); await drain();
   h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
   h.take('/api/task').resolve({task}); await drain();
-  assert.match(h.get('diagnostics-body').textContent, /Home Assistant.*Fixture controller \/ 0.*控制器回执已确认.*板卡响应未核对/);
+  assert.match(h.get('diagnostics-body').textContent, /任务通路Home Assistant（网络）.*Fixture controller \/ 0.*控制器回执已确认.*板卡响应未核对/);
+});
+
+test('task transport uses both board transfer legs and the recorded desktop or terminal route', () => {
+  const route = harness().tasks.taskTransportRoute;
+  assert.equal(route({kind:'file-copy',progress:{source_channel:'adb',destination_channel:'ssh'}}), 'USB ADB → SSH');
+  assert.equal(route({kind:'desktop-input',result:{desktop_route:'rdp-usb'}}), 'RDP（USB）');
+  assert.equal(route({kind:'ssh-command',result:{ssh_receipt:{state:'exited'}}}), 'SSH');
+  assert.equal(route({kind:'flash',outcome:'verified',flash_targets:[{target_id:'USB'}]}), 'USB Fastboot');
+  assert.equal(route({kind:'flash',outcome:'not-issued',flash_targets:[{target_id:'USB'}]}), '');
+  assert.equal(route({kind:'hardware-reset',result:{control:{provider:'esphome-board'}}}), '');
 });
 
 test('external board control details show slot zero and its driver receipt', async () => {

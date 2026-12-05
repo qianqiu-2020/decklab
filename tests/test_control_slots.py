@@ -168,32 +168,36 @@ class ControlSlotsTests(unittest.TestCase):
                                 serial='A', client_id=client))
         self.assertEqual(self.slots.execute({})['serial_bindings'], [])
 
-    def test_fallback_is_opt_in_same_board_same_slot_and_remove_keeps_home_assistant(self):
+    def test_saved_network_wiring_falls_back_without_resaving_either_connection(self):
         self.connect_board()
         self.connect_board('B')
         self.controller()
         self.save(self.scan(), {ONE:'A'})
-        with self.assertRaisesRegex(TaskError, '同一块板卡和同一槽位'):
-            self.slots.execute(self.serial_payload('B', fallback=True))
-        self.slots.execute(self.serial_payload())
-        self.assertIsNone(self.manager.hardware.command('A', 'reset', 'web').fallback)
-        with self.assertRaisesRegex(TaskError, '同一块板卡和同一槽位'):
-            self.slots.execute(self.serial_payload(slot=0, fallback=True))
-        self.slots.execute(self.serial_payload(fallback=True, allow_agent=True))
+        self.slots.execute(self.serial_payload('B', slot=3, fallback=True))
+        self.assertIsNone(self.manager.hardware.command('B', 'reset', 'web').fallback)
+        self.slots.execute(self.serial_payload(slot=0, allow_agent=True))
         route = self.manager.hardware.command('A', 'reset', 'agent')
         self.assertEqual((route.provider, route.fallback.key), ('esphome-board', ONE))
         self.assertTrue(self.slots.execute({})['serial_bindings'][0]['fallback'])
+        controller = self.manager.devices.pop('COM7')
+        transport, outcome, check = Mock(), Mock(), Mock()
+        with patch.object(type(route.fallback), 'run', autospec=True) as run:
+            route.bind(SimpleNamespace(manager=self.manager)).run(check, outcome=outcome, transport=transport)
+        transport.assert_called_once_with('home-assistant')
+        run.assert_called_once_with(route.fallback, check, None, outcome)
+        self.manager.devices['COM7'] = controller
 
+        revision = self.manager.hardware.wiring('A')['revision']
         self.save(self.scan(), {ONE:''})
         self.assertIsNone(self.manager.hardware.command('A', 'reset', 'agent').fallback)
+        self.assertNotEqual(self.manager.hardware.wiring('A')['revision'], revision)
         self.save(self.scan(), {ONE:'A'})
-        self.assertIsNone(self.manager.hardware.command('A', 'reset', 'agent').fallback)
-        self.slots.execute(self.serial_payload(fallback=True))
+        self.assertEqual(self.manager.hardware.command('A', 'reset', 'agent').fallback.key, ONE)
 
         self.manager.boards['A'].connection = None
         self.manager.devices.clear()
         self.slots.execute({'action':'remove-serial', 'serial':'A', 'revision':self.slots.execute({})['revision']})
-        self.assertEqual(self.slots.execute({})['serial_bindings'], [])
+        self.assertEqual([row['serial'] for row in self.slots.execute({})['serial_bindings']], ['B'])
         self.assertEqual(self.manager.hardware.command('A', 'reset', 'agent').key, ONE)
 
     def test_moving_network_slot_requires_exact_previous_binding_and_preserves_serial_route(self):
@@ -213,7 +217,8 @@ class ControlSlotsTests(unittest.TestCase):
         inventory = self.slots.execute({})
         self.assertEqual([(row['key'], row['serial']) for row in inventory['bindings']], [(TWO, 'A')])
         self.assertEqual([(row['serial'], row['slot'], row['fallback']) for row in inventory['serial_bindings']],
-                         [('A', 1, False)])
+                         [('A', 1, True)])
+        self.assertEqual(self.manager.hardware.command('A', 'reset', 'web').fallback.key, TWO)
 
     def test_slot_zero_attaches_both_home_assistant_power_fallbacks(self):
         self.connect_board()
@@ -223,7 +228,7 @@ class ControlSlotsTests(unittest.TestCase):
                                  'power-off': 'button.controllera_board_0_power_off'})
         self.inventory.return_value = {'controllerA/0': zero}
         self.save(self.scan(), {'controllerA/0':'A'})
-        self.slots.execute(self.serial_payload(slot=0, fallback=True, allow_agent=True))
+        self.slots.execute(self.serial_payload(slot=0, allow_agent=True))
         saved = self.manager.hardware.document['home_assistant'][URL]['slots']['controllerA/0']
         self.assertEqual(set(saved['entities']), {'reset', 'enter-download'})
         for action in ('power-on', 'power-off'):
@@ -245,7 +250,7 @@ class ControlSlotsTests(unittest.TestCase):
         owner = Mock(supports_board=True)
         self.manager.tasks = SimpleNamespace(registry_owner=owner)
         owner.commit_control_wiring.side_effect = TaskError('durable hold', 423)
-        request = self.serial_payload(fallback=True)
+        request = self.serial_payload()
         with self.assertRaisesRegex(TaskError, 'durable hold'):
             self.slots.execute(request)
         self.assertEqual(self.settings.snapshot()['revision'], request['revision'])

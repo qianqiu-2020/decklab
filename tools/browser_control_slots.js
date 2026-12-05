@@ -57,8 +57,8 @@ const server = http.createServer(async (req, res) => {
   if (usbOnly) {
     usbRequests.push(op);
     if (op.action === 'save-serial') {
-      const {serial, controller_key, slot, allow_agent, fallback} = op;
-      usbBindings.set(serial, {serial, controller_key, slot, allow_agent, fallback});
+      const {serial, controller_key, slot, allow_agent} = op;
+      usbBindings.set(serial, {serial, controller_key, slot, allow_agent});
     }
     if (op.action === 'remove-serial') usbBindings.delete(op.serial);
     if (op.action === 'number-serial') usbController.number = op.number;
@@ -163,22 +163,21 @@ async function test() {
       await evaluate(save + '.click()');
       await wait(closed);
       const serialSave = {action:'save-serial', revision:'v1', controller_key:usbController.key,
-        connection_id:usbController.connection_id, serial:'A', slot:0, allow_agent:true, fallback:false};
+        connection_id:usbController.connection_id, serial:'A', slot:0, allow_agent:true};
       assert.deepEqual(usbRequests, [{action:'list', serial:''}, serialSave]);
 
       usbNetworkAvailable = true;
       await evaluate('DeckLabControlSlots.open("A")');
-      assert.equal(await evaluate(select('fallback') + '.checked'), false);
+      assert.match(await evaluate(select('fallback') + '.textContent'), /已保存的 Home Assistant 接线/);
       await choose('#wiring-local-slot','1');
-      assert.equal(await evaluate(select('fallback')), null);
+      assert.match(await evaluate(select('fallback') + '.textContent'), /已保存的 Home Assistant 接线/);
       await choose('#wiring-local-slot','0');
-      await evaluate(select('fallback') + '.click()');
       await evaluate(save + '.click()');
       await wait(closed);
-      assert.deepEqual(usbRequests.slice(2), [{action:'list', serial:'A'}, {...serialSave, fallback:true}]);
+      assert.deepEqual(usbRequests.slice(2), [{action:'list', serial:'A'}, serialSave]);
 
       await evaluate('DeckLabControlSlots.open("A")');
-      assert.equal(await evaluate(select('fallback') + '.checked'), true);
+      assert.match(await evaluate(select('fallback') + '.textContent'), /已保存的 Home Assistant 接线/);
       await evaluate('document.querySelector(".wiring-local .ft-actions button").click()');
       await wait(closed);
       assert.deepEqual(usbRequests.slice(4), [{action:'list', serial:'A'}, {action:'remove-serial', revision:'v1', serial:'A'}]);
@@ -204,7 +203,7 @@ async function test() {
       await evaluate(save + '.click()');
       await wait(closed);
       assert.deepEqual(usbRequests.at(-1), {...serialSave, allow_agent:false});
-      console.log('Chromium passed USB-only wiring, zero-based slots, mobile layout and explicit HA fallback');
+      console.log('Chromium passed USB-only wiring, zero-based slots, mobile layout and existing HA wiring');
       return;
     }
     await command('Emulation.setDeviceMetricsOverride', {width:1440,height:900,deviceScaleFactor:1,mobile:false});

@@ -66,6 +66,36 @@ const deckLabTasks = (function (browser) {
             .map(channel => lookup(labels, channel)).filter(Boolean)
             .map(label => global.DeckLabI18n?.translate(label) || label).join(' → ');
     }
+    function controlTransportLabel(control) {
+        if (control?.transport === 'serial')
+            return 'USB 串口';
+        if (control?.transport === 'home-assistant' || control?.provider === 'home-assistant')
+            return 'Home Assistant（网络）';
+        return lookup({ 'serial-relay': '串口（Modbus）', bmc: 'BMC（网络）', redfish: 'Redfish（网络）' }, control?.provider);
+    }
+    function taskTransportRoute(task) {
+        const result = task.result || {};
+        const control = controlTransportLabel(result.control || { provider: result.provider });
+        if (control)
+            return control;
+        const transfer = fileTransferRoute(result) || fileTransferRoute(task.progress || {});
+        if (transfer)
+            return transfer;
+        const desktop = lookup({ 'rdp-usb': 'RDP（USB）', 'rdp-network': 'RDP（网络）',
+            'vnc-usb': 'WayVNC（USB）', 'vnc-network': 'VNC（网络）', helper: '桌面辅助程序' }, result.desktop_route);
+        if (desktop)
+            return desktop;
+        if (result.adb_receipt || (result.sid && task.kind === 'adb-connect'))
+            return 'USB ADB';
+        if (result.ssh_receipt || (result.sid && task.kind === 'ssh-connect'))
+            return 'SSH';
+        if (result.serial_receipt)
+            return '串口';
+        if (task.flash_targets?.length && ['issued', 'acknowledged', 'observed', 'verified'].includes(task.outcome || '')
+            && ['flash', 'ram-boot', 'flash-inspect', 'flash-preview'].includes(task.kind))
+            return 'USB Fastboot';
+        return '';
+    }
     function adbRecoverable(task, ctx) {
         return !!(task?.kind === 'adb-connect' && task.state === 'failed' && !!ctx?.serial
             && task.targets?.some(function (target) { return target.serial === ctx.serial && target.connection_id === ctx.connectionId; })
@@ -283,7 +313,7 @@ const deckLabTasks = (function (browser) {
             const title = (transferName || lookup(names, task.kind) || task.kind) + ' · ' + (lookup(states, task.state) || task.state);
             const reported = task.progress || {};
             const result = task.result || {};
-            const route = transferName && (fileTransferRoute(result) || fileTransferRoute(reported));
+            const route = taskTransportRoute(task);
             const detail = task.actor + ' · ' + options.age(task.created)
                 + (route ? ' · ' + route : '') + (task.cancel_requested ? ' · 已请求取消' : '');
             const output = task.error || (result.artifact ? result.artifact.name + ' · ' + result.artifact.size + ' B'
@@ -558,6 +588,7 @@ const deckLabTasks = (function (browser) {
     }
     const taskModule = { create: create, createClient: createClient, createAdb: createAdb, errorMessage: errorMessage,
         phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
+        controlTransportLabel, taskTransportRoute,
         fileTransferName: fileTransferName, stateLabel: (state) => lookup(states, state), isActive: active };
     global.DeckLabTasks = taskModule;
     return taskModule;

@@ -33,10 +33,14 @@ const deckLabBoardControl = (function (browser: Window) {
     notice?(message: string, view: View | null, taskId: string): void;
     openTaskDetails?(view: View | null, id: string): void;
   }
+  interface ControlReceipt {
+    control_result?: string;
+    control?: {provider?: string; transport?: string};
+  }
   interface Client {
     request(url: string): Promise<Hardware>;
     start(payload: {key: string; serial?: string; connection_id?: string; kind: string; actor: 'web'; request_id: string; wiring_revision: string},
-      update: (task: {id: string}) => void): Promise<{control_result?: string}>;
+      update: (task: {id: string; result?: ControlReceipt}) => void): Promise<ControlReceipt>;
   }
   interface FormActions {
     close(selection: Selection): void;
@@ -45,7 +49,8 @@ const deckLabBoardControl = (function (browser: Window) {
     submit(selection: Selection, action: Action): void;
   }
   const global = browser as Window & {
-    DeckLabTasks: {createClient(fetch: typeof browser.fetch): Client};
+    DeckLabTasks: {createClient(fetch: typeof browser.fetch): Client;
+      controlTransportLabel(control?: ControlReceipt['control']): string};
     DeckLabControlSlots: {open(serial?: string, pending?: {key: string; connection_id: string} | null,
       details?: ((id: string) => void) | null, targetPort?: string): void};
   };
@@ -175,13 +180,20 @@ const deckLabBoardControl = (function (browser: Window) {
           kind:'hardware-' + action, actor:'web', request_id:requestId, wiring_revision:capability.wiring?.revision || ''}, task => {
           selection.taskId = task.id;
           if (current(capability)) options.onTask?.();
+          const label = global.DeckLabTasks.controlTransportLabel(task.result?.control);
+          const status = label && label + ' · 正在执行…';
+          if (status && status !== selection.status && present(selection)) {
+            selection.status = status;
+            draw(selection);
+          }
         });
         if (!present(selection)) return;
         close();
         let message = '操作已完成。';
         if (receipt.control_result === 'acknowledged') message = '控制请求已确认，请查看终端启动输出。';
         if (receipt.control_result === 'written') message = '串口命令已写入，尚未收到控制器确认。';
-        options.notice?.(message, options.getView(), selection.taskId);
+        const label = global.DeckLabTasks.controlTransportLabel(receipt.control);
+        options.notice?.(label ? label + ' · ' + message : message, options.getView(), selection.taskId);
       } catch (error) {
         if (!present(selection)) return;
         const failure = error as {submissionUnknown?: boolean; message?: string} | null;

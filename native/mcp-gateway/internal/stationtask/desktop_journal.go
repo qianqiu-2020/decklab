@@ -1,6 +1,7 @@
 package stationtask
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -211,12 +212,12 @@ func decodeDesktopResult(raw json.RawMessage, complete bool) (map[string]json.Ra
 		return nil, nil
 	}
 	var result map[string]json.RawMessage
-	if len(raw) > 1024 || json.Unmarshal(raw, &result) != nil || len(result) < 2 || len(result) > 4 {
+	if len(raw) > 1024 || json.Unmarshal(raw, &result) != nil || len(result) < 2 || len(result) > 5 {
 		return nil, invalid
 	}
 	for key := range result {
 		switch key {
-		case "session_id", "action", "input_result", "application_result":
+		case "session_id", "action", "input_result", "application_result", "desktop_route":
 		default:
 			return nil, invalid
 		}
@@ -231,10 +232,23 @@ func decodeDesktopResult(raw json.RawMessage, complete bool) (map[string]json.Ra
 	default:
 		return nil, invalid
 	}
-	if len(result) == 2 && !complete {
+	fields := len(result)
+	if value, exists := result["desktop_route"]; exists {
+		var route string
+		if json.Unmarshal(value, &route) != nil {
+			return nil, invalid
+		}
+		switch route {
+		case "rdp-usb", "rdp-network", "vnc-usb", "vnc-network", "helper":
+		default:
+			return nil, invalid
+		}
+		fields--
+	}
+	if fields == 2 && !complete {
 		return result, nil
 	}
-	if len(result) != 4 || json.Unmarshal(result["input_result"], &input) != nil || input != "sent" ||
+	if fields != 4 || json.Unmarshal(result["input_result"], &input) != nil || input != "sent" ||
 		json.Unmarshal(result["application_result"], &application) != nil || application != "observe-screen" {
 		return nil, invalid
 	}
@@ -330,6 +344,9 @@ func changeDesktopTask(ctx context.Context, db *sql.Conn, req desktopTransition,
 			}
 		} else if row.State != "queued" && row.State != "running" {
 			return false, nil
+		}
+		if route := previous["desktop_route"]; value != nil && route != nil && !bytes.Equal(route, value["desktop_route"]) {
+			return false, &QueueFailure{409, "desktop task transport changed"}
 		}
 		if value == nil {
 			value = previous

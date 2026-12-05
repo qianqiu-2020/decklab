@@ -64,6 +64,7 @@ func TestDesktopTransitionRejectsSensitiveResult(t *testing.T) {
 		`{"session_id":"desktop-abc","action":"key","keys":["unnecessary"]}`,
 		`{"session_id":"desktop-abc","action":"click","password":"private"}`,
 		`{"session_id":"desktop-abc","action":"secret","application_result":{"output":"private"}}`,
+		`{"session_id":"desktop-abc","action":"click","desktop_route":"server address"}`,
 	} {
 		_, err := validateDesktopTransition(desktopTransition{TaskID: testRegistryTask, Event: "update", Result: json.RawMessage(invalid)})
 		var failure *QueueFailure
@@ -73,6 +74,10 @@ func TestDesktopTransitionRejectsSensitiveResult(t *testing.T) {
 	}
 	if got := desktopRecordedError("provider error containing private input", false); got != "desktop input failed" {
 		t.Fatalf("provider error entered the persistent task receipt: %q", got)
+	}
+	receipt, err := decodeDesktopResult(json.RawMessage(`{"session_id":"desktop-abc","action":"click","desktop_route":"rdp-usb","input_result":"sent","application_result":"observe-screen"}`), true)
+	if err != nil || string(receipt["desktop_route"]) != `"rdp-usb"` {
+		t.Fatalf("valid desktop route was not retained: %v, %v", receipt, err)
 	}
 }
 

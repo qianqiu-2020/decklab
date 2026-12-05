@@ -221,7 +221,8 @@ const deckLabDiagnostics = (function (global) {
             const sections = [], section = addTo(sections);
             const { phaseLabel } = tasks;
             section('任务详情', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
-                ['发起者', t.actor], ['状态', known(taskStates, t.state)], ['执行结果', known(outcomes, t.outcome)],
+                ['发起者', t.actor], ['任务通路', tasks.taskTransportRoute(t)],
+                ['状态', known(taskStates, t.state)], ['执行结果', known(outcomes, t.outcome)],
                 ['阶段', translate(phaseLabel(p.phase) || p.phase || '')], ['进度', p.total && p.total > 0 ? p.done + ' / ' + p.total : ''],
                 ['提交时间', time(t.created)], ['最后更新', time(t.updated)],
                 ['取消请求', t.cancel_requested ? translate('已请求取消') : ''],
@@ -262,7 +263,9 @@ const deckLabDiagnostics = (function (global) {
                 const control = result.control || {};
                 const controller = control.controller || control.driver;
                 const acknowledged = control.acknowledged || result.control_result === 'acknowledged';
-                section('控制与板卡证据', [['控制方式', known({ command: '外部程序', external: '外部程序', bmc: 'BMC', 'home-assistant': 'Home Assistant' }, control.provider || result.provider)],
+                const provider = control.provider || result.provider;
+                section('控制与板卡证据', [['控制方式', known({ command: '外部程序', external: '外部程序', bmc: 'BMC',
+                            'home-assistant': 'Home Assistant', 'esphome-board': 'ESPHome' }, provider)],
                     ['控制器槽位', controller && control.slot != null ? controller + ' / ' + control.slot : ''],
                     ['控制器回执', acknowledged
                             ? [translate('已确认'), control.driver_receipt_id || result.driver_receipt_id].filter(Boolean).join(' · ') : ''],

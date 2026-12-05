@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from .ha_slots import add_slots
+from .ha_slots import active_slot_for_serial, add_slots
 from .profiles import _unique_object
 from .external_control import validate_external_routes
 from .serial_relay import reserved_ports, validate_routes
@@ -261,7 +261,11 @@ class HardwareBook:
         if serial in self.serial_controller_routes:
             from hashlib import sha256
             controller = self.serial_controller_routes[serial]
-            binding = json.dumps(self.document['boards'][serial]['control'], sort_keys=True).encode()
+            binding = self.document['boards'][serial]['control']
+            network = active_slot_for_serial(self.document.get('home_assistant', {}), serial)
+            if network is not None:
+                binding = [binding, network]
+            binding = json.dumps(binding, sort_keys=True).encode()
             return {'name': 'USB 串口控制器', 'number': controller.slot, 'revision': sha256(binding).hexdigest()}
         for url, cfg in self.document.get('home_assistant', {}).items():
             for key, row in cfg['slots'].items():

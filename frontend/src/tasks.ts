@@ -5,6 +5,22 @@ const deckLabTasks = (function (browser: Window) {
   interface TaskContext {key: string; serial?: string; connectionId?: string; targetId?: string}
   interface BoardContext extends TaskContext {serial: string}
   interface TransferRoute {channel?: string; source_channel?: string; destination_channel?: string}
+  interface ControlRoute {provider?: string; transport?: string}
+  interface TransportTask {
+    kind: string;
+    outcome?: string;
+    progress?: TransferRoute;
+    flash_targets?: unknown[];
+    result?: TransferRoute & {
+      control?: ControlRoute;
+      provider?: string;
+      serial_receipt?: unknown;
+      adb_receipt?: unknown;
+      ssh_receipt?: unknown;
+      sid?: string;
+      desktop_route?: string;
+    };
+  }
   interface SerialWindow {connection_id: string; start_off: number}
   interface CommandReceipt {
     command?: string;
@@ -43,6 +59,9 @@ const deckLabTasks = (function (browser: Window) {
     adb_receipt?: CommandReceipt;
     ssh_receipt?: CommandReceipt;
     serial_receipt?: CommandReceipt;
+    control?: ControlRoute;
+    provider?: string;
+    desktop_route?: string;
     serial_artifact_id?: string;
     cleanup_confirmed?: boolean;
     recovery_confirmation?: object;
@@ -57,6 +76,7 @@ const deckLabTasks = (function (browser: Window) {
     id: string;
     kind: string;
     state: string;
+    outcome?: string;
     actor?: string;
     request_id?: string;
     created?: number;
@@ -177,6 +197,27 @@ const deckLabTasks = (function (browser: Window) {
     return [record.channel || record.source_channel, record.destination_channel]
       .map(channel => lookup(labels, channel)).filter(Boolean)
       .map(label => global.DeckLabI18n?.translate(label) || label).join(' → ');
+  }
+  function controlTransportLabel(control?: ControlRoute) {
+    if (control?.transport === 'serial') return 'USB 串口';
+    if (control?.transport === 'home-assistant' || control?.provider === 'home-assistant') return 'Home Assistant（网络）';
+    return lookup({'serial-relay':'串口（Modbus）', bmc:'BMC（网络）', redfish:'Redfish（网络）'}, control?.provider);
+  }
+  function taskTransportRoute(task: TransportTask) {
+    const result = task.result || {};
+    const control = controlTransportLabel(result.control || {provider:result.provider});
+    if (control) return control;
+    const transfer = fileTransferRoute(result) || fileTransferRoute(task.progress || {});
+    if (transfer) return transfer;
+    const desktop = lookup({'rdp-usb':'RDP（USB）', 'rdp-network':'RDP（网络）',
+      'vnc-usb':'WayVNC（USB）', 'vnc-network':'VNC（网络）', helper:'桌面辅助程序'}, result.desktop_route);
+    if (desktop) return desktop;
+    if (result.adb_receipt || (result.sid && task.kind === 'adb-connect')) return 'USB ADB';
+    if (result.ssh_receipt || (result.sid && task.kind === 'ssh-connect')) return 'SSH';
+    if (result.serial_receipt) return '串口';
+    if (task.flash_targets?.length && ['issued', 'acknowledged', 'observed', 'verified'].includes(task.outcome || '')
+        && ['flash', 'ram-boot', 'flash-inspect', 'flash-preview'].includes(task.kind)) return 'USB Fastboot';
+    return '';
   }
   function adbRecoverable(task: Task | null | undefined, ctx: TaskContext | null | undefined) {
     return !!(task?.kind === 'adb-connect' && task.state === 'failed' && !!ctx?.serial
@@ -374,7 +415,7 @@ const deckLabTasks = (function (browser: Window) {
       const title = (transferName || lookup(names, task.kind) || task.kind) + ' · ' + (lookup(states, task.state) || task.state);
       const reported = task.progress || {};
       const result = task.result || {};
-      const route = transferName && (fileTransferRoute(result) || fileTransferRoute(reported));
+      const route = taskTransportRoute(task);
       const detail = task.actor + ' · ' + options.age(task.created)
         + (route ? ' · ' + route : '') + (task.cancel_requested ? ' · 已请求取消' : '');
       const output = task.error || (result.artifact ? result.artifact.name + ' · ' + result.artifact.size + ' B'
@@ -668,6 +709,7 @@ const deckLabTasks = (function (browser: Window) {
   }
   const taskModule = { create: create, createClient: createClient, createAdb: createAdb, errorMessage: errorMessage,
     phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
+    controlTransportLabel, taskTransportRoute,
     fileTransferName: fileTransferName, stateLabel: (state?: string) => lookup(states, state), isActive: active };
   global.DeckLabTasks = taskModule;
   return taskModule;

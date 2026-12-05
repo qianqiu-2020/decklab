@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+## [1.19.135] - 2026-12-05
+
+### Changed
+
+- 板控优先走 USB 串口，串口不可用且动作尚未发送时，自动使用该板已保存的 Home Assistant 接线。
+- 控制窗口、后台任务和任务详情显示执行回执记录的通路。板间复制显示两端通路，远程桌面输入记录连接协议和传输方式。
+
 ## [1.19.134] - 2026-12-05
 
 ### Fixed
@@ -683,7 +690,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.134...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.135...HEAD
+[1.19.135]: https://github.com/qianqiu-2020/decklab/compare/v1.19.134...v1.19.135
 [1.19.134]: https://github.com/qianqiu-2020/decklab/compare/v1.19.133...v1.19.134
 [1.19.133]: https://github.com/qianqiu-2020/decklab/compare/v1.19.132...v1.19.133
 [1.19.132]: https://github.com/qianqiu-2020/decklab/compare/v1.19.131...v1.19.132

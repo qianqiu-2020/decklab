@@ -43,7 +43,6 @@
     controller_key: string;
     slot: number;
     allow_agent: boolean;
-    fallback: boolean;
   }
   interface Inventory {
     revision: string;
@@ -60,7 +59,6 @@
     controller: string;
     slot: number | null;
     allowAgent: boolean;
-    fallback: boolean;
     controllerNumber: string;
   }
   interface Scan {
@@ -142,12 +140,11 @@
     const controller = binding?.controller_key || (controllers?.length === 1 ? controllers[0].key : '');
     const number = controllers?.find(item => item.key === controller)?.number;
     return {serial, controller, controllerNumber:number?.toString() || '',
-      slot:binding?.slot ?? null, allowAgent:binding?.allow_agent || false, fallback:binding?.fallback || false};
+      slot:binding?.slot ?? null, allowAgent:binding?.allow_agent || false};
   }
 
   function networkFallback(inventory: Inventory, draft: SerialDraft) {
-    const matches = inventory.bindings.filter(binding => binding.serial === draft.serial && !binding.suspended_on
-      && draft.slot !== null && binding.key.slice(binding.key.lastIndexOf('/') + 1) === String(draft.slot));
+    const matches = inventory.bindings.filter(binding => binding.serial === draft.serial && !binding.suspended_on);
     return matches.length === 1 ? matches[0] : null;
   }
 
@@ -237,7 +234,7 @@
             h('label', {className:'ft-field'}, '串口控制器',
               h('select', {id:'wiring-local-controller', value:draft.controller,
                 disabled:!controllers.length,
-                onChange:(event: SelectChange) => actions.local({controller:event.currentTarget.value, slot:null, fallback:false,
+                onChange:(event: SelectChange) => actions.local({controller:event.currentTarget.value, slot:null,
                   controllerNumber:controllers.find(item => item.key === event.currentTarget.value)?.number?.toString() || ''})},
               h('option', {value:''}, '请选择控制器'),
               draft.controller && !controller ? h('option', {value:draft.controller, disabled:true}, '已绑定的控制器未连接') : null,
@@ -261,7 +258,7 @@
               h('select', {id:'wiring-local-slot', value:draft.slot === null ? '' : String(draft.slot), disabled:!controller,
                 onChange:(event: SelectChange) => {
                   const value = event.currentTarget.value;
-                  actions.local({slot:value === '' ? null : Number(value), fallback:false});
+                  actions.local({slot:value === '' ? null : Number(value)});
                 }},
               h('option', {value:''}, '请选择槽位'),
               !controller && draft.slot !== null ? h('option', {value:String(draft.slot)}, '槽位 ' + draft.slot) : null,
@@ -273,10 +270,8 @@
           !recognizing ? h('div', {className:'wiring-local-options'},
             h('label', null, h('input', {type:'checkbox', checked:draft.allowAgent, disabled:!draft.serial || !controller,
               onChange:event => actions.local({allowAgent:event.currentTarget.checked})}), ' 允许 AI'),
-            fallback && controller ? h('label', null,
-              h('input', {id:'wiring-local-fallback', type:'checkbox', checked:draft.fallback,
-                onChange:event => actions.local({fallback:event.currentTarget.checked})}),
-              ' 确认为同一控制器并启用 Home Assistant 兜底',
+            fallback && controller ? h('p', {id:'wiring-local-fallback', className:'log-note'},
+              h('span', null, '串口不可用时，使用此板已保存的 Home Assistant 接线。'),
               h('small', {className:'log-note', 'data-i18n-ignore':''},
                 [fallbackController?.area, fallbackController?.name || fallback.key, fallback.origin].filter(Boolean).join(' · '))) : null)
             : h('p', {className:'log-note'}, '选择接线槽位，DeckLab 会让板卡进入下载模式，核对刷机 USB 与原串口后读取板号。'),
@@ -599,8 +594,7 @@
         const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
         if (!controller) return;
         payload = {action:'save-serial', revision:inventory.revision, controller_key:controller.key,
-          connection_id:controller.connection_id, serial:draft.serial, slot:draft.slot, allow_agent:draft.allowAgent,
-          fallback:!!networkFallback(inventory, draft) && draft.fallback};
+          connection_id:controller.connection_id, serial:draft.serial, slot:draft.slot, allow_agent:draft.allowAgent};
       }
       sequence++;
       state.busy = true;
@@ -688,8 +682,7 @@
           const draft = localDraft(state.inventory, patch.serial);
           const {controller, controllerNumber} = state.local;
           state.local = controller ? {...draft, controller, controllerNumber,
-            slot:draft.controller === controller ? draft.slot : null,
-            fallback:draft.controller === controller && draft.fallback} : draft;
+            slot:draft.controller === controller ? draft.slot : null} : draft;
         }
         state.status = '';
         draw();

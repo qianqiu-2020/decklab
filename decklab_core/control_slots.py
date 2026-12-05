@@ -176,22 +176,6 @@ class ControlSlots:
         return {device.key: (device, identity) for device, identity in candidates
                 if keys[device.key] == 1 and identities[identity] == 1}
 
-    @staticmethod
-    def _fallback(connections, serial, slot):
-        matches = [{'origin': url, 'key': key} for url, config in connections.items()
-                   for key, row in config['slots'].items()
-                   if row['serial'] == serial and not row.get('suspended_on') and key.endswith('/' + str(slot))]
-        return matches[0] if len(matches) == 1 else None
-
-    @staticmethod
-    def _prune_fallbacks(document, affected):
-        connections = document.get('home_assistant', {})
-        for serial in affected:
-            binding = document.get('boards', {}).get(serial, {}).get('control', {})
-            if binding.get('provider') == esphome_control.PROVIDER and 'fallback' in binding:
-                if binding['fallback'] != ControlSlots._fallback(connections, serial, binding['slot']):
-                    del binding['fallback']
-
     def _number_serial_controller(self, payload, snapshot, document):
         number = payload.get('number')
         key, generation = payload.get('controller_key'), payload.get('connection_id')
@@ -238,10 +222,10 @@ class ControlSlots:
                 if not self._online(serial):
                     raise TaskError('请先连接要绑定的开发板', 409)
                 key, generation = payload.get('controller_key'), payload.get('connection_id')
-                slot, allow_agent, use_fallback = (payload.get(name) for name in ('slot', 'allow_agent', 'fallback'))
+                slot, allow_agent = (payload.get(name) for name in ('slot', 'allow_agent'))
                 if (not isinstance(key, str) or not key or not isinstance(generation, str) or not generation
                         or type(slot) is not int or slot not in esphome_control.SLOTS
-                        or type(allow_agent) is not bool or type(use_fallback) is not bool):
+                        or type(allow_agent) is not bool or type(payload.get('fallback', False)) is not bool):
                     raise TaskError('请选择已核实的串口控制器、槽位和授权')
                 current = self._serial_controllers().get(key)
                 if current is None or current[0].connection_id != generation:
@@ -257,28 +241,24 @@ class ControlSlots:
                 if (old is None and 'control' in board_config
                         or esphome_control.actions(new).keys() & board_config.keys()):
                     raise TaskError('这块板有其他板控配置，请先核对原配置', 409)
-                if use_fallback:
-                    fallback = self._fallback(edited.get('home_assistant', {}), serial, slot)
-                    if fallback is None:
-                        raise TaskError('请为同一块板卡和同一槽位保存 Home Assistant 接线后再启用兜底', 409)
-                    new['fallback'] = fallback
                 board_config['control'] = new
                 edited['boards'][serial] = board_config
             else:
                 del board_config['control']
                 new = None
             changes = [binding for binding in (old, new) if binding is not None]
-            fallback_slots = {(entry['origin'], entry['key']) for binding in changes
-                              if (entry := binding.get('fallback')) is not None}
+            network = ha_slots.active_slot_for_serial(edited.get('home_assistant', {}), serial)
+            network_slot = network[:2] if network is not None else None
             board = self.manager.boards.get(serial)
             board_connection = getattr(board, 'connection', None)
             connections = {generation for device in (controller, board_connection)
                            if (generation := getattr(device, 'connection_id', ''))}
-            if any((origin, key) in fallback_slots or generation in connections
+            if any((origin, key) == network_slot or generation in connections
                    for origin, key, generation in self.onboarding):
                 raise TaskError('所选槽位正在识别新板或等待恢复', 423)
             digests = {_serial_slot_digest(binding) for binding in changes}
-            digests.update(_slot_digest(origin, key) for origin, key in fallback_slots)
+            if network_slot is not None:
+                digests.add(_slot_digest(*network_slot))
             try:
                 with maintenance.operation(serial, exclusive=True) if maintenance else nullcontext():
                     revision = self._apply(edited, snapshot['revision'], native_targets={serial: assigning}
@@ -334,12 +314,11 @@ class ControlSlots:
             for serial, board in sorted(document.get('boards', {}).items()):
                 binding = board.get('control', {})
                 if binding.get('provider') == esphome_control.PROVIDER:
-                    fallback = binding.get('fallback')
                     result['serial_bindings'].append(
                         {'serial': serial, 'controller_key': current_keys.get(binding['controller_identity'],
                                                                               binding['controller_key']),
                          'slot': binding['slot'], 'allow_agent': binding['allow_agent'],
-                         'fallback': bool(fallback and fallback == self._fallback(connections, serial, binding['slot']))})
+                         'fallback': ha_slots.active_slot_for_serial(connections, serial) is not None})
             if handoff_port:
                 matches = [row for row in result['bindings'] if row.get('suspended_on') == handoff_port]
                 if len(matches) == 1:
@@ -476,7 +455,6 @@ class ControlSlots:
             maintenance = maintenance_for(self.manager)
             if affected & self.in_use or maintenance and any(maintenance.holds(sn) for sn in affected):
                 raise TaskError('所选板卡仍被任务占用，请结束后再改接线', 423)
-            self._prune_fallbacks(edited, affected)
             native_targets = {serial: serial in assigned for serial in sorted(affected)} if owner is not None else None
             native_slots = [_slot_digest(origin, key) for origin, key in sorted(touched_slots)] if owner is not None else ()
             revision = self._apply(edited, snapshot['revision'], native_targets=native_targets, native_slots=native_slots)

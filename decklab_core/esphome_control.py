@@ -51,9 +51,8 @@ def actions(config):
                 or not isinstance(fallback['key'], str)
                 or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}/' + str(slot), fallback['key'])):
             raise ValueError('请选择同一个控制器的 Home Assistant 槽位兜底')
-        fallback = (fallback['origin'], fallback['key'])
     supported = ('reset', 'enter-download', *POWER_DURATIONS) if slot == 0 else ('reset', 'enter-download')
-    return {action: SerialControllerAction(key, identity, slot, action, agent, fallback) for action in supported}
+    return {action: SerialControllerAction(key, identity, slot, action, agent) for action in supported}
 
 
 @dataclass(frozen=True)
@@ -63,7 +62,6 @@ class SerialControllerAction:
     slot: int
     action: str
     allow_agent: bool
-    fallback_key: tuple | None = None
     fallback: object = field(default=None, repr=False)
     provider = PROVIDER
     timeout = 35

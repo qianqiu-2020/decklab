@@ -92,11 +92,16 @@ function harness({owner = false} = {}) {
   next.get('b-board-control').click();
   next.get('board-control-enter-download').click();
   assert.match(next.requests[1].body.request_id, /^[a-f0-9]{32}$/);
-  next.requests[1].reply({task: {id: 'download', state: 'running'}}); await drain();
+  next.requests[1].reply({task: {id: 'download', state: 'running', result: {
+    control:{provider:'esphome-board', transport:'home-assistant'},
+  }}}); await drain();
   assert.equal(next.get('board-control-dialog').open, true, 'wait for the controller receipt');
-  next.requests[2].reply({task: {id: 'download', state: 'completed', result: {control_result: 'acknowledged'}}}); await drain();
+  assert.equal(next.get('board-control-status').textContent, 'Home Assistant（网络） · 正在执行…');
+  next.requests[2].reply({task: {id: 'download', state: 'completed', result: {
+    control_result: 'acknowledged', control: {provider:'esphome-board', transport:'home-assistant'},
+  }}}); await drain();
   assert.equal(next.get('board-control-dialog').open, false, 'success closes the dialog');
-  assert.deepEqual(next.notices, ['控制请求已确认，请查看终端启动输出。']);
+  assert.deepEqual(next.notices, ['Home Assistant（网络） · 控制请求已确认，请查看终端启动输出。']);
   assert.deepEqual(next.receipted, [['A', 'download']]);
 
   next.get('b-board-control').click();
@@ -137,9 +142,11 @@ function harness({owner = false} = {}) {
   }
   assert.equal(slots.requests.length, 4, 'each slot only queries its own capabilities');
   slots.get('board-control-reset').click();
-  slots.requests[4].reply({task:{id:'uart-write', state:'completed', result:{control_result:'written'}}});
+  slots.requests[4].reply({task:{id:'uart-write', state:'completed', result:{
+    control_result:'written', control:{provider:'esphome-board', transport:'serial'},
+  }}});
   await drain();
-  assert.deepEqual(slots.notices, ['串口命令已写入，尚未收到控制器确认。']);
+  assert.deepEqual(slots.notices, ['USB 串口 · 串口命令已写入，尚未收到控制器确认。']);
 
   const binding = harness({owner:true});
   binding.control.refresh(binding.ctx);

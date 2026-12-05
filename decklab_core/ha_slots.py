@@ -265,6 +265,13 @@ def controller_token(config, controller):
     return None
 
 
+def active_slot_for_serial(connections, serial):
+    matches = [(url, key, row) for url, config in connections.items()
+               for key, row in config['slots'].items()
+               if row['serial'] == serial and not row.get('suspended_on')]
+    return matches[0] if len(matches) == 1 else None
+
+
 def add_slots(boards, connections):
     from .esphome_control import SerialControllerAction
 
@@ -318,14 +325,13 @@ def add_slots(boards, connections):
                 fallback = SlotAction(url, token, key, action, entity, agent)
                 if primary is None:
                     actions[action] = fallback
-                elif primary.fallback_key == (url, key):
+                else:
                     actions[action] = replace(primary, fallback=fallback)
             if key.endswith('/0') and not s.get('suspended_on'):
                 # Resolve new power capabilities from the bound HA device at
                 # dispatch so an older release can still read saved wiring.
                 for action in POWER_DURATIONS:
                     primary = actions.get(action)
-                    if (isinstance(primary, SerialControllerAction) and primary.fallback_key == (url, key)
-                            and primary.fallback is None):
+                    if isinstance(primary, SerialControllerAction) and primary.fallback is None:
                         actions[action] = replace(primary, fallback=SlotAction(url, token, key, action, '', agent))
             bound.add(serial)

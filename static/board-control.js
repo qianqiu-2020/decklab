@@ -131,6 +131,12 @@ const deckLabBoardControl = (function (browser) {
                     selection.taskId = task.id;
                     if (current(capability))
                         options.onTask?.();
+                    const label = global.DeckLabTasks.controlTransportLabel(task.result?.control);
+                    const status = label && label + ' · 正在执行…';
+                    if (status && status !== selection.status && present(selection)) {
+                        selection.status = status;
+                        draw(selection);
+                    }
                 });
                 if (!present(selection))
                     return;
@@ -140,7 +146,8 @@ const deckLabBoardControl = (function (browser) {
                     message = '控制请求已确认，请查看终端启动输出。';
                 if (receipt.control_result === 'written')
                     message = '串口命令已写入，尚未收到控制器确认。';
-                options.notice?.(message, options.getView(), selection.taskId);
+                const label = global.DeckLabTasks.controlTransportLabel(receipt.control);
+                options.notice?.(label ? label + ' · ' + message : message, options.getView(), selection.taskId);
             }
             catch (error) {
                 if (!present(selection))

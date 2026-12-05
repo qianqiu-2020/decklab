@@ -477,6 +477,11 @@ class DesktopSessions:
         from .flash_store import validate_request
         validate_request(payload.get('request_id'), digest)
         receipt = {'session_id': session['id'], 'action': action}
+        connection = self.public(session)
+        if connection.get('transport') in ('usb', 'network'):
+            receipt['desktop_route'] = connection['provider'] + '-' + connection['transport']
+        elif connection.get('transport') == 'helper':
+            receipt['desktop_route'] = 'helper'
         def run(context):
             with session['lock']:
                 context.check()
@@ -512,7 +517,7 @@ class DesktopSessions:
                         try:
                             reservation_activity(session['config'], 'running')
                             lease.check()
-                            context.issued()
+                            context.issued(receipt)
                             result = session['provider'].input(dict(action=action, **{k: payload[k] for k in fields}))
                             context.check()
                             lease.check()

@@ -67,7 +67,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 槽位 0–3 支持复位和进入下载模式，只有槽位 0 支持电源按键。唤醒按 1 秒，开机按 3 秒，长按关机按 8 秒。操作前 DeckLab 读取控制器的 `status` 来确认协议。控制器可以省略输入回显，动作完成后会返回对应回执，例如 `ok: power 0 8.0s`。任务记录分别显示命令已写入和控制器已确认。实际唤醒、复位或开关机可通过板卡日志核对。进入下载模式后，用 USB 枚举的刷机设备确认模式切换，此时板卡串口可以静默。
 
-需要网络兜底时，先在「工位接线」绑定 Home Assistant 的同一控制器、同一槽位和同一块板，再在 USB 接线中启用兜底。DeckLab 识别 `board_N_reset`、`board_N_fastboot_mode`，以及槽位 0 的 `board_0_power_on` 和 `board_0_power_off`。槽位 0 也支持同一控制器下成对注册的 `board_0_power_key` 按钮和 `board_0_power_key_duration` 时长设置。DeckLab 按请求设定并读回 1、3 或 8 秒，再按一次电源键。串口确定无法下发动作时，才会尝试对应的网络动作。已开始写串口或结果未知时，先查看原任务和板卡状态再决定是否重试。
+板卡同时保存了 USB 串口接线和 Home Assistant 网络接线时，DeckLab 优先用串口。串口动作尚未发送且控制器不可用时，DeckLab 使用同一板卡在 Home Assistant 上已绑定的槽位，沿用该接线的权限。网页的完成提示和任务详情会显示实际使用的通路。DeckLab 识别 `board_N_reset`、`board_N_fastboot_mode`，以及槽位 0 的 `board_0_power_on` 和 `board_0_power_off`。槽位 0 也支持同一控制器下成对注册的 `board_0_power_key` 按钮和 `board_0_power_key_duration` 时长设置。DeckLab 按请求设定并读回 1、3 或 8 秒，再按一次电源键。已开始写串口或结果未知时，先查看原任务和板卡状态再决定是否重试。
 
 需要独立部署时，也可安装同版 ESPHome 板控驱动。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由外置驱动独占，板卡自己的日志串口继续由采集器读取。
 
