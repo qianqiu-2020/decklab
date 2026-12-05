@@ -546,12 +546,12 @@ def start(manager, device, payload, actor):
         def journal(action, **details):
             return owner.team_run(action, actor=actor, task_id=task_id, **details)
 
-        def accept():
+        def accept(capacity):
             check_local_attachment(manager, serial, actor, client)
             reply = journal('accept', client_id=client, serial=serial, connection_id=generation, request_id=request_id,
                             input_digest=digest, case_id=case_id, rounds=repeats, platform_device=code,
                             platform_origin=_platform_origin(platform), delegated=delegated,
-                            active=len(runtime._active), limit=runtime.max_active, closing=runtime._closing)
+                            **capacity)
             return dict(reply, replayed=reply.get('replayed') is True)
 
         def execute(context):

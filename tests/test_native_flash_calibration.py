@@ -177,6 +177,16 @@ class NativeFlashCalibrationTests(unittest.TestCase):
             task_id = reply['task']['id']
             try:
                 self.assertTrue(entered.wait(5))
+                tasks = fixture.manager.tasks
+                with mock.patch.object(tasks, 'max_active', 1):
+                    code, repeated = self.api(fixture, route, body)
+                    self.assertEqual((code, repeated['task']['id']), (202, task_id))
+                    self.assertEqual(self.api(fixture, route, dict(body, measure_write=False))[0], 409)
+                    self.assertEqual(self.api(fixture, route, dict(body, request_id='new-at-capacity'))[0], 429)
+                with mock.patch.object(tasks, '_closing', True):
+                    self.assertEqual(self.api(fixture, route, body)[1]['task']['id'], task_id)
+                    self.assertEqual(self.api(fixture, route, dict(body, request_id='new-while-stopping'))[0], 503)
+                self.assertEqual(len(fixture.executor.calibrations), 1)
                 self.assertEqual(self.api(fixture, route, dict(body, request_id='new-during-measurement'))[0], 423)
                 self.assertEqual(self.api(fixture, route, dict(SCOPE, action='forget'))[0], 423)
             finally:

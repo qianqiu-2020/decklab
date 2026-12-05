@@ -547,6 +547,9 @@ class NativeRegistryOwner:
             try:
                 reply = self._dispatch(dict(params, version=VERSION, operation=operation), time.monotonic() + TIMEOUT)
                 status = self._reply_status(reply)
+                if 'worker_capacity' in params and (
+                        status == 429 or (status, reply.get('detail')) == (503, 'collector is stopping')):
+                    raise TaskError('too many active tasks' if status == 429 else 'collector is stopping', status)
                 if operation == 'artifact' and reply.get('detail') in _ARTIFACT_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if operation == 'transfer-state' and status == 409 and reply.get('detail') == '下载产物缺失或与传输回执不匹配':

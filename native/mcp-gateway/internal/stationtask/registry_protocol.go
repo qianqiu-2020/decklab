@@ -615,6 +615,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if board == nil || board.prepareFlash == nil || decoder.Decode(&request) != nil {
 			return reply, nil
 		}
+		if err := request.WorkerCapacity.check(); err != nil {
+			return mutationReply(ctx, reply, err)
+		}
 		result, err := board.prepareFlash(ctx, request.flashPrepareRequest)
 		if err == nil {
 			reply.FlashPrepare = &result
@@ -628,6 +631,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if board == nil || board.eepromFlash == nil || decoder.Decode(&request) != nil {
 			return reply, nil
 		}
+		if err := request.WorkerCapacity.check(); err != nil {
+			return mutationReply(ctx, reply, err)
+		}
 		result, err := board.eepromFlash(ctx, request.flashPrepareRequest)
 		if err == nil {
 			reply.FlashEEPROM = &result
@@ -640,6 +646,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		}
 		if board == nil || board.previewFlash == nil || decoder.Decode(&request) != nil {
 			return reply, nil
+		}
+		if err := request.WorkerCapacity.check(); err != nil {
+			return mutationReply(ctx, reply, err)
 		}
 		result, err := board.previewFlash(ctx, request.flashPreviewRequest)
 		if err == nil {
@@ -666,6 +675,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		}
 		if board == nil || board.probeFlash == nil || decoder.Decode(&request) != nil {
 			return reply, nil
+		}
+		if err := request.WorkerCapacity.check(); err != nil {
+			return mutationReply(ctx, reply, err)
 		}
 		result, err := board.probeFlash(ctx, request.flashProbeRequest)
 		if err == nil {

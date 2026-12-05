@@ -201,9 +201,9 @@ def start(actions, payload, actor):
         raise TaskError('select at least one target partition', 409)
     preview = Preview(actions, binding, executor, actor, intent, bootrom)
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(actions.manager, binding.serial, actor, client)
-        return preview.call('accept', request_id=request_id, input_digest=digest, client_id=client,
+        return preview.call('accept', worker_capacity=capacity, request_id=request_id, input_digest=digest, client_id=client,
                             serial=binding.serial, target_id=binding.target_id, generation=binding.target_generation,
                             proof=preview.proof, selector=_encoded(binding.device), binding_revision=binding.binding_revision)
 

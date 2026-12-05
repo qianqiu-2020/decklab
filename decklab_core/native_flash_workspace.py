@@ -112,10 +112,11 @@ def start(actions, payload, actor, input_digest):
     native = operation.native = NativeFlashWorkspace(manager, actor, binding)
     task_id = operation.attempt_id
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(manager, binding.serial, actor, client)
         return native._call('accept-workspace', task_id, client_id=client, serial=binding.serial,
-                            target_id=binding.target_id, generation=binding.target_generation, proof=native.proof,
+                            worker_capacity=capacity, target_id=binding.target_id,
+                            generation=binding.target_generation, proof=native.proof,
                             request_id=request_id, input_digest=input_digest, binding_revision=binding.binding_revision,
                             selector=_encoded(binding.device), details={
                                 'read_system': read_system, 'temporary_snapshot': payload.get('temporary_snapshot', False),

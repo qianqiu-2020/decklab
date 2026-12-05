@@ -76,9 +76,9 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
     request = dict(task_id=task_id, actor=actor, client_id=client_id, target_id=target_id,
                    generation=generation, serial=row['serial'])
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(manager, row['serial'], actor, client_id)
-        owner.flash_probe('accept', **request, proof=proof)
+        owner.flash_probe('accept', worker_capacity=capacity, **request, proof=proof)
 
     def run(context):
         def check():

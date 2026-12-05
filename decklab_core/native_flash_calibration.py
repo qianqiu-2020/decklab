@@ -158,9 +158,9 @@ def start(actions, payload, actor, action, storage, measure_write, client, diges
     def call(phase, **parameters):
         return owner.flash_prepare('calibrate-' + phase, actor=actor, task_id=task_id, **parameters)
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(manager, binding.serial, actor, client)
-        return call('accept', target_id=binding.target_id, generation=binding.target_generation,
+        return call('accept', worker_capacity=capacity, target_id=binding.target_id, generation=binding.target_generation,
                     serial=binding.serial, selector=_encoded(binding.device), proof=proof, client_id=client,
                     request_id=request_id, input_digest=digest, binding_revision=binding.binding_revision,
                     details={'system_storage': storage, 'measure_write': measure_write, 'forget': forget})

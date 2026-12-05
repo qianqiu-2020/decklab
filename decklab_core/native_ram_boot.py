@@ -78,9 +78,9 @@ def start(actions, payload, actor, input_digest):
                                      if key != 'inspection'}
         return owner.flash_prepare('ram-' + phase, actor=actor, task_id=task_id, **values)
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(manager, binding.serial, actor, client)
-        return call('accept', client_id=client, serial=binding.serial, target_id=binding.target_id,
+        return call('accept', worker_capacity=capacity, client_id=client, serial=binding.serial, target_id=binding.target_id,
                     generation=binding.target_generation, proof=proof, request_id=request_id, input_digest=input_digest,
                     selector=_encoded(binding.device), artifact_id=artifact_id, binding_revision=binding.binding_revision)
 

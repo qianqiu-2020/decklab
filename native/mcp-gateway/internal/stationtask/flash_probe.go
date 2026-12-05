@@ -15,6 +15,8 @@ const flashProbeKind = "flash-inspect"
 const flashProbeMarker = "native-usb-capability-v1"
 
 type flashProbeRequest struct {
+	WorkerCapacity *workerCapacity `json:"worker_capacity,omitempty"`
+
 	Action       string           `json:"action"`
 	TaskID       string           `json:"task_id"`
 	Actor        string           `json:"actor"`

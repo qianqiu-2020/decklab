@@ -1274,11 +1274,8 @@ class TaskManager:
                 original = replay()
                 if original is not None:
                     return original, None, None
-            if self._closing:
-                raise TaskError('collector is stopping', 503)
-            if len(self._active) >= self.max_active:
-                raise TaskError('too many active tasks', 429)
-            admission = accept()
+            # Keep the measured worker count stable through Go's accept and start.
+            admission = accept(dict(active=len(self._active), limit=self.max_active, closing=self._closing))
             if admission is not None and admission['replayed']:
                 return admission['task_id'], None, None
             worker = threading.Thread(target=invoke, daemon=True, name=worker_name)

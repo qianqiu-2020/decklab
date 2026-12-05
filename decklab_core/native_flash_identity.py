@@ -245,9 +245,9 @@ def start(actions, discovery, payload, actor):
                            device, target_id=target, target_generation=generation)
     job = EEPROMTask(discovery, binding, actor, operation, field, value)
 
-    def accept():
+    def accept(capacity):
         mutation = {'read_id': payload['read_id'], 'field': field, 'value': value} if writing else {}
-        return job.with_available_serial('accept', client_id=client, target_id=target, generation=generation,
+        return job.with_available_serial('accept', worker_capacity=capacity, client_id=client, target_id=target, generation=generation,
                                          selector=_encoded(device), request_id=request_id, input_digest=digest,
                                          eeprom_operation=operation, **mutation)
 

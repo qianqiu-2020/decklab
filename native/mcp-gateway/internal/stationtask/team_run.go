@@ -289,11 +289,9 @@ func acceptTeamRun(ctx context.Context, tx *sql.Tx, req teamRunRequest) (teamRun
 	if reply, err := findTeamRun(ctx, tx, req); err != nil || reply.TaskID != nil {
 		return reply, err
 	}
-	if req.Closing {
-		return teamRunReply{}, &QueueFailure{503, "collector is stopping"}
-	}
-	if req.Active >= req.Limit {
-		return teamRunReply{}, &QueueFailure{429, "too many active tasks"}
+	capacity := workerCapacity{Active: req.Active, Limit: req.Limit, Closing: req.Closing}
+	if err := capacity.check(); err != nil {
+		return teamRunReply{}, err
 	}
 	p := req.plan()
 	if err := checkTeamAttachment(ctx, tx, p); err != nil {

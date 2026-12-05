@@ -97,9 +97,9 @@ def start(actions, payload, operation, details, client, input_digest):
     details = {key: details[key] for key in ('plan', 'retain_backup', 'temporary_snapshot')}
     encode_document(details, 48 * 1024)
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(manager, binding.serial, actor, client)
-        return native._call('accept', task_id, client_id=client, serial=binding.serial,
+        return native._call('accept', task_id, worker_capacity=capacity, client_id=client, serial=binding.serial,
                             target_id=binding.target_id, generation=binding.target_generation, proof=native.proof,
                             request_id=request_id, input_digest=input_digest, plan_id=record['plan_id'],
                             plan_digest=record['digest'], binding_revision=record['binding_revision'],

@@ -92,9 +92,9 @@ def prepare(actions, binding, executor, actor, client, request_id, input_digest,
     preparation = NativeStreamPreparation(actions, binding, executor, actor, None, True)
     task_id = preparation.task_id
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(actions.manager, binding.serial, actor, client)
-        return preparation.call('accept', request_id=request_id, input_digest=input_digest, client_id=client,
+        return preparation.call('accept', worker_capacity=capacity, request_id=request_id, input_digest=input_digest, client_id=client,
                                 serial=binding.serial, target_id=binding.target_id, generation=binding.target_generation,
                                 proof=preparation.proof, selector=_encoded(binding.device),
                                 binding_revision=binding.binding_revision, stream_options=details)
@@ -120,9 +120,9 @@ class NativeFlashStream(NativeFlashJournal):
         task_id = secrets.token_hex(12)
         encode_document(details)
 
-        def accept():
+        def accept(capacity):
             check_local_attachment(manager, binding.serial, self.actor, client)
-            return self._call('accept', task_id, client_id=client, serial=binding.serial,
+            return self._call('accept', task_id, worker_capacity=capacity, client_id=client, serial=binding.serial,
                               target_id=binding.target_id, generation=binding.target_generation, proof=self.proof,
                               selector=_encoded(binding.device), binding_revision=binding.binding_revision,
                               request_id=request_id, input_digest=input_digest, details=details)

@@ -16,6 +16,7 @@ const flashPrepareKind = "flash"
 const flashPrepareMarker = "native-storage-inventory-v1"
 
 type flashPrepareRequest struct {
+	WorkerCapacity  *workerCapacity  `json:"worker_capacity,omitempty"`
 	ParentTaskID    string           `json:"parent_task_id"`
 	Action          string           `json:"action"`
 	TaskID          string           `json:"task_id"`

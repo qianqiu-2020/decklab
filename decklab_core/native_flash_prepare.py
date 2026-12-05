@@ -221,9 +221,9 @@ def prepare_inventory(actions, payload, actor, input_digest):
     task_id = secrets.token_hex(12)
     include_versions = payload.get('include_versions', False)
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(manager, serial, actor, client)
-        return owner.flash_prepare('accept', task_id=task_id, actor=actor, client_id=client, serial=serial,
+        return owner.flash_prepare('accept', worker_capacity=capacity, task_id=task_id, actor=actor, client_id=client, serial=serial,
                                    target_id=target_id, generation=generation, proof=proof, request_id=request_id,
                                    input_digest=input_digest, include_versions=include_versions)
 

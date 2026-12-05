@@ -52,9 +52,9 @@ def start(actions, payload, actor):
     def call(action, **parameters):
         return owner.flash_prepare('priority-' + action, task_id=task_id, actor=actor, generation=generation, **parameters)
 
-    def accept():
+    def accept(capacity):
         check_local_attachment(manager, serial, actor, client_id)
-        return call('accept', parent_task_id=source, target_id=target, serial=serial, client_id=client_id, proof=proof,
+        return call('accept', worker_capacity=capacity, parent_task_id=source, target_id=target, serial=serial, client_id=client_id, proof=proof,
                     selector=_encoded(selector), request_id=request_id, input_digest=digest, expected=expected, value=value)
 
     def run(context):

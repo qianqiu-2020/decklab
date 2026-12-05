@@ -41,6 +41,10 @@ the existing registry. An exact retry returns its existing task even when all
 workers are occupied. If the decision component is unavailable, new submissions
 fail before they reach an executor. The original task records stay accessible.
 
+USB inspection, flash preparation and execution, memory boot and TitanX runs
+use the same Go worker-capacity decision. The collector holds its worker lock
+through admission and startup. A capacity refusal creates no task or hold.
+
 Before sending a command or other board action, the packaged station's Go task
 component checks the durable task state and cancellation flag. The collector
 saves the dispatch marker and any available pending receipt together.

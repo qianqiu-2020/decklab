@@ -21,6 +21,7 @@ var flashPreviewInvalid = &QueueFailure{400, "invalid ordinary flash preview req
 var flashPreviewStale = &QueueFailure{409, "ordinary flash preview or attachment changed"}
 
 type flashPreviewRequest struct {
+	WorkerCapacity   *workerCapacity     `json:"worker_capacity,omitempty"`
 	Action           string              `json:"action"`
 	TaskID           string              `json:"task_id"`
 	Actor            string              `json:"actor"`
