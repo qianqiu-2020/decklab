@@ -11,7 +11,9 @@ function fixture() {
   const tasks = new Map(), requestIds = new Map();
   const wiring = {name:'Bench <fixture>', number:2, revision:'wiring-revision-1'};
   const origin = 'https://control.example.test';
+  const controller = {id:'Bench', origin, name:'Bench', area:'', credential_saved:true};
   const caps = key => ({supported:true, actions:key === 'milkv2' ? actions : ['reset'],
+    routes:key === 'milkv2' ? {reset:['esphome-board','home-assistant'], 'power-on':['esphome-board']} : {reset:['bmc']},
     wiring:key === 'milkv2' ? wiring : {name:'Second', number:3, revision:'wiring-revision-2'}});
   // Arm one HTTP boundary at a time. A held reply can arrive after the person
   // closes the dialog or switches boards, without replaying the original action.
@@ -79,10 +81,12 @@ function fixture() {
         });
       } else {
         slots.push(body);
-        if (body.action === 'list') return json({revision:'slot-revision', connections:[origin],
+        if (body.action === 'list') return json({revision:'slot-revision', connections:[origin], controllers:[controller],
           boards:[{serial:body.serial, label:'Simulated board'}], bindings:[]});
-        if (body.action === 'discover') return json({scan:'slot-scan', slots:[{key:'Bench/2', name:'Bench', number:2,
-          entities:{reset:'reset'}, serial:'', allow_agent:false, present:true}]});
+        if (body.action === 'discover') return json({scan:'slot-scan', origin,
+          controllers:[controller],
+          slots:[{key:'Bench/2', name:'Bench', area:'', number:2, entities:{reset:'reset'}, serial:'',
+            allow_agent:false, present:true}]});
         if (body.action === 'save') return json({ok:true});
         res.statusCode = 400;
         json({error:'Unexpected slot action in browser fixture'});
@@ -104,7 +108,10 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   const frames = () => evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
   async function until(expr) {
     for (let n = 0; n < 120; n++) { if (await evaluate(expr)) return; await wait(45); }
-    assert.fail('browser did not reach ' + expr + ' | ' + await evaluate('document.querySelector("#d-status").textContent'));
+    assert.fail('browser did not reach ' + expr + ' | ' + await evaluate(`[
+      document.querySelector('#d-status').textContent,
+      document.querySelector('.wiring-dialog')?.textContent || '',
+    ].join(' | ')`));
   }
   const click = name => evaluate(el(name) + '.click()');
   const select = d => evaluate('document.querySelector(\'[data-key="' + d.key + '"]\').click()');
@@ -139,12 +146,28 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   assert.equal(await evaluate(el('board-control-target') + '.textContent'), first.serial + ' · Bench <fixture> / 2');
   assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#board-control-actions button:not([hidden])')).map(b=>[b.id,b.querySelector('use').getAttribute('href')])"),
     actions.map((name, index) => ['board-control-' + name, '/static/icons.svg#i-' + ['refresh','device-usb','power','power-off'][index]]));
+  const resetRoute = el('board-control-reset-route');
+  assert.equal(await evaluate(resetRoute + '.textContent'), 'USB 串口 · 备用 Home Assistant（网络）');
+  assert.equal(await evaluate(el('board-control-power-on-route') + '.textContent'), 'USB 串口');
+  await evaluate("window.DeckLabI18n.setLocale('en')");
+  await until(resetRoute + '.textContent.includes("USB serial · Fallback Home Assistant (network)")');
+  await rpc('Emulation.setDeviceMetricsOverride', {width:360,height:800,deviceScaleFactor:1,mobile:true});
+  await frames();
+  assert.ok(await evaluate(`${dlg}.scrollWidth <= ${dlg}.clientWidth && ${resetRoute}.getBoundingClientRect().width > 0`));
+  await rpc('Emulation.setDeviceMetricsOverride', {width:1500,height:1200,deviceScaleFactor:1,mobile:false});
+  await evaluate("window.DeckLabI18n.setLocale('zh-CN')");
   const shot = await rpc('Page.captureScreenshot', {format:'png'});
   fs.writeFileSync(path.join(out, 'ui-board-control.png'), Buffer.from(shot.data, 'base64'));
 
   // Drive the existing wiring picker. Saving a mapping must never submit any
   // of the four power controls.
   await click('board-slot-bind');
+  await until("document.querySelector('.wiring-source select option[value=Bench]')");
+  await evaluate(`{
+    const select = document.querySelector('.wiring-source select');
+    select.value = 'Bench';
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+  }`);
   await until("document.querySelector('.wiring-row button')");
   await evaluate(`window.fixtureConfirms = [];
     window.confirm = message => { fixtureConfirms.push(message); return true; };
@@ -155,6 +178,7 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   assert.match(await evaluate('fixtureConfirms[0]'), /Bench.*2/);
   assert.deepEqual(mock.slots.map(s => s.action), ['list', 'discover', 'save']);
   assert.equal(mock.slots[0].serial, first.serial);
+  assert.equal(mock.slots[1].controller, 'Bench');
   assert.deepEqual(mock.slots[2].changes, {'Bench/2':{serial:first.serial,allow_agent:true}});
   assert.equal(mock.starts.length, 0);
   if (await evaluate(dlg + '.open')) await click('board-control-close');
@@ -164,21 +188,31 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
     const start = await act(action);
     if (action === 'reset') {
       const watch = mock.hold('/api/task');
-      await start.send({state:'running'});
+      await start.send({state:'running', outcome:'issued', result:{control:{provider:'esphome-board', transport:'home-assistant'}}});
       await watch.received();
       assert.equal(await evaluate(dlg + '.open'), true);
-      await watch.send({state:'completed'});
+      await until(el('board-control-used-route') + '.textContent.includes("Home Assistant（网络）")');
+      await watch.send({state:'completed', outcome:'acknowledged', result:{control_result:'acknowledged',
+        control:{provider:'esphome-board', transport:'home-assistant'}}});
     } else await start.send();
     await completed();
+    if (action === 'reset') {
+      await evaluate(terminalStatus + ".querySelector('button').click()");
+      await until(el('diagnostics-body') + '.textContent.includes("board-control-fixture-1")');
+      await click('diagnostics-close');
+    }
   }
   assert.deepEqual(mock.starts.map(body => body.kind), actions.map(name => 'hardware-' + name));
 
   await open();
   const rejected = await act('reset');
-  await rejected.send({state:'failed', error:'Controller rejected fixture operation'});
+  await rejected.send({state:'failed', outcome:'unknown', error:'Controller rejected fixture operation',
+    progress:{stages:[{phase:'sending-board-control'}]}, result:{control:{provider:'esphome-board', transport:'home-assistant'}}});
   await until(status + '.textContent.includes("Controller rejected fixture operation")');
+  assert.match(await evaluate(el('board-control-used-route') + '.textContent'), /Home Assistant/);
   await evaluate(status + ".querySelector('button').click()");
   await until(el('diagnostics-dialog') + '.open');
+  await until(el('diagnostics-body') + '.textContent.includes("Controller rejected fixture operation")');
   assert.equal(mock.taskReads.at(-1).id, 'board-control-fixture-5');
   await click('diagnostics-close');
   await click('board-control-reset');
@@ -201,6 +235,7 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   const failedOnSecond = await act('reset', second);
   await failedOnSecond.send({state:'failed', error:'Second board fixture receipt'});
   await until(status + '.textContent.includes("Second board fixture receipt")');
+  assert.equal(await evaluate('Boolean(' + el('board-control-used-route') + ')'), false);
   const completedStarts = "performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname === '/api/task-start').length";
   const count = await evaluate(completedStarts);
   await oldStart.send();

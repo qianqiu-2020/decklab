@@ -10,7 +10,7 @@ const deckLabBoardControl = (function (browser: Window) {
     {action:'wake', label:'唤醒', icon:'bolt'},
   ] as const;
   type Action = typeof buttons[number]['action'];
-  interface View {key: string; serial?: string; connectionId?: string; uart?: string}
+  interface View {key: string; serial?: string; connectionId?: string}
   interface Wiring {name: string; number: number; revision?: string}
   interface Management {
     provider: string;
@@ -24,16 +24,18 @@ const deckLabBoardControl = (function (browser: Window) {
   interface Capability {scope: string; owner: boolean; actions: Action[]; wiring?: Wiring; handoff?: boolean; management?: Management;
     routes?: Hardware['routes']}
   interface Selection {
-    view: View & {connectionId: string}; capability: Capability; phase: 'ready' | 'running' | 'failed'; status: string; taskId: string;
+    view: View & {connectionId: string}; capability: Capability; phase: 'ready' | 'running' | 'failed';
+    status: string; transport: string; taskId: string;
   }
-  interface Options {
+  interface Options<CurrentView extends View> {
     byId(id: string): HTMLElement;
-    getView(): View | null;
+    getView(): CurrentView | null;
     fetch: typeof browser.fetch;
     canBind?(): boolean;
+    portName?(key: string): string | undefined;
     onTask?(): void;
-    notice?(message: string, view: View | null, taskId: string): void;
-    openTaskDetails?(view: View | null, id: string): void;
+    notice?(message: string, view: CurrentView | null, taskId: string): void;
+    openTaskDetails?(view: CurrentView | null, id: string): void;
   }
   interface ControlReceipt {
     control_result?: string;
@@ -84,11 +86,19 @@ const deckLabBoardControl = (function (browser: Window) {
       h('button', {id:'board-slot-bind', type:'button', hidden:!capability.owner,
         onClick:() => actions.bind(selection)}, capability.handoff ? '确认换板接线' : '绑定控制槽位'),
       h('div', {id:'board-control-actions', role:'group', 'aria-label':'电源与启动'},
-        buttons.map(({action, label, icon}) => h('button', {key:action, id:'board-control-' + action, type:'button',
-          title:global.DeckLabTasks.configuredControlRoute?.(capability.routes?.[action]) || undefined,
-          hidden:!capability.actions.includes(action), disabled:phase !== 'ready', onClick:() => actions.submit(selection, action)},
-          h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + icon})), h('span', null, label)))),
-      h('p', {id:'board-control-status', role:'status'}, status,
+        buttons.map(({action, label, icon}) => {
+          const id = 'board-control-' + action;
+          const route = global.DeckLabTasks.configuredControlRoute?.(capability.routes?.[action]);
+          return h('button', {key:action, id, type:'button', 'aria-labelledby':id + '-label',
+            'aria-describedby':route ? id + '-route' : undefined,
+            hidden:!capability.actions.includes(action), disabled:phase !== 'ready', onClick:() => actions.submit(selection, action)},
+            h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + icon})),
+            h('span', {id:id + '-label'}, label),
+            route ? h('small', {id:id + '-route', class:'board-control-route'}, route) : null);
+        })),
+      h('p', {id:'board-control-status', role:'status'},
+        selection.transport ? h('span', {id:'board-control-used-route'}, '实际通路 · ' + selection.transport + ' · ') : null,
+        status,
         phase === 'failed' && selection.taskId && showDetails ? h('button', {type:'button',
           onClick:() => actions.details(selection)}, '任务详情') : null));
   }
@@ -96,7 +106,7 @@ const deckLabBoardControl = (function (browser: Window) {
     return view?.connectionId ? JSON.stringify([view.key, view.serial || '', view.connectionId]) : '';
   }
 
-  function create(options: Options) {
+  function create<CurrentView extends View>(options: Options<CurrentView>) {
     const $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
     const dialog = $('board-control-dialog') as HTMLDialogElement;
     const pending = new Set<string>();
@@ -153,7 +163,7 @@ const deckLabBoardControl = (function (browser: Window) {
       if (!view?.connectionId || !capability || active || !current(capability) || pending.has(view.connectionId)
           || (!capability.actions.length && !capability.owner)) return;
       active = {view:{key:view.key, serial:view.serial, connectionId:view.connectionId}, capability,
-        phase:'ready', status:'', taskId:''};
+        phase:'ready', status:'', transport:'', taskId:''};
       draw(active);
       dialog.showModal();
       if (capability.management?.provider === 'bmc') {
@@ -170,7 +180,7 @@ const deckLabBoardControl = (function (browser: Window) {
       if (!view?.connectionId || scope(currentView) !== scope(view) || !owner()) return;
       const details = options.openTaskDetails;
       global.DeckLabControlSlots.open(view.serial, view.serial ? null : {key:view.key, connection_id:view.connectionId},
-        details ? id => details(null, id) : null, currentView?.uart);
+        details ? id => details(null, id) : null, options.portName?.(view.key));
     }
     async function submit(selection: Selection, action: Action) {
       const {view, capability} = selection;
@@ -187,10 +197,9 @@ const deckLabBoardControl = (function (browser: Window) {
           kind:'hardware-' + action, actor:'web', request_id:requestId, wiring_revision:capability.wiring?.revision || ''}, task => {
           selection.taskId = task.id;
           if (current(capability)) options.onTask?.();
-          const label = global.DeckLabTasks.taskControlTransport(task);
-          const status = label ? label + ' · 正在执行…' : '正在执行…';
-          if (status !== selection.status && present(selection)) {
-            selection.status = status;
+          const transport = global.DeckLabTasks.taskControlTransport(task);
+          if (transport && transport !== selection.transport && present(selection)) {
+            selection.transport = transport;
             draw(selection);
           }
         });
@@ -199,7 +208,7 @@ const deckLabBoardControl = (function (browser: Window) {
         let message = '操作已完成。';
         if (receipt.control_result === 'acknowledged') message = '控制请求已确认，请查看终端启动输出。';
         if (receipt.control_result === 'written') message = '串口命令已写入，尚未收到控制器确认。';
-        const label = global.DeckLabTasks.controlTransportLabel(receipt.control);
+        const label = global.DeckLabTasks.controlTransportLabel(receipt.control) || selection.transport;
         options.notice?.(label ? label + ' · ' + message : message, options.getView(), selection.taskId);
       } catch (error) {
         if (!present(selection)) return;

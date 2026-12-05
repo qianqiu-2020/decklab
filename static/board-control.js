@@ -25,9 +25,13 @@ const deckLabBoardControl = (function (browser) {
         const { capability, view, phase, status } = selection;
         const wiring = capability.wiring;
         return h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'board-control-title' }, '板卡控制'), h('button', { id: 'board-control-close', type: 'button', onClick: () => actions.close(selection) }, '关闭')), h('p', { id: 'board-control-target', 'data-i18n-ignore': '' }, (view.serial || view.key) + (wiring ? ' · ' + wiring.name + ' / ' + wiring.number : '')), capability.management?.provider === 'bmc' ? h(BmcObservation, { status: capability.management }) : null, h('button', { id: 'board-slot-bind', type: 'button', hidden: !capability.owner,
-            onClick: () => actions.bind(selection) }, capability.handoff ? '确认换板接线' : '绑定控制槽位'), h('div', { id: 'board-control-actions', role: 'group', 'aria-label': '电源与启动' }, buttons.map(({ action, label, icon }) => h('button', { key: action, id: 'board-control-' + action, type: 'button',
-            title: global.DeckLabTasks.configuredControlRoute?.(capability.routes?.[action]) || undefined,
-            hidden: !capability.actions.includes(action), disabled: phase !== 'ready', onClick: () => actions.submit(selection, action) }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + icon })), h('span', null, label)))), h('p', { id: 'board-control-status', role: 'status' }, status, phase === 'failed' && selection.taskId && showDetails ? h('button', { type: 'button',
+            onClick: () => actions.bind(selection) }, capability.handoff ? '确认换板接线' : '绑定控制槽位'), h('div', { id: 'board-control-actions', role: 'group', 'aria-label': '电源与启动' }, buttons.map(({ action, label, icon }) => {
+            const id = 'board-control-' + action;
+            const route = global.DeckLabTasks.configuredControlRoute?.(capability.routes?.[action]);
+            return h('button', { key: action, id, type: 'button', 'aria-labelledby': id + '-label',
+                'aria-describedby': route ? id + '-route' : undefined,
+                hidden: !capability.actions.includes(action), disabled: phase !== 'ready', onClick: () => actions.submit(selection, action) }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + icon })), h('span', { id: id + '-label' }, label), route ? h('small', { id: id + '-route', class: 'board-control-route' }, route) : null);
+        })), h('p', { id: 'board-control-status', role: 'status' }, selection.transport ? h('span', { id: 'board-control-used-route' }, '实际通路 · ' + selection.transport + ' · ') : null, status, phase === 'failed' && selection.taskId && showDetails ? h('button', { type: 'button',
             onClick: () => actions.details(selection) }, '任务详情') : null));
     }
     function scope(view) {
@@ -97,7 +101,7 @@ const deckLabBoardControl = (function (browser) {
                 || (!capability.actions.length && !capability.owner))
                 return;
             active = { view: { key: view.key, serial: view.serial, connectionId: view.connectionId }, capability,
-                phase: 'ready', status: '', taskId: '' };
+                phase: 'ready', status: '', transport: '', taskId: '' };
             draw(active);
             dialog.showModal();
             if (capability.management?.provider === 'bmc') {
@@ -115,7 +119,7 @@ const deckLabBoardControl = (function (browser) {
             if (!view?.connectionId || scope(currentView) !== scope(view) || !owner())
                 return;
             const details = options.openTaskDetails;
-            global.DeckLabControlSlots.open(view.serial, view.serial ? null : { key: view.key, connection_id: view.connectionId }, details ? id => details(null, id) : null, currentView?.uart);
+            global.DeckLabControlSlots.open(view.serial, view.serial ? null : { key: view.key, connection_id: view.connectionId }, details ? id => details(null, id) : null, options.portName?.(view.key));
         }
         async function submit(selection, action) {
             const { view, capability } = selection;
@@ -133,10 +137,9 @@ const deckLabBoardControl = (function (browser) {
                     selection.taskId = task.id;
                     if (current(capability))
                         options.onTask?.();
-                    const label = global.DeckLabTasks.taskControlTransport(task);
-                    const status = label ? label + ' · 正在执行…' : '正在执行…';
-                    if (status !== selection.status && present(selection)) {
-                        selection.status = status;
+                    const transport = global.DeckLabTasks.taskControlTransport(task);
+                    if (transport && transport !== selection.transport && present(selection)) {
+                        selection.transport = transport;
                         draw(selection);
                     }
                 });
@@ -148,7 +151,7 @@ const deckLabBoardControl = (function (browser) {
                     message = '控制请求已确认，请查看终端启动输出。';
                 if (receipt.control_result === 'written')
                     message = '串口命令已写入，尚未收到控制器确认。';
-                const label = global.DeckLabTasks.controlTransportLabel(receipt.control);
+                const label = global.DeckLabTasks.controlTransportLabel(receipt.control) || selection.transport;
                 options.notice?.(label ? label + ' · ' + message : message, options.getView(), selection.taskId);
             }
             catch (error) {

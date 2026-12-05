@@ -74,7 +74,8 @@ function harness({owner = false} = {}) {
   assert.equal(h.get('board-control-target').textContent, 'SN-B');
   assert.equal(h.get('board-control-reset').hidden, false);
   assert.equal(h.get('board-control-enter-download').hidden, false);
-  assert.equal(h.get('board-control-reset').title, 'USB 串口 · 备用 Home Assistant（网络）');
+  assert.equal(h.get('board-control-reset-route').textContent, 'USB 串口 · 备用 Home Assistant（网络）');
+  assert.equal(h.get('board-control-enter-download-route').textContent, 'USB 串口');
   assert.equal(h.get('board-control-power-off').hidden, true);
   assert.equal(h.requests.length, 2, 'opening confirmation sends no mutation');
   h.get('board-control-reset').click(); h.get('board-control-enter-download').click();
@@ -98,7 +99,7 @@ function harness({owner = false} = {}) {
     control:{provider:'esphome-board', transport:'home-assistant'},
   }}}); await drain();
   assert.equal(next.get('board-control-dialog').open, true, 'wait for the controller receipt');
-  assert.equal(next.get('board-control-status').textContent, 'Home Assistant（网络） · 正在执行…');
+  assert.equal(next.get('board-control-status').textContent, '实际通路 · Home Assistant（网络） · 正在执行…');
   next.requests[2].reply({task: {id: 'download', state: 'completed', result: {
     control_result: 'acknowledged', control: {provider:'esphome-board', transport:'home-assistant'},
   }}}); await drain();

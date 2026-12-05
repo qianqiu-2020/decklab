@@ -1829,7 +1829,7 @@
     '复制脱敏摘要': 'Copy redacted summary', '查看任务时段串口': 'View serial log for this task',
     '下载串口片段': 'Download serial excerpt', '只显示可读取的末段日志': 'Showing the available tail of the log',
     '这个时段没有可用串口归档': 'No archived serial output for this time range',
-    '确认执行': 'Confirm action', '正在执行…': 'Running…',
+    '确认执行': 'Confirm action', '正在执行…': 'Running…', '实际通路': 'Connection used',
     '操作会改变板卡电源或启动状态。': 'This changes board power or boot state.',
     '控制请求已确认，请查看终端启动输出。': 'Control request acknowledged. Check boot output in the terminal.',
     '串口命令已写入，尚未收到控制器确认。': 'Command written to the serial port. The controller has not acknowledged it.',

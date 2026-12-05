@@ -133,30 +133,7 @@
 <dialog id="device-shortcuts" class="identity-association-dialog" aria-labelledby="shortcuts-title"></dialog>
 <dialog id="titanx-setup" class="board-tests-dialog" aria-labelledby="titanx-title"></dialog>
 <dialog id="board-tests-dialog" class="board-tests-dialog" aria-labelledby="board-tests-title"></dialog>
-<dialog id="board-control-dialog" class="identity-association-dialog" aria-labelledby="board-control-title">
-  <div class="agent-share-head"><strong id="board-control-title">板卡控制</strong><button id="board-control-close" type="button">关闭</button></div>
-  <p id="board-control-target" data-i18n-ignore></p>
-  <button type="button" id="board-slot-bind" hidden>绑定控制槽位</button>
-  <div id="board-control-actions" role="group" aria-label="电源与启动">
-    <button id="board-control-reset" type="button" hidden>
-      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-refresh"/></svg>
-      <span>复位板子</span>
-    </button>
-    <button id="board-control-enter-download" type="button" hidden>
-      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-usb"/></svg>
-      <span>进入下载模式</span>
-    </button>
-    <button id="board-control-power-on" type="button" hidden>
-      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>
-      <span>上电</span>
-    </button>
-    <button id="board-control-power-off" type="button" hidden>
-      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power-off"/></svg>
-      <span>断电</span>
-    </button>
-  </div>
-  <p id="board-control-status" role="status"></p>
-</dialog>
+<dialog id="board-control-dialog" class="identity-association-dialog" aria-labelledby="board-control-title"></dialog>
 <dialog id="identity-association-dialog" class="identity-association-dialog" aria-labelledby="ia-title" aria-describedby="ia-intro ia-warning">
   <div class="agent-share-head"><strong id="ia-title">关联已有设备档案</strong><button id="ia-close" type="button" aria-label="关闭">关闭</button></div>
   <p id="ia-intro">当前编号曾发生冲突。请核实此连接对应的开发板与已有档案属于同一块硬件。</p>

@@ -5217,6 +5217,9 @@ test('task transport uses both board transfer legs and the recorded desktop or t
   assert.equal(route({kind:'flash',outcome:'verified',flash_targets:[{target_id:'USB'}]}), 'USB Fastboot');
   assert.equal(route({kind:'flash',outcome:'not-issued',flash_targets:[{target_id:'USB'}]}), '');
   assert.equal(route({kind:'hardware-reset',result:{control:{provider:'esphome-board'}}}), '');
+  assert.equal(route({kind:'hardware-reset',outcome:'issued',result:{control:{provider:'external'}}}), '外置板控驱动');
+  assert.equal(route({kind:'hardware-reset',outcome:'not-issued',result:{control:{provider:'external'}}}), '');
+  assert.equal(route({kind:'hardware-reset',outcome:'acknowledged',result:{control:{provider:'command'}}}), '控制机程序');
   assert.equal(route({kind:'hardware-reset',outcome:'not-issued',result:{control:{provider:'esphome-board',transport:'home-assistant'}}}), '');
   assert.equal(route({kind:'hardware-reset',outcome:'not-issued',result:{control:{provider:'esphome-board',transport:'serial',serial_written:true}}}), 'USB 串口');
   assert.equal(route({kind:'hardware-enter-download',outcome:'observed',result:{control:{provider:'esphome-board',transport:'serial'}},

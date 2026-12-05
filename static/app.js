@@ -340,11 +340,8 @@
             flashing.refreshWiring();
     });
     const boardControl = window.DeckLabBoardControl && window.DeckLabBoardControl.create({
-        byId: $, fetch: fetch, getView: function () {
-            const view = terminalView.current;
-            return view && { key: view.key, serial: view.serial, connectionId: view.connectionId,
-                uart: deviceDirectory.find(view.key)?.dev };
-        },
+        byId: $, fetch: fetch, getView: function () { return terminalView.current; },
+        portName: function (key) { return deviceDirectory.find(key)?.dev; },
         canBind: function () { return boardRecoveryAuthorized; },
         notice: function (message, ctx, taskId) { showTaskStatus(ctx, message, taskId); },
         openTaskDetails: function (ctx, id) { diagnostics.task(ctx, id); },

@@ -289,7 +289,7 @@
   .terminal-status{flex:none;padding:5px 14px;color:var(--ink-2);font-size:11px;background:var(--accent-soft);border-bottom:1px solid var(--line)}
   .terminal-status:empty{display:none}
   .terminal-status button,#board-control-status button{margin-inline-start:8px;padding:2px 6px;color:var(--accent);font-size:inherit}
-  #board-control-dialog{width:min(380px,calc(100vw - 28px))}
+  #board-control-dialog{width:min(420px,calc(100vw - 28px))}
   #board-control-actions:not(:has(>button:not([hidden]))){display:none}
   #board-control-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
   #board-control-actions>button{display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -297,6 +297,7 @@
     text-align:center;white-space:normal;font-size:13px}
   #board-control-actions>button:hover:not(:disabled){border-color:var(--accent-line)}
   #board-control-actions>button .icon{width:30px;height:30px;color:var(--accent)}
+  .board-control-route{color:var(--ink-2);font-size:11px;line-height:1.35;overflow-wrap:anywhere}
   #board-control-status:empty{display:none}
   .console-layout{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;flex:1;overflow:hidden}
   .console-layout.records-open{grid-template-columns:minmax(0,1fr) clamp(300px,var(--records-width,var(--records-default,360px)),calc(100% - 260px))}
