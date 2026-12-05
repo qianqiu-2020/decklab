@@ -183,9 +183,12 @@ type controlProgress struct {
 }
 
 type controlStep struct {
-	Phase string `json:"phase"`
-	At    int64  `json:"at_ms"`
+	Phase    string `json:"phase"`
+	At       int64  `json:"at_ms"`
+	Endpoint string `json:"endpoint,omitempty"`
 }
+
+var controlProgressEndpoint = regexp.MustCompile(`^[A-Za-z0-9.:_%\-]{1,80}$`)
 
 func validControlPhase(phase string) bool {
 	switch phase {
@@ -208,6 +211,10 @@ func validControlProgress(raw json.RawMessage) bool {
 	}
 	for _, step := range p.Stages {
 		if !validControlPhase(step.Phase) || step.At <= 0 {
+			return false
+		}
+		if step.Endpoint != "" && ((step.Phase != "sending-board-control" && step.Phase != "board-controller-acknowledged") ||
+			!controlProgressEndpoint.MatchString(step.Endpoint)) {
 			return false
 		}
 	}

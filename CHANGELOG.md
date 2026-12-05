@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [1.19.132] - 2026-12-05
+
+### Fixed
+
+- 串口槽位识别可正常记录控制器端口和发送状态，避免命令尚未发出时出现板控结果未知。
+
 ## [1.19.131] - 2026-12-05
 
 ### Changed
@@ -665,7 +671,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.131...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.132...HEAD
+[1.19.132]: https://github.com/qianqiu-2020/decklab/compare/v1.19.131...v1.19.132
 [1.19.131]: https://github.com/qianqiu-2020/decklab/compare/v1.19.130...v1.19.131
 [1.19.130]: https://github.com/qianqiu-2020/decklab/compare/v1.19.129...v1.19.130
 [1.19.129]: https://github.com/qianqiu-2020/decklab/compare/v1.19.128...v1.19.129

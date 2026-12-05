@@ -61,6 +61,19 @@ func checkSlotEEPROMProof(t *testing.T, serialController bool) {
 		checkDesktopFailure(t, err, 400)
 	}
 	for _, transition := range transitions {
+		if serialController && transition[0] == "issue" {
+			progress := json.RawMessage(`{"phase":"sending-board-control","done":0,"total":0,
+				"stages":[{"phase":"sending-board-control","at_ms":1,"endpoint":"ttyACM0:slot-2"}]}`)
+			change := boardTransition{Control: true, Progress: progress,
+				desktopTransition: desktopTransition{TaskID: parent, Event: "update"}}
+			bad := change
+			bad.Progress = json.RawMessage(strings.ReplaceAll(string(progress), "ttyACM0:slot-2", "/unexpected/path"))
+			_, err := changeBoard(ctx, conn, bad)
+			checkDesktopFailure(t, err, 400)
+			if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+				t.Fatalf("could not record serial controller endpoint before issue: %t %v", changed, err)
+			}
+		}
 		if changed, err := pendingSlotTransition(t, conn, parent, transition[0], transition[1], transition[2]); err != nil || !changed {
 			t.Fatalf("pending control stage %s: %t %v", transition[0], changed, err)
 		}

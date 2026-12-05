@@ -178,8 +178,8 @@ def start_download(console, controller, client, request_id, digest, check_wiring
         def outcome(value):
             if value == 'issued':
                 check_before_control()
-                context.issued()
                 context.stage('sending-board-control', endpoint)
+                context.issued()
             elif value == 'written' and provider == PROVIDER:
                 receipt['serial_written'] = True
                 context.store.update(context.id, result={'control': receipt, 'control_result': value})
