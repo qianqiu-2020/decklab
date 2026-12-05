@@ -143,7 +143,9 @@ class ControlSlotsTests(unittest.TestCase):
     def test_controller_number_survives_usb_port_change_and_does_not_bind_a_board(self):
         old = self.controller()
         self.controller(key='other', identity='other-unit', generation='other-link', port='COM9')
-        command = dict(action='number-serial', controller_key=old.key, connection_id=old.connection_id, number=7)
+        client = 'f2b702dd81472eed0d3d9c7bc437c004'
+        command = dict(action='number-serial', controller_key=old.key, connection_id=old.connection_id,
+                       number=1, client_id=client)
         before = self.settings.snapshot(secrets=True)
         self.slots.execute(dict(command, revision=before['revision']))
         self.assertEqual(self.settings.snapshot(secrets=True), before)
@@ -152,15 +154,19 @@ class ControlSlotsTests(unittest.TestCase):
         del self.manager.devices['COM7']
         moved = self.controller(key='controller-moved', generation='moved-link', port='COM11')
         rows = {row['key']: row for row in self.slots.execute({})['serial_controllers']}
-        self.assertEqual(rows[moved.key]['number'], 7)
+        self.assertEqual(rows[moved.key]['number'], 1)
         current = self.slots.execute({})['revision']
         with self.assertRaisesRegex(TaskError, '另一块控制器'):
             self.slots.execute(dict(command, revision=current, controller_key='other', connection_id='other-link'))
         with self.assertRaisesRegex(TaskError, '连接已变化'):
             self.slots.execute(dict(command, revision=current, controller_key=moved.key))
         self.connect_board()
-        self.slots.execute(self.serial_payload(controller_key=moved.key, connection_id=moved.connection_id, slot=0))
+        self.slots.execute(self.serial_payload(controller_key=moved.key, connection_id=moved.connection_id,
+                                               slot=0, client_id=client))
         self.assertEqual(self.slots.execute({})['serial_bindings'][0]['slot'], 0)
+        self.slots.execute(dict(action='remove-serial', revision=self.slots.execute({})['revision'],
+                                serial='A', client_id=client))
+        self.assertEqual(self.slots.execute({})['serial_bindings'], [])
 
     def test_fallback_is_opt_in_same_board_same_slot_and_remove_keeps_home_assistant(self):
         self.connect_board()

@@ -10,6 +10,7 @@ import threading
 import time
 
 from . import esphome_control, ha_slots
+from .actions import valid_client_id
 from .board_maintenance import maintenance_for
 from .hardware import HardwareBook
 from .tasks import TaskError
@@ -194,10 +195,12 @@ class ControlSlots:
     def _number_serial_controller(self, payload, snapshot, document):
         number = payload.get('number')
         key, generation = payload.get('controller_key'), payload.get('connection_id')
-        if (set(payload) - {'action', 'revision', 'actor', 'controller_key', 'connection_id', 'number'}
-                or not isinstance(key, str) or not isinstance(generation, str) or not generation
-                or type(number) is not int or not 1 <= number <= 9999):
+        if type(number) is not int or not 1 <= number <= 9999:
             raise TaskError('请输入 1 到 9999 之间的控制器编号')
+        fields = {'action', 'revision', 'actor', 'client_id', 'controller_key', 'connection_id', 'number'}
+        if (set(payload) - fields or not valid_client_id(payload.get('client_id', ''))
+                or not isinstance(key, str) or not key or not isinstance(generation, str) or not generation):
+            raise TaskError('请选择已核实的串口控制器')
         with self.manager.lock, self.lock:
             if self.manager.hardware.document != document:
                 raise TaskError('硬件配置另有待应用的更改，请先应用', 409)
@@ -209,11 +212,12 @@ class ControlSlots:
 
     def _edit_serial(self, payload, snapshot, document, owner):
         assigning = payload['action'] == 'save-serial'
-        fields = {'action', 'actor', 'revision', 'serial'}
+        fields = {'action', 'actor', 'client_id', 'revision', 'serial'}
         if assigning:
             fields |= {'controller_key', 'connection_id', 'slot', 'allow_agent', 'fallback'}
         serial = payload.get('serial')
-        if set(payload) - fields or not isinstance(serial, str) or not serial or len(serial.encode()) > 100:
+        if (set(payload) - fields or not valid_client_id(payload.get('client_id', ''))
+                or not isinstance(serial, str) or not serial or len(serial.encode()) > 100):
             raise TaskError('请选择要修改串口接线的板卡')
         with self.manager.lock, self.lock:
             book = self.manager.hardware
