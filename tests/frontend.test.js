@@ -105,10 +105,6 @@ Element.prototype.readOnly = false;
 
 function harness(options = {}) {
   const elements = new Map();
-  const searchTools = new Element('div'), searchField = new Element('input');
-  searchField.setAttribute('id', 'terminal-search');
-  searchField.parentElement = searchTools;
-  searchTools.appendChild(searchField);
   function findId(node, id) {
     if (node?.getAttribute?.('id') === id) return node;
     for (const child of node?.children || []) {
@@ -135,8 +131,8 @@ function harness(options = {}) {
       const field = findId(elements.get('b-system-diagnostics'), id);
       if (field) return field;
     }
-    if (id === 'terminal-search' || id.startsWith('terminal-search-') && id !== 'terminal-search-status') {
-      const control = findId(searchTools, id);
+    if (id.startsWith('terminal-search')) {
+      const control = findId(elements.get('terminal-search-area'), id);
       if (control) return control;
     }
     const workspaceControlHosts = {'b-device-pane':'device-pane-toggle', 'device-pane-icon':'device-pane-toggle',
@@ -171,9 +167,10 @@ function harness(options = {}) {
       if (field) return field;
     }
     const boardActionHosts = {'d-name':'terminal-board-identity', 'd-dev':'terminal-board-identity',
-      'd-key':'terminal-board-identity', 'b-switch':'terminal-board-switch', 'b-rescue':'terminal-board-reconnect',
-      'b-info':'device-menu-primary', 'b-identify':'device-menu-primary', 'b-probe-settings':'device-menu-settings',
-      'b-device-diagnostics':'device-menu-diagnostic'};
+      'd-key':'terminal-board-identity', 'b-switch':'terminal-board-switch', 'b-rescue':'terminal-device-actions',
+      'b-info':'terminal-device-actions', 'b-identify':'terminal-device-actions', 'b-probe-settings':'terminal-device-actions',
+      'b-device-diagnostics':'terminal-device-actions', 'device-menu':'terminal-device-actions',
+      'b-device-menu':'terminal-device-actions', 'terminal-board-reconnect':'terminal-device-actions'};
     if (boardActionHosts[id]) {
       const field = findId(elements.get(boardActionHosts[id]), id);
       if (field) return field;

@@ -15,7 +15,7 @@
 <body>
 <div class="wrap">
   <div class="top">
-    <h1><button id="b-home" class="brand-home" type="button" aria-label="返回设备工作台" title="返回设备工作台"><img class="brand-logo" src="/static/decklab.svg" width="32" height="32" alt="">DeckLab</button></h1>
+    <h1 id="device-directory-home"></h1>
     <button id="decklab-version" type="button" class="mono" aria-label="检查 DeckLab 更新"
       title="检查 DeckLab 更新" aria-haspopup="dialog">版本未知</button>
     <span id="workbench-actions" style="display:contents"></span>
@@ -48,20 +48,11 @@
   <div class="detail" id="detail" hidden>
     <div class="hd">
       <div class="board-heading">
-      <button id="b-device-pane" class="icon-button" type="button" aria-controls="device-pane" aria-expanded="true" aria-label="收起设备列表" title="收起设备列表"><svg class="icon" aria-hidden="true"><use id="device-pane-icon" href="/static/icons.svg#i-layout-sidebar-left-collapse"/></svg></button>
+      <span id="device-pane-toggle" style="display:contents"></span>
       <span id="terminal-board-identity" style="display:contents"></span>
       </div>
       <div class="sp">
-        <button type="button" class="menu-trigger" popovertarget="device-menu" aria-controls="device-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-devices"/></svg>设备</button>
-        <div id="device-menu" class="action-menu" popover aria-label="设备">
-          <button id="b-info" type="button" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-info"/></svg>设备信息</button>
-          <button id="b-identify" type="button" title="自动登录并读取板子序列号 / IP / sshd"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-scan"/></svg>识别设备</button>
-          <span id="web-share-device-control" style="display:contents"></span>
-          <hr>
-          <button id="b-probe-settings" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-adjustments-horizontal"/></svg>探测设置</button>
-          <span id="terminal-board-reconnect" style="display:contents"></span>
-          <button id="b-device-diagnostics" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-radar"/></svg>设备诊断</button>
-        </div>
+        <span id="terminal-device-actions" style="display:contents"></span>
         <span id="terminal-board-switch" style="display:contents"></span>
         <div class="board-operations">
           <span id="board-flash-actions" style="display:contents"></span>
@@ -70,7 +61,7 @@
         <button id="b-board-tests" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-test-pipe"/></svg>用例库</button>
         <button id="b-board-slot-bind" type="button" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-usb"/></svg>绑定控制槽位</button>
         <span id="web-share-agent-control" style="display:contents"></span>
-        <button id="b-close" class="icon-button" type="button" aria-label="返回设备列表" title="返回设备列表"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-close"/></svg></button>
+        <span id="device-directory-close" style="display:contents"></span>
       </div>
     </div>
     <div id="device-share-status" class="terminal-status" role="status"></div>
@@ -78,16 +69,7 @@
     <div class="info" id="d-info" hidden></div>
     <section id="desktop-panel" class="desktop-panel" aria-labelledby="desktop-title" hidden></section>
     <div class="terminal-tools">
-      <div class="terminal-search-tools" role="search" aria-label="终端内容搜索">
-        <input id="terminal-search" type="text" placeholder="搜索关键词 · Ctrl+F" aria-label="搜索关键词" autocomplete="off" spellcheck="false">
-        <div class="terminal-search-actions">
-          <button id="terminal-search-current" class="terminal-search-scope-button" type="button" aria-label="搜索当前终端" title="搜索当前终端（Enter）"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-search-terminal"/></svg></button>
-          <button id="terminal-search-boots" class="terminal-search-scope-button" type="button" aria-label="搜索全部启动日志" title="搜索全部启动日志（Ctrl+Enter）"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-search-archive"/></svg></button>
-          <button id="terminal-search-prev" type="button" title="上一个匹配（Shift+Enter）" aria-label="上一个匹配">↑</button>
-          <button id="terminal-search-next" type="button" title="下一个匹配（Enter）" aria-label="下一个匹配">↓</button>
-        </div>
-      </div>
-      <span id="terminal-search-status"></span>
+      <span id="terminal-search-area" style="display:contents"></span>
       <div id="terminal-primary-tools" class="terminal-nav-tools" aria-label="侧栏导航"></div>
       <div class="terminal-extra-tools" aria-label="终端工具">
         <span id="archive-preview-tools" style="display:contents"></span>
@@ -177,9 +159,9 @@
 <script src="/static/flash-evidence.js"></script>
 <script src="/static/flashing.js"></script>
 <script src="/static/boot-compare.js"></script>
-<script src="/static/share.js"></script>
 <script src="/static/web-update.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/share.js"></script>
 <script src="/static/device-agent.js"></script>
 </body>
 </html>

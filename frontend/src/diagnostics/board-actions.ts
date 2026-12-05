@@ -1,4 +1,4 @@
-/* The existing device heading and menu are shared with discovery and translation. */
+/* Device controls are shared with discovery and translation. */
 const deckLabBoardActions = (function (browser: Window) {
   'use strict';
 
@@ -83,21 +83,29 @@ const deckLabBoardActions = (function (browser: Window) {
     return host;
   }
 
-  function mountMenu(options: DeviceMenuOptions) {
-    // Keep the native popover and independently mounted share/reconnect buttons in place.
-    const primary = mountSlot('device-menu-primary', 'b-info', 'b-identify');
-    const settings = mountSlot('device-menu-settings', 'b-probe-settings');
-    const diagnostics = mountSlot('device-menu-diagnostic', 'b-device-diagnostics');
-    render(h(Fragment, null,
-      h('button', {id:'b-info', type:'button', 'aria-expanded':'false'}, icon('info'), '设备信息'),
-      h('button', {id:'b-identify', type:'button', title:'自动登录并读取板子序列号 / IP / sshd'}, icon('scan'), '识别设备')),
-      primary);
-    render(h('button', {id:'b-probe-settings', type:'button'}, icon('adjustments-horizontal'), '探测设置'), settings);
-    render(h('button', {id:'b-device-diagnostics', type:'button', 'aria-haspopup':'dialog', onClick:() => {
-      const view = options.current();
-      if (view && options.isCurrent(view)) options.diagnostics(view);
-    }}, icon('radar'), '设备诊断'), diagnostics);
+  function DeviceMenu(options: DeviceMenuOptions) {
+    return h(Fragment, null,
+      h('button', {id:'b-device-menu', type:'button', className:'menu-trigger', popovertarget:'device-menu',
+        'aria-controls':'device-menu', 'aria-expanded':'false'}, icon('devices'), '设备'),
+      h('div', {id:'device-menu', className:'action-menu', popover:'auto', 'aria-label':'设备',
+        onClick:(event: import('preact').TargetedMouseEvent<HTMLDivElement>) => {
+          const menu = event.currentTarget;
+          if ((event.target as Element | null)?.closest?.('button') && menu.matches(':popover-open')) menu.hidePopover();
+        }},
+        h('button', {id:'b-info', type:'button', 'aria-expanded':'false'}, icon('info'), '设备信息'),
+        h('button', {id:'b-identify', type:'button', title:'自动登录并读取板子序列号 / IP / sshd'}, icon('scan'), '识别设备'),
+        h('span', {id:'web-share-device-control', style:'display:contents'}),
+        h('hr', null),
+        h('button', {id:'b-probe-settings', type:'button'}, icon('adjustments-horizontal'), '探测设置'),
+        h('span', {id:'terminal-board-reconnect', style:'display:contents'}),
+        h('button', {id:'b-device-diagnostics', type:'button', 'aria-haspopup':'dialog', onClick:() => {
+          const view = options.current();
+          if (view && options.isCurrent(view)) options.diagnostics(view);
+        }}, icon('radar'), '设备诊断')));
+  }
 
+  function mountMenu(options: DeviceMenuOptions) {
+    render(h(DeviceMenu, options), byId('terminal-device-actions'));
     const info = byId('b-info') as HTMLButtonElement;
     const panel = byId('d-info');
     return {setInfoAvailable(visible: boolean) { panel.hidden = info.disabled = !visible; }};

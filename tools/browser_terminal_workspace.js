@@ -78,6 +78,15 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
     document.querySelector('[data-key="milkv2"]').click();`);
   await wait('workspaceTerminals[0]?.buffer.active.getLine(0)?.translateToString(true).includes("workspace-marker")');
   await checkFlashMenu('b-device-flash-menu', 'flash-menu', ['b-flash', 'b-device-fast-flash', 'b-device-ram-boot']);
+  await evaluate(id('b-device-menu') + '.focus()');
+  await key('Enter');
+  await wait(id('device-menu') + '.matches(":popover-open")');
+  assert.ok(await evaluate(`['b-info','b-identify','b-probe-settings','b-rescue','b-device-diagnostics']
+    .every(id => document.querySelectorAll('#device-menu #' + id).length === 1)`));
+  await key('Escape');
+  await wait('!' + id('device-menu') + '.matches(":popover-open")');
+  assert.equal(await evaluate('document.activeElement.id'), 'b-device-menu');
+  assert.equal(await attr('b-device-menu','aria-expanded'),'false');
   assert.equal(await evaluate(id('b-board-control') + '.closest(".board-operations") !== null'), true);
   assert.equal(await evaluate('document.querySelectorAll("[role=search] #terminal-search").length'),1);
   // The workbench shortcut bubbles from its controls. xterm owns terminal control keys.
@@ -90,6 +99,7 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   assert.deepEqual(await evaluate(`[workspaceSearches.length, ${id('terminal-search-status')}.textContent]`), [0,'']);
   await key('Enter');
   await wait(id('terminal-search-status') + '.textContent === "1 / 2"');
+  assert.ok(await evaluate('workspaceInput === document.activeElement && workspaceTerminals.length === 1'));
   await key('Enter', 8);
   await wait(id('terminal-search-status') + '.textContent === "2 / 2"');
   await click('terminal-search-next');

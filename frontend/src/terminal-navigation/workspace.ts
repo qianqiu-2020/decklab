@@ -51,6 +51,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
 
   interface SearchActions {
     draft: string;
+    status: string;
     search(direction: Direction, includeArchiveOnMiss?: boolean): void;
     searchBoots(): void;
     setDraft(value: string): void;
@@ -154,7 +155,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
     return slot;
   }
 
-  function SearchControls({draft, search, searchBoots, setDraft, clearSearch}: SearchActions) {
+  function SearchControls({draft, status, search, searchBoots, setDraft, clearSearch}: SearchActions) {
     function handleKey(event: KeyboardEvent) {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter') {
@@ -167,31 +168,30 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
       }
     }
     return h(Fragment, null,
-      h('input', {id:'terminal-search', type:'text', placeholder:'搜索关键词 · Ctrl+F', 'aria-label':'搜索关键词',
-        autoComplete:'off', spellcheck:false, value:draft,
-        onInput:event => setDraft(event.currentTarget.value), onKeyDown:handleKey}),
-      h('div', {class:'terminal-search-actions'},
-        h('button', {id:'terminal-search-current', class:'terminal-search-scope-button', type:'button',
-          title:'搜索当前终端（Enter）', 'aria-label':'搜索当前终端', onClick:() => search(1, true)}, icon('search-terminal')),
-        h('button', {id:'terminal-search-boots', class:'terminal-search-scope-button', type:'button',
-          title:'搜索全部启动日志（Ctrl+Enter）', 'aria-label':'搜索全部启动日志', onClick:searchBoots}, icon('search-archive')),
-        h('button', {id:'terminal-search-prev', type:'button', title:'上一个匹配（Shift+Enter）',
-          'aria-label':'上一个匹配', onClick:() => search(-1)}, '↑'),
-        h('button', {id:'terminal-search-next', type:'button', title:'下一个匹配（Enter）',
-          'aria-label':'下一个匹配', onClick:() => search(1)}, '↓')));
+      h('div', {class:'terminal-search-tools', role:'search', 'aria-label':'终端内容搜索'},
+        h('input', {id:'terminal-search', type:'text', placeholder:'搜索关键词 · Ctrl+F', 'aria-label':'搜索关键词',
+          autoComplete:'off', spellcheck:false, value:draft,
+          onInput:event => setDraft(event.currentTarget.value), onKeyDown:handleKey}),
+        h('div', {class:'terminal-search-actions'},
+          h('button', {id:'terminal-search-current', class:'terminal-search-scope-button', type:'button',
+            title:'搜索当前终端（Enter）', 'aria-label':'搜索当前终端', onClick:() => search(1, true)}, icon('search-terminal')),
+          h('button', {id:'terminal-search-boots', class:'terminal-search-scope-button', type:'button',
+            title:'搜索全部启动日志（Ctrl+Enter）', 'aria-label':'搜索全部启动日志', onClick:searchBoots}, icon('search-archive')),
+          h('button', {id:'terminal-search-prev', type:'button', title:'上一个匹配（Shift+Enter）',
+            'aria-label':'上一个匹配', onClick:() => search(-1)}, '↑'),
+          h('button', {id:'terminal-search-next', type:'button', title:'下一个匹配（Enter）',
+            'aria-label':'下一个匹配', onClick:() => search(1)}, '↓'))),
+      h('span', {id:'terminal-search-status', role:'status'}, status));
   }
 
   function mountSearch(options: SearchOptions) {
     const field = () => $('terminal-search') as HTMLInputElement;
-    // The old station HTML also provides this search landmark and status slot.
-    const host = field().parentElement!, status = $('terminal-search-status');
-    status.setAttribute('role', 'status');
-    let draft = '';
+    const host = $('terminal-search-area');
+    let draft = '', status = '';
     const query = () => draft.trim();
-    const showStatus = (text: string) => render(text, status);
 
     function paint() {
-      render(h(SearchControls, {draft, search, searchBoots:() => options.searchBoots(query()),
+      render(h(SearchControls, {draft, status, search, searchBoots:() => options.searchBoots(query()),
         setDraft, clearSearch:clear}), host);
     }
 
@@ -199,7 +199,7 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
       if (value === draft) return;
       draft = value;
       options.resetMatch();
-      showStatus('');
+      status = '';
       paint();
     }
 
@@ -207,17 +207,19 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
       const phrase = query();
       const result = options.searchPreview(phrase, direction) ?? options.searchTerminal(draft, direction);
       if (includeArchiveOnMiss && phrase && !result?.found) {
-        showStatus('当前未匹配，正在搜索全部启动日志…');
+        status = '当前未匹配，正在搜索全部启动日志…';
+        paint();
         options.searchAll(phrase);
       } else if (result) {
-        showStatus(result.status);
+        status = result.status;
+        paint();
       }
     }
 
     function clear(focus: boolean) {
       draft = '';
       options.resetMatch();
-      showStatus('');
+      status = '';
       paint();
       if (focus) options.focusTerminal();
     }
