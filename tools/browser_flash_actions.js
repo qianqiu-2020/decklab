@@ -130,8 +130,13 @@ async function run({evaluate,rpc,out,mock,posts}) {
     fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(data,'base64'));shots.push(name);
   };
   await open('normal',2);
-  const frameIds = ['fl-title','fl-close','fl-history','fl-verify','fl-target-storage'];
+  const frameIds = ['fl-title','fl-close','fl-history','fl-verify','fl-target-storage','fl-stage-body',
+    'fl-image-section','fl-connect','fl-write-section','fl-review','fl-execution'];
   await evaluate(`void (window.flashFrame = ${JSON.stringify(frameIds)}.map(id => document.getElementById(id)));`);
+  const sameFrame = () => evaluate(`${JSON.stringify(frameIds)}.every((id, index) => {
+    const nodes = document.querySelectorAll('#' + id);
+    return nodes.length === 1 && nodes[0] === flashFrame[index];
+  })`);
   assert.equal(await evaluate(el('fl-start')+'.disabled'),true);
   await click('fl-start');
   assert.equal(hits('/api/task-start').length,0);
@@ -148,10 +153,15 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await capture('01-review-before-write');
   await click('fl-edit');
   await stage('normal','setup');
-  assert.ok(await evaluate(`${JSON.stringify(frameIds)}.every((id, index) => {
-    const nodes = document.querySelectorAll('#' + id);
-    return nodes.length === 1 && nodes[0] === flashFrame[index];
-  })`), 'normal preview and back preserve the heading and native controls');
+  assert.ok(await sameFrame(), 'normal preview and back preserve the workspace sections and controls');
+  await evaluate(el('fl-close') + '.focus(); DeckLabI18n.setLocale("en");');
+  await wait(el('fl-connect-title') + '.textContent==="Target board" && ' +
+    el('fl-source-menu') + '.getAttribute("aria-label")==="Choose image source"', 'workspace labels switch to English');
+  await evaluate('DeckLabI18n.setLocale("zh-CN");');
+  await wait(el('fl-connect-title') + '.textContent==="目标开发板" && ' +
+    el('fl-source-menu') + '.getAttribute("aria-label")==="选择镜像来源"', 'workspace labels switch back to Chinese');
+  assert.ok(await sameFrame(), 'language changes preserve the workspace sections and controls');
+  assert.equal(await evaluate('document.activeElement?.id'), 'fl-close');
   await click('fl-start');
   assert.equal(hits('/api/task-start').length,0);
   const pendingPlan=mock.hold('/api/flash-plan');
@@ -159,6 +169,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await until(()=>!!pendingPlan.release,'delayed preview');
   await click('fl-close');
   await open('fast',3);
+  assert.ok(await sameFrame(), 'URL flashing uses the same workspace sections and controls');
   const countPlans=()=>evaluate("performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname==='/api/flash-plan').length");
   const completedBefore=await countPlans();
   pendingPlan.release();
@@ -188,6 +199,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await until(()=>!!cancel.release,'cancel submitted for the running stream');
   await click('fl-close');
   await open('ram',2);
+  assert.ok(await sameFrame(), 'RAM boot uses the same workspace sections and controls');
   await change('fl-artifact',images[1].id);
   await wait(el('fl-artifact')+'.value==='+JSON.stringify(images[1].id)+' && '+el('fl-ram-boot')+'.disabled',
     'firmware-only source cannot be RAM booted');

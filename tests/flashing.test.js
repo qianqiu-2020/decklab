@@ -70,21 +70,9 @@ function harness(storage, controls = {}, now = Date.now) {
   const elements = new Map(), requests = [], timers = new Map(); let timer = 0, imageChoice, imagePicker;
   const make = tag => new Element(tag, (id, node) => elements.set(id, node));
   const get = id => {
-    if (controls.legacyFastDiskField && id === 'fl-fast-disk-field') return null;
-    if (!elements.has(id)) elements.set(id, make('div'));
+    if (!elements.has(id)) elements.set(id, make(id.endsWith('-dialog') ? 'dialog' : 'div'));
     return elements.get(id);
   };
-  get('fl-url-panel').hidden = true;
-  get('fl-board-context').appendChild(get('fl-board-details'));
-  if (controls.legacyFastDiskField) {
-    const label = make('label');
-    get('fl-fast-disk').appendChild(label);
-    label.appendChild(get('fl-fast-storage'));
-  } else {
-    get('fl-fast-disk').appendChild(get('fl-fast-disk-field'));
-  }
-  get('fl-setup').children = ['fl-preview-overall', 'fl-image-section', 'fl-connect', 'fl-fast'].map(get);
-  get('fl-mode').value = 'full';
   const Clock = class extends Date { static now() { return now(); } };
   const sandbox = {document: {createElement: make, createElementNS: (_, tag) => make(tag)}, Uint8Array, Date: Clock, Math, URL, AbortController,
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
@@ -3358,7 +3346,7 @@ test('refresh restores the original BootROM URL preparation only on its recorded
   const request = h.take('/api/flash-stream'), ready = streamPreparation(request);
   assert.equal(request.payload.system_storage, 'usb:2');
   request.resolve({task:ready},202); await drain();
-  const reopened = harness(new Map(storage), {legacyFastDiskField:true});
+  const reopened = harness(new Map(storage));
   reopened.api.open(streamLoader, null, false, 'fast');
   const lookup = reopened.take('/api/task?request_id=');
   assert.equal(new URL(lookup.url,'http://test').searchParams.get('request_id'),request.payload.request_id);

@@ -908,8 +908,7 @@ const deckLabFlashViews = (function (global: Window) {
   function mountSelectors(byId: EvidenceOptions['byId'], format: Bytes, changeDestination: () => void, changeFastDisk: () => void) {
     const destination = () => byId('fl-target-storage') as HTMLSelectElement;
     const field = byId('fl-target-storage-field');
-    // Older station shells have the select inside the label without a mount ID.
-    const fastField = byId('fl-fast-disk-field') || byId('fl-fast-storage').parentElement!;
+    const fastField = byId('fl-fast-disk-field');
     field.textContent = fastField.textContent = '';
     let stores: Disk[] = [], inspected = false, locked = false, restored = '';
     let fastDisks: Disk[] = [], fastUsable: Disk[] = [], fastManual = false, fastInspected = false, fastLocked = false;

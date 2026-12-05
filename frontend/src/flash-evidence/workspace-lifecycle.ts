@@ -96,7 +96,7 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
     function setFlow(flow: Flow) {
       options.setFlow(flow);
       dialog.dataset.flow = flow;
-      byId('fl-image-title').textContent = translate(flow === 'ram' ? '启动镜像' : '待刷镜像');
+      byId('fl-image-title').textContent = flow === 'ram' ? '启动镜像' : '待刷镜像';
     }
 
     function beginWorkspace(selected: Board, page: Board | null, preserveDownload: boolean, flow: Flow) {
