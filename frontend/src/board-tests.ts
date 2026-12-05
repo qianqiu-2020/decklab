@@ -109,17 +109,7 @@ const deckLabBoardTests = (function (browser: Window) {
     serial?: {raw: string; preview: string};
     retry?: boolean;
   }
-  interface VisualCase {
-    id: string;
-    title: string;
-    steps: string;
-    assertion: string;
-    requirement?: string;
-    custom?: boolean;
-    version?: string;
-    session?: string;
-    camera_test_card?: boolean;
-  }
+  type VisualCase = DeckLabVisualRuns.VisualCase;
   interface VisualCatalog {cases: VisualCase[]; revision: string}
   const visualDefinitionFields = ['title', 'steps', 'assertion'] as const;
   type VisualDefinition = Pick<VisualCase, typeof visualDefinitionFields[number]>;
@@ -138,39 +128,8 @@ const deckLabBoardTests = (function (browser: Window) {
   ] as const;
   type VisualStage = typeof visualStages[number][0];
   interface LoginAccount {username: string; password_saved: boolean; allow_mcp: boolean}
-  interface VisualResult {
-    id: string;
-    verdict: string;
-    answer?: string;
-    turn_id?: string;
-    screenshot?: object;
-    input_observations?: object[];
-    desktop_connection?: {provider: string; transport?: string};
-  }
-  interface VisualRun {
-    run_id: string;
-    state: string;
-    board?: {serial: string};
-    cases: VisualCase[];
-    results: VisualResult[];
-    stage?: string;
-    login?: {desktop_handoff?: boolean};
-    media?: {state?: string};
-    error?: string;
-    release_identity?: {error?: string};
-    lease_released?: boolean;
-    current_case?: string;
-    stopped_at?: string;
-  }
-  interface VisualHistory {
-    run_id: string;
-    state: string;
-    title: string;
-    created: number;
-    completed: number;
-    total: number;
-    verdicts: Record<string, number>;
-  }
+  type VisualRun = DeckLabVisualRuns.VisualRun;
+  type VisualHistory = DeckLabVisualRuns.VisualHistory;
   interface VisualHistoryView {
     open: boolean; busy: boolean; rows: VisualHistory[]; next: string; status: string;
   }
@@ -210,107 +169,16 @@ const deckLabBoardTests = (function (browser: Window) {
       openArchive(id: string, live?: {serial: string; target: string}): void;
     };
   };
-  const {h, render: mount, Fragment, Component, createRef} = global.preact;
+  const {h, render: mount, Fragment, createRef} = global.preact;
   const names: Record<string, string> = {'reboot-aging':'软件重启老化（NOR → UFS → Debian）','rtc-wake':'深度挂起与 RTC 唤醒'};
   const states: Record<string, string> = {queued:'排队',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
   const roundStates: Record<string, string> = {passed:'通过',failed:'失败',uncertain:'无结果',cancelled:'已停止'};
-  const verdicts: Record<string, string> = {PASS:'通过', FAIL:'失败', INCONCLUSIVE:'无结论'};
 
   function failure(cause: unknown) {
     if (!(cause instanceof Error)) return {message: String(cause), status: 0, result: false};
     const status = 'status' in cause && typeof cause.status === 'number' ? cause.status : 0;
     return {message: cause.message, status, result: 'result' in cause && Boolean(cause.result)};
   }
-  function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {
-    const images = (result?.input_observations || []).map((_, index) =>
-      ({label:'输入前截图 ' + (index + 1), before:String(index + 1)}));
-    if (result?.screenshot) images.unshift({label:'最终截图', before:''});
-    return images.length ? h('p', null, images.map(({label, before}, index) => {
-      const params = new URLSearchParams({run_id:runId, case_id:caseId});
-      if (before) params.set('before', before);
-      return h(Fragment, {key:before}, index ? ' · ' : null,
-        h('a', {href:'/api/visual-case-screenshot?' + params, target:'_blank', rel:'noopener'}, label));
-    })) : null;
-  }
-
-  interface VisualResultsProps {
-    run: VisualRun;
-    serial: string;
-    replayScope(runId: string): () => boolean;
-  }
-  interface VisualReplayState {
-    pendingCase: string;
-    failedCase: string;
-    problem: string;
-  }
-  class VisualResults extends Component<VisualResultsProps & import('preact').ClassAttributes<VisualResults>, VisualReplayState> {
-    state = {pendingCase:'', failedCase:'', problem:''};
-    private request: {caseId: string; controller: AbortController} | null = null;
-
-    private abortRequest() {
-      const request = this.request;
-      this.request = null;
-      request?.controller.abort();
-    }
-
-    componentWillUnmount() { this.abortRequest(); }
-
-    cancelReplay() {
-      if (!this.request) return;
-      this.abortRequest();
-      this.setState({pendingCase:''});
-    }
-
-    private async replay(caseId: string) {
-      const runId = this.props.run.run_id;
-      const inScope = this.props.replayScope(runId);
-      if (!inScope() || this.request?.caseId === caseId) return;
-      this.abortRequest();
-      const request = this.request = {caseId, controller:new AbortController()};
-      const signal = request.controller.signal;
-      const active = () => this.request === request && !signal.aborted && inScope();
-      this.setState({pendingCase:caseId, failedCase:'', problem:''});
-      let problem = '';
-      try {
-        const agent = global.DeckLabDeviceAgent;
-        if (!agent) throw new Error('图形回放未加载。');
-        await agent.openCaseReplay(runId, caseId, active, signal);
-      } catch (error) {
-        if (active()) problem = failure(error).message;
-      } finally {
-        if (this.request === request) {
-          this.request = null;
-          this.setState({pendingCase:'', failedCase:problem ? caseId : '', problem});
-        }
-      }
-    }
-
-    render({run, serial}: VisualResultsProps, {pendingCase, failedCase, problem}: VisualReplayState) {
-      const running = run.state === 'running' || run.state === 'queued';
-      const interrupted = run.state === 'interrupted' ? run.current_case || run.stopped_at : undefined;
-      const interruptedReplay = run.board?.serial === serial ? interrupted : undefined;
-      const rows = new Map(run.results.map(row => [row.id, row]));
-      // Keeping each case keyed preserves the user's opened evidence during polling.
-      return h(Fragment, null, run.cases.map(item => {
-        const row = rows.get(item.id);
-        const state = row ? verdicts[row.verdict] : interrupted === item.id || run.stopped_at === item.id ? '执行中断'
-          : running ? run.current_case === item.id ? '运行中' : '等待执行' : '未执行';
-        const {provider, transport} = row?.desktop_connection || {};
-        const canReplay = row?.turn_id || row?.screenshot || row?.input_observations?.length || interruptedReplay === item.id;
-        const pending = pendingCase === item.id;
-        return h('li', {key:item.id}, h('details', null,
-          h('summary', null, item.title + ' · ' + state),
-          h('p', null, row?.answer || item.requirement || item.assertion),
-          provider && h('p', null, [provider.toUpperCase(),
-            transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
-          canReplay && h(Fragment, null,
-            h('button', {type:'button', 'aria-disabled':pending || undefined, onClick:() => this.replay(item.id)}, '查看执行回放'),
-            h('span', {class:'log-note', role:'status'}, pending ? '正在读取图形回放…' : failedCase === item.id ? problem : '')),
-          caseScreenshots(run.run_id, item.id, row)));
-      }));
-    }
-  }
-
   function options(host: HTMLSelectElement, entries: OptionEntry[]) {
     // Keep the existing select and native change behavior while updating its options.
     mount(h(Fragment, null, entries.map(entry => h('option', {key: entry.id, value: entry.id}, entry.title))), host);
@@ -516,7 +384,7 @@ const deckLabBoardTests = (function (browser: Window) {
     const visualDefinitionHost = $('board-tests-visual-details');
     const loginHost = $('board-tests-visual-feedback');
     const visualHistoryHost = $('board-tests-visual-history-host');
-    const visualResults = $('board-tests-visual-results'), resultView = createRef<VisualResults>();
+    const visualResults = $('board-tests-visual-results'), resultView = createRef<DeckLabVisualRuns.VisualResults>();
     const teamControlsHost = $('board-tests-team-controls');
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
@@ -831,22 +699,10 @@ const deckLabBoardTests = (function (browser: Window) {
       void followVisual(visualFocus);
     }
     function paintVisualHistory() {
-      const date = new Intl.DateTimeFormat(undefined, {dateStyle:'short', timeStyle:'short'});
-      mount(h('section', {id:'board-tests-visual-history-panel', 'aria-label':'图形用例执行记录', hidden:!visualHistory.open,
-        'aria-busy':visualHistory.busy},
-        h('p', {id:'board-tests-visual-history-status', role:'status'}, visualHistory.status),
-        visualLatest && visualFocus !== visualLatest && h('button', {id:'board-tests-visual-history-live', type:'button',
-          onClick:() => { if (visualLatest) pickVisualRun(visualLatest.id); }}, '查看本次运行'),
-        h('ul', {id:'board-tests-visual-history-list', class:'board-tests-team-list'},
-          visualHistory.rows.map(run => h('li', {key:run.run_id},
-            h('button', {type:'button', 'aria-current':visualFocus?.id === run.run_id ? 'true' : undefined,
-              onClick:() => pickVisualRun(run.run_id)}, run.title),
-            h('p', null, [date.format(run.created * 1000), states[run.state], run.completed + ' / ' + run.total,
-              ...Object.entries(verdicts).filter(([key]) => run.verdicts[key])
-                .map(([key, label]) => label + ' ' + run.verdicts[key])].filter(Boolean).join(' · '))))),
-        h('button', {id:'board-tests-visual-history-more', type:'button', value:visualHistory.next,
-          hidden:!visualHistory.next, disabled:visualHistory.busy, onClick:() => loadVisualHistory(visualHistory.next)}, '更早的记录')),
-      visualHistoryHost);
+      mount(h(DeckLabVisualRuns.History, {
+        ...visualHistory, focusedId:visualFocus?.id, liveId:visualLatest?.id,
+        taskStates:states, select:pickVisualRun, loadMore:loadVisualHistory,
+      }), visualHistoryHost);
     }
     async function loadVisualHistory(before = '') {
       const gen = sequence, request = ++historyRequest;
@@ -900,8 +756,14 @@ const deckLabBoardTests = (function (browser: Window) {
       }
       renderVisualControls();
       paintVisualHistory();
-      mount(run ? h(VisualResults, {key:run.run_id, ref:resultView, run, serial:selected.serial, replayScope:visualReplayScope}) : null,
-        visualResults);
+      mount(run ? h(DeckLabVisualRuns.VisualResults, {
+        key:run.run_id, ref:resultView, run, serial:selected.serial, replayScope:visualReplayScope,
+        async openReplay(runId, caseId, active, signal) {
+          const agent = global.DeckLabDeviceAgent;
+          if (!agent) throw new Error('图形回放未加载。');
+          await agent.openCaseReplay(runId, caseId, active, signal);
+        },
+      }) : null, visualResults);
     }
     function watching(observation: VisualObservation, gen: number) {
       return current(gen) && visualView() && (observation === visualFocus || observation === visualLatest);

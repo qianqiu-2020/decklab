@@ -267,13 +267,17 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
 | `get_artifact` / `delete_artifact` | 查询上传位置或备份下载地址，删除无活动引用的文件 |
 | `list_visual_cases` / `start_visual_case_run` / `get_visual_case_run` | 查询用例目录、发起执行并按运行编号跟踪 |
-| `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取回放及原图 |
+| `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
 
 `search_boots` 的 `since` 和 `until` 使用采集器本地时间，格式为 `YYYY-MM-DDTHH:MM[:SS]`，留空搜索全部时间。
 先读取一页，用 `next_offset` 继续。需要精确总数时给 `count=true`。
 将命中的 `file` 和 `file_off` 传给 `read_archive_log` 的 `file` 和 `offset`，即可读原行。归档命令返回 `file` 和 `off`，用相同方式定位。
 命令历史把同一归档中的连续重复合为一项，`repeat_count` 为次数，偏移指向该组最近一次。常用命令仍统计各次使用。
+
+持有单板授权和该板占用时，`start_visual_case_run` 可以在原占用下运行一个指定的桌面用例。
+工具可使用通过同一授权在本 MCP 进程中取得的占用，调度端也可以通过 `execution_lease` 传入原占用凭证。
+提交回执丢失后，按原 `run_id` 核对连接、用例版本和占用。运行结束后读取 `lease_reusable`，由原持有者决定是否释放占用。
 
 ### 主访问工具
 

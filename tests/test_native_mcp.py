@@ -27,6 +27,33 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
+    def test_visual_launch_lookup_rejects_same_id_with_different_inputs(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        run_id, connection = 'a' * 32, 'fixture-connection'
+        proof = {'id': 'fixture-lease', 'generation': 1, 'token': 'fixture-proof'}
+        original = {'run_id': run_id, 'board': {'serial': 'FIXTURE', 'key': 'fixture', 'connection_id': connection},
+                    'revision': 'fixture-revision', 'stage': 'desktop', 'case_id': 'SCREEN', 'camera_test_card': False,
+                    'external_lease': {'id': proof['id'], 'generation': proof['generation']}}
+        with mock.patch.object(adapter, 'client') as factory, mock.patch.object(adapter, 'visual_case_run') as read:
+            client = factory.return_value
+            client.serial, client.key, client.token = 'FIXTURE', 'fixture', 'fixture-token'
+            client.execution_lease = proof
+            client.request.side_effect = mcp.ClientError('receipt lost')
+            for result in (original, dict(original, case_id='OTHER'), dict(original, external_lease=None),
+                           dict(original, board=dict(original['board'], connection_id='different-attachment'))):
+                with self.subTest(result=result):
+                    read.return_value = result
+                    args = ('fixture', connection, run_id, original['revision'], 'desktop', 'SCREEN')
+                    if result == original:
+                        self.assertEqual(adapter.start_visual_case_run(*args), original)
+                    else:
+                        with self.assertRaisesRegex(mcp.ClientError, f'Graphical run {run_id}'):
+                            adapter.start_visual_case_run(*args)
+                    read.assert_called_once_with(run_id, token=client.token)
+                    client.request.assert_called_once()
+                    read.reset_mock()
+                    client.request.reset_mock()
+
     def test_serial_reconnect_recovers_only_the_original_attachment_receipt(self):
         adapter = mcp.Adapter(mcp.Settings())
         with mock.patch.object(adapter, 'client') as new_client:
@@ -836,6 +863,136 @@ class InstalledGatewayTests(unittest.TestCase):
                     if 'members' in result:
                         self.assertEqual([(row['id'], row['order'], row['times']) for row in result['members']],
                                          [(7, 1, 12), (3, 2, 8)])
+
+    @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
+                         'the production registry fixture needs Linux pidfd support')
+    def test_visual_run_retains_supplied_lease_and_replays_same_live_evidence(self):
+        from decklab_core.agent_grants import attach_agent_grants
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.visual_suites import visual_suites
+        from decklabctl import Client, ClientError
+        from test_flash_discovery_integration import automatic_flashing
+        from test_visual_suites import write_desktop_catalogue
+
+        @contextmanager
+        def open_registry(base):
+            with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), station_lock(base) as guard, \
+                    station_registry(guard, gateway=Path(BINARY)) as registry:
+                yield registry
+
+        serial, run_id = 'VISUAL-FIXTURE', 'd' * 32
+        traced, finish, worker_entered, worker_exited = (threading.Event() for _ in range(4))
+        frame = {'id': 'original-frame', 'width': 1, 'height': 1}
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a31sAAAAASUVORK5CYII='
+        submissions = []
+        request = Client.request
+
+        def lose_visual_reply(client, route, payload=None, **kwargs):
+            result = request(client, route, payload=payload, **kwargs)
+            if payload and route == '/api/visual-case-run':
+                submissions.append(result['run_id'])
+                raise ClientError('fixture lost the accepted visual run response')
+            return result
+
+        def graphical_case(config, message, tools, assertion, *, on_frame, on_event):
+            self.assertTrue(on_frame(frame, png))
+            on_event({'tool': 'capture_desktop', 'phase': 'tool-end', 'step': 0, 'ok': True,
+                      'frame': frame, 'replay_frame': frame['id']})
+            on_event({'tool': 'click_desktop', 'phase': 'tool-end', 'step': 1, 'ok': True,
+                      'id': 'fixture-click', 'frame_id': frame['id'], 'input': {'x': 0, 'y': 0}})
+            traced.set()
+            self.assertTrue(finish.wait(6))
+            tools.desktop.screenshot = {'frame': frame, 'png_base64': png}
+            return {'verdict': 'PASS', 'answer': 'Visible'}
+
+        station = automatic_flashing([(serial, 'graphical-board')], open_registry=open_registry)
+        with self.https_owner_gateway(station) as (fixture, _, rpc, base), ExitStack() as cleanup:
+            write_desktop_catalogue(base)
+            attach_agent_grants(fixture.manager, fixture.grants)
+            suite = visual_suites(base)
+            execute = suite._execute
+
+            def observe_worker(*args):
+                worker_entered.set()
+                try:
+                    execute(*args)
+                finally:
+                    worker_exited.set()
+
+            def finish_worker():
+                finish.set()
+                if worker_entered.is_set():
+                    self.assertTrue(worker_exited.wait(5))
+
+            device = fixture.manager.resolve('graphical-board')
+            port = cleanup.enter_context(tempfile.TemporaryFile())
+            cleanup.enter_context(mock.patch.object(device, 'fd', port.fileno()))
+            device.present = True
+            device.board.attach(device)
+            fixture.manager.board_registry.attach_connection(serial, device.connection_id)
+            scoped = {'key': device.key, 'serial': serial, 'connection_id': device.connection_id}
+            grant, _ = fixture.grants.issue('device', serial)
+            other_board, _ = fixture.grants.issue('device', 'UNRELATED-FIXTURE')
+            for patched in (
+                mock.patch('decklab_core.control_server.BASE', base),
+                mock.patch('decklab_core.device_agent.configuration',
+                           return_value=('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')),
+                mock.patch('decklab_core.visual_suites.runtime_state', return_value='ready'),
+                mock.patch('decklab_core.visual_suites.check_visual_model'),
+                mock.patch('decklab_core.visual_suites.DesktopTurn.open_reserved'),
+                mock.patch('decklab_core.visual_suites.DesktopTurn.close', return_value=True),
+                mock.patch('decklab_core.visual_suites.run', side_effect=graphical_case),
+                mock.patch.object(suite, '_execute', side_effect=observe_worker),
+            ):
+                cleanup.enter_context(patched)
+            cleanup.callback(finish_worker)
+
+            def tool(name, token=grant, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            status, reserved = api_request(fixture.url, '/api/input-claim', grant,
+                                           payload={**scoped, 'scope': 'board', 'ttl': 300})
+            self.assertEqual(status, 200, reserved)
+            proof = reserved['execution_lease']
+            catalog = success('list_visual_cases')
+            args = {'device': device.key, 'connection_id': device.connection_id, 'run_id': run_id,
+                    'stage': 'desktop', 'revision': catalog['revision'], 'case_id': 'SCREEN'}
+            with mock.patch.object(Client, 'request', lose_visual_reply):
+                accepted = success('start_visual_case_run', **args, execution_lease=proof)
+            self.assertEqual(accepted['run_id'], run_id)
+            self.assertEqual(accepted['external_lease'], {key: proof[key] for key in ('id', 'generation')})
+            self.assertNotIn(proof['token'], json.dumps(accepted))
+            self.assertEqual(submissions, [run_id])
+            self.assertTrue(traced.wait(3))
+            replay = {'run_id': run_id, 'case_id': 'SCREEN'}
+            route = '/api/visual-case-replay'
+            code, web_live = api_request(fixture.url, route, fixture.token, query=replay)
+            self.assertEqual(code, 200, web_live)
+            mcp_live = tool('get_visual_case_replay', **replay)['result']['content']
+            self.assertEqual(json.loads(mcp_live[0]['text']), web_live)
+            self.assertEqual((web_live['run_state'], web_live['steps'][1]['id']), ('running', 'fixture-click'))
+            self.assertTrue(tool('get_visual_case_replay', token=other_board, **replay)['result']['isError'])
+            finish.set()
+            for _ in range(80):
+                result = success('get_visual_case_run', run_id=run_id)
+                if result['state'] != 'running':
+                    break
+                time.sleep(.025)
+            self.assertEqual((result['state'], result['results'][0]['verdict']), ('completed', 'PASS'), result)
+            self.assertTrue(result['lease_reusable'])
+            screenshot = tool('get_visual_case_replay', **replay, frame_id=frame['id'])['result']['content']
+            self.assertEqual(screenshot[1], {'type': 'image', 'mimeType': 'image/png', 'data': png})
+            self.assertEqual(json.loads(screenshot[0]['text'])['frame'], frame)
+            code, current = api_request(fixture.url, '/api/input-owner', grant, query={**scoped, 'scope': 'board'})
+            self.assertEqual((code, current['input_owner']['id']), (200, proof['id']))
+            code, _ = api_request(fixture.url, '/api/input-release', grant,
+                                  payload={**scoped, 'scope': 'board', 'execution_lease': proof})
+            self.assertEqual(code, 200)
 
     @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
                          'the production registry fixture needs Linux pidfd support')

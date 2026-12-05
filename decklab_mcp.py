@@ -369,10 +369,36 @@ class Adapter:
 
     def start_visual_case_run(self, device, connection_id, run_id, revision, stage, case_id=None,
                               camera_test_card=False, token=None):
-        client = self.client(token, device, connection_id=connection_id)
-        return client.request('/api/visual-case-run', payload={
+        if not connection_id:
+            raise ClientError('Use the current connection_id returned by list_devices')
+        client = self.client(token, device, connection_id=connection_id, writing=True)
+        if not client.serial:
+            raise ClientError('Graphical runs require an identified board')
+        payload = {
             'key': client.key, 'connection_id': connection_id, 'run_id': run_id,
-            'revision': revision, 'stage': stage, 'case_id': case_id, 'camera_test_card': camera_test_card})
+            'revision': revision, 'stage': stage, 'case_id': case_id, 'camera_test_card': camera_test_card}
+        expected = {key: payload[key] for key in ('run_id', 'revision', 'stage', 'case_id', 'camera_test_card')}
+        identity = {'key': client.key, 'serial': client.serial, 'connection_id': connection_id}
+        proof = client.execution_lease
+        lease = {key: proof[key] for key in ('id', 'generation')} if proof else None
+
+        def checked_run(result):
+            if (result.get('board') != identity or result.get('external_lease') != lease
+                    or any(result.get(key) != value for key, value in expected.items())):
+                raise ClientError('Graphical run receipt does not match the original request')
+            return result
+
+        with self.writing(client):
+            try:
+                return checked_run(client.request('/api/visual-case-run', payload=payload))
+            except ClientError as error:
+                if error.status is not None and error.status < 500 and error.status != 408:
+                    raise
+                try:
+                    return checked_run(self.visual_case_run(run_id, token=client.token))
+                except ClientError as lookup_error:
+                    raise ClientError(f'Graphical run {run_id} could not be confirmed. Inspect that run before submitting again.',
+                                      code='visual-run-unconfirmed') from lookup_error
 
     def visual_case_run(self, run_id, token=None):
         return self.client(token).get('/api/visual-case-run', run_id=run_id)
@@ -1398,11 +1424,12 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=write, structured_output=True)
     def start_visual_case_run(device: str, connection_id: str, run_id: str, revision: str,
                               stage: Literal['setup', 'desktop', 'login', 'post-setup'], ctx: Context,
-                              case_id: str | None = None, camera_test_card: bool = False) -> dict[str, Any]:
-        """Start a registered graphical case or stage. Use post-setup without a case_id for login and desktop together. Supply the current attachment, catalogue revision and a fresh 32-character lowercase hex run_id. Poll get_visual_case_run with that ID. Set camera_test_card only after confirming a connected camera aimed solely at the test card."""
+                              case_id: str | None = None, camera_test_card: bool = False,
+                              execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start a registered graphical case or stage. Use post-setup without a case_id for login and desktop together. Supply the current attachment, catalogue revision and a fresh 32-character lowercase hex run_id. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card."""
         return call(ctx, adapter.start_visual_case_run, device=device, connection_id=connection_id,
                     run_id=run_id, revision=revision, stage=stage, case_id=case_id,
-                    camera_test_card=camera_test_card)
+                    camera_test_card=camera_test_card, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_visual_case_run(run_id: str, ctx: Context) -> dict[str, Any]:
