@@ -47,7 +47,7 @@ class ComponentTests(unittest.TestCase):
             run.return_value.stdout = b'{"ram_boot":true,"ram_boot_k1":true}'
             with self.assertRaisesRegex(ValueError, 'eeprom_identity, k3_usb_speed, ram_boot_k3_stock, stream_flash_v2'):
                 verify_internal_flash_executor(executor, 'linux-amd64', root)
-            self.assertEqual(run.call_args.args[0], [str(executor), '--capabilities'])
+            self.assertEqual(run.call_args.args[0], [str(executor.resolve()), '--capabilities'])
 
             declared = dict.fromkeys(INTERNAL_FLASH_CAPABILITIES - {'stream_flash_v2'}, True)
             run.return_value.stdout = json.dumps(declared).encode()
