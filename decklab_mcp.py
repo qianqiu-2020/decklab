@@ -33,7 +33,9 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
                          'delete_fastboot_sequence', 'run_fastboot_sequence', 'read_board_eeprom', 'save_board_eeprom',
                          'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
-                         'get_device_preferences', 'change_device_preferences'})
+                         'get_device_preferences', 'change_device_preferences',
+                         'discover_desktop_endpoint', 'configure_desktop', 'prepare_cached_image',
+                         'select_image_partition_table'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -388,6 +390,21 @@ class Adapter:
         if action in ('open', 'close', 'discover'):
             return client.post('/api/desktop/' + action, sid=sid)
         return client.get('/api/desktop/' + action, sid=sid)
+
+    def discover_desktop_endpoint(self, device, provider, host, port, token=None):
+        client = self.client(token, device)
+        if not client.serial:
+            raise ClientError('Desktop access requires an identified board')
+        return client.post('/api/desktop/discover', provider=provider, host=host, port=port)
+
+    def configure_desktop(self, device, revision, provider, transport, allow_agent, settings, token=None):
+        client = self.client(token, device, writing=True)
+        if not client.serial:
+            raise ClientError('Desktop access requires an identified board')
+        with self.writing(client):
+            return client.post('/api/desktop/configure', revision=revision, provider=provider,
+                               transport=transport, allow_agent=allow_agent,
+                               **{name: value for name, value in settings.items() if value is not None})
 
     def desktop_input(self, device, sid, frame_id, request_id, action, parameters,
                       screenshot=True, token=None):
@@ -904,6 +921,45 @@ class Adapter:
     def image_library(self, device='', token=None):
         return self.client(token, device or None).get('/api/image-library')
 
+    def _submit_image_preparation(self, route, artifact_id, request_id, connection_kind, token, **fields):
+        validate_request_id(request_id)
+        client = self.client(token)
+        client.negotiate('image-prepare')
+        attachment = connection_kind + ':' + artifact_id
+
+        def checked(result):
+            TaskReceipt.from_response(result, request_id)
+            task = result['task']
+            targets = task.get('targets')
+            if (task.get('kind') != 'image-prepare' or not isinstance(targets, list) or len(targets) != 1
+                    or not isinstance(targets[0], dict) or targets[0].get('connection_id') != attachment):
+                raise ClientError('Receipt does not belong to the requested image operation')
+            return result
+
+        with self.writing(client, identity=artifact_id):
+            try:
+                result = client.request(route, payload={'id': artifact_id, 'request_id': request_id, **fields})
+            except ClientError as error:
+                if error.status is not None and error.status < 500 and error.status != 408:
+                    raise
+            else:
+                try:
+                    return checked(result)
+                except ClientError:
+                    pass
+            try:
+                return checked(client.task_by_request(request_id))
+            except ClientError as error:
+                raise SubmissionUnconfirmed(request_id, error) from error
+
+    def prepare_cached_image(self, artifact_id, request_id, token=None):
+        return self._submit_image_preparation('/api/image-prepare', artifact_id, request_id, 'image-prepare', token)
+
+    def select_image_partition_table(self, artifact_id, destination, source_artifact_id, table, request_id, token=None):
+        return self._submit_image_preparation('/api/image-workspace', artifact_id, request_id, 'image-workspace',
+                                              token, action='select-table', path=destination,
+                                              table_id=source_artifact_id, table=table)
+
     def download_image(self, target, url, request_id, name='', sha256='', task_id='', token=None):
         parameters = dict(url=url, request_id=request_id)
         for key, value in (('name', name), ('sha256', sha256), ('task_id', task_id)):
@@ -1178,6 +1234,29 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def list_desktop_sessions(device: str, ctx: Context, discover: bool = False) -> dict[str, Any]:
         """List graphical capabilities and permitted sessions for an identified board. Unsupported graphics do not disable serial/hardware tools. Does not log in or change target settings. discover=true identifies VNC/RDP only on this board's known IPs and standard ports; no credentials are attempted. Connecting or input still requires an administrator-enabled binding."""
         return call(ctx, adapter.desktop, device=device, action='discover' if discover else 'sessions')
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def discover_desktop_endpoint(device: str, provider: Literal['rdp', 'vnc'], host: str,
+                                  port: int, ctx: Context) -> dict[str, Any]:
+        """Detect one owner-selected VNC or RDP endpoint using the same handshake as Web. Returns candidates, including observed certificate details, without logging in or saving settings."""
+        return owner_call(ctx, adapter.discover_desktop_endpoint, device=device, provider=provider, host=host, port=port)
+
+    @server.tool(annotations=write, structured_output=True)
+    def configure_desktop(device: str, revision: str, provider: Literal['rdp', 'vnc'],
+                          transport: Literal['network', 'usb'], allow_agent: bool, ctx: Context,
+                          host: str | None = None, port: int | None = None, username: str | None = None,
+                          password: str | None = None, reuse_password: bool | None = None,
+                          certificate_policy: Literal['accept', 'system', 'pin'] | None = None,
+                          certificate_sha256: str | None = None, trust_certificate: bool | None = None,
+                          candidate_id: str | None = None) -> dict[str, Any]:
+        """Save the selected desktop configuration at the setup.revision from list_desktop_sessions. For USB omit all network, login and certificate fields. For network RDP specify the username. Reuse a saved password only for the unchanged endpoint and username. Explicitly confirm a new pin using trust_certificate. Saving returns redacted settings and requires the current session to be closed."""
+        return owner_call(ctx, adapter.configure_desktop, device=device, revision=revision, provider=provider,
+                          transport=transport, allow_agent=allow_agent, settings={
+                              'host': host, 'port': port, 'username': username, 'password': password,
+                              'reuse_password': reuse_password, 'certificate_policy': certificate_policy,
+                              'certificate_sha256': certificate_sha256, 'trust_certificate': trust_certificate,
+                              'candidate_id': candidate_id,
+                          })
 
     @server.tool(annotations=staging, structured_output=True)
     def open_desktop(device: str, ctx: Context,
@@ -1572,6 +1651,19 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def list_downloaded_images(ctx: Context, device: str = '') -> dict[str, Any]:
         """List ready uploaded/downloaded images and active imports owned by this grant, optionally filtered by device. Other users' images are not exposed."""
         return call(ctx, adapter.image_library, device=device)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def prepare_cached_image(artifact_id: str, request_id: str, ctx: Context) -> dict[str, Any]:
+        """Prepare a sealed image from the station's library. Read the existing task with get_task to obtain its partition catalogue. The task operates on the station, with no board IO."""
+        return owner_call(ctx, adapter.prepare_cached_image, artifact_id=artifact_id, request_id=request_id)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def select_image_partition_table(artifact_id: str, destination: Literal['partition_universal.json', 'partition_nor.json'],
+                                     source_artifact_id: str, table: str, request_id: str,
+                                     ctx: Context) -> dict[str, Any]:
+        """Create a new image revision with a table from a prepared catalogue. Both artifact IDs must refer to prepared images. For a table from the same image, use the same ID for both. Poll get_task and use the resulting artifact ID for a new flash preview. The original image remains available."""
+        return owner_call(ctx, adapter.select_image_partition_table, artifact_id=artifact_id, destination=destination,
+                          source_artifact_id=source_artifact_id, table=table, request_id=request_id)
 
     @server.tool(annotations=staging, structured_output=True)
     def download_image(target: FlashTarget, url: str, request_id: str, ctx: Context, name: str = '',

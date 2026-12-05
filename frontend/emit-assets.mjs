@@ -3,7 +3,8 @@ const companionModules = new Map([
   ['board-tests.js', ['board-tests/local-definition.js']],
   ['device-card.js', ['device-card/order.js']],
   ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
-  ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js', 'desktop-ui/connection.js']],
+  ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js',
+    'desktop-ui/connection.js', 'desktop-ui/settings-model.js']],
   ['flash-evidence.js', [
     'flash-evidence/progress.js', 'flash-evidence/catalogue.js', 'flash-evidence/stream-source.js',
     'flash-evidence/eeprom.js', 'flash-evidence/fastboot-sequence.js', 'flash-evidence/workspace.js', 'flash-evidence/targets.js',

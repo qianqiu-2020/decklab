@@ -285,6 +285,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `run_local_test_case` | 在指定连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。更新现有自定义用例需要提供其编号和当前版本 |
 | `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
+| `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
+| `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
 
 用例库网页和 MCP 共用定义和任务记录。先用 `list_local_test_cases` 查看定义，再从 `list_devices` 取目标设备的 `connection_id`。运行自定义用例需要传 `case_revision`，并且只填写 `rounds` 或 `seconds` 之一。通过 `get_task(request_id=原编号)` 取原任务，跟踪进度、轮次和回执。Shell 用例在指定板卡上以 root 执行。
 
@@ -348,6 +350,8 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 
 ## 图形操作
 
+主访问客户端从 `list_desktop_sessions` 读取 `setup.revision` 和已保存的连接信息。网络连接可先通过 `discover_desktop_endpoint` 取得候选服务。保存时使用 `configure_desktop`，并明确是否允许已获设备授权的 Agent 使用该连接。USB 自动读取板端配置，可省略主机、端口、登录和证书字段。已有活动桌面会阻止保存。网络 RDP 的固定指纹需要显式确认首次观察到的新指纹。连接密码由工位保存，工具只返回是否已保存的状态。提交新密码时应使用有保密参数支持的客户端。
+
 图形操作先 `list_desktop_sessions` → `open_desktop` → `capture_desktop`，保留返回的
 会话 ID 和 `frame.id`；随后调用 `desktop_input`，每个新操作使用唯一 `request_id`，
 响应丢失只查询原任务或以相同参数查看原提交。`screenshot=true` 默认直接附带新图片。
@@ -395,12 +399,13 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 2. 使用 `list_images` 返回的 URL 调用 `download_image`，或创建上传、按返回的 `received`
    字节位置追加 Base64 数据（每次最多 60000 字符）、再 `seal_artifact`。
    下载返回任务 ID，用 `get_task` 等待完成，从 `result.artifact.id` 取得镜像 ID。
-3. `preview_flash` 指定 `mode="full"` 可一次预览整包，不用逐项勾选；
+3. 需要换分区表时，从 `list_downloaded_images` 的镜像准备回执查看 `result.preparation.catalogue`。需要生成准备回执时，调用 `prepare_cached_image` 并查询原任务。用 `select_image_partition_table` 指定目标镜像、来源镜像、分区表名称和要替换的默认表。从任务结果取得新镜像 ID 后再预览，原镜像仍可选。
+4. `preview_flash` 指定 `mode="full"` 可一次预览整包，不用逐项勾选；
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
    多分区可来自同一个包，也可显式使用独立文件；预览不会写板上存储。
-4. 检查返回的写入范围、`write_layout`、擦除范围和校验要求，取得用户对具体范围的授权，
+5. 检查返回的写入范围、`write_layout`、擦除范围和校验要求，取得用户对具体范围的授权，
    再用该 `plan.id`、绑定版本和唯一 `request_id` 调用 `start_flash`。
-5. 用 `get_task(task_id)` 跟踪任务，无串口设备时省略 `device`。
+6. 用 `get_task(task_id)` 跟踪任务，无串口设备时省略 `device`。
    `get_flash_events` 从 `after=0` 开始，后续用 `next_after`；`truncated_before` 提示事件缓存空档。
    成功提交不代表刷写成功，还需检查终态及 `flash.write_result`、`flash.verify_result`。
 

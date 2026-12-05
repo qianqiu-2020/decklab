@@ -9,25 +9,11 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
   const policies = [['accept', '不校验（默认）'], ['system', '校验系统信任链'], ['pin', '固定证书指纹']] as const;
   const scales = [['fit', '适应窗口'], ['0.5', '50%'], ['0.75', '75%'], ['1', '100%'],
     ['1.5', '150%'], ['2', '200%']] as const;
-  type Protocol = typeof protocols[number][0];
-  type Policy = typeof policies[number][0];
   type Scale = typeof scales[number][0];
-  type Provider = 'rdp' | 'vnc';
   type SelectChange = import('preact').TargetedEvent<HTMLSelectElement>;
   type Setup = DeckLabDesktopConnection.Setup;
   type Service = DeckLabDesktopConnection.Service;
-  interface Draft {
-    protocol: Protocol;
-    host: string;
-    port: string;
-    username: string;
-    password: string;
-    policy: Policy;
-    certificate: string;
-    trust: boolean;
-    allowAgent: boolean;
-    candidate: string;
-  }
+  type Draft = DeckLabDesktopSettings.Draft;
   interface EditorState {
     draft: Draft;
     setup: Setup | null;
@@ -42,9 +28,6 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     credentialsMessage: string;
   }
   type Scope = DeckLabDesktopConnection.Scope;
-  type Configure = Scope & {revision: string; provider: Provider; allow_agent: boolean;
-    transport?: 'usb'; host?: string; port?: number; username?: string; password?: string; reuse_password?: boolean;
-    certificate_policy?: Policy | ''; certificate_sha256?: string; trust_certificate?: boolean; candidate_id?: string};
   interface Entry {available: boolean; identified: boolean; previewAllowed: boolean; active: boolean; observing: boolean}
   interface SessionControls {settings: boolean; actions: boolean; replace: boolean; fullscreen: boolean; scale: Scale}
   interface ComponentState {
@@ -81,16 +64,6 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
   function option<T extends string>([value, label]: readonly [T, string]) {
     return h('option', {key:value, value}, label);
   }
-  function isUsb(method: Protocol): boolean { return method === 'rdp-usb' || method === 'wayvnc-usb'; }
-  function emptyDraft(): Draft {
-    return {protocol:'rdp', host:'', port:'3389', username:'', password:'', policy:'accept',
-      certificate:'', trust:true, allowAgent:false, candidate:''};
-  }
-  function credentialTarget(draft: Draft): string {
-    return JSON.stringify([draft.protocol, draft.host.trim(), Number(draft.port),
-      draft.protocol === 'rdp' ? draft.username : '']);
-  }
-
   function DesktopEntry({state, actions}: {state: Entry; actions: Actions}) {
     return h(Fragment, null,
       h('button', {id:'b-desktop-observe', type:'button', 'aria-controls':'desktop-panel',
@@ -185,7 +158,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
 
   function ConnectionEditor({state, actions, change, choose, command}: EditorBindings) {
     const draft = state.draft;
-    const rdp = draft.protocol === 'rdp', usb = isUsb(draft.protocol), pinned = rdp && draft.policy === 'pin';
+    const rdp = draft.protocol === 'rdp', usb = DeckLabDesktopSettings.isUsb(draft.protocol), pinned = rdp && draft.policy === 'pin';
     const help = stockHelp(state);
     return h(Fragment, null,
       h('div', {className:'desktop-detection'}, h('strong', null, '远程桌面设置'),
@@ -244,7 +217,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
 
   function editor(byId: (id: string) => HTMLElement, actions: Actions): DeckLabDesktopConnection.Editor {
     const root = byId('desktop-connection') as HTMLFormElement;
-    const state: EditorState = {draft:emptyDraft(), setup:null, visible:false, session:false, opening:false,
+    const state: EditorState = {draft:DeckLabDesktopSettings.emptyDraft(), setup:null, visible:false, session:false, opening:false,
       detecting:false, saving:false, candidates:[], message:'', discovery:'', credentialsMessage:''};
     let edits = 0, suggested = false;
 
@@ -263,7 +236,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
 
     function change<K extends keyof Draft>(field: K, value: Draft[K]) {
       const draft = state.draft;
-      const previous = credentialTarget(draft);
+      const previous = DeckLabDesktopSettings.credentialTarget(draft);
       draft[field] = value;
       edits++;
       if (field === 'protocol' || field === 'host' || field === 'port') {
@@ -273,7 +246,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       if (field === 'username') suggested = false;
       if (field === 'certificate') { draft.candidate = ''; draft.trust = true; }
       if (field === 'protocol' || field === 'host' || field === 'port') updateSuggestion();
-      if (credentialTarget(draft) !== previous) draft.password = '';
+      if (DeckLabDesktopSettings.credentialTarget(draft) !== previous) draft.password = '';
       draw();
     }
 
@@ -283,7 +256,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       edits++;
       draft.candidate = service?.id || '';
       if (service) {
-        const previous = credentialTarget(draft);
+        const previous = DeckLabDesktopSettings.credentialTarget(draft);
         draft.protocol = service.provider;
         draft.host = service.host;
         draft.port = String(service.port);
@@ -291,54 +264,24 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
         draft.trust = true;
         state.message = '';
         updateSuggestion();
-        if (credentialTarget(draft) !== previous) draft.password = '';
+        if (DeckLabDesktopSettings.credentialTarget(draft) !== previous) draft.password = '';
       }
       draw();
     }
 
     function fill(setup: Setup) {
-      const saved = setup.connection || {};
-      const protocol = saved.transport === 'usb' ? (saved.provider === 'rdp' ? 'rdp-usb' : 'wayvnc-usb')
-        : saved.provider || (setup.os_family === 'bianbu' ? 'wayvnc-usb' : 'rdp');
       state.setup = setup;
-      state.draft = {protocol, host:saved.host || setup.hosts?.[0] || '', port:String(saved.port || 3389),
-        username:saved.username || setup.suggested_user || '', password:'',
-        policy:saved.certificate_policy || (saved.certificate_sha256 ? 'pin' : 'accept'),
-        certificate:saved.certificate_sha256 || '', trust:true, allowAgent:!!saved.allow_agent, candidate:''};
+      state.draft = DeckLabDesktopSettings.fromSetup(setup);
       suggested = false;
       updateSuggestion();
       draw();
     }
 
-    function makeRequest(scope: Scope): Configure | undefined {
-      const setup = state.setup;
-      if (!setup) return undefined;
-      const saved = setup.connection || {};
-      const draft = state.draft;
-      const base = {...scope, revision:setup.revision, allow_agent:draft.allowAgent};
-      if (isUsb(draft.protocol))
-        return {...base, provider:draft.protocol === 'rdp-usb' ? 'rdp' : 'vnc', transport:'usb'};
-
-      const provider = draft.protocol === 'rdp' ? 'rdp' : 'vnc';
-      const host = draft.host.trim(), port = Number(draft.port), username = provider === 'rdp' ? draft.username : '';
-      const policy = provider === 'rdp' ? draft.policy : '';
-      const certificate = policy === 'pin' ? draft.certificate.trim() : '';
-      const trust = policy === 'pin' && draft.trust;
-      if (policy === 'pin' && !/^[0-9a-f]{64}$/i.test(certificate)) {
-        message('RDP 证书指纹必须是完整的 SHA256');
-        return undefined;
-      }
-      const sameHost = saved.provider === provider && saved.host === host && saved.port === port;
-      if (certificate && !trust && (!sameHost || (saved.certificate_sha256 || '').toLowerCase() !== certificate.toLowerCase())) {
-        message('请核对并确认首次观察到的 RDP 证书指纹');
-        return undefined;
-      }
-      const request: Configure = {...base, provider, host, port, username,
-        certificate_policy:policy, certificate_sha256:certificate, trust_certificate:trust};
-      if (draft.password) request.password = draft.password;
-      else if (sameHost && saved.username === username && saved.password_saved) request.reuse_password = true;
-      if (draft.candidate) request.candidate_id = draft.candidate;
-      return request;
+    function makeRequest(scope: Scope) {
+      if (!state.setup) return undefined;
+      const result = DeckLabDesktopSettings.configure(state.setup, state.draft, scope);
+      if ('error' in result) { message(result.error); return undefined; }
+      return result.payload;
     }
 
     function message(text: string) { state.message = text; draw(); }
@@ -352,13 +295,13 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
         state.visible = false; state.draft.password = ''; state.credentialsMessage = ''; draw();
       },
       reset() {
-        state.setup = null; state.draft = emptyDraft(); state.candidates = []; state.discovery = '';
+        state.setup = null; state.draft = DeckLabDesktopSettings.emptyDraft(); state.candidates = []; state.discovery = '';
         state.visible = false; state.opening = false; state.detecting = false; state.saving = false;
         state.session = false; state.credentialsMessage = ''; state.message = ''; suggested = false;
         edits++; draw();
       },
       isOpen: () => state.visible,
-      focus: () => byId(isUsb(state.draft.protocol) ? 'desktop-protocol' : 'desktop-host').focus(),
+      focus: () => byId(DeckLabDesktopSettings.isUsb(state.draft.protocol) ? 'desktop-protocol' : 'desktop-host').focus(),
       setSession(available: boolean) { state.session = available; draw(); },
       busy(opening: boolean, detecting: boolean, saving: boolean) {
         state.opening = opening; state.detecting = detecting; state.saving = saving; draw();
@@ -366,7 +309,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       unpin() { change('policy', 'accept'); },
       discover(manual: boolean) {
         const draft = state.draft;
-        if (isUsb(draft.protocol)) return null;
+        if (DeckLabDesktopSettings.isUsb(draft.protocol)) return null;
         const host = draft.host.trim(), generation = edits;
         const endpoint = manual && host ? {host, port:Number(draft.port), provider:draft.protocol} : {};
         return {endpoint, edited:() => edits !== generation};

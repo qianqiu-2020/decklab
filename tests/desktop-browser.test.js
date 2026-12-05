@@ -23,7 +23,9 @@ document.body.classList.add('detail-open'); $('workspace').classList.add('select
 $('detail').hidden = false;
 if ($('terminal-board-identity')) {
   const view = {key:fixture.board.key, serial:fixture.board.serial, connectionId:fixture.board.connection_id};
-  const actions = DeckLabBoardActions.bind({current: () => view, isCurrent: target => target === view,
+  const selection = {current: () => view, isCurrent: target => target === view};
+  if ($('terminal-device-actions')) DeckLabBoardActions.mountMenu({...selection, diagnostics:noop});
+  const actions = DeckLabBoardActions.bind({...selection,
     board: () => fixture.board, adopt:noop, select:noop, refreshDevices:noop});
   actions.show(view, {label:'Desktop fixture', dev:'Synthetic session · no hardware'});
 } else {

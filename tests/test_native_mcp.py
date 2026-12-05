@@ -79,6 +79,25 @@ class RegistryTests(unittest.TestCase):
             self.assertIn('"frame": "1"', result['content'][0]['text'])
         self.assertFalse(mcp.MCP_OWNER.get())
 
+    def test_image_table_selection_reconciles_only_the_original_workspace_after_lost_response(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        artifact_id, request_id = 'a' * 24, 'image-table-loss-fixture'
+        with mock.patch.object(adapter, 'client') as make_client:
+            client = make_client.return_value
+            client.token = 'fixture-token'
+            client.request.side_effect = mcp.ClientError('disconnected')
+            reply = {'task': {'id': 'original-task', 'kind': 'image-prepare', 'state': 'running',
+                               'request_id': request_id, 'targets': [{'connection_id': 'image-workspace:' + artifact_id}]}}
+            client.task_by_request.return_value = reply
+            table_args = (artifact_id, 'partition_universal.json', artifact_id, 'partition_alternate.json', request_id)
+            self.assertEqual(adapter.select_image_partition_table(*table_args), reply)
+            client.request.assert_called_once()
+            client.task_by_request.assert_called_once_with(request_id)
+            reply['task']['targets'][0]['connection_id'] = 'image-prepare:' + artifact_id
+            with self.assertRaises(mcp.SubmissionUnconfirmed):
+                adapter.select_image_partition_table(*table_args)
+            self.assertEqual(client.request.call_count, 2)
+
     def test_control_slot_identification_recovers_only_the_original_task(self):
         adapter = mcp.Adapter(mcp.Settings())
         receipt = {'task': {'id': 'original-slot-task', 'request_id': 'slot-fixture-1',
@@ -868,6 +887,71 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.send.assert_not_called()
             fixture.probe.assert_not_called()
 
+    def test_desktop_configuration_shares_web_discovery_revision_and_active_session_checks(self):
+        from test_desktop_setup import SetupTests
+
+        @contextmanager
+        def station():
+            with SetupTests().setup() as (fixture, device, _, _):
+                device.present = True
+                device.board.attach(device)
+                fixture.device = device
+                yield fixture
+
+        with self.https_owner_gateway(station()) as (fixture, _, rpc, _):
+            device = fixture.device
+            grant, _ = fixture.grants.issue('device', serial=device.serial)
+            web_target = {'key': device.key, 'serial': device.serial}
+            query = '?key=' + device.key + '&serial=' + device.serial
+            credentials = 'fixture-desktop-password'
+
+            def web(route, payload=None):
+                status, result = api_request(fixture.url, route, fixture.token, payload=payload)
+                self.assertEqual(status, 200, result)
+                return result
+
+            def tool(name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertNotIn(credentials, json.dumps(reply))
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def rejected(reply, status):
+                self.assertTrue(reply.get('error') or reply['result'].get('isError'), reply)
+                self.assertIn(str(status), json.dumps(reply))
+                self.assertNotIn(credentials, json.dumps(reply))
+
+            endpoint = {'provider': 'vnc', 'host': 'board.example.test', 'port': 5905}
+            target = {'device': device.key}
+            with mock.patch('decklab_core.desktop_setup.probe', return_value=endpoint) as probe:
+                self.assertIn('error', tool('discover_desktop_endpoint', token=grant, **target, **endpoint))
+                probe.assert_not_called()
+                found, = success('discover_desktop_endpoint', **target, **endpoint)['candidates']
+                probe.assert_called_once_with(endpoint['host'], endpoint['port'], endpoint['provider'])
+
+            setup = web('/api/desktop/sessions' + query)['setup']
+            options = {**target, **endpoint, 'transport': 'network', 'allow_agent': True,
+                       'revision': setup['revision'], 'password': credentials, 'candidate_id': found['id']}
+            self.assertIn('error', tool('configure_desktop', token=grant, **options))
+            self.assertEqual(web('/api/desktop/sessions' + query)['setup'], setup)
+            saved = success('configure_desktop', **options)['setup']
+            self.assertEqual(web('/api/desktop/sessions' + query)['setup'], saved)
+            self.assertTrue(saved['connection']['password_saved'])
+            self.assertEqual(saved['connection']['host'], endpoint['host'])
+            rejected(tool('configure_desktop', **options), 409)
+            sid = web('/api/desktop/open', web_target)['session']['id']
+            usb = {**target, 'provider': 'rdp', 'transport': 'usb',
+                   'allow_agent': False, 'revision': saved['revision']}
+            rejected(tool('configure_desktop', **usb), 423)
+            web('/api/desktop/close', {**web_target, 'sid': sid})
+            switched = success('configure_desktop', **usb)['setup']
+            self.assertEqual(web('/api/desktop/sessions' + query)['setup'], switched)
+            self.assertEqual(switched['connection']['transport'], 'usb')
+            self.assertFalse(switched['connection'].get('password_saved'))
+
     @staticmethod
     def native_flash_station():
         from decklab_core.collector_runtime import station_lock, station_registry
@@ -880,6 +964,84 @@ class InstalledGatewayTests(unittest.TestCase):
                 yield registry
 
         return automatic_flashing(open_registry=open_registry)
+
+    def test_image_partition_table_uses_prepared_catalogue_and_preserves_original(self):
+        from decklab_core.flash_runner import LocalFlashExecutor
+        from decklab_core.image_tables import describe
+        from decklab_core.image_workspaces import ImageWorkspaces, members, origin_path
+        from test_image_workspaces import WorkspaceTests
+
+        with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, base):
+            root = WorkspaceTests().directory(base)
+            default, alternate = 'partition_universal.json', 'partition_alternate.json'
+            original = (root / default).read_bytes()
+            replacement = original.replace(b'1M', b'2M')
+            (root / alternate).write_bytes(replacement)
+            runner = LocalFlashExecutor(Path(fixture.manager.artifacts.root).parent / 'flashing')
+            runner.supports_image_preparation = False
+            fixture.manager.flash_executor = runner
+            service = ImageWorkspaces(fixture.manager)
+            original_image = service.register(str(root))['artifact']['id']
+            grant, _ = fixture.grants.issue('all')
+
+            def prepare(argv, artifact, on_event, check):
+                check()
+                runner.image_workspace(artifact).mkdir(parents=True, exist_ok=True)
+                source = json.loads(origin_path(Path(artifact['path'])).read_bytes())
+                rendered_root, files = members(source['directory'])
+                for member in files:
+                    member['sha256'] = hashlib.sha256((rendered_root / member['name']).read_bytes()).hexdigest()
+                result = {'root_path': str(rendered_root), 'files': files, 'catalogue': [
+                    {'name': name, 'format': 'gpt', 'selected': name == default,
+                     'partitions': [{'name': 'rootfs', 'payload': 'rootfs.ext4', 'available': True}]}
+                    for name in (default, alternate)]}
+                describe(result)
+                return result
+
+            def tool(name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def await_task(task_id):
+                for _ in range(100):
+                    code, result = api_request(fixture.url, '/api/task?id=' + task_id, fixture.token)
+                    self.assertEqual(code, 200, result)
+                    task = result['task']
+                    if task['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.assertEqual(task['state'], 'completed', task)
+                return task
+
+            runner.supports_image_preparation = True
+            with mock.patch.object(runner, 'prepare_image', side_effect=prepare), \
+                    mock.patch('decklab_core.flash_discovery.executor_command', return_value=('fixture-executor',)):
+                args = {'artifact_id': original_image, 'request_id': 'mcp-prepare-archive-fixture'}
+                self.assertIn('error', tool('prepare_cached_image', token=grant, **args))
+                prepared = await_task(success('prepare_cached_image', **args)['task']['id'])
+                catalogue = prepared['result']['preparation']['catalogue']
+                self.assertEqual({item['name'] for item in catalogue}, {default, alternate})
+                self.assertNotIn(str(root), json.dumps(catalogue))
+                selection = {'artifact_id': original_image, 'source_artifact_id': original_image,
+                             'destination': default, 'table': alternate, 'request_id': 'mcp-select-table-fixture'}
+                self.assertIn('error', tool('select_image_partition_table', token=grant, **selection))
+                revised_id = success('select_image_partition_table', **selection)['task']['id']
+                revised = await_task(revised_id)
+                self.assertEqual(success('select_image_partition_table', **selection)['task']['id'], revised_id)
+                stale = tool('select_image_partition_table', **dict(selection, table=default))
+                self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
+                self.assertIn('409', json.dumps(stale))
+                self.assertEqual(success('get_task', request_id=selection['request_id'])['task']['id'], revised_id)
+
+            revised_image = revised['result']['artifact']['id']
+            self.assertNotEqual(revised_image, original_image)
+            revised_root = service.locate(revised_image)[2]
+            self.assertEqual((revised_root / default).read_bytes(), replacement)
+            self.assertEqual((root / default).read_bytes(), original)
 
     def test_fastboot_sequence_round_trips_between_web_and_mcp_with_one_executor_call(self):
         from decklab_core.flash_runner import LocalFlashExecutor, flash_features
