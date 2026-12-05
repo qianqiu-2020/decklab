@@ -119,6 +119,17 @@ python3 tools/compare_first_install.py samples.json previous-setup.exe candidate
 
 判断是否替换解释型模块时，用同一输入和同一正常入口比较原实现和编译实现。保留样本量与原始结果。若轻量引擎减少下载却增加 32 个终端的等待，两个结果都要列出。指标未达标的行保留在报告中，注明其使用的构建和待解决的耗时阶段。
 
+### 重跑终端输出解析基准
+
+在 Linux 上用下列命令测当前安装的解析程序。源代码版本可将 `--source` 改为源码目录。工具并发向解析程序送入每块 4096 字节的模拟串口输出，核对不同会话的最终屏幕标记，并记录工作程序摘要、延迟、CPU 用量和内存。
+
+```sh
+python3 tools/benchmark_terminal.py --source /usr/lib/decklab --sessions 4 --rounds 96
+python3 tools/benchmark_terminal.py --source /usr/lib/decklab --sessions 32 --rounds 96
+```
+
+`p95_feed_ms` 从提交一块输出到解析结果返回。终端输入到真实开发板回显的时间需要另外通过正常 Web 入口测量。脚本在读取两次屏幕快照后再采样一次内存，便于区分输出解析和旁观造成的开销。
+
 ### 重跑设备目录基准
 
 在装有 Chromium 和 Node.js 22 或更新版本的开发机运行。两次使用相同浏览器、窗口和模拟数据，以两版源码分别提供页面和样式。

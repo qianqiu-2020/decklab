@@ -53,6 +53,7 @@ def sample(source, count, rounds):
     parser_file = Path(terminal_backend.__file__).resolve()
     if parser_file.parent.parent != source:
         raise ValueError('source directory does not contain the requested DeckLab installation')
+    worker = Path(ENGINE.go_worker) if ENGINE.go_worker else parser_file.with_name('terminal_worker.js')
 
     chunk_bytes = 4096
     line = b'\x1b[36m0000 sample serial console resources status=ok\x1b[0m\r\n'
@@ -102,16 +103,23 @@ def sample(source, count, rounds):
                 output.append(hashlib.sha256(data).hexdigest())
         observer_seconds = time.perf_counter() - observer_start
         observer_cpu = cpu_usage(observer_cpu_start, cpu_times(pid))
-        source_files = (parser_file, parser_file.with_name('terminal_worker.js'))
+        after_observers = memory(pid)
+        source_files = (parser_file, worker) if not ENGINE.go_worker else (parser_file,)
+        legacy_memory = {} if ENGINE.go_worker else {
+            'node_after_create': idle, 'node_after_feed': after_feed, 'node_after_observers': after_observers,
+        }
         return {'sessions': count, 'rounds': rounds, 'chunk_bytes': chunk_bytes,
                 'sources_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source_files},
+                'worker': {'name': worker.name, 'runtime': 'go' if ENGINE.go_worker else 'node',
+                           'sha256': hashlib.sha256(worker.read_bytes()).hexdigest(),
+                           'after_create': idle, 'after_feed': after_feed, 'after_observers': after_observers},
                 'elapsed_feed_seconds': round(elapsed, 3),
                 'p50_feed_ms': round(statistics.median(latencies), 2),
                 'p95_feed_ms': round(latencies[math.ceil(.95 * len(latencies)) - 1], 2),
                 'mib_per_second': round(input_mib / elapsed, 3), 'feed_cpu': feed_cpu,
                 'two_snapshots_per_session_seconds': round(observer_seconds, 3), 'observers_cpu': observer_cpu,
-                'node_after_create': idle, 'node_after_feed': after_feed, 'node_after_observers': memory(pid),
-                'snapshot_set_sha256': hashlib.sha256(''.join(output).encode('ascii')).hexdigest()}
+                'snapshot_set_sha256': hashlib.sha256(''.join(output).encode('ascii')).hexdigest(),
+                **legacy_memory}
     finally:
         ENGINE.close()
 
