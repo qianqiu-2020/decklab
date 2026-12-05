@@ -5293,6 +5293,43 @@ test('wiring scopes tokens to the chosen controller and opens the task blocking 
   assert.equal(h.requests.filter(req => req.body?.action === 'identify-slot').length, 1);
 });
 
+test('an unidentified UART can be reset through a local slot and then bound to its verified serial', async () => {
+  const h = harness({wiring:true, confirm:true});
+  const pending = {key:'pending-board', connection_id:'target-uart'};
+  const controller = {key:'local-controller', connection_id:'controller-uart', label:'USB controller',
+    port:'COM7', slots:[0, 1], power_slots:[0]};
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  void h.wiring.open(null, pending, undefined, 'COM8');
+  request('list').resolve({revision:'fixture-revision', connections:[], controllers:[], boards:[], bindings:[],
+    serial_controllers:[controller], serial_bindings:[{controller_key:controller.key, slot:1, serial:'OTHER-BOARD'}]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const select = () => children(dialog).find(node => node.getAttribute?.('id') === 'wiring-local-slot');
+  assert.ok(button('复位并识别').disabled);
+  assert.ok(select().children.find(node => node.value === '1').disabled);
+  select().value = '0'; select().emit('change');
+  assert.equal(button('复位并识别').disabled, false);
+  button('复位并识别').click();
+  const start = request('identify-serial-slot');
+  assert.deepEqual([start.body.key, start.body.connection_id, start.body.controller_key,
+    start.body.controller_connection_id, start.body.slot],
+    [pending.key, pending.connection_id, controller.key, controller.connection_id, 0]);
+  assert.match(h.dialogs.at(-1).text, /槽位 0[\s\S]*COM8/);
+  start.resolve({task:{id:'c'.repeat(24), state:'completed', result:{serial:'VERIFIED-BOARD'}}});
+  await drain();
+  assert.match(dialog.textContent, /已识别 VERIFIED-BOARD/);
+  assert.equal(select().value, '0');
+  button('保存串口接线').click();
+  const save = request('save-serial');
+  assert.deepEqual([save.body.serial, save.body.controller_key, save.body.connection_id, save.body.slot],
+    ['VERIFIED-BOARD', controller.key, controller.connection_id, 0]);
+  save.resolve({ok:true});
+  await drain();
+  assert.equal(dialog.open, false);
+});
+
 test('authorized serial rescue diagnostics release only the reviewed task and display the saved acknowledgment', async () => {
   let confirmed = false, reason = '  ';
   const task = {id:'123456789012345678901234', kind:'serial-rescue', state:'interrupted', outcome:'unknown',
