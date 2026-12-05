@@ -139,6 +139,32 @@ class RegistryTests(unittest.TestCase):
                         adapter.run_fastboot_sequence(target, 'd' * 24, revision, 'fixture-sequence')
                     client.request.assert_called_once()
 
+    def test_eeprom_recovers_a_lost_write_reply_only_for_the_reviewed_read_and_value(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        target = mcp.FlashTarget(target_id='a' * 24, target_generation='b' * 24)
+        read_id = 'c' * 24
+        task = {'id': 'original-eeprom-task', 'request_id': 'fixture-eeprom', 'state': 'completed',
+                'outcome': 'verified', 'flash': {'operation': 'eeprom-save', 'read_id': read_id,
+                                                'field': 'mac', 'after': '02:01:02:0a:0b:0c'},
+                'flash_targets': [{'target_id': target.target_id, 'generation': target.target_generation}]}
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.token = 'fixture-owner'
+            client.request.side_effect = mcp.ClientError('request timeout', status=408)
+            client.get.return_value = {'task': task}
+            arguments = (target, read_id, 'mac', '02:01:02:0A:0B:0C', 'fixture-eeprom')
+            self.assertEqual(adapter.save_board_eeprom(*arguments), {'task': task})
+            client.get.assert_called_once_with('/api/task', request_id='fixture-eeprom', target_id=target.target_id)
+            client.request.assert_called_once()
+
+            for mismatch in ({'read_id': 'd' * 24}, {'after': '02:01:02:00:00:00'}, {'operation': 'eeprom-read'}):
+                with self.subTest(mismatch=mismatch):
+                    client.request.reset_mock()
+                    client.get.return_value = {'task': {**task, 'flash': {**task['flash'], **mismatch}}}
+                    with self.assertRaises(mcp.SubmissionUnconfirmed):
+                        adapter.save_board_eeprom(*arguments)
+                    client.request.assert_called_once()
+
     @unittest.skipUnless(mcp.MCPServer, 'official reference SDK not installed')
     def test_all_schemas_descriptions_and_annotations_match_reference(self):
         settings = mcp.Settings()
@@ -731,11 +757,10 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
 
-    def test_fastboot_sequence_round_trips_between_web_and_mcp_with_one_executor_call(self):
+    @staticmethod
+    def native_flash_station():
         from decklab_core.collector_runtime import station_lock, station_registry
-        from decklab_core.flash_runner import LocalFlashExecutor, flash_features
         from test_flash_discovery_integration import automatic_flashing
-        from test_native_fastboot_sequence import FAKE_HELPER
 
         @contextmanager
         def open_registry(base):
@@ -743,8 +768,13 @@ class InstalledGatewayTests(unittest.TestCase):
                     station_registry(guard, gateway=Path(BINARY)) as registry:
                 yield registry
 
-        station = automatic_flashing(open_registry=open_registry)
-        with self.https_owner_gateway(station) as (fixture, _, rpc, base):
+        return automatic_flashing(open_registry=open_registry)
+
+    def test_fastboot_sequence_round_trips_between_web_and_mcp_with_one_executor_call(self):
+        from decklab_core.flash_runner import LocalFlashExecutor, flash_features
+        from test_native_fastboot_sequence import FAKE_HELPER
+
+        with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, base):
             root = Path(base)
             helper = root / 'fastboot_fixture.py'
             helper.write_text(FAKE_HELPER, encoding='utf-8')
@@ -797,6 +827,77 @@ class InstalledGatewayTests(unittest.TestCase):
             success('delete_fastboot_sequence', preset_id=updated['id'], revision=updated['revision'])
             _, web = api_request(fixture.url, '/api/flash-target', fixture.token, payload={'action': 'sequence-list'})
             self.assertEqual(web['presets'], [])
+
+    def test_eeprom_round_trips_between_web_and_mcp_under_the_original_physical_usb_port(self):
+        from decklab_core.flash_runner import flash_features
+        from test_flash_discovery_integration import usb_candidate
+
+        with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, _), \
+                mock.patch('decklab_core.native_flash_identity.executor_capabilities', return_value={'eeprom_identity'}):
+            fixture.executor.features = lambda argv: {**flash_features(()), 'eeprom_identity_supported': True}
+            fixture.executor.candidates = [dict(usb_candidate((1, port)), mode='loader') for port in (4, 5)]
+            ports = {(1, port): {'serial': 'DUPLICATE', 'mac': '02:00:00:00:00:01', 'digest': 'a' * 64}
+                     for port in (4, 5)}
+
+            def eeprom(binding, field, value, expected, check, on_event):
+                check()
+                contents = ports[tuple(binding.device['port_path'])]
+                if field is not None:
+                    self.assertEqual(expected, contents['digest'])
+                    contents.update({field: value, 'digest': 'b' * 64, 'verify_result': 'verified'})
+                return dict(contents)
+
+            executor = fixture.executor.board_eeprom = mock.Mock(side_effect=eeprom)
+            grant, _ = fixture.grants.issue('all')
+
+            def tool(tool_name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': tool_name, 'arguments': arguments})
+
+            def success(tool_name, **arguments):
+                reply = tool(tool_name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def completed(request_id):
+                for _ in range(100):
+                    task = success('get_task', request_id=request_id)['task']
+                    if task['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.assertEqual(task['state'], 'completed', task)
+                return task
+
+            first, second = sorted(success('list_flash_targets')['targets'], key=lambda row: row['usb']['port_path'])
+            targets = [{key: item[key] for key in ('target_id', 'target_generation')} for item in (first, second)]
+            scope = targets[1]
+            status, result = api_request(fixture.url, '/api/flash-target', fixture.token, payload={
+                **scope, 'action': 'eeprom-read', 'request_id': 'fixture-original-eeprom-read'})
+            self.assertEqual(status, 202, result)
+            read = completed('fixture-original-eeprom-read')
+            self.assertEqual(read['result']['usb']['port_path'], [1, 5])
+
+            arguments = {'target': scope, 'read_id': read['id'], 'field': 'mac', 'value': '02:00:00:00:00:0B',
+                         'request_id': 'fixture-original-eeprom-write'}
+            self.assertIn('error', tool('save_board_eeprom', token=grant, **arguments))
+            wrong = tool('save_board_eeprom', **dict(arguments, target=targets[0]))
+            self.assertTrue(wrong.get('error') or wrong['result'].get('isError'), wrong)
+            self.assertEqual(executor.call_count, 1)
+            submitted = success('save_board_eeprom', **arguments)['task']
+            written = completed(arguments['request_id'])
+            self.assertEqual(submitted['id'], written['id'])
+            self.assertEqual(written['outcome'], 'verified')
+            self.assertEqual(written['result']['mac'], arguments['value'].lower())
+            self.assertEqual(written['result']['serial'], read['result']['serial'])
+            self.assertNotEqual(written['result']['target_generation'], scope['target_generation'])
+            self.assertEqual(success('save_board_eeprom', **arguments)['task']['id'], written['id'])
+            self.assertEqual(executor.call_count, 2)
+            self.assertEqual(ports[(1, 4)]['mac'], read['result']['mac'])
+
+            new_scope = dict(scope, target_generation=written['result']['target_generation'])
+            success('read_board_eeprom', target=new_scope, request_id='fixture-eeprom-reread')
+            reread = completed('fixture-eeprom-reread')
+            self.assertEqual(reread['result']['mac'], written['result']['mac'])
+            self.assertEqual(executor.call_count, 3)
 
     def test_control_slot_edits_are_shared_with_web_and_keep_saved_credentials_at_the_station(self):
         from types import SimpleNamespace

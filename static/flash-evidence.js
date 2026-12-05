@@ -2041,7 +2041,7 @@ const deckLabFlashEeprom = (function (browser) {
             catch (error) {
                 if (current()) {
                     const failure = error;
-                    if (failure.task || failure.status && failure.status < 500)
+                    if (failure.task || failure.status && failure.status < 500 && failure.status !== 408)
                         pending = undefined;
                     const recovery = (identityTaskResume || original) && failure.task?.flash?.recovery_required;
                     if (recovery)

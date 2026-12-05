@@ -31,7 +31,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
                          'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
-                         'delete_fastboot_sequence', 'run_fastboot_sequence'})
+                         'delete_fastboot_sequence', 'run_fastboot_sequence', 'read_board_eeprom', 'save_board_eeprom'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -689,22 +689,22 @@ class Adapter:
     def fastboot_sequences(self, action, token=None, **fields):
         return self.client(token).request('/api/flash-target', payload={'action': action, **fields})
 
-    def run_fastboot_sequence(self, target, preset_id, revision, request_id, token=None):
-        if not target.target_id or not re.fullmatch(r'[0-9a-f]{24}', target.target_generation):
+    def _submit_usb_operation(self, target, action, operation, request_id, token, matches, **fields):
+        if (not isinstance(target, FlashTarget) or not isinstance(target.target_generation, str)
+                or not re.fullmatch(r'[0-9a-f]{24}', target.target_generation)):
             raise ClientError('Use the exact USB target and generation returned by list_flash_targets')
         request_id = validate_request_id(request_id)
         client, scope = self.flash_client(target, token)
-        payload = {'action': 'sequence-run', 'id': preset_id, 'revision': revision, 'request_id': request_id, **scope}
+        payload = {'action': action, 'request_id': request_id, **fields, **scope}
 
         def verified(result):
             TaskReceipt.from_response(result, request_id)
             task = result['task']
             flash = task.get('flash')
-            sequence = flash.get('fastboot_sequence') if isinstance(flash, dict) else None
-            if (not isinstance(sequence, dict) or flash.get('operation') != 'fastboot-sequence'
-                    or sequence.get('revision') != revision
-                    or task.get('flash_targets') != [{'target_id': target.target_id, 'generation': target.target_generation}]):
-                raise ClientError('The receipt does not match the USB attachment and reviewed Fastboot sequence')
+            if (not isinstance(flash, dict) or flash.get('operation') != operation or not matches(flash)
+                    or task.get('flash_targets') != [{'target_id': target.target_id,
+                                                      'generation': target.target_generation}]):
+                raise ClientError('The receipt does not match the submitted operation and USB attachment')
             return result
 
         with self.writing(client, identity=target.target_id):
@@ -722,6 +722,31 @@ class Adapter:
                 return verified(client.get('/api/task', request_id=request_id, target_id=target.target_id))
             except ClientError as error:
                 raise SubmissionUnconfirmed(request_id, error) from error
+
+    def run_fastboot_sequence(self, target, preset_id, revision, request_id, token=None):
+        def matches(flash):
+            sequence = flash.get('fastboot_sequence')
+            return isinstance(sequence, dict) and sequence.get('revision') == revision
+
+        return self._submit_usb_operation(target, 'sequence-run', 'fastboot-sequence', request_id, token, matches,
+                                          id=preset_id, revision=revision)
+
+    def read_board_eeprom(self, target, request_id, token=None):
+        return self._submit_usb_operation(target, 'eeprom-read', 'eeprom-read', request_id, token, lambda _: True)
+
+    def save_board_eeprom(self, target, read_id, field, value, request_id, token=None):
+        if field not in ('serial', 'mac') or not isinstance(value, str):
+            raise ClientError('Specify a serial or MAC value')
+        expected = value.lower() if field == 'mac' else value
+
+        def matches(flash):
+            after = flash.get('after')
+            if field == 'mac' and isinstance(after, str):
+                after = after.lower()
+            return flash.get('read_id') == read_id and flash.get('field') == field and after == expected
+
+        return self._submit_usb_operation(target, 'eeprom-save', 'eeprom-save', request_id, token, matches,
+                                          read_id=read_id, field=field, value=value)
 
     def probe_flash(self, target, token=None):
         if not target.target_id:
@@ -1590,6 +1615,18 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Owner only. Run a saved sequence on the exact USB download attachment. Review the script and confirm the specific target and revision with the user first. Steps can reset the board or write storage. Use the original request_id to recover an uncertain reply. Poll get_task and read step receipts with get_flash_events."""
         return owner_call(ctx, adapter.run_fastboot_sequence, target=target, preset_id=preset_id,
                           revision=revision, request_id=request_id)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def read_board_eeprom(target: FlashTarget, request_id: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Read the board serial and base Ethernet MAC of the exact discovered USB download device. BootROM may need a temporary loader in RAM. Poll get_task and keep the completed read task ID and the USB generation in its result for any subsequent save."""
+        return owner_call(ctx, adapter.read_board_eeprom, target=target, request_id=request_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def save_board_eeprom(target: FlashTarget, read_id: str, field: Literal['serial', 'mac'], value: str,
+                          request_id: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Write one identity field and verify it on the same USB attachment. Confirm the physical USB position and old/new value with the user first. Use the completed read task ID and USB target generation from its result. Poll get_task for verification. After an uncertain reply query the original request ID before any new write."""
+        return owner_call(ctx, adapter.save_board_eeprom, target=target, read_id=read_id, field=field,
+                          value=value, request_id=request_id)
 
     return server
 

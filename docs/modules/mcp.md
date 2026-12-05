@@ -367,6 +367,12 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 先和用户核对序列内容及目标 USB，再用 `run_fastboot_sequence` 提交已保存版本、发现结果中的 `target_id` 和 `target_generation`，以及本次 `request_id`。运行后用 `get_task` 和 `get_flash_events` 查询原任务与逐步回执。提交应答丢失时，工位按原请求查询并核对 USB 连接和序列版本。结果仍待确认时，继续查询原编号。
 
+### 板载序列号与以太网 MAC
+
+工位主访问客户端使用 `list_flash_targets` 选定支持板载身份维护的物理 USB 设备，再用 `read_board_eeprom` 发起读取。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。后续使用读取结果中的 `target_generation`，因为加载过程可能改变 USB 枚举代次。
+
+核对 USB 位置和新旧值后，用 `save_board_eeprom` 提交读取任务的 `read_id`、`field`（`serial` 或 `mac`）及新值。网页和 MCP 的读取回执可以互用。用原 `request_id` 跟踪任务，`outcome` 为 `verified` 才表示板上回读验证通过。如果保存结果不明，先查询原任务。再次修改前重新读取当前板载身份。 [实板操作与回读](flashing.md#修改-eeprom-中的序列号或以太网基础-mac)
+
 ### 镜像与写入计划
 
 每个工具的 `target` 二选一：已登记设备使用 `{"device":"设备完整 key 或序列号"}`；

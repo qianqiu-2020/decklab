@@ -145,7 +145,7 @@ const deckLabFlashEeprom = (function (browser: Window) {
       } catch (error) {
         if (current()) {
           const failure = error as {status?: number; task?: Task};
-          if (failure.task || failure.status && failure.status < 500) pending = undefined;
+          if (failure.task || failure.status && failure.status < 500 && failure.status !== 408) pending = undefined;
           const recovery = (identityTaskResume || original) && failure.task?.flash?.recovery_required;
           if (recovery) options.observe(failure.task!, board, sequence);
           const next = recovery ? '请先查看原任务并确认恢复。'

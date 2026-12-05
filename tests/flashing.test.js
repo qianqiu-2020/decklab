@@ -2195,7 +2195,7 @@ test('an uncertain EEPROM save looks up the original receipt without submitting 
   h.get('fl-identity-save').click();
   const write=h.take('/api/flash-target');
   assert.equal(write.payload.read_id,'read-before-write');
-  write.resolve({error:'registry outcome unknown'},503);await drain();
+  write.resolve({error:'request timeout'},408);await drain();
   assert.equal(h.get('fl-identity-read').textContent,'查询原修改任务');
   h.get('fl-identity-read').click();
   const original=h.take('/api/task?request_id=');
