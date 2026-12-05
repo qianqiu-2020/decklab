@@ -3,7 +3,11 @@ from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
+import socket
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -179,6 +183,51 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updates, 'check_update', return_value=result), patch.object(updates, 'install_linux') as install:
             self.assertEqual(updates.main(['1.19.1']), 1)
             install.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'uses a Linux socket-activated updater')
+    def test_socket_activated_installer_closes_the_request_and_keeps_valid_child_stdin(self):
+        program = textwrap.dedent('''
+            from contextlib import nullcontext
+            import os
+            import stat
+            import subprocess
+            import sys
+            from unittest.mock import patch
+
+            from decklab_core import linux_update
+
+            def run_installer(package, version, **kwargs):
+                current = os.fstat(0)
+                assert stat.S_ISCHR(current.st_mode) and current.st_rdev == os.stat(os.devnull).st_rdev
+                subprocess.run([sys.executable, '-c', 'import os; assert not os.read(0, 1)'], check=True)
+
+            candidate = {'platform': 'linux', 'available': True, 'latest': '1.20.0', 'package': {'name': 'fixture'}}
+            with (
+                patch.object(linux_update, 'check_update', return_value=candidate),
+                patch.object(linux_update, '_install_context', return_value=nullcontext()),
+                patch.object(linux_update, 'install_linux', side_effect=run_installer) as install,
+                patch.object(linux_update, '_record') as record,
+            ):
+                linux_update.serve()
+                install.assert_called_once()
+                record.assert_called_with('1.20.0', 'installed')
+        ''')
+        client, inherited = socket.socketpair()
+        with client, inherited, subprocess.Popen([sys.executable, '-c', program], stdin=inherited,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+            inherited.close()
+            client.settimeout(5)
+            try:
+                client.sendall(b'1.20.0\n')
+                with client.makefile('rb') as response:
+                    self.assertEqual(response.readline(32), b'accepted\n')
+                    self.assertEqual(response.read(1), b'')
+                _, error = worker.communicate(timeout=10)
+                self.assertEqual(worker.returncode, 0, error)
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.communicate(timeout=5)
 
     def test_offline_windows_component_receipts_survive_redirected_legacy_output(self):
         args = ['--desktop-archive', 'desktop.zip', '--sha256', 'a' * 64]

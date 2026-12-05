@@ -127,7 +127,11 @@ def _install_context(version):
 
 
 def serve():
-    with socket.socket(fileno=0) as connection:
+    with socket.socket(fileno=os.dup(0)) as connection:
+        # systemd passes the request on stdin. Keep that descriptor occupied
+        # after the socket closes so dpkg inherits a valid, quiet stdin.
+        with open(os.devnull, 'rb') as empty_input:
+            os.dup2(empty_input.fileno(), 0)
         connection.settimeout(5)
         with connection.makefile('rb') as request:
             try:
