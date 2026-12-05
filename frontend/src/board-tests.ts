@@ -203,7 +203,6 @@ const deckLabBoardTests = (function (browser: Window) {
   interface LibraryProps {
     source: LibrarySource;
     board: BoardSelection | undefined;
-    panels: Record<LibrarySource, (host: HTMLElement | null) => void>;
     select(source: LibrarySource): void;
     openTitanX(): void;
     close(): void;
@@ -380,9 +379,45 @@ const deckLabBoardTests = (function (browser: Window) {
       h('span', {id:'board-tests-edit-status', role:'status'}, editor.status));
   }
 
-  function CaseLibrary({source, board, panels, select, openTitanX, close}: LibraryProps) {
+  function LocalCasePanel({hidden}: {hidden: boolean}) {
+    return h('div', {id:'board-tests-local', hidden},
+      h('div', {id:'board-tests-local-controls'}),
+      h('section', {id:'board-tests-definition', class:'board-tests-definition', hidden:true,
+        'aria-labelledby':'board-tests-definition-title'}),
+      h('section', {id:'board-tests-runs', class:'board-tests-runs', hidden:true, 'aria-label':'运行记录'},
+        h('div', {id:'board-tests-local-history'}),
+        h('div', {id:'board-tests-result'}),
+        h('div', {class:'board-tests-detail'},
+          h('div', {class:'board-tests-rounds'},
+            h('div', {id:'board-tests-local-jump'}),
+            h('ul', {id:'board-tests-rounds', 'aria-label':'轮次结果'})),
+          h('section', {id:'board-tests-inspector', class:'board-tests-inspector',
+            'aria-labelledby':'board-tests-log-title'}))));
+  }
+
+  function TeamCasePanel({hidden}: {hidden: boolean}) {
+    return h('section', {id:'board-tests-team', hidden},
+      h('div', {id:'board-tests-team-controls'}),
+      h('div', {class:'team-browser'},
+        h('section', {class:'team-results', 'aria-label':'用例列表'}, h('div', {id:'board-tests-team-results'})),
+        h('section', {class:'team-inspector', 'aria-label':'用例详情'}, h('div', {id:'board-tests-team-case'}))));
+  }
+
+  function VisualCasePanel({hidden}: {hidden: boolean}) {
+    return h('section', {id:'board-tests-visual', hidden},
+      h('div', {id:'board-tests-visual-launch'}),
+      h('div', {id:'board-tests-visual-management'}),
+      h('div', {id:'board-tests-visual-details'}),
+      h('div', {id:'board-tests-visual-editor-host'}),
+      h('div', {id:'board-tests-visual-history-host'}),
+      h('div', {id:'board-tests-visual-feedback'}),
+      h('ul', {id:'board-tests-visual-results', class:'board-tests-team-list'}));
+  }
+
+  function CaseLibrary({source, board, select, openTitanX, close}: LibraryProps) {
     const icon = (name: string) => h('svg', {class:'icon', 'aria-hidden':'true'},
       h('use', {href:'/static/icons.svg#i-' + name}));
+    // Keep every panel mounted so its nested rendering roots survive tab changes.
     return h(Fragment, null,
       h('header', {class:'board-tests-head'},
         h('div', null, h('h2', {id:'board-tests-title'}, '用例库'),
@@ -397,8 +432,9 @@ const deckLabBoardTests = (function (browser: Window) {
               onClick:() => select(id)}, label))),
           h('button', {id:'titanx-setup-open', type:'button', hidden:source !== 'team', onClick:openTitanX},
             icon('settings'), '工位接入')),
-        librarySources.map(({id}) => h(id === 'local' ? 'div' : 'section',
-          {key:id, id:'board-tests-' + id, hidden:source !== id, ref:panels[id]}))));
+        h(LocalCasePanel, {hidden:source !== 'local'}),
+        h(TeamCasePanel, {hidden:source !== 'team'}),
+        h(VisualCasePanel, {hidden:source !== 'visual'})));
   }
 
   interface Elements {
@@ -418,20 +454,11 @@ const deckLabBoardTests = (function (browser: Window) {
     let source: LibrarySource = 'local', navigationRevision = 0;
     const teamView = () => source === 'team';
     const visualView = () => source === 'visual';
-    // Move the original panel contents into stable hosts so their own Preact roots,
-    // form input, and archived evidence survive navigation in current and installed pages.
-    const panels = Object.fromEntries(librarySources.map(({id}) => {
-      const content = Array.from($('board-tests-' + id).childNodes);
-      return [id, (host: HTMLElement | null) => {
-        if (host && !host.hasChildNodes()) host.append(...content);
-      }];
-    })) as LibraryProps['panels'];
     function renderLibrary() {
-      mount(h(CaseLibrary, {source, board:selected, panels, select:selectSource,
+      mount(h(CaseLibrary, {source, board:selected, select:selectSource,
         openTitanX:() => { if (dialog.open && teamView()) global.DeckLabTitanX.openBoard(selected); },
         close:() => dialog.close()}), dialog);
     }
-    dialog.replaceChildren();
     renderLibrary();
     let task: BoardTask | null = null;
     let timer: number | undefined;
@@ -444,8 +471,6 @@ const deckLabBoardTests = (function (browser: Window) {
     let localCaseId = '', runAmount = '1', runUnit = 'rounds', selectedRun = '', localStatus = '';
     let lookingUp = false;
     const definitionHost = $('board-tests-definition');
-    // Older installed HTML includes the former static editor inside this same section.
-    definitionHost.replaceChildren();
     let canCreate = false, nextCommandKey = 0, definitionKey = 0;
     let viewedCase: LocalCase | null = null, draft: CaseEditor | null = null;
     const active = () => !!task && ['queued','running'].includes(task.state);
@@ -582,36 +607,21 @@ const deckLabBoardTests = (function (browser: Window) {
     let visualFocus: VisualObservation | null = null, visualLatest: VisualObservation | null = null;
     const visualHistory: VisualHistoryView = {open:false, busy:false, rows:[], next:'', status:''};
     const visualRunBusy = () => !!(visualLatest?.busy || visualFocus?.busy || visualFocus?.reading);
-    // Older shells already render these sections. Adopt their position without needing new asset routes.
-    function viewMount(id: string, legacy: string, section = $('board-tests-visual')) {
-      const existing = section.querySelector<HTMLElement>('#' + id);
-      if (existing) return existing;
-      const host = document.createElement('div');
-      host.id = id;
-      const replaced = section.querySelectorAll(legacy);
-      replaced[0]?.before(host);
-      replaced.forEach(node => node.remove());
-      return host;
-    }
-    const launchHost = viewMount('board-tests-visual-launch', '.board-tests-visual-controls');
-    const visualManagementHost = viewMount('board-tests-visual-management', '#board-tests-visual > .board-tests-sources');
-    const visualEditorHost = viewMount('board-tests-visual-editor-host', '#board-tests-visual-editor');
-    const visualDefinitionHost = viewMount('board-tests-visual-details', '#board-tests-visual-definition');
-    const loginHost = viewMount('board-tests-visual-feedback',
-      '#board-tests-visual-camera-field, #board-tests-visual-login, #board-tests-visual-status, #board-tests-visual-copy-run');
-    const visualHistoryHost = viewMount('board-tests-visual-history-host', '#board-tests-visual-history-panel');
+    const launchHost = $('board-tests-visual-launch');
+    const visualManagementHost = $('board-tests-visual-management');
+    const visualEditorHost = $('board-tests-visual-editor-host');
+    const visualDefinitionHost = $('board-tests-visual-details');
+    const loginHost = $('board-tests-visual-feedback');
+    const visualHistoryHost = $('board-tests-visual-history-host');
     const visualResults = $('board-tests-visual-results'), resultView = createRef<VisualResults>();
-    const teamSection = $('board-tests-team');
-    const teamControlsHost = viewMount('board-tests-team-controls', '#board-tests-team-search', teamSection);
-    const teamResultsHost = viewMount('board-tests-team-results', '#board-tests-team-status, #board-tests-team-list, .team-pagination', teamSection);
-    const teamCaseHost = viewMount('board-tests-team-case', '#team-detail-prompt, #board-tests-team-detail', teamSection);
-    const localSection = $('board-tests-local'), localRuns = $('board-tests-runs');
-    const localControlsHost = viewMount('board-tests-local-controls', ':scope > .board-tests-form, :scope > .board-tests-actions', localSection);
-    const localHistoryHost = viewMount('board-tests-local-history', ':scope > label.ft-field', localRuns);
-    const localJumpHost = viewMount('board-tests-local-jump', '#board-tests-jump', localRuns);
+    const teamControlsHost = $('board-tests-team-controls');
+    const teamResultsHost = $('board-tests-team-results');
+    const teamCaseHost = $('board-tests-team-case');
+    const localRuns = $('board-tests-runs');
+    const localControlsHost = $('board-tests-local-controls');
+    const localHistoryHost = $('board-tests-local-history');
+    const localJumpHost = $('board-tests-local-jump');
     const inspectorHost = $('board-tests-inspector');
-    // Older installed pages include the former static inspector contents.
-    inspectorHost.replaceChildren();
     let visualStage: VisualStage = 'desktop', visualCaseId = '', visualCamera = false;
     let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
     let loginUser = '', loginMcp = false, loginOpen = false, loginStatus = '';

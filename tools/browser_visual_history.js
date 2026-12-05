@@ -79,7 +79,9 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     .map(source => [String(source === active), 'board-tests-' + source, source !== active]);
   assert.deepEqual(await library(),sourceState('local'));
   assert.ok(await evaluate(`document.getElementById('board-tests-board').textContent.includes(${JSON.stringify(serial)})`));
-  await evaluate(`window.visualLaunchHost = visualNode('launch'); document.getElementById('board-tests-team-tab').click()`);
+  await evaluate(`window.useCasePanels = ['local','team','visual'].map(source =>
+      document.getElementById('board-tests-' + source));
+    window.visualLaunchHost = visualNode('launch'); document.getElementById('board-tests-team-tab').click()`);
   assert.deepEqual(await library(),sourceState('team'));
   assert.equal(await evaluate(`document.getElementById('titanx-setup-open').hidden`),false);
   await evaluate(`visualNode('tab').focus();`);
@@ -136,6 +138,9 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   assert.ok(await evaluate(`document.activeElement === archiveReplayButton && archivedCase.open`));
   await evaluate(`document.getElementById('board-tests-local-tab').click(); visualNode('tab').click();`);
   assert.deepEqual(await library(),sourceState('visual'));
+  assert.ok(await evaluate(`['local','team','visual'].every((source, index) =>
+    useCasePanels[index] === document.getElementById('board-tests-' + source)) &&
+    archivedCase === visualNode('results').querySelector('details') && archivedCase.open`));
   await evaluate(`visualHistoryFixture.finishReplay(); new Promise(requestAnimationFrame)`);
   assert.ok(await evaluate(`visualHistoryFixture.replaySignals[0].aborted &&
     archiveReplayButton.getAttribute('aria-disabled') === null`));
