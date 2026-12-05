@@ -314,13 +314,21 @@ const deckLabFlashTargets = (function (browser: Window) {
   function linkVisible(v: View) { return v.loaderSpeed != null || !!v.board?.target_id && v.board.present !== false; }
   function icon(name: string) { return h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + name})); }
 
+  function buttonSlot($: Options['byId'], id: string) {
+    const slot = $(id + '-slot');
+    if (slot) return slot;
+    const original = $(id), host = document.createElement('span');
+    host.style.display = 'contents';
+    original.parentNode!.insertBefore(host, original);
+    original.remove();
+    return host;
+  }
+
   function mountTargets(options: Options) {
     const $ = options.byId, picker = $('fl-target-picker'), link = $('fl-usb-link'), binding = $('fl-fast-connect');
-    const identity = $('fl-board-name').parentNode as HTMLElement;
-    // The preinstalled Web shells expose these same slots, including a standalone rediscovery button.
+    const identity = $('fl-board-details') || $('fl-board-name').parentElement!;
     picker.textContent = ''; link.textContent = ''; identity.textContent = ''; binding.textContent = '';
-    const old = $('fl-discover'), discovery = document.createElement('span');
-    discovery.style.display = 'contents'; old.parentNode!.insertBefore(discovery, old); old.remove();
+    const discovery = buttonSlot($, 'fl-discover');
     function show(v: View) {
       const page = v.pageBoard;
       picker.hidden = !!page && !v.manual;
@@ -366,15 +374,7 @@ const deckLabFlashTargets = (function (browser: Window) {
   function mountStorageControls($: Options['byId'], actions: StorageActions) {
     const ids = ['fl-prepare-board', 'fl-partition-read', 'fl-read-nor', 'fl-fast-read-disks', 'fl-fast-manual-disks'] as const;
     type Id = (typeof ids)[number];
-    const slots = new Map<Id, HTMLElement>();
-    // Keep the original details, disk picker, and panel nodes so a poll does not reset drafts or open state.
-    for (const id of ids) {
-      const original = $(id), host = document.createElement('span');
-      host.style.display = 'contents';
-      original.parentNode!.insertBefore(host, original);
-      original.remove();
-      slots.set(id, host);
-    }
+    const slots = new Map(ids.map(id => [id, buttonSlot($, id)]));
     const partition = $('fl-partition-setup'), note = $('fl-partition-setup-note');
     const details = $('fl-storage-details'), summary = $('fl-storage-summary'), limit = $('fl-storage-limit');
     summary.textContent = note.textContent = limit.textContent = '';

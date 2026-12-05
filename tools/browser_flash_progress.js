@@ -228,14 +228,34 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
       {phase:'checking-payloads',state:'pending',estimated_seconds:10},
       {phase:'checking-layout',state:'pending',estimated_seconds:5},
       {phase:'reading-payload-metadata',state:'pending',estimated_seconds:3}];
-    await reported({id:'fixture-preview', kind:'flash-preview', state:'running',
-      progress:{phase:'expanding-image', done:8, total:32}, flash:{preview_progress:
-        {active:true, state:'running', sample_count:0, updated:now / 1000, stages}}});
+    const pendingPreview = {id:'fixture-preview', kind:'flash-preview', state:'running',
+      progress:{phase:'expanding-image', done:8, total:32}};
+    await reported(pendingPreview);
     await open();
-    await evaluate("document.getElementById('fl-stage-timing').open = true");
+    await until(() => evaluate("!document.getElementById('fl-preview-overall').hidden"), 'preview before timing arrives');
+    assert.equal(await evaluate("document.getElementById('fl-overall-bar').hasAttribute('value')"), false);
+    await evaluate("window.originalPreviewMeter = document.getElementById('fl-overall-bar')");
+    const timedPreview = {...pendingPreview,
+      flash:{preview_progress:{active:true, state:'running', sample_count:0, updated:now / 1000, stages}}};
+    await reported(timedPreview);
     const preview = await capture('preview-stages', s => s.stages.length === stages.length && s.estimate.includes('估算'));
     assert.match(preview.phase, /解压/);
     assert.match(preview.stages[2].name, /解压/);
+    assert.ok(await evaluate(`(() => {
+      const meter = document.getElementById('fl-overall-bar');
+      return meter === window.originalPreviewMeter && meter.value > 0 && meter.value < meter.max;
+    })()`));
+    await evaluate(`(() => {
+      const timing = window.originalPreviewTiming = document.getElementById('fl-stage-timing');
+      timing.open = true;
+      timing.querySelector('summary').focus();
+    })()`);
+    await reported({...timedPreview, flash:{preview_progress:{...timedPreview.flash.preview_progress, sample_count:1}}});
+    await until(() => evaluate("document.getElementById('fl-overall-text').textContent.includes('预计剩余')"), 'updated preview timing');
+    assert.ok(await evaluate(`(() => {
+      const timing = document.getElementById('fl-stage-timing');
+      return timing === window.originalPreviewTiming && timing.open && timing.contains(document.activeElement);
+    })()`));
     receipt.unexpectedWrites = await evaluate('flashProgressFixture.writes');
     assert.deepEqual(receipt.unexpectedWrites, []);
     receipt.taskReads = await evaluate('({inventories:flashProgressFixture.inventories,polls:flashProgressFixture.polls})');

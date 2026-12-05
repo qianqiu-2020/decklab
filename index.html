@@ -230,50 +230,21 @@
   <ol id="fl-stage-navigation" class="fl-stage-list" aria-label="刷机阶段"></ol>
   <div id="fl-stage-body" tabindex="-1">
   <div id="fl-setup">
-  <section id="fl-preview-overall" class="fl-section" hidden aria-label="正在预览写入范围">
-    <div class="fl-progress-heading"><strong id="fl-preview-phase" role="status"></strong><span id="fl-overall-text"></span></div>
-    <progress id="fl-overall-bar" max="100" aria-label="整体预览进度"></progress>
-    <details id="fl-stage-timing"><summary>查看各阶段耗时</summary><ol id="fl-preview-stages" class="fl-preview-stages"></ol></details>
-  </section>
+  <section id="fl-preview-overall" class="fl-section" hidden aria-label="正在预览写入范围"></section>
   <section id="fl-image-section" class="fl-section" aria-labelledby="fl-image-title">
     <h3 id="fl-image-title">待刷镜像</h3>
     <div id="fl-sources" class="fl-sources">
-      <div class="fl-source-actions" role="group" aria-label="选择镜像来源">
-        <button id="fl-local" type="button">上传镜像文件</button><input id="fl-files" type="file" multiple hidden aria-label="上传镜像文件">
-        <button id="fl-store" type="button">镜像商店</button><button id="fl-cache" type="button">已下载</button>
-        <details id="fl-other-sources" class="fl-details fl-more"><summary>更多来源</summary>
-          <div class="fl-source-actions"><button id="fl-directory" type="button">从控制机导入</button><button id="fl-url-toggle" type="button" aria-expanded="false" aria-controls="fl-url-panel">从 URL 下载到控制机</button></div>
-        </details>
-      </div>
-      <div id="fl-url-panel" hidden>
-        <label class="ft-field">镜像 URL<input id="fl-url" type="url" placeholder="粘贴链接即下载，手动输入后按回车" spellcheck="false"></label>
-        <details class="fl-details"><summary>校验 SHA-256（可选，请先填写）</summary><label class="ft-field">预期 SHA-256（可选）<input id="fl-url-sha256" type="text" maxlength="64" spellcheck="false"></label></details>
-        <button id="fl-download" type="button" hidden>重试下载</button>
-      </div>
-      <div class="fl-current-source"><span id="fl-source-summary" role="status">尚未选择镜像</span><button id="fl-download-cancel" type="button" hidden>取消镜像下载</button><button id="fl-source-clear" type="button" hidden>清除选择</button></div>
-      <div id="fl-image-transfer" hidden>
-        <div class="fl-image-transfer-head">
-          <div id="fl-image-transfer-text"></div><button id="fl-upload-cancel" type="button" hidden>取消上传</button>
-        </div>
-        <progress id="fl-image-transfer-progress" aria-labelledby="fl-image-transfer-text"></progress>
-      </div>
+      <div id="fl-source-menu" class="fl-source-actions" role="group" aria-label="选择镜像来源"></div>
+      <div id="fl-url-panel" hidden></div>
+      <div id="fl-source-selection" class="fl-current-source"></div>
+      <div id="fl-image-transfer" hidden></div>
       <details id="fl-image-tools" class="fl-details fl-more" hidden><summary>镜像文件管理</summary>
-        <div class="fl-source-actions"><button id="fl-workspace" type="button" hidden>打开工作目录</button><span id="fl-image-delete-trigger" style="display:contents"></span></div>
+        <div class="fl-source-actions"><span id="fl-workspace-action" style="display:contents"></span><span id="fl-image-delete-trigger" style="display:contents"></span></div>
       </details>
       <fieldset id="fl-delete-field" class="fl-alert" hidden></fieldset>
       <p id="fl-firmware-only-note" class="fl-hint" hidden>本次只预览和写入 NOR 固件。</p>
       <select id="fl-artifact" hidden aria-label="当前镜像来源"></select>
-      <div id="fl-firmware-field" class="ft-field" hidden>
-        <label for="fl-firmware">配套 Firmware（可选）</label>
-        <div class="fl-firmware-row">
-          <select id="fl-firmware"><option value="">仅刷当前镜像</option></select>
-          <button id="fl-firmware-local" type="button">上传配套固件包</button>
-          <input id="fl-firmware-file" type="file" accept=".tar.gz,.tgz,.tar,.zip" hidden aria-label="上传配套固件包">
-          <button id="fl-firmware-choose" type="button">从镜像库选择</button>
-          <button id="fl-firmware-only" type="button" hidden>仅刷配套固件</button>
-        </div>
-        <small id="fl-firmware-status" role="status"></small><button id="fl-firmware-cancel" type="button" hidden>取消固件准备</button><button id="fl-firmware-retry" type="button" hidden>重试准备配套固件</button>
-      </div>
+      <div id="fl-firmware-field" class="ft-field" hidden></div>
       <p id="fl-chip-warning" role="status" hidden></p>
       <section id="fl-image-preparation" hidden aria-live="polite">
         <details id="fl-image-information-details" class="fl-details" hidden><summary>镜像布局</summary><div id="fl-image-information"></div></details>
@@ -284,37 +255,21 @@
   <section id="fl-connect" class="fl-section" aria-labelledby="fl-connect-title">
     <h3 id="fl-connect-title">目标开发板</h3>
     <div id="fl-board-context" class="fl-board-context" hidden>
-      <div><strong id="fl-board-name" data-i18n-ignore></strong><small id="fl-board-identity" data-i18n-ignore></small>
-        <span id="fl-board-link" role="status"></span></div>
-      <button id="fl-prepare-board" class="pri" type="button" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-usb"/></svg><span id="fl-prepare-label">进入下载模式</span></button>
+      <div id="fl-board-details"></div>
+      <span id="fl-prepare-board-slot" style="display:contents"></span>
       <p id="fl-storage-limit" class="fl-hint" hidden></p>
     </div>
-    <div id="fl-target-picker" class="fl-discovery"><label class="ft-field">下载模式设备<select id="fl-device" aria-label="选择下载模式设备"></select></label></div>
-    <details id="fl-identity" class="fl-details"><summary>修改板载序列号或 MAC</summary>
-      <p id="fl-identity-location" class="fl-hint"></p>
-      <button id="fl-identity-read" type="button">读取板载身份</button>
-      <div id="fl-identity-editor" hidden>
-        <p id="fl-identity-current" class="log-note" data-i18n-ignore></p>
-        <div class="fl-discovery">
-          <label class="ft-field">修改字段<select id="fl-identity-field"><option value="serial">板卡序列号</option><option value="mac">以太网基础 MAC</option></select></label>
-          <label class="ft-field">新值<input id="fl-identity-value" type="text" autocomplete="off" spellcheck="false" maxlength="32" aria-describedby="fl-identity-current fl-identity-hint"></label>
-        </div>
-        <button id="fl-identity-save" class="pri" type="button">确认修改</button>
-        <span id="fl-identity-hint" class="log-note" role="status"></span>
-      </div>
-      <p id="fl-identity-status" class="log-note" role="status"></p>
-    </details>
-    <div id="fl-fast-connect" class="ft-actions" hidden>
-      <button id="fl-fast-bind" type="button" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-usb"/></svg>绑定控制槽位</button>
-    </div>
+    <div id="fl-target-picker" class="fl-discovery"></div>
+    <details id="fl-identity" class="fl-details" hidden></details>
+    <div id="fl-fast-connect" class="ft-actions" hidden></div>
     <p id="fl-fast-attach-hint" class="fl-hint" hidden>请按物理 USB 位置确认本次目标。选择 USB 设备用于本次刷机。</p>
     <div id="fl-fast-disk" class="fl-discovery" hidden>
       <label id="fl-fast-disk-field" class="ft-field"></label>
-      <button id="fl-fast-read-disks" type="button">读取磁盘列表</button>
+      <span id="fl-fast-read-disks-slot" style="display:contents"></span>
     </div>
-    <button id="fl-fast-manual-disks" type="button" aria-expanded="false" aria-controls="fl-fast-storage" hidden>手动指定槽位</button>
+    <span id="fl-fast-manual-disks-slot" style="display:contents"></span>
     <p id="fl-fast-disk-status" class="fl-hint" role="status" hidden></p>
-      <div class="fl-read-action"><button id="fl-read-nor" type="button" disabled>读取设备存储</button></div>
+    <div id="fl-read-nor-slot" class="fl-read-action"></div>
     <details id="fl-storage-details" class="fl-details"><summary id="fl-storage-summary">板上已有内容与备份</summary>
       <span id="fl-read-status" role="status" hidden></span>
       <div id="fl-live-gpt" hidden></div>
@@ -330,38 +285,23 @@
       <div id="fl-system" hidden>
         <p id="fl-eeprom-identity" class="log-note" hidden></p>
         <p id="fl-system-origin" class="log-note" role="status"></p>
-        <details id="fl-boot-config" class="fl-details" hidden><summary>修改板上启动介质</summary>
-          <label class="ft-field">EEPROM 优先启动介质<select id="fl-boot-priority"><option value="">请选择</option><option value="UFS">UFS</option><option value="SSD">SSD / NVMe</option><option value="MMC">eMMC / SD</option><option value="USB">USB</option></select></label>
-          <button id="fl-boot-save" type="button">保存到 EEPROM</button>
-          <span id="fl-boot-status" class="log-note" role="status"></span>
-        </details>
+        <details id="fl-boot-config" class="fl-details" hidden></details>
       </div>
     </details>
-    <button id="fl-discover" class="icon-button" type="button" title="重新检测 USB" aria-label="重新检测 USB" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-refresh"/></svg></button>
+    <span id="fl-discover-slot" style="display:contents"></span>
   </section>
-      <section id="fl-fast" class="fl-section" aria-label="镜像包 URL" hidden>
-        <div class="fl-discovery">
-          <label class="ft-field">镜像包 URL<input id="fl-fast-url" type="url" spellcheck="false" placeholder="https://…/Debian-13-GNOME-K3-….tar.gz"></label>
-          <button id="fl-fast-store" type="button">镜像商店</button>
-        </div>
-        <div class="ft-actions" role="group" aria-label="写入介质">
-          <label class="ft-check"><input id="fl-fast-system" type="checkbox" checked><span id="fl-fast-system-label">系统盘</span></label>
-          <label id="fl-fast-nor-field" class="ft-check" hidden><input id="fl-fast-nor" type="checkbox">NOR 启动固件</label>
-        </div>
-        <p id="fl-fast-media-hint" class="fl-hint" role="status">选择目标板后可查看支持的镜像和写入介质。</p>
-        <label id="fl-fast-checksum-field" class="ft-check" hidden><input id="fl-fast-verify-archive" type="checkbox">核对镜像源的整包摘要（写入后完成校验）</label>
-      </section>
+  <section id="fl-fast" class="fl-section" aria-label="镜像包 URL" hidden></section>
   <section id="fl-write-section" class="fl-section" aria-labelledby="fl-replace-title">
     <h3 id="fl-replace-title">写入目标与方式</h3>
     <div class="fl-inputs">
-      <label class="ft-field fl-mode-field">刷写方式<select id="fl-mode"><option value="full">整包刷写</option><option value="partitions">指定分区</option></select></label>
-      <label id="fl-loader-field" class="ft-field" hidden>临时刷机加载器<select id="fl-loader-source"><option value="builtin">DeckLab 内置</option><option value="image">镜像自带</option></select></label>
+      <label id="fl-mode-field" class="ft-field fl-mode-field"></label>
+      <label id="fl-loader-field" class="ft-field" hidden></label>
     </div>
-    <label id="fl-ec-field" class="ft-check" hidden><input id="fl-write-ec" type="checkbox" checked><span id="fl-ec-label">更新 EC 固件</span></label>
+    <label id="fl-ec-field" class="ft-check" hidden></label>
     <fieldset id="fl-partitions-field" hidden><legend class="visually-hidden">分区内容与替换文件</legend>
       <div id="fl-partition-setup" class="fl-partition-setup" hidden>
         <p id="fl-partition-setup-note" class="fl-hint" role="status"></p>
-        <button id="fl-partition-read" class="pri" type="button" hidden>读取设备存储</button>
+        <span id="fl-partition-read-slot" style="display:contents"></span>
       </div>
       <div id="fl-partition-list">
         <div id="fl-partition-tools" class="fl-partition-tools"><label><input id="fl-all-partitions" type="checkbox"><span id="fl-all-label">全选分区</span></label></div>

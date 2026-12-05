@@ -74,19 +74,8 @@ function harness(storage, controls = {}, now = Date.now) {
     if (!elements.has(id)) elements.set(id, make('div'));
     return elements.get(id);
   };
-  const sources = make('div'), summary = make('div');
-  sources.appendChild(get('fl-local')); summary.appendChild(get('fl-source-summary'));
-  get('fl-mode-field').appendChild(get('fl-mode'));
-  get('fl-image-tools').appendChild(get('fl-workspace'));
   get('fl-url-panel').hidden = true;
-  const identity = make('div');
-  for (const name of ['name', 'identity', 'link']) identity.appendChild(get('fl-board-' + name));
-  get('fl-board-context').appendChild(identity);
-  get('fl-board-context').appendChild(get('fl-prepare-board'));
-  get('fl-connect').appendChild(get('fl-discover'));
-  get('fl-connect').appendChild(get('fl-read-nor'));
-  get('fl-connect').appendChild(get('fl-fast-manual-disks'));
-  get('fl-fast-disk').appendChild(get('fl-fast-read-disks'));
+  get('fl-board-context').appendChild(get('fl-board-details'));
   if (controls.legacyFastDiskField) {
     const label = make('label');
     get('fl-fast-disk').appendChild(label);
@@ -94,9 +83,6 @@ function harness(storage, controls = {}, now = Date.now) {
   } else {
     get('fl-fast-disk').appendChild(get('fl-fast-disk-field'));
   }
-  get('fl-partition-setup').appendChild(get('fl-partition-read'));
-  const previewHeading = make('div');
-  for (const field of ['fl-preview-phase', 'fl-overall-text']) previewHeading.appendChild(get(field));
   get('fl-setup').children = ['fl-preview-overall', 'fl-image-section', 'fl-connect', 'fl-fast'].map(get);
   get('fl-mode').value = 'full';
   const Clock = class extends Date { static now() { return now(); } };

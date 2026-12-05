@@ -249,22 +249,30 @@ const deckLabFlashProgress = (function (browser: Window) {
       h('progress', {id:'fl-image-transfer-progress', 'aria-labelledby':'fl-image-transfer-text', max:meter.max, value:meter.value}));
   }
 
+  function PreviewProgress({title, text, timing}: {title: string; text: string; timing?: ReturnType<typeof preparationStages>}) {
+    return h(Fragment, null,
+      h('div', {class:'fl-progress-heading'}, h(ProgressHeading, {title, text, preview:true})),
+      h('progress', {id:'fl-overall-bar', max:100, value:timing?.percent, 'aria-label':'整体预览进度'}),
+      h('details', {id:'fl-stage-timing', hidden:!timing},
+        h('summary', null, translate('查看各阶段耗时')),
+        h('ol', {id:'fl-preview-stages', class:'fl-preview-stages'}, timing?.rows)));
+  }
+
   function mountProgress(byId: (id: string) => HTMLElement, format: Bytes, cancelUpload: () => boolean) {
     let sample: Sample | null = null, transfer: Sample | null = null, timing: Timing | undefined;
     let counters: Counters = {};
     let execution: ExecutionMeters = {title:translate('刷写与校验'), text:translate('尚未开始'),
       overall:{hidden:false, max:1, value:0, label:''}};
     let readTaskId = '';
-    const progress = (id: string) => byId(id) as HTMLProgressElement;
     const executionHost = executionMeterHost(byId);
-    const previewHost = byId('fl-preview-phase').parentNode as HTMLElement;
+    const previewHost = byId('fl-preview-overall');
     const readStatus = byId('fl-read-status');
     const transferHost = byId('fl-image-transfer');
     let transferView: TransferView = {visible:false, canCancel:false, cancelling:false};
     let transferMeter: TransferMeter = {text:'', max:1};
     previewHost.textContent = transferHost.textContent = '';
     paintExecution(execution);
-    render(h(ProgressHeading, {title:'', text:'', preview:true}), previewHost);
+    render(h(PreviewProgress, {title:'', text:''}), previewHost);
     paintTransfer();
     function paintExecution(view: ExecutionMeters) {
       execution = view;
@@ -272,24 +280,20 @@ const deckLabFlashProgress = (function (browser: Window) {
     }
     function showExecution(visible: boolean) { byId('fl-execution').hidden = !visible; }
     function resetPreview() {
-      byId('fl-preview-overall').hidden = true;
-      render(null, byId('fl-preview-stages'));
+      previewHost.hidden = true;
+      render(h(PreviewProgress, {title:'', text:''}), previewHost);
     }
-    function paintPreview(title: string, text: string, percent?: number) {
-      const bar = progress('fl-overall-bar');
-      if (percent === undefined) bar.removeAttribute('value');
-      else bar.value = percent;
-      render(h(ProgressHeading, {title, text, preview:true}), previewHost);
-      byId('fl-preview-overall').hidden = false;
+    function paintPreview(title: string, timing?: ReturnType<typeof preparationStages>) {
+      render(h(PreviewProgress, {title, text:timing?.label ?? '', timing}), previewHost);
+      previewHost.hidden = false;
       showExecution(false);
     }
     function showStage(view: FlashWorkspaceProgress) {
       const {task, preview, stage, selecting, reading, flow} = view;
       const flash = task?.flash;
-      if (stage !== 'setup' || !view.previewVisible) byId('fl-preview-overall').hidden = true;
+      if (stage !== 'setup' || !view.previewVisible) previewHost.hidden = true;
       if (view.preparingReview) {
-        paintPreview(translate('准备设备并核对现场写入范围…'), '');
-        byId('fl-stage-timing').hidden = true;
+        paintPreview(translate('准备设备并核对现场写入范围…'));
       }
       readStatus.hidden = !reading;
       if (task && (reading || selecting && flash?.operation === 'nor-workspace') && readTaskId !== task.id) {
@@ -353,16 +357,8 @@ const deckLabFlashProgress = (function (browser: Window) {
     }
     function setPreview(preview: Preview, label: string) {
       if (!preview.calculating) { resetPreview(); return; }
-      const list = byId('fl-preview-stages'), model = preview.model;
-      byId('fl-stage-timing').hidden = !model?.active;
-      if (model?.active) {
-        const timing = preparationStages(model, phaseLabels, '整体预览进度');
-        render(timing.rows, list);
-        paintPreview(label, timing.label, timing.percent);
-      } else {
-        render(null, list);
-        paintPreview(label, '');
-      }
+      const model = preview.model;
+      paintPreview(label, model?.active ? preparationStages(model, phaseLabels, '整体预览进度') : undefined);
     }
     function setPhase(title: string, phase: string, done: number, total: number, active: boolean,
       report: Progress | undefined, task: Task | null, device: Device, preview: Preview) {

@@ -168,6 +168,14 @@ async function run({evaluate,rpc,out,mock,posts}) {
   }
   const [oldBoard,nextBoard]=mock.targets;
   await open('normal');await choose(oldBoard);
+  assert.deepEqual(await evaluate(`Object.fromEntries(Object.entries({
+    'fl-source-menu':'fl-files','fl-source-selection':'fl-source-summary','fl-mode-field':'fl-mode',
+    'fl-board-details':'fl-board-name','fl-discover-slot':'fl-discover','fl-read-nor-slot':'fl-read-nor',
+  }).map(([slot, id]) => [slot, document.getElementById(slot)?.contains(document.getElementById(id))
+    && document.querySelectorAll('#' + id).length === 1]))`), {
+    'fl-source-menu':true, 'fl-source-selection':true, 'fl-mode-field':true,
+    'fl-board-details':true, 'fl-discover-slot':true, 'fl-read-nor-slot':true,
+  });
   await filePicker(true,'');
   for (const [button,source] of [['fl-store',null],['fl-cache','local']]) {
     await click(button);await wait(el('image-store-dialog')+'.open');

@@ -1324,22 +1324,24 @@ const deckLabFlashProgress = (function (browser) {
     function ImageTransfer({ meter, view, cancel }) {
         return h(Fragment, null, h('div', { class: 'fl-image-transfer-head' }, h('div', { id: 'fl-image-transfer-text' }, view.cancelling ? translate('正在取消上传…') : meter.text), h('button', { id: 'fl-upload-cancel', type: 'button', hidden: !view.canCancel, disabled: view.cancelling, onClick: cancel }, translate('取消上传'))), h('progress', { id: 'fl-image-transfer-progress', 'aria-labelledby': 'fl-image-transfer-text', max: meter.max, value: meter.value }));
     }
+    function PreviewProgress({ title, text, timing }) {
+        return h(Fragment, null, h('div', { class: 'fl-progress-heading' }, h(ProgressHeading, { title, text, preview: true })), h('progress', { id: 'fl-overall-bar', max: 100, value: timing?.percent, 'aria-label': '整体预览进度' }), h('details', { id: 'fl-stage-timing', hidden: !timing }, h('summary', null, translate('查看各阶段耗时')), h('ol', { id: 'fl-preview-stages', class: 'fl-preview-stages' }, timing?.rows)));
+    }
     function mountProgress(byId, format, cancelUpload) {
         let sample = null, transfer = null, timing;
         let counters = {};
         let execution = { title: translate('刷写与校验'), text: translate('尚未开始'),
             overall: { hidden: false, max: 1, value: 0, label: '' } };
         let readTaskId = '';
-        const progress = (id) => byId(id);
         const executionHost = executionMeterHost(byId);
-        const previewHost = byId('fl-preview-phase').parentNode;
+        const previewHost = byId('fl-preview-overall');
         const readStatus = byId('fl-read-status');
         const transferHost = byId('fl-image-transfer');
         let transferView = { visible: false, canCancel: false, cancelling: false };
         let transferMeter = { text: '', max: 1 };
         previewHost.textContent = transferHost.textContent = '';
         paintExecution(execution);
-        render(h(ProgressHeading, { title: '', text: '', preview: true }), previewHost);
+        render(h(PreviewProgress, { title: '', text: '' }), previewHost);
         paintTransfer();
         function paintExecution(view) {
             execution = view;
@@ -1347,27 +1349,21 @@ const deckLabFlashProgress = (function (browser) {
         }
         function showExecution(visible) { byId('fl-execution').hidden = !visible; }
         function resetPreview() {
-            byId('fl-preview-overall').hidden = true;
-            render(null, byId('fl-preview-stages'));
+            previewHost.hidden = true;
+            render(h(PreviewProgress, { title: '', text: '' }), previewHost);
         }
-        function paintPreview(title, text, percent) {
-            const bar = progress('fl-overall-bar');
-            if (percent === undefined)
-                bar.removeAttribute('value');
-            else
-                bar.value = percent;
-            render(h(ProgressHeading, { title, text, preview: true }), previewHost);
-            byId('fl-preview-overall').hidden = false;
+        function paintPreview(title, timing) {
+            render(h(PreviewProgress, { title, text: timing?.label ?? '', timing }), previewHost);
+            previewHost.hidden = false;
             showExecution(false);
         }
         function showStage(view) {
             const { task, preview, stage, selecting, reading, flow } = view;
             const flash = task?.flash;
             if (stage !== 'setup' || !view.previewVisible)
-                byId('fl-preview-overall').hidden = true;
+                previewHost.hidden = true;
             if (view.preparingReview) {
-                paintPreview(translate('准备设备并核对现场写入范围…'), '');
-                byId('fl-stage-timing').hidden = true;
+                paintPreview(translate('准备设备并核对现场写入范围…'));
             }
             readStatus.hidden = !reading;
             if (task && (reading || selecting && flash?.operation === 'nor-workspace') && readTaskId !== task.id) {
@@ -1441,17 +1437,8 @@ const deckLabFlashProgress = (function (browser) {
                 resetPreview();
                 return;
             }
-            const list = byId('fl-preview-stages'), model = preview.model;
-            byId('fl-stage-timing').hidden = !model?.active;
-            if (model?.active) {
-                const timing = preparationStages(model, phaseLabels, '整体预览进度');
-                render(timing.rows, list);
-                paintPreview(label, timing.label, timing.percent);
-            }
-            else {
-                render(null, list);
-                paintPreview(label, '');
-            }
+            const model = preview.model;
+            paintPreview(label, model?.active ? preparationStages(model, phaseLabels, '整体预览进度') : undefined);
         }
         function setPhase(title, phase, done, total, active, report, task, device, preview) {
             done = Math.max(0, Number(done) || 0);
@@ -2606,18 +2593,24 @@ const deckLabFlashTargets = (function (browser) {
     }
     function linkVisible(v) { return v.loaderSpeed != null || !!v.board?.target_id && v.board.present !== false; }
     function icon(name) { return h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name })); }
+    function buttonSlot($, id) {
+        const slot = $(id + '-slot');
+        if (slot)
+            return slot;
+        const original = $(id), host = document.createElement('span');
+        host.style.display = 'contents';
+        original.parentNode.insertBefore(host, original);
+        original.remove();
+        return host;
+    }
     function mountTargets(options) {
         const $ = options.byId, picker = $('fl-target-picker'), link = $('fl-usb-link'), binding = $('fl-fast-connect');
-        const identity = $('fl-board-name').parentNode;
-        // The preinstalled Web shells expose these same slots, including a standalone rediscovery button.
+        const identity = $('fl-board-details') || $('fl-board-name').parentElement;
         picker.textContent = '';
         link.textContent = '';
         identity.textContent = '';
         binding.textContent = '';
-        const old = $('fl-discover'), discovery = document.createElement('span');
-        discovery.style.display = 'contents';
-        old.parentNode.insertBefore(discovery, old);
-        old.remove();
+        const discovery = buttonSlot($, 'fl-discover');
         function show(v) {
             const page = v.pageBoard;
             picker.hidden = !!page && !v.manual;
@@ -2660,15 +2653,7 @@ const deckLabFlashTargets = (function (browser) {
     }
     function mountStorageControls($, actions) {
         const ids = ['fl-prepare-board', 'fl-partition-read', 'fl-read-nor', 'fl-fast-read-disks', 'fl-fast-manual-disks'];
-        const slots = new Map();
-        // Keep the original details, disk picker, and panel nodes so a poll does not reset drafts or open state.
-        for (const id of ids) {
-            const original = $(id), host = document.createElement('span');
-            host.style.display = 'contents';
-            original.parentNode.insertBefore(host, original);
-            original.remove();
-            slots.set(id, host);
-        }
+        const slots = new Map(ids.map(id => [id, buttonSlot($, id)]));
         const partition = $('fl-partition-setup'), note = $('fl-partition-setup-note');
         const details = $('fl-storage-details'), summary = $('fl-storage-summary'), limit = $('fl-storage-limit');
         summary.textContent = note.textContent = limit.textContent = '';
@@ -3334,17 +3319,15 @@ const deckLabFlashImageInputs = (function (browser) {
         return h(Fragment, null, tr('刷写方式'), h('select', { id: 'fl-mode', value, disabled, onChange: change }, Object.entries(writeModes).map(([mode, label]) => h('option', { key: mode, value: mode, disabled: !permitted.includes(mode) }, tr(label)))));
     }
     function mountImageInputs(options) {
-        const $ = options.byId, menu = $('fl-local').parentNode, panel = $('fl-url-panel');
-        const summary = $('fl-source-summary').parentNode, confirmation = $('fl-confirm-options');
-        const modeHost = $('fl-mode').parentNode;
+        const $ = options.byId, panel = $('fl-url-panel'), confirmation = $('fl-confirm-options');
+        const menu = $('fl-source-menu') || $('fl-local').parentElement;
+        const summary = $('fl-source-selection') || $('fl-source-summary').parentElement;
+        const modeHost = $('fl-mode-field') || $('fl-mode').parentElement;
         const modeField = () => $('fl-mode');
         const artifact = $('fl-artifact'), warning = $('fl-chip-warning');
         const defaults = { verify: 'none', reset_after: true };
         let verify = defaults.verify, resetAfter = false;
-        const original = $('fl-workspace'), workspace = document.createElement('span');
-        workspace.style.display = 'contents';
-        original.parentNode.insertBefore(workspace, original);
-        original.remove();
+        const workspace = $('fl-workspace-action') || adoptWorkspaceAction();
         const field = (id) => $(id);
         let urlOpen = !panel.hidden;
         let selected = '', permittedModes = Object.keys(writeModes);
@@ -3352,6 +3335,13 @@ const deckLabFlashImageInputs = (function (browser) {
         let view = { flow: 'normal', sourceLocked: true, directoryLocked: true, uploading: false, retry: false, downloading: false,
             cancelPending: false, clearable: false, clearLocked: true, verifyLocked: true, resetLocked: true, requiredSupported: true, verifyTitle: '',
             artifactLocked: true, workspaceVisible: false, workspaceLocked: true, modeLocked: false, allWriteModes: false };
+        function adoptWorkspaceAction() {
+            const original = $('fl-workspace'), host = document.createElement('span');
+            host.style.display = 'contents';
+            original.parentNode.insertBefore(host, original);
+            original.remove();
+            return host;
+        }
         for (const host of [menu, panel, summary, confirmation, modeHost])
             host.textContent = '';
         artifact.textContent = '';

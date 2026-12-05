@@ -119,17 +119,15 @@ const deckLabFlashImageInputs = (function (browser: Window) {
         h('option', {key:mode, value:mode, disabled:!permitted.includes(mode)}, tr(label)))));
   }
   function mountImageInputs(options: Options) {
-    const $ = options.byId, menu = $('fl-local').parentNode as HTMLElement, panel = $('fl-url-panel');
-    const summary = $('fl-source-summary').parentNode as HTMLElement, confirmation = $('fl-confirm-options');
-    const modeHost = $('fl-mode').parentNode as HTMLElement;
+    const $ = options.byId, panel = $('fl-url-panel'), confirmation = $('fl-confirm-options');
+    const menu = $('fl-source-menu') || $('fl-local').parentElement!;
+    const summary = $('fl-source-selection') || $('fl-source-summary').parentElement!;
+    const modeHost = $('fl-mode-field') || $('fl-mode').parentElement!;
     const modeField = () => $('fl-mode') as HTMLSelectElement;
     const artifact = $('fl-artifact') as HTMLSelectElement, warning = $('fl-chip-warning');
     const defaults: FlashImageWriteDefaults = {verify:'none', reset_after:true};
     let verify: Verify | '' = defaults.verify, resetAfter = false;
-    const original = $('fl-workspace'), workspace = document.createElement('span');
-    workspace.style.display = 'contents';
-    original.parentNode!.insertBefore(workspace, original);
-    original.remove();
+    const workspace = $('fl-workspace-action') || adoptWorkspaceAction();
     const field = (id: string) => $(id) as HTMLInputElement;
     let urlOpen = !panel.hidden;
     let selected = '', permittedModes: readonly string[] = Object.keys(writeModes);
@@ -137,6 +135,14 @@ const deckLabFlashImageInputs = (function (browser: Window) {
     let view: View = {flow:'normal', sourceLocked:true, directoryLocked:true, uploading:false, retry:false, downloading:false,
       cancelPending:false, clearable:false, clearLocked:true, verifyLocked:true, resetLocked:true, requiredSupported:true, verifyTitle:'',
       artifactLocked:true, workspaceVisible:false, workspaceLocked:true, modeLocked:false, allWriteModes:false};
+
+    function adoptWorkspaceAction() {
+      const original = $('fl-workspace'), host = document.createElement('span');
+      host.style.display = 'contents';
+      original.parentNode!.insertBefore(host, original);
+      original.remove();
+      return host;
+    }
     for (const host of [menu, panel, summary, confirmation, modeHost]) host.textContent = '';
     artifact.textContent = '';
     // Keep the existing native field for installed page shells and their integration hooks.
