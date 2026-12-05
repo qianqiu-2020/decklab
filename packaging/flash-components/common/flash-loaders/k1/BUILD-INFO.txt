@@ -9,22 +9,24 @@
     "env": {
       "bytes": 16384,
       "input": "env.bin",
-      "sha256": "4cccadd19524caec77a0787be2e9c3d972bc788df34eb8f03dcf4eee45818645"
+      "sha256": "1cff35eb16cddb230b6160af14d39ce015c949def8b71d9358b3c262a96c64f3"
     },
     "fsbl": {
-      "bytes": 198208,
+      "bytes": 215872,
       "input": "FSBL.bin",
-      "sha256": "c6cec4f04276373aec5d8c98e58d85e419da2527a45f922757a30ad146ced54b"
+      "sha256": "e4f15357e0bbea2f138109e95ab7104f27353d36eb0d84b93fa68d099ff56dc2"
     },
     "uboot": {
-      "bytes": 1984406,
+      "bytes": 2121550,
       "input": "u-boot.itb",
-      "sha256": "78c411893db130c0a8b14f8aa12b10a02481f69297860139b7f22640a9b17035"
+      "sha256": "5116b5bf86dea0b1daedcb02f7b8a2b05e6f274fad10f6b78b329bc5657b318e"
     }
   },
-  "config_sha256": "0f72b948b4054833c8a3338235feee169f5f4a3982427eaa64777bf12da1532d",
+  "config_sha256": "e6ca6763862320a1c56d3f884557e68e7a16537ed0a3418a8814be8f6949fba7",
   "defconfig": "k1_defconfig",
   "schema_version": 1,
   "source_commit": "4a312b002711317ccf8c0ab9abea1e5ebe029413",
-  "spl_release_version": 5
+  "spl_release_version": 5,
+  "logging_profile_sha256": "8c87807356fc9d65ff389faa45e374818f412f996c4c6a038b0630c12e082f72",
+  "network_defaults_tool_sha256": "588386d5d47d900f207d19d704e396725ddca5f43367d23238df6d87fb422945"
 }

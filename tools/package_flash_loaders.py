@@ -66,7 +66,7 @@ def publish(source, destination):
     for path in source.rglob('*'):
         if path.is_symlink():
             raise ValueError('RAM loader bundle must not contain symbolic links')
-        if path.is_file() and path.suffix in ('.txt', '.patch', '.md'):
+        if path.is_file() and (path.suffix in ('.txt', '.patch', '.md') or path.name == 'LOGGING.config'):
             if path.stat().st_size > 1024 ** 2:
                 raise ValueError('RAM loader build notice exceeds size limit')
             files.add(path.relative_to(source).as_posix())

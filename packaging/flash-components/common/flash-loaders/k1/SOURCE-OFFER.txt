@@ -1,7 +1,9 @@
 The K1 download FSBL and U-Boot use revision
 4a312b002711317ccf8c0ab9abea1e5ebe029413 with the configuration and
-digests recorded in CONFIGURATION.txt and BUILD-INFO.txt. The default
-wired network addresses use the RFC 5737 documentation block.
+digests recorded in CONFIGURATION.txt and BUILD-INFO.txt. The logging
+settings are applied from ../LOGGING.config before olddefconfig.
+tools/configure_k1_loader.py prepares the default wired network settings
+in the source copy using RFC 5737 documentation addresses.
 
 Under section 3(b) of the GNU General Public License, version 2, the
 DeckLab distributor offers any third party a complete machine-readable

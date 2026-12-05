@@ -10,3 +10,7 @@ Loaders are RAM-only, never partition payloads. NOR map selection does not save 
 EEPROM: native commands; host restricts TLV 0x83 and verifies physical readback.
 Compiled/offline checked; no physical-board acceptance implied.
 EC support: native eSPI, Chrome EC and crosec commands enabled in the temporary U-Boot.
+U-Boot proper uses LOGGING.config with info on the console by default and debug
+available through log level 7. Both USB variants use the same logging settings.
+The stock K3 FSBL is a separate input. Its effective SPL log level is recorded in
+k3/FSBL-CONFIGURATION.txt.

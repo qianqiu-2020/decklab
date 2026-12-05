@@ -64,8 +64,13 @@ class FlashLoaderTests(unittest.TestCase):
             self.assertEqual(Path(materials['fsbl']['path']), workspace / 'ram-loaders/factory/FSBL.bin')
             self.assertEqual(Path(materials['uboot']['path']).read_bytes(), b'RAM only uboot')
             self.assertEqual(set(materials), {'chip_family', 'protocol', 'fsbl', 'uboot'})
+            logging = 'CONFIG_LOGLEVEL=8\nCONFIG_SPL_LOGLEVEL=7\n'
+            (manifest.parent / 'LOGGING.config').write_text(logging)
+            (manifest.parent / 'unrelated.config').write_text('unreviewed build input')
             publish(manifest.parent, root / 'installed')
             self.assertEqual((root / 'installed/uboot.bin').read_bytes(), b'RAM only uboot')
+            self.assertEqual((root / 'installed/LOGGING.config').read_text(), logging)
+            self.assertFalse((root / 'installed/unrelated.config').exists())
 
     def test_k1_nor_loader_is_copied_and_kept_separate_from_stock_loader(self):
         with tempfile.TemporaryDirectory() as directory:

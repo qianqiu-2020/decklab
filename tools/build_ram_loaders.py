@@ -51,6 +51,7 @@ def main():
             with tarfile.open(work / 'source.tar') as archive:
                 archive.extractall(source)
             speed_patch = Path(__file__).resolve().parents[1] / 'packaging/flash-components/common/flash-loaders/patches' / '0002-k3-ram-fastboot-speed-follows-oem-speed.patch'
+            logging_profile = speed_patch.parent.parent / 'LOGGING.config'
             if args.usb2_compatible:
                 subprocess.run(['patch', '--batch', '--forward', '-p1', '-i', str(speed_patch)], cwd=source, check=True)
             profile = source / 'configs/decklab-k3-download.config'
@@ -61,13 +62,14 @@ def main():
                 'cross_compile': args.cross_compile, 'configuration': 'k3_defconfig', 'ram_only': True,
                 'ddr_training_persistence': False, 'target': 'u-boot.bin', 'jobs': args.jobs,
                 'opensbi_sha256': args.opensbi_sha256,
+                'logging_profile_sha256': digest(logging_profile),
                 'usb_speed_patch_sha256': digest(speed_patch) if args.usb2_compatible else None,
             }, indent=2) + '\n')
             with (args.output / 'build.log.txt').open('w') as log:
                 command = ['make', 'O=' + str(build), 'CROSS_COMPILE=' + args.cross_compile]
                 subprocess.run(command + ['k3_defconfig'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
                 subprocess.run([str(source / 'scripts/kconfig/merge_config.sh'), '-m', '-O',
-                                str(build), str(build / '.config'), str(profile)],
+                                str(build), str(build / '.config'), str(profile), str(logging_profile)],
                                cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
                 subprocess.run([str(source / 'scripts/config'), '--file', str(build / '.config'),
                                 '--set-str', 'DEFAULT_ENV_FILE', str(environment)], check=True)
@@ -77,8 +79,11 @@ def main():
                 subprocess.run(ec_config, check=True)
                 subprocess.run(command + ['olddefconfig'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
                 configuration = (build / '.config').read_text()
+                configured_symbols = set(configuration.splitlines())
                 (args.output / 'CONFIGURATION.txt').write_text(configuration)
-                for expected in ('# CONFIG_BOARD_LATE_INIT is not set',
+                required_logging = logging_profile.read_text().splitlines()
+                for expected in (*required_logging,
+                                 '# CONFIG_BOARD_LATE_INIT is not set',
                                  '# CONFIG_ENV_IS_IN_MMC is not set',
                                  '# CONFIG_ENV_IS_IN_UFS is not set',
                                  '# CONFIG_ENV_IS_IN_MTD is not set',
@@ -86,7 +91,7 @@ def main():
                                  'CONFIG_FASTBOOT_UUU_SUPPORT=y',
                                  'CONFIG_BOOTDELAY=-2', 'CONFIG_PCI_INIT_R=y',
                                  'CONFIG_CMD_UNZIP=y', 'CONFIG_GZIP=y', 'CONFIG_CMD_BOOTI=y'):
-                    if expected not in configuration:
+                    if expected not in configured_symbols:
                         raise RuntimeError('required stock RAM configuration missing: ' + expected)
                 for forbidden in ('CONFIG_CMD_UNZSTD=y', 'CONFIG_CMD_BGBLK=y',
                                   'CONFIG_FASTBOOT_FOLLOW_SPL_USB_SPEED=y'):
@@ -133,6 +138,7 @@ def main():
                     str(args.output / 'k3/u-boot.itb')], check=True, stdout=log, stderr=subprocess.STDOUT)
             shutil.copyfile(args.fsbl, args.output / 'k3/FSBL.bin')
             shutil.copyfile(environment, args.output / 'RAM-ENV.txt')
+            shutil.copyfile(logging_profile, args.output / logging_profile.name)
             shutil.copyfile(source / 'Licenses/gpl-2.0.txt', args.output / 'COPYING.txt')
             materials = {'protocol': 'spacemit-ram-v1'}
             for kind, name in (('fsbl', 'k3/FSBL.bin'), ('uboot', 'k3/u-boot.itb')):
@@ -143,6 +149,7 @@ def main():
                 'FSBL SHA-256: ' + args.fsbl_sha256 + '\nToolchain prefix: ' + Path(args.cross_compile).name + '\n' +
                 'Build: k3_defconfig + native RAM configuration, u-boot.bin, compressed multi-DTB FIT\n' +
                 'OpenSBI fw_dynamic SHA-256: ' + args.opensbi_sha256 + ' (started by SPL; U-Boot runs in S-mode)\n' +
+                'U-Boot logging uses LOGGING.config. The incoming FSBL keeps its own SPL configuration.\n' +
                 'DDR training policy: decided by the staged FSBL; board_late_init disabled, so nothing is saved.\n' +
                 'Loaders are RAM-only, never partition payloads. NOR map selection does not save env or write storage.\n' +
                 'EEPROM: native commands; host restricts TLV 0x83 and verifies physical readback.\n' +
