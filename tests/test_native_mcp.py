@@ -1780,6 +1780,60 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(recover(reason='different confirmation')['result']['isError'])
                 self.assertEqual(len(posts), 1)
 
+    def test_confirm_flash_recovery_recovers_original_usb_receipt_after_lost_reply(self):
+        from decklab_core.board_maintenance import maintenance_for
+        from decklab_core.flash_runner import FlashRunnerError
+        from test_flash_discovery_integration import FlashDiscoveryHTTPIntegrationTests, automatic_flashing
+
+        web = FlashDiscoveryHTTPIntegrationTests()
+        with self.https_owner_gateway(automatic_flashing()) as (fixture, _, rpc, _):
+            target = web.probe(fixture, web.discover(fixture)[0])['target']
+            scope = web.scope(target)
+            image = web.image(fixture, target)
+            plan = web.plan(fixture, target, image)
+            fixture.executor.failure = FlashRunnerError('simulated cleanup unknown', cleanup_confirmed=False)
+            status, response = web.request(fixture, '/api/task-start', {**scope, 'kind': 'flash',
+                'plan_id': plan['id'], 'binding_revision': 1, 'request_id': 'fixture-mcp-flash-recovery'})
+            self.assertEqual(status, 202, response)
+            task = web.terminal(fixture, response['task']['id'])
+            self.assertTrue(task['flash']['recovery_required'])
+            fixture.executor.candidates = []
+            maintenance = maintenance_for(fixture.manager)
+            self.assertTrue(maintenance.target_holds(target['target_id']))
+            args = {'target': scope, 'task_id': task['id'], 'attempt_id': task['flash']['attempt_id'],
+                    'confirm_stopped': True, 'reason': 'operator checked the original fixture process'}
+            grant, _ = fixture.grants.issue('all')
+
+            def recover(token=fixture.token, **changes):
+                return rpc(token, 'tools/call', {'name': 'confirm_flash_recovery', 'arguments': {**args, **changes}})
+
+            posts = []
+            request = mcp.Client.request
+
+            def lose_reply(client, route, *positional, **kwargs):
+                result = request(client, route, *positional, **kwargs)
+                if route == '/api/flash-recovery':
+                    posts.append(kwargs['payload'])
+                    raise mcp.ClientError('fixture reply lost')
+                return result
+
+            with mock.patch.object(mcp.Client, 'request', lose_reply):
+                self.assertIn('error', recover(grant))
+                for changes in ({'confirm_stopped': False}, {'attempt_id': 'wrong-attempt'},
+                                {'target': {**scope, 'target_generation': 'wrong-generation'}}):
+                    self.assertTrue(recover(**changes)['result']['isError'], changes)
+                self.assertFalse(posts)
+                reply = recover()
+                record = reply['result']['structuredContent']['task']
+                self.assertEqual((record['state'], record['outcome'], record['flash']['write_result']),
+                                 (task['state'], task['outcome'], task['flash']['write_result']))
+                self.assertFalse(record['flash']['recovery_required'])
+                self.assertEqual(record['flash']['recovery_confirmation']['attempt_id'], args['attempt_id'])
+                self.assertEqual(recover()['result']['structuredContent']['task'], record)
+                self.assertTrue(recover(reason='different confirmation')['result']['isError'])
+                self.assertEqual(len(posts), 1)
+            self.assertEqual(maintenance.target_holds(target['target_id']), [])
+
     def test_confirm_task_recovery_releases_a_hold_managed_by_the_go_registry(self):
         from decklab_core.collector_runtime import station_lock, station_registry
         from decklab_core.storage import Store

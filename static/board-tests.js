@@ -1307,14 +1307,14 @@ const deckLabBoardTests = (function (browser) {
                 : '核实原用例已结束后，填写释放板卡的依据。');
             if (!reason?.trim())
                 return;
-            const gen = sequence, id = task.id;
+            const gen = sequence, original = task;
             pending = true;
             renderLocalControls();
             try {
-                await client.request('/api/flash-recovery', { key: selected.key, serial: selected.serial, id, attempt_id: task.flash.attempt_id,
-                    confirm_stopped: true, reason: reason.trim() });
+                const url = '/api/task?id=' + encodeURIComponent(original.id) + query();
+                await DeckLabTaskRecovery.confirmAttempt(client.request, original, { key: selected.key, serial: selected.serial }, url, reason.trim());
                 if (current(gen))
-                    await follow(id);
+                    await follow(original.id);
             }
             catch (error) {
                 if (current(gen))

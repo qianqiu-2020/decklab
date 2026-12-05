@@ -5578,16 +5578,10 @@ const deckLabFlashTaskObservation = (function (browser) {
             options.paint();
             options.status('正在核对并释放恢复占用…');
             try {
-                let { task: receipt } = await options.request('/api/flash-recovery', { ...options.scope(board), id: task.id, attempt_id: binding.attemptId, reason, confirm_stopped: true });
+                const url = '/api/task?id=' + encodeURIComponent(task.id) + options.query(board);
+                const receipt = await DeckLabTaskRecovery.confirmAttempt(options.request, task, options.scope(board), url, reason);
                 if (!current())
                     return;
-                if (!receipt)
-                    ({ task: receipt } = await options.request('/api/task?id=' + encodeURIComponent(task.id) + options.query(board)));
-                if (!current())
-                    return;
-                if (receipt?.id !== task.id || receipt.flash?.recovery_required !== false
-                    || receipt.flash.attempt_id && receipt.flash.attempt_id !== binding.attemptId)
-                    throw new Error('恢复占用尚未确认释放，请重新查询原任务。');
                 observe(receipt, board, sequence);
                 options.status('已释放恢复占用；这不表示写入成功，原任务结果保持不变。');
             }

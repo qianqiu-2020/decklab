@@ -47,7 +47,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
-                         'download_controller_image', 'confirm_task_recovery'})
+                         'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -765,11 +765,9 @@ class Adapter:
         return client.get('/api/task', id=task_id)
 
     def confirm_task_recovery(self, task_id, expected_updated, process_stopped_confirmed, reason, token=None):
-        if (type(expected_updated) not in (float, int) or not 0 < expected_updated <= 2**53
-                or process_stopped_confirmed is not True or not isinstance(reason, str) or len(reason.encode()) > 2048
-                or any(ord(char) < 32 for char in reason) or not reason.strip()):
-            raise ClientError('Recovery requires the reviewed task revision and the reason from the confirming operator')
-        reason = reason.strip()
+        if type(expected_updated) not in (float, int) or not 0 < expected_updated <= 2**53:
+            raise ClientError('Recovery requires the reviewed task revision')
+        reason = self._recovery_reason(process_stopped_confirmed, reason)
         client = self.client(token)
 
         def read_task():
@@ -799,22 +797,34 @@ class Adapter:
                 return confirmed(record) and all(record.get(field) == original.get(field)
                                                 for field in ('kind', 'state', 'outcome'))
 
-            try:
-                result = client.post('/api/task-recovery', id=task_id, expected_updated=expected_updated,
-                                     process_stopped_confirmed=True, reason=reason)
-                if matches(result.get('task') or {}):
-                    return result
-            except ClientError as error:
-                if error.status is not None and error.status < 500 and error.status != 408:
-                    raise
-            try:
-                record = read_task()
-                if matches(record):
-                    return {'ok': True, 'task': record}
-            except ClientError:
-                pass
-            raise ClientError(f'Recovery of task {task_id} could not be confirmed. Read the original task before acting.',
-                              code='task-recovery-unconfirmed')
+            return self._submit_recovery(task_id, read_task, matches, lambda: client.post(
+                '/api/task-recovery', id=task_id, expected_updated=expected_updated,
+                process_stopped_confirmed=True, reason=reason))
+
+    @staticmethod
+    def _recovery_reason(stopped, reason):
+        if (stopped is not True or not isinstance(reason, str) or len(reason.encode()) > 2048
+                or any(ord(char) < 32 for char in reason) or not reason.strip()):
+            raise ClientError('Recovery requires a stopped confirmation and the operator’s reason')
+        return reason.strip()
+
+    @staticmethod
+    def _submit_recovery(task_id, read_task, matches, submit):
+        try:
+            result = submit()
+            if matches(result.get('task') or {}):
+                return result
+        except ClientError as error:
+            if error.status is not None and error.status < 500 and error.status != 408:
+                raise
+        try:
+            record = read_task()
+            if matches(record):
+                return {'ok': True, 'task': record}
+        except ClientError:
+            pass
+        raise ClientError(f'Recovery of task {task_id} could not be confirmed. Read the original task before acting.',
+                          code='task-recovery-unconfirmed')
 
     def create_file_artifact(self, device, connection_id, name, size, token=None):
         client = self.file_client(device, connection_id, token)
@@ -1053,6 +1063,52 @@ class Adapter:
     def flash_events(self, target, task_id, after=0, token=None):
         bounded(after, 0, 2 ** 63 - 1, 'after')
         return self.flash_api(target, '/api/flash-events', dict(id=task_id, after=after), token=token)
+
+    def confirm_flash_recovery(self, target, task_id, attempt_id, confirm_stopped, reason, token=None):
+        reason = self._recovery_reason(confirm_stopped, reason)
+        client, scope = self.flash_client(target, token, writing=True)
+
+        def read_task():
+            task = client.request('/api/task', query={**scope, 'id': task_id}).get('task') or {}
+            details = task.get('flash') or {}
+            if not attempt_id or task.get('id') != task_id or details.get('attempt_id') != attempt_id:
+                raise ClientError('Select the original recovery task and attempt', status=409, code='stale')
+            if target.target_id:
+                binding = next((item for item in task.get('flash_targets', [])
+                                if item.get('target_id') == target.target_id), {})
+                generation = binding.get('generation') or binding.get('target_generation')
+                prepared = (details.get('target_id') == target.target_id
+                            and details.get('target_generation') == generation
+                            and details.get('prepared_loader_observed') is True
+                            and details.get('prepared_target_generation') == target.target_generation)
+                if not generation or target.target_generation != generation and not prepared:
+                    raise ClientError('USB target generation differs from the original task', status=409, code='stale')
+            return task
+
+        def confirmed(task):
+            details = task.get('flash') or {}
+            proof = details.get('recovery_confirmation') or (task.get('result') or {}).get('recovery_confirmation') or {}
+            return (task.get('id') == task_id and details.get('attempt_id') == attempt_id
+                    and details.get('recovery_required') is not True
+                    and proof.get('attempt_id', attempt_id) == attempt_id and proof.get('actor') == 'web'
+                    and proof.get('reason') == reason
+                    and (proof.get('process_stopped_confirmed') is True or proof.get('confirmed_stopped') is True))
+
+        with self.writing(client, identity=scope.get('target_id')):
+            original = read_task()
+            if confirmed(original):
+                return {'ok': True, 'task': original}
+            if (original['flash'].get('recovery_required') is not True
+                    or original.get('state') not in ('failed', 'cancelled', 'interrupted', 'completed')):
+                raise ClientError('The reviewed attempt has no pending recovery', status=409)
+
+            def matches(record):
+                return confirmed(record) and all(record.get(field) == original.get(field)
+                                                for field in ('kind', 'state', 'outcome'))
+
+            return self._submit_recovery(task_id, read_task, matches, lambda: client.request(
+                '/api/flash-recovery', payload={**scope, 'id': task_id, 'attempt_id': attempt_id,
+                                                'confirm_stopped': True, 'reason': reason}))
 
     def create_flash_artifact(self, target, name, size, task_id='', token=None):
         parameters = dict(name=name, size=size)
@@ -2061,6 +2117,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_flash_events(target: FlashTarget, task_id: str, ctx: Context, after: int = 0) -> dict[str, Any]:
         """Read owned flash-task events and details. Continue with next_after; inspect truncated_before for a gap. Uses the task's target, not a new USB attachment."""
         return call(ctx, adapter.flash_events, target=target, task_id=task_id, after=after)
+
+    @server.tool(annotations=write, structured_output=True)
+    def confirm_flash_recovery(target: FlashTarget, task_id: str, attempt_id: str, confirm_stopped: bool,
+                               reason: str, ctx: Context) -> dict[str, Any]:
+        """Record the human operator's confirmation that the original flashing, RAM boot, or board case attempt stopped. Station owner only. Review the original task's ID, attempt_id and USB target binding or registered board first. Releases only the original recovery hold. A lost response is checked by reading that same task."""
+        return owner_call(ctx, adapter.confirm_flash_recovery, target=target, task_id=task_id,
+                          attempt_id=attempt_id, confirm_stopped=confirm_stopped, reason=reason)
 
     @server.tool(annotations=staging, structured_output=True)
     def create_flash_artifact(target: FlashTarget, name: str, size: int, ctx: Context,

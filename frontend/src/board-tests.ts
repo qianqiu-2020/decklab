@@ -47,7 +47,7 @@ const deckLabBoardTests = (function (browser: Window) {
     serial_artifact_id?: string;
     serial_artifact_error?: string;
   }
-  interface BoardTask {
+  interface BoardTask extends DeckLabTaskRecovery.Attempt {
     id: string;
     kind: string;
     state: string;
@@ -55,8 +55,7 @@ const deckLabBoardTests = (function (browser: Window) {
     error?: string;
     created?: number;
     progress?: {total?: number};
-    flash?: {recovery_required?: boolean; attempt_id?: string};
-    result?: BoardResult;
+    result?: BoardResult & {recovery_confirmation?: DeckLabTaskRecovery.Confirmation};
   }
   interface TaskReply {task: BoardTask}
   interface HardwareReply {
@@ -1400,13 +1399,14 @@ const deckLabBoardTests = (function (browser: Window) {
         ? '核实 TitanX 原计划及板端操作已结束后，填写解除复测限制的依据。'
         : '核实原用例已结束后，填写释放板卡的依据。');
       if (!reason?.trim()) return;
-      const gen=sequence, id=task.id;
+      const gen=sequence, original=task;
       pending=true;
       renderLocalControls();
       try {
-        await client.request('/api/flash-recovery',{key:selected.key,serial:selected.serial,id,attempt_id:task.flash.attempt_id,
-          confirm_stopped:true,reason:reason.trim()});
-        if(current(gen)) await follow(id);
+        const url = '/api/task?id=' + encodeURIComponent(original.id) + query();
+        await DeckLabTaskRecovery.confirmAttempt(client.request, original,
+          {key:selected.key, serial:selected.serial}, url, reason.trim());
+        if(current(gen)) await follow(original.id);
       } catch(error) { if(current(gen)) message(failure(error).message); }
       finally { if(current(gen)) {pending=false;render();} }
     }

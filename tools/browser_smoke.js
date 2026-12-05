@@ -164,6 +164,13 @@ const server = http.createServer((req, res) => {
           res.statusCode = 409; return json({ok:false,error:'invalid simulated recovery receipt'});
         }
         task.flash.recovery_required = false;
+        task.flash.recovery_confirmation = {actor:'web', attempt_id:payload.attempt_id, reason:payload.reason,
+          process_stopped_confirmed:true};
+        if (process.argv.includes('--flash-recovery-only') && flashRecoveryPosts.length === 1) {
+          res.setHeader('Content-Type', 'application/json');
+          res.end('{');
+          return;
+        }
         json({ok:true,task});
       }); return;
     }

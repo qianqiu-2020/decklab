@@ -1881,6 +1881,12 @@ test('raw disk target is explicitly selected and changing it invalidates the fix
   assert.equal(h.get('fl-target-storage-field').hidden, true);
 });
 
+function recoveredAttempt(task, reason) {
+  return {...task, flash:{...task.flash, recovery_required:false, recovery_confirmation:{
+    attempt_id:task.flash.attempt_id, process_stopped_confirmed:true, actor:'web', reason,
+  }}};
+}
+
 test('rare recovery release requires stopped evidence and preserves the original failed task result', async () => {
   const h = harness(); const failed = {id: 'recovery-task', kind: 'flash', state: 'failed',
     error: 'process cleanup unconfirmed', progress: {}, result: {write_result: 'partial-or-unknown'},
@@ -1893,7 +1899,8 @@ test('rare recovery release requires stopped evidence and preserves the original
   h.get('fl-release').click(); const release = h.take('/api/flash-recovery');
   assert.deepEqual(release.payload, {key: 'board-1', serial: 'SN-1', actor: 'web', id: 'recovery-task',
     attempt_id: 'attempt-1', reason: 'Checked external process list; no flasher remains', confirm_stopped: true});
-  release.resolve({task: {...failed, flash: {...failed.flash, recovery_required: false}}}); await drain();
+  release.reject(new Error('recovery response lost')); await drain();
+  h.take('/api/task?id=recovery-task').resolve({task: recoveredAttempt(failed, release.payload.reason)}); await drain();
   assert.equal(h.get('fl-recovery-field').hidden, true);
   assert.match(h.get('fl-task-id').textContent, /失败.*任务 ID recovery-task/);
   assert.match(h.get('fl-results').textContent, /可能部分写入，结果待确认/);
@@ -1916,7 +1923,7 @@ test('reopening recovery with a new attempt discards the old evidence and receip
   h.api.open(board, second); h.take('/api/flash-capabilities').resolve(capabilities); await drain();
   assert.equal(h.get('fl-recovery-reason').value, '');
   assert.equal(h.get('fl-release').disabled, true);
-  pending.resolve({task:{...first, flash:{...first.flash, recovery_required:false}}});
+  pending.resolve({task:recoveredAttempt(first, pending.payload.reason)});
   await drain();
   assert.match(h.get('fl-task-id').textContent, /second-hold/);
   assert.equal(h.get('fl-recovery-field').hidden, false);
@@ -1934,6 +1941,7 @@ test('a release receipt for the same task and another attempt keeps recovery pen
   const release = h.take('/api/flash-recovery');
   assert.equal(release.payload.attempt_id,failed.flash.attempt_id);
   release.resolve({task:{...failed,flash:{attempt_id:'other-attempt',recovery_required:false}}}); await drain();
+  h.take('/api/task?id=recover-attempt').resolve({task:failed}); await drain();
   assert.equal(h.get('fl-recovery-field').hidden,false);
   assert.match(h.get('fl-status').textContent,/尚未确认释放/);
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
@@ -2642,7 +2650,7 @@ test('an unavailable executor can still show a disconnected recovery target and 
   const release = h.take('/api/flash-recovery');
   assert.equal(release.payload.target_generation, 'original-generation');
   assert.equal(release.payload.id, original.id);
-  release.resolve({task: {...original, flash: {...original.flash, recovery_required: false}}}); await drain();
+  release.resolve({task: recoveredAttempt(original, release.payload.reason)}); await drain();
   assert.equal(h.get('fl-plan').disabled, true, 'a task snapshot cannot submit a new flash');
   assert.equal(h.get('fl-files').disabled, true);
   assert.equal(h.get('fl-discover').disabled, false);
