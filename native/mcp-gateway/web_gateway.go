@@ -31,6 +31,10 @@ type bridge struct {
 	client    *http.Client
 }
 
+type toolBridge interface {
+	post(context.Context, string, []byte, http.Header, any, int64) error
+}
+
 func newBridge(base, key string) (*bridge, error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || len(key) < 32 {
@@ -83,7 +87,7 @@ func toolError(message string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
 }
 
-func (b *bridge) handler(tool *mcp.Tool) (mcp.ToolHandler, error) {
+func bridgeHandler(b toolBridge, tool *mcp.Tool) (mcp.ToolHandler, error) {
 	data, err := json.Marshal(tool.InputSchema)
 	if err != nil {
 		return nil, err
@@ -141,7 +145,7 @@ func (b *bridge) handler(tool *mcp.Tool) (mcp.ToolHandler, error) {
 	}, nil
 }
 
-func service(b *bridge, proxyKey string) (http.Handler, error) {
+func service(b toolBridge, proxyKey string) (http.Handler, error) {
 	var c catalog
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -159,7 +163,7 @@ func service(b *bridge, proxyKey string) (http.Handler, error) {
 		restricted[name] = true
 	}
 	for _, tool := range c.Tools {
-		handler, err := b.handler(tool)
+		handler, err := bridgeHandler(b, tool)
 		if err != nil {
 			return nil, fmt.Errorf("invalid tool schema for %s: %w", tool.Name, err)
 		}
@@ -207,14 +211,33 @@ func runWeb() error {
 	if len(os.Args) > 1 && os.Args[1] == "archive-search" {
 		return logscan.Run(os.Stdin, os.Stdout, os.Args[2:])
 	}
+	if len(os.Args) == 2 && os.Args[1] == "--tool-pipe-version" {
+		_, err := fmt.Fprintln(os.Stdout, "1")
+		return err
+	}
 	ready := flag.String("ready-file", "", "private host readiness file")
+	pipe := flag.Bool("tool-pipe", false, "use inherited pipes for private DeckLab tool calls")
 	flag.Parse()
 	if *ready == "" || flag.NArg() != 0 {
 		return errors.New("a private readiness file from DeckLab is required")
 	}
-	b, err := newBridge(os.Getenv("DECKLAB_MCP_BRIDGE_URL"), os.Getenv("DECKLAB_MCP_BRIDGE_KEY"))
-	if err != nil {
-		return err
+	var b toolBridge
+	parentDone := make(chan struct{})
+	if *pipe {
+		channel := newPipeBridge(os.Stdin, os.Stdout)
+		b = channel
+		parentDone = channel.done
+	} else {
+		legacy, err := newBridge(os.Getenv("DECKLAB_MCP_BRIDGE_URL"), os.Getenv("DECKLAB_MCP_BRIDGE_KEY"))
+		if err != nil {
+			return err
+		}
+		b = legacy
+		go func() {
+			// Earlier Web processes hold the write end until exit.
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			close(parentDone)
+		}()
 	}
 	handler, err := service(b, os.Getenv("DECKLAB_MCP_GATEWAY_KEY"))
 	if err != nil {
@@ -237,8 +260,7 @@ func runWeb() error {
 	}
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	go func() {
-		// The supervisor holds the write end until exit, including abrupt exits on Windows.
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		<-parentDone
 		_ = srv.Close()
 	}()
 	err = srv.Serve(listener)

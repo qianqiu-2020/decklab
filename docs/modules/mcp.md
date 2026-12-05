@@ -175,7 +175,7 @@ OAuth 模式会使用 `Authorization`，不要在该模式下另填同名请求�
 
 ## 上位机运行机制与部署
 
-AI 客户端把请求发到工位的 `/mcp`。Web 检查本次请求的凭证，将 MCP 消息转给回环地址上的 Go 网关。网关使用官方 Go SDK 处理协议，再通过私有接口调用 Web 已注册的工具。工具带着调用者的身份访问现有设备 API，采集器负责读写板卡并保存执行记录。Web 负责启动和关闭网关。
+AI 客户端把请求发到工位的 `/mcp`。Web 检查本次请求的凭证，将 MCP 消息转给回环地址上的 Go 网关。网关使用官方 Go SDK 处理协议，再通过私有进程管道调用已注册的工具。工具带着调用者的身份访问现有设备 API，采集器负责读写板卡并保存执行记录。Web 负责启动和关闭网关。
 
 从 1.19.111 起，Windows x64 和 Linux amd64 安装包都附带 `decklab-mcp-gateway` 可执行文件。Linux 安装位置为 `/usr/lib/decklab/decklab-mcp-gateway`。轻量工位和完整工位都能直接使用 MCP；建立 RDP 或 VNC 会话时才需要桌面组件。Linux 桌面组件目前仍使用 `/usr/lib/decklab/mcp-runtime/decklab-mcp-worker` 启动图形会话。
 

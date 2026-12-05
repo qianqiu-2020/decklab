@@ -18,14 +18,14 @@ Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形�
 
 | 调用者 | 发给谁 | 工具在哪里执行 |
 | --- | --- | --- |
-| 外部 Hermes 或其他 MCP 客户端 | 工位 Web 的 Streamable HTTP `/mcp`。Web 校验凭据后，通过本机回环把请求交给 Go MCP 网关。 | Go 网关向 Web 进程内的工具桥接发送 `POST /catalog` 或 `POST /call`。桥接查询工具目录，或用调用者的凭据请求 Web API。需要操作板卡时，Web API 转发到采集服务。 |
+| 外部 Hermes 或其他 MCP 客户端 | 工位 Web 的 Streamable HTTP `/mcp`。Web 校验凭据后，通过本机回环把请求交给 Go MCP 网关。 | Go 网关通过进程管道向 Web 进程内的适配器取工具目录或请求执行。适配器用调用者的原凭据请求 Web API。需要操作板卡时，Web API 转发到采集服务。 |
 | 内置 Hermes | 同一容器内的 Streamable HTTP `/mcp`。网页先调用 `POST /api/device-agent`，由宿主 Agent 执行服务启动本轮容器。 | 容器中的工具服务经进程管道把板卡请求交给宿主 Agent 执行服务。例如图形用例的截图请求通过私有 `POST /api/desktop/reserved-frame` 交给采集服务。宿主再将结果交回容器。设备助手和图形用例使用各自的工具范围。 |
 
 工位对外的 MCP 服务可以独立于桌面组件运行。网页和 Go 网关并行启动。已授权的日志请求可先读取归档，首次查询 MCP 可用状态或调用 MCP 时会等待同一次网关启动。
 
 内置 Hermes 的容器关闭了网络，容器只能访问自己回环上的服务。外部模型请求也经进程管道交给宿主 Agent 执行服务，模型密钥保存在宿主。容器内外都用 Streamable HTTP，但目前各自注册工具目录。内置目录按本轮用途提供工具，工位目录按调用者授权提供工具。
 
-工位的工具桥接沿用了由 Python 实现的工具定义。Go 网关处理 MCP 协议后，`POST /catalog` 取工具名称和参数定义，`POST /call` 执行一次工具调用。例如一个板卡状态工具调用会由桥接带原凭据重新请求 Web API，再由 Web 转发给采集服务。这个回环桥接是 Go 网关与现有工具实现之间的适配层。Web 与采集服务、Web 与 Agent 执行服务也各有私有接口，分别支撑分开部署和后台执行；单机 Linux 以本机套接字承载，Windows 以私有回环连接承载。
+Go 网关通过父进程和子进程之间的私有管道传逐行 JSON。启动时用 `catalog` 取工具定义，执行时用 `call` 传工具参数和当前凭据。不同调用可以并行，回复按请求编号返回。独立更新 Web 后如果仍在用旧版 Go 网关，工具适配器继续使用旧的本机 HTTP 接口。Web 与采集服务、Web 与 Agent 执行服务各有私有接口，分别支撑分开部署和后台执行。单机 Linux 以本机套接字承载，Windows 以私有回环连接承载。
 
 ### 一次板卡任务怎样执行
 

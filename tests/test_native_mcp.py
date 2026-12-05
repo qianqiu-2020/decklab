@@ -1,6 +1,7 @@
 """Parity and end-to-end checks for the lightweight MCP transport. No board access."""
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
@@ -10,6 +11,7 @@ import ssl
 import sys
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -18,7 +20,7 @@ from urllib.request import Request, urlopen
 
 import decklab_mcp as mcp
 from decklab_core.mcp_host import MCPHost
-from decklab_core.native_mcp import ToolRegistry
+from decklab_core.native_mcp import PipeToolBridge, ToolRegistry
 from test_connection_access import api_request, protected_connection
 
 
@@ -56,6 +58,49 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
+    def test_private_pipe_keeps_parallel_calls_and_their_results_separate(self):
+        gateway = Path(BINARY)
+        if not MCPHost._tool_pipe_supported(gateway):
+            self.skipTest('installed gateway uses the legacy loopback tool adapter')
+        slow_started, unblock = threading.Event(), threading.Event()
+
+        def devices(_adapter, token=None):
+            self.assertIsNotNone(token)
+            return {'sequence': 2**63 - 1}
+
+        def replay(_adapter, **_):
+            slow_started.set()
+            if not unblock.wait(10):
+                raise TimeoutError()
+            return {'frame': {'id': 'fixture-frame', 'width': 1, 'height': 1},
+                    'png_base64': 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a31sAAAAASUVORK5CYII='}
+
+        with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
+                protected_connection() as fixture, MCPHost(fixture.url, demo_gateway=gateway) as host, \
+                mock.patch.object(mcp.Adapter, 'devices', devices), mock.patch.object(mcp.Adapter, 'visual_case_replay', replay), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            fixture.control.mcp_host = host
+            self.assertIsInstance(host._bridge, PipeToolBridge)
+            self.assertTrue(host.snapshot()['mcp_enabled'], host.snapshot())
+
+            def call_tool(name, arguments):
+                status, reply = api_request(fixture.url, '/mcp', fixture.token, payload={
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}},
+                    headers={'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25'})
+                self.assertEqual(status, 200)
+                return reply['result']
+
+            slow = pool.submit(call_tool, 'get_visual_case_replay', {
+                'run_id': 'fixture-run', 'case_id': 'FIXTURE', 'frame_id': 'fixture-frame'})
+            try:
+                self.assertTrue(slow_started.wait(3))
+                fast = pool.submit(call_tool, 'list_devices', {})
+                self.assertEqual(fast.result(timeout=3)['structuredContent'], {'sequence': 2**63 - 1})
+                self.assertFalse(slow.done())
+            finally:
+                unblock.set()
+            self.assertEqual(slow.result(timeout=3)['content'][1]['mimeType'], 'image/png')
+
     def test_replay_image_preserves_mime_type_through_go_transport(self):
         image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a31sAAAAASUVORK5CYII='
         frame = {'id': 'fixture-frame', 'width': 1, 'height': 1}
@@ -487,7 +532,7 @@ class InstalledGatewayTests(unittest.TestCase):
                     pass
             self.assertEqual(denied.exception.code, 401)
             tools = {item['name'] for item in rpc('tools/list')['tools']}
-            self.assertEqual(tools, set(host._bridge.server.registry.functions) - mcp.OWNER_TOOLS)
+            self.assertEqual(tools, set(host._bridge.registry.functions) - mcp.OWNER_TOOLS)
             listed = rpc('tools/call', name='list_devices', arguments={})['structuredContent']
             selected, = listed['devices']
             invalid = rpc('tools/call', name='send_input', arguments={'device': selected['key'], 'data': 42})
@@ -528,7 +573,7 @@ class InstalledGatewayTests(unittest.TestCase):
                     with urlopen(request, context=trust, timeout=3) as response:
                         return json.load(response)
                 owner = rpc(fixture.owner_token, 'tools/list', {})['result']['tools']
-                self.assertEqual({t['name'] for t in owner}, set(host._bridge.server.registry.functions))
+                self.assertEqual({t['name'] for t in owner}, set(host._bridge.registry.functions))
                 scoped = rpc(fixture.token, 'tools/list', {})['result']['tools']
                 self.assertFalse({t['name'] for t in scoped} & mcp.OWNER_TOOLS)
                 params = {'name': 'get_usb_diagnostics', 'arguments': {'view': 'topology'}}

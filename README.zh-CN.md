@@ -23,7 +23,7 @@ flowchart TB
     Browser["浏览器或脚本"] -->|"HTTP /api/..."| WebAPI["工位 Web API"]
     Remote["外部 Hermes 或其他 MCP 客户端"] -->|"Streamable HTTP /mcp"| WebMCP["工位 Web 入口 · 校验凭据"]
     WebMCP -->|"回环 HTTP /mcp"| Gateway["Go MCP 网关"]
-    Gateway -->|"回环 HTTP POST /catalog、POST /call"| Bridge["Web 进程内的 MCP 工具桥接"]
+    Gateway -->|"私有进程管道 · 工具目录与调用"| Bridge["Web 进程内的 MCP 工具适配器"]
     Bridge -->|"按工具调用 Web API · 沿用原凭据"| WebAPI
     WebAPI -->|"板卡请求 · 私有 /api/..."| Collector["采集服务"]
     WebAPI -->|"发起对话 · 私有 POST /api/device-agent"| Runner["宿主 Agent 执行服务"]

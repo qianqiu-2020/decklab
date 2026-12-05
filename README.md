@@ -42,7 +42,7 @@ flowchart TB
     Browser["Browser or script"] -->|"HTTP /api/..."| WebAPI["Workstation Web API"]
     Remote["External Hermes or another MCP client"] -->|"Streamable HTTP /mcp"| WebMCP["Workstation Web entry · checks credentials"]
     WebMCP -->|"Loopback HTTP /mcp"| Gateway["Go MCP gateway"]
-    Gateway -->|"Loopback HTTP POST /catalog, POST /call"| Bridge["MCP tool bridge in the Web process"]
+    Gateway -->|"Private process pipes · tool catalog and calls"| Bridge["MCP tool adapter in the Web process"]
     Bridge -->|"Web API call with the original credential"| WebAPI
     WebAPI -->|"Board request · private /api/..."| Collector["Collector"]
     WebAPI -->|"Start a turn · private POST /api/device-agent"| Runner["Host agent execution service"]

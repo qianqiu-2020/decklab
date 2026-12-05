@@ -1,6 +1,7 @@
-"""Private loopback bridge between the Go MCP transport and the existing tool adapters."""
+"""Private channels between the Go MCP gateway and the station's tool adapter."""
 from dataclasses import fields, is_dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import hmac
 import inspect
 import json
@@ -105,6 +106,24 @@ class ToolRegistry:
         finally:
             MCP_OWNER.reset(marker)
 
+    def catalog(self):
+        return {'instructions': MCP_INSTRUCTIONS, 'ownerTools': sorted(OWNER_TOOLS), 'tools': self.tools}
+
+    def invoke(self, payload, authorization, owner):
+        try:
+            return self.call(payload['name'], payload['arguments'], authorization, owner)
+        except ClientError as error:
+            return tool_error(str(error))
+        except (ValueError, TypeError, KeyError):
+            return tool_error('Invalid tool arguments')
+        except Exception:
+            # A library exception may contain a credential or raw board output.
+            return tool_error('Tool execution failed')
+
+
+def tool_error(message):
+    return {'isError': True, 'content': [{'type': 'text', 'text': message}]}
+
 
 class BridgeHandler(BaseHTTPRequestHandler):
     """Only the child holding this launch's secret may invoke a registered tool."""
@@ -113,8 +132,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                                    self.server.secret.encode()):
             return self.answer(403, {})
         if self.path == '/catalog':
-            return self.answer(200, {'instructions': MCP_INSTRUCTIONS, 'ownerTools': sorted(OWNER_TOOLS),
-                                     'tools': self.server.registry.tools})
+            return self.answer(200, self.server.registry.catalog())
         if self.path != '/call':
             return self.answer(404, {})
         try:
@@ -122,15 +140,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if length <= 0 or length > 65536:
                 return self.answer(413, {})
             payload = json.loads(self.rfile.read(length))
-            result = self.server.registry.call(payload['name'], payload['arguments'],
+            result = self.server.registry.invoke(payload,
                     self.headers.get('Authorization', ''), self.headers.get('X-DeckLab-MCP-Owner') == '1')
-        except ClientError as error:
-            result = {'isError': True, 'content': [{'type': 'text', 'text': str(error)}]}
         except (ValueError, TypeError, KeyError):
-            result = {'isError': True, 'content': [{'type': 'text', 'text': 'Invalid tool arguments'}]}
-        except Exception:
-            # A library exception may contain a credential or raw board output.
-            result = {'isError': True, 'content': [{'type': 'text', 'text': 'Tool execution failed'}]}
+            result = tool_error('Invalid tool arguments')
         return self.answer(200, result)
 
     def answer(self, status, value):
@@ -149,11 +162,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 
 class NativeBridge:
+    """Loopback compatibility for a Web-only upgrade over an older gateway."""
     def __init__(self, control_url):
-        registry = ToolRegistry(Adapter(Settings(url=control_url)))
+        self.registry = ToolRegistry(Adapter(Settings(url=control_url)))
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), BridgeHandler)
         self.server.secret = secrets.token_urlsafe(32)
-        self.server.registry = registry
+        self.server.registry = self.registry
         self.thread = threading.Thread(name='mcp-bridge', target=self.server.serve_forever,
                                        kwargs={'poll_interval': .1}, daemon=True)
         self.thread.start()
@@ -166,3 +180,84 @@ class NativeBridge:
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
+
+
+class PipeToolBridge:
+    """Run independent tool calls over inherited pipes, with one reply writer."""
+    MAX_REQUEST = 96 << 10
+    MAX_RESULT = 32 << 20
+
+    def __init__(self, control_url):
+        self.registry = ToolRegistry(Adapter(Settings(url=control_url)))
+        self.slots = threading.BoundedSemaphore(16)
+        self.writer = threading.Lock()
+        self.closed = threading.Event()
+        self.thread = None
+
+    def attach(self, process):
+        self.thread = threading.Thread(target=self._read, args=(process,), name='mcp-tool-pipe', daemon=True)
+        self.thread.start()
+
+    def _read(self, process):
+        try:
+            with io.BufferedReader(process.stdout) as incoming:
+                while not self.closed.is_set():
+                    line = incoming.readline(self.MAX_REQUEST + 1)
+                    if not line or len(line) > self.MAX_REQUEST or not line.endswith(b'\n'):
+                        return
+                    request = json.loads(line)
+                    if not isinstance(request, dict) or type(request.get('id')) is not int or request['id'] <= 0:
+                        return
+                    if request.get('operation') == 'catalog':
+                        self._reply(process.stdin, request['id'], self.registry.catalog())
+                    elif request.get('operation') == 'call':
+                        if self.slots.acquire(blocking=False):
+                            threading.Thread(target=self._invoke, args=(process.stdin, request),
+                                             name='mcp-tool-call', daemon=True).start()
+                        else:
+                            self._reply(process.stdin, request['id'], tool_error('Too many concurrent tool calls'))
+                    else:
+                        return
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.closed.set()
+            # Invalid framing or closed stdout invalidates all in-flight replies.
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+
+    def _invoke(self, target, request):
+        try:
+            result = self.registry.invoke(request.get('payload'), request.get('authorization', ''),
+                                          request.get('owner') is True)
+            self._reply(target, request['id'], result)
+        finally:
+            self.slots.release()
+
+    def _reply(self, target, request_id, result):
+        def encode(value):
+            return json.dumps({'id': request_id, 'result': value}, ensure_ascii=False,
+                              separators=(',', ':'), allow_nan=False).encode() + b'\n'
+
+        try:
+            frame = encode(result)
+        except (TypeError, ValueError):
+            frame = encode(tool_error('Invalid DeckLab control tool result'))
+        if len(frame) > self.MAX_RESULT + 1024:
+            frame = encode(tool_error('DeckLab control tool result exceeded the service limit'))
+        with self.writer:
+            if not self.closed.is_set():
+                try:
+                    remaining = memoryview(frame)
+                    while remaining:
+                        remaining = remaining[target.write(remaining):]
+                except (OSError, ValueError):
+                    self.closed.set()
+
+    def close(self):
+        self.closed.set()
+        if self.thread is not None:
+            self.thread.join(timeout=2)
