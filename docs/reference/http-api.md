@@ -843,6 +843,10 @@ identifies the exact capture from which the coordinates were chosen.
 `GET /api/device-agent/frame?chat_id=…&turn_id=…&frame_id=…` returns the saved
 PNG with the same owner authorization. Each turn can retain up to 24 MiB of
 PNG data. Older steps and captures beyond the limit may lack replay frames.
+With `format=json` the same route returns the original PNG as `png_base64` and
+the chat, turn and frame identifiers. Web reads the archive directly when the
+Agent runs as a separate process. Graphical run state in the archive comes
+from the saved run record.
 Each model exchange also records its duration and completion or failure. A
 failed exchange reports the transport failure or upstream HTTP status with
 fixed guidance. Upstream error bodies and credentials are excluded.

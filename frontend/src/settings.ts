@@ -3,17 +3,14 @@ const deckLabSettings = (function (browser: Window) {
   'use strict';
 
   type NodeTarget = 'web' | 'backend';
-  type Redacted = {$redacted: true};
-  type SettingValue = string | Redacted;
-  type JSONValue = string | number | boolean | null | JSONValue[] | JSONObject;
-  interface JSONObject { [name: string]: JSONValue }
+  type Redacted = deckLabSettingsPack.Redacted;
+  type SettingValue = deckLabSettingsPack.SettingValue;
+  type JSONObject = deckLabSettingsPack.JSONObject;
+  type Configuration = deckLabSettingsPack.Configuration;
+  type BrowserPreferences = deckLabSettingsPack.BrowserPreferences;
+  type SettingsPack = deckLabSettingsPack.SettingsPack;
   interface ProfileDefaults { [os: string]: Partial<Record<LoginField, SettingValue>> }
   type LoginField = 'console_user' | 'console_password' | 'ssh_user' | 'ssh_password';
-  interface Configuration {
-    version: 1;
-    environment: Record<string, SettingValue>;
-    documents: Record<string, JSONObject>;
-  }
   interface Field {name: string; secret?: boolean; choices?: string[]}
   interface SettingsSnapshot {
     configuration: Configuration;
@@ -27,17 +24,6 @@ const deckLabSettings = (function (browser: Window) {
     k3_usb_speed_supported?: boolean;
   }
   interface PreferencesSnapshot {revision: string; configuration: JSONObject}
-  interface BrowserPreferences {
-    language?: string | null;
-    deviceOrder?: {version: 1; ids: string[]} | null;
-  }
-  interface SettingsPack {
-    format: 'decklab-settings';
-    version: 1;
-    configuration: Configuration;
-    browser?: BrowserPreferences | null;
-    preferences?: JSONObject;
-  }
   type SettingPart = readonly [name: string, fields: readonly string[], collapsed?: boolean, documents?: readonly string[]];
   type SettingGroup = readonly [id: string, title: string, sections: readonly SettingPart[]];
   interface DraftField {
@@ -90,7 +76,7 @@ const deckLabSettings = (function (browser: Window) {
     DeckLabFleetSharing: {create(element: HTMLElement): FleetPage};
     DeckLabControlSlots: {open(): Promise<void>};
     DeckLabTitanX?: {open(): Promise<void>};
-    DeckLabSettings: {validateBrowser: typeof validateBrowser; setActivationDetails(open: (target: NodeTarget) => void): void};
+    DeckLabSettings: {validateBrowser: typeof deckLabSettingsPack.validateBrowser; setActivationDetails(open: (target: NodeTarget) => void): void};
   };
   const UI = global.DeckLabUI, document = global.document;
   const {h, render, Fragment} = global.preact;
@@ -381,19 +367,6 @@ const deckLabSettings = (function (browser: Window) {
       deviceOrder:JSON.parse(global.localStorage.getItem('decklab.device-order.v1') || 'null')};
   }
 
-  function validateBrowser(raw: unknown): BrowserPreferences {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)
-      || Object.keys(raw).some(key => key !== 'language' && key !== 'deviceOrder')) throw new Error('浏览器偏好格式无效');
-    const value = raw as BrowserPreferences;
-    if (value.language != null && !['en','zh-CN'].includes(value.language)) throw new Error('语言无效');
-    const order = value.deviceOrder;
-    if (order != null && (order.version !== 1 || !Array.isArray(order.ids) || order.ids.length > 4096
-        || order.ids.some(id => typeof id !== 'string' || id.length > 2048 || !/^(board|port|connection|key):/.test(id)))) {
-      throw new Error('设备排序格式无效');
-    }
-    return value;
-  }
-
   function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
   async function request<T>(path: string, fallback: string, payload?: object): Promise<T> {
@@ -531,20 +504,14 @@ const deckLabSettings = (function (browser: Window) {
     if (includeBrowser) pack.browser = browserPreferences();
     if (includePreferences) pack.preferences = (await preferences<PreferencesSnapshot>()).configuration;
     if (view !== session) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify(pack) + '\n'], {type:'application/json'}));
-    const anchor = document.createElement('a');
-    anchor.href = url; anchor.download = includeSecrets ? 'decklab-private-backup.json' : 'decklab-settings.json';
-    anchor.click();
-    global.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    deckLabSettingsPack.download(pack, includeSecrets ? 'decklab-private-backup.json' : 'decklab-settings.json');
     message(view, includeSecrets ? '完整备份含密码和令牌，请私密保存。'
       : '已导出分享配置；密码字段与令牌已隐藏，自定义命令请自行检查。导入时隐藏字段保留目标服务现有值。');
   }
 
   async function importFile(view: View, file: File) {
-    if (!file || file.size > 16 * 1024 * 1024) throw new Error('配置包须小于 16 MiB');
-    const pack: SettingsPack = JSON.parse(await file.text());
+    const pack = await deckLabSettingsPack.read(file);
     if (view !== session) return;
-    if (!pack || pack.format !== 'decklab-settings' || pack.version !== 1) throw new Error('不支持的配置包格式');
     const config = pack.configuration;
     const snapshot = view.snapshot;
     if (snapshot.k3_usb_speed_supported !== true) {
@@ -554,7 +521,7 @@ const deckLabSettings = (function (browser: Window) {
         throw new Error('当前刷机工具不支持导入强制 USB 2.0 设置。');
       }
     }
-    const proposed = pack.browser == null ? null : validateBrowser(pack.browser);
+    const proposed = pack.browser == null ? null : deckLabSettingsPack.validateBrowser(pack.browser);
     const reviewed = await settings<{changes: string[]}>(view.target, {action:'preview',
       revision:snapshot.revision, configuration:config});
     if (view !== session) return;
@@ -764,38 +731,6 @@ const deckLabSettings = (function (browser: Window) {
         h('button', {type:'button', onClick:() => UI.byId('b-shortcuts').click()}, '设备快捷键')));
   }
 
-  function TransferPage({view}: {view: View}) {
-    function promptImport() {
-      const input = document.getElementById('settings-import-file') as HTMLInputElement;
-      input.value = '';
-      input.click();
-    }
-    return h(Fragment, null,
-      h('h3', null, '导入与导出'),
-      h('section', {className:'settings-group'},
-        h('h4', null, '导入'), h('p', null, '载入后可检查改动，再保存到当前节点。'),
-        h('input', {id:'settings-import-file', type:'file', accept:'.json,application/json', hidden:true,
-          onChange:(event: Input<HTMLInputElement>) => {
-            const file = event.currentTarget.files?.[0];
-            if (file) whileReady(view, () => importFile(view, file));
-          }}),
-        h('button', {type:'button', onClick:promptImport}, '导入配置…')),
-      h('section', {className:'settings-group'},
-        h('h4', null, '导出'), h('p', null, '分享配置会隐藏密码和令牌。分享前请检查自定义命令。'),
-        h('label', {className:'settings-check'},
-          h('input', {type:'checkbox', checked:view.includeBrowser,
-            onChange:(event: Input<HTMLInputElement>) => { view.includeBrowser = event.currentTarget.checked; changed(view); }}),
-          '导入 / 导出包含本浏览器语言与排序'),
-        h('label', {className:'settings-check'},
-          h('input', {type:'checkbox', checked:view.includePreferences, disabled:!view.devicePreferences,
-            onChange:(event: Input<HTMLInputElement>) => { view.includePreferences = event.currentTarget.checked; draw(view); }}),
-          '导出包含设备标签与端口探测覆盖'),
-        h('button', {type:'button', onClick:() => whileReady(view, () => download(view, false))}, '导出分享配置')),
-      h('details', {className:'settings-group'},
-        h('summary', null, '私密备份'), h('p', null, '私密备份包含密码和令牌，请仅存放于受保护的位置。'),
-        h('button', {type:'button', onClick:() => whileReady(view, () => download(view, true))}, '导出含密钥备份')));
-  }
-
   function SettingsHeader({view}: {view: View}) {
     const scope = view.target === 'backend' ? '板卡后端' : remoteBackend ? 'Web 节点' : '当前控制机';
     return h('header', {className:'settings-header'},
@@ -820,7 +755,14 @@ const deckLabSettings = (function (browser: Window) {
       h('div', {className:'settings-body', inert:view.busy}, view.titles.map(([id]) => {
         const group = view.groups.find(([name]) => name === id);
         const content = group ? h(HostPage, {view, group}) : id === 'devices' ? h(PreferencesPage, {view})
-          : id === 'transfer' ? h(TransferPage, {view}) : h('div', {ref: (node: HTMLDivElement | null) => {
+          : id === 'transfer' ? h(deckLabSettingsPack.TransferPage, {
+            includeBrowser:view.includeBrowser, includePreferences:view.includePreferences,
+            preferencesAvailable:!!view.devicePreferences,
+            setIncludeBrowser:value => { view.includeBrowser = value; changed(view); },
+            setIncludePreferences:value => { view.includePreferences = value; draw(view); },
+            importPack:file => whileReady(view, () => importFile(view, file)),
+            exportPack:includeSecrets => whileReady(view, () => download(view, includeSecrets)),
+          }) : h('div', {ref: (node: HTMLDivElement | null) => {
             view.fleetTarget = node || undefined;
           }});
         return h('section', {key:id, className:'settings-pane', id:'settings-panel-' + id, role:'tabpanel',
@@ -935,7 +877,8 @@ const deckLabSettings = (function (browser: Window) {
     try { await openWorkbenchSettings(); }
     finally { trigger.disabled = false; }
   });
-  const registered = {open:openWorkbenchSettings, validateBrowser, setActivationDetails(open: (target: NodeTarget) => void) {
+  const registered = {open:openWorkbenchSettings,
+    validateBrowser:(raw: unknown) => deckLabSettingsPack.validateBrowser(raw), setActivationDetails(open: (target: NodeTarget) => void) {
     activationDetails = open;
   }};
   Object.assign(global, {DeckLabSettings:registered});

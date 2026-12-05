@@ -288,20 +288,6 @@ const deckLabSettings = (function (browser) {
         return { language: global.localStorage.getItem('decklab-language'),
             deviceOrder: JSON.parse(global.localStorage.getItem('decklab.device-order.v1') || 'null') };
     }
-    function validateBrowser(raw) {
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)
-            || Object.keys(raw).some(key => key !== 'language' && key !== 'deviceOrder'))
-            throw new Error('浏览器偏好格式无效');
-        const value = raw;
-        if (value.language != null && !['en', 'zh-CN'].includes(value.language))
-            throw new Error('语言无效');
-        const order = value.deviceOrder;
-        if (order != null && (order.version !== 1 || !Array.isArray(order.ids) || order.ids.length > 4096
-            || order.ids.some(id => typeof id !== 'string' || id.length > 2048 || !/^(board|port|connection|key):/.test(id)))) {
-            throw new Error('设备排序格式无效');
-        }
-        return value;
-    }
     function errorText(error) { return error instanceof Error ? error.message : String(error); }
     async function request(path, fallback, payload) {
         const response = await UI.fetch(path, payload ? { method: 'POST',
@@ -460,23 +446,14 @@ const deckLabSettings = (function (browser) {
             pack.preferences = (await preferences()).configuration;
         if (view !== session)
             return;
-        const url = URL.createObjectURL(new Blob([JSON.stringify(pack) + '\n'], { type: 'application/json' }));
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = includeSecrets ? 'decklab-private-backup.json' : 'decklab-settings.json';
-        anchor.click();
-        global.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        deckLabSettingsPack.download(pack, includeSecrets ? 'decklab-private-backup.json' : 'decklab-settings.json');
         message(view, includeSecrets ? '完整备份含密码和令牌，请私密保存。'
             : '已导出分享配置；密码字段与令牌已隐藏，自定义命令请自行检查。导入时隐藏字段保留目标服务现有值。');
     }
     async function importFile(view, file) {
-        if (!file || file.size > 16 * 1024 * 1024)
-            throw new Error('配置包须小于 16 MiB');
-        const pack = JSON.parse(await file.text());
+        const pack = await deckLabSettingsPack.read(file);
         if (view !== session)
             return;
-        if (!pack || pack.format !== 'decklab-settings' || pack.version !== 1)
-            throw new Error('不支持的配置包格式');
         const config = pack.configuration;
         const snapshot = view.snapshot;
         if (snapshot.k3_usb_speed_supported !== true) {
@@ -486,7 +463,7 @@ const deckLabSettings = (function (browser) {
                 throw new Error('当前刷机工具不支持导入强制 USB 2.0 设置。');
             }
         }
-        const proposed = pack.browser == null ? null : validateBrowser(pack.browser);
+        const proposed = pack.browser == null ? null : deckLabSettingsPack.validateBrowser(pack.browser);
         const reviewed = await settings(view.target, { action: 'preview',
             revision: snapshot.revision, configuration: config });
         if (view !== session)
@@ -653,21 +630,6 @@ const deckLabSettings = (function (browser) {
             } })), h('div', { className: 'settings-actions' }, h('button', { type: 'button', disabled: !available, onClick: () => whileReady(view, () => previewPreferences(view)) }, '预览设备偏好'), h('button', { type: 'button', disabled: !available || !view.preferencePreview,
             onClick: () => whileReady(view, () => savePreferences(view)) }, '保存设备偏好')), h('p', { role: 'status' }, view.preferenceStatus)), h('section', { className: 'settings-group' }, h('h4', null, '本浏览器'), h('p', null, '设备排序与快捷键只影响当前浏览器。'), h('button', { type: 'button', onClick: () => UI.byId('b-shortcuts').click() }, '设备快捷键')));
     }
-    function TransferPage({ view }) {
-        function promptImport() {
-            const input = document.getElementById('settings-import-file');
-            input.value = '';
-            input.click();
-        }
-        return h(Fragment, null, h('h3', null, '导入与导出'), h('section', { className: 'settings-group' }, h('h4', null, '导入'), h('p', null, '载入后可检查改动，再保存到当前节点。'), h('input', { id: 'settings-import-file', type: 'file', accept: '.json,application/json', hidden: true,
-            onChange: (event) => {
-                const file = event.currentTarget.files?.[0];
-                if (file)
-                    whileReady(view, () => importFile(view, file));
-            } }), h('button', { type: 'button', onClick: promptImport }, '导入配置…')), h('section', { className: 'settings-group' }, h('h4', null, '导出'), h('p', null, '分享配置会隐藏密码和令牌。分享前请检查自定义命令。'), h('label', { className: 'settings-check' }, h('input', { type: 'checkbox', checked: view.includeBrowser,
-            onChange: (event) => { view.includeBrowser = event.currentTarget.checked; changed(view); } }), '导入 / 导出包含本浏览器语言与排序'), h('label', { className: 'settings-check' }, h('input', { type: 'checkbox', checked: view.includePreferences, disabled: !view.devicePreferences,
-            onChange: (event) => { view.includePreferences = event.currentTarget.checked; draw(view); } }), '导出包含设备标签与端口探测覆盖'), h('button', { type: 'button', onClick: () => whileReady(view, () => download(view, false)) }, '导出分享配置')), h('details', { className: 'settings-group' }, h('summary', null, '私密备份'), h('p', null, '私密备份包含密码和令牌，请仅存放于受保护的位置。'), h('button', { type: 'button', onClick: () => whileReady(view, () => download(view, true)) }, '导出含密钥备份')));
-    }
     function SettingsHeader({ view }) {
         const scope = view.target === 'backend' ? '板卡后端' : remoteBackend ? 'Web 节点' : '当前控制机';
         return h('header', { className: 'settings-header' }, h('div', null, h('h2', { id: 'settings-title' }, '系统配置'), h('small', null, scope + ' · 对所有使用者生效')), h('div', { className: 'settings-actions' }, remoteBackend ? h('select', { 'aria-label': '配置所属节点', value: view.target, disabled: view.busy,
@@ -686,7 +648,14 @@ const deckLabSettings = (function (browser) {
             'aria-selected': view.page === id, tabIndex: view.page === id ? 0 : -1, onClick: () => setPage(view, id) }, title))), h('div', { className: 'settings-body', inert: view.busy }, view.titles.map(([id]) => {
             const group = view.groups.find(([name]) => name === id);
             const content = group ? h(HostPage, { view, group }) : id === 'devices' ? h(PreferencesPage, { view })
-                : id === 'transfer' ? h(TransferPage, { view }) : h('div', { ref: (node) => {
+                : id === 'transfer' ? h(deckLabSettingsPack.TransferPage, {
+                    includeBrowser: view.includeBrowser, includePreferences: view.includePreferences,
+                    preferencesAvailable: !!view.devicePreferences,
+                    setIncludeBrowser: value => { view.includeBrowser = value; changed(view); },
+                    setIncludePreferences: value => { view.includePreferences = value; draw(view); },
+                    importPack: file => whileReady(view, () => importFile(view, file)),
+                    exportPack: includeSecrets => whileReady(view, () => download(view, includeSecrets)),
+                }) : h('div', { ref: (node) => {
                         view.fleetTarget = node || undefined;
                     } });
             return h('section', { key: id, className: 'settings-pane', id: 'settings-panel-' + id, role: 'tabpanel',
@@ -809,9 +778,65 @@ const deckLabSettings = (function (browser) {
             trigger.disabled = false;
         }
     });
-    const registered = { open: openWorkbenchSettings, validateBrowser, setActivationDetails(open) {
+    const registered = { open: openWorkbenchSettings,
+        validateBrowser: (raw) => deckLabSettingsPack.validateBrowser(raw), setActivationDetails(open) {
             activationDetails = open;
         } };
     Object.assign(global, { DeckLabSettings: registered });
     return registered;
 })(window);
+
+"use strict";
+var deckLabSettingsPack;
+(function (deckLabSettingsPack) {
+    function validateBrowser(raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+            || Object.keys(raw).some(key => key !== 'language' && key !== 'deviceOrder'))
+            throw new Error('浏览器偏好格式无效');
+        const value = raw;
+        if (value.language != null && !['en', 'zh-CN'].includes(value.language))
+            throw new Error('语言无效');
+        const order = value.deviceOrder;
+        if (order != null && (order.version !== 1 || !Array.isArray(order.ids) || order.ids.length > 4096
+            || order.ids.some(id => typeof id !== 'string' || id.length > 2048 || !/^(board|port|connection|key):/.test(id)))) {
+            throw new Error('设备排序格式无效');
+        }
+        return value;
+    }
+    deckLabSettingsPack.validateBrowser = validateBrowser;
+    async function read(file) {
+        if (!file || file.size > 16 * 1024 * 1024)
+            throw new Error('配置包须小于 16 MiB');
+        const pack = JSON.parse(await file.text());
+        if (!pack || pack.format !== 'decklab-settings' || pack.version !== 1)
+            throw new Error('不支持的配置包格式');
+        return pack;
+    }
+    deckLabSettingsPack.read = read;
+    function download(pack, filename) {
+        const url = URL.createObjectURL(new Blob([JSON.stringify(pack) + '\n'], { type: 'application/json' }));
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        anchor.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    deckLabSettingsPack.download = download;
+    function TransferPage({ includeBrowser, includePreferences, preferencesAvailable, setIncludeBrowser, setIncludePreferences, importPack, exportPack }) {
+        const { h, Fragment } = window.preact;
+        function promptImport() {
+            const input = document.getElementById('settings-import-file');
+            input.value = '';
+            input.click();
+        }
+        return h(Fragment, null, h('h3', null, '导入与导出'), h('section', { className: 'settings-group' }, h('h4', null, '导入'), h('p', null, '载入后可检查改动，再保存到当前节点。'), h('input', { id: 'settings-import-file', type: 'file', accept: '.json,application/json', hidden: true,
+            onChange: event => {
+                const file = event.currentTarget.files?.[0];
+                if (file)
+                    importPack(file);
+            } }), h('button', { type: 'button', onClick: promptImport }, '导入配置…')), h('section', { className: 'settings-group' }, h('h4', null, '导出'), h('p', null, '分享配置会隐藏密码和令牌。分享前请检查自定义命令。'), h('label', { className: 'settings-check' }, h('input', { type: 'checkbox', checked: includeBrowser,
+            onChange: event => setIncludeBrowser(event.currentTarget.checked) }), '导入 / 导出包含本浏览器语言与排序'), h('label', { className: 'settings-check' }, h('input', { type: 'checkbox', checked: includePreferences, disabled: !preferencesAvailable,
+            onChange: event => setIncludePreferences(event.currentTarget.checked) }), '导出包含设备标签与端口探测覆盖'), h('button', { type: 'button', onClick: () => exportPack(false) }, '导出分享配置')), h('details', { className: 'settings-group' }, h('summary', null, '私密备份'), h('p', null, '私密备份包含密码和令牌，请仅存放于受保护的位置。'), h('button', { type: 'button', onClick: () => exportPack(true) }, '导出含密钥备份')));
+    }
+    deckLabSettingsPack.TransferPage = TransferPage;
+})(deckLabSettingsPack || (deckLabSettingsPack = {}));

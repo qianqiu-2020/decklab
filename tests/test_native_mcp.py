@@ -998,6 +998,119 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.send.assert_not_called()
             fixture.probe.assert_not_called()
 
+    def test_station_settings_use_the_web_revision_and_redaction(self):
+        from decklab_core.web_settings import WebSettings
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base):
+            settings = WebSettings(Path(base) / 'settings.json', {'DECKLAB_AUTH_TOKEN': fixture.owner_token})
+            fixture.control.activate_settings = mock.Mock(return_value={'state': 'applying'})
+            route = '/api/settings'
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def rejected(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertTrue(reply.get('error') or reply.get('result', {}).get('isError'), reply)
+
+            with mock.patch.object(fixture.control.RequestHandlerClass, 'settings', settings), \
+                    mock.patch('decklab_core.flash_runner.executor_capabilities', return_value=set()):
+                status, original = api_request(fixture.url, route, fixture.owner_token)
+                self.assertEqual(status, 200, original)
+                self.assertEqual(success('get_station_settings'), original)
+                self.assertNotIn(fixture.owner_token, json.dumps(original))
+                self.assertEqual(original['configuration']['environment']['AUTH_TOKEN'], {'$redacted': True})
+                self.assertTrue(original['restart_available'])
+
+                patch = {'revision': original['revision'], 'configuration': {'version': 1, 'environment': {
+                    'LOG_RETENTION_DAYS': '14', 'AUTH_TOKEN': {'$redacted': True}}}}
+                rejected('get_station_settings', token=fixture.token)
+                rejected('get_station_settings', target='backend')
+                rejected('save_station_settings', token=fixture.token, **patch)
+                rejected('activate_station_settings', token=fixture.token, revision=original['revision'])
+                preview = success('preview_station_settings', **patch)
+                self.assertEqual(preview['changes'], ['LOG_RETENTION_DAYS'])
+                self.assertTrue(preview['preview'])
+                self.assertEqual(success('get_station_settings'), original)
+                fixture.control.activate_settings.assert_not_called()
+
+                saved = success('save_station_settings', **patch)
+                status, current = api_request(fixture.url, route, fixture.owner_token)
+                self.assertEqual(status, 200, current)
+                self.assertEqual(current['revision'], saved['revision'])
+                self.assertEqual(current['configuration']['environment']['LOG_RETENTION_DAYS'], '14')
+                self.assertEqual(settings.snapshot(secrets=True)['configuration']['environment']['AUTH_TOKEN'],
+                                 fixture.owner_token)
+                rejected('save_station_settings', **patch)
+                rejected('activate_station_settings', revision=original['revision'])
+                fixture.control.activate_settings.assert_not_called()
+                self.assertEqual(success('activate_station_settings', revision=saved['revision'])['state'], 'applying')
+                fixture.control.activate_settings.assert_called_once_with(saved['revision'])
+
+    def test_update_check_uses_the_same_channel_and_package_as_web(self):
+        fixture_update = {'platform': 'linux', 'current': '1.19.135', 'latest': '1.19.136',
+                          'package': {'name': 'decklab_1.19.136_amd64.deb', 'sha256': '1' * 64},
+                          'channel': 'community', 'release_notes': 'Fixture release notes'}
+        with self.https_owner_gateway() as (fixture, _, rpc, _), \
+                mock.patch('decklab_core.updates.check_update', side_effect=lambda: fixture_update.copy()) as check:
+            arguments = {'name': 'check_station_update', 'arguments': {}}
+            self.assertIn('error', rpc(fixture.token, 'tools/call', arguments))
+            check.assert_not_called()
+            status, web = api_request(fixture.url, '/api/update-check', fixture.owner_token)
+            self.assertEqual(status, 200, web)
+            reply = rpc(fixture.owner_token, 'tools/call', arguments)
+            self.assertEqual(reply['result']['structuredContent'], web)
+            self.assertEqual(check.call_count, 2)
+
+    def test_agent_archive_reads_original_frame_without_the_execution_process(self):
+        from decklab_core.device_agent_chats import chat_store
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base), \
+                mock.patch('decklab_core.control_server.BASE', base), \
+                mock.patch.object(fixture.control.RequestHandlerClass, 'agent_socket', Path(base) / 'stopped.sock'):
+            archive = chat_store(base)
+            chat_id, turn_id, other = '1' * 32, '2' * 32, '3' * 32
+            frame = {'id': 'saved-frame'}
+            png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'
+                   '/x8AAwMCAO+aWZ0AAAAASUVORK5CYII=')
+            archive.begin(chat_id, turn_id, 'web', 'Fixture target', 'fixture', 'Inspect adapter')
+            self.assertTrue(archive.save_frame(turn_id, frame, png))
+            archive.event(turn_id, {'tool': 'capture_desktop', 'phase': 'tool-end', 'replay_frame': frame['id']})
+            archive.finish(turn_id, {'answer': 'Captured'}, 200)
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            route = '/api/device-agent/chats'
+            status, entries = api_request(fixture.url, route, fixture.owner_token,
+                                          query={'q': 'fixture target', 'source': 'web'})
+            self.assertEqual(status, 200, entries)
+            self.assertEqual(tool('list_device_agent_chats', query='fixture target',
+                                  source='web')['result']['structuredContent'], entries)
+            status, detail = api_request(fixture.url, route, fixture.owner_token, query={'chat_id': chat_id})
+            self.assertEqual(status, 200, detail)
+            self.assertEqual(tool('read_device_agent_chat', chat_id=chat_id)['result']['structuredContent'], detail)
+            self.assertEqual(detail['turns'][0]['events'][0]['replay_frame'], frame['id'])
+            self.assertIn('error', tool('list_device_agent_chats', token=fixture.token))
+            self.assertIn('error', tool('read_device_agent_chat', token=fixture.token, chat_id=chat_id))
+
+            args = {'chat_id': chat_id, 'turn_id': turn_id, 'frame_id': frame['id']}
+            self.assertIn('error', tool('get_device_agent_frame', token=fixture.token, **args))
+            self.assertTrue(tool('get_device_agent_frame', **{**args, 'chat_id': other})['result']['isError'])
+            content = tool('get_device_agent_frame', **args)['result']['content']
+            self.assertEqual(json.loads(content[0]['text']), args)
+            url = fixture.url + f'/api/device-agent/frame?chat_id={chat_id}&turn_id={turn_id}&frame_id={frame["id"]}'
+            request = Request(url, headers={'Authorization': 'Bearer ' + fixture.owner_token})
+            with urlopen(request, timeout=3) as response:
+                self.assertEqual(response.headers.get_content_type(), 'image/png')
+                self.assertEqual(response.read(), base64.b64decode(content[1]['data']))
+            self.assertEqual(content[1], {'type': 'image', 'mimeType': 'image/png', 'data': png})
+
     def test_fleet_owner_tools_share_web_state_and_center_allocations(self):
         from http.client import HTTPConnection
         from decklab_core.fleet_node import FleetNode

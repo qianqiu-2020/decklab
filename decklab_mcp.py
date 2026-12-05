@@ -39,7 +39,10 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
-                         'get_probe_settings', 'set_probe_settings'})
+                         'get_probe_settings', 'set_probe_settings', 'get_station_settings',
+                         'preview_station_settings', 'save_station_settings', 'activate_station_settings',
+                         'check_station_update', 'list_device_agent_chats', 'read_device_agent_chat',
+                         'get_device_agent_frame'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -292,6 +295,18 @@ class Adapter:
 
     def capabilities(self, token=None):
         return self.client(token).request('/api/capabilities')
+
+    def device_agent_chats(self, before='', query='', source='', token=None):
+        return self.client(token).request('/api/device-agent/chats',
+                                          query={'before': before, 'q': query, 'source': source})
+
+    def device_agent_chat(self, chat_id, before='', token=None):
+        return self.client(token).request('/api/device-agent/chats', query={'chat_id': chat_id, 'before': before})
+
+    def device_agent_frame(self, chat_id, turn_id, frame_id, token=None):
+        return self.client(token).request('/api/device-agent/frame', query={
+            'chat_id': chat_id, 'turn_id': turn_id, 'frame_id': frame_id, 'format': 'json',
+        })
 
     def diagnose_board(self, device, connection_id, message, share_serial=False, token=None):
         if not connection_id:
@@ -1059,6 +1074,18 @@ class Adapter:
     def device_preferences(self, token=None):
         return self.client(token).request('/api/device-preferences')
 
+    def station_settings(self, target, token=None):
+        return self.client(token).request('/api/settings', query={'target': target})
+
+    def change_station_settings(self, target, action, revision, configuration=None, token=None):
+        payload = {'action': action, 'revision': revision}
+        if configuration is not None:
+            payload['configuration'] = configuration
+        return self.client(token).request('/api/settings', query={'target': target}, payload=payload)
+
+    def check_station_update(self, token=None):
+        return self.client(token).request('/api/update-check')
+
     def probe_settings(self, device, connection_id, mode=None, command='', token=None):
         if not connection_id:
             raise ClientError('Use the current connection_id from list_devices')
@@ -1209,6 +1236,24 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_capabilities(ctx: Context) -> dict[str, Any]:
         """Read API/contract versions, task deduplication, outcomes and execution scope. Describes protocol support, not this grant's permissions or a board's availability. Does not select a device or send board commands."""
         return call(ctx, adapter.capabilities)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_device_agent_chats(ctx: Context, query: str = '',
+                                source: Literal['', 'web', 'visual', 'diagnostics'] = '',
+                                before: str = '') -> dict[str, Any]:
+        """Owner only. List the archived device-assistant sessions, with optional title or target search and source filter. Use next as before for another page."""
+        return owner_call(ctx, adapter.device_agent_chats, before=before, query=query, source=source)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def read_device_agent_chat(chat_id: str, ctx: Context, before: str = '') -> dict[str, Any]:
+        """Owner only. Read messages and tool receipts of one archived session. Use previous as before for earlier turns."""
+        return owner_call(ctx, adapter.device_agent_chat, chat_id=chat_id, before=before)
+
+    @server.tool(annotations=read_only, structured_output=False)
+    def get_device_agent_frame(chat_id: str, turn_id: str, frame_id: str, ctx: Context) -> list:
+        """Owner only. Read the original PNG linked to an archived turn, using its replay frame ID."""
+        return image_result(owner_call(ctx, adapter.device_agent_frame,
+                                       chat_id=chat_id, turn_id=turn_id, frame_id=frame_id))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=False,
                                              open_world_hint=True), structured_output=True)
@@ -1770,6 +1815,36 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Preview or save a patch from get_device_preferences. Provide version=1, boards keyed by serial and ports keyed by attachment. The revision also covers the observed connections. Omitted entries are preserved."""
         return owner_call(ctx, adapter.change_device_preferences, action=action,
                           revision=revision, configuration=configuration)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_station_settings(ctx: Context, target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
+        """Owner only. Read current workstation settings, field definitions, and saved and active revisions. The backend target is for split stations. Secret values are redacted."""
+        return owner_call(ctx, adapter.station_settings, target=target)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def preview_station_settings(revision: str, configuration: dict[str, Any], ctx: Context,
+                                 target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
+        """Owner only. Validate a patch with version=1 and environment and/or documents from get_station_settings. Returns changed fields without saving. Omitted and redacted values are preserved."""
+        return owner_call(ctx, adapter.change_station_settings, target=target, action='preview',
+                          revision=revision, configuration=configuration)
+
+    @server.tool(annotations=write, structured_output=True)
+    def save_station_settings(revision: str, configuration: dict[str, Any], ctx: Context,
+                              target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
+        """Owner only. Save a reviewed patch against the revision from the same target. Returns the new saved revision. Review activation status before applying changes."""
+        return owner_call(ctx, adapter.change_station_settings, target=target, action='save',
+                          revision=revision, configuration=configuration)
+
+    @server.tool(annotations=write, structured_output=True)
+    def activate_station_settings(revision: str, ctx: Context,
+                                  target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
+        """Owner only. Apply a saved revision when restart_available is true. This can restart services and change access. If the response is lost, inspect active_revision and activation before retrying."""
+        return owner_call(ctx, adapter.change_station_settings, target=target, action='activate', revision=revision)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def check_station_update(ctx: Context) -> dict[str, Any]:
+        """Owner only. Check the configured release channel for this station's version, release notes and package metadata. Installation is handled from the station's local update interface."""
+        return owner_call(ctx, adapter.check_station_update)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_probe_settings(device: str, connection_id: str, ctx: Context) -> dict[str, Any]:

@@ -280,6 +280,10 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
 | `get_device_preferences` / `change_device_preferences` | 查询、预览和保存板卡标签及端口探测偏好。使用同一份包含连接状态的版本号，适合提交少量变更 |
 | `get_probe_settings` / `set_probe_settings` | 打开和保存单个串口的探测设置。使用当前连接编号核对目标，保存操作只更新设置 |
+| `get_station_settings` / `preview_station_settings` / `save_station_settings` | 读取隐藏了密码和令牌的系统配置，按当前配置版本预览和保存补丁。分离部署可分别选择网页节点和采集节点 |
+| `activate_station_settings` | 应用已保存的版本。该操作可能重启工位服务，通过当前生效版本和应用状态核对结果 |
+| `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
+| `list_device_agent_chats` / `read_device_agent_chat` / `get_device_agent_frame` | 搜索设备助手会话，按网页相同的游标读取消息和工具回执，通过原回放编号读取截图 |
 | `get_fleet_station` / `enroll_fleet_station` | 查询工位注册与同步状态，使用一次性码登记到中心 |
 | `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对中心确认的版本 |
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本 |

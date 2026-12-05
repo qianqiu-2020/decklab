@@ -17,6 +17,7 @@ const companionModules = new Map([
     'flash-evidence/workspace-lifecycle.js', 'flash-evidence/preview-submission.js', 'flash-evidence/exports.js',
   ]],
   ['diagnostics.js', ['diagnostics/probe-settings.js', 'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
+  ['settings.js', ['settings/transfer.js']],
   ['share.js', ['share/agent-dialog.js']],
   ['control-slots.js', ['control-slots/model.js', 'control-slots/view.js']],
   ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js']],

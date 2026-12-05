@@ -685,12 +685,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         return self.agent_socket is not None or getattr(getattr(self, 'server', None), 'local_agent_link', None) is not None
 
     def _agent_route(self, route, *, write=False):
+        if route in ('/api/device-agent/chats', '/api/device-agent/frame'):
+            return self._device_agent_chats(route)
         if self._has_separate_agent_runner():
             return self._agent_execution_proxy(write)
         if route in VISUAL_CASE_ROUTES or route == VISUAL_CASE_DEFINITION:
             return self._visual_case_runs(route, write=write)
-        if route in ('/api/device-agent/chats', '/api/device-agent/frame'):
-            return self._device_agent_chats(route)
         if route == '/api/device-agent/check':
             return self._device_agent_check()
         scope = {'/api/board-agent': 'diagnostics', '/api/board-visual-test': 'visual'}.get(route, 'owner')
@@ -765,6 +765,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         try:
             query = dict(parse_qsl(urlparse(self.path).query))
             chats = chat_store(BASE)
+            archived = self._has_separate_agent_runner()
             if route == '/api/device-agent/frame':
                 chat_id, turn_id, frame_id = (query.get(key) for key in ('chat_id', 'turn_id', 'frame_id'))
                 try:
@@ -773,18 +774,21 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     if error.status != 404 or not chat_id or not turn_id or not frame_id:
                         raise
                     service = visual_suites(BASE)
-                    _, frames = service.archive(chat_id)
+                    _, frames = service.archive(chat_id, archived=archived)
                     evidence = frames.get(turn_id, {}).get(frame_id)
                     if not evidence:
                         raise
                     image = service.screenshot(chat_id, evidence['case_id'], 'web', evidence.get('before'))
+                if query.get('format') == 'json':
+                    return self._json(200, {'chat_id': chat_id, 'turn_id': turn_id, 'frame_id': frame_id,
+                                            'png_base64': base64.b64encode(image).decode('ascii')})
                 return self._png(image)
             before = query.get('before', '')
             if 'chat_id' not in query:
                 return self._json(200, chats.list(before, query.get('q', ''), query.get('source', '')))
             chat_id = query['chat_id']
             # Read the suite first so its terminal state cannot arrive ahead of the final archived turn.
-            run_state, saved = visual_suites(BASE).archive(chat_id)
+            run_state, saved = visual_suites(BASE).archive(chat_id, archived=archived)
             data = chats.detail(chat_id, before)
             if run_state and data['chat']['source'] == 'visual':
                 data['visual_run_state'] = run_state

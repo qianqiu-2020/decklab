@@ -368,6 +368,31 @@ async function until(check, description) {
     await until(() => evaluate('!document.querySelector(".settings-dialog")'), 'settings dialog closed');
   }
   await evaluate('window.fetch = beforeLoginSettingsFetch; delete window.beforeLoginSettingsFetch; delete window.legacyRootSsh;');
+  await evaluate('document.querySelector("#b-settings").click()');
+  await until(() => evaluate('!!document.querySelector("#settings-tab-transfer")'), 'configuration import and export');
+  const imported = await evaluate(`(async () => {
+    const before = await fetch('/api/settings').then(r => r.json());
+    const days = before.configuration.environment.LOG_RETENTION_DAYS === '14' ? '15' : '14';
+    document.querySelector('#settings-tab-transfer').click();
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([JSON.stringify({format:'decklab-settings',version:1,
+      configuration:{version:1,environment:{LOG_RETENTION_DAYS:days}}})], 'fixture.json'));
+    const input = document.querySelector('#settings-import-file');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+    return {days, revision:before.revision};
+  })()`);
+  await until(() => evaluate('document.querySelector(".settings-status").textContent.includes("已载入配置")'),
+    'configuration pack loaded as draft');
+  assert.equal(await evaluate('document.querySelector("#setting-log-retention-days").value'), imported.days);
+  assert.equal(await evaluate('fetch("/api/settings").then(r => r.json()).then(s => s.revision)'), imported.revision);
+  await evaluate(`(() => {
+    const confirm = window.confirm;
+    window.confirm = () => true;
+    try { document.querySelector('.settings-header button').click(); }
+    finally { window.confirm = confirm; }
+  })()`);
+  await until(() => evaluate('!document.querySelector(".settings-dialog")'), 'configuration draft discarded');
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await evaluate(`window.stationFetch = window.fetch;
     window.stationFixture = {configured:false, node_id:'demo-station', boards:[

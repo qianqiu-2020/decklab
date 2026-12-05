@@ -332,9 +332,13 @@ class VisualSuites:
                 raise ChatError('找不到图形测试截图', 404)
             return (directory / name).read_bytes()
 
-    def archive(self, run_id):
+    def archive(self, run_id, *, archived=False):
         try:
-            run = self.status(run_id, 'web')
+            if archived:
+                # The Web process can read the stored run while the Agent owns execution.
+                _, run = self._read(run_id, 'web')
+            else:
+                run = self.status(run_id, 'web')
         except ChatError as error:
             if error.status != 404:
                 raise
