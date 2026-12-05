@@ -273,6 +273,13 @@ class DesktopSessions:
             if usb and saved['provider'] == 'vnc' and not source:
                 source['lxqt_only'] = True
             config, stage = self.setup.quick_config(device, previous, actor=actor, **source)
+            if config is None and stage == 'usb-unavailable' and (usb or system_login or initial_setup):
+                decision = '核验 USB 桌面入口'
+                record('USB ADB 未就绪')
+                error = TaskError('USB ADB 未就绪，无法核对板卡的桌面入口。请查看设备的 ADB 状态和操作记录。', 409)
+                error.code = 'desktop-usb-unavailable'
+                error.login_stage = stage
+                raise error
             if system_login and (config is None or stage != 'login'):
                 decision = '核验系统远程登录入口'
                 record('系统登录尚未就绪' + (' · ' + stage if stage else ''))

@@ -172,7 +172,7 @@ class DesktopSetup:
         if getattr(device, 'simulated', False):
             return None, ''
         from .adb_session import usb_endpoints
-        from .board_cases import READ_IDENTITY, USB_PORT, adb_command, find_transport
+        from .board_cases import AdbTransportUnavailable, READ_IDENTITY, USB_PORT, adb_command, find_transport
         required_stage = 'login' if system_login else 'initial' if initial_setup else ''
         saved = connection_fields(previous)
         fields = {} if required_stage else saved
@@ -212,8 +212,11 @@ class DesktopSetup:
                 receipt(f'失败，ADB 退出码 {reply.returncode}')
                 return None, ''
             data = json.loads(reply.stdout)
+        except AdbTransportUnavailable as error:
+            receipt(str(error))
+            return None, 'usb-unavailable'
         except ConnectionError:
-            receipt('失败，ConnectionError')
+            receipt('无法建立已核实的 USB ADB 连接')
             return None, 'usb-unavailable'
         except subprocess.TimeoutExpired:
             receipt('等待 ADB 回执超时')

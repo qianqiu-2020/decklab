@@ -390,6 +390,38 @@ class SetupTests(unittest.TestCase):
             connection = next(e for e in activity['events'] if e['action'] == 'desktop-connection')
             self.assertEqual(connection['detail'], '自动检查后使用已保存的桌面入口 · RDP · 连接失败 · desktop-authentication-failed')
 
+    def test_usb_desktop_exposes_adb_failure_separately_from_login_state(self):
+        from decklab_core.board_cases import AdbTransportUnavailable
+
+        with self.setup() as (f, device, settings, screen):
+            device.present = True
+            device.board.attach(device)
+            desktop = f.manager.desktop
+            body = dict(key=device.key, serial=device.serial)
+            configured, _ = self.request(f, '/api/desktop/configure',
+                dict(body, revision=settings.snapshot()['revision'], provider='rdp', transport='usb', allow_agent=True))
+            self.assertEqual(configured, 200)
+            reason = '登记端口的 USB 调试连接离线'
+            with mock.patch('decklab_core.platform_tools.adb_executable', return_value='adb'), mock.patch(
+                    'decklab_core.board_cases.find_transport', side_effect=AdbTransportUnavailable(reason)), mock.patch(
+                    'decklab_core.board_cases.adb_command') as downstream:
+                status, data = self.request(f, '/api/desktop/quick-open', body)
+                self.assertEqual(status, 409, data)
+                self.assertEqual(data['code'], 'desktop-usb-unavailable')
+                self.assertEqual(data['login_stage'], 'usb-unavailable')
+                self.assertIn('USB ADB 未就绪', data['error'])
+                for stage in ('initial_setup', 'system_login'):
+                    with self.subTest(stage=stage), self.assertRaises(TaskError) as outcome:
+                        desktop.open(device, 'shared-agent/test', '', reserved_id='desktop-reserved-' + '3' * 32,
+                                     **{stage: True})
+                    self.assertEqual(outcome.exception.code, 'desktop-usb-unavailable')
+                downstream.assert_not_called()
+            self.assertFalse(desktop.sessions)
+            _, activity = self.request(f, '/api/activity?key=' + device.key)
+            rows = [e for e in activity['events'] if e['action'] == 'desktop-adb']
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(all(reason in row['detail'] for row in rows))
+
     def test_web_can_set_up_an_unconfigured_board_without_restart_or_secret_response(self):
         with self.setup() as (f, device, settings, screen):
             q='?key=' + device.key + '&serial=' + device.serial

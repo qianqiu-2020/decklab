@@ -1206,6 +1206,8 @@ to Agent tokens. Downloading never prepares or writes a board.
 
 `POST /api/desktop/configure` also accepts `transport: "usb"` with `provider: "rdp"` for Debian GNOME or `provider: "vnc"` for Bianbu LXQt. Omit host, port, credentials and certificate settings for USB. On open, DeckLab discovers the board-local service over a verified USB ADB connection. For USB RDP it pins the certificate read from the board for that session. Session metadata includes the actual `provider` and `transport`.
 
+If USB ADB is unavailable when the requested desktop requires it, the open request returns HTTP 409 with `code: "desktop-usb-unavailable"` and `login_stage: "usb-unavailable"`. The device's activity log records the ADB discovery failure.
+
 `GET /api/desktop/preview` requires the main Web credential and `key`, `serial`, and the active `connection_id`. On an instance without a credential, the route accepts only loopback requests. It reads the existing session and returns `state` (`waiting`, `busy` or `watching`). `watching` includes `png_base64` and the active session's `provider` and `transport`. The response contains no frame ID or session ID and preserves the session owner's observation and input state.
 
 `POST /api/desktop/quick-open` is the Web owner's automatic connection entry.

@@ -111,7 +111,7 @@ const deckLabDesktop = (function (browser) {
                 initial: '首次设置：按画面提示创建普通用户，完成后用新账号登录 Debian。',
                 finishing: '普通用户已创建。请完成向导最后一步，画面将自动切换到 Debian 登录界面。',
                 'no-user': '板上尚无普通用户，未检测到活动的首次设置向导。请在板上显示器完成初始化，或检查 GDM 服务。',
-                'usb-unavailable': 'USB ADB 未就绪，无法判断板上是否处于首次设置。请检查 USB 数据线和板上的 adbd 服务，再重新连接。' };
+                'usb-unavailable': 'USB ADB 未就绪。请查看设备的 ADB 状态和操作记录，再重新连接桌面。' };
             const text = guides[stage] || '';
             chrome.login(text, !viewOnly && canMove !== false && (stage === 'initial' || stage === 'finishing'));
             return text;
