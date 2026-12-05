@@ -43,6 +43,15 @@ const deckLabFlashViews = (function (global: Window) {
     boundary?: string;
     code?: string;
     exit_status?: number;
+    step?: number;
+    step_kind?: string;
+    step_elapsed_ms?: number;
+    selector?: FlashUSBSelector;
+    observed_selector?: FlashUSBSelector;
+    expected?: {product_id:number; version_ic:string; seconds:number};
+    artifact?: {name:string; size:number; sha256:string};
+    reply?: string;
+    error?: string;
   }
   interface EventPage {
     events?: TraceEvent[];
@@ -158,6 +167,22 @@ const deckLabFlashViews = (function (global: Window) {
     return fields.filter(Boolean).join(' · ');
   }
 
+  function sequenceText(event: TraceEvent) {
+    function port(selector?: FlashUSBSelector) {
+      const path = selector?.port_path;
+      return path?.length ? 'USB ' + path[0] + '-' + path.slice(1).join('.') +
+        (selector?.usb_address ? ' @' + selector.usb_address : '') : '';
+    }
+    const expected = event.expected;
+    const description = event.command || (event.artifact ? [event.artifact.name, event.artifact.size + ' B',
+      'SHA-256 ' + event.artifact.sha256].join(' · ') : expected
+      ? '0x' + expected.product_id.toString(16) + ' ' + expected.version_ic + ' ' + expected.seconds + ' s' : '');
+    const wire = event.step_kind === 'command' && event.status === 'completed' ? 'OKAY' : '';
+    return [eventTime(event), event.invocation, translate('步骤') + ' ' + event.step, event.step_kind,
+      description, port(event.selector), port(event.observed_selector), event.status, wire, event.reply || event.error,
+      typeof event.step_elapsed_ms === 'number' ? event.step_elapsed_ms + ' ms' : ''].filter(Boolean).join(' · ');
+  }
+
   function WriteScope({medium, caption, format}: {medium: Medium; caption: string; format: EvidenceOptions['formatBytes']}) {
     return h(Fragment, null,
       h('dt', null, caption),
@@ -237,7 +262,7 @@ const deckLabFlashViews = (function (global: Window) {
 
   function HistoryRow({entry, actions}: {entry: HistoryEntry; actions: HistoryActions}) {
     const record = entry.record;
-    const title = [finiteTime(record.created), translate(historyKinds[record.kind] || ''),
+    const title = [finiteTime(record.created), translate(record.flash?.operation === 'fastboot-sequence' ? '自定义 Fastboot' : historyKinds[record.kind] || ''),
       translate(entry.awaitingLayout ? '等待确认分区表' : historyStates[record.state] || record.state),
       boardSerials(record)].filter(Boolean).join(' · ');
     return h('details', {onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => {
@@ -307,6 +332,7 @@ const deckLabFlashViews = (function (global: Window) {
             '/api/flash-events?id=' + encodeURIComponent(entry.record.id) + '&after=' + entry.after);
           if (!current(generation)) return;
           const lines = (result.events || []).map(event => [event.cursor || event.seq,
+            event.event === 'sequence-step' ? sequenceText(event) :
             event.event?.startsWith('executor-') || event.event === 'usb-link' || event.event === 'host-usb' ? evidenceText(event) : [
               event.command || event.partition || event.phase || event.event, event.status || event.message,
               eventTime(event), event.invocation, event.operation, event.total ? event.done + ' / ' + event.total : '',
@@ -363,6 +389,7 @@ const deckLabFlashViews = (function (global: Window) {
     const report: TaskReport = {label:'', fields:[]};
     let trace = emptyTrace();
     let pending: (KeyCommand & {received: string; last: string; invocation?: string}) | null = null;
+    const sequenceCommands = new Map<number, KeyCommand>();
     let lines: string[] = [];
 
     function draw() { render(h(TaskRecord, {report, trace, copy}), record); }
@@ -392,6 +419,22 @@ const deckLabFlashViews = (function (global: Window) {
 
     function append(event: TraceEvent, usbLabel?: string) {
       switch (event.event) {
+        case 'sequence-step': {
+          if (typeof event.step === 'number') {
+            let step = sequenceCommands.get(event.step);
+            if (!step) {
+              step = {line:lines.length, command:translate('步骤') + ' ' + event.step + ' · ' +
+                (event.command || event.artifact?.name || event.step_kind || ''), replies:[]};
+              sequenceCommands.set(event.step, step);
+              trace.keyCommands.push(step);
+            }
+            const label = event.status === 'completed' ? (event.step_kind === 'command' ? 'OKAY' : translate('已完成'))
+              : event.status === 'failed' ? translate('失败') : translate('进行中');
+            step.replies = [label, event.reply || event.error || '',
+              typeof event.step_elapsed_ms === 'number' ? event.step_elapsed_ms + ' ms' : ''].filter(Boolean);
+          }
+          lines.push(sequenceText(event)); return;
+        }
         case 'command': command(event); return;
         case 'command-limit': lines.push(translate('本次执行器命令记录达到上限，后续命令未记录。')); return;
         case 'loader-material': {
@@ -438,7 +481,7 @@ const deckLabFlashViews = (function (global: Window) {
       flush() { trace.raw = lines.map((line, index) => (index + 1) + ' · ' + line).join('\n'); draw(); },
       error(message: string) { trace.note = '事件读取失败，将继续查询：' + message; draw(); },
       reset() {
-        pending = null; lines = []; trace = emptyTrace();
+        pending = null; lines = []; trace = emptyTrace(); sequenceCommands.clear();
         draw();
         (options.byId('fl-event-raw') as HTMLDetailsElement).open = false;
       },

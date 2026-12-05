@@ -1,0 +1,142 @@
+"""Exercise an owner HTTP request through the real Go journal and a fake USB process."""
+from contextlib import contextmanager
+import base64
+import hashlib
+import os
+from pathlib import Path
+import sys
+import time
+import time
+import unittest
+from unittest import mock
+
+from decklab_core.collector_runtime import station_lock, station_registry
+from decklab_core.flash_runner import LocalFlashExecutor
+from decklab_core.native_flash_sequence import parse_script
+from decklab_core.tasks import TaskError
+from test_connection_access import api_request
+from test_flash_discovery_integration import automatic_flashing
+
+
+GATEWAY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
+FAKE_HELPER = '''
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+assert sys.argv[1] == 'fastboot-sequence'
+request = json.loads(Path(sys.argv[-1]).read_text())
+selector = request['device']
+gate = Path(__file__).with_suffix('.release')
+for _ in range(100):
+    if gate.exists():
+        break
+    time.sleep(.025)
+for index, value in enumerate(request['steps'], 1):
+    kind = 'download' if 'download' in value else 'wait-usb' if 'wait_usb' in value else 'command'
+    step = dict(step=index, operation=kind, selector=selector, state='running')
+    if kind == 'download':
+        file = value['download']
+        data = Path(file['path']).read_bytes()
+        assert file['size'] == len(data) and file['sha256'] == hashlib.sha256(data).hexdigest()
+        step['artifact'] = file
+    elif kind == 'wait-usb':
+        step['expected'] = value['wait_usb']
+    else:
+        step['command'] = value['command']
+    print(json.dumps(dict(event='sequence-step', result=step)), flush=True)
+    step.update(state='completed', elapsed_ms=12)
+    if kind == 'wait-usb':
+        selector = dict(selector, usb_address=8)
+        step['observed_selector'] = selector
+    elif kind == 'command':
+        step['reply'] = 'fixture reply'
+    print(json.dumps(dict(event='sequence-step', result=step)), flush=True)
+print(json.dumps(dict(event='result', result=dict(steps_completed=len(request['steps']), final_device=selector))))
+'''
+
+
+class FastbootSequenceTests(unittest.TestCase):
+    def test_script_requires_explicit_usb_and_file_steps(self):
+        artifact = 'b' * 24
+        steps, commands = parse_script(f'# example\ngetvar:version-IC\ndownload {artifact}\ncontinue\nwait-usb 0x1001 spacemit,k3 30')
+        self.assertEqual(steps[1], {'artifact_id': artifact})
+        self.assertEqual(steps[-1]['wait_usb'], {'product_id': 0x1001, 'version_ic': 'spacemit,k3', 'seconds': 30})
+        self.assertNotIn('#', commands)
+        for script in ('download:00000020', 'download /tmp/file', 'stage /tmp/file',
+                       'wait-usb 1001 spacemit,k3', 'getvar:version-IC\nwait-usb 1001 spacemit,k3 0'):
+            with self.subTest(script=script), self.assertRaises(TaskError):
+                parse_script(script)
+
+    @unittest.skipUnless(GATEWAY, 'set native gateway under test')
+    def test_sequence_is_pinned_replayed_and_archived(self):
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard, gateway=Path(GATEWAY)) as registry:
+                yield registry
+
+        env = {key: value for key, value in os.environ.items() if not key.startswith(('DECKLAB_', 'SERIALD_'))}
+        with mock.patch.dict(os.environ, {**env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), automatic_flashing(
+                open_registry=open_registry) as fixture:
+            def api(route, payload=None, query=None):
+                return api_request(fixture.url, route, fixture.token, payload, query)
+
+            root = fixture.manager.artifacts.root.parent
+            helper = root / 'fastboot_fixture.py'
+            helper.write_text(FAKE_HELPER, encoding='utf-8')
+            fixture.manager.flash_discovery_argv = (sys.executable, str(helper))
+            fixture.executor.features = lambda argv: {'custom_fastboot_sequence': True,
+                'eeprom_identity_supported': False, 'stream_flash_extended': False, 'k3_usb_speed_supported': False}
+            fixture.executor.fastboot_sequence = LocalFlashExecutor(root / 'flashing').fastboot_sequence
+            code, response = api('/api/flash-discover')
+            self.assertEqual(code, 200, response)
+            target, = response['targets']
+            self.assertTrue(target['custom_fastboot_sequence'], target)
+            scope = {key: target[key] for key in ('target_id', 'target_generation')}
+
+            payload = b'fixture binary'
+            code, response = api('/api/image-workspace', {'action':'stage', 'name':'loader.bin', 'size':len(payload)})
+            self.assertEqual(code, 200, response)
+            file_id = response['artifact']['id']
+            self.assertEqual(api('/api/artifact-append', {'id':file_id, 'offset':0,
+                'data_b64':base64.b64encode(payload).decode()})[0], 200)
+            self.assertEqual(api('/api/artifact-seal', {'id':file_id})[0], 200)
+            code, response = api('/api/flash-target', {'action':'sequence-save', 'name':'Debug loader',
+                'script':f'getvar:version-IC\ndownload {file_id}\ncontinue\nwait-usb 1001 spacemit,k3'})
+            self.assertEqual(code, 200, response)
+            preset = {key: response['preset'][key] for key in ('id', 'revision')}
+            data = {'action':'sequence-run', **scope, **preset, 'request_id':'fixture-fastboot-001'}
+            code, response = api('/api/flash-target', data)
+            self.assertEqual(code, 202, response)
+            task_id = response['task']['id']
+            code, response = api('/api/flash-target', {'action':'sequence-save', 'name':'Read only', 'script':'getvar:version-IC'})
+            self.assertEqual(code, 200, response)
+            other = {key: response['preset'][key] for key in ('id', 'revision')}
+            code, response = api('/api/flash-target', {**data, **other, 'request_id':'competing-sequence-01'})
+            self.assertEqual(code, 423, response)
+            helper.with_suffix('.release').touch()
+            for _ in range(100):
+                code, response = api('/api/task', query={'id':task_id})
+                self.assertEqual(code, 200, response)
+                if response['task']['state'] != 'running':
+                    break
+                time.sleep(.025)
+            self.assertEqual(response['task']['state'], 'completed', response)
+            self.assertEqual(response['task']['result']['steps_completed'], 4)
+            self.assertEqual(api('/api/flash-target', data)[1]['task']['id'], task_id)
+            self.assertEqual(api('/api/flash-target', dict(data, target_generation='f' * 24))[0], 409)
+            self.assertEqual(api('/api/task', query={'request_id':data['request_id'], 'target_id':scope['target_id']})[1]['task']['id'], task_id)
+            code, response = api('/api/flash-events', query={'id':task_id})
+            self.assertEqual(code, 200, response)
+            self.assertNotIn(str(root), str(response))
+            receipts = [event for event in response['events'] if event['event'] == 'sequence-step' and event['status'] == 'completed']
+            self.assertEqual(receipts[1]['artifact']['sha256'], hashlib.sha256(payload).hexdigest())
+            self.assertEqual(receipts[-1]['observed_selector']['usb_address'], 8)
+            self.assertEqual(fixture.manager.artifacts.get(file_id)['state'], 'ready')
+            fixture.manager.artifacts.expire(now=time.time() + 8 * 86400)
+            self.assertEqual(fixture.manager.artifacts.get(file_id)['state'], 'ready')
+            self.assertEqual(api('/api/flash-target', {'action':'sequence-delete', **preset})[0], 200)
+            self.assertEqual(api('/api/flash-target', data)[1]['task']['id'], task_id)
+            fixture.manager.artifacts.expire(now=time.time() + 8 * 86400)
+            self.assertEqual(fixture.manager.artifacts.get(file_id)['state'], 'expired')

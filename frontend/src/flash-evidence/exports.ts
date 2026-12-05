@@ -5,6 +5,7 @@ const deckLabFlashEvidence = {
   ...deckLabFlashControlledDownload,
   ...deckLabFlashDeviceLaunch,
   ...deckLabFlashEeprom,
+  ...deckLabFastbootSequence,
   ...deckLabFlashFirmwareInputs,
   ...deckLabFlashImageDelete,
   ...deckLabFlashImageInputs,

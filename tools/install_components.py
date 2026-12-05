@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 from tools.package_flash_loaders import publish as publish_loaders
 MACHINES = {'linux-amd64': 62, 'linux-arm64': 183, 'windows-amd64': 0x8664}
 INTERNAL_FLASH_CAPABILITIES = frozenset((
-    'eeprom_identity', 'k3_usb_speed', 'ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'stream_flash_v2',
+    'custom_fastboot_sequence', 'eeprom_identity', 'k3_usb_speed', 'ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'stream_flash_v2',
 ))
 
 

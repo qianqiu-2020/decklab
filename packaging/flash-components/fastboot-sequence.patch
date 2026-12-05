@@ -1,0 +1,343 @@
+diff --git a/cmd/decklab-flash/main.go b/cmd/decklab-flash/main.go
+index 430a1f9..56132ca 100644
+--- a/cmd/decklab-flash/main.go
++++ b/cmd/decklab-flash/main.go
+@@ -62 +62 @@ func run(args []string, stdout, stderr io.Writer) int {
+-		return fail(fmt.Errorf("operation required: calibrate, stream-flash, discover, inspect, prepare-image, prepare-directory, image-plan, check-plan, prepare, nor-read-profile, snapshot-nor, storage-inventory, storage-metadata, boot-priority, ram-boot-profile, ram-boot, execute"))
++		return fail(fmt.Errorf("operation required: calibrate, stream-flash, discover, inspect, prepare-image, prepare-directory, image-plan, check-plan, prepare, nor-read-profile, snapshot-nor, storage-inventory, storage-metadata, boot-priority, ram-boot-profile, ram-boot, execute, fastboot-sequence"))
+@@ -66 +66 @@ func run(args []string, stdout, stderr io.Writer) int {
+-		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true}); err != nil {
++		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true}); err != nil {
+@@ -72 +72 @@ func run(args []string, stdout, stderr io.Writer) int {
+-	case "calibrate", "stream-flash", "discover", "inspect", "prepare-image", "prepare-directory", "image-plan", "check-plan", "prepare", "nor-read-profile", "snapshot-nor", "storage-inventory", "storage-metadata", "boot-priority", "ram-boot-profile", "ram-boot", "execute":
++	case "calibrate", "stream-flash", "discover", "inspect", "prepare-image", "prepare-directory", "image-plan", "check-plan", "prepare", "nor-read-profile", "snapshot-nor", "storage-inventory", "storage-metadata", "boot-priority", "ram-boot-profile", "ram-boot", "execute", "fastboot-sequence":
+@@ -96,0 +97,16 @@ func run(args []string, stdout, stderr io.Writer) int {
++	if operation == "fastboot-sequence" {
++		var req flashplan.SequenceRequest
++		decoder := json.NewDecoder(strings.NewReader(string(data)))
++		decoder.DisallowUnknownFields()
++		if err := decoder.Decode(&req); err != nil {
++			return fail(fmt.Errorf("invalid Fastboot sequence request: %w", err))
++		}
++		result, err := flashplan.RunSequence(req, emit)
++		if err != nil {
++			return fail(err)
++		}
++		if err := emit(flashplan.Event{Event: "result", Result: result}); err != nil {
++			return 1
++		}
++		return 0
++	}
+diff --git a/internal/flashplan/engine.go b/internal/flashplan/engine.go
+index cee6cdd..ecb8186 100644
+--- a/internal/flashplan/engine.go
++++ b/internal/flashplan/engine.go
+@@ -162 +162,4 @@ func (d strictDevice) Continue() (string, error)           { return d.device.Pla
+-func (d strictDevice) SetTimeout(ms int) error             { return d.device.SetTimeout(ms) }
++func (d strictDevice) SequenceCommand(command string) (string, error) {
++	return d.device.PlannedSequenceCommand(command)
++}
++func (d strictDevice) SetTimeout(ms int) error { return d.device.SetTimeout(ms) }
+diff --git a/internal/flashplan/sequence.go b/internal/flashplan/sequence.go
+new file mode 100644
+index 0000000..13663e3
+--- /dev/null
++++ b/internal/flashplan/sequence.go
+@@ -0,0 +1,194 @@
++package flashplan
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"time"
++
++	"goflash/internal/transport"
++)
++
++type SequenceRequest struct {
++	Version int            `json:"version"`
++	Device  DeviceSelector `json:"device"`
++	Steps   []SequenceStep `json:"steps"`
++}
++
++type SequenceStep struct {
++	Command string        `json:"command,omitempty"`
++	File    *SequenceFile `json:"download,omitempty"`
++	Wait    *SequenceWait `json:"wait_usb,omitempty"`
++}
++
++type SequenceFile struct {
++	Path   string `json:"path"`
++	Name   string `json:"name"`
++	Size   int64  `json:"size"`
++	SHA256 string `json:"sha256"`
++}
++
++type SequenceWait struct {
++	Product uint16 `json:"product_id"`
++	Chip    string `json:"version_ic"`
++	Seconds int    `json:"seconds"`
++}
++
++func validateSequence(req SequenceRequest) error {
++	if req.Version != 1 || req.Device.USBAddress <= 0 || req.Device.VendorID == 0 || req.Device.ProductID == 0 ||
++		len(req.Steps) == 0 || len(req.Steps) > 100 || validateSelector(req.Device) != nil {
++		return fmt.Errorf("a sequence needs one exact current USB attachment and 1 to 100 steps")
++	}
++	for index, step := range req.Steps {
++		command := step.Command
++		switch {
++		case command != "" && step.File == nil && step.Wait == nil:
++			verb, _, _ := strings.Cut(strings.ToLower(command), ":")
++			verb, _, _ = strings.Cut(verb, " ")
++			if command != strings.TrimSpace(command) || len(command) > 256 ||
++				strings.ContainsFunc(command, func(r rune) bool { return r < 32 || r > 126 }) ||
++				verb == "download" || verb == "upload" || verb == "stage" {
++				return fmt.Errorf("step %d has an invalid command or requires an explicit download step", index+1)
++			}
++		case step.File != nil && command == "" && step.Wait == nil:
++			f := step.File
++			if !filepath.IsAbs(f.Path) || f.Name == "" || strings.ContainsAny(f.Name, "/\\\r\n") ||
++				f.Size <= 0 || f.Size > transport.MaxDownloadSize || !hexDigest.MatchString(f.SHA256) {
++				return fmt.Errorf("step %d has an invalid sealed download file", index+1)
++			}
++		case step.Wait != nil && command == "" && step.File == nil:
++			if index == 0 || step.Wait.Product == 0 || step.Wait.Seconds < 1 || step.Wait.Seconds > 60 ||
++				step.Wait.Chip == "" || strings.ContainsAny(step.Wait.Chip, "\x00\r\n") || len(step.Wait.Chip) > 100 {
++				return fmt.Errorf("step %d needs the expected USB product, chip and timeout", index+1)
++			}
++		default:
++			return fmt.Errorf("step %d must select exactly one operation", index+1)
++		}
++	}
++	return nil
++}
++
++func RunSequence(req SequenceRequest, emit Emit) (map[string]any, error) {
++	return runSequence(req, emit, OpenSession, transport.ListDevices)
++}
++
++func runSequence(req SequenceRequest, emit Emit, open func(DeviceSelector) (*Session, error),
++	list func() ([]transport.DeviceInfo, error)) (map[string]any, error) {
++	if err := validateSequence(req); err != nil {
++		return nil, err
++	}
++	selector := req.Device
++	session, err := open(selector)
++	if err != nil {
++		return nil, err
++	}
++	defer func() {
++		if session != nil {
++			session.Close()
++		}
++	}()
++	for index, step := range req.Steps {
++		started := time.Now()
++		receipt := map[string]any{"step": index + 1, "selector": selector, "state": "running"}
++		if step.Wait != nil {
++			receipt["operation"] = "wait-usb"
++			receipt["expected"] = step.Wait
++		} else if step.File != nil {
++			receipt["operation"] = "download"
++			receipt["artifact"] = map[string]any{"name": step.File.Name, "size": step.File.Size, "sha256": step.File.SHA256}
++		} else {
++			receipt["operation"] = "command"
++			receipt["command"] = step.Command
++		}
++		if err := emit(Event{Event: "sequence-step", Result: receipt}); err != nil {
++			return nil, err
++		}
++		var reply string
++		switch {
++		case step.Wait != nil:
++			session.Close()
++			session, selector, err = waitSequenceUSB(selector, *step.Wait, open, list)
++			receipt["observed_selector"] = selector
++		case step.File != nil:
++			err = sendSequenceFile(session.Device, *step.File)
++		default:
++			commands, ok := session.Device.(interface{ SequenceCommand(string) (string, error) })
++			if !ok {
++				return nil, fmt.Errorf("transport does not support Fastboot sequences")
++			}
++			reply, err = commands.SequenceCommand(step.Command)
++		}
++		receipt["elapsed_ms"] = time.Since(started).Milliseconds()
++		receipt["state"] = "completed"
++		if reply != "" {
++			receipt["reply"] = reply
++		}
++		if err != nil {
++			receipt["state"], receipt["error"] = "failed", err.Error()
++		}
++		if recordErr := emit(Event{Event: "sequence-step", Result: receipt}); recordErr != nil {
++			return nil, recordErr
++		}
++		if err != nil {
++			return nil, &OutcomeError{Err: fmt.Errorf("fastboot sequence stopped at step %d: %w", index+1, err), Result: receipt}
++		}
++	}
++	return map[string]any{"steps_completed": len(req.Steps), "final_device": selector}, nil
++}
++
++func sendSequenceFile(device Device, file SequenceFile) error {
++	source, err := os.Open(file.Path)
++	if err != nil {
++		return fmt.Errorf("open sealed download file: %w", err)
++	}
++	defer source.Close()
++	info, err := source.Stat()
++	if err != nil || !info.Mode().IsRegular() || info.Size() != file.Size {
++		return fmt.Errorf("sealed download file changed")
++	}
++	image := make([]byte, file.Size)
++	_, err = io.ReadFull(source, image)
++	sum := sha256.Sum256(image)
++	if err != nil || hex.EncodeToString(sum[:]) != file.SHA256 {
++		return fmt.Errorf("sealed download file checksum changed")
++	}
++	return device.Download(image, nil)
++}
++
++func waitSequenceUSB(previous DeviceSelector, wait SequenceWait, open func(DeviceSelector) (*Session, error),
++	list func() ([]transport.DeviceInfo, error)) (*Session, DeviceSelector, error) {
++	deadline := time.Now().Add(time.Duration(wait.Seconds) * time.Second)
++	for time.Now().Before(deadline) {
++		devices, err := list()
++		if err != nil {
++			return nil, previous, err
++		}
++		for _, candidate := range devices {
++			if !reflect.DeepEqual(candidate.PortPath, previous.PortPath) || candidate.USBAddress <= 0 ||
++				candidate.USBAddress == previous.USBAddress || candidate.VendorID != previous.VendorID || candidate.ProductID != wait.Product {
++				continue
++			}
++			selector := DeviceSelector{PortPath: candidate.PortPath, USBAddress: candidate.USBAddress, USBSerial: candidate.Serial,
++				VendorID: candidate.VendorID, ProductID: candidate.ProductID}
++			session, err := open(selector)
++			if err != nil {
++				return nil, selector, err
++			}
++			_ = session.Device.SetTimeout(1500)
++			chip, err := session.Device.GetVar("version-IC")
++			if err != nil || strings.TrimSpace(chip) != wait.Chip {
++				session.Close()
++				return nil, selector, fmt.Errorf("USB re-enumerated at the selected port but the chip did not match")
++			}
++			_ = session.Device.SetTimeout(60000)
++			return session, selector, nil
++		}
++		time.Sleep(150 * time.Millisecond)
++	}
++	return nil, previous, fmt.Errorf("no matching USB re-enumeration at the selected port")
++}
+diff --git a/internal/flashplan/sequence_test.go b/internal/flashplan/sequence_test.go
+new file mode 100644
+index 0000000..46925a3
+--- /dev/null
++++ b/internal/flashplan/sequence_test.go
+@@ -0,0 +1,86 @@
++package flashplan
++
++import (
++	"crypto/sha256"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"reflect"
++	"testing"
++
++	"goflash/internal/transport"
++)
++
++type sequenceDevice struct{ engineDevice }
++
++func (d *sequenceDevice) SequenceCommand(command string) (string, error) {
++	d.calls = append(d.calls, command)
++	if command == d.fail {
++		return "", errors.New("FAIL fixture")
++	}
++	return "reply", nil
++}
++
++func TestFastbootSequencePinsNewUSBGenerationBeforeContinuing(t *testing.T) {
++	original := DeviceSelector{PortPath: []int{1, 3, 2}, USBAddress: 5, VendorID: 0x361c, ProductID: 1}
++	image := []byte("sealed test loader")
++	path := filepath.Join(t.TempDir(), "loader.bin")
++	if err := os.WriteFile(path, image, 0600); err != nil {
++		t.Fatal(err)
++	}
++	req := SequenceRequest{Version: 1, Device: original, Steps: []SequenceStep{
++		{File: &SequenceFile{Path: path, Name: "loader.bin", Size: int64(len(image)), SHA256: fmt.Sprintf("%x", sha256.Sum256(image))}},
++		{Command: "continue"}, {Wait: &SequenceWait{Product: 2, Chip: "K3", Seconds: 1}}, {Command: "getvar:version-bootloader"},
++	}}
++	var opens []DeviceSelector
++	var states []string
++	first, second := &sequenceDevice{}, &sequenceDevice{engineDevice{vars: map[string]string{"version-IC": "K3"}}}
++	closed := 0
++	open := func(selector DeviceSelector) (*Session, error) {
++		opens = append(opens, selector)
++		device := first
++		if len(opens) == 2 {
++			device = second
++		}
++		return &Session{Device: device, Close: func() { closed++ }}, nil
++	}
++	list := func() ([]transport.DeviceInfo, error) {
++		return []transport.DeviceInfo{
++			{PortPath: []int{1, 3, 1}, USBAddress: 6, VendorID: 0x361c, ProductID: 2},
++			{PortPath: original.PortPath, USBAddress: 7, VendorID: 0x361c, ProductID: 2},
++		}, nil
++	}
++	emit := func(e Event) error {
++		states = append(states, e.Result.(map[string]any)["state"].(string))
++		return nil
++	}
++	receipt, err := runSequence(req, emit, open, list)
++	if err != nil || receipt["steps_completed"] != 4 || len(states) != 8 || closed != 2 ||
++		len(opens) != 2 || opens[1].USBAddress != 7 || !reflect.DeepEqual(opens[1].PortPath, original.PortPath) ||
++		!reflect.DeepEqual(first.calls, []string{"download", "continue"}) ||
++		!reflect.DeepEqual(second.calls, []string{"getvar:version-IC", "getvar:version-bootloader"}) {
++		t.Fatalf("sequence did not preserve USB scope, steps or receipts: %v %+v %+v %v %v", err, receipt, opens, first.calls, second.calls)
++	}
++}
++
++func TestFastbootSequenceStopsOnFailureAndRejectsRawDownloadBeforeOpen(t *testing.T) {
++	device := DeviceSelector{PortPath: []int{1, 3}, USBAddress: 5, VendorID: 0x361c, ProductID: 1}
++	failure := &sequenceDevice{engineDevice{fail: "oem fail"}}
++	opens := 0
++	open := func(DeviceSelector) (*Session, error) {
++		opens++
++		return &Session{Device: failure, Close: func() {}}, nil
++	}
++	emit := func(Event) error { return nil }
++	request := SequenceRequest{Version: 1, Device: device, Steps: []SequenceStep{{Command: "download:00001000"}}}
++	if _, err := runSequence(request, emit, open, nil); err == nil || opens != 0 {
++		t.Fatal("raw data-transfer command opened USB")
++	}
++	request.Steps = []SequenceStep{{Command: "oem fail"}, {Command: "continue"}}
++	_, err := runSequence(request, emit, open, nil)
++	var outcome *OutcomeError
++	if !errors.As(err, &outcome) || outcome.Result["step"] != 1 || !reflect.DeepEqual(failure.calls, []string{"oem fail"}) {
++		t.Fatalf("subsequent command executed after failure: %v %+v", err, failure.calls)
++	}
++}
+diff --git a/internal/transport/flashplan.go b/internal/transport/flashplan.go
+index aeaccc0..9d002c6 100644
+--- a/internal/transport/flashplan.go
++++ b/internal/transport/flashplan.go
+@@ -327,0 +328,6 @@ func (f *FastbootDevice) PlannedContinue() (string, error) {
++// PlannedSequenceCommand sends one command with its strict response framing.
++// File downloads go through PlannedDownload separately.
++func (f *FastbootDevice) PlannedSequenceCommand(command string) (string, error) {
++	return f.plannedCommand(command)
++}
++

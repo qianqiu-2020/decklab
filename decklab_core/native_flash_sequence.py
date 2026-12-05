@@ -1,0 +1,267 @@
+"""Station presets and Go-owned execution of explicit Fastboot sequences."""
+from contextlib import ExitStack
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
+import re
+import secrets
+import threading
+
+from .flash_discovery import _diagnostic, _selector
+from .flash_runner import _COMMAND_PRIVATE, flash_features
+from .flash_store import encode_document, validate_request
+from .results import response
+from .tasks import TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
+from .web_settings import _atomic
+
+
+_LOCK = threading.RLock()
+_SCRIPT_MAX = 32 * 1024
+_DIGEST = re.compile(r'[a-f0-9]{64}\Z')
+_COMMAND = re.compile(r'[ -~]{1,256}\Z')
+_WAIT = re.compile(r'wait-usb (?:0x)?([0-9a-fA-F]{1,4}) ([A-Za-z0-9,._-]{1,100})(?: ([0-9]{1,2}))?\Z')
+_HOST_PATH = re.compile(r'(?:[A-Za-z]:\\|(?:^|\s)/)[^ ]+')
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def parse_script(script):
+    if not isinstance(script, str) or len(script.encode()) > _SCRIPT_MAX:
+        raise TaskError('Fastboot 命令序列过长或格式无效')
+    steps, commands = [], []
+    for index, value in enumerate(script.split('\n'), start=1):
+        line = value.strip()
+        if not line or line.startswith('#'):
+            continue
+        verb = re.split('[: ]', line.lower(), maxsplit=1)[0]
+        if verb == 'download':
+            artifact = line.removeprefix('download ')
+            if not TASK_ID.fullmatch(artifact):
+                raise TaskError(f'第 {index} 行需要 download 和已上传的文件编号')
+            step = {'artifact_id': artifact}
+        elif verb == 'wait-usb':
+            wait = _WAIT.fullmatch(line)
+            if not steps or not wait or not int(wait[1], 16) or not 1 <= int(wait[3] or 20) <= 60:
+                raise TaskError(f'第 {index} 行需要前序命令、USB 产品编号、芯片和 1–60 秒超时')
+            step = {'wait_usb': {'product_id': int(wait[1], 16), 'version_ic': wait[2], 'seconds': int(wait[3] or 20)}}
+        else:
+            if verb in ('upload', 'stage') or not _COMMAND.fullmatch(line) or _COMMAND_PRIVATE.search(line):
+                raise TaskError(f'第 {index} 行不是可记录的 Fastboot 命令，请勿填写凭据或主机文件路径')
+            step = {'command': line}
+        steps.append(step)
+        commands.append(line)
+    if not 1 <= len(steps) <= 100:
+        raise TaskError('Fastboot 命令序列需要 1–100 步')
+    return steps, '\n'.join(commands)
+
+
+def _visible_text(value):
+    if not isinstance(value, str) or _COMMAND_PRIVATE.search(value):
+        return ''
+    return _HOST_PATH.sub(' [路径已隐藏]', _diagnostic(value))
+
+
+def _public_selector(value):
+    if value is None:
+        return None
+    return {key: entry for key, entry in _selector(value).items() if key != 'usb_serial'}
+
+
+def public_step(value):
+    if (not isinstance(value, dict) or type(value.get('step')) is not int or not 1 <= value['step'] <= 100
+            or value.get('state') not in ('running', 'completed', 'failed')
+            or value.get('operation') not in ('command', 'download', 'wait-usb')):
+        raise TaskError('Fastboot 执行器返回了无效的步骤记录', 502)
+    record = {'event': 'sequence-step', 'step': value['step'], 'step_kind': value['operation'], 'status': value['state']}
+    for key in ('selector', 'observed_selector'):
+        if value.get(key) is not None:
+            record[key] = _public_selector(value[key])
+    if value['operation'] == 'command':
+        command = value.get('command')
+        if isinstance(command, str) and _COMMAND.fullmatch(command) and not _COMMAND_PRIVATE.search(command):
+            record['command'] = command
+    elif value['operation'] == 'download':
+        artifact = value.get('artifact') or {}
+        size, digest = artifact.get('size'), artifact.get('sha256')
+        if type(size) is int and 0 < size <= 1 << 30 and isinstance(digest, str) and _DIGEST.fullmatch(digest):
+            record['artifact'] = {'name': _visible_text(artifact.get('name')), 'size': size, 'sha256': digest}
+    else:
+        expected = value.get('expected') or {}
+        product, chip, timeout = (expected.get(key) for key in ('product_id', 'version_ic', 'seconds'))
+        if (type(product) is int and 1 <= product <= 65535 and isinstance(chip, str) and
+                re.fullmatch(r'[A-Za-z0-9,._-]{1,100}', chip) and type(timeout) is int and 1 <= timeout <= 60):
+            record['expected'] = {'product_id': product, 'version_ic': chip, 'seconds': timeout}
+    for key in ('reply', 'error'):
+        if text := _visible_text(value.get(key)):
+            record[key] = text
+    duration = value.get('elapsed_ms')
+    if type(duration) is int and 0 <= duration <= 1800 * 1000:
+        record['step_elapsed_ms'] = duration
+    return record
+
+
+def _presets(path):
+    try:
+        with path.open(encoding='utf-8') as source:
+            value = json.load(source)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(value, dict):
+        raise TaskError('Fastboot 命令库文件无效', 503)
+    return value
+
+
+@lru_cache(maxsize=8)
+def _preset_references(path, identity):
+    return frozenset(artifact for value in _presets(path).values() for artifact in value.get('artifact_ids', []))
+
+
+def retained_payload(root, artifact_id):
+    path = Path(root).parent / 'fastboot-sequences.json'
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return False
+    return artifact_id in _preset_references(path, (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size))
+
+
+def _edit(artifacts, path, payload):
+    action = payload['action']
+    with _LOCK:
+        presets = _presets(path)
+        if action == 'sequence-list':
+            if set(payload) - {'action', 'actor'}:
+                raise TaskError('invalid sequence list request')
+            return response(200, {'ok': True, 'presets': sorted(presets.values(), key=lambda value: value['name'].casefold())})
+        preset_id = payload.get('id')
+        if preset_id is not None and (not isinstance(preset_id, str) or not TASK_ID.fullmatch(preset_id)):
+            raise TaskError('invalid Fastboot preset ID')
+        previous = presets.get(preset_id)
+        if preset_id is not None and (not previous or previous['revision'] != payload.get('revision')):
+            raise TaskError('命令序列已被修改或删除，请重新读取', 409)
+        if action == 'sequence-delete':
+            if previous is None or set(payload) - {'action', 'actor', 'id', 'revision'}:
+                raise TaskError('invalid Fastboot delete request')
+            del presets[preset_id]
+            result = {}
+        else:
+            if set(payload) - {'action', 'actor', 'id', 'revision', 'name', 'script'}:
+                raise TaskError('invalid Fastboot save request')
+            name, script = payload.get('name'), payload.get('script')
+            if (not isinstance(name, str) or not name.strip() or len(name.strip().encode()) > 240
+                    or not name.isprintable() or _COMMAND_PRIVATE.search(name)):
+                raise TaskError('请输入名称，在名称中不要填写凭据')
+            steps, _ = parse_script(script)
+            if preset_id is None and len(presets) >= 100:
+                raise TaskError('命令库已达到 100 条', 409)
+            preset_id = preset_id or secrets.token_hex(12)
+            artifact_ids = sorted({step['artifact_id'] for step in steps if 'artifact_id' in step})
+            value = {'id': preset_id, 'name': name.strip(), 'script': script, 'artifact_ids': artifact_ids}
+            presets[preset_id] = dict(value, revision=_digest(value))
+            result = {'preset': presets[preset_id]}
+        with artifacts.recovery_claim_locks((result.get('preset') or {}).get('artifact_ids', [])):
+            for artifact_id in (result.get('preset') or {}).get('artifact_ids', []):
+                artifact = artifacts.get(artifact_id)
+                if artifact['state'] not in ('ready', 'claimed') or artifact['direction'] != 'upload':
+                    raise TaskError(f'请重新选取文件 {artifact_id}', 409)
+            _atomic(path, json.dumps(presets, ensure_ascii=False, separators=(',', ':')).encode())
+        return response(200, dict(result, ok=True))
+
+
+def handle(manager, discovery, payload, actor):
+    if actor != 'web':
+        raise TaskError('自定义 Fastboot 需要主访问身份', 403)
+    artifacts, owner = manager.artifacts, discovery.registry_owner
+    if owner is None or not owner.supports_board:
+        raise TaskError('自定义 Fastboot 需要 Go 工位后端', 409)
+    path = Path(artifacts.root).parent / 'fastboot-sequences.json'
+    if payload['action'] != 'sequence-run':
+        return _edit(artifacts, path, payload)
+    if set(payload) - {'action', 'actor', 'client_id', 'id', 'revision', 'target_id', 'target_generation', 'serial', 'request_id'}:
+        raise TaskError('invalid Fastboot run request')
+    target, generation, preset_id = (payload.get(key) for key in ('target_id', 'target_generation', 'id'))
+    if not all(isinstance(value, str) and TASK_ID.fullmatch(value) for value in (target, generation, preset_id)):
+        raise TaskError('请选择 USB 下载设备和已保存的命令序列', 409)
+    client, request_id = payload.get('client_id', ''), payload.get('request_id')
+    if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
+        raise TaskError('invalid flash client')
+    digest = _digest({key: payload.get(key) for key in ('id', 'revision', 'target_id', 'target_generation', 'serial')})
+    validate_request(request_id, digest)
+    request = dict(actor=actor, request_id=request_id, input_digest=digest)
+
+    def replay():
+        return owner.flash_probe('sequence-match', **request)
+
+    if original := replay():
+        return response(202, {'ok': True, 'task': manager.tasks.store.get(original)})
+    with _LOCK:
+        preset = _presets(path).get(preset_id)
+    if not preset or preset['revision'] != payload.get('revision'):
+        raise TaskError('命令序列已被修改或删除，请重新读取', 409)
+    row = discovery.get(target, generation)
+    device, serial = _selector(row['document']['device']), row.get('serial') or ''
+    if payload.get('serial') not in (None, serial) or not all(device.get(key) for key in ('usb_address', 'vendor_id', 'product_id')):
+        raise TaskError('USB 连接已变化，请重新选择此设备', 409)
+    if not getattr(discovery.executor, 'features', flash_features)(discovery.argv).get('custom_fastboot_sequence'):
+        raise TaskError('请安装支持自定义 Fastboot 的刷机执行器', 409)
+    steps, script = parse_script(preset['script'])
+    sources, rows = {}, {}
+    for artifact_id in {step['artifact_id'] for step in steps if 'artifact_id' in step}:
+        row = artifacts.get(artifact_id, actor, serial or None)
+        if (row['state'] != 'ready' or row['direction'] != 'upload' or not 0 < row['size'] <= 1 << 30
+                or not _DIGEST.fullmatch(row.get('sha256') or '')):
+            raise TaskError(f'文件 {artifact_id} 不可下载，请重新选取已上传的文件', 409)
+        sources[artifact_id] = {'artifact_id': artifact_id, 'size': row['size'], 'sha256': row['sha256']}
+        rows[artifact_id] = row
+    task_id = secrets.token_hex(12)
+    scope = dict(actor=actor, task_id=task_id, target_id=target, generation=generation, serial=serial, client_id=client)
+    sequence = dict(name=preset['name'], revision=preset['revision'], script=script, step_count=len(steps),
+                    sources=list(sources.values()))
+
+    def accept(capacity):
+        return owner.flash_probe('accept', **scope, worker_capacity=capacity, request_id=request_id,
+                                 input_digest=digest, fastboot_sequence=sequence)
+
+    def finish(**values):
+        owner.flash_probe('finish', **scope, **values)
+
+    def run(context):
+        def check():
+            context.check()
+            owner.flash_probe_checkpoint()
+
+        def event(value):
+            owner.flash_probe('sequence-event', **scope, document=json.loads(encode_document(value, 8192)))
+
+        try:
+            with ExitStack() as readers:
+                for artifact_id in sorted(rows):
+                    readers.enter_context(artifacts.open(artifact_id, actor, serial or None, task_id))
+                wire = [step if 'artifact_id' not in step else {'download': {
+                    'path': str(artifacts._path(step['artifact_id'], '.bin')),
+                    **{key: rows[step['artifact_id']][key] for key in ('name', 'size', 'sha256')},
+                }} for step in steps]
+                check()
+                owner.flash_probe('issue', **scope)
+                result = discovery.executor.fastboot_sequence(discovery.argv, device, wire, check, on_event=event)
+            if not isinstance(result, dict) or type(result.get('steps_completed')) is not int or result['steps_completed'] != len(steps):
+                raise TaskError('刷机执行器未确认全部 Fastboot 步骤', 502)
+        except RegistryUnavailable:
+            raise
+        except (TaskError, TaskCancelled, OSError, TypeError, ValueError, KeyError) as error:
+            message = _visible_text(str(error)) or 'Fastboot 执行未完成，请查看原任务的步骤记录'
+            finish(error=message, cleanup=getattr(error, 'cleanup_confirmed', True) is True,
+                   cancelled=isinstance(error, TaskCancelled) or message == 'task cancelled')
+            return
+        finish(document={'steps_completed': result['steps_completed']}, cleanup=True)
+
+    try:
+        task = manager.tasks.start_native_workflow(task_id, actor, accept, run,
+            lambda: finish(error='Fastboot 执行进程未启动', cleanup=True), replay,
+            operation='fastboot-sequence', worker_name='Fastboot sequence')
+    except RegistryOutcomeUnknown as error:
+        return response(503, {'ok': False, 'error': str(error), 'task_id': error.task_id or task_id, 'request_id': request_id})
+    return response(202, {'ok': True, 'task': task})

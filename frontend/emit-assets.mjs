@@ -5,7 +5,7 @@ const companionModules = new Map([
   ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js', 'desktop-ui/connection.js']],
   ['flash-evidence.js', [
     'flash-evidence/progress.js', 'flash-evidence/catalogue.js', 'flash-evidence/stream-source.js',
-    'flash-evidence/eeprom.js', 'flash-evidence/workspace.js', 'flash-evidence/targets.js',
+    'flash-evidence/eeprom.js', 'flash-evidence/fastboot-sequence.js', 'flash-evidence/workspace.js', 'flash-evidence/targets.js',
     'flash-evidence/task-restore.js', 'flash-evidence/write-confirmation.js', 'flash-evidence/device-launch.js',
     'flash-evidence/image-inputs.js', 'flash-evidence/firmware-inputs.js', 'flash-evidence/image-preparation.js',
     'flash-evidence/image-delete.js', 'flash-evidence/image-transfer.js', 'flash-evidence/plan-preview.js',

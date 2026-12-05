@@ -4356,6 +4356,34 @@ test('a connected K3 allows identity maintenance before an explicit storage read
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('Fastboot launches a saved sequence on the selected USB and observes its original task', async () => {
+  const h = harness(new Map(), {confirm:() => true});
+  const target = {...norTarget, mode:'loader',serial:'SN-K3',usb:{port_path:[3,4,3]}};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities:{...capabilities,custom_fastboot_sequence:true}}); await drain();
+  const editor = h.get('fl-fastboot-sequence');
+  assert.equal(editor.hidden,false);
+  editor.open = true; editor.emit('toggle');
+  const list = h.take('/api/flash-target');
+  assert.equal(list.payload.action,'sequence-list');
+  list.resolve({presets:[{id:'recipe-1',revision:'r1',name:'Verify loader',script:'getvar:version-IC'}]}); await drain();
+  h.get('fl-sequence-picker').value = 'recipe-1'; h.get('fl-sequence-picker').emit('change');
+  h.get('fl-sequence-run').click();
+  const submit = h.take('/api/flash-target');
+  assert.equal(submit.payload.action,'sequence-run');
+  assert.equal(submit.payload.target_id,target.target_id);
+  assert.equal(submit.payload.target_generation,target.target_generation);
+  assert.equal(submit.payload.id,'recipe-1');
+  const task = {id:'sequence-task',kind:'flash-inspect',state:'completed',
+    flash:{operation:'fastboot-sequence'},result:{steps_completed:1}};
+  submit.resolve({task}); await drain();
+  h.take('/api/flash-events?id=sequence-task').resolve({events:[{
+    event:'sequence-step',step:1,command:'getvar:version-IC',step_kind:'command',status:'completed',reply:'spacemit,k3',step_elapsed_ms:4,
+  }]}); await drain();
+  assert.match(h.get('fl-key-command-list').textContent,/第?步骤 1.*getvar:version-IC.*OKAY.*spacemit,k3/);
+});
+
 test('unified storage read starts once from full mode and requests system metadata with NOR backup', async () => {
   const h=harness();h.api.open(norTarget);h.take('/api/tasks').resolve({tasks:[]});await drain();
   h.take('/api/flash-target').resolve({target:norTarget,capabilities:{...capabilities,nor_workspace_supported:true,

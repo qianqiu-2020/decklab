@@ -160,6 +160,8 @@ Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESK
 
 公开构建使用本标签提供的执行器和平台清单。若更换执行器，需查明新二进制的再分发许可，更新同平台清单，并对新包重新执行实板回归。查看当前工件的扩展能力可执行 `decklab-flash --capabilities`。适用范围见[刷机工作区](../modules/flashing.md)。
 
+公开执行器的自定义 Fastboot 代码见 [Fastboot 补丁](../../packaging/flash-components/fastboot-sequence.patch)。在与原组件二进制可重复构建的同版执行器源码上运行 `git apply --unidiff-zero <补丁路径>`。用 Go 1.25.0、`CGO_ENABLED=0` 和 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" ./cmd/decklab-flash` 依次构建 `linux/amd64` 和 `windows/amd64`。
+
 使用空的构建输出目录重新生成冻结运行时，再打包。Windows 可通过不带 `-LocalFast` 的脚本调用重新准备 Python 环境并运行完整验证。Linux 复用 Docker 的工具链层，桌面运行库每次重新生成。首次联网取依赖的耗时取决于各依赖源。
 
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。

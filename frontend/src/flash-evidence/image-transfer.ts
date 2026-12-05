@@ -225,16 +225,16 @@ const deckLabFlashImageTransfer = (function (browser: Window) {
       }
     }
 
-    async function stageFile(file: File, view: BoundView, binding: Scope, attempt: Upload): Promise<Artifact> {
+    async function stageFile(file: File, view: BoundView, binding: Scope, attempt: Upload, raw = false): Promise<Artifact> {
       const {signal} = attempt.controller;
       signal.throwIfAborted();
       attempt.sealing = false;
       options.repaint();
-      const label = translate('上传镜像文件') + ' · ' + file.name;
+      const label = translate(raw ? '暂存 Fastboot 文件' : '上传镜像文件') + ' · ' + file.name;
       if (current(view)) progress(label, 0, file.size);
       let stagedId = '', sealed = false;
       try {
-        const taskId = selectionTask(true);
+        const taskId = raw ? undefined : selectionTask(true);
         const staging = {...binding, name:file.name, size:file.size, ...(taskId ? {task_id:taskId} : {})};
         const {artifact} = binding.target_id || binding.key
           ? await request<{artifact: {id: string}}>('/api/artifact-create', staging)
@@ -257,9 +257,9 @@ const deckLabFlashImageTransfer = (function (browser: Window) {
         signal.throwIfAborted();
         attempt.sealing = true;
         options.repaint();
-        if (current(view)) progress(translate('正在校验镜像') + ' · ' + file.name, file.size, file.size);
+        if (current(view)) progress(translate(raw ? '正在校验文件' : '正在校验镜像') + ' · ' + file.name, file.size, file.size);
         const completed = await request<{artifact: Artifact; preparation_task?: Preparation}>('/api/artifact-seal',
-          {...binding, id:stagedId, prepare_image:view.flow === 'normal'});
+          {...binding, id:stagedId, prepare_image:!raw && view.flow === 'normal'});
         if (completed.artifact.size !== file.size || !validDigest(completed.artifact.sha256))
           throw new Error('暂存文件校验失败');
         sealed = true;
@@ -326,8 +326,26 @@ const deckLabFlashImageTransfer = (function (browser: Window) {
       return true;
     }
 
+    async function uploadPayload(file: File, use: (artifact: Artifact) => void) {
+      const view = options.view(), board = view.board;
+      if (!board || active || view.busy) return;
+      const bound = {...view, board};
+      const attempt = {controller:new AbortController(), sealing:false, cleanupFailed:false};
+      uploadAttempt = attempt;
+      setBusy(true);
+      try {
+        if (!file.size || file.size > 1024 ** 3) throw new Error('请选择大于 0 且不超过 1 GiB 的文件');
+        const artifact = await stageFile(file, bound, {}, attempt, true);
+        if (current(bound)) { use(artifact); status('文件已暂存'); }
+      } catch (error) {
+        if (current(bound)) status(attempt.controller.signal.aborted ? '已取消上传。' : errorText(error), true);
+      } finally {
+        if (current(bound)) { uploadAttempt = null; setBusy(false); }
+      }
+    }
+
     return {
-      upload, cancelUpload, downloadImage, cancelDownload, resumeDownload, reset,
+      upload, uploadPayload, cancelUpload, downloadImage, cancelDownload, resumeDownload, reset,
       get active() { return active; },
       get retry() { return retry; },
       get downloading() { return running(download); },

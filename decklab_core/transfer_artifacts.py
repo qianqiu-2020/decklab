@@ -344,6 +344,7 @@ class TransferArtifacts:
             return ArtifactReader(source, release)
 
     def remove(self, artifact_id, actor='web', serial=None):
+        from .native_flash_sequence import retained_payload
         with self._lock(artifact_id):
             row = self.get(artifact_id, actor, serial)
             with self._guard:
@@ -351,6 +352,8 @@ class TransferArtifacts:
             if (reading or self._maintenance_protected(row['task_id']) or self._download_in_flight(row)
                     or row['state'] in ('claimed', 'writing', 'sealing')):
                 raise TaskError('artifact is owned by an active task', 409)
+            if row['state'] == 'ready' and retained_payload(self.root, artifact_id):
+                raise TaskError('此文件用于已保存的 Fastboot 命令序列', 409)
             self._update(artifact_id, expected=row, state='deleted', updated=time.time())
             self._unlink(artifact_id)
 
@@ -448,6 +451,7 @@ class TransferArtifacts:
         self.expire()
 
     def expire(self, now=None):
+        from .native_flash_sequence import retained_payload
         now = time.time() if now is None else now
         for row, temporary in self._scan('expire'):
             with self._lock(row['id']):
@@ -461,6 +465,8 @@ class TransferArtifacts:
                 if current['state'] not in ('receiving', 'ready', 'available') or (not temporary and current['updated'] + ttl > now):
                     continue
                 if self._download_in_flight(current):
+                    continue
+                if current['state'] == 'ready' and retained_payload(self.root, row['id']):
                     continue
                 self._update(row['id'], expected=current, state='expired', updated=now)
                 self._unlink(row['id'])

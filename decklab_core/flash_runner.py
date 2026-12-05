@@ -370,7 +370,7 @@ def _executor_capabilities(argv, identity):
     if not isinstance(capabilities, dict):
         raise ValueError('invalid executor capabilities')
     flags = {key for key in ('ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'k3_usb_speed',
-                             'eeprom_identity', 'stream_flash_v2') if capabilities.get(key) is True}
+                             'eeprom_identity', 'stream_flash_v2', 'custom_fastboot_sequence') if capabilities.get(key) is True}
     if 'stream_flash_v2' not in capabilities and len(argv) == 1:
         # Older helpers could implement this protocol before advertising it. Match
         # the exact vendor-supplied executable once per observed file identity.
@@ -385,7 +385,8 @@ def flash_features(argv):
     flags = executor_capabilities(argv) or ()
     return {'stream_flash_extended': 'stream_flash_v2' in flags,
             'eeprom_identity_supported': 'eeprom_identity' in flags,
-            'k3_usb_speed_supported': 'k3_usb_speed' in flags}
+            'k3_usb_speed_supported': 'k3_usb_speed' in flags,
+            'custom_fastboot_sequence': 'custom_fastboot_sequence' in flags}
 
 
 def stream_request_for_executor(request, extended):
@@ -1281,6 +1282,11 @@ class LocalFlashExecutor:
             request.update(field=field, value=value, expected=expected)
         return self._run(binding, 'eeprom-identity', request, on_event=on_event, check=check, timeout=45)
 
+    def fastboot_sequence(self, argv, device, steps, check, *, on_event):
+        binding = SimpleNamespace(argv=argv, timeout=1800)
+        return self._run(binding, 'fastboot-sequence', {'version': 1, 'device': device, 'steps': steps},
+                         on_event=on_event, check=check)
+
     def set_boot_priority(self, binding, expected, value, check=lambda: None, *, on_event=None):
         request = dict(self._request(binding), boot_priority={'expected': expected, 'value': value})
         return self._run(binding, 'boot-priority', request, on_event=on_event, check=check)
@@ -1416,7 +1422,7 @@ class LocalFlashExecutor:
                 target.write(encoded)
             if on_event and operation != 'storage-metadata':
                 evidence = _executor_evidence(binding.argv, request)
-                if operation in ('prepare', 'stream-flash', 'execute', 'ram-boot') and evidence.get('usb_port'):
+                if operation in ('prepare', 'stream-flash', 'execute', 'ram-boot', 'fastboot-sequence') and evidence.get('usb_port'):
                     from .flash_usb_events import watch_usb
                     usb_watch, usb_ports, status = watch_usb(request['device'])
                     evidence.update(usb_observation=status, watched_usb_ports=sorted(usb_ports))
@@ -1498,8 +1504,10 @@ class LocalFlashExecutor:
                     event = _json(line.decode('utf-8'))
                 except (ValueError, UnicodeError):
                     raise FlashRunnerError('flashing executor returned invalid JSON') from None
-                if (not isinstance(event, dict)
-                        or event.get('event') not in ('progress', 'phase', 'result', 'error', 'ddr-training') + PROTOCOL_EVENTS):
+                sequence_step = (operation == 'fastboot-sequence' and isinstance(event, dict) and
+                                 event.get('event') == 'sequence-step')
+                if (not sequence_step and (not isinstance(event, dict)
+                        or event.get('event') not in ('progress', 'phase', 'result', 'error', 'ddr-training') + PROTOCOL_EVENTS)):
                     raise FlashRunnerError('flashing executor returned an invalid event')
                 if event['event'] == 'ddr-training':
                     # Kept per board; never forwarded to the task event log.
@@ -1661,6 +1669,9 @@ class LocalFlashExecutor:
                         raise FlashRunnerError('flashing executor returned disallowed result fields', outcome=outcome) from None
                     if result.get('ok') is False or result.get('status') in ('failed', 'error', 'FAIL'):
                         raise FlashRunnerError('flashing executor reported an unsuccessful result', outcome=outcome)
+                elif sequence_step:
+                    from .native_flash_sequence import public_step
+                    record(public_step(event.get('result')), received)
                 else:
                     safe = safe_event(event)
                     if safe['event'] not in AUDIT_EVENTS and safe.get('phase'):

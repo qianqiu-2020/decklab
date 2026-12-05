@@ -94,7 +94,7 @@ py -3.12 tools/build_local_release.py --edition community --profile both --termi
 内部渠道用 `--edition internal`，并在 `--` 后传入所需的私有配置参数。
 两个渠道使用各自的构建检出目录，避免同名安装器相互覆盖。
 内部包需要使用经审核的刷机执行器。Ubuntu 在解包后检查，Windows 在构建和实装后检查。
-检查在构建主机运行 `--capabilities`，覆盖板载身份读取、K3 下载速率、K1 与 K3 内存启动和 URL 极速刷机。
+检查在构建主机运行 `--capabilities`，覆盖自定义 Fastboot、板载身份读取、K3 下载速率、K1 与 K3 内存启动和 URL 极速刷机。
 已评审的旧执行器若未声明极速刷机协议，按包内记录的执行器摘要识别。双渠道核对会检查 Windows 实装回执。
 本地打包回执用于核对输入和成品。正式发布还需要安装升级验收、渠道配对和下载回读。
 

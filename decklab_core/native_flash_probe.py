@@ -149,8 +149,9 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
     data = row['document']
     profile = data.get('profile') or {}
     from .flash_tasks import _flash_features
+    features = _flash_features(discovery.executor, discovery.argv)
     eeprom = (actor == 'web' and data['device'].get('vendor_id') == 0x361c and 'usb_address' in data['device']
-              and _flash_features(discovery.executor, discovery.argv)['eeprom_identity_supported'])
+              and features['eeprom_identity_supported'])
     inventory = (data.get('supported') is True and bool(row.get('serial')) and bool(discovery.argv)
                  and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') == 'k3'
                  and getattr(discovery.executor, 'supports_storage_metadata', False)
@@ -167,7 +168,9 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 readback_supported=False, reset_after_supported=False, preparable=False,
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
                 storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False,
-                eeprom_identity_supported=bool(eeprom), eeprom_identity_write_supported=bool(eeprom))
+                eeprom_identity_supported=bool(eeprom), eeprom_identity_write_supported=bool(eeprom),
+                custom_fastboot_sequence=bool(actor == 'web' and features.get('custom_fastboot_sequence') and
+                    all(data['device'].get(key) for key in ('vendor_id', 'product_id', 'usb_address'))))
     if (row['serial'] and data.get('supported') is True and profile.get('chip_family') in ('k1', 'k3')
             and (profile.get('ram_loader_protocol') == 'spacemit-ram-v1' or data.get('mode') == 'bootrom')
             and not discovery.manager.board_registry.has_conflict(row['serial'])):
@@ -201,7 +204,7 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
         if ((ready or stream_prepare) and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') in ('k1', 'k3')
                 and getattr(discovery.executor, 'supports_stream_flash', False)):
             result.update(stream_flash_supported=True, stream_prepare_only=stream_prepare,
-                          stream_flash_extended=_flash_features(discovery.executor, discovery.argv)['stream_flash_extended'])
+                          stream_flash_extended=features['stream_flash_extended'])
         if artifacts is not None and (bootrom or ready_loader(binding) and data.get('mode') != 'bootrom'):
             rows = discovery.registry_owner.transfer_artifact('scan', scan='flash-ready', after='')['rows']
             for value in rows:

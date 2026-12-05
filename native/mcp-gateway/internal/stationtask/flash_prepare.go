@@ -539,14 +539,14 @@ func appendFlashPrepareEvent(ctx context.Context, tx *sql.Tx, id string, raw jso
 	}
 	switch event.Kind {
 	case "command", "command-limit", "loader-material", "firmware-skipped", "usb-link",
-		"executor-start", "executor-end", "executor-error", "host-usb":
+		"executor-start", "executor-end", "executor-error", "host-usb", "sequence-step":
 		// Executor audit records outlive progress, as in FlashStore.append_event.
 		return nil
 	default:
 		if _, err := tx.ExecContext(ctx, `DELETE FROM flash_events WHERE task_id=? AND cursor<=?
 			AND coalesce(json_extract(document,'$.event'),'') NOT IN
 			('command','command-limit','loader-material','firmware-skipped','usb-link',
-			 'executor-start','executor-end','executor-error','host-usb')`, id, cursor-256); err != nil {
+			 'executor-start','executor-end','executor-error','host-usb','sequence-step')`, id, cursor-256); err != nil {
 			return err
 		}
 	}

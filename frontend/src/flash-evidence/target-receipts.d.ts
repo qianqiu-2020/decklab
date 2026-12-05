@@ -36,6 +36,7 @@ interface FlashTargetSnapshot {
   stream_flash_extended?: boolean;
   eeprom_identity_supported?: boolean;
   eeprom_identity_write_supported?: boolean;
+  custom_fastboot_sequence?: boolean;
   controlled_download_supported?: boolean;
 }
 

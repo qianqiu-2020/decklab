@@ -686,7 +686,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             staging = (route in ('/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
                        or route == '/api/artifact-create')
             flash_probe = (route == '/api/flash-target' and ('action' not in payload
-                           or payload.get('action') in ('eeprom-read', 'eeprom-save'))
+                           or payload.get('action') in ('eeprom-read', 'eeprom-save', 'sequence-list', 'sequence-save',
+                                                        'sequence-delete', 'sequence-run'))
                            or route == '/api/flash-recovery' and (payload.get('target_id') or payload.get('attempt_id')))
             flash_review = (bool(payload.get('target_id')) and route in
                             ('/api/flash-plan', '/api/flash-stream', '/api/flash-selection', '/api/flash-calibrate'))

@@ -252,7 +252,11 @@ class FlashActions:
                         and usb.get('vendor_id') == 0x361c and usb.get('usb_address')
                         and features['eeprom_identity_supported'])
                     target.update(eeprom_identity_supported=eeprom, eeprom_identity_write_supported=eeprom)
+                    target['custom_fastboot_sequence'] = bool(actor == 'web' and target['present'] and
+                        features.get('custom_fastboot_sequence') and usb.get('usb_address') and usb.get('vendor_id') and
+                        usb.get('product_id'))
                 return response(200, dict(result, targets=targets))
+            features['custom_fastboot_sequence'] = False
             return response(200, dict(result, targets=[dict(target, **features) for target in result['targets']]))
         except RegistryOutcomeUnknown:
             return response(503, {'ok': False, 'error': 'USB discovery snapshot could not be confirmed'})
@@ -261,6 +265,10 @@ class FlashActions:
 
     def probe(self, payload, actor='web'):
         try:
+            if isinstance(payload, dict) and payload.get('action') in ('sequence-list', 'sequence-save',
+                                                                       'sequence-delete', 'sequence-run'):
+                from .native_flash_sequence import handle
+                return handle(self.manager, _discovery(self.manager), payload, actor)
             if isinstance(payload, dict) and payload.get('action') in ('eeprom-read', 'eeprom-save'):
                 discovery = _discovery(self.manager)
                 if discovery.registry_owner is not None:

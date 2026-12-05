@@ -73,6 +73,21 @@ const deckLabFlashViews = (function (global) {
             fields.push('+' + event.elapsed_ms + ' ms');
         return fields.filter(Boolean).join(' · ');
     }
+    function sequenceText(event) {
+        function port(selector) {
+            const path = selector?.port_path;
+            return path?.length ? 'USB ' + path[0] + '-' + path.slice(1).join('.') +
+                (selector?.usb_address ? ' @' + selector.usb_address : '') : '';
+        }
+        const expected = event.expected;
+        const description = event.command || (event.artifact ? [event.artifact.name, event.artifact.size + ' B',
+            'SHA-256 ' + event.artifact.sha256].join(' · ') : expected
+            ? '0x' + expected.product_id.toString(16) + ' ' + expected.version_ic + ' ' + expected.seconds + ' s' : '');
+        const wire = event.step_kind === 'command' && event.status === 'completed' ? 'OKAY' : '';
+        return [eventTime(event), event.invocation, translate('步骤') + ' ' + event.step, event.step_kind,
+            description, port(event.selector), port(event.observed_selector), event.status, wire, event.reply || event.error,
+            typeof event.step_elapsed_ms === 'number' ? event.step_elapsed_ms + ' ms' : ''].filter(Boolean).join(' · ');
+    }
     function WriteScope({ medium, caption, format }) {
         return h(Fragment, null, h('dt', null, caption), h('dd', null, medium.target + ' · ' + medium.partition_table, h('details', null, h('summary', null, '查看写入范围'), (medium.writes || []).map((write, index) => h('div', { key: index, 'data-i18n-ignore': '' }, write.partition + ' · ' + (write.extents || []).map(extent => '0x' + extent.offset.toString(16) + ' · ' + format(extent.size)).join('、'))))));
     }
@@ -118,7 +133,7 @@ const deckLabFlashViews = (function (global) {
     function emptyTrace() { return { counts: {}, commandCount: 0, keyCommands: [], raw: '', note: '' }; }
     function HistoryRow({ entry, actions }) {
         const record = entry.record;
-        const title = [finiteTime(record.created), translate(historyKinds[record.kind] || ''),
+        const title = [finiteTime(record.created), translate(record.flash?.operation === 'fastboot-sequence' ? '自定义 Fastboot' : historyKinds[record.kind] || ''),
             translate(entry.awaitingLayout ? '等待确认分区表' : historyStates[record.state] || record.state),
             boardSerials(record)].filter(Boolean).join(' · ');
         return h('details', { onToggle: (event) => {
@@ -178,10 +193,11 @@ const deckLabFlashViews = (function (global) {
                     if (!current(generation))
                         return;
                     const lines = (result.events || []).map(event => [event.cursor || event.seq,
-                        event.event?.startsWith('executor-') || event.event === 'usb-link' || event.event === 'host-usb' ? evidenceText(event) : [
-                            event.command || event.partition || event.phase || event.event, event.status || event.message,
-                            eventTime(event), event.invocation, event.operation, event.total ? event.done + ' / ' + event.total : '',
-                        ].filter(Boolean).join(' · '),
+                        event.event === 'sequence-step' ? sequenceText(event) :
+                            event.event?.startsWith('executor-') || event.event === 'usb-link' || event.event === 'host-usb' ? evidenceText(event) : [
+                                event.command || event.partition || event.phase || event.event, event.status || event.message,
+                                eventTime(event), event.invocation, event.operation, event.total ? event.done + ' / ' + event.total : '',
+                            ].filter(Boolean).join(' · '),
                     ].filter(Boolean).join(' · '));
                     if (result.truncated_before)
                         lines.unshift(translate('较早的进度事件已超出保留范围。'));
@@ -246,6 +262,7 @@ const deckLabFlashViews = (function (global) {
         const report = { label: '', fields: [] };
         let trace = emptyTrace();
         let pending = null;
+        const sequenceCommands = new Map();
         let lines = [];
         function draw() { render(h(TaskRecord, { report, trace, copy }), record); }
         function copy() {
@@ -275,6 +292,23 @@ const deckLabFlashViews = (function (global) {
         }
         function append(event, usbLabel) {
             switch (event.event) {
+                case 'sequence-step': {
+                    if (typeof event.step === 'number') {
+                        let step = sequenceCommands.get(event.step);
+                        if (!step) {
+                            step = { line: lines.length, command: translate('步骤') + ' ' + event.step + ' · ' +
+                                    (event.command || event.artifact?.name || event.step_kind || ''), replies: [] };
+                            sequenceCommands.set(event.step, step);
+                            trace.keyCommands.push(step);
+                        }
+                        const label = event.status === 'completed' ? (event.step_kind === 'command' ? 'OKAY' : translate('已完成'))
+                            : event.status === 'failed' ? translate('失败') : translate('进行中');
+                        step.replies = [label, event.reply || event.error || '',
+                            typeof event.step_elapsed_ms === 'number' ? event.step_elapsed_ms + ' ms' : ''].filter(Boolean);
+                    }
+                    lines.push(sequenceText(event));
+                    return;
+                }
                 case 'command':
                     command(event);
                     return;
@@ -334,6 +368,7 @@ const deckLabFlashViews = (function (global) {
                 pending = null;
                 lines = [];
                 trace = emptyTrace();
+                sequenceCommands.clear();
                 draw();
                 options.byId('fl-event-raw').open = false;
             },
@@ -2104,6 +2139,185 @@ const deckLabFlashEeprom = (function (browser) {
         return { showIdentity, showBoot, resetBoot };
     }
     return { mountEEPROM };
+})(window);
+
+"use strict";
+/* Edit station presets and hand execution over to the existing task observer. */
+const deckLabFastbootSequence = (function (browser) {
+    'use strict';
+    const { h, render, Fragment } = browser.preact;
+    const endpoint = '/api/flash-target';
+    function mountFastbootSequence(options) {
+        const host = options.host;
+        let presets = [], selected = null, name = '', script = '', note = '';
+        let loaded = false, working = false, uploading = false;
+        const storage = (target) => 'decklab-fastboot-sequence:' + target;
+        const pending = new Map();
+        const missing = new Set();
+        function remember(target, id) {
+            if (id)
+                pending.set(target, id);
+            else {
+                pending.delete(target);
+                missing.delete(target);
+            }
+            try {
+                if (id)
+                    browser.sessionStorage.setItem(storage(target), id);
+                else
+                    browser.sessionStorage.removeItem(storage(target));
+            }
+            catch (_) { /* In-memory references still prevent a second submission. */ }
+        }
+        function requestFor(target) {
+            if (!target)
+                return '';
+            let id = pending.get(target);
+            try {
+                id || (id = browser.sessionStorage.getItem(storage(target)) || '');
+            }
+            catch (_) { /* Restricted browser storage. */ }
+            return id || '';
+        }
+        function select(id) {
+            selected = presets.find(item => item.id === id) || null;
+            name = selected?.name || '';
+            script = selected?.script || '';
+            note = '';
+            draw();
+        }
+        function draw() {
+            const { board, flow, busy, supported } = options.view();
+            host.hidden = flow !== 'normal' || !board?.target_id || !supported;
+            if (host.hidden)
+                return;
+            const reference = requestFor(board?.target_id), disabled = busy || working;
+            const dirty = !!selected && (name !== selected.name || script !== selected.script);
+            render(h(Fragment, null, h('summary', null, '自定义 Fastboot'), h('div', { class: 'ft-actions' }, h('label', { class: 'ft-field' }, '命令序列', h('select', { id: 'fl-sequence-picker', value: selected?.id || '', disabled,
+                onChange: (ev) => select(ev.currentTarget.value) }, h('option', { value: '' }, '新建'), presets.map(item => h('option', { key: item.id, value: item.id }, item.name)))), h('label', { class: 'ft-field' }, '名称', h('input', { type: 'text', value: name, maxLength: 120, disabled,
+                onInput: (ev) => { name = ev.currentTarget.value; draw(); } }))), h('label', { class: 'ft-field' }, '每行一个步骤', h('textarea', { rows: 6, spellcheck: false, value: script, disabled,
+                placeholder: 'getvar:version-IC\ngetvar:version-bootloader',
+                onInput: (ev) => { script = ev.currentTarget.value; draw(); } })), h('div', { class: 'ft-actions' }, h('label', { class: 'ft-field' }, '添加下载文件', h('input', { type: 'file', disabled,
+                onChange: (ev) => {
+                    const file = ev.currentTarget.files?.[0];
+                    ev.currentTarget.value = '';
+                    if (file)
+                        void addFile(file);
+                } })), uploading ? h('button', { type: 'button', onClick: () => options.cancelUpload() }, '取消上传') : null, h('button', { type: 'button', disabled: disabled || !name.trim() || !script.trim(), onClick: () => edit(false) }, '保存序列'), h('button', { type: 'button', disabled: disabled || !selected, onClick: () => edit(true) }, '删除序列'), h('button', { id: 'fl-sequence-run', type: 'button', class: 'pri', disabled: disabled || !reference && (!selected || dirty), onClick: run }, reference ? '查询原任务' : '运行序列'), reference && board?.target_id && missing.has(board.target_id) ? h('button', { type: 'button', disabled,
+                onClick: () => {
+                    if (browser.confirm('确认原请求未创建后台任务，再清除查询状态。')) {
+                        remember(board.target_id, '');
+                        note = '';
+                        draw();
+                    }
+                } }, '清除查询状态') : null), h('p', { class: 'fl-hint' }, '换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。'), h('p', { class: 'log-note', role: 'status' }, note)), host);
+        }
+        function errorText(error) { return error instanceof Error ? error.message : String(error); }
+        async function load() {
+            if (working || loaded)
+                return;
+            working = true;
+            draw();
+            try {
+                const response = await options.request(endpoint, { action: 'sequence-list' });
+                presets = response.presets;
+                loaded = true;
+            }
+            catch (error) {
+                note = errorText(error);
+            }
+            finally {
+                working = false;
+                draw();
+            }
+        }
+        async function edit(remove) {
+            if (working || options.view().busy)
+                return;
+            const previous = selected;
+            if (remove && (!previous || !browser.confirm('删除命令序列 ' + previous.name + '？')))
+                return;
+            working = true;
+            draw();
+            try {
+                const identity = previous && { id: previous.id, revision: previous.revision };
+                const response = await options.request(endpoint, remove
+                    ? { action: 'sequence-delete', ...identity } : { action: 'sequence-save', ...identity, name, script });
+                presets = presets.filter(item => item.id !== previous?.id);
+                if (response.preset)
+                    presets.push(response.preset);
+                select(response.preset?.id || '');
+                note = remove ? '命令序列已删除' : '命令序列已保存';
+            }
+            catch (error) {
+                loaded = false;
+                note = errorText(error);
+            }
+            finally {
+                working = false;
+                draw();
+            }
+        }
+        async function addFile(file) {
+            uploading = true;
+            try {
+                await options.upload(file, artifact => {
+                    script = (script.trimEnd() ? script.trimEnd() + '\n' : '') + 'download ' + artifact.id;
+                    note = artifact.name + ' · ' + artifact.id;
+                });
+            }
+            finally {
+                uploading = false;
+                draw();
+            }
+        }
+        async function run() {
+            const { board, flow, sequence, busy, supported } = options.view(), target = board?.target_id;
+            if (busy || working || !supported || flow !== 'normal' || !board || !target || !board.target_generation)
+                return;
+            const original = requestFor(target), preset = selected;
+            if (!original) {
+                if (!preset || name !== preset.name || script !== preset.script ||
+                    !browser.confirm(options.port(board) + '\n' + name + '\n\n' + script))
+                    return;
+            }
+            const generation = board.target_generation, id = original || options.requestId();
+            const isCurrent = () => options.current(board, sequence) && board.target_generation === generation;
+            remember(target, id);
+            working = true;
+            note = original ? '正在查询原任务…' : '正在提交命令序列…';
+            draw();
+            try {
+                const { task } = original ? await options.request('/api/task?request_id=' + encodeURIComponent(id) + '&target_id=' + encodeURIComponent(target))
+                    : await options.request(endpoint, { ...options.scope(board), action: 'sequence-run',
+                        id: preset.id, revision: preset.revision, client_id: options.clientId || '', request_id: id });
+                if (!task?.id || task.flash?.operation !== 'fastboot-sequence')
+                    throw new Error('任务响应与原命令序列不匹配');
+                remember(target, '');
+                if (isCurrent()) {
+                    note = '';
+                    options.observe(task, board, sequence);
+                }
+            }
+            catch (error) {
+                const status = error.status;
+                if (original && status === 404)
+                    missing.add(target);
+                if (!original && status && status < 500)
+                    remember(target, '');
+                if (isCurrent())
+                    note = errorText(error) + (requestFor(target) ? ' · 请按原请求查询，避免重复执行。' : '');
+            }
+            finally {
+                working = false;
+                draw();
+            }
+        }
+        host.addEventListener('toggle', () => { if (host.open && !host.hidden)
+            void load(); });
+        return { draw };
+    }
+    return { mountFastbootSequence };
 })(window);
 
 "use strict";
@@ -4205,17 +4419,17 @@ const deckLabFlashImageTransfer = (function (browser) {
                 }
             }
         }
-        async function stageFile(file, view, binding, attempt) {
+        async function stageFile(file, view, binding, attempt, raw = false) {
             const { signal } = attempt.controller;
             signal.throwIfAborted();
             attempt.sealing = false;
             options.repaint();
-            const label = translate('上传镜像文件') + ' · ' + file.name;
+            const label = translate(raw ? '暂存 Fastboot 文件' : '上传镜像文件') + ' · ' + file.name;
             if (current(view))
                 progress(label, 0, file.size);
             let stagedId = '', sealed = false;
             try {
-                const taskId = selectionTask(true);
+                const taskId = raw ? undefined : selectionTask(true);
                 const staging = { ...binding, name: file.name, size: file.size, ...(taskId ? { task_id: taskId } : {}) };
                 const { artifact } = binding.target_id || binding.key
                     ? await request('/api/artifact-create', staging)
@@ -4242,8 +4456,8 @@ const deckLabFlashImageTransfer = (function (browser) {
                 attempt.sealing = true;
                 options.repaint();
                 if (current(view))
-                    progress(translate('正在校验镜像') + ' · ' + file.name, file.size, file.size);
-                const completed = await request('/api/artifact-seal', { ...binding, id: stagedId, prepare_image: view.flow === 'normal' });
+                    progress(translate(raw ? '正在校验文件' : '正在校验镜像') + ' · ' + file.name, file.size, file.size);
+                const completed = await request('/api/artifact-seal', { ...binding, id: stagedId, prepare_image: !raw && view.flow === 'normal' });
                 if (completed.artifact.size !== file.size || !validDigest(completed.artifact.sha256))
                     throw new Error('暂存文件校验失败');
                 sealed = true;
@@ -4326,8 +4540,36 @@ const deckLabFlashImageTransfer = (function (browser) {
             uploadAttempt.controller.abort();
             return true;
         }
+        async function uploadPayload(file, use) {
+            const view = options.view(), board = view.board;
+            if (!board || active || view.busy)
+                return;
+            const bound = { ...view, board };
+            const attempt = { controller: new AbortController(), sealing: false, cleanupFailed: false };
+            uploadAttempt = attempt;
+            setBusy(true);
+            try {
+                if (!file.size || file.size > 1024 ** 3)
+                    throw new Error('请选择大于 0 且不超过 1 GiB 的文件');
+                const artifact = await stageFile(file, bound, {}, attempt, true);
+                if (current(bound)) {
+                    use(artifact);
+                    status('文件已暂存');
+                }
+            }
+            catch (error) {
+                if (current(bound))
+                    status(attempt.controller.signal.aborted ? '已取消上传。' : errorText(error), true);
+            }
+            finally {
+                if (current(bound)) {
+                    uploadAttempt = null;
+                    setBusy(false);
+                }
+            }
+        }
         return {
-            upload, cancelUpload, downloadImage, cancelDownload, resumeDownload, reset,
+            upload, uploadPayload, cancelUpload, downloadImage, cancelDownload, resumeDownload, reset,
             get active() { return active; },
             get retry() { return retry; },
             get downloading() { return running(download); },
@@ -6841,6 +7083,7 @@ const deckLabFlashEvidence = {
     ...deckLabFlashControlledDownload,
     ...deckLabFlashDeviceLaunch,
     ...deckLabFlashEeprom,
+    ...deckLabFastbootSequence,
     ...deckLabFlashFirmwareInputs,
     ...deckLabFlashImageDelete,
     ...deckLabFlashImageInputs,

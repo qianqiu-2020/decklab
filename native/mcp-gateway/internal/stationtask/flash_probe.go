@@ -34,6 +34,9 @@ type flashProbeRequest struct {
 	Stopped      bool             `json:"stopped"`
 	WorkerActive bool             `json:"worker_active"`
 	Reason       string           `json:"reason"`
+	RequestID    string           `json:"request_id,omitempty"`
+	InputDigest  string           `json:"input_digest,omitempty"`
+	Sequence     *flashSequence   `json:"fastboot_sequence,omitempty"`
 }
 
 type flashProbeDetails struct {
@@ -50,6 +53,8 @@ type flashProbeDetails struct {
 	Cleanup    bool                `json:"cleanup_confirmed"`
 	Recovery   bool                `json:"recovery_required"`
 	Recovered  *flashProbeRecovery `json:"recovery_confirmation,omitempty"`
+	Operation  string              `json:"operation,omitempty"`
+	Sequence   *flashSequence      `json:"fastboot_sequence,omitempty"`
 }
 
 type flashProbeRecovery struct {
@@ -68,8 +73,10 @@ type flashProbeHold struct {
 }
 
 type flashProbeReply struct {
-	Changed *bool             `json:"changed,omitempty"`
-	Holds   *[]flashProbeHold `json:"holds,omitempty"`
+	Changed  *bool             `json:"changed,omitempty"`
+	Holds    *[]flashProbeHold `json:"holds,omitempty"`
+	TaskID   *string           `json:"task_id,omitempty"`
+	Replayed *bool             `json:"replayed,omitempty"`
 }
 
 var flashProbeStale = &QueueFailure{409, "flash USB target generation or identity changed"}
@@ -155,7 +162,7 @@ func permitProbeBoard(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 }
 
 func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, now float64) error {
-	_, endpoint, err := probeSelectedTarget(ctx, tx, req)
+	selected, endpoint, err := probeSelectedTarget(ctx, tx, req)
 	if err != nil {
 		return err
 	}
@@ -179,11 +186,21 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 	details := flashProbeDetails{Marker: flashProbeMarker, TargetID: req.TargetID, Generation: req.Generation,
 		Serial: req.Serial, Endpoint: endpoint, Attempt: req.TaskID, Phase: "inspection-pending",
 		Write: "not-started", Verify: "not-started", Boot: "not-requested", Cleanup: true}
+	if req.Sequence != nil {
+		if !selectedSequenceAttachment(selected.Document) {
+			return flashProbeStale
+		}
+		details.Operation, details.Sequence = "fastboot-sequence", req.Sequence
+	}
 	encoded, err := json.Marshal(details)
 	if err != nil {
 		return err
 	}
 	digest := sha256.Sum256(encoded)
+	requestID, inputDigest := "inspect-"+req.TaskID, hex.EncodeToString(digest[:])
+	if req.Sequence != nil {
+		requestID, inputDigest = req.RequestID, req.InputDigest
+	}
 	for _, statement := range []struct {
 		query string
 		args  []any
@@ -191,7 +208,7 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 		{`INSERT INTO tasks VALUES(?,'flash-inspect',?,?,'running','{"phase":"inspection-pending"}',
 			'{"_task_outcome":"not-issued","cleanup_confirmed":true}','',?,?,0)`, []any{req.TaskID, req.Actor, req.ClientID, now, now}},
 		{"INSERT INTO task_flash_targets VALUES(?,?,?)", []any{req.TaskID, req.TargetID, req.Generation}},
-		{"INSERT INTO flash_requests VALUES(?,?,?,?)", []any{req.Actor, "inspect-" + req.TaskID, hex.EncodeToString(digest[:]), req.TaskID}},
+		{"INSERT INTO flash_requests VALUES(?,?,?,?)", []any{req.Actor, requestID, inputDigest, req.TaskID}},
 		{"INSERT INTO flash_details VALUES(?,?,0)", []any{req.TaskID, string(encoded)}},
 	} {
 		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
@@ -208,6 +225,9 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 			resource, req.TaskID, now); err != nil {
 			return err
 		}
+	}
+	if req.Sequence != nil {
+		return claimFlashSequenceSources(ctx, tx, req.TaskID, req.Sequence.Sources, now)
 	}
 	return nil
 }
@@ -279,6 +299,9 @@ func issueFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d f
 		return &QueueFailure{409, "task cancelled"}
 	}
 	d.Phase, d.Cleanup = "inspection-issued", false
+	if d.Sequence != nil {
+		d.Write = "unknown"
+	}
 	if err := saveFlashProbeDetails(ctx, tx, req.TaskID, d); err != nil {
 		return err
 	}
@@ -314,6 +337,11 @@ func terminalFlashProbe(ctx context.Context, tx *sql.Tx, id string, d flashProbe
 		result=json_object('_task_outcome',?) WHERE id=?`,
 		state, now, detail, d.Phase, outcome, id); err != nil {
 		return err
+	}
+	if d.Sequence != nil && cleanup {
+		if err := releaseFlashPreviewClaims(ctx, tx, id, now); err != nil {
+			return err
+		}
 	}
 	return finishBoardHolds(ctx, tx, id, now, cleanup)
 }
@@ -453,10 +481,19 @@ func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d
 	if err == nil && released != int64(len(flashProbeResources(d))) {
 		return flashProbeHeld
 	}
+	if err == nil && d.Sequence != nil {
+		return releaseFlashPreviewClaims(ctx, tx, req.TaskID, now)
+	}
 	return err
 }
 
 func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest) (flashProbeReply, error) {
+	if req.Action == "sequence-match" {
+		return boardTransaction(ctx, db, func(tx *sql.Tx) (flashProbeReply, error) {
+			id, err := matchFlashSequence(ctx, tx, req)
+			return flashProbeReply{TaskID: id}, err
+		})
+	}
 	if !taskReceiptID.MatchString(req.TargetID) {
 		return flashProbeReply{}, flashProbeStale
 	}
@@ -490,6 +527,18 @@ func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest)
 		changed := true
 		reply := flashProbeReply{Changed: &changed}
 		if req.Action == "accept" {
+			if req.Sequence != nil {
+				if !req.Sequence.valid() {
+					return flashProbeReply{}, invalidFlashSequence
+				}
+				id, err := matchFlashSequence(ctx, tx, req)
+				if err != nil || id != nil {
+					replayed := id != nil
+					return flashProbeReply{TaskID: id, Replayed: &replayed}, err
+				}
+				replayed := false
+				return flashProbeReply{TaskID: &req.TaskID, Replayed: &replayed}, acceptFlashProbe(ctx, tx, req, now)
+			}
 			return reply, acceptFlashProbe(ctx, tx, req, now)
 		}
 		d, state, actor, err := probeTaskState(ctx, tx, req.TaskID)
@@ -509,7 +558,15 @@ func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest)
 		case "issue":
 			return reply, issueFlashProbe(ctx, tx, req, d, now)
 		case "finish":
+			if d.Sequence != nil {
+				return reply, finishFlashSequence(ctx, tx, req, d, now)
+			}
 			return reply, finishFlashProbe(ctx, tx, req, d, now)
+		case "sequence-event":
+			if d.Sequence == nil || d.Phase != "inspection-issued" || len(req.Document) > 8192 || !safeFlashExecuteValue(req.Document) {
+				return flashProbeReply{}, invalidFlashSequence
+			}
+			return reply, appendFlashPrepareEvent(ctx, tx, req.TaskID, req.Document, now)
 		default:
 			return flashProbeReply{}, &QueueFailure{400, "invalid USB capability probe request"}
 		}

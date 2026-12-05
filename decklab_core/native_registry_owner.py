@@ -82,12 +82,14 @@ _FLASH_OBSERVATION_ERRORS = {
     503: ('USB flash target read timed out',),
 }
 _FLASH_PROBE_ERRORS = {
-    400: ('invalid USB capability probe request', 'invalid USB capability record'),
-    403: ('only a human operator can confirm flash recovery', 'unidentified USB targets require the web owner'),
+    400: ('invalid USB capability probe request', 'invalid USB capability record', 'invalid custom Fastboot sequence'),
+    403: ('only a human operator can confirm flash recovery', 'unidentified USB targets require the web owner',
+          'custom Fastboot requires the web owner'),
     404: ('flash board is not registered',),
     409: ('flash USB target generation or identity changed',
           'conflicting USB board identity; resolve the duplicate before probing',
           'task has no native USB capability probe', 'task has no USB capability probe recovery',
+          'Fastboot download file changed or is occupied',
           'confirm that the original flashing process has stopped and provide a reason'),
     423: ('board or flash endpoint is reserved by another operation', *_BOARD_DENIALS),
 }
@@ -670,7 +672,13 @@ class NativeRegistryOwner:
                     self._abort()
                 elif operation == 'flash-probe' and mutates:
                     probe = reply.get('flash_probe')
-                    if not isinstance(probe, dict) or probe.keys() != {'changed'} or probe['changed'] is not True:
+                    if params.get('action') == 'accept' and 'fastboot_sequence' in params:
+                        if (not isinstance(probe, dict) or probe.keys() != {'task_id', 'replayed'}
+                                or not isinstance(probe['task_id'], str) or not TASK_ID.fullmatch(probe['task_id'])
+                                or type(probe['replayed']) is not bool
+                                or not probe['replayed'] and probe['task_id'] != params['task_id']):
+                            self._abort()
+                    elif not isinstance(probe, dict) or probe.keys() != {'changed'} or probe['changed'] is not True:
                         self._abort()
                 elif operation == 'flash-prepare' and not self._flash_prepare_ack(reply, params['action']):
                     self._abort()
@@ -997,7 +1005,17 @@ class NativeRegistryOwner:
 
     def flash_probe(self, action, **params):
         self._require_board_runtime()
-        reply = self._call('flash-probe', dict(params, action=action), mutates=action != 'holds').get('flash_probe')
+        mutates = action not in ('holds', 'sequence-match')
+        reply = self._call('flash-probe', dict(params, action=action), mutates=mutates).get('flash_probe')
+        if action == 'accept' and 'fastboot_sequence' in params:
+            return reply
+        if action == 'sequence-match':
+            if isinstance(reply, dict) and not reply:
+                return None
+            task_id = reply.get('task_id') if isinstance(reply, dict) else None
+            if isinstance(task_id, str) and TASK_ID.fullmatch(task_id):
+                return task_id
+            raise _unavailable()
         if action != 'holds':
             return
         holds = reply.get('holds') if isinstance(reply, dict) else None

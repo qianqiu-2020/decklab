@@ -313,6 +313,15 @@ const deckLabFlashing = (function (browser) {
                 }
             }
         });
+        var sequences = global.DeckLabFlashEvidence.mountFastbootSequence({
+            host: $('fl-fastboot-sequence'), request: client.request, current: same, observe: observe,
+            scope: scope, port: targetView.portLabel, requestId: id, clientId: options.clientId,
+            upload: imageTransfer.uploadPayload, cancelUpload: imageTransfer.cancelUpload,
+            view: function () {
+                return { board, flow, sequence, busy: busy || !!task && ['queued', 'running'].includes(task.state),
+                    supported: (capabilities?.custom_fastboot_sequence ?? board?.custom_fastboot_sequence) === true };
+            },
+        });
         var writeConfirmation = global.DeckLabFlashEvidence.createWriteConfirmation({
             request: client.request, scope: scope, current: same, operationReference: operationReference, requestId: id,
             status: status, observe: observe, inspectSource: inspectSource,
@@ -766,7 +775,7 @@ const deckLabFlashing = (function (browser) {
             return current.result?.stream_preparation
                 || (details.operation !== 'nor-workspace' && (details.prepared_plan || details.plan)) || writeOptions;
         }
-        function updateControls() { workspaceControls.update(); }
+        function updateControls() { workspaceControls.update(); sequences?.draw(); }
         function awaitingSelection(current) { return workspaceControls.awaitingSelection(current); }
         function fastPreparationBlocks(current) { return workspaceControls.fastPreparationBlocks(flow, current); }
         function norContext() { return workspaceControls.norContext(task, capabilities); }
