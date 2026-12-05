@@ -176,6 +176,26 @@ class FleetNodeTests(unittest.TestCase):
         self.assertEqual(stale.exception.status, 409)
         self.assertFalse(self.node.snapshot()['share_all'])
 
+    def test_sync_acknowledges_the_revision_sent_before_a_concurrent_edit(self):
+        self.register()
+        received = []
+
+        def sync_transport(url, route, token, payload):
+            received.append(payload['paused'])
+            if len(received) == 1:
+                self.node.configure(paused=True, share_all=False, shared_serials=[self.sn], revision=2)
+            return {'commands': []}
+
+        self.node.transport = sync_transport
+        self.node.sync()
+        pending = self.node.snapshot()
+        self.assertEqual(pending['revision'], 3)
+        self.assertEqual(pending['synced_revision'], 2)
+        self.assertTrue(pending['paused'])
+        self.node.sync()
+        self.assertEqual(self.node.snapshot()['synced_revision'], 3)
+        self.assertEqual(received, [False, True])
+
     def test_unverified_and_duplicate_serials_stay_private(self):
         self.register()
         self.rows.append({**self.rows[0], 'serial': 'SECRET'})

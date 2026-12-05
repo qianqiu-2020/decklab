@@ -60,6 +60,7 @@ class FleetNode:
         self._stop, self._wake = threading.Event(), threading.Event()
         self._thread = None
         self._last_sync, self._error = 0, ''
+        self._synced_revision = None
         self._db = None
         self._deployment_error = ''
         try:
@@ -126,7 +127,8 @@ class FleetNode:
     def snapshot(self):
         with self._lock:
             cfg = self._config()
-            return {**{k: cfg[k] for k in DEFAULT}, 'last_sync': self._last_sync, 'error': self._deployment_error or self._error}
+            return {**{k: cfg[k] for k in DEFAULT}, 'last_sync': self._last_sync,
+                    'synced_revision': self._synced_revision, 'error': self._deployment_error or self._error}
 
     def enroll(self, center_url, registration_code, name):
         url = center_origin(center_url)
@@ -207,6 +209,7 @@ class FleetNode:
                 self._db.execute('UPDATE commands SET pending=0 WHERE pending=1')
                 self._db.execute('UPDATE settings SET data=? WHERE id=1', (json.dumps(fresh),))
                 self._last_sync, self._error = 0, ''
+                self._synced_revision = None
         self._wake.set()
         return self.snapshot()
 
@@ -269,6 +272,7 @@ class FleetNode:
                 self._db.execute("""UPDATE commands SET receipt=json_set(receipt,'$.result',json('{"expired":true}')),
                     acknowledged=0 WHERE pending=0 AND acknowledged>0 AND acknowledged<=?""", (now - 900,))
                 self._last_sync, self._error = time.time(), ''
+                self._synced_revision = cfg['revision']
             if commands and not self._stop.is_set():
                 return executor.process(commands[0], self._config_locked) is not None
             return False

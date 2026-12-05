@@ -887,6 +887,114 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.send.assert_not_called()
             fixture.probe.assert_not_called()
 
+    def test_fleet_owner_tools_share_web_state_and_center_allocations(self):
+        from http.client import HTTPConnection
+        from decklab_core.fleet_node import FleetNode
+        from decklab_core.models import Board
+        from decklab_fleet.store import FleetStore
+        from tools.fleet_ci_acceptance import until
+        from tools.test_fleet_station import center
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base), ExitStack() as cleanup:
+            cleanup.enter_context(mock.patch('decklab_core.fleet_node.deployment_center', return_value=('', None)))
+            device = fixture.device
+            serial = 'FLEET-MCP-FIXTURE'
+            record = fixture.manager.store.bind({'serial': serial, 'identity_status': 'confirmed',
+                                                 'serial_source': 'device-tree'}, device.by_path, device.dev)
+            board = Board(record)
+            fixture.manager.boards[serial] = board
+            board.attach(device)
+            device.probe_info = dict(record['info'])
+            device.history_loaded = True
+            path = Path(base) / 'fleet-center.sqlite3'
+            registry = FleetStore(path)
+            project_token = registry.project_token('fixture-team')
+            invite = registry.invite('fixture-team', 'personal')
+            port = cleanup.enter_context(center(path))
+            collector_address = fixture.control.RequestHandlerClass.collector_socket
+            local = FleetNode(Path(base) / 'station',
+                             lambda timeout: HTTPConnection(*collector_address, timeout=timeout), interval=.05)
+            cleanup.callback(local.close)
+            fixture.control.fleet_node = local
+            grant, _ = fixture.grant_store.issue('all')
+
+            def web(payload=None):
+                status, result = api_request(fixture.url, '/api/fleet-node', fixture.owner_token,
+                                             payload=payload, headers={'Origin': fixture.url})
+                self.assertEqual(status, 200, result)
+                return result
+
+            def call(tool_name, token=fixture.owner_token, **kwargs):
+                return rpc(token, 'tools/call', {'name': tool_name, 'arguments': kwargs})
+
+            def tool(tool_name, **kwargs):
+                result = call(tool_name, **kwargs)['result']
+                self.assertNotIn(invite, json.dumps(result))
+                self.assertNotIn('token', result.get('structuredContent', {}))
+                return result['structuredContent']
+
+            def sync(revision):
+                return until(lambda: tool('get_fleet_station'), lambda state: state['synced_revision'] == revision,
+                             'sharing revision acknowledged by the center', 6, .05)
+
+            def state(aid):
+                return registry.allocation(project_token, aid)['allocation']['state']
+
+            def release(aid):
+                registry.command(project_token, aid, {'request_id': 'release-' + aid, 'kind': 'release', 'args': {}})
+                until(lambda: state(aid), lambda value: value == 'released', 'original allocation released', 6, .05)
+
+            self.assertEqual(tool('get_fleet_station'), web())
+            details = {'center_url': f'http://127.0.0.1:{port}', 'name': 'Fixture workstation',
+                       'registration_code': invite}
+            self.assertIn('error', call('enroll_fleet_station', token=grant, **details))
+            self.assertIn('error', call('get_fleet_station', token=grant))
+            self.assertFalse(web()['enrolled'])
+            enrolled = tool('enroll_fleet_station', **details)
+            self.assertEqual(sync(enrolled['revision'])['node_id'], web()['node_id'])
+            self.assertEqual(registry.resources(project_token)['resources'], [])
+
+            sharing = {'paused': False, 'share_all': False, 'shared_serials': [serial]}
+            self.assertIn('error', call('configure_fleet_sharing', token=grant,
+                                        revision=enrolled['revision'], **sharing))
+            selected = tool('configure_fleet_sharing', revision=enrolled['revision'], **sharing)
+            self.assertEqual(sync(selected['revision'])['shared_serials'], web()['shared_serials'])
+            resource, = registry.resources(project_token)['resources']
+            self.assertEqual(resource['serial'], serial)
+            self.assertTrue(resource['available'])
+            first = registry.allocate(project_token, {'request_id': 'initial-ci-case', 'capabilities': ['serial']})['allocation']['id']
+            until(lambda: state(first), lambda value: value == 'active', 'first allocation active', 6, .05)
+
+            paused = web({'action': 'configure', **sharing, 'revision': selected['revision'], 'paused': True})
+            self.assertTrue(sync(paused['revision'])['paused'])
+            self.assertEqual(state(first), 'active')
+            stale = call('configure_fleet_sharing', revision=selected['revision'], **sharing)['result']
+            self.assertTrue(stale['isError'])
+            self.assertIn('409', json.dumps(stale))
+            refused = call('unenroll_fleet_station', revision=paused['revision'])['result']
+            self.assertTrue(refused['isError'])
+            self.assertIn('409', json.dumps(refused))
+            self.assertEqual(state(first), 'active')
+            queued = registry.allocate(project_token, {'request_id': 'after-pause', 'capabilities': ['serial']})['allocation']
+            self.assertEqual(queued['state'], 'queued')
+            release(first)
+            self.assertEqual(state(queued['id']), 'queued')
+
+            resumed = tool('configure_fleet_sharing', revision=paused['revision'], **sharing)
+            self.assertFalse(sync(resumed['revision'])['paused'])
+            until(lambda: state(queued['id']), lambda value: value == 'active', 'allocation resumed', 6, .05)
+            release(queued['id'])
+            self.assertIn('error', call('unenroll_fleet_station', token=grant, revision=resumed['revision']))
+            left = tool('unenroll_fleet_station', revision=resumed['revision'])
+            self.assertEqual(left, web())
+            self.assertFalse(left['enrolled'])
+            retired, = registry.nodes(project_token)['nodes']
+            self.assertEqual(retired['id'], enrolled['node_id'])
+            self.assertTrue(retired['revoked'])
+            self.assertEqual(registry.resources(project_token)['resources'], [])
+            fixture.send.assert_not_called()
+            fixture.probe.assert_not_called()
+
     def test_desktop_configuration_shares_web_discovery_revision_and_active_session_checks(self):
         from test_desktop_setup import SetupTests
 

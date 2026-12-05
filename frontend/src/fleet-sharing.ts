@@ -1,4 +1,4 @@
-// The workstation owns the enrollment secret. Only this local form sends it.
+// The workstation owns the enrollment secret. The form only collects the invite.
 (function (global: Window) {
   'use strict';
   const {h, render, Component, Fragment, createRef} = global.preact;
@@ -12,6 +12,7 @@
     shared_serials: string[];
     revision: number;
     last_sync: number;
+    synced_revision?: number | null;
     error: string;
   }
 
@@ -117,13 +118,18 @@
     onBoard: (serial: string, checked: boolean) => void;
   }
 
+  function awaitingSync(station: Station) {
+    return station.enrolled && station.synced_revision !== undefined && station.synced_revision !== station.revision;
+  }
+
   function SharingPolicy({station, devices, inventoryError, paused, shareAll, selected, onPause, onAll, onBoard}: PolicyProps) {
     const synced = station.last_sync ? new Date(station.last_sync * 1000) : null;
+    const pending = awaitingSync(station);
     return h(Fragment, null,
       h('div', {class: 'fleet-station'},
         h('strong', {'data-i18n-ignore': ''}, station.name), h('span', {'data-i18n-ignore': ''}, station.center_url),
-        h('p', null, h('span', null, synced ? '最近同步' : '等待首次同步'),
-          synced && h('time', {dateTime: synced.toISOString()}, synced.toLocaleString(document.documentElement.lang)))),
+        h('p', null, h('span', null, pending ? '等待中心确认共享设置' : synced ? '最近同步' : '等待首次同步'),
+          !pending && synced && h('time', {dateTime: synced.toISOString()}, synced.toLocaleString(document.documentElement.lang)))),
       h(Choice, {label: '暂停接收新申请', checked: paused, onChange: onPause}),
       h(Choice, {label: '共享全部设备（包含以后新增的设备）', checked: shareAll, onChange: onAll}),
       h('fieldset', {disabled: shareAll}, h('legend', null, '选择共享设备'),
@@ -148,9 +154,37 @@
     };
     private form = createRef<HTMLFormElement>();
     private pending: AbortController | null = null;
+    private syncRead: AbortController | null = null;
+    private syncTimer: number | undefined;
 
     componentDidMount() { this.update(); }
-    componentWillUnmount() { this.pending?.abort(); }
+    componentWillUnmount() {
+      this.pending?.abort();
+      this.stopSyncRead();
+    }
+
+    private stopSyncRead() {
+      global.clearTimeout(this.syncTimer);
+      this.syncRead?.abort();
+      this.syncRead = null;
+    }
+
+    private watchSync(station: Station) {
+      if (!awaitingSync(station)) return;
+      const reader = this.syncRead = new AbortController();
+      const deadline = Date.now() + 15000;
+      const refresh = async () => {
+        try {
+          const updated = await stationRequest(undefined, reader.signal);
+          if (reader.signal.aborted || updated.revision !== station.revision) return;
+          // Update the receipt without replacing the form or the owner's draft.
+          this.setState({station: updated});
+          if (!awaitingSync(updated)) return;
+        } catch (_) { /* The existing Refresh action can also recover a lost status read. */ }
+        if (!reader.signal.aborted && Date.now() < deadline) this.syncTimer = global.setTimeout(refresh, 600);
+      };
+      this.syncTimer = global.setTimeout(refresh, 400);
+    }
 
     payload(): EnrollRequest | ConfigureRequest | undefined {
       const {station, shareAll, paused, selected} = this.state;
@@ -181,6 +215,7 @@
 
     async update(payload?: StationRequest) {
       if (this.pending) return;
+      this.stopSyncRead();
       const reading = new AbortController();
       this.pending = reading;
       const [starting, finished] = payload ? requestMessages[payload.action] : ['正在读取共享设置…', ''];
@@ -194,6 +229,7 @@
         this.setState(({version}) => ({station, ...inventory, version: version + 1,
           paused: station.paused, shareAll: station.share_all, selected: new Set(station.shared_serials),
           message: finished}));
+        this.watchSync(station);
       } catch (error) {
         if (!reading.signal.aborted) this.setState({message: error instanceof Error ? error.message : String(error)});
       } finally {

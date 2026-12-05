@@ -1,3 +1,4 @@
+import base64
 import json
 import tempfile
 import threading
@@ -88,3 +89,18 @@ class FleetWebTests(unittest.TestCase):
             change.assert_not_called()
             self.assertEqual(self.request(config, Origin=self.origin, Authorization='Bearer ' + handler.auth_token)[0], 200)
             change.assert_called_once()
+
+    def test_write_without_origin_requires_explicit_owner_bearer(self):
+        handler = self.server.RequestHandlerClass
+        handler.auth_token = 'workspace-owner-fixture'
+        basic = base64.b64encode(('decklab:' + handler.auth_token).encode()).decode()
+        bearer = {'Authorization': 'Bearer ' + handler.auth_token}
+        config = {'action': 'configure', 'revision': 1, 'share_all': True, 'paused': False, 'shared_serials': []}
+        with patch.object(self.server.fleet_node, 'configure', return_value={'revision': 2}) as change:
+            self.assertEqual(self.request(config, Authorization='Basic ' + basic)[0], 403)
+            self.assertEqual(self.request(config, Origin='http://different.example.test', **bearer)[0], 403)
+            self.assertEqual(self.request(config, **{'Sec-Fetch-Site': 'cross-site', **bearer})[0], 403)
+            self.assertEqual(self.request({**config, 'actor': 'agent'}, **bearer)[0], 400)
+            change.assert_not_called()
+            self.assertEqual(self.request({**config, 'actor': 'web'}, **bearer), (200, {'revision': 2}))
+            change.assert_called_once_with(revision=1, share_all=True, paused=False, shared_serials=[])

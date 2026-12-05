@@ -148,6 +148,9 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
 2. 工位主人打开「系统配置 → 资源共享」，输入中心地址、工位名称和一次性注册码。
    在注册成功后的清单中勾选板卡，或者为专用机房选择「共享全部设备」。暂停接收新申请后，
    原分配继续执行。已核实的设备身份、当前连接和可执行的操作由本站上报。
+   工位主人也可以连接工位的 HTTPS MCP，调用 `enroll_fleet_station` 注册，并用
+   `configure_fleet_sharing` 保存共享板卡和暂停状态。先用 `get_fleet_station` 读取当前
+   `revision`。保存后等到 `synced_revision` 与新版本一致，再通过中心查看实际可分配的设备。
 3. 管理员用 `python3 -m decklab_fleet --db "$db" project-token team` 签发同一项目的凭据。
    将凭据保存在 CI 的密钥配置或 MCP 客户端凭据栏。远程 Agent 连接
    `https://fleet.example.test/mcp`，通过 `list_resources` 读取实际板型和能力。
@@ -190,6 +193,7 @@ CI 读取任务状态或终端输出时，采集器短暂不可用只会结束�
 停止调度它，并删除该工位的共享清单。工位保留已存的任务、日志和操作回执，重新接入需要
 新的注册码。系统沿用该工位已有的节点凭据请求中心的 `POST /api/fleet/unenroll`，并核对
 回执中的原节点编号后才清除本地登记。中心未部署此接口或暂时无法确认时，本地登记继续保留。
+工位 MCP 的 `unenroll_fleet_station` 使用相同的结清和确认流程，参数为观察到的 `revision`。
 
 `python3 tools/test_fleet_station.py` 使用临时中心和模拟工位检查共享选择、并发占用、
 终端读取以及中心重启后的原任务回查。它不会打开真实板卡的串口或 USB。

@@ -11,6 +11,7 @@
     '暂无可选择的设备':'No devices available', '保存共享设置':'Save sharing settings', '注册工位':'Register station',
     '共享设置已保存':'Sharing settings saved', '工位已注册':'Station registered', '无法读取资源共享设置':'Could not read resource sharing settings',
     '最近同步':'Last synced', '等待首次同步':'Waiting for first sync', '正在读取共享设置…':'Loading sharing settings…',
+    '等待中心确认共享设置':'Waiting for the center to confirm sharing settings',
     '正在保存共享设置…':'Saving sharing settings…', '正在注册工位…':'Registering station…',
     '退出中心':'Leave center', '正在退出中心…':'Leaving center…', '已退出中心':'Center registration removed',
     '退出后需要新注册码才能重新接入。是否继续？':'You will need a new invitation to register again. Continue?',

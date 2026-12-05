@@ -35,7 +35,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
                          'get_device_preferences', 'change_device_preferences',
                          'discover_desktop_endpoint', 'configure_desktop', 'prepare_cached_image',
-                         'select_image_partition_table'})
+                         'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
+                         'configure_fleet_sharing', 'unenroll_fleet_station'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -1035,6 +1036,12 @@ class Adapter:
     def device_preferences(self, token=None):
         return self.client(token).request('/api/device-preferences')
 
+    def fleet_station(self, token=None):
+        return self.client(token).request('/api/fleet-node')
+
+    def update_fleet_station(self, action, token=None, **fields):
+        return self.client(token).request('/api/fleet-node', payload={'action': action, **fields})
+
     def change_device_preferences(self, action, revision, configuration, token=None):
         if action not in ('preview', 'save'):
             raise ClientError('Choose preview or save for device preferences')
@@ -1695,6 +1702,30 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Preview or save a patch from get_device_preferences. Provide version=1, boards keyed by serial and ports keyed by attachment. The revision also covers the observed connections. Omitted entries are preserved."""
         return owner_call(ctx, adapter.change_device_preferences, action=action,
                           revision=revision, configuration=configuration)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_fleet_station(ctx: Context) -> dict[str, Any]:
+        """Read this workstation's resource-center registration and sharing settings. Use revision for edits. synced_revision is the last settings revision acknowledged by the center."""
+        return owner_call(ctx, adapter.fleet_station)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def enroll_fleet_station(center_url: str, name: str, registration_code: str,
+                             ctx: Context) -> dict[str, Any]:
+        """Enroll this workstation with the selected center and its one-time registration code. New enrollments start without shared devices. If the response is lost, inspect this station first. Use the same invitation and name to reconcile a pending enrollment."""
+        return owner_call(ctx, adapter.update_fleet_station, action='enroll', center_url=center_url,
+                          name=name, registration_code=registration_code)
+
+    @server.tool(annotations=write, structured_output=True)
+    def configure_fleet_sharing(revision: int, paused: bool, share_all: bool, shared_serials: list[str],
+                               ctx: Context) -> dict[str, Any]:
+        """Replace this workstation's sharing settings using the observed revision. Use confirmed serials from list_devices. share_all includes future devices. paused stops new assignments and lets current assignments continue. Check get_fleet_station until synced_revision matches the saved revision."""
+        return owner_call(ctx, adapter.update_fleet_station, action='configure', revision=revision,
+                          paused=paused, share_all=share_all, shared_serials=shared_serials)
+
+    @server.tool(annotations=write, structured_output=True)
+    def unenroll_fleet_station(revision: int, ctx: Context) -> dict[str, Any]:
+        """Retire this workstation's registration after its allocations and commands are settled. The center must confirm retirement. A new invitation is needed to re-enroll."""
+        return owner_call(ctx, adapter.update_fleet_station, action='unenroll', revision=revision)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_control_slots(ctx: Context, serial: str = '') -> dict[str, Any]:

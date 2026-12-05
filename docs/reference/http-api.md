@@ -8,12 +8,16 @@ options. API version and optional features come from `GET /api/capabilities`.
 
 ## Workstation sharing and the optional resource center
 
-On a workstation, `GET /api/fleet-node` shows registration and the local sharing
-selection to its administrator. A same-origin JSON `POST /api/fleet-node`
-enrolls the station with a one-time code or saves a new selection against the
-observed revision. With `action: "unenroll"` and the observed `revision`, the
-station retires its registration and clears local sharing only after the center
-confirms. Registration credentials are never returned.
+On a workstation, `GET /api/fleet-node` shows registration and sharing settings
+to its administrator. A JSON `POST /api/fleet-node` enrolls the station with
+a one-time code or saves a new selection against the observed revision.
+Browser requests require the workstation's same origin. An explicit owner
+Bearer can also submit a request without an `Origin` over HTTPS or direct
+loopback. Cross-site requests are rejected. After saving, `synced_revision`
+reports the last revision this Web process sent and the center acknowledged.
+With `action: "unenroll"` and the observed `revision`, the station retires its
+registration and clears local sharing after the center confirms. Responses
+omit registration credentials.
 
 The separate center accepts `POST /api/fleet/enroll`, `POST /api/fleet/sync` and
 `POST /api/fleet/unenroll` from stations. To retire, send `{"node_id": "…"}` with

@@ -29,17 +29,24 @@ def fleet_settings(handler, write=False):
                  and (handler._direct_loopback_origin() or handler._tailscale_owner_authorized()))
     if not owner:
         return handler._json(403, {'error': '请从工位本机或已认证的 HTTPS 管理页面设置资源共享'})
+    bearer_owner = bool(authorization and authorization.startswith('Bearer '))
     node = getattr(handler.server, 'fleet_node', None)
     if node is None:
         return handler._json(503, {'error': '此节点未运行工位注册服务'})
     if not write:
         return handler._json(200, node.snapshot())
-    if handler.headers.get('Origin', '').lower() != scheme + '://' + handler.headers.get('Host', '').lower():
+    origins = handler.headers.get_all('Origin', [])
+    expected_origin = scheme + '://' + handler.headers.get('Host', '').lower()
+    same_origin = len(origins) == 1 and origins[0].lower() == expected_origin
+    explicit_client = not origins and bearer_owner
+    if handler.headers.get('Sec-Fetch-Site') == 'cross-site' or not (same_origin or explicit_client):
         return handler._json(403, {'error': '请从当前工位页面提交共享设置'})
     if handler.headers.get_content_type() != 'application/json':
         return handler._json(415, {'error': '需要 JSON 请求'})
     try:
         body = handler._small_json_body(65536)
+        if bearer_owner and body.get('actor') == 'web':
+            del body['actor']
         action = body.pop('action', None)
         if action == 'enroll' and set(body) == {'center_url', 'registration_code', 'name'}:
             state = node.enroll(**body)
