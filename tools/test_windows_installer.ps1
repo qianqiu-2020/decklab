@@ -21,6 +21,58 @@ function Run-Setup([string[]]$Options) {
     if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
 }
 
+function Test-RunningUpgrade {
+    $hostExe = Join-Path $target 'decklab.exe'
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try { $port = $listener.LocalEndpoint.Port }
+    finally { $listener.Stop() }
+    function Get-RunningHost([int]$PreviousPid) {
+        for ($i = 0; $i -lt 60; $i++) {
+            $health = $null
+            try { $health = Invoke-RestMethod "http://127.0.0.1:$port/healthz" -TimeoutSec 1 } catch {}
+            if ($health.version -eq $version -and $health.pid -gt 0 -and $health.pid -ne $PreviousPid) {
+                $running = Get-CimInstance Win32_Process -Filter "ProcessId=$($health.pid)"
+                if ($running.ExecutablePath -eq $hostExe -and $running.CommandLine -match '(?:^|\s)--no-browser(?:\s|$)') {
+                    return $running
+                }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        throw "DeckLab did not start with its previous port and browser option on port $port."
+    }
+
+    $hostProcess = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
+        -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
+    try {
+        $before = Get-RunningHost 0
+        if ($before.ProcessId -ne $hostProcess.Id) { throw 'The running installation was not the test host.' }
+        $log = Join-Path $target 'data\running-upgrade.log'
+        $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DECKLABUPDATE=1',
+            '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
+        # Only wait for Setup. Its restarted DeckLab process must stay running.
+        $installer = Start-Process -FilePath $setup -ArgumentList $options -PassThru
+        if (!$installer.WaitForExit(90000)) {
+            Stop-Process -InputObject $installer -ErrorAction SilentlyContinue
+            throw 'Automatic upgrade did not finish.'
+        }
+        if ($installer.ExitCode -ne 0) {
+            Get-Content -LiteralPath $log -Tail 20 | Write-Host
+            throw "Automatic upgrade failed: $($installer.ExitCode)"
+        }
+        $after = Get-RunningHost $before.ProcessId
+        if (!$hostProcess.HasExited) { throw 'The previous DeckLab host is still running.' }
+        if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'logs and configuration must survive') {
+            throw 'Automatic upgrade changed the runtime data.'
+        }
+        Write-Host "Automatic upgrade restarted PID $($before.ProcessId) as $($after.ProcessId) on port $port with --no-browser and retained runtime data."
+    } finally {
+        Get-CimInstance Win32_Process -Filter "Name='decklab.exe' OR Name='decklab-mcp-gateway.exe'" |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($target + '\', [StringComparison]::OrdinalIgnoreCase) } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+    }
+}
+
 $bundle = Join-Path $root 'dist\decklab'
 $driverScript = Join-Path $bundle 'Install-decklab-USB-Driver.ps1'
 $driverAvailable = $false
@@ -176,6 +228,7 @@ try {
         & $python (Join-Path $root 'tools\build_web_assets.py') --platform windows --installation $target --version $version --output $archive --include-runtime
         if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows Web component build failed.' }
     }
+    if (!$Station) { Test-RunningUpgrade }
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw 'Uninstall failed.' }
     if (-not (Test-Path -LiteralPath $sentinel)) { throw 'Uninstall removed user data.' }
