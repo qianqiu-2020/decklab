@@ -1163,7 +1163,8 @@ var DeckLabDesktopConnection;
             opening = version;
             syncBusy();
             try {
-                const reply = await request('/api/desktop/' + route, scope(view));
+                const payload = route === 'quick-open' ? { ...scope(view), connection_id: view.connectionId } : scope(view);
+                const reply = await request('/api/desktop/' + route, payload);
                 if (!options.current(view, version))
                     return;
                 if (reply.manual)
@@ -1354,3 +1355,54 @@ var DeckLabDesktopObservation;
     }
     DeckLabDesktopObservation.mount = mount;
 })(DeckLabDesktopObservation || (DeckLabDesktopObservation = {}));
+
+"use strict";
+var DeckLabDesktopSetupProgress;
+(function (DeckLabDesktopSetupProgress) {
+    function isInitialSetup(stage) {
+        return stage === 'initial' || stage === 'finishing';
+    }
+    DeckLabDesktopSetupProgress.isInitialSetup = isInitialSetup;
+    function create(options) {
+        let active;
+        let timer;
+        function stop() {
+            clearTimeout(timer);
+            timer = undefined;
+            active?.abort();
+            active = undefined;
+        }
+        function watch(session, current) {
+            stop();
+            const controller = new AbortController();
+            active = controller;
+            const stillWatching = () => active === controller && current();
+            async function check() {
+                if (!stillWatching())
+                    return;
+                if (options.visible()) {
+                    try {
+                        const reply = await options.request('/api/desktop/login-stage', session, { signal: controller.signal });
+                        if (!stillWatching())
+                            return;
+                        if (reply.login_stage === 'login' && options.visible()) {
+                            stop();
+                            options.onReady();
+                            return;
+                        }
+                        if (reply.login_stage === 'finishing')
+                            options.onFinishing();
+                    }
+                    catch (_) {
+                        // USB can be unavailable while the desktop stream still works.
+                    }
+                }
+                if (stillWatching())
+                    timer = setTimeout(check, options.interval);
+            }
+            timer = setTimeout(check, options.interval);
+        }
+        return { watch, stop };
+    }
+    DeckLabDesktopSetupProgress.create = create;
+})(DeckLabDesktopSetupProgress || (DeckLabDesktopSetupProgress = {}));

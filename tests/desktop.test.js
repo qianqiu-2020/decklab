@@ -104,7 +104,9 @@ function fixture(configuration = {}) {
     }
     else if (url === '/api/desktop/close' && configuration.closeFailure)
       return {ok:false,status:configuration.closeFailure,json:async()=>({error:'desktop session not found'})};
-    else if (url === '/api/desktop/login-stage') data = {login_stage:configuration.liveStage || 'initial'};
+    else if (url === '/api/desktop/login-stage') {
+      data = {login_stage:configuration.readStage ? await configuration.readStage(options.signal) : configuration.liveStage || 'initial'};
+    }
     else if (url === '/api/desktop/quick-open' && configuration.failNextOpen) {
       configuration.failNextOpen = false;
       return {ok:false,status:502,json:async()=>({code:'desktop-connection-refused',error:'starting'})};
@@ -200,6 +202,20 @@ function fixture(configuration = {}) {
     assert.equal(old.inputs().length, 0);
     wizard.desktop.close();
   }
+  let startStage, finishStage;
+  const stageRequest = new Promise(resolve => { startStage = resolve; });
+  const staleWizard = fixture({setup:true, quick:true, stage:'initial', stageCheckDelay:1, readStage(signal) {
+    return new Promise(resolve => { finishStage = resolve; startStage(signal); });
+  }});
+  await staleWizard.open();
+  const stageSignal = await stageRequest;
+  staleWizard.switchBoard();
+  assert.equal(stageSignal.aborted, true, 'changing boards cancels an in-flight desktop setup query');
+  finishStage('login');
+  await tick();
+  assert.equal(staleWizard.calls.filter(x => x.url === '/api/desktop/close').length, 0,
+    'a stale login reply cannot close or reconnect a desktop on the new board');
+  staleWizard.desktop.close();
   const firstBoot = fixture({setup:true,quick:true});
   const wizardSocket = await firstBoot.open();
   assert.equal(firstBoot.calls.filter(x => x.url === '/api/desktop/quick-open').length, 1);

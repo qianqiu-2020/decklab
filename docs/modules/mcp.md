@@ -315,6 +315,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `watch_desktop` | 用 `list_devices` 返回的当前连接编号旁观已有桌面，返回等待、繁忙或正在旁观的状态。取得画面时附带 PNG 和实际传输方式 |
+| `quick_open_desktop` / `get_desktop_login_stage` | 走网页的自动连接流程，查询本客户端已打开的 Debian 首次设置会话当前处于哪个登录阶段 |
 | `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |
 | `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录，选择压缩包或已解压的镜像目录，以后台任务导入网页共用的镜像库 |
@@ -388,7 +389,9 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 
 主访问客户端从 `list_desktop_sessions` 读取 `setup.revision` 和已保存的连接信息。网络连接可先通过 `discover_desktop_endpoint` 取得候选服务。保存时使用 `configure_desktop`，并明确是否允许已获设备授权的 Agent 使用该连接。USB 自动读取板端配置，可省略主机、端口、登录和证书字段。已有活动桌面会阻止保存。网络 RDP 的固定指纹需要显式确认首次观察到的新指纹。连接密码由工位保存，工具只返回是否已保存的状态。提交新密码时应使用有保密参数支持的客户端。
 
-图形操作先 `list_desktop_sessions` → `open_desktop` → `capture_desktop`，保留返回的
+主访问客户端可从 `list_devices` 获取当前 `connection_id`，并生成一个 32 位小写十六进制的随机 `control_id`。用两者调用 `quick_open_desktop`。如果返回 `manual: true`，按返回的 `login_stage` 查看板卡状态，再决定是否在网页手动配置。自动打开响应丢失时，从 `list_desktop_sessions` 传入原 `control_id` 查找 `owned_session`。成功连接后，在查询首次设置阶段、截图、输入以及关闭时沿用同一 `control_id`。
+
+使用已配置入口时，图形操作先 `list_desktop_sessions` → `open_desktop` → `capture_desktop`，保留返回的
 会话 ID 和 `frame.id`；随后调用 `desktop_input`，每个新操作使用唯一 `request_id`，
 响应丢失只查询原任务或以相同参数查看原提交。`screenshot=true` 默认直接附带新图片。
 模式变化或输入结果未知时先重新观察；输入发送成功不代表应用完成操作。

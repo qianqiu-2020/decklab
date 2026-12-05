@@ -107,7 +107,7 @@ const deckLabDesktop = (function (browser: Window & typeof globalThis) {
     let releaseBarrier: '' | 'queued' | 'sent' | 'awaiting-frame' = '';
     let pendingIntent: {version: number; socket: WebSocket; intent: Intent} | null = null;
     let sessionStage = '', seatRetry: Timer | undefined, seatRetried = false, reconnecting = false;
-    let stageTimer: Timer | undefined, handoverAttempts = 0, sessionConnection = '', sessionDimensions = '';
+    let handoverAttempts = 0, sessionConnection = '', sessionDimensions = '';
     let componentView: ComponentView | null = null, installingComponent = '', componentPoll: Timer | undefined, componentDeadline = 0;
     const componentClient = global.DeckLabTasks.createClient(function (url, init) { return global.fetch(url, init); });
     const ackTimeout = options.ackTimeout || 8000;
@@ -129,6 +129,11 @@ const deckLabDesktop = (function (browser: Window & typeof globalThis) {
     function attachment(ctx: View | null) { return ctx && ctx.serial ? JSON.stringify([ctx.key, ctx.serial, ctx.connectionId || '']) : ''; }
     function current(ctx: View | null, generation: number) { return version === generation && selected === attachment(ctx) && selected === attachment(options.getView()); }
     function panelVisible() { return visible && !(global.document && global.document.hidden); }
+    const setupProgress = DeckLabDesktopSetupProgress.create({
+      request:client.request, visible:panelVisible, interval:options.stageCheckDelay || 5000,
+      onFinishing() { sessionStage = 'finishing'; loginGuide(sessionStage); },
+      onReady() { streamEnded('正在从登录界面切换到桌面…'); },
+    });
     function translate(text: string) { return global.DeckLabI18n ? global.DeckLabI18n.translate(text) : text; }
     const inputs = global.DeckLabDesktopInput.mount($, {
       guard: function () {
@@ -296,7 +301,7 @@ const deckLabDesktop = (function (browser: Window & typeof globalThis) {
       try { socket.send(JSON.stringify(message)); return true; } catch (_) { return false; }
     }
     function clearTimers() {
-      clearTimeout(stageTimer); stageTimer = undefined;
+      setupProgress.stop();
       if (ackTimer) clearTimeout(ackTimer); ackTimer = undefined;
       if (heartbeat) clearInterval(heartbeat); heartbeat = undefined;
       if (clipboardTimer) clearTimeout(clipboardTimer); clipboardTimer = undefined;
@@ -464,7 +469,11 @@ const deckLabDesktop = (function (browser: Window & typeof globalThis) {
       if (!hasObserved) {
         hasObserved = true; handoverAttempts = 0;
         status(viewOnly ? '已连接 · 只读' : '已连接 · 点击画面后控制桌面');
-        if (!viewOnly && target && wizardStage()) watchWizard(target, version, socket);
+        if (!viewOnly && target && wizardStage()) {
+          const ctx = target, generation = version, connection = socket;
+          setupProgress.watch({key:ctx.key, serial:ctx.serial, connection_id:ctx.connectionId, sid,
+            client_id:options.clientId || ''}, () => current(ctx, generation) && socket === connection);
+        }
       }
       const pending = pendingIntent; pendingIntent = null;
       if (pending && pending.version === version && pending.socket === socket) dispatchIntent(pending.intent);
@@ -697,25 +706,7 @@ const deckLabDesktop = (function (browser: Window & typeof globalThis) {
         }).catch(function (error) { if (current(ctx, generation)) stop(failure(error).message); })
         .finally(function () { if (selected === attachment(ctx)) reconnecting = false; });
     }
-    function wizardStage() { return sessionStage === 'initial' || sessionStage === 'finishing'; }
-    function watchWizard(ctx: Target, generation: number, connection: WebSocket) {
-      if (!current(ctx, generation) || socket !== connection || !wizardStage()) return;
-      stageTimer = setTimeout(async function () {
-        if (!current(ctx, generation) || socket !== connection) return;
-        if (panelVisible()) {
-          try {
-            const data = await client.request<{login_stage?: string}>('/api/desktop/login-stage',
-              {key:ctx.key, serial:ctx.serial, sid:sid, client_id:options.clientId || ''});
-            if (!current(ctx, generation) || socket !== connection) return;
-            if (data.login_stage === 'login' && panelVisible()) {
-              streamEnded('正在从登录界面切换到桌面…'); return;
-            }
-            if (data.login_stage === 'finishing') { sessionStage = 'finishing'; loginGuide(sessionStage); }
-          } catch (_) { /* The display can keep working while USB is unavailable. */ }
-        }
-        watchWizard(ctx, generation, connection);
-      }, options.stageCheckDelay || 5000);
-    }
+    function wizardStage() { return DeckLabDesktopSetupProgress.isInitialSetup(sessionStage); }
     function scheduleHandover() {
       if (!panelVisible() || handoverAttempts >= 5) return false;
       const ctx = target, generation = version;

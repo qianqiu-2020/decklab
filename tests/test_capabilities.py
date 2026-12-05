@@ -62,6 +62,14 @@ class CapabilitiesTests(unittest.TestCase):
         self.assertEqual(document['hardware']['availability_endpoint'], '/api/hardware')
         self.assertEqual(document['desktop']['availability_endpoint'], '/api/desktop/sessions')
         self.assertIs(document['desktop']['requires_configuration'], True)
+        automatic = document['desktop']['automatic_connection']
+        self.assertEqual(automatic['endpoint'], '/api/desktop/quick-open')
+        self.assertEqual(automatic['login_stage_endpoint'], '/api/desktop/login-stage')
+        self.assertIs(automatic['owner_only'], True)
+        spectator = document['desktop']['spectator']
+        self.assertEqual(spectator['endpoint'], '/api/desktop/preview')
+        self.assertIs(spectator['owner_only'], True)
+        self.assertIs(spectator['requires_current_connection'], True)
         self.assertIs(document['desktop']['continuous_browser_stream'], True)
         self.assertEqual(document['desktop']['stream_endpoint'], '/api/desktop/stream')
         self.assertEqual(document['desktop']['stream_providers'], ['vnc', 'rdp'])

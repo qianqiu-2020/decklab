@@ -208,7 +208,7 @@ class DesktopSessions:
         return session
 
     def public(self, session):
-        data = {key: session[key] for key in ('id', 'serial', 'actor', 'client_id', 'display', 'login_stage',
+        data = {key: session[key] for key in ('id', 'serial', 'connection_id', 'actor', 'client_id', 'display', 'login_stage',
             'display_kind', 'scale', 'created', 'needs_observation') if key in session}
         config = session.get('config', {})
         if config.get('provider'):
@@ -238,7 +238,7 @@ class DesktopSessions:
         return result
 
     def open(self, device, actor, client_id, quick=False, *, reserved_id='', system_login=False,
-             initial_setup=False):
+             initial_setup=False, expected_connection=None):
         if initial_setup and (not reserved_id or actor == 'web'):
             raise TaskError('首次设置检查需要设备助手的板卡执行占用', 403)
         stage = ''
@@ -267,6 +267,8 @@ class DesktopSessions:
             self.setup.identified(device)
             previous = self.book.boards.get(device.serial)
             connection_id = device.connection_id
+            if expected_connection and connection_id != expected_connection:
+                raise TaskError('板卡接线已变化，请重新打开桌面', 409)
             check_reservation(previous or {})
             source = {'system_login': True} if system_login else {'initial_setup': True} if initial_setup else {}
             if usb and saved['provider'] == 'vnc' and not source:
@@ -318,6 +320,8 @@ class DesktopSessions:
                     if (not reserved_id and not session.get('reserved') and session['actor'] == actor
                             and session['client_id'] == client_id
                             and (not system_login or session.get('login_stage') == 'login')):
+                        if quick and session['connection_id'] != connection_id:
+                            raise TaskError('板卡接线已变化，请关闭原会话后重新打开桌面', 409)
                         return {'session': self.public(session)}
                     raise TaskError('该设备已有桌面会话，请协调原操作者关闭', 423)
             # Reserve before connecting; another request cannot create a competing session.
@@ -620,6 +624,8 @@ class DesktopSessions:
                 if session['connection_id'] != device.connection_id:
                     raise TaskError('板卡接线已变化，请重新打开桌面', 409)
                 _, stage = self.setup.quick_config(device, self.book.boards.get(device.serial), stage_only=True)
+                if session['connection_id'] != device.connection_id:
+                    raise TaskError('板卡接线已变化，请重新打开桌面', 409)
                 result = {'login_stage': stage}
             elif route == 'quick-open':
                 if actor != 'web':
@@ -627,7 +633,8 @@ class DesktopSessions:
                 system_login = payload.get('system_login', False)
                 if type(system_login) is not bool:
                     raise TaskError('system_login 必须为布尔值')
-                result = self.open(device, actor, client_id, quick=True, system_login=system_login)
+                result = self.open(device, actor, client_id, quick=True, system_login=system_login,
+                                   expected_connection=payload.get('connection_id'))
             elif route == 'open':
                 result = self.open(device, actor, client_id)
             elif route == 'reserved-open':

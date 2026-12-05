@@ -7,7 +7,8 @@ const companionModules = new Map([
   ['image-store.js', ['image-store/downloads.js']],
   ['image-workspaces.js', ['image-workspaces/controller-sources.js']],
   ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js',
-    'desktop-ui/connection.js', 'desktop-ui/settings-model.js', 'desktop-ui/observation.js']],
+    'desktop-ui/connection.js', 'desktop-ui/settings-model.js', 'desktop-ui/observation.js',
+    'desktop-ui/setup-progress.js']],
   ['flash-evidence.js', [
     'flash-evidence/progress.js', 'flash-evidence/catalogue.js', 'flash-evidence/stream-source.js',
     'flash-evidence/eeprom.js', 'flash-evidence/fastboot-sequence.js', 'flash-evidence/workspace.js', 'flash-evidence/targets.js',

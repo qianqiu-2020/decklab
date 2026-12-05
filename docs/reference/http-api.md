@@ -161,7 +161,7 @@ case or changed revision returns 409. Built-in cases and past task records are p
 Start a saved case through `/api/task-start` using `kind:"board-test"`, the
 case ID in `case`, and its revision in `case_revision`.
 
-`POST /api/desktop/login-stage` lets the owner of an active Debian setup viewer check whether the greeter has finished, using the same device, session and client identifiers. It returns only the login stage.
+`POST /api/desktop/login-stage` lets the owner of an active Debian setup viewer check whether the greeter has finished, using the same device, session and client identifiers. Send the active `connection_id` to reject a replaced attachment before the probe. It returns only the login stage.
 
 `GET /api/team-test-cases` lets the owner browse the team catalogue. Use
 `view=cases` for the paginated list, `view=groups` for groups, and
@@ -1234,7 +1234,9 @@ If USB ADB is unavailable when the requested desktop requires it, the open reque
 
 `POST /api/desktop/quick-open` is the Web owner's automatic connection entry.
 For supported images it uses a verified USB ADB connection to identify the board
-and its desktop setup state. See [remote desktop setup](../modules/remote-desktop.md).
+and its desktop setup state. Send `connection_id` to bind the request to that
+attachment. Session metadata includes the attachment's `connection_id` for
+refreshing the session list after a lost reply. See [remote desktop setup](../modules/remote-desktop.md).
 
 Send `system_login: true` to require the verified system remote login entry,
 even when the saved desktop targets an already signed-in desktop. The setup

@@ -121,7 +121,7 @@ class RegistryTests(unittest.TestCase):
                                                                 return_value={'task': {}}) as submit:
                 registry.call('desktop_input', {**arguments, 'action': action}, 'Bearer ' + token, owner=False)
                 submit.assert_called_once_with(device='fixture', sid='session', frame_id='frame', request_id='request',
-                                               action=action, parameters=fields, screenshot=True, token=token)
+                                               action=action, parameters=fields, screenshot=True, token=token, control_id='')
 
     def test_shared_tools_authorization_and_image_results(self):
         adapter = mcp.Adapter(mcp.Settings())
@@ -1642,6 +1642,83 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIsNone(session['ownership'])
             web('close', payload={**browser, 'sid': sid})
             check('waiting')
+
+    def test_mcp_quick_open_uses_web_setup_and_owns_the_session_lifecycle(self):
+        from test_desktop_setup import SetupTests
+
+        @contextmanager
+        def station():
+            with SetupTests().setup() as (fixture, device, _, screen):
+                device.present = True
+                device.board.attach(device)
+                fixture.device, fixture.screen = device, screen
+                yield fixture
+
+        with self.https_owner_gateway(station()) as (fixture, _, rpc, _):
+            device, desktop = fixture.device, fixture.manager.desktop
+            secret = 'fixture-transient-rdp-credential'
+            config = dict(provider='rdp', display='desktop', display_kind='virtual',
+                          secret_url='rdp+ntlm-password://test:' + secret + '@board.example.test:3390')
+            grant, _ = fixture.grants.issue('device', serial=device.serial)
+            identity = {'device': device.key, 'connection_id': device.connection_id, 'control_id': 'a' * 32}
+            actor = {key: identity[key] for key in ('device', 'control_id')}
+
+            def tool(name, arguments, token=fixture.token):
+                reply = rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+                self.assertNotIn(secret, json.dumps(reply))
+                return reply
+
+            def success(name, arguments):
+                result = tool(name, arguments)['result']
+                self.assertFalse(result.get('isError'), result)
+                return result.get('structuredContent', result['content'])
+
+            def denied(name, arguments):
+                reply = tool(name, arguments)
+                self.assertTrue(reply.get('error') or reply['result'].get('isError'), reply)
+
+            with mock.patch.object(desktop.setup, 'quick_config', return_value=(config, 'initial')) as quick:
+                for name in ('quick_open_desktop', 'get_desktop_login_stage'):
+                    self.assertIn('error', tool(name, identity, token=grant))
+                denied('quick_open_desktop', {**identity, 'connection_id': 'replaced'})
+                self.assertEqual(quick.call_count, 0)
+                opened = success('quick_open_desktop', identity)
+                self.assertEqual(opened['session']['login_stage'], 'initial')
+                owner_session = {**actor, 'sid': opened['session']['id']}
+                other_viewer = {**owner_session, 'control_id': 'b' * 32}
+                self.assertEqual(success('list_desktop_sessions', actor)['owned_session'], opened['session'])
+                self.assertIsNone(success('list_desktop_sessions', {**actor, 'control_id': 'b' * 32})['owned_session'])
+                self.assertNotIn(device.serial, desktop.book.boards)
+
+                stage = {**identity, 'sid': owner_session['sid']}
+                denied('get_desktop_login_stage', {**stage, 'control_id': 'b' * 32})
+                denied('close_desktop', other_viewer)
+                quick.return_value = None, 'login'
+                self.assertEqual(success('get_desktop_login_stage', stage)['login_stage'], 'login')
+                quick.assert_called_with(device, None, stage_only=True)
+                frame = json.loads(success('capture_desktop', owner_session)[0]['text'])['frame']['id']
+                click = dict(frame_id=frame, action='click', x=1, y=2, screenshot=False)
+                failed = success('desktop_input', {**other_viewer, **click, 'request_id': 'wrong-controller'})
+                self.assertEqual(json.loads(failed[0]['text'])['task']['outcome'], 'not-issued')
+                result = success('desktop_input', {**owner_session, **click, 'request_id': 'setup-input'})
+                self.assertEqual(json.loads(result[0]['text'])['task']['outcome'], 'acknowledged')
+                self.assertEqual(fixture.screen.inputs, [{'action': 'click', 'x': 1, 'y': 2, 'button': 'left'}])
+                original_connection = device.connection_id
+                device.connection_id = 'replacement-connection'
+                try:
+                    self.assertIsNone(success('list_desktop_sessions', actor)['owned_session'])
+                    denied('quick_open_desktop', identity)
+                    quick.return_value = config, 'initial'
+                    denied('quick_open_desktop', {**identity, 'connection_id': device.connection_id})
+                finally:
+                    device.connection_id = original_connection
+                self.assertTrue(success('close_desktop', owner_session)['ok'])
+                self.assertIsNone(success('list_desktop_sessions', actor)['owned_session'])
+
+                quick.return_value = None, 'no-user'
+                self.assertTrue(success('quick_open_desktop', identity)['manual'])
+                denied('quick_open_desktop', {**identity, 'system_login': True})
+                quick.assert_called_with(device, None, actor='web', system_login=True)
 
     def test_desktop_configuration_shares_web_discovery_revision_and_active_session_checks(self):
         from test_desktop_setup import SetupTests

@@ -252,7 +252,8 @@ namespace DeckLabDesktopConnection {
       opening = version;
       syncBusy();
       try {
-        const reply = await request<OpenReply>('/api/desktop/' + route, scope(view));
+        const payload = route === 'quick-open' ? {...scope(view), connection_id:view.connectionId} : scope(view);
+        const reply = await request<OpenReply>('/api/desktop/' + route, payload);
         if (!options.current(view, version)) return;
         if (reply.manual) actions.manual(reply.login_stage);
         else await actions.connected(reply.session);
