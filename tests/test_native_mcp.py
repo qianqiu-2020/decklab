@@ -110,6 +110,35 @@ class RegistryTests(unittest.TestCase):
                 adapter.identify_control_slot(**args)
             client.task_by_request.assert_not_called()
 
+    def test_fastboot_sequence_uses_one_post_and_checks_the_recovered_attachment_and_revision(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        target = mcp.FlashTarget(target_id='a' * 24, target_generation='b' * 24)
+        revision = 'c' * 64
+        receipt = {'task': {'id': 'original-sequence', 'request_id': 'fixture-sequence', 'state': 'running',
+                            'outcome': 'issued', 'flash': {'operation': 'fastboot-sequence',
+                                'fastboot_sequence': {'revision': revision}},
+                            'flash_targets': [{'target_id': target.target_id, 'generation': target.target_generation}]}}
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.token = 'fixture-owner'
+            client.request.side_effect = mcp.ClientError('disconnected')
+            client.get.return_value = receipt
+            self.assertEqual(adapter.run_fastboot_sequence(target, 'd' * 24, revision, 'fixture-sequence'), receipt)
+            client.request.assert_called_once_with('/api/flash-target', payload={
+                'action': 'sequence-run', 'id': 'd' * 24, 'revision': revision, 'request_id': 'fixture-sequence',
+                'target_id': target.target_id, 'target_generation': target.target_generation})
+            client.get.assert_called_once_with('/api/task', request_id='fixture-sequence', target_id=target.target_id)
+
+            task = receipt['task']
+            for mismatch in ({'flash_targets': [{'target_id': target.target_id, 'generation': 'e' * 24}]},
+                             {'flash': {**task['flash'], 'fastboot_sequence': {'revision': 'e' * 64}}}):
+                with self.subTest(mismatch=mismatch):
+                    client.request.reset_mock()
+                    client.get.return_value = {'task': {**task, **mismatch}}
+                    with self.assertRaises(mcp.SubmissionUnconfirmed):
+                        adapter.run_fastboot_sequence(target, 'd' * 24, revision, 'fixture-sequence')
+                    client.request.assert_called_once()
+
     @unittest.skipUnless(mcp.MCPServer, 'official reference SDK not installed')
     def test_all_schemas_descriptions_and_annotations_match_reference(self):
         settings = mcp.Settings()
@@ -665,12 +694,12 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(status, 401)
 
     @contextmanager
-    def https_owner_gateway(self):
+    def https_owner_gateway(self, station=None):
         from decklab_core.web_tls import https_listener
 
         with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
                 mock.patch.object(MCPHost, '_native_gateway', return_value=Path(BINARY)), \
-                protected_connection() as fixture, MCPHost(fixture.url) as host:
+                (station if station is not None else protected_connection()) as fixture, MCPHost(fixture.url) as host:
             fixture.control.mcp_host = host
             with socket.socket() as free:
                 free.bind(('127.0.0.1', 0))
@@ -701,6 +730,73 @@ class InstalledGatewayTests(unittest.TestCase):
                 sample.assert_called_once()
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
+
+    def test_fastboot_sequence_round_trips_between_web_and_mcp_with_one_executor_call(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.flash_runner import LocalFlashExecutor, flash_features
+        from test_flash_discovery_integration import automatic_flashing
+        from test_native_fastboot_sequence import FAKE_HELPER
+
+        @contextmanager
+        def open_registry(base):
+            with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), station_lock(base) as guard, \
+                    station_registry(guard, gateway=Path(BINARY)) as registry:
+                yield registry
+
+        station = automatic_flashing(open_registry=open_registry)
+        with self.https_owner_gateway(station) as (fixture, _, rpc, base):
+            root = Path(base)
+            helper = root / 'fastboot_fixture.py'
+            helper.write_text(FAKE_HELPER, encoding='utf-8')
+            helper.with_suffix('.release').touch()
+            fixture.manager.flash_discovery_argv = (sys.executable, str(helper))
+            fixture.executor.features = lambda argv: {**flash_features(()), 'custom_fastboot_sequence': True}
+            executor = mock.Mock(wraps=LocalFlashExecutor(root / 'flashing').fastboot_sequence)
+            fixture.executor.fastboot_sequence = executor
+            grant, _ = fixture.grants.issue('all')
+
+            def tool(tool_name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': tool_name, 'arguments': arguments})
+
+            def success(tool_name, **arguments):
+                reply = tool(tool_name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            status, web = api_request(fixture.url, '/api/flash-target', fixture.token, payload={
+                'action': 'sequence-save', 'name': 'Check loader', 'script': 'getvar:version-IC'})
+            self.assertEqual(status, 200, web)
+            original, = success('list_fastboot_sequences')['presets']
+            self.assertEqual(original, web['preset'])
+            arguments = {'name': original['name'], 'script': 'getvar:version-bootloader',
+                         'preset_id': original['id'], 'revision': original['revision']}
+            updated = success('save_fastboot_sequence', **arguments)['preset']
+            self.assertIn('error', tool('list_fastboot_sequences', token=grant))
+            target, = success('list_flash_targets')['targets']
+            scope = {field: target[field] for field in ('target_id', 'target_generation')}
+            run = {'target': scope, 'preset_id': updated['id'], 'revision': updated['revision'],
+                   'request_id': 'mcp-sequence-fixture'}
+            self.assertIn('error', tool('run_fastboot_sequence', token=grant, **run))
+            stale = tool('run_fastboot_sequence', **dict(run, revision=original['revision']))
+            self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
+            executor.assert_not_called()
+
+            task = success('run_fastboot_sequence', **run)['task']
+            self.assertEqual(task['flash']['fastboot_sequence']['revision'], updated['revision'])
+            self.assertEqual(success('run_fastboot_sequence', **run)['task']['id'], task['id'])
+            for _ in range(100):
+                task = success('get_task', request_id=run['request_id'])['task']
+                if task['state'] not in ('queued', 'running'):
+                    break
+                time.sleep(.025)
+            self.assertEqual(task['state'], 'completed', task)
+            self.assertEqual(task['result']['steps_completed'], 1)
+            executor.assert_called_once()
+            events = success('get_flash_events', target=scope, task_id=task['id'])['events']
+            self.assertTrue(any(event.get('reply') == 'fixture reply' for event in events), events)
+            success('delete_fastboot_sequence', preset_id=updated['id'], revision=updated['revision'])
+            _, web = api_request(fixture.url, '/api/flash-target', fixture.token, payload={'action': 'sequence-list'})
+            self.assertEqual(web['presets'], [])
 
     def test_control_slot_edits_are_shared_with_web_and_keep_saved_credentials_at_the_station(self):
         from types import SimpleNamespace

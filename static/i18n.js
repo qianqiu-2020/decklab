@@ -1523,6 +1523,8 @@
         "复制完整协议日志": "Copy full protocol log",
         '自定义 Fastboot': 'Custom Fastboot', '命令序列': 'Command sequence', '每行一个步骤': 'One step per line',
         '添加下载文件': 'Add download file', '保存序列': 'Save sequence', '删除序列': 'Delete sequence',
+        '刷新序列': 'Refresh sequences', '此序列已在工位修改或删除。': 'This sequence has changed or been deleted on the station.',
+        '载入工位版本': 'Load saved revision', '清空已删除序列': 'Clear deleted sequence',
         '运行序列': 'Run sequence', '命令序列已删除': 'Sequence deleted',
         '命令序列已保存': 'Sequence saved', '暂存 Fastboot 文件': 'Stage Fastboot file', '文件已暂存': 'File staged',
         '换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。': 'Use wait-usb PRODUCT CHIP SECONDS to wait for the selected USB path.',

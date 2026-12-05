@@ -30,7 +30,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'save_visual_case', 'inspect_flash_disks', 'manage_terminal_input',
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
-                         'identify_board_at_control_slot'})
+                         'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
+                         'delete_fastboot_sequence', 'run_fastboot_sequence'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -684,6 +685,43 @@ class Adapter:
 
     def flash_targets(self, token=None):
         return self.client(token).get('/api/flash-discover')
+
+    def fastboot_sequences(self, action, token=None, **fields):
+        return self.client(token).request('/api/flash-target', payload={'action': action, **fields})
+
+    def run_fastboot_sequence(self, target, preset_id, revision, request_id, token=None):
+        if not target.target_id or not re.fullmatch(r'[0-9a-f]{24}', target.target_generation):
+            raise ClientError('Use the exact USB target and generation returned by list_flash_targets')
+        request_id = validate_request_id(request_id)
+        client, scope = self.flash_client(target, token)
+        payload = {'action': 'sequence-run', 'id': preset_id, 'revision': revision, 'request_id': request_id, **scope}
+
+        def verified(result):
+            TaskReceipt.from_response(result, request_id)
+            task = result['task']
+            flash = task.get('flash')
+            sequence = flash.get('fastboot_sequence') if isinstance(flash, dict) else None
+            if (not isinstance(sequence, dict) or flash.get('operation') != 'fastboot-sequence'
+                    or sequence.get('revision') != revision
+                    or task.get('flash_targets') != [{'target_id': target.target_id, 'generation': target.target_generation}]):
+                raise ClientError('The receipt does not match the USB attachment and reviewed Fastboot sequence')
+            return result
+
+        with self.writing(client, identity=target.target_id):
+            try:
+                result = client.request('/api/flash-target', payload=payload)
+            except ClientError as error:
+                if error.status is not None and error.status < 500 and error.status != 408:
+                    raise
+            else:
+                try:
+                    return verified(result)
+                except ClientError:
+                    pass
+            try:
+                return verified(client.get('/api/task', request_id=request_id, target_id=target.target_id))
+            except ClientError as error:
+                raise SubmissionUnconfirmed(request_id, error) from error
 
     def probe_flash(self, target, token=None):
         if not target.target_id:
@@ -1526,6 +1564,32 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Owner only. Inspect disks on a discovered USB target. Optionally read partitions and OS versions. May load RAM; performs no storage writes. Poll get_task for inventory; preparation releases the target when finished."""
         return owner_call(ctx, adapter.inspect_flash_disks, target=target, binding_revision=binding_revision,
                     request_id=request_id, include_versions=include_versions)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_fastboot_sequences(ctx: Context) -> dict[str, Any]:
+        """Owner only. List the saved custom Fastboot sequence names, scripts, revision IDs and download artifacts used by the Web flash workspace."""
+        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-list')
+
+    @server.tool(annotations=staging, structured_output=True)
+    def save_fastboot_sequence(name: str, script: str, ctx: Context, preset_id: str = '',
+                               revision: str = '') -> dict[str, Any]:
+        """Owner only. Save a Fastboot sequence one step per line. Refer to an uploaded file using download followed by its sealed artifact ID. Omit preset_id and revision to create, or use both from the catalogue to update. Saving does not run the sequence."""
+        if bool(preset_id) != bool(revision):
+            raise ToolError('Provide both preset_id and revision to update a saved sequence')
+        fields = {'id': preset_id, 'revision': revision} if preset_id else {}
+        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-save', name=name, script=script, **fields)
+
+    @server.tool(annotations=write, structured_output=True)
+    def delete_fastboot_sequence(preset_id: str, revision: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Delete the saved preset at the reviewed revision. The original tasks and execution receipts remain available."""
+        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-delete', id=preset_id, revision=revision)
+
+    @server.tool(annotations=write, structured_output=True)
+    def run_fastboot_sequence(target: FlashTarget, preset_id: str, revision: str, request_id: str,
+                              ctx: Context) -> dict[str, Any]:
+        """Owner only. Run a saved sequence on the exact USB download attachment. Review the script and confirm the specific target and revision with the user first. Steps can reset the board or write storage. Use the original request_id to recover an uncertain reply. Poll get_task and read step receipts with get_flash_events."""
+        return owner_call(ctx, adapter.run_fastboot_sequence, target=target, preset_id=preset_id,
+                          revision=revision, request_id=request_id)
 
     return server
 

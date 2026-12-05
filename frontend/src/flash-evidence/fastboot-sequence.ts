@@ -22,7 +22,7 @@ const deckLabFastbootSequence = (function (browser: Window) {
   function mountFastbootSequence(options: Options) {
     const host = options.host;
     let presets: Preset[] = [], selected: Preset | null = null, name = '', script = '', note = '';
-    let loaded = false, working = false, uploading = false;
+    let working = false, uploading = false;
     const storage = (target: string) => 'decklab-fastboot-sequence:' + target;
     const pending = new Map<string, string>();
     const missing = new Set<string>();
@@ -51,21 +51,33 @@ const deckLabFastbootSequence = (function (browser: Window) {
       draw();
     }
 
+    function currentPreset() {
+      return presets.find(item => item.id === selected?.id);
+    }
+
+    function presetChanged() {
+      return !!selected && currentPreset()?.revision !== selected.revision;
+    }
+
     function draw() {
       const {board, flow, busy, supported} = options.view();
       host.hidden = flow !== 'normal' || !board?.target_id || !supported;
       if (host.hidden) return;
       const reference = requestFor(board?.target_id), disabled = busy || working;
       const dirty = !!selected && (name !== selected.name || script !== selected.script);
+      const changed = presetChanged();
       render(h(Fragment, null,
         h('summary', null, '自定义 Fastboot'),
         h('div', {class:'ft-actions'},
           h('label', {class:'ft-field'}, '命令序列', h('select', {id:'fl-sequence-picker', value:selected?.id || '', disabled,
             onChange:(ev: import('preact').TargetedEvent<HTMLSelectElement>) => select(ev.currentTarget.value)},
-          h('option', {value:''}, '新建'), presets.map(item => h('option', {key:item.id, value:item.id}, item.name)))),
+          h('option', {value:''}, '新建'),
+          changed && !currentPreset() && h('option', {value:selected?.id}, selected?.name),
+          presets.map(item => h('option', {key:item.id, value:item.id}, item.name)))),
+          h('button', {id:'fl-sequence-refresh', type:'button', disabled, onClick:load}, '刷新序列'),
           h('label', {class:'ft-field'}, '名称', h('input', {type:'text', value:name, maxLength:120, disabled,
             onInput:(ev: import('preact').TargetedEvent<HTMLInputElement>) => { name = ev.currentTarget.value; draw(); }}))),
-        h('label', {class:'ft-field'}, '每行一个步骤', h('textarea', {rows:6, spellcheck:false, value:script, disabled,
+        h('label', {class:'ft-field'}, '每行一个步骤', h('textarea', {id:'fl-sequence-script', rows:6, spellcheck:false, value:script, disabled,
           placeholder:'getvar:version-IC\ngetvar:version-bootloader',
           onInput:(ev: import('preact').TargetedEvent<HTMLTextAreaElement>) => { script = ev.currentTarget.value; draw(); }})),
         h('div', {class:'ft-actions'},
@@ -76,34 +88,38 @@ const deckLabFastbootSequence = (function (browser: Window) {
               if (file) void addFile(file);
             }})),
           uploading ? h('button', {type:'button', onClick:() => options.cancelUpload()}, '取消上传') : null,
-          h('button', {type:'button', disabled:disabled || !name.trim() || !script.trim(), onClick:() => edit(false)}, '保存序列'),
-          h('button', {type:'button', disabled:disabled || !selected, onClick:() => edit(true)}, '删除序列'),
-          h('button', {id:'fl-sequence-run', type:'button', class:'pri', disabled:disabled || !reference && (!selected || dirty), onClick:run},
+          h('button', {type:'button', disabled:disabled || changed || !name.trim() || !script.trim(), onClick:() => edit(false)}, '保存序列'),
+          h('button', {type:'button', disabled:disabled || changed || !selected, onClick:() => edit(true)}, '删除序列'),
+          h('button', {id:'fl-sequence-run', type:'button', class:'pri', disabled:disabled || !reference && (!selected || dirty || changed), onClick:run},
             reference ? '查询原任务' : '运行序列'),
           reference && board?.target_id && missing.has(board.target_id) ? h('button', {type:'button', disabled,
             onClick:() => {
               if (browser.confirm('确认原请求未创建后台任务，再清除查询状态。')) { remember(board.target_id!, ''); note = ''; draw(); }
             }}, '清除查询状态') : null),
         h('p', {class:'fl-hint'}, '换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。'),
+        changed && h('div', {class:'ft-actions'},
+          h('span', {role:'status'}, '此序列已在工位修改或删除。'),
+          h('button', {id:'fl-sequence-load-revision', type:'button', disabled,
+            onClick:() => select(currentPreset()?.id || '')}, currentPreset() ? '载入工位版本' : '清空已删除序列')),
         h('p', {class:'log-note', role:'status'}, note)), host);
     }
 
     function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
     async function load() {
-      if (working || loaded) return;
+      if (working || options.view().busy) return;
       working = true;
       draw();
       try {
         const response = await options.request<{presets:Preset[]}>(endpoint, {action:'sequence-list'});
         presets = response.presets;
-        loaded = true;
+        note = '';
       } catch (error) { note = errorText(error); }
       finally { working = false; draw(); }
     }
 
     async function edit(remove: boolean) {
-      if (working || options.view().busy) return;
+      if (working || options.view().busy || presetChanged()) return;
       const previous = selected;
       if (remove && (!previous || !browser.confirm('删除命令序列 ' + previous.name + '？'))) return;
       working = true;
@@ -116,7 +132,7 @@ const deckLabFastbootSequence = (function (browser: Window) {
         if (response.preset) presets.push(response.preset);
         select(response.preset?.id || '');
         note = remove ? '命令序列已删除' : '命令序列已保存';
-      } catch (error) { loaded = false; note = errorText(error); }
+      } catch (error) { note = errorText(error); }
       finally { working = false; draw(); }
     }
 
@@ -135,7 +151,7 @@ const deckLabFastbootSequence = (function (browser: Window) {
       if (busy || working || !supported || flow !== 'normal' || !board || !target || !board.target_generation) return;
       const original = requestFor(target), preset = selected;
       if (!original) {
-        if (!preset || name !== preset.name || script !== preset.script ||
+        if (!preset || presetChanged() || name !== preset.name || script !== preset.script ||
             !browser.confirm(options.port(board) + '\n' + name + '\n\n' + script)) return;
       }
       const generation = board.target_generation, id = original || options.requestId();
@@ -155,7 +171,7 @@ const deckLabFastbootSequence = (function (browser: Window) {
       } catch (error) {
         const status = (error as {status?:number}).status;
         if (original && status === 404) missing.add(target);
-        if (!original && status && status < 500) remember(target, '');
+        if (!original && status && status < 500 && status !== 408) remember(target, '');
         if (isCurrent()) note = errorText(error) + (requestFor(target) ? ' · 请按原请求查询，避免重复执行。' : '');
       } finally { working = false; draw(); }
     }

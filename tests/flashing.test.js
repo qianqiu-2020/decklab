@@ -4344,7 +4344,7 @@ test('a connected K3 allows identity maintenance before an explicit storage read
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
-test('Fastboot launches a saved sequence on the selected USB and observes its original task', async () => {
+test('Fastboot uses the original task after the response times out on the selected USB', async () => {
   const h = harness(new Map(), {confirm:() => true});
   const target = {...norTarget, mode:'loader',serial:'SN-K3',usb:{port_path:[3,4,3]}};
   h.api.open(target);
@@ -4365,11 +4365,43 @@ test('Fastboot launches a saved sequence on the selected USB and observes its or
   assert.equal(submit.payload.id,'recipe-1');
   const task = {id:'sequence-task',kind:'flash-inspect',state:'completed',
     flash:{operation:'fastboot-sequence'},result:{steps_completed:1}};
-  submit.resolve({task}); await drain();
+  submit.resolve({error:'request timeout'},408); await drain();
+  assert.equal(h.get('fl-sequence-run').textContent,'查询原任务');
+  h.get('fl-sequence-run').click();
+  const lookup = h.take('/api/task?request_id=');
+  assert.equal(lookup.url, '/api/task?request_id=' + submit.payload.request_id + '&target_id=' + target.target_id);
+  lookup.resolve({task}); await drain();
   h.take('/api/flash-events?id=sequence-task').resolve({events:[{
     event:'sequence-step',step:1,command:'getvar:version-IC',step_kind:'command',status:'completed',reply:'spacemit,k3',step_elapsed_ms:4,
   }]}); await drain();
   assert.match(h.get('fl-key-command-list').textContent,/第?步骤 1.*getvar:version-IC.*OKAY.*spacemit,k3/);
+});
+
+test('Fastboot refresh preserves a draft when another client updates its saved revision', async () => {
+  const h = harness(new Map(), {confirm:() => true});
+  const target = {...norTarget, mode:'loader',serial:'SN-K3',usb:{port_path:[3,4,3]}};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities:{...capabilities,custom_fastboot_sequence:true}}); await drain();
+  const editor = h.get('fl-fastboot-sequence');
+  editor.open = true; editor.emit('toggle');
+  const preset = {id:'recipe-1',revision:'r1',name:'Verify loader',script:'getvar:version-IC'};
+  h.take('/api/flash-target').resolve({presets:[preset]}); await drain();
+  h.get('fl-sequence-picker').value = preset.id; h.get('fl-sequence-picker').emit('change');
+  const script = h.get('fl-sequence-script');
+  script.value = 'getvar:version'; script.emit('input');
+  h.get('fl-sequence-refresh').click();
+  const revised = {...preset,revision:'r2',script:'getvar:version-bootloader'};
+  h.take('/api/flash-target').resolve({presets:[revised]}); await drain();
+  assert.equal(h.get('fl-sequence-script').value, 'getvar:version');
+  assert.equal(h.get('fl-sequence-run').disabled, true);
+  h.get('fl-sequence-load-revision').click();
+  assert.equal(h.get('fl-sequence-script').value, revised.script);
+  h.get('fl-sequence-run').click();
+  const request = h.take('/api/flash-target');
+  assert.equal(request.payload.revision, revised.revision);
+  request.resolve({task:{id:'latest-sequence-task',kind:'flash-inspect',state:'completed',
+    flash:{operation:'fastboot-sequence'},result:{steps_completed:1}}}); await drain();
 });
 
 test('unified storage read starts once from full mode and requests system metadata with NOR backup', async () => {

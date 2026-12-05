@@ -361,6 +361,14 @@ USB 下载设备可独立于串口使用。首页“Agent 接入”生成的**�
 当前串口连接授权不允许刷机、EEPROM 或镜像管理。手工配置的刷机执行器仍须启用 `allow_agent`。
 Agent 只能查询或取消自己的任务、访问自己的镜像及备份；网页操作者仍可查看管理这些任务。
 
+### 自定义 Fastboot 序列
+
+主访问客户端用 `list_fastboot_sequences` 读取网页刷机工作区里的同一份序列库。`save_fastboot_sequence` 创建或更新序列，更新及 `delete_fastboot_sequence` 均须提供原序列编号和版本。需下载文件时，先上传并封存文件，再在序列里引用文件编号。
+
+先和用户核对序列内容及目标 USB，再用 `run_fastboot_sequence` 提交已保存版本、发现结果中的 `target_id` 和 `target_generation`，以及本次 `request_id`。运行后用 `get_task` 和 `get_flash_events` 查询原任务与逐步回执。提交应答丢失时，工位按原请求查询并核对 USB 连接和序列版本。结果仍待确认时，继续查询原编号。
+
+### 镜像与写入计划
+
 每个工具的 `target` 二选一：已登记设备使用 `{"device":"设备完整 key 或序列号"}`；
 自动发现设备使用下面的对象，值必须来自发现或探测结果，不能根据 USB 端口猜测：
 
