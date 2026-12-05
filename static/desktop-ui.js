@@ -306,11 +306,6 @@ const deckLabDesktopUI = (function (global) {
             return session.transport === 'usb' ? 'RDP（USB）' : 'RDP（网络）';
         return '';
     }
-    const waitingForDesktop = '等待此设备的桌面会话…';
-    function DesktopPreview({ state }) {
-        return h(Fragment, null, h('img', { key: state.src ? 'frame' : 'empty', id: 'desktop-preview-image',
-            alt: translate('正在旁观的远程桌面画面'), ...(state.src ? { src: state.src } : { hidden: true }) }), h('span', { id: 'desktop-preview-status', role: 'status', ...(state.raw ? { 'data-i18n-ignore': '' } : {}) }, state.raw ? state.note : translate(state.note)));
-    }
     function DesktopHeading({ observing, metadata }) {
         return h(Fragment, null, h('strong', { id: 'desktop-title' }, translate(observing ? '旁观桌面' : '远程桌面')), h('span', { id: 'desktop-meta', 'data-i18n-ignore': '' }, [metadata[0], metadata[1] && translate(metadata[1]), metadata[2]].filter(Boolean).join(' · ')));
     }
@@ -326,21 +321,22 @@ const deckLabDesktopUI = (function (global) {
         const panel = byId('desktop-panel'), detail = byId('detail'), handle = byId('desktop-drag-handle');
         const windowActions = byId('desktop-window-actions'), preview = byId('desktop-preview'), screen = byId('desktop-screen');
         let live = false, floating = false, liveScreen = true, inputTools = true;
-        let observer = null, position = null, drag = null;
+        let position = null, drag = null;
         let metadata = [], status = '点击画面后控制桌面', overlay = '连接后显示远程桌面';
-        let previewState = { note: waitingForDesktop };
         let canvas = null, canvasGeneration = 0;
         let readOnly = false;
         const bindCanvas = (next) => { canvas = next; };
+        const observation = DeckLabDesktopObservation.mount(preview, {
+            request: options.request, getView: options.getView, canPreview: options.canPreview,
+            onUnavailable: options.close,
+            onFrame: (serial, transport) => setMetadata(serial, transportLabel(transport)),
+        }, translate);
         function setMetadata(serial, label = '', dimensions = '') {
             metadata = [serial, label, dimensions];
             drawHeading();
         }
         function drawHeading() {
-            render(h(DesktopHeading, { observing: !!observer, metadata }), handle);
-        }
-        function drawPreview() {
-            render(h(DesktopPreview, { state: previewState }), preview);
+            render(h(DesktopHeading, { observing: observation.active(), metadata }), handle);
         }
         function drawScreen() {
             render(h(DesktopScreen, { generation: canvasGeneration, overlay, readOnly, bindCanvas }), screen);
@@ -374,104 +370,40 @@ const deckLabDesktopUI = (function (global) {
             layout();
         }
         function updateVisibility() {
-            options.updateVisibility({ observing: !!observer, screen: liveScreen, input: inputTools });
+            options.updateVisibility({ observing: observation.active(), screen: liveScreen, input: inputTools });
         }
         function layout() {
-            const show = live || !!observer;
+            const observing = observation.active(), show = live || observing;
             panel.hidden = !show;
             detail.classList.toggle('desktop-active', show && !floating);
             detail.classList.toggle('desktop-floating', show && floating);
             updateVisibility();
             render(h(DesktopWindowActions, { floating, toggle, close: options.close }), windowActions);
-            options.onLayout(live, !!observer);
+            options.onLayout(live, observing);
             place();
         }
         function redraw() {
             drawHeading();
-            drawPreview();
+            observation.draw();
             options.inputStatus(status);
             drawScreen();
             layout();
         }
-        function sameTarget(target, active) {
-            return target?.serial === active.target.serial && target.connectionId === active.target.connection_id;
-        }
         function stopObservation() {
-            const previous = observer;
-            if (!previous)
+            if (!observation.stop())
                 return false;
-            observer = null;
-            previous.controller.abort();
-            global.clearTimeout(previous.timer);
-            previewState = { note: waitingForDesktop };
             liveScreen = inputTools = true;
             updateVisibility();
-            drawPreview();
             drawHeading();
             return true;
         }
-        async function poll(active) {
-            if (observer !== active)
-                return;
-            if (!sameTarget(options.getView(), active) || !options.canPreview()) {
-                options.close();
-                return;
-            }
-            const started = global.performance.now();
-            const stillCurrent = () => observer === active && sameTarget(options.getView(), active) && options.canPreview();
-            try {
-                if (global.document.hidden)
-                    return;
-                const reply = await options.request('/api/desktop/preview?' + new URLSearchParams({ ...active.target }), undefined, { signal: active.controller.signal });
-                if (!stillCurrent())
-                    return;
-                if (reply.png_base64) {
-                    const src = 'data:image/png;base64,' + reply.png_base64;
-                    if (src !== previewState.src) {
-                        // A detached element decodes first so a temporary new frame does not blank the displayed one.
-                        const incoming = new global.Image();
-                        incoming.src = src;
-                        await incoming.decode();
-                        if (!stillCurrent())
-                            return;
-                    }
-                    previewState = { src, note: '旁观中 · 鼠标和键盘留在本机' };
-                    setMetadata(active.target.serial, transportLabel(reply));
-                }
-                else if (reply.state === 'busy') {
-                    previewState = { src: previewState.src, note: previewState.src ? '正在获取下一帧 · 显示上一帧' : '正在获取桌面首帧…' };
-                }
-                else {
-                    previewState = { src: previewState.src, note: previewState.src ? '等待桌面会话恢复 · 显示上一帧' : waitingForDesktop };
-                }
-                drawPreview();
-            }
-            catch (error) {
-                if (!stillCurrent())
-                    return;
-                const status = error instanceof Error && 'status' in error ? Number(error.status) : 0;
-                previewState = { src: [401, 403, 404, 409].includes(status) ? undefined : previewState.src,
-                    note: error instanceof Error ? error.message : String(error), raw: true };
-                drawPreview();
-            }
-            finally {
-                if (observer === active)
-                    active.timer = global.setTimeout(() => poll(active), Math.max(0, 1000 - (global.performance.now() - started)));
-            }
-        }
         function observe(target) {
-            if (!target.serial || !target.connectionId || !options.canPreview() || observer)
+            if (!observation.start(target))
                 return;
-            const active = { target: { key: target.key, serial: target.serial, connection_id: target.connectionId },
-                controller: new AbortController() };
-            observer = active;
             floating = true;
-            previewState = { note: waitingForDesktop };
-            setMetadata(target.serial);
-            drawPreview();
+            setMetadata(target.serial || '');
             layout();
             byId('desktop-close').focus();
-            poll(active);
         }
         // Keep the drag target across toolbar updates, including while it holds the pointer.
         handle.addEventListener('pointerdown', event => {
@@ -504,10 +436,9 @@ const deckLabDesktopUI = (function (global) {
             overlay(text) { overlay = text || ''; drawScreen(); },
             setReadOnly(value) { readOnly = value; drawScreen(); },
             live(active) { live = active; layout(); },
-            windowOpen() { return live || !!observer; },
+            windowOpen() { return live || observation.active(); },
             isFloating() { return floating; },
-            observing() { return !!observer; },
-            matches(target) { return observer ? sameTarget(target, observer) : false; },
+            observing: observation.active, matches: observation.matches,
             screen(show) { liveScreen = show; updateVisibility(); },
             inputTools(show) { inputTools = show; updateVisibility(); },
         };
@@ -1329,3 +1260,97 @@ var DeckLabDesktopSettings;
     }
     DeckLabDesktopSettings.configure = configure;
 })(DeckLabDesktopSettings || (DeckLabDesktopSettings = {}));
+
+"use strict";
+var DeckLabDesktopObservation;
+(function (DeckLabDesktopObservation) {
+    const waiting = '等待此设备的桌面会话…';
+    function PreviewFrame({ state, translate }) {
+        const { h, Fragment } = window.preact;
+        return h(Fragment, null, h('img', { key: state.src ? 'frame' : 'empty', id: 'desktop-preview-image',
+            alt: translate('正在旁观的远程桌面画面'), ...(state.src ? { src: state.src } : { hidden: true }) }), h('span', { id: 'desktop-preview-status', role: 'status', ...(state.raw ? { 'data-i18n-ignore': '' } : {}) }, state.raw ? state.note : translate(state.note)));
+    }
+    function mount(root, options, translate) {
+        const { h, render } = window.preact;
+        let observation = null;
+        let state = { note: waiting };
+        const draw = () => render(h(PreviewFrame, { state, translate }), root);
+        function matches(target) {
+            const scope = observation?.target;
+            return !!scope && target?.key === scope.key && target.serial === scope.serial
+                && target.connectionId === scope.connection_id;
+        }
+        function stop() {
+            if (!observation)
+                return false;
+            const { controller, timer } = observation;
+            observation = null;
+            controller.abort();
+            window.clearTimeout(timer);
+            state = { note: waiting };
+            draw();
+            return true;
+        }
+        async function poll(active) {
+            if (observation !== active)
+                return;
+            const stillCurrent = () => observation === active && matches(options.getView()) && options.canPreview();
+            if (!stillCurrent()) {
+                options.onUnavailable();
+                return;
+            }
+            const started = window.performance.now();
+            try {
+                if (window.document.hidden)
+                    return;
+                const query = new URLSearchParams({ ...active.target });
+                const reply = await options.request('/api/desktop/preview?' + query, undefined, { signal: active.controller.signal });
+                if (!stillCurrent())
+                    return;
+                if (reply.png_base64) {
+                    const src = 'data:image/png;base64,' + reply.png_base64;
+                    if (src !== state.src) {
+                        // Keep the previous frame visible until the new image is decoded.
+                        const incoming = new window.Image();
+                        incoming.src = src;
+                        await incoming.decode();
+                        if (!stillCurrent())
+                            return;
+                    }
+                    state = { src, note: '旁观中 · 鼠标和键盘留在本机' };
+                    options.onFrame(active.target.serial, reply);
+                }
+                else if (reply.state === 'busy') {
+                    state = { src: state.src, note: state.src ? '正在获取下一帧 · 显示上一帧' : '正在获取桌面首帧…' };
+                }
+                else {
+                    state = { src: state.src, note: state.src ? '等待桌面会话恢复 · 显示上一帧' : waiting };
+                }
+                draw();
+            }
+            catch (error) {
+                if (!stillCurrent())
+                    return;
+                const status = error instanceof Error && 'status' in error ? Number(error.status) : 0;
+                state = { src: [401, 403, 404, 409].includes(status) ? undefined : state.src,
+                    note: error instanceof Error ? error.message : String(error), raw: true };
+                draw();
+            }
+            finally {
+                if (observation === active)
+                    active.timer = window.setTimeout(() => poll(active), Math.max(0, 1000 - (window.performance.now() - started)));
+            }
+        }
+        function start(target) {
+            if (!target.serial || !target.connectionId || !options.canPreview() || observation)
+                return false;
+            observation = { target: { key: target.key, serial: target.serial, connection_id: target.connectionId },
+                controller: new AbortController() };
+            draw();
+            void poll(observation);
+            return true;
+        }
+        return { start, stop, matches, draw, active: () => observation !== null };
+    }
+    DeckLabDesktopObservation.mount = mount;
+})(DeckLabDesktopObservation || (DeckLabDesktopObservation = {}));

@@ -410,11 +410,7 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     };
   }
 
-  interface ObservationTarget {key: string; serial?: string; connectionId?: string}
-  interface ObservationScope {key: string; serial: string; connection_id: string}
-  interface DesktopTransport {provider?: string; transport?: string}
-  interface PreviewReply extends DesktopTransport {state?: string; png_base64?: string}
-  interface Observation {target: ObservationScope; controller: AbortController; timer?: number}
+  type ObservationTarget = DeckLabDesktopObservation.Target;
   interface PresentationOptions {
     request<T extends object>(url: string, payload?: object, init?: RequestInit): Promise<T>;
     getView(): ObservationTarget | null;
@@ -424,27 +420,14 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     updateVisibility(state: PanelVisibility): void;
     inputStatus(text: string): void;
   }
-  interface ScreenState {
-    src?: string;
-    note: string;
-    raw?: boolean;
-  }
   interface Position {x: number; y: number}
   interface Drag {id: number; start: Position; panel: Position}
 
-  function transportLabel(session?: DesktopTransport) {
+  function transportLabel(session?: DeckLabDesktopObservation.Transport) {
     if (session?.transport !== 'usb' && session?.transport !== 'network') return '';
     if (session.provider === 'vnc') return session.transport === 'usb' ? 'WayVNC（USB）' : 'VNC（网络）';
     if (session.provider === 'rdp') return session.transport === 'usb' ? 'RDP（USB）' : 'RDP（网络）';
     return '';
-  }
-  const waitingForDesktop = '等待此设备的桌面会话…';
-  function DesktopPreview({state}: {state: ScreenState}) {
-    return h(Fragment, null,
-      h('img', {key:state.src ? 'frame' : 'empty', id:'desktop-preview-image',
-        alt:translate('正在旁观的远程桌面画面'), ...(state.src ? {src:state.src} : {hidden:true})}),
-      h('span', {id:'desktop-preview-status', role:'status', ...(state.raw ? {'data-i18n-ignore':''} : {})},
-        state.raw ? state.note : translate(state.note)));
   }
   function DesktopHeading({observing, metadata}: {observing: boolean; metadata: string[]}) {
     return h(Fragment, null,
@@ -473,22 +456,23 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
     const panel = byId('desktop-panel'), detail = byId('detail'), handle = byId('desktop-drag-handle');
     const windowActions = byId('desktop-window-actions'), preview = byId('desktop-preview'), screen = byId('desktop-screen');
     let live = false, floating = false, liveScreen = true, inputTools = true;
-    let observer: Observation | null = null, position: Position | null = null, drag: Drag | null = null;
+    let position: Position | null = null, drag: Drag | null = null;
     let metadata: string[] = [], status = '点击画面后控制桌面', overlay = '连接后显示远程桌面';
-    let previewState: ScreenState = {note:waitingForDesktop};
     let canvas: HTMLCanvasElement | null = null, canvasGeneration = 0;
     let readOnly = false;
     const bindCanvas = (next: HTMLCanvasElement | null) => { canvas = next; };
+    const observation = DeckLabDesktopObservation.mount(preview, {
+      request:options.request, getView:options.getView, canPreview:options.canPreview,
+      onUnavailable:options.close,
+      onFrame:(serial, transport) => setMetadata(serial, transportLabel(transport)),
+    }, translate);
 
     function setMetadata(serial: string, label = '', dimensions = '') {
       metadata = [serial, label, dimensions];
       drawHeading();
     }
     function drawHeading() {
-      render(h(DesktopHeading, {observing:!!observer, metadata}), handle);
-    }
-    function drawPreview() {
-      render(h(DesktopPreview, {state:previewState}), preview);
+      render(h(DesktopHeading, {observing:observation.active(), metadata}), handle);
     }
     function drawScreen() {
       render(h(DesktopScreen, {generation:canvasGeneration, overlay, readOnly, bindCanvas}), screen);
@@ -520,94 +504,38 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       layout();
     }
     function updateVisibility() {
-      options.updateVisibility({observing:!!observer, screen:liveScreen, input:inputTools});
+      options.updateVisibility({observing:observation.active(), screen:liveScreen, input:inputTools});
     }
     function layout() {
-      const show = live || !!observer;
+      const observing = observation.active(), show = live || observing;
       panel.hidden = !show;
       detail.classList.toggle('desktop-active', show && !floating);
       detail.classList.toggle('desktop-floating', show && floating);
       updateVisibility();
       render(h(DesktopWindowActions, {floating, toggle, close:options.close}), windowActions);
-      options.onLayout(live, !!observer);
+      options.onLayout(live, observing);
       place();
     }
     function redraw() {
       drawHeading();
-      drawPreview();
+      observation.draw();
       options.inputStatus(status);
       drawScreen();
       layout();
     }
-    function sameTarget(target: ObservationTarget | null, active: Observation) {
-      return target?.serial === active.target.serial && target.connectionId === active.target.connection_id;
-    }
     function stopObservation() {
-      const previous = observer;
-      if (!previous) return false;
-      observer = null;
-      previous.controller.abort();
-      global.clearTimeout(previous.timer);
-      previewState = {note:waitingForDesktop};
+      if (!observation.stop()) return false;
       liveScreen = inputTools = true;
       updateVisibility();
-      drawPreview();
       drawHeading();
       return true;
     }
-    async function poll(active: Observation) {
-      if (observer !== active) return;
-      if (!sameTarget(options.getView(), active) || !options.canPreview()) {
-        options.close();
-        return;
-      }
-      const started = global.performance.now();
-      const stillCurrent = () => observer === active && sameTarget(options.getView(), active) && options.canPreview();
-      try {
-        if (global.document.hidden) return;
-        const reply = await options.request<PreviewReply>('/api/desktop/preview?' + new URLSearchParams({...active.target}),
-          undefined, {signal:active.controller.signal});
-        if (!stillCurrent()) return;
-        if (reply.png_base64) {
-          const src = 'data:image/png;base64,' + reply.png_base64;
-          if (src !== previewState.src) {
-            // A detached element decodes first so a temporary new frame does not blank the displayed one.
-            const incoming = new global.Image();
-            incoming.src = src;
-            await incoming.decode();
-            if (!stillCurrent()) return;
-          }
-          previewState = {src, note:'旁观中 · 鼠标和键盘留在本机'};
-          setMetadata(active.target.serial, transportLabel(reply));
-        } else if (reply.state === 'busy') {
-          previewState = {src:previewState.src, note:previewState.src ? '正在获取下一帧 · 显示上一帧' : '正在获取桌面首帧…'};
-        } else {
-          previewState = {src:previewState.src, note:previewState.src ? '等待桌面会话恢复 · 显示上一帧' : waitingForDesktop};
-        }
-        drawPreview();
-      } catch (error) {
-        if (!stillCurrent()) return;
-        const status = error instanceof Error && 'status' in error ? Number(error.status) : 0;
-        previewState = {src:[401,403,404,409].includes(status) ? undefined : previewState.src,
-          note:error instanceof Error ? error.message : String(error), raw:true};
-        drawPreview();
-      } finally {
-        if (observer === active) active.timer = global.setTimeout(() => poll(active),
-          Math.max(0, 1000 - (global.performance.now() - started)));
-      }
-    }
     function observe(target: ObservationTarget) {
-      if (!target.serial || !target.connectionId || !options.canPreview() || observer) return;
-      const active: Observation = {target:{key:target.key, serial:target.serial, connection_id:target.connectionId},
-        controller:new AbortController()};
-      observer = active;
+      if (!observation.start(target)) return;
       floating = true;
-      previewState = {note:waitingForDesktop};
-      setMetadata(target.serial);
-      drawPreview();
+      setMetadata(target.serial || '');
       layout();
       byId('desktop-close').focus();
-      poll(active);
     }
 
     // Keep the drag target across toolbar updates, including while it holds the pointer.
@@ -639,10 +567,9 @@ const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
       overlay(text: string) { overlay = text || ''; drawScreen(); },
       setReadOnly(value: boolean) { readOnly = value; drawScreen(); },
       live(active: boolean) { live = active; layout(); },
-      windowOpen() { return live || !!observer; },
+      windowOpen() { return live || observation.active(); },
       isFloating() { return floating; },
-      observing() { return !!observer; },
-      matches(target: ObservationTarget | null) { return observer ? sameTarget(target, observer) : false; },
+      observing:observation.active, matches:observation.matches,
       screen(show: boolean) { liveScreen = show; updateVisibility(); },
       inputTools(show: boolean) { inputTools = show; updateVisibility(); },
     };

@@ -1587,6 +1587,62 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.send.assert_not_called()
             fixture.probe.assert_not_called()
 
+    def test_mcp_observes_the_existing_web_desktop_without_taking_control(self):
+        from test_desktop import png, setup
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def station():
+            with automatic_flashing([('GRAPHICS-SN', 'graphics')]) as fixture:
+                fixture.screen, _, _ = setup(fixture)
+                fixture.device = fixture.manager.resolve('graphics')
+                fixture.device.present = True
+                fixture.device.board.attach(fixture.device)
+                yield fixture
+
+        with self.https_owner_gateway(station()) as (fixture, _, rpc, _):
+            device = fixture.device
+            target = {'key': device.key, 'serial': device.serial, 'connection_id': device.connection_id}
+            arguments = {'device': device.key, 'connection_id': device.connection_id}
+
+            def watch(token=fixture.token, **changes):
+                return rpc(token, 'tools/call', {'name': 'watch_desktop', 'arguments': dict(arguments, **changes)})
+
+            def web(route, query=None, payload=None):
+                status, result = api_request(fixture.url, '/api/desktop/' + route, fixture.token,
+                                             query=query, payload=payload)
+                self.assertEqual(status, 200, result)
+                return result
+
+            def check(expected, pixels=None):
+                preview = web('preview', query=target)
+                self.assertEqual(preview.pop('png_base64', None), pixels)
+                self.assertEqual(preview['state'], expected)
+                content = watch()['result']['content']
+                self.assertEqual(json.loads(content[0]['text']), preview)
+                self.assertEqual(content[1:], [{'type': 'image', 'data': pixels, 'mimeType': 'image/png'}] if pixels else [])
+
+            grant, _ = fixture.grants.issue('device', serial=device.serial)
+            scoped = rpc(grant, 'tools/list', {})['result']['tools']
+            self.assertNotIn('watch_desktop', {tool['name'] for tool in scoped})
+            self.assertIn('error', watch(grant))
+            self.assertTrue(watch(connection_id='replaced')['result']['isError'])
+            check('waiting')
+            self.assertFalse(fixture.manager.desktop.sessions)
+
+            browser = {**target, 'client_id': 'browser-fixture'}
+            sid = web('open', payload=browser)['session']['id']
+            session = fixture.manager.desktop.sessions[sid]
+            with session['lock']:
+                check('busy')
+            check('watching', base64.b64encode(png()).decode())
+            self.assertEqual(session['client_id'], browser['client_id'])
+            self.assertFalse(session['frames'])
+            self.assertFalse(fixture.screen.inputs)
+            self.assertIsNone(session['ownership'])
+            web('close', payload={**browser, 'sid': sid})
+            check('waiting')
+
     def test_desktop_configuration_shares_web_discovery_revision_and_active_session_checks(self):
         from test_desktop_setup import SetupTests
 
