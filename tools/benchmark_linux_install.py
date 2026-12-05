@@ -27,6 +27,8 @@ from tools.benchmark_archive_reader import CheckFailed, check_at_endpoint
 from tools.benchmark_download import QuietHandler, file_digest, get_installer, installer_source, serving
 from tools.compare_first_install import summarize
 
+INSTALL_PROFILES = {'decklab': 'complete', 'decklab-station': 'station'}
+
 
 class PinnedArchive:
     def __init__(self, connect, key, serial, archive, anchor, expected, *, browser=False):
@@ -209,18 +211,19 @@ exec runuser -u decklab --preserve-environment -- /usr/bin/decklab-control --no-
 # dpkg lists package ownership, st_blocks measures disk allocation. Count each
 # regular inode once; system dependencies and generated files are separate costs.
 DISK_USAGE = """
-import json, os, stat, subprocess
+import json, os, stat, subprocess, sys
+package, profile = sys.argv[1:]
 with open('/usr/lib/decklab/installation.json') as metadata:
-    if json.load(metadata)['profile'] != 'complete':
-        raise SystemExit('expected the default full installation profile')
-files = subprocess.check_output(['dpkg-query', '-L', 'decklab'], text=True).splitlines()
+    if json.load(metadata)['profile'] != profile:
+        raise SystemExit('installed profile differs from the measured package')
+files = subprocess.check_output(['dpkg-query', '-L', package], text=True).splitlines()
 stats = [os.lstat(path) for path in files if os.path.lexists(path)]
 regular = {(s.st_dev, s.st_ino): s.st_blocks * 512 for s in stats if stat.S_ISREG(s.st_mode)}
 print(sum(regular.values()))
 """
 
 
-def measure(image, input_url, digest, source, plan, bps, network='none'):
+def measure(image, input_url, digest, source, plan, bps, package, network='none'):
     name = 'decklab-install-bench-' + uuid.uuid4().hex[:12]
     with tempfile.TemporaryDirectory(prefix='decklab-install-bench-') as tmp:
         root = Path(tmp)
@@ -290,7 +293,7 @@ def measure(image, input_url, digest, source, plan, bps, network='none'):
                         visible = browser_result(browser, source.identity, start, navigation)
                     else:
                         result = json.loads(docker('exec', name, 'python3', '/tmp/reader.py', '/tmp/settings.json'))
-                allocated = int(docker('exec', name, 'python3', '-c', DISK_USAGE))
+                allocated = int(docker('exec', name, 'python3', '-c', DISK_USAGE, package, INSTALL_PROFILES[package]))
                 row = dict(download_and_verify_s=(obtained-start)/1e9, apt_s=(installed-obtained)/1e9,
                            start_to_web_archive_s=(result['web_ns']-start)/1e9,
                            start_to_mcp_archive_s=(result['mcp_ns']-start)/1e9, owned_allocated_bytes=allocated,
@@ -351,7 +354,7 @@ def main():
     parser.add_argument('candidate', type=Path)
     parser.add_argument('--image', required=True, help='local Ubuntu Docker seed; pinned by image ID at startup')
     parser.add_argument('--edition', required=True, choices=('internal', 'community'),
-                        help='shared edition of both default full installers')
+                        help='shared edition of both installers')
     parser.add_argument('--dependency-state', choices=('cold', 'prepared'), default='cold')
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--mbps', type=int, default=100)
@@ -393,11 +396,12 @@ def main():
         source = PinnedArchive(connect, args.key, args.serial, args.archive, args.offset, args.line_sha256,
                                browser=args.chromium)
         image = docker('image', 'inspect', '--format', '{{.Id}}', args.image)
-        plans = {}
-        digests = {}
+        plans, digests, package_names = {}, {}, {}
         for p in packages:
-            if subprocess.check_output(['dpkg-deb', '-f', str(p), 'Package'], text=True).strip() != 'decklab':
-                raise ValueError('use two full decklab packages')
+            package = subprocess.check_output(['dpkg-deb', '-f', str(p), 'Package'], text=True).strip()
+            if package not in INSTALL_PROFILES:
+                raise ValueError('use a full DeckLab package or a light DeckLab station package')
+            package_names[p] = package
             check_package_edition(p, args.edition)
             plan = apt_plan(image, p)
             deps = planned_deps(plan)
@@ -409,7 +413,7 @@ def main():
                           serial=args.serial, connection_id=source.connection, archive=args.archive,
                           anchor=args.offset, utf8_bytes=source.identity['utf8_bytes'],
                           web_and_mcp_line_sha256=source.digest, edition=args.edition,
-                          install_profile='full', dependency_state=args.dependency_state)
+                          dependency_state=args.dependency_state)
         routes = dict(zip(('/baseline.deb', '/candidate.deb'), packages))
         rows = []
         # Claim the destination before starting. Each completed sample survives later failures.
@@ -424,10 +428,11 @@ def main():
                     print(f'round {round_number}/{args.rounds}: {p.name}', file=sys.stderr, flush=True)
                     load_start = os.getloadavg()[0]
                     row = measure(image, base_url + route, digests[p], source, plans[p],
-                                  row_common['http_limit_bps'], network)
+                                  row_common['http_limit_bps'], package_names[p], network)
                     if source.device()[0]['connection_id'] != source.connection:
                         raise ValueError('board reconnected during the measurement')
                     rows.append(dict(row_common, **row, round=round_number, package=p.name,
+                                     install_profile=INSTALL_PROFILES[package_names[p]],
                                      package_sha256=digests[p], host_load1_start=load_start,
                                      host_load1_end=os.getloadavg()[0]))
                     with tempfile.NamedTemporaryFile(mode='w', dir=args.output.parent,
@@ -435,7 +440,7 @@ def main():
                         json.dump(rows, out, indent=2)
                         out.write('\n')
                     Path(out.name).replace(args.output)
-        result = summarize(rows, packages[0].name, packages[1].name)
+        result = summarize(rows, packages[0].name, packages[1].name, allow_profile_change=True)
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, CheckFailed) as error:
         parser.exit(1, str(error) + '\n')

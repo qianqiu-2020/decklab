@@ -164,7 +164,7 @@ def verify_live(row, markers):
     return (before['uart_id'], *hardware[:2]), len(raw)
 
 
-def summarize(rows, baseline, candidate, *, require_browser=False, require_physical=False):
+def summarize(rows, baseline, candidate, *, require_browser=False, require_physical=False, allow_profile_change=False):
     if baseline == candidate:
         raise ValueError('choose two different installer names')
     selected = [dict(row) for row in rows if row['package'] in (baseline, candidate)]
@@ -183,6 +183,8 @@ def summarize(rows, baseline, candidate, *, require_browser=False, require_physi
     endpoints = [key for key in metrics_to_compare if key.startswith('start_to_')]
     install_stage = next((key for key in ('apt_s', 'install_s')
                           if all(key in row and 'download_and_verify_s' in row for row in selected)), None)
+    comparable = ('edition', 'dependency_state') if require_physical or allow_profile_change \
+        else ('install_profile', 'edition', 'dependency_state')
     markers, live_readers = set(), []
     for row in selected:
         # Receipts from a preprovisioned machine record the installer alone.
@@ -197,9 +199,10 @@ def summarize(rows, baseline, candidate, *, require_browser=False, require_physi
             raise ValueError('total download differs from installer, payload and system package receipts')
         if any(row[field] != reference[field] for field in same_input):
             raise ValueError('machine, bandwidth, board or observed log line changed')
-        profiles = ('edition', 'dependency_state') if require_physical else ('install_profile', 'edition', 'dependency_state')
-        if any(row.get(field) != reference.get(field) for field in profiles):
+        if any(row.get(field) != reference.get(field) for field in comparable):
             raise ValueError('installer profile, edition or initial dependency state changed')
+        if allow_profile_change and row.get('install_profile') not in ('full', 'complete', 'station'):
+            raise ValueError('expected a recorded full or station installer profile')
         if (any(not row[key] for key in ('image_id', 'serial', 'connection_id'))
                 or not SHA256.fullmatch(row['package_sha256'])):
             raise ValueError('missing installer or board identity')
@@ -244,7 +247,7 @@ def summarize(rows, baseline, candidate, *, require_browser=False, require_physi
     if rounds[0] != rounds[1] or not rounds[0] or any(len(group) != len(rounds[0]) for group in groups):
         raise ValueError('both packages need the same paired rounds, once each')
     for group in groups:
-        if require_physical and len({row['install_profile'] for row in group}) != 1:
+        if len({row.get('install_profile') for row in group}) != 1:
             raise ValueError('default installer profile changed between rounds of the same version')
         if len({(row['package_sha256'], row['downloaded_bytes'], row['total_downloaded_bytes']) for row in group}) != 1:
             raise ValueError('installer or dependency downloads changed during the comparison')
@@ -272,6 +275,9 @@ def summarize(rows, baseline, candidate, *, require_browser=False, require_physi
         report['verified_output_bytes_per_sample'] = [length for _, length in live_readers]
     else:
         report['verified_output_bytes'] = reference['utf8_bytes']
+    if 'install_profile' in reference:
+        report['install_profiles'] = {label: group[0]['install_profile']
+                                      for label, group in zip(('baseline', 'candidate'), groups)}
     if with_browser or require_physical:
         report['browser_version'] = reference['browser_version']
     if any(group[0].get('payload_downloads') for group in groups):
@@ -289,12 +295,15 @@ def main():
     parser.add_argument('--chromium', action='store_true', help='require visible Chromium output in every round')
     parser.add_argument('--physical-uart', action='store_true',
                         help='require a fresh physical UART marker in every installation and reject archive replay')
+    parser.add_argument('--allow-profile-change', action='store_true',
+                        help='compare full and station installers while requiring one recorded profile per version')
     parser.add_argument('--artifacts', nargs=2, type=Path, metavar=('OLD', 'NEW'),
                         help='verify both local installers against the measured SHA-256 values')
     args = parser.parse_args()
     try:
         report = summarize(json.loads(args.samples.read_text(encoding='utf-8')), args.baseline, args.candidate,
-                           require_browser=args.chromium, require_physical=args.physical_uart)
+                           require_browser=args.chromium, require_physical=args.physical_uart,
+                           allow_profile_change=args.allow_profile_change)
         if args.artifacts:
             for label, path in zip(('baseline', 'candidate'), args.artifacts):
                 verify_artifact(path, report[label + '_sha256'], report['metrics']['downloaded_bytes'][label])

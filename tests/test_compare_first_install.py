@@ -227,6 +227,18 @@ class FirstInstallComparisonTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_artifact(path, sha, len(b'rebuilt'))
 
+    def test_default_full_and_station_profiles_can_be_paired_explicitly(self):
+        old = dict(sample('old', 1, 100, 9), install_profile='complete', edition='community')
+        new = dict(sample('new', 1, 50, 4), install_profile='station', edition='community')
+        report = summarize([old, new], 'old', 'new', allow_profile_change=True)
+        self.assertEqual(report['install_profiles'], {'baseline': 'complete', 'candidate': 'station'})
+        for changed in (dict(new, install_profile='desktop'), dict(new, edition='internal')):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                summarize([old, changed], 'old', 'new', allow_profile_change=True)
+        with self.assertRaisesRegex(ValueError, 'profile changed between rounds'):
+            summarize([old, new, dict(old, round=2), dict(new, round=2, install_profile='complete')],
+                      'old', 'new', allow_profile_change=True)
+
     def test_cold_gate_uses_bytes_of_all_dependency_downloads(self):
         old = dict(sample('old', 1, 100, 9), os_downloaded_bytes=100)
         new = dict(sample('new', 1, 50, 4), os_downloaded_bytes=110)

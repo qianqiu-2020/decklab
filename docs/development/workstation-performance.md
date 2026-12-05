@@ -38,9 +38,9 @@ python3 tools/compare_first_install.py samples.json old.deb new.deb \
   --artifacts previous/old.deb candidate/new.deb --chromium --require-target
 ```
 
-### 在 Ubuntu 重跑完整包冷装对照
+### 在 Ubuntu 重跑归档冷装对照
 
-选择一个能通过 DeckLab 打开的既有串口归档，记下板卡 key、序列号、文件名和非空行的起始字节偏移。准备同一渠道的两个完整 deb 和一份未安装 DeckLab 的 Ubuntu Docker 镜像。镜像应保留 APT 索引、两个版本所需依赖的包缓存，以及拒绝服务自行启动的 `policy-rc.d`。准备镜像时，可把两份 deb 挂载到容器内的 `/inputs`，执行下列命令，再把容器保存为 `decklab-bench-seed`。
+选择一个能通过 DeckLab 打开的既有串口归档，记下板卡 key、序列号、文件名和非空行的起始字节偏移。准备同一渠道的两个 deb，可以用旧版完整包对照新版轻量工位包。准备一份未安装 DeckLab 的 Ubuntu Docker 镜像，保留 APT 索引、两个版本所需依赖的包缓存，以及拒绝服务自行启动的 `policy-rc.d`。准备镜像时，可把两份 deb 挂载到容器内的 `/inputs`，执行下列命令，再把容器保存为 `decklab-bench-seed`。
 
 ```sh
 rm -f /etc/apt/apt.conf.d/docker-clean
@@ -66,6 +66,8 @@ python3 tools/benchmark_linux_install.py previous/old.deb candidate/new.deb \
 ```
 
 本地工位可将 `--backend-url` 和 `--token-file` 换为 `--socket /path/to/collector.sock`。HTTPS 私有 CA 可用 `--ca` 指定。基准桥只转发已选板卡身份和固定偏移的一行日志。使用 Chromium 时，网页通过原有的预览入口显示该行。相邻行、翻页和跟随未包含在回执和计时范围内。省略 `--chromium` 后，工具仅向 Web API 与 MCP 提供指定的一行并记录这两个终点的耗时。要比较已有依赖的工位，改用预装了两版所需依赖的同一镜像，添加 `--dependency-state prepared`，并使用另一个输出文件。
+
+用 `compare_first_install.py` 复核完整包和轻量包混合的归档回执时，带上 `--allow-profile-change`。报告分别记录两版的安装档位，同一个版本的每轮实测须采用同一档位。
 
 ### 在干净 Windows 虚拟机复测
 
