@@ -267,7 +267,7 @@ begin
       Log(Result);
       Exit;
     end;
-    if (Code div 65536 >= 1) and (Code div 65536 <= 3) and (Code mod 65536 > 0) then
+    if (Code div 65536 >= 1) and (Code div 65536 <= 4) and (Code mod 65536 > 0) then
     begin
       PreviousMode := Code div 65536;
       PreviousPort := Code mod 65536;
@@ -425,7 +425,7 @@ end;
 
 function HostProgram(Param: String): String;
 begin
-  if PreviousMode > 1 then
+  if (PreviousMode = 2) or (PreviousMode = 3) then
     Result := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe')
   else Result := ExpandConstant('{app}\decklab.exe');
 end;
@@ -434,13 +434,16 @@ function HostArguments(Param: String): String;
 var
   Launcher: String;
 begin
-  if PreviousMode > 1 then
+  if (PreviousMode = 2) or (PreviousMode = 3) then
   begin
     if PreviousMode = 2 then Launcher := 'Start-decklab-LAN.ps1'
     else Launcher := 'Start-decklab-LAN-Open.ps1';
     Result := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\') +
       Launcher + '" -Port ' + IntToStr(PreviousPort);
-  end else Result := '--bind 127.0.0.1 --port ' + IntToStr(PreviousPort);
+  end else begin
+    Result := '--bind 127.0.0.1 --port ' + IntToStr(PreviousPort);
+    if PreviousMode = 4 then Result := Result + ' --no-browser';
+  end;
 end;
 
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")

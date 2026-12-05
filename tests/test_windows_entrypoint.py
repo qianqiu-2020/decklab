@@ -78,6 +78,38 @@ exit $LASTEXITCODE
                     self.assertEqual(result.returncode, code, result.stderr)
 
     @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
+    def test_upgrade_probe_preserves_local_port_and_no_browser(self):
+        command = """
+function Get-CimInstance {
+    $exe = Join-Path $env:FIXTURE_UPGRADE_DIR 'decklab.exe'
+    [pscustomobject]@{
+        ExecutablePath = $exe
+        CommandLine = '"' + $exe + '" ' + $env:FIXTURE_ARGS
+        SessionId = (Get-Process -Id $PID).SessionId
+    }
+}
+& $env:FIXTURE_PROBE -InstallDir $env:FIXTURE_UPGRADE_DIR
+exit $LASTEXITCODE
+"""
+        cases = (
+            ('--bind 127.0.0.1 --port 18898', 65536 + 18898),
+            ('--bind 127.0.0.1 --port 8898 --no-browser', 4 * 65536 + 8898),
+            ('station --no-browser --bind 127.0.0.1 --port 18898', 4 * 65536 + 18898),
+            ('--bind 127.0.0.1 --no-browser', 4 * 65536 + 8898),
+            ('--bind 127.0.0.1 --port 8898 --no-browser --unexpected', 0),
+        )
+        with tempfile.TemporaryDirectory(prefix='launcher fixtures ') as directory:
+            for args, code in cases:
+                with self.subTest(args=args):
+                    result = subprocess.run(
+                        ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                         '-Command', command],
+                        env=dict(os.environ, FIXTURE_ARGS=args, FIXTURE_UPGRADE_DIR=directory,
+                                 FIXTURE_PROBE=str(ROOT / 'packaging/windows-upgrade-mode.ps1')),
+                        capture_output=True, timeout=20)
+                    self.assertEqual(result.returncode, code, result.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
     def test_protected_lan_launcher_reports_actual_child_exit(self):
         with tempfile.TemporaryDirectory(prefix='launcher test ') as directory:
             launcher = shutil.copy(ROOT / 'tools/windows-launchers/Start-decklab-LAN.ps1', directory)

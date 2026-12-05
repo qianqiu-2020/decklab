@@ -12,12 +12,15 @@ if (@($hostsFound | Where-Object SessionId -ne $session).Count -gt 0) { exit 4 }
 $launches = @()
 foreach ($proc in $hostsFound) {
     $argsText = $proc.CommandLine -replace '^\s*(?:"[^"]+"|\S+)\s*', ''
-    if ($argsText -notmatch '^(?:station\s+|--legacy-single-process\s+)?--bind\s+(?<bind>127\.0\.0\.1|0\.0\.0\.0)(?:\s+--port\s+(?<port>\d{1,5}))?\s*$') { continue }
+    if ($argsText -notmatch '^(?:station\s+|--legacy-single-process\s+)?(?<quietFirst>--no-browser\s+)?--bind\s+(?<bind>127\.0\.0\.1|0\.0\.0\.0)(?:\s+--port\s+(?<port>\d{1,5}))?(?<quietLast>\s+--no-browser)?\s*$') { continue }
     $bind = $Matches['bind']
     $port = if ($Matches['port']) { [int]$Matches['port'] } else { 8898 }
     if ($port -lt 1 -or $port -gt 65535) { continue }
-    $mode = 1
+    if ($Matches['quietFirst'] -and $Matches['quietLast']) { continue }
+    $quiet = $Matches['quietFirst'] -or $Matches['quietLast']
+    $mode = if ($quiet) { 4 } else { 1 }
     if ($bind -eq '0.0.0.0') {
+        if ($quiet) { continue }
         $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)"
         if (!$parent -or $parent.Name -ne 'powershell.exe' -or $parent.CreationDate -gt $proc.CreationDate) { continue }
         $prefix = [regex]::Escape((Join-Path $InstallDir 'Start-')) + '(?:decklab|seriald)-LAN'
