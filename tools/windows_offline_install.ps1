@@ -47,6 +47,9 @@ $isAmd64 = ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64' -and -not $env:PROCESSOR_ARC
 if (-not $isAmd64) {
     throw 'This kit requires native amd64 Windows PowerShell.'
 }
+if ($Action -in @('InstallDeckLab', 'InstallDocker') -and (Get-Process -Id $PID).SessionId -eq 0) {
+    throw 'Run this action from the signed-in Windows desktop. The installer needs a visible window.'
+}
 
 switch ($Action) {
     'Verify' {

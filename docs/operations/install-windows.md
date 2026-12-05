@@ -16,14 +16,14 @@ Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用
 
 在联网准备机上取同版本、同渠道的完整安装器、安装校验回执和 Hermes 镜像，再加入已审核的 Docker Desktop x64 安装器与 WSL x64 MSI。将[生成的介质](../development/complete-build.md#windows-x64-离线安装介质)复制到断网工位。核对来自发布渠道的生成脚本和清单摘要。第三方安装器由原厂或获准的组织渠道提供。安装向导中的公司共享脚本或 WinGet 选项适用于联网配置。
 
-在 Windows x64 的 PowerShell 中打开介质目录，将下面的版本号换成介质版本。校验会核对各文件的 SHA-256，并调用 Windows 验证 Docker Desktop 和 WSL 的 Authenticode 发布者签名。Windows 缺少可信证书链时，请使用组织认可的证书配置。
+用日常运行 DeckLab 的 Windows 账户登录桌面，在 PowerShell 中打开介质目录，将下面的版本号换成介质版本。校验会核对各文件的 SHA-256，并调用 Windows 验证 Docker Desktop 和 WSL 的 Authenticode 发布者签名。Windows 缺少可信证书链时，请使用组织认可的证书配置。
 
 ```powershell
 .\decklab-1.19.117-windows-amd64-offline.ps1
 .\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallDeckLab
 ```
 
-需要设备助手或图形用例时，先按微软文档启用 `VirtualMachinePlatform` Windows 功能，并按提示重启。在当前工位账户使用下列步骤。WSL MSI 可按系统要求请求管理员权限。Docker Desktop 在当前账户安装，请在启动时自行审核其许可及组织登录要求。
+需要设备助手或图形用例时，先按微软文档启用 `VirtualMachinePlatform` Windows 功能，并按提示重启。回到同一账户的桌面后运行以下命令。WSL MSI 可按系统要求请求管理员权限。Docker Desktop 的安装向导可能等待桌面确认。首次启动 Docker Desktop 时，请审核其许可及组织登录要求。
 
 ```powershell
 .\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallWsl
