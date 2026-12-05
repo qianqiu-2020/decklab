@@ -33,38 +33,50 @@ how to confirm that both belong to the same board.
 For existing installations, use the [Linux upgrade instructions](docs/operations/install-linux.md#upgrade-an-existing-installation)
 or the [Windows upgrade instructions](docs/operations/install-windows.md#升级现有安装).
 
-## How a workstation controls boards
+## How workstation interfaces call each other
 
 ```mermaid
-flowchart LR
-    User[Browser or automation script] -->|HTTP API| API
-    Client[External MCP client] -->|Streamable HTTP| Entry
+flowchart TB
+    User[Browser or script] -->|HTTP /api/...| API
+    Client[External MCP client] -->|Streamable HTTP /mcp| Entry
     subgraph Station[Windows or Ubuntu workstation]
-        Entry[Web /mcp entry<br/>Checks credentials] -->|Local proxy| Gateway[Go MCP gateway]
-        Gateway -->|Authorized HTTP API requests| API[Web API]
-        API --> Backend[Collection and execution service]
-        API -.-> Runner[Optional agent service]
-        Runner -->|Starts a container for each turn| Hermes[Hermes]
-        Hermes -->|Container-local Streamable HTTP MCP| Turn[Tools allowed for this turn]
-        Turn -->|Relays tool requests| Runner
-        Runner -->|Collection service API| Backend
-        Backend -->|Registry, reservation decisions and task state| Core[Go workstation core]
-        Backend --> Logs[(Serial archives and execution receipts)]
+        subgraph Web[Web process]
+            Entry[Workstation /mcp]
+            Bridge[Private tool bridge]
+            API[Workstation HTTP API]
+        end
+        Entry -->|Loopback HTTP /mcp| Gateway[Go MCP gateway process]
+        Gateway -->|Loopback HTTP POST /catalog and /call| Bridge
+        Bridge -->|HTTP /api/...| API
+        API -->|Private HTTP /api/...| Collector[Collector<br/>Manages links and runs hardware operations]
+        API -->|Private HTTP /api/device-agent| Runner[Agent execution service]
+        subgraph Container[Per-turn Hermes container]
+            Hermes[Hermes] -->|Container loopback HTTP /mcp| Tools[Tools for this turn]
+        end
+        Runner -.->|Starts container| Hermes
+        Tools -->|JSON messages over process pipes| Runner
+        Runner -->|Private HTTP /api/...| Collector
+        Collector -->|JSON over process pipes: board-lease, accept-board| Core[Go workstation core child process<br/>Devices, reservations and tasks]
+        Core -->|Reads and writes SQLite| DB[(registry.sqlite3)]
+        Collector --> Logs[(Serial archives)]
     end
-    Backend -->|Serial, USB ADB and Fastboot, SSH| Board[Development board]
-    Backend -.->|Optional RDP or VNC| Board
-    Backend -->|USB serial, Home Assistant or Redfish| Control[Board controller]
+    Collector -->|Serial, USB ADB and Fastboot, SSH| Board[Development board]
+    Collector -.->|Optional RDP or VNC| Board
+    Collector -->|USB serial, Home Assistant or Redfish| Control[Board controller]
     Control -->|Power, reset or download mode| Board
 ```
 
-The Preact and TypeScript UI calls the Web API. External MCP clients connect to
-the station's `/mcp`, and the Go gateway invokes the Web API. Built-in Hermes
-uses its container-local MCP endpoint, and the agent service relays tool
-requests to the collector. The Go core owns the device registry, reservations
-and task state. The collector handles serial, flashing, desktop and board
-control through their respective connections. Authorized users can watch a
-shared terminal, take control and hand it back. Task details show the actual
-connections and original receipts.
+An external Hermes configured with the station's URL uses the same `/mcp`
+entry as other remote clients. Built-in Hermes calls `/mcp` on its own
+container's loopback address, and the host agent service invokes the collector API.
+Both paths enforce board grants and reservations.
+
+The collector starts and supervises the Go core child process. For example,
+after receiving `POST /api/task-start`, it sends an `accept-board` request over
+the private pipe. Go checks the board, reservation and request identity and
+records the task. The collector then dispatches it to the board connection.
+The private HTTP arrows show the split-process layout. In single-process mode,
+one process can serve both the Web and collector roles.
 See [process boundaries and code ownership](docs/modules/architecture.md) and
 [the board connection model](docs/development/board-links.md).
 

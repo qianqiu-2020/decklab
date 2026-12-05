@@ -6,24 +6,32 @@ DeckLab 把浏览器上的操作交给连接开发板的控制机。浏览器发
 
 ```mermaid
 flowchart LR
-    Browser[浏览器] -->|HTTP 或 HTTPS| Web[Web 和 HTTP API]
-    CLI[CLI] --> Web
-    Clients[MCP 客户端] -->|/mcp| Web
-    Web -->|受控回环| Gateway[Go MCP 网关]
-    Gateway -->|已授权工具调用| Web
-    Web -->|本机套接字或受认证的 HTTPS| Backend[硬件后端]
-    Web -->|私有进程通信| Agent[Agent 和图形用例执行]
-    Agent -->|启动每轮容器| Hermes[Hermes]
-    Hermes -->|容器内 Streamable HTTP MCP| Tools[本轮工具接口]
-    Tools -->|受控消息转发| Agent
-    Agent -->|采集服务 API：占用、任务和执行回执| Backend
+    Browser[浏览器和 CLI] -->|HTTP /api/...| API
+    Clients[外部 MCP 客户端] -->|Streamable HTTP /mcp| Entry
+    subgraph Web[Web 进程]
+        Entry[工位 /mcp]
+        Bridge[私有工具桥接]
+        API[Web API]
+    end
+    Entry -->|本机 HTTP /mcp| Gateway[Go MCP 网关进程]
+    Gateway -->|本机 HTTP POST /catalog 和 /call| Bridge
+    Bridge -->|HTTP /api/...| API
+    API -->|私有 HTTP /api/...| Backend[采集服务]
+    API -->|私有 HTTP /api/device-agent| Agent[Agent 执行服务]
+    subgraph Container[本轮 Hermes 容器]
+        Hermes[Hermes] -->|容器回环 HTTP /mcp| Tools[本轮工具接口]
+    end
+    Agent -.->|启动容器| Hermes
+    Tools -->|进程管道中的 JSON 消息| Agent
+    Agent -->|私有 HTTP /api/desktop/reserved-* 等| Backend
     Agent --> RunFiles[对话和用例回放归档]
     Backend -->|UART、USB、SSH、ADB| Board[开发板]
-    Backend -->|设备登记、占用和任务状态| Core[Go 工位核心]
-    Backend --> Files[设备数据库、任务和归档]
+    Backend -->|私有进程管道中的逐行 JSON| Core[Go 工位核心子进程]
+    Core -->|读写 SQLite| Registry[(registry.sqlite3)]
+    Backend --> Files[串口归档]
     Backend --> Flasher[刷机执行器]
     Flasher -->|Fastboot| Board
-    Web -->|工位主动登记、同步与领取任务| Center[可选的资源调度中心]
+    API -->|工位主动登记、同步与领取任务| Center[可选的资源调度中心]
 ```
 
 在 Linux 单机部署中，Web 和采集服务通过本机套接字通信。在 Windows 单机部署中，主程序管理私有回环连接。分离部署时 Web 节点使用固定 HTTPS 地址、信任的证书和节点令牌访问后端。[分离部署](distributed-nodes.md)
@@ -36,9 +44,36 @@ Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形�
 
 执行服务常驻，每轮 Hermes 对话用完即销毁容器。聊天消息、流式回复、步骤回执和聊天回放截图保存在 `DECKLAB_BASE/device-agent-chats.sqlite3`。图形用例的运行状态、结果和执行产物保存在 `DECKLAB_BASE/visual-runs/<run_id>/`。Web 按授权直接读取图形执行历史。
 
-外部 Agent 和同机 MCP 客户端连接工位的 `/mcp`。Web 校验访问凭据，通过本机回环把 Streamable HTTP 请求交给 Go 网关。网关按令牌范围调用 Web API，板卡操作再到硬件后端。工位的 MCP 服务可独立于桌面组件运行。网页和网关并行启动。已授权的日志请求可先读取归档，首次查询 MCP 可用状态或调用 MCP 时会等待同一次网关启动。
+外部 Agent 和同机 MCP 客户端连接工位的 `/mcp`。Web 校验访问凭据，通过本机回环把 Streamable HTTP 请求交给 Go 网关。网关调用 Web 进程内私有桥接的 `POST /catalog` 和 `POST /call`。桥接按原令牌调用 Web API，板卡操作再到采集服务。工位的 MCP 服务可独立于桌面组件运行。网页和网关并行启动。已授权的日志请求可先读取归档，首次查询 MCP 可用状态或调用 MCP 时会等待同一次网关启动。
 
 Hermes 连接容器自己回环地址上的 Streamable HTTP MCP。容器内的工具接口只公布本轮获准的工具，通过受控消息把调用交给宿主执行服务。宿主执行服务通过采集服务 API 操作板卡并取回回执。设备助手和图形执行器使用各自的工具范围。
+
+### 一次板卡任务怎样执行
+
+`station-registry-service` 是采集服务启动的 Go 子进程，与处理远程 `/mcp` 的 Go 网关是独立进程。采集服务使用子进程的标准输入和标准输出传逐行 JSON，请求模型由 `operation` 和 `params` 指定。对外接口仍是 HTTP API 和 MCP。
+
+```mermaid
+sequenceDiagram
+    participant W as 工位 Web API
+    participant C as 采集服务
+    participant G as Go 工位核心
+    participant B as 开发板
+    W->>C: 私有 HTTP POST /api/input-claim (scope=board)
+    C->>G: JSON board-lease (action=claim)
+    G-->>C: 占用凭证
+    C-->>W: HTTP 200 与占用凭证
+    W->>C: 私有 HTTP POST /api/task-start (kind=adb-command)
+    C->>G: JSON accept-board
+    G-->>C: 已入库任务编号
+    C-->>W: HTTP 202 与任务编号
+    C->>B: 已核对身份的 USB ADB
+    B-->>C: 命令输出和退出码
+    C->>G: JSON board-state
+    W->>C: 私有 HTTP GET /api/task
+    C->>G: JSON query
+    G-->>C: 原任务和回执
+    C-->>W: HTTP 200 与任务结果
+```
 
 ## 模块职责
 
