@@ -54,7 +54,7 @@ def final_verdict(result):
         return {}
 
 
-def tool_catalog(mode, test, visual_library=False, board_commands=False, observe_terminal=False):
+def tool_catalog(mode, test, visual_library=False, board_commands=False, observe_terminal=False, input_limits=None):
     tools = {} if test else {
         'list_devices': ('List device availability in this DeckLab instance.', EMPTY),
         'get_device_status': ('Read cached identity, OS and capture status for the selected board.', EMPTY),
@@ -78,6 +78,14 @@ def tool_catalog(mode, test, visual_library=False, board_commands=False, observe
         tools['type_desktop_text'] = ('Type short non-secret test text into the focused GUI field. Never use credentials.',
                                        schema(frame_id=FRAME_ID, text={'type': 'string', 'minLength': 1,
                                                                       'maxLength': 256}))
+        if input_limits is not None:
+            for name in INPUT_TOOLS:
+                if name not in input_limits:
+                    del tools[name]
+                else:
+                    description, params = tools[name]
+                    tools[name] = (f'{description} This test may call this input at most {input_limits[name]} times.',
+                                   params)
     if test:
         tools['report_test_result'] = ('Report a verdict after verifying a final screenshot.', schema(
             verdict={'enum': ['PASS', 'FAIL', 'INCONCLUSIVE']},
@@ -122,7 +130,8 @@ class Broker:
     def __init__(self, setup):
         self.setup = setup
         self.tools = tool_catalog(setup['desktop'], bool(setup['assertion']), setup.get('visual_library', False),
-                                  setup.get('board_commands', False), setup.get('observe_terminal', False))
+                                  setup.get('board_commands', False), setup.get('observe_terminal', False),
+                                  setup.get('input_limits'))
         self.capture = None
         self.verdict = {}
         self.steps = setup.get('steps', 6)

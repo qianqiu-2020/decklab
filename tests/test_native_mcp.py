@@ -92,6 +92,7 @@ class InstalledGatewayTests(unittest.TestCase):
         started, finish = Event(), Event()
 
         def run(_config, _message, _tools, _assertion, *, on_event, on_frame, **_kwargs):
+            self.assertEqual(_tools.desktop.remaining_inputs, {'click_desktop': 1})
             self.assertTrue(on_frame(frame, image))
             on_event(dict(phase='tool-end', tool='capture_desktop', step=0, ok=True,
                           replay_frame=frame['id'], frame=frame))
@@ -143,7 +144,9 @@ class InstalledGatewayTests(unittest.TestCase):
                 call('claim_board', device=device.key)
                 arguments = dict(device=device.key, connection_id=device.connection_id,
                                  message='Inspect the fixture', assertion='Fixture is visible', desktop='interact',
-                                 chat_id=ids['chat_id'], request_id=ids['turn_id'])
+                                 chat_id=ids['chat_id'], request_id=ids['turn_id'],
+                                 input_limits={'click_desktop': 1})
+                call('run_board_visual_test', error=True, **dict(arguments, input_limits={'click_desktop': 0}))
                 lost = HTTPConnection(urlsplit(fixture.url).netloc, timeout=5)
                 try:
                     lost.request('POST', '/mcp', json.dumps(request_payload('run_board_visual_test', arguments)),

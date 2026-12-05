@@ -19,6 +19,7 @@
     frame_id?: string;
     frame?: ReplayFrame;
     input?: ReplayInput;
+    input_limits?: Record<string, number>;
     duration_ms?: number;
     shortcut?: string[];
     id?: string;
@@ -128,6 +129,7 @@
   const selected = () => global.DeckLabShareSelection ? global.DeckLabShareSelection() : null;
   const labels: Record<string, string> = {call_model: '请求模型', list_devices: '读取设备列表', get_device_status: '读取设备状态',
     read_serial: '读取串口片段', capture_desktop: '桌面截图', click_desktop: '桌面点击',
+    visual_input_limits: '图形输入限制',
     gnome_login: '本地登录检查', login_secret: '输入专用账号口令',
     press_desktop_key: '桌面按键', drag_desktop: '桌面拖动', scroll_desktop: '桌面滚动',
     type_desktop_text: '桌面文字输入', list_visual_cases: '读取图形用例目录',
@@ -413,6 +415,9 @@
 
   function stepFacts(event: ReplayStep) {
     const facts = [], input = event.input;
+    if (event.input_limits) {
+      for (const [tool, count] of Object.entries(event.input_limits)) facts.push((labels[tool] || tool) + ' × ' + count);
+    }
     if (event.duration_ms !== undefined) facts.push(event.duration_ms < 1000 ?
       event.duration_ms + ' ms' : (event.duration_ms / 1000).toFixed(1) + ' 秒');
     if (event.frame) facts.push(event.frame.width + ' × ' + event.frame.height);

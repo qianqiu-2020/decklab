@@ -115,6 +115,21 @@ class VisualSuiteTests(unittest.TestCase):
                 revisions.append(loaded['revision'])
             self.assertNotEqual(*revisions)
 
+    def test_catalogue_input_limits_cover_required_actions(self):
+        case = dict(id='LIMITED-DEMO', title='Open menu', session='desktop', desktop='interact',
+                    steps='Open the menu once', assertion='The menu is visible', required_inputs=['click_desktop'])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'visual-cases.json'
+            for invalid in ({'press_desktop_key': 1}, {'click_desktop': True}, {'click_desktop': 21}):
+                path.write_text(json.dumps({'gui_checks': [dict(case, input_limits=invalid)]}))
+                with self.subTest(invalid=invalid), self.assertRaises(ChatError):
+                    load_catalogue(path)
+            path.write_text(json.dumps({'gui_checks': [dict(case, input_limits={'click_desktop': 1})]}))
+            limited = load_catalogue(path)
+            self.assertEqual(limited['cases'][0]['input_limits'], {'click_desktop': 1})
+            path.write_text(json.dumps({'gui_checks': [case]}))
+            self.assertNotEqual(load_catalogue(path)['revision'], limited['revision'])
+
     def test_case_draft_only_returns_validated_case_fields(self):
         fields = {'title': 'Play a clip', 'steps': 'Seek to the first chapter', 'assertion': 'The playhead moves'}
         draft = {'name': 'record_case_definition', 'arguments': json.dumps(dict(fields, action='run'))}

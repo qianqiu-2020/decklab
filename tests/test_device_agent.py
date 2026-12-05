@@ -158,7 +158,7 @@ class SandboxTests(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 process = Mock()
                 process.stdout.readline.side_effect = [(json.dumps(item) + '\n').encode() for item in messages]
-                tools = Mock(desktop=Mock(mode='interact'), visual_library=None, events=[])
+                tools = Mock(desktop=Mock(mode='interact', remaining_inputs=None), visual_library=None, events=[])
                 receipt = {'id': 'receipt', 'frame_id': 'before', 'outcome': outcome}
                 if outcome == 'unknown':
                     receipt['error'] = 'Input outcome is unknown'
@@ -210,7 +210,7 @@ class SandboxTests(unittest.TestCase):
         for graphical in (False, True):
             with self.subTest(graphical=graphical):
                 tool = 'capture_desktop' if graphical else 'run_board_command'
-                tools = Mock(desktop=Mock(mode='observe') if graphical else None, visual_library=True,
+                tools = Mock(desktop=Mock(mode='observe', remaining_inputs=None) if graphical else None, visual_library=True,
                              command_serial='fixture', terminal_serial='fixture', events=[])
                 frame = {'id': 'fixture-frame', 'width': 1, 'height': 1}
                 tools.call.return_value = ({'frame': frame, 'image': png} if graphical else
@@ -252,6 +252,58 @@ class SandboxTests(unittest.TestCase):
                 else:
                     self.assertEqual(result['tools'][0]['sid'], 'fixture-session')
 
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_HERMES_IMAGE'), 'optional packaged Hermes image')
+    def test_packaged_hermes_cannot_send_extra_graphical_input(self):
+        config = ('docker', os.environ['DECKLAB_TEST_HERMES_IMAGE'], 'fixture', 'https://example.test', 'fixture-key')
+        limits = {'click_desktop': 1, 'press_desktop_key': 1}
+        tools = BoardTools(Mock(), 'fixture-board', 'fixture-connection', False)
+        turn = tools.desktop = DesktopTurn(tools, 'interact', None, None, input_limits=limits, include_screenshot=True)
+        turn.session_id = 'fixture-session'
+        frames, sent = [], []
+
+        def desktop(route, payload=None, write=False):
+            if route == '/api/desktop/frame':
+                frame = {'id': f'frame-{len(frames)}', 'width': 1, 'height': 1}
+                frames.append(frame)
+                return {'frame': frame, 'session': {'id': turn.session_id}, 'png_base64':
+                        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WLpJIwAAAAASUVORK5CYII='}
+            self.assertEqual((route, write), ('/api/desktop/input', True))
+            sent.append((payload['action'], payload['frame_id']))
+            return {'task': {'id': f'input-{len(sent)}', 'state': 'completed', 'outcome': 'acknowledged'}}
+
+        turn.request = desktop
+        steps = iter(('capture_desktop', 'click_desktop', 'click_desktop', 'press_desktop_key', None))
+
+        def model(_endpoint, _key, model_name, body):
+            registered = [tool['function']['name'] for tool in body['tools']]
+            allowed = {*limits, 'capture_desktop', 'report_test_result'}
+            self.assertEqual(len(registered), len(allowed))
+            self.assertTrue(all(any(name.endswith(action) for action in allowed) for name in registered))
+            action = next(steps)
+            if action is None:
+                message = {'role': 'assistant', 'content': '{"verdict":"PASS","reason":"Observed"}'}
+            else:
+                arguments = {'frame_id': frames[-1]['id']} if frames else {}
+                if action == 'click_desktop':
+                    arguments.update(x=0, y=0)
+                if action == 'press_desktop_key':
+                    self.assertIn('not-issued', json.dumps(body['messages']))
+                    arguments.update(keys=['Escape'])
+                message = {'role': 'assistant', 'content': None, 'tool_calls': [{
+                    'id': f'call-{action}-{len(tools.events)}', 'type': 'function',
+                    'function': {'name': next(name for name in registered if name.endswith(action)),
+                                 'arguments': json.dumps(arguments)}}]}
+            return {'status': 200, 'body': {'id': 'fixture', 'object': 'chat.completion', 'created': 1,
+                    'model': model_name, 'choices': [{'index': 0, 'message': message,
+                    'finish_reason': 'tool_calls' if action else 'stop'}]}}
+
+        with patch('decklab_core.device_agent.model_request', side_effect=model):
+            result = run(config, 'Click once and press Escape', tools, 'Expected frame')
+        self.assertEqual(sent, [('click', 'frame-0'), ('key', 'frame-1')])
+        self.assertEqual([event['outcome'] for event in result['tools'] if event['tool'] == 'click_desktop'],
+                         ['acknowledged', 'not-issued'])
+        self.assertEqual(result['verdict'], 'PASS')
+
     @unittest.skipUnless(importlib.util.find_spec('mcp') and importlib.util.find_spec('uvicorn'),
                          'requires the container MCP SDK and uvicorn')
     def test_graphical_turn_http_client_receives_frame_and_cannot_dispatch(self):
@@ -288,7 +340,7 @@ class SandboxTests(unittest.TestCase):
                    {'frame_id': 'frame-a', 'input': {'action': 'text'}, 'id': 'receipt'}]
         process = Mock()
         process.stdout.readline.side_effect = [(json.dumps(message) + '\n').encode() for message in messages]
-        tools = Mock(desktop=Mock(mode='interact'), visual_library=None, events=[])
+        tools = Mock(desktop=Mock(mode='interact', remaining_inputs=None), visual_library=None, events=[])
         tools.call.side_effect = answers
         archived, events = Mock(return_value=True), []
         config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')
@@ -320,16 +372,39 @@ class SandboxTests(unittest.TestCase):
         self.assertIn('start_visual_case_run', assistant)
         self.assertNotIn('report_test_result', assistant)
         self.assertNotIn('capture_desktop', assistant)
+        limits = {'click_desktop': 1, 'press_desktop_key': 1}
+        constrained = tool_catalog('interact', True, input_limits=limits)
+        self.assertEqual(set(constrained), {*limits, 'capture_desktop', 'report_test_result'})
+        self.assertIn('at most 1', constrained['click_desktop'][0])
 
         process = Mock()
         process.stdout.readline.return_value = b'{"type":"tool","name":"start_visual_case_run","arguments":{}}\n'
-        tools = Mock(desktop=Mock(mode='interact'), visual_library=Mock(), events=[])
+        tools = Mock(desktop=Mock(mode='interact', remaining_inputs=None), visual_library=Mock(), events=[])
         config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')
         with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
              patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
             with self.assertRaisesRegex(AgentError, '只能使用本用例的桌面工具'):
                 run(config, 'Inspect fixture desktop', tools, 'The application is visible')
         tools.call.assert_not_called()
+
+    def test_input_limits_reach_the_worker_and_are_archived_before_tools_run(self):
+        process = Mock()
+        frame = {'id': 'fixture', 'width': 1280, 'height': 800}
+        process.stdout.readline.side_effect = [
+            b'{"type":"tool","name":"capture_desktop","arguments":{}}\n',
+            b'{"type":"answer","text":"Result","verdict":"INCONCLUSIVE"}\n']
+        limits = {'click_desktop': 1}
+        tools = BoardTools(Mock(), 'fixture', 'fixture-link', False)
+        tools.desktop = DesktopTurn(tools, 'interact', None, None, input_limits=limits)
+        tools.desktop.capture = Mock(return_value={'frame': frame, 'image': 'fixture-image'})
+        events = []
+        config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')
+        with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
+             patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
+            run(config, 'Inspect fixture desktop', tools, 'The application is visible', on_event=events.append)
+        self.assertEqual(json.loads(process.stdin.write.call_args_list[0].args[0])['input_limits'], limits)
+        self.assertEqual(events[0]['input_limits'], limits)
+        self.assertEqual(events[0]['tool'], 'visual_input_limits')
 
     def test_agent_sandbox_overrides_the_base_volume_and_cleans_anonymous_volumes(self):
         process = Mock()
@@ -627,6 +702,27 @@ class DesktopTurnTests(unittest.TestCase):
         self.assertEqual(self.turn.call('click_desktop', click)['id'], 'input-fixture')
         self.assertIn('error', self.turn.call('click_desktop', click))
         self.turn.request.assert_called_once()
+
+    def test_input_limits_block_a_second_click_even_after_a_fresh_frame(self):
+        limits = {'click_desktop': 1, 'press_desktop_key': 1}
+        turn = DesktopTurn(self.tools, 'interact', None, None, input_limits=limits)
+        turn.session_id = self.turn.session_id
+        turn.frame = dict(self.turn.frame)
+        turn.request = self.turn.request
+        click = {'frame_id': 'fixture-frame', 'x': 2, 'y': 3}
+        invalid = turn.call('click_desktop', dict(click, x=24))
+        self.assertEqual(invalid['outcome'], 'not-issued')
+        self.assertEqual(turn.call('click_desktop', click)['outcome'], 'acknowledged')
+        turn.frame = dict(self.turn.frame, id='new-frame')
+        result = turn.call('click_desktop', dict(click, frame_id='new-frame'))
+        self.assertEqual(result['outcome'], 'not-issued')
+        self.assertIn('已达到次数上限', result['error'])
+        result = turn.call('type_desktop_text', {'frame_id': 'new-frame', 'text': 'fixture'})
+        self.assertEqual(result['outcome'], 'not-issued')
+        self.assertEqual(turn.call('press_desktop_key', {'frame_id': 'new-frame', 'keys': ['Escape']})['outcome'],
+                         'acknowledged')
+        self.assertEqual([entry.args[1]['action'] for entry in turn.request.call_args_list], ['click', 'key'])
+        self.assertEqual(limits, {'click_desktop': 1, 'press_desktop_key': 1})
 
     def test_opted_in_evidence_tracks_the_latest_post_input_observation(self):
         frame = self.turn.frame.copy()

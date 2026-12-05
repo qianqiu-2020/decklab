@@ -76,6 +76,16 @@ class AgentError(Exception):
         self.status = status
 
 
+def checked_input_limits(value, mode):
+    if value is None:
+        return None
+    if (mode != 'interact' or not isinstance(value, dict) or not value
+            or any(name not in DESKTOP_INPUTS or type(limit) is not int or not 1 <= limit <= 20
+                   for name, limit in value.items())):
+        raise ValueError('invalid visual input limits')
+    return dict(value)
+
+
 class ModelServiceError(AgentError):
     def __init__(self, message, code, http_status=None):
         super().__init__(message)
@@ -825,7 +835,8 @@ class BoardTools:
 
 class DesktopTurn:
     """A short-lived actor with one board, one session and one current observation."""
-    def __init__(self, tools, mode, grant_store, revoke, *, grant=None, execution_lease=None, include_screenshot=False):
+    def __init__(self, tools, mode, grant_store, revoke, *, grant=None, execution_lease=None, include_screenshot=False,
+                 input_limits=None):
         self.tools = tools
         self.mode = mode
         self.grant_store = grant_store
@@ -833,6 +844,7 @@ class DesktopTurn:
         self.grant = grant
         self.execution_lease = execution_lease
         self.include_screenshot = include_screenshot
+        self.remaining_inputs = checked_input_limits(input_limits, mode)
         self.screenshot = None
         self.intermediate_screenshots = []
         self.intermediate_bytes = 0
@@ -936,6 +948,8 @@ class DesktopTurn:
             raise AgentError('本轮只允许截图')
         if self.input_unconfirmed:
             raise AgentError('上一条桌面输入未确认，当前请求只能继续截图')
+        if self.remaining_inputs is not None and not self.remaining_inputs.get(name):
+            raise AgentError(f'本轮未授权此输入，或已达到次数上限：{name}')
         if not self.frame or arguments.get('frame_id') != self.frame['id']:
             raise AgentError('请先截图，并使用最近一帧的编号')
         action = DESKTOP_INPUTS[name]
@@ -970,6 +984,8 @@ class DesktopTurn:
             if not isinstance(text, str) or not 1 <= len(text) <= 256 or not text.isprintable():
                 raise AgentError('只能输入 1 至 256 个可显示字符')
             operation['text'] = text
+        if self.remaining_inputs is not None:
+            self.remaining_inputs[name] -= 1
         return self._send_input(operation)
 
     def login_secret(self, text):
@@ -1072,6 +1088,7 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
         if mode == 'interact':
             message += '\n\n' + GUI_SESSION_GUIDANCE
     try:
+        input_limits = tools.desktop.remaining_inputs if tools.desktop else None
         # The base image declares /opt/data as a volume. This worker stores its
         # temporary session in /tmp, so keep /opt/data off disk as well.
         process = subprocess.Popen([docker, 'run', '--rm', '--pull=never', '--name', name, '-i',
@@ -1092,9 +1109,13 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
         send({'message': message, 'model': model, 'deepseek': urlsplit(endpoint).hostname == 'api.deepseek.com',
               'history': history or [],
               'desktop': mode, 'assertion': assertion, 'steps': steps,
+              'input_limits': input_limits,
               'visual_library': bool(tools.visual_library) and not assertion,
               'board_commands': bool(tools.command_serial) and not assertion,
               'observe_terminal': bool(tools.terminal_serial) and not assertion})
+        if on_event and input_limits is not None:
+            on_event({'phase': 'tool-end', 'tool': 'visual_input_limits', 'step': 'input-limits',
+                      'ok': True, 'input_limits': dict(input_limits)})
 
         def invoke_tool(tool, arguments, decision):
             started = time.monotonic()

@@ -1326,6 +1326,7 @@
     '未找到可共享的 Bianbu Wayland 桌面。请核对板上的图形登录服务和 wayvnc。': 'No Bianbu Wayland desktop is available to share. Check the graphical login service and wayvnc on the board.',
     '普通用户已创建。请完成向导最后一步，画面将自动切换到 Debian 登录界面。': 'Finish the setup wizard. DeckLab will switch to the Debian sign-in screen automatically.',
     '板上尚无普通用户，未检测到活动的首次设置向导。请在板上显示器完成初始化，或检查 GDM 服务。': 'No regular user or active setup wizard was found. Complete setup on the board display or check GDM.',
+    '图形输入限制': 'Desktop input limits',
     'USB ADB 未就绪。请查看设备的 ADB 状态和操作记录，再重新连接桌面。': 'USB ADB is unavailable. Check the device’s ADB status and activity log before reconnecting the desktop.',
     'USB ADB 未就绪，无法核对板卡的桌面入口。请查看设备的 ADB 状态和操作记录。': 'USB ADB is unavailable, so DeckLab cannot verify the board’s desktop endpoint. Check the device’s ADB status and activity log.',
     '暂未能自动取得桌面入口，请选择服务并填写入口凭据。': 'Automatic connection unavailable. Select the desktop service and enter its credentials.',

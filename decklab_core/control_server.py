@@ -975,8 +975,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         return self._json(200, {'ready': True, 'runtime': 'ready', 'answer': '已验证图片读取和工具调用'})
 
     def _device_agent_request(self, write=False, *, scope='owner', configure=False, retry=False):
-        from .device_agent import (AgentError, BoardTools, DESKTOP_MODES, DesktopTurn, ModelServiceError, configuration,
-                                   configuration_status, run, runtime_state, save_model_settings)
+        from .device_agent import (AgentError, BoardTools, DESKTOP_MODES, DesktopTurn, ModelServiceError,
+                                   checked_input_limits, configuration, configuration_status, run, runtime_state,
+                                   save_model_settings)
 
         delegated, reserved = scope != 'owner', scope == 'visual'
         grant = self._agent_grant() if delegated else None
@@ -1058,6 +1059,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     or reserved and turn_id is not None and chat_id is None
                     or reserved and (not isinstance(proof, dict) or not assertion or share)):
                 raise ValueError
+            input_limits = checked_input_limits(payload.get('input_limits'), desktop_mode)
+            if input_limits is not None and not assertion:
+                raise ValueError
         except (ValueError, UnicodeDecodeError):
             return self._json(400, {'error': '设备助手请求无效'})
         tools = BoardTools(self._collector_connection, key, generation, share,
@@ -1106,7 +1110,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                               self._close_revoked_sessions, config)
         if desktop_mode != 'none' and not runtime_result:
             tools.desktop = DesktopTurn(tools, desktop_mode, self.grant_store, self._close_revoked_sessions,
-                                        grant=grant, execution_lease=proof, include_screenshot=include_screenshot)
+                                        grant=grant, execution_lease=proof, include_screenshot=include_screenshot,
+                                        input_limits=input_limits)
         opened = False
         last_preview = 0
 
@@ -1153,6 +1158,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 result['verdict'] = 'INCONCLUSIVE'
         if reserved and config:
             result['agent_runtime'] = {'model': config[2], 'image': config[1]}
+        if input_limits is not None:
+            result['input_limits'] = input_limits
         if reserved and tools.desktop and tools.desktop.include_screenshot:
             if tools.desktop.screenshot is not None:
                 result['screenshot'] = tools.desktop.screenshot

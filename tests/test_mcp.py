@@ -140,6 +140,10 @@ class AdapterTests(APICase):
             adapter.run_board_visual_test('board-B', 'connection-B', 'inspect setup', 'Ready', 'observe',
                                           initial_setup=True)
         self.assertIs(self.api.calls[-1][2]['initial_setup'], True)
+        with adapter.execution_scope(proof):
+            adapter.run_board_visual_test('board-B', 'connection-B', 'open menu', 'Menu is visible', 'interact',
+                                          input_limits={'click_desktop': 1})
+        self.assertEqual(self.api.calls[-1][2]['input_limits'], {'click_desktop': 1})
         with self.assertRaisesRegex(ClientError, 'connection changed'):
             adapter.diagnose_board('board-B', 'connection-old', 'inspect')
 

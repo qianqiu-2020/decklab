@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .device_agent import (DEFAULT_MODEL, AgentError, BoardTools, DESKTOP_INPUTS, DesktopTurn, check_visual_model,
-                           model_request, model_settings, read_json, run, runtime_state)
+                           checked_input_limits, model_request, model_settings, read_json, run, runtime_state)
 from .device_agent_chats import ChatError, chat_store, checked_id
 from .visual_fixtures import ACCOUNT, BOOT_ID, DIGEST, NAMES, FixtureBoard, FixtureOutcomeUnknown, prepare_samples
 from .legacy_components import read_legacy_components
@@ -188,6 +188,9 @@ def load_catalogue(path, *, component_root=None):
             required = row.get('required_inputs', [])
             if not isinstance(required, list) or any(tool not in DESKTOP_INPUTS for tool in required):
                 raise ValueError
+            input_limits = checked_input_limits(row.get('input_limits'), row['desktop'])
+            if input_limits is not None and (row['session'] == 'login' or Counter(required) - Counter(input_limits)):
+                raise ValueError
             fixture, camera = row.get('fixture', ''), row.get('camera_test_card', False)
             if (not isinstance(fixture, str) or fixture and (fixture not in NAMES or '{sample}' not in row['steps'])
                     or type(camera) is not bool):
@@ -197,6 +200,7 @@ def load_catalogue(path, *, component_root=None):
                            else '需要相机和测试卡' if camera else '')
             cases.append({key: row[key] for key in ('id', 'title', 'session', 'desktop', 'steps', 'assertion')}
                          | ({'login_action': action} if action else {})
+                         | ({'input_limits': input_limits} if input_limits is not None else {})
                          | {'required_inputs': required, 'requirement': requirement,
                             'pixel_check': row.get('pixel_check', ''), 'fixture': fixture, 'camera_test_card': camera})
         encoded = json.dumps([media_user, cases], sort_keys=True, ensure_ascii=False).encode()
@@ -219,6 +223,11 @@ class VisualSuites:
         from .web_settings import _atomic
 
         definition = case_definition(payload)
+        if 'input_limits' in payload:
+            try:
+                definition['input_limits'] = checked_input_limits(payload['input_limits'], 'interact')
+            except ValueError as error:
+                raise ChatError('图形输入类型或次数无效', 400) from error
         case_id = payload.get('case_id')
         with self.lock:
             cases = custom_cases(self.base)
@@ -689,7 +698,8 @@ class VisualSuites:
         message = case['steps']
         tools.events = []
         desktop = tools.desktop = DesktopTurn(tools, case['desktop'], None, None, grant=grant,
-                                              execution_lease=proof, include_screenshot=True)
+                                              execution_lease=proof, include_screenshot=True,
+                                              input_limits=case.get('input_limits'))
         desktop.session_id = session_id
         try:
             if not session_id:

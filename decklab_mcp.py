@@ -282,7 +282,7 @@ class Adapter:
 
     def run_board_visual_test(self, device, connection_id, message, assertion, desktop, token=None,
                               include_screenshot=False, initial_setup=False, chat_id=None, run_title=None,
-                              request_id=None):
+                              request_id=None, input_limits=None):
         if not connection_id:
             raise ClientError('Use the current connection_id returned by list_devices')
         if request_id is not None and chat_id is None:
@@ -301,6 +301,8 @@ class Adapter:
             payload['run_title'] = run_title
         if request_id is not None:
             payload['request_id'] = request_id
+        if input_limits is not None:
+            payload['input_limits'] = input_limits
         with self.writing(client):
             try:
                 return client.request('/api/board-visual-test', timeout=160, payload=payload)
@@ -866,12 +868,12 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                               execution_lease: dict[str, Any] | None = None,
                               include_screenshot: bool = False, initial_setup: bool = False,
                               chat_id: str | None = None, run_title: str | None = None,
-                              request_id: str | None = None) -> dict[str, Any]:
-        """Run a graphical assertion under the original board lease and device grant. Observe inspects the screen, interact permits clicks and keys. Set initial_setup to require the USB-verified GNOME setup desktop. Share a 32-character lowercase hex chat_id to archive a batch, with optional run_title and fresh model context per case. Supply a fresh 32-character lowercase hex request_id with chat_id to track the case while running or after a lost response. Returns PASS, FAIL or INCONCLUSIVE, input receipts, and optional screenshots. The caller manages the board lease."""
+                              request_id: str | None = None, input_limits: dict[str, int] | None = None) -> dict[str, Any]:
+        """Run a graphical assertion under the original board lease and device grant. Observe inspects the screen. For interact, input_limits optionally permits only the named input tools with their maximum dispatch counts, e.g. {"click_desktop": 1, "press_desktop_key": 1}. Set initial_setup to require the USB-verified GNOME setup desktop. Share a 32-character lowercase hex chat_id to archive a batch, with optional run_title and fresh model context per case. Supply a fresh 32-character lowercase hex request_id with chat_id to track the case while running or after a lost response. Returns PASS, FAIL or INCONCLUSIVE, input receipts, and optional screenshots. The caller manages the board lease."""
         return call(ctx, adapter.run_board_visual_test, device=device, connection_id=connection_id,
                     message=message, assertion=assertion, desktop=desktop, execution_lease=execution_lease,
                     include_screenshot=include_screenshot, initial_setup=initial_setup,
-                    chat_id=chat_id, run_title=run_title, request_id=request_id)
+                    chat_id=chat_id, run_title=run_title, request_id=request_id, input_limits=input_limits)
 
     @server.tool(annotations=read_only, structured_output=False)
     def get_board_visual_test(chat_id: str, turn_id: str, ctx: Context, frame_id: str | None = None):

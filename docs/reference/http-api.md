@@ -874,6 +874,13 @@ job. It requires a device-scoped bearer grant, the board's current `key` and
 checks the occupation before each screenshot and input. The response contains
 the verdict, tool receipts and desktop cleanup status. The caller retains
 responsibility for releasing the occupation at the end of the job.
+For `desktop: "interact"`, an optional `input_limits` object names the tools
+this turn can use and the maximum number of requests for each tool. For
+example, `{"click_desktop":1,"press_desktop_key":1}` permits one click and one
+key request. Values are integers from 1 to 20. Omitted input tools are
+unavailable. Screenshots remain available, and the input limits and rejected
+requests appear in the run history. The Streamable HTTP tool
+`run_board_visual_test` accepts the same object.
 Set `initial_setup: true` to require the GNOME initial-setup desktop verified
 over USB. This uses the board's existing Agent desktop authorization, obtains
 temporary connection settings from the verified board, and rejects other login
@@ -963,7 +970,10 @@ Organizations can keep their existing case IDs when adding `login_action` to the
 The catalogue includes station-managed custom desktop cases. `POST /api/visual-case-definition`
 is private Web access. `action=draft` accepts `description` and optional current
 `title`, `steps` and `assertion` in a `current` object. `action=save` saves the three
-reviewed fields. Include `case_id` and `version` to update a custom case. Custom cases
+reviewed fields and can set `input_limits` using the same limits as an ad-hoc
+interactive run. A registered interactive case can declare these limits in
+`visual-cases.json`. Its limits must cover any declared `required_inputs`.
+Include `case_id` and `version` to update a custom case. Custom cases
 run by exact ID and do not alter the bundled release groups.
 `POST /api/visual-case-run` starts a background run under a board occupation.
 Send the board `key` and current `connection_id`, the catalogue `revision`,
