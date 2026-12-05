@@ -75,8 +75,10 @@ class NativeBmcTests(test_board_control.BoardControlTests):
                                                        '', '', label='bmc-fixture'))
             manager.boards[serial] = board
             device = manager.resolve(board.label)
-            self.assertFalse(device.snapshot()['alive'])
-            self.assertNotIn('management', device.snapshot(), 'auth success must not feed station/fleet availability')
+            snapshot = device.snapshot()
+            self.assertFalse(snapshot['alive'])
+            self.assertNotIn('management', snapshot, 'auth success must not feed station/fleet availability')
+            self.assertEqual(snapshot['management_observation'], observation)
 
             scope = {'key': device.key, 'connection_id': device.connection_id}
             status, payload = api_request(fixture.url, '/api/hardware', fixture.owner_token, query=scope)
@@ -142,6 +144,15 @@ class NativeBmcTests(test_board_control.BoardControlTests):
             self.assertEqual(payload['management']['source'], 'bmc-inventory')
             self.assertNotIn('serial_verified', payload['management'])
             self.assertEqual(api_request(fixture.url, '/api/hardware', fixture.token, query=scope)[0], 404)
+            status, inventory = api_request(fixture.url, '/api/devices', fixture.owner_token)
+            self.assertEqual(status, 200)
+            row = next(item for item in inventory['devices'] if item['serial'] == serial)
+            self.assertEqual(row['management_observation'], payload['management'])
+            self.assertNotIn('management', row)
+            self.assertEqual(row['links']['control']['capabilities'], [])
+            self.assertNotEqual(row['links']['control']['state'], 'connected')
+            _, limited = api_request(fixture.url, '/api/devices', fixture.token)
+            self.assertFalse(any('management_observation' in item for item in limited['devices']))
             for claim_scope in ({}, {'scope': 'serial'}, {'scope': 'board'}):
                 status, denial = api_request(fixture.url, '/api/input-claim', fixture.owner_token,
                                              {**scope, **claim_scope})
@@ -169,6 +180,10 @@ class NativeBmcTests(test_board_control.BoardControlTests):
                         self.assertFalse(own.is_error, repr(own))
                         self.assertEqual(own.structured_content['management'], payload['management'])
                         self.assertEqual(own.structured_content['actions'], [])
+                        inventory = await client.call_tool('list_devices', {})
+                        own_row, = inventory.structured_content['devices']
+                        self.assertEqual(own_row['management_observation'], payload['management'])
+                        self.assertNotIn('management', own_row)
                         other = await client.call_tool('hardware_actions', {'device': fixture.device.key})
                         self.assertTrue(other.is_error, repr(other))
 
@@ -177,6 +192,7 @@ class NativeBmcTests(test_board_control.BoardControlTests):
             manager._poll_management_target(serial, target)
             self.assertFalse(manager.management_status[serial]['identity_verified'])
             self.assertIs(manager.boards[serial], board)
+            self.assertNotIn('error', device.snapshot()['management_observation'])
             basic = 'Basic ' + base64.b64encode(b'tester:private-password').decode()
             self.assertEqual(bmc['requests'], [('/api/v1/devices/name/test-board-b', None, basic)] * 3)
 

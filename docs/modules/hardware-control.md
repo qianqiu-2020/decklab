@@ -149,6 +149,12 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 随安装包提供的 Go 工位进程负责 Redfish 的 HTTPS 查询和电源控制。采集器先记录已下发，再授权工位进程向核实的目标发送一次请求。掉线后按原任务查询结果。缺少这项能力的旧工位进程继续使用原来的 Redfish 客户端。
 
+## 只读观察 SpacemiT BMC 槽位
+
+资产台账只授予观察权限时，在硬件配置的 `boards` 下以已核对的板卡序列号为键，填写 `control.provider: "bmc"`、控制器 URL、台账板名 `board`、`module_index`、`usb_port` 和 `credentials_file`。设置 `observe_only: true` 和 `actions: []`。凭据放在服务账户可读的私有 JSON 文件，Linux 权限为 0600。保存配置后应用采集器设置。
+
+控制器返回的板名、槽位、USB 位置和序列号均匹配后，工位会登记一条观察档案。设备列表分别显示管理控制器是否可达、身份是否匹配以及板卡代理的在线状态。已有串口仍显示实际串口状态。仅观察的档案没有控制动作，不能通过它申请板卡占用、开通串口或执行复位。
+
 ## 多槽位串口继电器
 
 支持通过独立串口使用 Modbus RTU 功能码 05 写单个线圈的控制器。每块板配置专用控制口、设备地址 `unit`（1–247）、继电器槽位 `slot`（从 1 开始）和允许的动作。每个动作的布尔值指定线圈通电或断电，按实际接线填写。默认串口参数为 9600、8N1，可通过 `serial` 设置 `baud`、`parity` 和 `stop_bits`。示例将两块板接到同一控制器的不同槽位。[双板配置示例](../../examples/hardware-serial-relay.json) · [Modbus 单线圈协议](https://www.modbus.org/docs/Modbus_Application_Protocol_V1_1b3.pdf#page=17)

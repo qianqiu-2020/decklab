@@ -1150,6 +1150,7 @@
         '等待 BMC 观测': 'Waiting for BMC observation', '未确认 BMC 可达': 'BMC reachability unconfirmed',
         'BMC 可达，管理记录已匹配': 'BMC reachable, management record matched',
         'BMC 可达，未能匹配管理记录': 'BMC reachable, no matching management record',
+        '仅通过 BMC 观察': 'BMC observation only',
         '管理代理在线': 'Management agent online', '管理代理离线': 'Management agent offline',
         '管理代理状态未知': 'Management agent status unknown',
         '板卡在线': 'Board online', '板卡离线': 'Board offline', '板卡可用性未知': 'Board availability unknown',

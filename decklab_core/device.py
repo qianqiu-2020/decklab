@@ -1222,8 +1222,15 @@ class Device:
         usage = sampler.snapshot(self.serial) if sampler and self.serial and self.present else {}
         profile = self.profile
         management = getattr(self.manager, 'management_status', {}).get(self.serial)
+        management_view = {}
+        if management and management.get('provider') == 'redfish':
+            management_view['management'] = management
+        elif management and management.get('provider') == 'bmc':
+            # The controller's observation alone does not make a board allocatable.
+            fields = ('provider', 'reachable', 'identity_verified', 'availability', 'checked_at', 'source')
+            management_view['management_observation'] = {key: management[key] for key in fields if key in management}
         return {'operation': self.transactions.snapshot(), 'input_owner': self.transactions.ownership(),
-                **({'management': management} if management and management.get('provider') == 'redfish' else {}),
+                **management_view,
                 'profile': profile.name,
                 'probe_mode': profile.probe,
                 'ssh_settings': self.ssh_settings(profile),

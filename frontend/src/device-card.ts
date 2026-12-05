@@ -1,12 +1,20 @@
 /* Device directory rows. The controller supplies board data and selection. */
+interface DeviceBmcObservation {
+  provider: 'bmc';
+  reachable: boolean;
+  identity_verified: boolean;
+  availability: 'online' | 'offline' | 'unknown';
+}
+
 (function (global: Window) {
   'use strict';
 
   interface Device {
-    info?: {ips?: string[]; identity_status?: string};
+    info?: {ips?: string[]; identity_status?: string; serial_source?: string};
     state?: string;
     alive?: boolean;
     management?: {reachable: boolean; power_state: string};
+    management_observation?: DeviceBmcObservation;
     dev?: string;
     last_dev?: string;
     identity_error?: string;
@@ -55,6 +63,7 @@
     logError?: string;
     healthError: string | null;
     identityWarning: string;
+    managementNote: string;
   }
 
   interface Telemetry {
@@ -85,8 +94,15 @@
     telemetry: Telemetry;
   }
 
+  const managementStatuses = {online:'管理代理在线', offline:'管理代理离线', unknown:'管理代理状态未知'};
+
   function cardContent(d: Device, props: CardOptions): CardProps {
     var inf = d.info || {}, translate = props.translate;
+    const observation = d.management_observation;
+    const availability = observation?.reachable && observation.identity_verified ? observation.availability : 'unknown';
+    const managementNote = observation && (observation.reachable
+      ? observation.identity_verified ? 'BMC 可达，管理记录已匹配' : 'BMC 可达，未能匹配管理记录'
+      : '未确认 BMC 可达');
     var status: string, tone: CardProps['tone'];
     if (props.healthFailed) { status = '探测异常'; tone = 'dead'; }
     else if (props.flashOnly) { status = 'USB 下载模式'; tone = 'flash'; }
@@ -94,14 +110,20 @@
     else if (d.management && !d.alive) {
       status = d.management.reachable ? 'BMC 在线' : 'BMC 离线';
       tone = d.management.reachable ? 'live' : 'dead';
+    } else if (observation && !d.alive) {
+      status = managementStatuses[availability] || managementStatuses.unknown;
+      tone = availability === 'online' ? 'live' : 'dead';
     } else if (d.state === 'pending') { status = 'USB 临时身份'; tone = 'pending'; }
     else { status = d.alive ? '在线' : '历史设备'; tone = d.alive ? 'live' : 'dead'; }
 
     var connection = d.dev || ('上次连接 ' + (d.last_dev || '—'));
     if (props.flashOnly) connection = '串口离线，刷机 USB 已连接';
     else if (d.management && !d.dev) connection = 'Redfish · ' + translate('电源状态') + ' ' + d.management.power_state;
+    else if (observation && !d.dev && !d.last_dev) connection = translate('仅通过 BMC 观察');
     var identityWarning = '';
-    if (!d.controller && (d.identity_error || (d.needs_provisioning && Object.keys(inf).length) || inf.identity_status === 'provisional')) {
+    const observedOnly = inf.serial_source === 'bmc' && !d.alive;
+    if (!d.controller && (d.identity_error || !observedOnly &&
+        ((d.needs_provisioning && Object.keys(inf).length) || inf.identity_status === 'provisional'))) {
       identityWarning = (d.reported_serial ? 'SN ' + d.reported_serial + '：' : '') +
         (d.identity_error || (d.needs_provisioning
           ? 'EEPROM 尚未写入序列号；当前身份仅作过渡，请写入 ONIE TLV 0x23'
@@ -114,7 +136,7 @@
       boardId:d.serial && d.key !== d.label ? d.key : '', flashAge:props.flashAge,
       addresses:(inf.ips || []).map(function (x) { return x.split(' ')[1].split('/')[0]; }).join(' '),
       rescueNote:d.rescue_note, logError:d.log_error, healthError:props.healthFailed ? d.serial_health?.reason || '' : null,
-      identityWarning,
+      identityWarning, managementNote:managementNote ? translate(managementNote) : '',
     };
   }
 
@@ -130,6 +152,7 @@
         h('span', null, props.connection),
         h('span', null, props.serial),
         props.boardId ? h('span', null, 'ID ' + props.boardId) : null,
+        props.managementNote ? h('span', null, props.managementNote) : null,
         props.flashAge ? h('span', null, '上次检测刷机 USB：' + props.flashAge) : null,
         props.addresses ? h('span', {className:'device-addresses'}, props.addresses) : null),
       props.telemetry.activity, props.telemetry.usage,

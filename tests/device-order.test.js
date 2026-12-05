@@ -432,6 +432,29 @@ test('a powered-off Redfish system remains discoverable without claiming an acti
   assert.equal(h.byId('count-history').textContent, '1');
 });
 
+test('BMC observation distinguishes controller reachability from board-agent availability', async () => {
+  const h = harness();
+  const status = {provider:'bmc', reachable:true, identity_verified:true, availability:'offline', source:'bmc-inventory'};
+  const rack = board('Rack', {alive:false, state:'offline', dev:'', last_dev:'',
+    needs_provisioning:true, info:{serial_source:'bmc', identity_status:'provisional'}, management_observation:status});
+  await h.poll([rack]);
+  const card = h.card('Rack');
+  assert.match(card.textContent, /管理代理离线.*仅通过 BMC 观察.*BMC 可达，管理记录已匹配/);
+  assert.doesNotMatch(card.textContent, /Redfish|undefined|EEPROM/);
+  assert.equal(h.byId('count-online').textContent, '0');
+  await h.poll([{...rack, management_observation:{...status, availability:'online'}}]);
+  assert.equal(h.card('Rack'), card, 'refresh keeps the existing device card');
+  assert.match(card.textContent, /管理代理在线/);
+  assert.equal(h.byId('count-online').textContent, '0');
+  await h.poll([{...rack, management_observation:{...status, identity_verified:false, availability:'unknown'}}]);
+  assert.match(card.textContent, /管理代理状态未知.*BMC 可达，未能匹配管理记录/);
+  await h.poll([{...rack, management_observation:{...status, reachable:false, identity_verified:false, availability:'unknown'}}]);
+  assert.match(card.textContent, /未确认 BMC 可达/);
+  await h.poll([{...rack, management_observation:{...status, checked_at:3}, alive:true, dev:'/dev/ttyUSB0', state:'online'}]);
+  assert.match(card.textContent, /在线.*\/dev\/ttyUSB0.*BMC 可达，管理记录已匹配/);
+  assert.equal(h.byId('count-online').textContent, '1');
+});
+
 test('a recognized ESPHome controller moves from pending to online with its attachment preserved', async () => {
   const h = harness(), port = pending('controller', {dev:'COM7', needs_provisioning:true});
   await h.poll([port]);

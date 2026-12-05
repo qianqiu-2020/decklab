@@ -289,6 +289,9 @@ DeckLab's public API. For Redfish systems the optional `management` field on
 power state, supported power actions and check time. A server can be powered
 off and available for a power-on task without any UART attachment. Use
 `/api/hardware` to check the actions available to the authenticated caller.
+For SpacemiT BMC observations, `/api/devices` exposes `management_observation`
+with controller reachability, verified board identity, agent availability and observation time.
+The observation does not grant serial access, power control or allocation.
 See [control adapters](../modules/hardware-control.md).
 
 A caller with the current board execution lease can set

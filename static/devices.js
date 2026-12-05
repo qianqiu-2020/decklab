@@ -309,10 +309,12 @@ const deckLabDevices = (function (global) {
             const identity = JSON.stringify([language, device.key, device.label, device.attachment_label, device.hostname,
                 device.state, device.alive, device.serial, device.dev, device.last_dev, device.by_path,
                 !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
+                device.management_observation?.reachable, device.management_observation?.identity_verified,
+                device.management_observation?.availability,
                 device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed,
                 device.identity_error, device.reported_serial, device.needs_provisioning && Object.keys(info).length > 0,
                 device.controller?.provider,
-                info.identity_status, info.ips]);
+                info.identity_status, info.serial_source, info.ips]);
             let content = view.props?.content, dragLabel = view.props?.dragLabel ?? '';
             if (!content || view.identity !== identity) {
                 view.identity = identity;

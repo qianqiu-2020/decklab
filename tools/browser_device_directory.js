@@ -53,16 +53,28 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
       fixture.healthButton = document.querySelector('#b-system-diagnostics');
       fixture.healthButton.focus();
       fixture.healthState = 'low';
+      fixture.agentState = 'offline';
       window.fetch = async (resource, options) => {
         if (new URL(resource, location.href).pathname !== '/api/devices') return originalFetch(resource, options);
         if (fixture.healthState === 'down') return Response.json({error:'collector restarting'}, {status:503});
         const reply = await originalFetch(resource, options);
         const data = await reply.json();
         data.storage = {available:fixture.healthState !== 'unknown', warning:fixture.healthState !== 'ready'};
+        const observed = data.devices.find(device => device.key === 'demo-offline');
+        observed.info = {...observed.info, serial_source:'bmc', identity_status:'provisional'};
+        observed.management_observation = {provider:'bmc', reachable:true, identity_verified:true,
+          availability:fixture.agentState, source:'bmc-inventory'};
         return Response.json(data);
       };
     })()`);
     await until(async () => (await status()).includes('日志磁盘空间不足'), 'connected with low log storage');
+    const observed = row('demo-offline');
+    await until(() => evaluate(`document.querySelector('${observed}').textContent.includes('管理代理离线')`), 'matched BMC with an offline agent');
+    await evaluate(`directoryFixture.observedCard = document.querySelector('${observed}'); directoryFixture.agentState = 'online'`);
+    await until(() => evaluate(`document.querySelector('${observed}').textContent.includes('管理代理在线')`), 'BMC agent recovery');
+    assert.equal(await evaluate(`directoryFixture.observedCard === document.querySelector('${observed}') &&
+      document.querySelector('#count-online').textContent === '2'`), true,
+    'BMC status refresh keeps the card and serial online count');
     await evaluate(`DeckLabI18n.setLocale('en')`);
     assert.match(await status(), /^Connected · 3 boards · .*Low log disk space$/);
     await evaluate(`directoryFixture.healthState = 'down'`);
