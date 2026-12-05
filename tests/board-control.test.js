@@ -92,7 +92,7 @@ function harness({owner = false} = {}) {
   next.get('b-board-control').click();
   next.get('board-control-enter-download').click();
   assert.match(next.requests[1].body.request_id, /^[a-f0-9]{32}$/);
-  next.requests[1].reply({task: {id: 'download', state: 'running', result: {
+  next.requests[1].reply({task: {id: 'download', state: 'running', outcome:'issued', result: {
     control:{provider:'esphome-board', transport:'home-assistant'},
   }}}); await drain();
   assert.equal(next.get('board-control-dialog').open, true, 'wait for the controller receipt');

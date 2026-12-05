@@ -5199,11 +5199,43 @@ test('board control task details show controller confirmation independently from
 test('task transport uses both board transfer legs and the recorded desktop or terminal route', () => {
   const route = harness().tasks.taskTransportRoute;
   assert.equal(route({kind:'file-copy',progress:{source_channel:'adb',destination_channel:'ssh'}}), 'USB ADB → SSH');
+  const source = {channel:'adb',started_at:1700000000}, destination = {channel:'ssh'};
+  assert.equal(route({kind:'file-copy',progress:{transfer:{source,destination}}}), 'USB ADB');
+  assert.equal(route({kind:'file-copy',progress:{transfer:{source,destination:{...destination,started_at:1700000001}}}}), 'USB ADB → SSH');
   assert.equal(route({kind:'desktop-input',result:{desktop_route:'rdp-usb'}}), 'RDP（USB）');
   assert.equal(route({kind:'ssh-command',result:{ssh_receipt:{state:'exited'}}}), 'SSH');
   assert.equal(route({kind:'flash',outcome:'verified',flash_targets:[{target_id:'USB'}]}), 'USB Fastboot');
   assert.equal(route({kind:'flash',outcome:'not-issued',flash_targets:[{target_id:'USB'}]}), '');
   assert.equal(route({kind:'hardware-reset',result:{control:{provider:'esphome-board'}}}), '');
+  assert.equal(route({kind:'hardware-reset',outcome:'not-issued',result:{control:{provider:'esphome-board',transport:'home-assistant'}}}), '');
+  assert.equal(route({kind:'hardware-reset',outcome:'not-issued',result:{control:{provider:'esphome-board',transport:'serial',serial_written:true}}}), 'USB 串口');
+  assert.equal(route({kind:'hardware-enter-download',outcome:'observed',result:{control:{provider:'esphome-board',transport:'serial'}},
+    progress:{stages:[{phase:'sending-board-control'},{phase:'board-controller-acknowledged'},{phase:'board-usb-identity-verified'}]}}), 'USB 串口 → USB Fastboot');
+  assert.equal(route({kind:'ssh-command',outcome:'not-issued',result:{ssh_receipt:{state:'checking'}}}), '');
+});
+
+test('task details follow the actual serial and SSH stages live and stop on the final receipt', async () => {
+  let copied = '';
+  const h = harness({execCommand() { copied = h.document.body.children.at(-1).value; return true; }});
+  h.take('/api/devices').resolve({devices:[{key:'A',serial:'SN-A',connection_id:'current',alive:true}]});
+  await drain(); h.select('A');
+  const task = {id:'connect',kind:'ssh-connect',actor:'web',state:'running',
+    progress:{stages:[{phase:'sending-probe',at_ms:1700000000000}]}};
+  h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+  h.take('/api/task').resolve({task}); await drain();
+  const body = h.get('diagnostics-body');
+  assert.match(body.textContent, /任务通路串口状态执行中/);
+  h.fire(h.timer(1500)[0]); await drain();
+  h.take('/api/task').resolve({task:{...task,state:'completed',result:{sid:'ssh-test'},progress:{stages:[
+    ...task.progress.stages,{phase:'opening-ssh-terminal',at_ms:1700000001000,endpoint:'192.0.2.4'}]}}}); await drain();
+  assert.match(body.textContent, /任务通路串口 → SSH状态已完成/);
+  assert.match(body.textContent, /打开 SSH 终端.* · SSH · 192\.0\.2\.4/);
+  body.children.find(child => child.className === 'ft-actions').children
+    .find(child => child.textContent === '复制脱敏摘要').click();
+  assert.match(copied, /任务通路 · 串口 → SSH/);
+  assert.doesNotMatch(copied, /192\.0\.2\.4/);
+  assert.equal(h.timer(1500), undefined);
 });
 
 test('external board control details show slot zero and its driver receipt', async () => {

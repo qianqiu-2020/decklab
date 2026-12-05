@@ -5,18 +5,23 @@ const deckLabTasks = (function (browser: Window) {
   interface TaskContext {key: string; serial?: string; connectionId?: string; targetId?: string}
   interface BoardContext extends TaskContext {serial: string}
   interface TransferRoute {channel?: string; source_channel?: string; destination_channel?: string}
-  interface ControlRoute {provider?: string; transport?: string}
+  interface TransferLeg {channel?: string; started_at?: number}
+  interface TransferProgress extends TransferRoute {transfer?: {source?: TransferLeg; destination?: TransferLeg}}
+  interface ControlRoute {provider?: string; transport?: string; acknowledged?: boolean; serial_written?: boolean}
+  interface TransportStage {phase: string; endpoint?: string}
   interface TransportTask {
     kind: string;
     outcome?: string;
-    progress?: TransferRoute;
+    progress?: TransferProgress & {stages?: TransportStage[]};
     flash_targets?: unknown[];
     result?: TransferRoute & {
       control?: ControlRoute;
+      control_result?: string;
       provider?: string;
-      serial_receipt?: unknown;
-      adb_receipt?: unknown;
-      ssh_receipt?: unknown;
+      serial_receipt?: {state?: string};
+      adb_receipt?: {state?: string};
+      ssh_receipt?: {state?: string};
+      ssh_enable_receipt?: {state?: string};
       sid?: string;
       desktop_route?: string;
     };
@@ -59,6 +64,7 @@ const deckLabTasks = (function (browser: Window) {
     adb_receipt?: CommandReceipt;
     ssh_receipt?: CommandReceipt;
     serial_receipt?: CommandReceipt;
+    ssh_enable_receipt?: CommandReceipt;
     control?: ControlRoute;
     provider?: string;
     desktop_route?: string;
@@ -66,11 +72,11 @@ const deckLabTasks = (function (browser: Window) {
     cleanup_confirmed?: boolean;
     recovery_confirmation?: object;
   }
-  interface TaskProgress extends TransferRoute {
+  interface TaskProgress extends TransferProgress {
     phase?: string;
     total?: number;
     done?: number;
-    stages?: {phase: string; endpoint?: string}[];
+    stages?: TransportStage[];
   }
   interface Task {
     id: string;
@@ -203,21 +209,53 @@ const deckLabTasks = (function (browser: Window) {
     if (control?.transport === 'home-assistant' || control?.provider === 'home-assistant') return 'Home Assistant（网络）';
     return lookup({'serial-relay':'串口（Modbus）', bmc:'BMC（网络）', redfish:'Redfish（网络）'}, control?.provider);
   }
+  function taskControlTransport(task: TransportTask) {
+    const result = task.result || {}, control = result.control;
+    const dispatched = ['issued', 'acknowledged', 'observed', 'verified'].includes(task.outcome || '') ||
+      (task.outcome === 'unknown' && task.progress?.stages?.some(step => step.phase === 'sending-board-control'));
+    const confirmed = control?.serial_written || control?.acknowledged || result.control_result === 'acknowledged';
+    return dispatched || confirmed ? controlTransportLabel(control || {provider:result.provider}) : '';
+  }
+  const stageTransports = {
+    'sending-probe':'串口', 'waiting-probe-response':'串口',
+    'adbd-running':'串口', 'adbd-not-running':'串口', 'adb-gadget-detached':'串口', 'adb-gadget-configured':'串口',
+    'adb-usb-transport-closed':'串口', 'adbd-restart-acknowledged':'串口', 'adbd-restart-unconfirmed':'串口',
+    'authenticating-ssh-explicit':'SSH', 'authenticating-ssh-saved':'SSH',
+    'authenticating-ssh-default':'SSH', 'opening-ssh-terminal':'SSH', 'reusing-ssh-session':'SSH',
+    'verified-adb-port':'USB ADB', 'verified-moved-adb-port':'USB ADB', 'opening-adb-terminal':'USB ADB',
+    'reading-board-serial':'USB Fastboot', 'board-usb-identity-verified':'USB Fastboot',
+    'waiting-slot-boot':'USB 串口',
+  };
+  function taskStageTransport(task: TransportTask, phase: string) {
+    if (['sending-board-control', 'board-controller-acknowledged'].includes(phase)) return taskControlTransport(task);
+    return lookup(stageTransports, phase);
+  }
   function taskTransportRoute(task: TransportTask) {
     const result = task.result || {};
-    const control = controlTransportLabel(result.control || {provider:result.provider});
-    if (control) return control;
-    const transfer = fileTransferRoute(result) || fileTransferRoute(task.progress || {});
-    if (transfer) return transfer;
+    if (lookup(transferNames, task.kind)) {
+      const transfer = task.progress?.transfer;
+      if (transfer) return fileTransferRoute({source_channel:transfer.source?.started_at ? transfer.source.channel : '',
+        destination_channel:transfer.destination?.started_at ? transfer.destination.channel : ''});
+      return task.outcome === 'not-issued' ? '' : fileTransferRoute(result) || fileTransferRoute(task.progress || {});
+    }
     const desktop = lookup({'rdp-usb':'RDP（USB）', 'rdp-network':'RDP（网络）',
       'vnc-usb':'WayVNC（USB）', 'vnc-network':'VNC（网络）', helper:'桌面辅助程序'}, result.desktop_route);
-    if (desktop) return desktop;
-    if (result.adb_receipt || (result.sid && task.kind === 'adb-connect')) return 'USB ADB';
-    if (result.ssh_receipt || (result.sid && task.kind === 'ssh-connect')) return 'SSH';
-    if (result.serial_receipt) return '串口';
-    if (task.flash_targets?.length && ['issued', 'acknowledged', 'observed', 'verified'].includes(task.outcome || '')
-        && ['flash', 'ram-boot', 'flash-inspect', 'flash-preview'].includes(task.kind)) return 'USB Fastboot';
-    return '';
+    if (desktop && task.outcome !== 'not-issued') return desktop;
+    const coveredCommand = (receipt?: {state?: string}) => receipt &&
+      (['issued','unknown','observed','verified'].includes(task.outcome || '') || receipt.state === 'exited')
+      && !['checking', 'unavailable', 'auth-failed'].includes(receipt.state || '');
+    const route = (task.progress?.stages || []).map(step => taskStageTransport(task, step.phase)).filter(Boolean);
+    const recorded = [
+      taskControlTransport(task),
+      coveredCommand(result.adb_receipt) || (result.sid && task.kind === 'adb-connect') ? 'USB ADB' : '',
+      coveredCommand(result.ssh_receipt) || (result.sid && task.kind === 'ssh-connect') ? 'SSH' : '',
+      coveredCommand(result.serial_receipt) || coveredCommand(result.ssh_enable_receipt) ? '串口' : '',
+      task.flash_targets?.length && ['issued', 'acknowledged', 'observed', 'verified'].includes(task.outcome || '')
+        && ['flash', 'ram-boot', 'flash-inspect', 'flash-preview'].includes(task.kind) ? 'USB Fastboot' : '',
+    ];
+    for (const label of recorded) if (label && !route.includes(label)) route.push(label);
+    return route.filter((label, index) => index === 0 || label !== route[index - 1])
+      .map(label => global.DeckLabI18n?.translate(label) || label).join(' → ');
   }
   function adbRecoverable(task: Task | null | undefined, ctx: TaskContext | null | undefined) {
     return !!(task?.kind === 'adb-connect' && task.state === 'failed' && !!ctx?.serial
@@ -709,7 +747,7 @@ const deckLabTasks = (function (browser: Window) {
   }
   const taskModule = { create: create, createClient: createClient, createAdb: createAdb, errorMessage: errorMessage,
     phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
-    controlTransportLabel, taskTransportRoute,
+    controlTransportLabel, taskControlTransport, taskStageTransport, taskTransportRoute,
     fileTransferName: fileTransferName, stateLabel: (state?: string) => lookup(states, state), isActive: active };
   global.DeckLabTasks = taskModule;
   return taskModule;

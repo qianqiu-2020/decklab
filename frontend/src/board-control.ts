@@ -40,8 +40,9 @@ const deckLabBoardControl = (function (browser: Window) {
   interface Client {
     request(url: string): Promise<Hardware>;
     start(payload: {key: string; serial?: string; connection_id?: string; kind: string; actor: 'web'; request_id: string; wiring_revision: string},
-      update: (task: {id: string; result?: ControlReceipt}) => void): Promise<ControlReceipt>;
+      update: (task: ControlTask) => void): Promise<ControlReceipt>;
   }
+  interface ControlTask {id: string; kind: string; state: string; outcome?: string; result?: ControlReceipt}
   interface FormActions {
     close(selection: Selection): void;
     bind(selection: Selection): void;
@@ -50,6 +51,7 @@ const deckLabBoardControl = (function (browser: Window) {
   }
   const global = browser as Window & {
     DeckLabTasks: {createClient(fetch: typeof browser.fetch): Client;
+      taskControlTransport(task: ControlTask): string;
       controlTransportLabel(control?: ControlReceipt['control']): string};
     DeckLabControlSlots: {open(serial?: string, pending?: {key: string; connection_id: string} | null,
       details?: ((id: string) => void) | null, targetPort?: string): void};
@@ -180,9 +182,9 @@ const deckLabBoardControl = (function (browser: Window) {
           kind:'hardware-' + action, actor:'web', request_id:requestId, wiring_revision:capability.wiring?.revision || ''}, task => {
           selection.taskId = task.id;
           if (current(capability)) options.onTask?.();
-          const label = global.DeckLabTasks.controlTransportLabel(task.result?.control);
-          const status = label && label + ' · 正在执行…';
-          if (status && status !== selection.status && present(selection)) {
+          const label = global.DeckLabTasks.taskControlTransport(task);
+          const status = label ? label + ' · 正在执行…' : '正在执行…';
+          if (status !== selection.status && present(selection)) {
             selection.status = status;
             draw(selection);
           }

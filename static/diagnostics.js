@@ -84,6 +84,7 @@ const deckLabDiagnostics = (function (global) {
         const tasks = global.DeckLabTasks;
         const taskClient = tasks.createClient(options.fetch);
         let active = null;
+        let pollTimer;
         async function request(url) {
             const response = await options.fetch(url, { cache: 'no-store' });
             if (!response.ok)
@@ -220,8 +221,9 @@ const deckLabDiagnostics = (function (global) {
             const kindLabel = t.kind === 'serial-rescue' ? translate('重新连接串口') : t.kind;
             const sections = [], section = addTo(sections);
             const { phaseLabel } = tasks;
+            const route = tasks.taskTransportRoute(t);
             section('任务详情', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
-                ['发起者', t.actor], ['任务通路', tasks.taskTransportRoute(t)],
+                ['发起者', t.actor], ['任务通路', route],
                 ['状态', known(taskStates, t.state)], ['执行结果', known(outcomes, t.outcome)],
                 ['阶段', translate(phaseLabel(p.phase) || p.phase || '')], ['进度', p.total && p.total > 0 ? p.done + ' / ' + p.total : ''],
                 ['提交时间', time(t.created)], ['最后更新', time(t.updated)],
@@ -276,17 +278,21 @@ const deckLabDiagnostics = (function (global) {
             }
             if (Array.isArray(p.stages))
                 section('执行经过', p.stages.map(function (stage) {
-                    return [translate(phaseLabel(stage.phase) || stage.phase), [time(stage.at_ms / 1000), stage.endpoint].filter(Boolean).join(' · ')];
+                    return [translate(phaseLabel(stage.phase) || stage.phase),
+                        [time(stage.at_ms / 1000), translate(tasks.taskStageTransport(t, stage.phase)), stage.endpoint].filter(Boolean).join(' · ')];
                 }));
             const summary = [
                 kindLabel + ' · ' + id,
                 [known(taskStates, t.state), known(outcomes, t.outcome)].filter(Boolean).join(' · '),
+                route && translate('任务通路') + ' · ' + route,
                 [time(t.created), time(t.updated)].filter(Boolean).join(' → '),
-                ...(p.stages || []).map(stage => [time(stage.at_ms / 1000), translate(phaseLabel(stage.phase) || '')].filter(Boolean).join(' · ')),
-            ].join('\n');
+                ...(p.stages || []).map(stage => [time(stage.at_ms / 1000), translate(phaseLabel(stage.phase) || ''),
+                    translate(tasks.taskStageTransport(t, stage.phase))].filter(Boolean).join(' · ')),
+            ].filter(Boolean).join('\n');
             const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
                 + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
-            return { sections, task: { id, summary, serialUrl, recovery: canRecover ? { updated, kind: t.kind } : undefined } };
+            return { sections, task: { id, running: t.state === 'running' || t.state === 'queued', summary, serialUrl,
+                    recovery: canRecover ? { updated, kind: t.kind } : undefined } };
         }
         function current(state) {
             return active === state && dialog.open && (!state.context || options.isCurrent(state.context));
@@ -362,24 +368,46 @@ const deckLabDiagnostics = (function (global) {
                     draw();
             }
         }
-        async function refresh(state) {
+        function stopPolling() {
+            clearTimeout(pollTimer);
+            pollTimer = undefined;
+        }
+        function schedulePoll(state) {
+            if (!current(state) || !state.report?.task?.running)
+                return;
+            pollTimer = setTimeout(() => {
+                pollTimer = undefined;
+                if (!current(state))
+                    return;
+                if (state.report?.readingWindow)
+                    schedulePoll(state);
+                else
+                    void refresh(state, true);
+            }, 1500);
+        }
+        async function refresh(state, background = false) {
             if (!current(state) || state.busy)
                 return;
+            stopPolling();
             const revision = ++state.revision;
             const latest = () => current(state) && revision === state.revision;
             state.busy = true;
-            state.status = '正在读取诊断…';
-            draw();
+            if (!background) {
+                state.status = '正在读取诊断…';
+                draw();
+            }
             try {
                 const next = await state.load();
                 if (!latest())
                     return;
-                state.report = next;
+                if (background && state.report?.readingWindow)
+                    return;
+                state.report = background ? { ...next, windowLog: state.report?.windowLog } : next;
                 state.status = translate('读取时间') + ' ' + new Date().toLocaleString();
             }
             catch (error) {
                 if (latest()) {
-                    if (accessDenied(error))
+                    if (accessDenied(error) || (error instanceof Error && 'status' in error && error.status === 404))
                         state.report = null;
                     state.status = translate('读取诊断失败') + ' · ' + errorText(error);
                 }
@@ -388,10 +416,12 @@ const deckLabDiagnostics = (function (global) {
                 if (latest()) {
                     state.busy = false;
                     draw();
+                    schedulePoll(state);
                 }
             }
         }
         function open(label, context, load) {
+            stopPolling();
             const view = { label, context, load, revision: 0, status: '', busy: false, report: null };
             active = view;
             draw();
@@ -409,6 +439,7 @@ const deckLabDiagnostics = (function (global) {
             options.copyText([translate(state.label), translate(state.status), ...lines].join('\n'));
         }
         function clear() {
+            stopPolling();
             active = null;
             draw();
         }

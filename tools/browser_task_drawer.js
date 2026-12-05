@@ -26,9 +26,13 @@ module.exports = async function taskDrawer({evaluate, until, boardKey, serial, o
 
   await inPage(() => {
     const original = window.fetch;
-    const fixture = window.drawerFixture = {reads:[], original};
+    const fixture = window.drawerFixture = {reads:[], detailReads:0, original};
     window.fetch = (resource, init) => {
       const url = new URL(resource, location.href);
+      if (url.pathname === '/api/task' && url.searchParams.get('id') === 'route-fixture') {
+        fixture.detailReads++;
+        return Promise.resolve(Response.json({task:fixture.detail}));
+      }
       if (url.pathname !== '/api/tasks' || !url.searchParams.has('offset')) return original(resource, init);
       return new Promise(resolve => fixture.reads.push({query:Object.fromEntries(url.searchParams), signal:init?.signal, resolve}));
     };
@@ -93,8 +97,28 @@ module.exports = async function taskDrawer({evaluate, until, boardKey, serial, o
     assert.equal(await inPage(() => !document.querySelector('#d-tasks').textContent.includes('late-result')
       && document.querySelector('#task-pager').hidden),true);
 
+    await click('#task-refresh');
+    await request(7,[otherKey,otherSerial,'0','11']);
+    await inPage(() => {
+      const task = drawerFixture.detail = {id:'route-fixture', kind:'ssh-connect', state:'running', actor:'web',
+        progress:{stages:[{phase:'sending-probe',at_ms:1700000000000}]}};
+      drawerFixture.reads[7].resolve(Response.json({tasks:[task]}));
+    });
+    await waitText('#d-tasks','串口');
+    await click('#d-tasks .task-card-actions button:last-child');
+    await waitText('#diagnostics-body','任务通路串口');
+    await inPage(() => {
+      const task = drawerFixture.detail;
+      task.progress.stages.push({phase:'opening-ssh-terminal',at_ms:1700000001000,endpoint:'192.0.2.4'});
+      Object.assign(task,{state:'completed', result:{sid:'ssh-fixture'}});
+    });
+    await waitText('#diagnostics-body','任务通路串口 → SSH');
+    await waitText('#diagnostics-body','SSH · 192.0.2.4');
+    assert.equal(await inPage(() => drawerFixture.detailReads),2,'the same detail automatically reads the final receipt');
+    await click('#diagnostics-close');
+
     return {requestedPageRetry:true, pagingDoesNotSkip:true, keptVisibleRows:true, visiblePolling:true,
-      logDownloadScope:true, staleSelectionRejected:true};
+      logDownloadScope:true, staleSelectionRejected:true, liveTaskRoutes:true};
   } finally {
     await evaluate('window.fetch = drawerFixture.original');
   }

@@ -131,9 +131,9 @@ const deckLabBoardControl = (function (browser) {
                     selection.taskId = task.id;
                     if (current(capability))
                         options.onTask?.();
-                    const label = global.DeckLabTasks.controlTransportLabel(task.result?.control);
-                    const status = label && label + ' · 正在执行…';
-                    if (status && status !== selection.status && present(selection)) {
+                    const label = global.DeckLabTasks.taskControlTransport(task);
+                    const status = label ? label + ' · 正在执行…' : '正在执行…';
+                    if (status !== selection.status && present(selection)) {
                         selection.status = status;
                         draw(selection);
                     }

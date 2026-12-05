@@ -100,7 +100,8 @@ const deckLabDiagnostics = (function (global: Window) {
     created?: number;
     updated?: number;
     progress?: {phase?: string; done?: number; total?: number; stages?: {phase: string; at_ms: number; endpoint?: string}[];
-      channel?: string; source_channel?: string; destination_channel?: string};
+      channel?: string; source_channel?: string; destination_channel?: string;
+      transfer?: {source?: {channel?: string; started_at?: number}; destination?: {channel?: string; started_at?: number}}};
     targets?: {resolved_serial?: string; serial?: string; connection_id?: string}[];
     flash_targets?: {target_id?: string; generation?: string}[];
     flash?: {slot_control?: object; identify_attachment?: object};
@@ -111,9 +112,10 @@ const deckLabDiagnostics = (function (global: Window) {
       source_channel?: string;
       destination_channel?: string;
       desktop_route?: string;
-      serial_receipt?: unknown;
-      adb_receipt?: unknown;
-      ssh_receipt?: unknown;
+      serial_receipt?: {state?: string};
+      adb_receipt?: {state?: string};
+      ssh_receipt?: {state?: string};
+      ssh_enable_receipt?: {state?: string};
       artifact?: {name?: string; size?: number; sha256?: string};
       download?: {name?: string; transport?: string; http_status?: number; redirects?: number;
         declared_bytes?: number; cache_reservation_bytes?: number; checksum?: string};
@@ -133,6 +135,7 @@ const deckLabDiagnostics = (function (global: Window) {
   interface WindowLog {from?: number; to?: number; data?: string; limited?: boolean}
   interface TaskActions {
     id: string;
+    running: boolean;
     summary: string;
     serialUrl?: string;
     recovery?: {updated: number; kind: string; submitted?: boolean};
@@ -284,10 +287,12 @@ const deckLabDiagnostics = (function (global: Window) {
     const tasks = (global as Window & {DeckLabTasks: {
       phaseLabel(phase?: string): string | undefined;
       taskTransportRoute(task: Task): string;
+      taskStageTransport(task: Task, phase: string): string;
       createClient(fetch: typeof window.fetch): {request<T extends object>(url: string, payload: object): Promise<T>};
     }}).DeckLabTasks;
     const taskClient = tasks.createClient(options.fetch);
     let active: OpenReport | null = null;
+    let pollTimer: number | undefined;
 
     async function request<T>(url: string): Promise<T> {
       const response = await options.fetch(url, {cache:'no-store'});
@@ -428,8 +433,9 @@ const deckLabDiagnostics = (function (global: Window) {
       const kindLabel = t.kind === 'serial-rescue' ? translate('重新连接串口') : t.kind;
       const sections: Section[] = [], section = addTo(sections);
       const {phaseLabel} = tasks;
+      const route = tasks.taskTransportRoute(t);
       section('任务详情', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
-        ['发起者', t.actor], ['任务通路', tasks.taskTransportRoute(t)],
+        ['发起者', t.actor], ['任务通路', route],
         ['状态', known(taskStates, t.state)], ['执行结果', known(outcomes, t.outcome)],
         ['阶段', translate(phaseLabel(p.phase) || p.phase || '')], ['进度', p.total && p.total > 0 ? p.done + ' / ' + p.total : ''],
         ['提交时间', time(t.created)], ['最后更新', time(t.updated)],
@@ -483,18 +489,22 @@ const deckLabDiagnostics = (function (global: Window) {
           ['控制耗时', Number.isFinite(result.duration_ms) ? result.duration_ms + ' ms' : '']]);
       }
       if (Array.isArray(p.stages)) section('执行经过', p.stages.map(function (stage) {
-        return [translate(phaseLabel(stage.phase) || stage.phase), [time(stage.at_ms / 1000), stage.endpoint].filter(Boolean).join(' · ')];
+        return [translate(phaseLabel(stage.phase) || stage.phase),
+          [time(stage.at_ms / 1000), translate(tasks.taskStageTransport(t, stage.phase)), stage.endpoint].filter(Boolean).join(' · ')];
       }));
       const summary = [
         kindLabel + ' · ' + id,
         [known(taskStates, t.state), known(outcomes, t.outcome)].filter(Boolean).join(' · '),
+        route && translate('任务通路') + ' · ' + route,
         [time(t.created), time(t.updated)].filter(Boolean).join(' → '),
         ...(p.stages || []).map(stage =>
-          [time(stage.at_ms / 1000), translate(phaseLabel(stage.phase) || '')].filter(Boolean).join(' · ')),
-      ].join('\n');
+          [time(stage.at_ms / 1000), translate(phaseLabel(stage.phase) || ''),
+            translate(tasks.taskStageTransport(t, stage.phase))].filter(Boolean).join(' · ')),
+      ].filter(Boolean).join('\n');
       const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
         + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
-      return {sections, task:{id, summary, serialUrl, recovery:canRecover ? {updated, kind:t.kind} : undefined}};
+      return {sections, task:{id, running:t.state === 'running' || t.state === 'queued', summary, serialUrl,
+        recovery:canRecover ? {updated, kind:t.kind} : undefined}};
     }
 
     function current(state: OpenReport): boolean {
@@ -562,32 +572,53 @@ const deckLabDiagnostics = (function (global: Window) {
       }
     }
 
-    async function refresh(state: OpenReport) {
+    function stopPolling() {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+
+    function schedulePoll(state: OpenReport) {
+      if (!current(state) || !state.report?.task?.running) return;
+      pollTimer = setTimeout(() => {
+        pollTimer = undefined;
+        if (!current(state)) return;
+        if (state.report?.readingWindow) schedulePoll(state);
+        else void refresh(state, true);
+      }, 1500);
+    }
+
+    async function refresh(state: OpenReport, background = false) {
       if (!current(state) || state.busy) return;
+      stopPolling();
       const revision = ++state.revision;
       const latest = () => current(state) && revision === state.revision;
       state.busy = true;
-      state.status = '正在读取诊断…';
-      draw();
+      if (!background) {
+        state.status = '正在读取诊断…';
+        draw();
+      }
       try {
         const next = await state.load();
         if (!latest()) return;
-        state.report = next;
+        if (background && state.report?.readingWindow) return;
+        state.report = background ? {...next, windowLog:state.report?.windowLog} : next;
         state.status = translate('读取时间') + ' ' + new Date().toLocaleString();
       } catch (error) {
         if (latest()) {
-          if (accessDenied(error)) state.report = null;
+          if (accessDenied(error) || (error instanceof Error && 'status' in error && error.status === 404)) state.report = null;
           state.status = translate('读取诊断失败') + ' · ' + errorText(error);
         }
       } finally {
         if (latest()) {
           state.busy = false;
           draw();
+          schedulePoll(state);
         }
       }
     }
 
     function open(label: string, context: DeviceContext | null, load: OpenReport['load']) {
+      stopPolling();
       const view: OpenReport = {label, context, load, revision:0, status:'', busy:false, report:null};
       active = view;
       draw();
@@ -605,6 +636,7 @@ const deckLabDiagnostics = (function (global: Window) {
     }
 
     function clear() {
+      stopPolling();
       active = null;
       draw();
     }
