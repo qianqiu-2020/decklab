@@ -5,16 +5,20 @@ package stationtask
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
 
-func pendingUARTIdentifyFixture(t *testing.T) (*sql.Conn, boardAdmission, boardTransition) {
+func pendingUARTIdentifyFixture(t *testing.T, resetSlot ...string) (*sql.Conn, boardAdmission, boardTransition) {
 	t.Helper()
 	conn, admission := boardJournalFixture(t)
 	admission.Kind, admission.Serial, admission.USBPort, admission.Proof = uartIdentifyKind, "", "", nil
 	admission.ConnectionID = strings.Repeat("a", 24)
 	admission.Identify = &uartIdentifyAttachment{Path: "/fixture/by-path/u0", Device: "/fixture/tty0"}
+	if len(resetSlot) != 0 {
+		admission.Identify.ResetSlot = resetSlot[0]
+	}
 	id := claimBoardJournalTask(t, conn, admission)
 	change := boardTransition{Identify: true, desktopTransition: desktopTransition{TaskID: id, Event: "update"},
 		Progress: json.RawMessage(`{"phase":"checking-probe-settings","done":0,"total":1,
@@ -27,6 +31,46 @@ func pendingUARTIdentifyFixture(t *testing.T) (*sql.Conn, boardAdmission, boardT
 		t.Fatalf("could not dispatch the original request: %t %v", changed, err)
 	}
 	return conn, admission, change
+}
+
+func TestPendingUARTFailureReleasesOnlyStoppedWork(t *testing.T) {
+	for _, test := range []struct {
+		phase string
+		slot  string
+		holds int
+	}{
+		{phase: "checking-shell"},
+		{phase: "waiting-probe-response", holds: 2},
+		{phase: "waiting-slot-boot", slot: strings.Repeat("d", 64)},
+		{phase: "sending-slot-reset", slot: strings.Repeat("d", 64), holds: 3},
+	} {
+		t.Run(test.phase, func(t *testing.T) {
+			conn, original, change := pendingUARTIdentifyFixture(t, test.slot)
+			if test.slot != "" {
+				replacement := original
+				replacement.Identify = &uartIdentifyAttachment{Path: "COM9", Device: "COM9", ResetSlot: test.slot}
+				replacement.ConnectionID = strings.Repeat("d", 24)
+				replacement.RequestID = "replacement-slot-uart"
+				_, err := acceptBoard(t.Context(), conn, replacement)
+				checkDesktopFailure(t, err, 423)
+			}
+			change.Event = "update"
+			change.Progress = json.RawMessage(fmt.Sprintf(
+				`{"phase":%q,"done":0,"total":1,"stages":[{"phase":%q,"at_ms":2}]}`, test.phase, test.phase))
+			if changed, err := changeBoard(t.Context(), conn, change); err != nil || !changed {
+				t.Fatalf("could not record %s: %t %v", test.phase, changed, err)
+			}
+			change.Event, change.Progress, change.Entered = "fail", nil, true
+			if changed, err := changeBoard(t.Context(), conn, change); err != nil || !changed {
+				t.Fatalf("could not record stopped worker: %t %v", changed, err)
+			}
+			var held int
+			if err := conn.QueryRowContext(t.Context(),
+				"SELECT count(*) FROM flash_resource_holds WHERE task_id=?", change.TaskID).Scan(&held); err != nil || held != test.holds {
+				t.Fatalf("holds after %s = %d, want %d: %v", test.phase, held, test.holds, err)
+			}
+		})
+	}
 }
 
 func TestPendingUARTIdentifyRetainsReservationAfterUnknownResult(t *testing.T) {

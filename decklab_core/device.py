@@ -107,6 +107,7 @@ class Device:
         self.console_tail = ''
         self.controller_role = None
         self._controller_candidate = None
+        self._controller_probe_after = 0.0
         self._controller_probe_until = 0.0
         self._controller_probed = False
         self._controller_input_attempted = False
@@ -653,7 +654,8 @@ class Device:
             self._recognize_controller(usb_identity(self._controller_candidate))
 
     def probe_controller(self):
-        if (not self._controller_probe_until or time.monotonic() >= self._controller_probe_until
+        now = time.monotonic()
+        if (not self._controller_probe_after <= now < self._controller_probe_until
                 or self._controller_candidate is None or self.controller_role or self._controller_input_attempted
                 or self.serial or self.auto_identify or self.serial_settings != SerialSettings()):
             return
@@ -667,9 +669,14 @@ class Device:
                 if re.search(RE_PROMPT, text, re.M) or re.search(RE_LOGIN, text, re.I):
                     self._controller_probe_until = 0.0
                     return
+                retry_if_silent = not self._controller_probed
                 self._controller_probe_until = 0.0
                 self._controller_probed = True
                 lease.input_written, _ = self._write('help\n', controller_probe=True)
+                if retry_if_silent and lease.input_written:
+                    now = time.monotonic()
+                    self._controller_probe_after = now + 2
+                    self._controller_probe_until = now + 5
         except (TransactionError, RegistryUnavailable):
             # Never supersede a user or operation holding this UART.
             pass

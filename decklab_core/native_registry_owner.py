@@ -616,7 +616,7 @@ class NativeRegistryOwner:
                     error = TaskError(detail if isinstance(detail, str) and detail in _BOARD_DENIALS
                                       else 'board execution lease or resource unavailable', 423)
                     blocking = reply.get('blocking_task_id')
-                    if (operation == 'accept-board' and params.get('slot_control') is not None
+                    if (operation == 'accept-board'
                             and isinstance(blocking, str) and TASK_ID.fullmatch(blocking)):
                         error.blocking_task_id = blocking
                     raise error

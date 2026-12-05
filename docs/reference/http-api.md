@@ -246,6 +246,15 @@ button and its duration control. For this Home Assistant fallback, the station
 sets the duration through the upstream `/api/services/number/set_value` service,
 reads it back, then sends one upstream `/api/services/button/press` request.
 
+For a board without a registered identity, `identify-serial-slot` accepts the
+current wiring `revision`, the board's `key` and `connection_id`, the
+`controller_key` and `controller_connection_id` from the serial controller
+list, a numeric `slot`, and a `request_id`. The task reserves the slot and
+original serial connection, sends reset through the controller, waits for the
+controller acknowledgment and boot output on the original UART, then reads
+identity through that UART. The task returns the verified serial number.
+`save-serial` uses that serial number to save the wiring.
+
 Session packets contain `off`, `alive` and `data_b64`. Decode bytes incrementally
 for split UTF-8 characters. `off` is the position after returned bytes; if
 `off - decoded_length` exceeds the requested cursor, output was evicted from

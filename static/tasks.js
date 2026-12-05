@@ -16,6 +16,7 @@ const deckLabTasks = (function (browser) {
     var states = { queued: '等待执行', running: '执行中', completed: '已完成', failed: '失败',
         cancelled: '已取消', interrupted: '已中断' };
     var stages = { 'checking-probe-settings': '检查探测设置', 'acquiring-console': '获取串口输入权限',
+        'sending-slot-reset': '通过串口控制器发送复位', 'waiting-slot-boot': '复位已确认，等待原串口启动',
         'checking-shell': '确认 shell 提示符或自动登录', 'sending-probe': '发送探测命令',
         'waiting-probe-response': '等待探测命令完整响应', 'reading-probe-result': '解析探测结果',
         'applying-probe-result': '核对身份并保存结果', 'probe-finished': '探测结束',

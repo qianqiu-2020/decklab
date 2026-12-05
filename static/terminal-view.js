@@ -122,29 +122,23 @@ const deckLabTerminalView = (function (browser) {
                 return;
             var host = $('d-term'), viewport = host.parentElement;
             let gesture = null, suppressTap = false;
+            let frame = 0, nextRow = 0;
             function canScroll() {
-                return isCurrent(ctx) && !(host.classList.contains('terminal-fixed-zoom')
-                    && (host.scrollHeight > host.clientHeight || host.scrollWidth > host.clientWidth))
-                    && (!viewport || viewport.scrollHeight <= viewport.clientHeight)
-                    && ctx.term.buffer.active.type === 'normal'
+                return isCurrent(ctx) && ctx.term.buffer.active.type === 'normal'
                     && ctx.term.modes.mouseTrackingMode === 'none';
             }
             function down(event) {
-                if (event.pointerType !== 'touch') {
-                    suppressTap = false;
-                    return;
-                }
                 gesture = null;
-                if (!event.isPrimary)
-                    return;
                 suppressTap = false;
-                if (!canScroll())
+                if (event.pointerType !== 'touch' || !event.isPrimary || !canScroll())
                     return;
+                const scrollHost = host.scrollHeight > host.clientHeight + 1 ? host :
+                    viewport && viewport.scrollHeight > viewport.clientHeight + 1 ? viewport : null;
                 var screen = ctx.term.element?.querySelector('.xterm-screen');
                 var rowHeight = screen ? screen.getBoundingClientRect().height / ctx.term.rows : 0;
                 if (rowHeight > 0)
-                    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY,
-                        lastY: event.clientY, rowHeight: rowHeight, remainder: 0, scrolling: false };
+                    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY,
+                        rowHeight, remainder: 0, row: ctx.term.buffer.active.viewportY, scrolling: false, scrollHost };
             }
             function move(event) {
                 if (!gesture || event.pointerId !== gesture.id || !canScroll())
@@ -159,36 +153,52 @@ const deckLabTerminalView = (function (browser) {
                         return;
                     gesture.scrolling = true;
                     suppressTap = true;
+                    // xterm can replace the original row while scrolling. Keep the
+                    // remaining pointer events attached to the stable terminal host.
+                    host.setPointerCapture?.(event.pointerId);
                 }
-                // xterm displays whole rows. Keep the sub-row distance independently
-                // of scrollTop, which xterm synchronizes again as fresh bytes arrive.
-                gesture.remainder += gesture.lastY - event.clientY;
+                const distance = gesture.lastY - event.clientY;
                 gesture.lastY = event.clientY;
+                if (gesture.scrollHost) {
+                    gesture.scrollHost.scrollTop += distance;
+                    return;
+                }
+                // The renderer and new output can synchronize the viewport later.
+                // Accumulate every touch sample against the gesture's own row.
+                gesture.remainder += distance;
                 var buffer = ctx.term.buffer.active;
                 var lines = Math.sign(gesture.remainder) * Math.round(Math.abs(gesture.remainder) / gesture.rowHeight);
-                var next = Math.max(0, Math.min(buffer.baseY, buffer.viewportY + lines));
-                var moved = next - buffer.viewportY;
-                if (moved)
-                    ctx.term.scrollLines(moved);
+                var next = Math.max(0, Math.min(buffer.baseY, gesture.row + lines));
+                var moved = next - gesture.row;
+                gesture.row = next;
                 if ((next === 0 && gesture.remainder < 0) || (next === buffer.baseY && gesture.remainder > 0))
                     gesture.remainder = 0;
                 else
                     gesture.remainder -= moved * gesture.rowHeight;
+                if (!moved)
+                    return;
+                nextRow = next;
+                if (!frame)
+                    frame = window.requestAnimationFrame(() => {
+                        frame = 0;
+                        if (isCurrent(ctx))
+                            ctx.term.scrollToLine(nextRow);
+                    });
             }
             function end(event) {
+                if (event.type === 'lostpointercapture' && event.target !== host)
+                    return;
                 if (gesture && event.pointerId === gesture.id)
                     gesture = null;
             }
             function skipLegacyTouch(event) {
-                // Pointer moves already handled this gesture. Leave the browser's
-                // default pinch gesture alone while avoiding a second xterm scroll.
                 if (canScroll())
                     event.stopPropagation();
             }
             function ignoreDragTap(event) {
                 // Short drags can still be classified as taps by the browser.
                 // Keep them from focusing xterm and opening the mobile keyboard.
-                if (!suppressTap || event.detail === 0)
+                if (!suppressTap || event.detail === 0 || event.pointerType === 'mouse')
                     return;
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -205,6 +215,8 @@ const deckLabTerminalView = (function (browser) {
             host.addEventListener('click', ignoreDragTap, true);
             ctx.removeTouchScroll = function () {
                 host.classList.toggle('terminal-touch-scroll', false);
+                if (frame)
+                    window.cancelAnimationFrame(frame);
                 Object.entries(handlers).forEach(function (entry) { host.removeEventListener(entry[0], entry[1], true); });
                 host.removeEventListener('mousedown', ignoreDragTap, true);
                 host.removeEventListener('click', ignoreDragTap, true);

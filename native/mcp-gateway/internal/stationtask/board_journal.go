@@ -136,6 +136,8 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 	if binding.Identify != nil || kind == uartIdentifyKind {
 		return validUARTTaskTarget(kind, serial, binding.LeaseID != "" || binding.LeaseRevision != 0) &&
 			binding.Identify != nil && binding.Identify.valid() && requestIDPattern.MatchString(binding.Attempt) &&
+			(binding.Identify.ResetSlot == "" || kind == uartIdentifyKind && serial == "" &&
+				binding.Association == nil && binding.AssociationSnapshot == "") &&
 			(!binding.provisionsBootMarker() || kind == uartIdentifyKind && binding.Association == nil &&
 				binding.AssociationSnapshot == "" && (serial == "" || binding.Identify.BootMarker == serial)) &&
 			(binding.LeaseID == "" && binding.LeaseRevision == 0 ||
@@ -278,6 +280,9 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		if req.Identify.BootMarker != "" && (req.Kind != uartIdentifyKind || req.Association != nil ||
 			req.Serial != "" && req.Identify.BootMarker != req.Serial) {
+			return desktopAdmissionResult{}, invalidUARTIdentify
+		}
+		if req.Identify.ResetSlot != "" && (req.Kind != uartIdentifyKind || req.Serial != "" || req.Association != nil) {
 			return desktopAdmissionResult{}, invalidUARTIdentify
 		}
 		if req.Serial == "" {
@@ -454,7 +459,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			err := tx.QueryRowContext(ctx, "SELECT task_id FROM flash_resource_holds WHERE resource=?", name).Scan(&held)
 			if err == nil {
 				busy := &QueueFailure{423, "board or USB endpoint is reserved by another task"}
-				if req.SlotControl != nil && name == "control-slot:"+req.SlotControl.SlotDigest && taskReceiptID.MatchString(held) {
+				if (req.SlotControl != nil || req.Identify != nil) && taskReceiptID.MatchString(held) {
 					return reply, &slotControlConflict{QueueFailure: busy, TaskID: held}
 				}
 				return reply, busy

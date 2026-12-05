@@ -1027,8 +1027,15 @@ let chrome, ws;
       assert.equal(await evaluate('window.terminalTouchClicks'),0,'a short drag must not focus the terminal as a tap');
       await touch('touchStart');
       await touch('touchEnd');
-      await delay(100);
+      for (let frame = 0; frame < 12 && !await evaluate('window.terminalTouchClicks'); frame++) await delay(25);
       assert.equal(await evaluate('window.terminalTouchClicks'),1,'a genuine tap should still reach the terminal');
+      await touch('touchStart');
+      for (let rows = 2; rows <= 8; rows += 2) {
+        await touch('touchMove', Math.round(touchPoint.rowHeight * rows));
+        for (let frame = 0; frame < 8 && await topRow() !== startingRow-rows; frame++) await delay(25);
+        assert.equal(await topRow(),startingRow-rows,'scroll should keep following the finger before release');
+      }
+      await touch('touchEnd');
     }
     await checkTouchScroll();
     await evaluate(`document.activeElement.blur();Array.from(document.querySelectorAll('#d-tabs button'))
@@ -1037,7 +1044,7 @@ let chrome, ws;
     assert.equal(await evaluate('testTerm.options.convertEol'),true,'touch fixture must switch to the archive');
     await checkTouchScroll();
     await rpc('Emulation.setTouchEmulationEnabled',{enabled:false});
-    console.log('Mobile terminal touch passed on live serial and archive: short drag, incoming output, reversal and tap.');
+    console.log('Mobile terminal touch passed on live serial and archive: continuous drag, incoming output, reversal and tap.');
     return;
   }
   const regularHeight = await evaluate('document.querySelector("#d-term").getBoundingClientRect().height');

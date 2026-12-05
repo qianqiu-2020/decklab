@@ -86,10 +86,12 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 					strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
 			probe := pendingUARTTaskKind(row.Kind) && operation.PendingIdentify &&
 				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:"))
+			slotReset := row.Kind == uartIdentifyKind && operation.PendingIdentify &&
+				strings.HasPrefix(hold.Resource, "control-slot:")
 			serialRescue := row.Kind == serialRescueKind && operation.SerialRescue &&
 				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:") ||
 					strings.HasPrefix(hold.Resource, "flash-usb:local:"))
-			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || serialRescue) {
+			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || slotReset || serialRescue) {
 				return recoveryPlan{Action: "unready"}
 			}
 			if board {

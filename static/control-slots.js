@@ -27,12 +27,15 @@
     function localSlotAvailable(inventory, draft, slot) {
         return !inventory.serial_bindings?.some(binding => binding.controller_key === draft.controller && binding.slot === slot && binding.serial !== draft.serial);
     }
-    function canSaveLocal(inventory, draft) {
+    function canUseLocalSlot(inventory, draft) {
         const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
-        const board = inventory.boards.find(item => item.serial === draft.serial);
         const numberSaved = !draft.controllerNumber || draft.controllerNumber === controller?.number?.toString();
-        return !!(numberSaved && controller?.connection_id && board && (board.uart || board.flash_usb) && draft.slot !== null
+        return !!(numberSaved && controller?.connection_id && draft.slot !== null
             && controller.slots.includes(draft.slot) && localSlotAvailable(inventory, draft, draft.slot));
+    }
+    function canSaveLocal(inventory, draft) {
+        const board = inventory.boards.find(item => item.serial === draft.serial);
+        return !!(board && (board.uart || board.flash_usb) && canUseLocalSlot(inventory, draft));
     }
     function confirmingHandoff(state) {
         return !!state.handoff && state.changes.get(state.handoff.key)?.serial === state.serial;
@@ -80,23 +83,26 @@
         const fallbackController = fallback && inventory.controllers?.find(item => item.origin === fallback.origin && item.id === fallback.key.split('/')[0]);
         const recognizing = unrecognized && !state.serial;
         const validNumber = /^[1-9][0-9]{0,3}$/.test(draft.controllerNumber);
-        return h('section', { className: 'wiring-local', 'aria-labelledby': 'wiring-local-title' }, h('h3', { id: 'wiring-local-title' }, 'USB 串口接线'), recognizing ? h('p', null, '先识别开发板，再绑定串口控制器。') :
-            h(Fragment, null, h('fieldset', { className: 'wiring-source' }, h('label', { className: 'ft-field' }, '串口控制器', h('select', { id: 'wiring-local-controller', value: draft.controller,
-                disabled: !controllers.length,
-                onChange: (event) => actions.local({ controller: event.currentTarget.value, slot: null, fallback: false,
-                    controllerNumber: controllers.find(item => item.key === event.currentTarget.value)?.number?.toString() || '' }) }, h('option', { value: '' }, '请选择控制器'), draft.controller && !controller ? h('option', { value: draft.controller, disabled: true }, '已绑定的控制器未连接') : null, controllers.map(item => h('option', { key: item.key, value: item.key, 'data-i18n-ignore': '' }, [item.label || item.key, item.port].filter(Boolean).join(' · '))))), controller ? h(Fragment, null, h('label', { className: 'ft-field' }, '控制板本地编号', h('input', { id: 'wiring-controller-number', type: 'number', min: 1, max: 9999, step: 1,
-                value: draft.controllerNumber, onInput: event => actions.local({ controllerNumber: event.currentTarget.value }) })), h('button', { type: 'button', disabled: !validNumber || Number(draft.controllerNumber) === controller.number
-                    || state.busy || !!state.changes.size, onClick: actions.saveNumber }, '保存编号')) : null), h('fieldset', { className: 'wiring-source' }, !state.serial ? h('label', { className: 'ft-field' }, '开发板', h('select', { id: 'wiring-local-board', value: draft.serial,
-                onChange: (event) => actions.local({ serial: event.currentTarget.value }) }, h('option', { value: '' }, '请选择开发板'), inventory.boards.filter(board => board.uart || board.flash_usb || savedLocal(inventory, board.serial))
-                .map(board => h('option', { key: board.serial, value: board.serial, 'data-i18n-ignore': '' }, [board.label, board.serial, board.uart].filter(Boolean).join(' · '))))) : null, h('label', { className: 'ft-field' }, '槽位', h('select', { id: 'wiring-local-slot', value: draft.slot === null ? '' : String(draft.slot), disabled: !controller,
-                onChange: (event) => {
-                    const value = event.currentTarget.value;
-                    actions.local({ slot: value === '' ? null : Number(value), fallback: false });
-                } }, h('option', { value: '' }, '请选择槽位'), !controller && draft.slot !== null ? h('option', { value: String(draft.slot) }, '槽位 ' + draft.slot) : null, (controller?.slots || []).map(slot => h('option', { key: slot, value: String(slot),
-                disabled: !localSlotAvailable(inventory, draft, slot) }, '槽位 ' + slot))))), !controllers.length ? h('p', { className: 'log-note' }, '未检测到可绑定的 USB 串口控制器。') : null, controller?.power_slots.includes(0) ? h('p', { className: 'log-note' }, '槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。') : null, h('div', { className: 'wiring-local-options' }, h('label', null, h('input', { type: 'checkbox', checked: draft.allowAgent, disabled: !draft.serial || !controller,
-                onChange: event => actions.local({ allowAgent: event.currentTarget.checked }) }), ' 允许 AI'), fallback && controller ? h('label', null, h('input', { id: 'wiring-local-fallback', type: 'checkbox', checked: draft.fallback,
-                onChange: event => actions.local({ fallback: event.currentTarget.checked }) }), ' 确认为同一控制器并启用 Home Assistant 兜底', h('small', { className: 'log-note', 'data-i18n-ignore': '' }, [fallbackController?.area, fallbackController?.name || fallback.key, fallback.origin].filter(Boolean).join(' · '))) : null), h('div', { className: 'ft-actions' }, binding ? h('button', { type: 'button', disabled: !!state.changes.size,
-                onClick: actions.removeLocal }, '移除串口接线') : null, h('button', { type: 'button', className: 'pri', disabled: !canSaveLocal(inventory, draft) || !!state.changes.size,
+        return h('section', { className: 'wiring-local', 'aria-labelledby': 'wiring-local-title' }, h('h3', { id: 'wiring-local-title' }, 'USB 串口接线'), h(Fragment, null, h('fieldset', { className: 'wiring-source' }, h('label', { className: 'ft-field' }, '串口控制器', h('select', { id: 'wiring-local-controller', value: draft.controller,
+            disabled: !controllers.length,
+            onChange: (event) => actions.local({ controller: event.currentTarget.value, slot: null, fallback: false,
+                controllerNumber: controllers.find(item => item.key === event.currentTarget.value)?.number?.toString() || '' }) }, h('option', { value: '' }, '请选择控制器'), draft.controller && !controller ? h('option', { value: draft.controller, disabled: true }, '已绑定的控制器未连接') : null, controllers.map(item => h('option', { key: item.key, value: item.key, 'data-i18n-ignore': '' }, [item.label || item.key, item.port].filter(Boolean).join(' · '))))), controller ? h(Fragment, null, h('label', { className: 'ft-field' }, '控制板本地编号', h('input', { id: 'wiring-controller-number', type: 'number', min: 1, max: 9999, step: 1,
+            value: draft.controllerNumber, onInput: event => actions.local({ controllerNumber: event.currentTarget.value }) })), h('button', { type: 'button', disabled: !validNumber || Number(draft.controllerNumber) === controller.number
+                || state.busy || !!state.changes.size, onClick: actions.saveNumber }, '保存编号')) : null), h('fieldset', { className: 'wiring-source' }, !state.serial && !recognizing ? h('label', { className: 'ft-field' }, '开发板', h('select', { id: 'wiring-local-board', value: draft.serial,
+            onChange: (event) => actions.local({ serial: event.currentTarget.value }) }, h('option', { value: '' }, '请选择开发板'), inventory.boards.filter(board => board.uart || board.flash_usb || savedLocal(inventory, board.serial))
+            .map(board => h('option', { key: board.serial, value: board.serial, 'data-i18n-ignore': '' }, [board.label, board.serial, board.uart].filter(Boolean).join(' · '))))) : null, h('label', { className: 'ft-field' }, '槽位', h('select', { id: 'wiring-local-slot', value: draft.slot === null ? '' : String(draft.slot), disabled: !controller,
+            onChange: (event) => {
+                const value = event.currentTarget.value;
+                actions.local({ slot: value === '' ? null : Number(value), fallback: false });
+            } }, h('option', { value: '' }, '请选择槽位'), !controller && draft.slot !== null ? h('option', { value: String(draft.slot) }, '槽位 ' + draft.slot) : null, (controller?.slots || []).map(slot => h('option', { key: slot, value: String(slot),
+            disabled: !localSlotAvailable(inventory, draft, slot) }, '槽位 ' + slot))))), !controllers.length ? h('p', { className: 'log-note' }, '未检测到可绑定的 USB 串口控制器。') : null, controller?.power_slots.includes(0) ? h('p', { className: 'log-note' }, '槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。') : null, !recognizing ? h('div', { className: 'wiring-local-options' }, h('label', null, h('input', { type: 'checkbox', checked: draft.allowAgent, disabled: !draft.serial || !controller,
+            onChange: event => actions.local({ allowAgent: event.currentTarget.checked }) }), ' 允许 AI'), fallback && controller ? h('label', null, h('input', { id: 'wiring-local-fallback', type: 'checkbox', checked: draft.fallback,
+            onChange: event => actions.local({ fallback: event.currentTarget.checked }) }), ' 确认为同一控制器并启用 Home Assistant 兜底', h('small', { className: 'log-note', 'data-i18n-ignore': '' }, [fallbackController?.area, fallbackController?.name || fallback.key, fallback.origin].filter(Boolean).join(' · '))) : null)
+            : h('p', { className: 'log-note' }, '选择接线槽位，DeckLab 会通过控制器复位，并从原串口识别板卡。'), h('div', { className: 'ft-actions' }, binding ? h('button', { type: 'button', disabled: !!state.changes.size,
+            onClick: actions.removeLocal }, '移除串口接线') : null, recognizing
+            ? h('button', { type: 'button', className: 'pri', disabled: !canUseLocalSlot(inventory, draft),
+                onClick: actions.identifyLocal }, '复位并识别')
+            : h('button', { type: 'button', className: 'pri', disabled: !canSaveLocal(inventory, draft) || !!state.changes.size,
                 onClick: actions.saveLocal }, '保存串口接线'))));
     }
     function SlotRow({ row, inventory, state, actions, unrecognized }) {
@@ -254,25 +260,39 @@
             }
         }
         async function identify(row) {
-            if (!present() || state.busy || !state.inventory || !unrecognized || state.serial
-                || !state.scanId || row.occupied_online || !row.entities['enter-download'])
+            const { inventory, local: draft } = state;
+            if (!present() || state.busy || !inventory || !unrecognized || state.serial)
                 return;
-            const slot = row.name + ' · 槽位 ' + number(row);
-            if (!global.confirm('确认让 ' + slot + ' 进入下载模式？板卡会复位。'
-                + (targetPort ? '\n目标板串口：' + targetPort : '')))
+            let selection, confirmation;
+            if (row) {
+                if (!state.scanId || row.occupied_online || !row.entities['enter-download'])
+                    return;
+                selection = { action: 'identify-slot', scan: state.scanId, slot: row.key };
+                confirmation = '确认让 ' + row.name + ' · 槽位 ' + number(row) + ' 进入下载模式？板卡会复位。';
+            }
+            else {
+                if (!canUseLocalSlot(inventory, draft))
+                    return;
+                const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
+                if (!controller)
+                    return;
+                selection = { action: 'identify-serial-slot', controller_key: controller.key,
+                    controller_connection_id: controller.connection_id, slot: draft.slot };
+                confirmation = '确认复位 ' + (controller.label || controller.key) + ' · 槽位 ' + draft.slot + '？';
+            }
+            if (!global.confirm(confirmation + (targetPort ? '\n目标板串口：' + targetPort : '')))
                 return;
             const client = global.DeckLabTasks.createClient(global.DeckLabUI.fetch);
             const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
             state.busy = true;
             state.details = undefined;
-            state.status = '正在等待板卡进入下载模式并核对串口…';
+            state.status = row ? '正在等待板卡进入下载模式并核对串口…' : '正在等待串口控制器确认复位…';
             draw();
             let id;
             try {
                 let started;
                 try {
-                    started = await api({ action: 'identify-slot', revision: state.inventory.revision, scan: state.scanId,
-                        slot: row.key, request_id: requestId, ...unrecognized });
+                    started = await api({ ...selection, revision: inventory.revision, request_id: requestId, ...unrecognized });
                 }
                 catch (error) {
                     const status = error?.status;
@@ -287,18 +307,32 @@
                         state.status = 'USB 和串口已核对，正在读取板载序列号…';
                         draw();
                     }
+                    else if (task.progress?.phase === 'waiting-slot-boot') {
+                        state.status = '控制器已确认复位，等待原串口出现系统登录提示…';
+                        draw();
+                    }
+                    else if (!row && task.progress?.phase === 'checking-shell') {
+                        state.status = '已收到启动后的串口输出，正在识别板卡…';
+                        draw();
+                    }
                 }, present);
                 if (!present())
                     return;
                 if (!result?.serial)
                     throw new Error('未取得已核验的板卡序列号');
                 state.serial = result.serial;
-                if (!state.inventory.boards.some(board => board.serial === state.serial)) {
-                    state.inventory.boards.push({ serial: state.serial, uart: targetPort });
+                if (!inventory.boards.some(board => board.serial === state.serial)) {
+                    inventory.boards.push({ serial: state.serial, uart: targetPort });
                 }
-                state.local = localDraft(state.inventory, state.serial);
-                bind(row);
-                state.status = '已识别 ' + state.serial + '。核对槽位后点击保存接线。';
+                if (row) {
+                    state.local = localDraft(inventory, state.serial);
+                    bind(row);
+                    state.status = '已识别 ' + state.serial + '。核对槽位后点击保存接线。';
+                }
+                else {
+                    state.local = { ...draft, serial: state.serial };
+                    state.status = '已识别 ' + state.serial + '。核对槽位后点击保存串口接线。';
+                }
             }
             catch (error) {
                 if (present()) {
@@ -452,6 +486,7 @@
             bind: row => { bind(row); updateDraft(); draw(); },
             undo: () => { state.changes.clear(); updateDraft(); draw(); },
             identify,
+            identifyLocal: () => identify(),
             save,
             local: patch => {
                 if (patch.serial === undefined)

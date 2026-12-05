@@ -63,7 +63,8 @@ const deckLabDiagnostics = (function (global) {
         return h(Fragment, null, h('div', { className: 'ft-actions' }, h('button', { type: 'button', onClick: () => copyText(task.summary) }, '复制脱敏摘要'), task.serialUrl ? h('button', { type: 'button', disabled: report.readingWindow || !!log,
             onClick: () => loadSerial(report) }, '查看任务时段串口') : null, raw ? h('button', { type: 'button', onClick: () => downloadSerial(task.id, raw) }, '下载串口片段') : null, task.recovery ? h('button', { type: 'button', disabled: task.recovery.submitted,
             onClick: () => recoverTask(report) }, task.recovery.kind === 'serial-rescue'
-            ? '确认停止并释放板卡' : '确认停止并释放控制槽位') : null), log ? h(Fragment, null, h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
+            ? '确认停止并释放板卡' : task.recovery.kind === 'identify'
+            ? '确认停止并释放串口' : '确认停止并释放控制槽位') : null), log ? h(Fragment, null, h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
             .filter(Boolean).join(' · ')), h('pre', { className: 'diagnostics-serial', 'data-i18n-ignore': '' }, raw || translate('这个时段没有可用串口归档'))) : null);
     }
     function ReportContent(props) {
@@ -236,8 +237,9 @@ const deckLabDiagnostics = (function (global) {
             const confirmation = result.recovery_confirmation;
             const updated = t.updated;
             const slotIdentification = t.kind === 'hardware-enter-download' && !!t.flash?.slot_control;
+            const uartIdentification = t.kind === 'identify' && !!t.flash?.identify_attachment;
             const serialRescue = t.kind === 'serial-rescue' && t.outcome === 'unknown';
-            const canRecover = (slotIdentification || serialRescue) && result.cleanup_confirmed === false
+            const canRecover = (slotIdentification || uartIdentification || serialRescue) && result.cleanup_confirmed === false
                 && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
                 && updated != null && Number.isFinite(updated) && options.canRecover();
             if (t.kind === 'serial-rescue') {

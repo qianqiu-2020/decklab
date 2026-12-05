@@ -350,10 +350,10 @@
   .info .v.hi{color:var(--accent);font-weight:500}
   .termhost .xterm{height:100%}
   .termhost.terminal-fixed-zoom{overflow:auto}
-  .termhost.terminal-touch-scroll.terminal-fixed-zoom{touch-action:pan-x pan-y pinch-zoom}
   .termhost.terminal-touch-scroll{touch-action:pinch-zoom}
+  .termhost.terminal-touch-scroll.terminal-fixed-zoom,
+  :is(.records-open,.agent-open) .termhost.terminal-touch-scroll{touch-action:pan-x pinch-zoom}
   .termhost .xterm,.termhost .xterm-viewport{overscroll-behavior:contain}
-  :is(.records-open,.agent-open) .termhost.terminal-touch-scroll{touch-action:pan-x pan-y pinch-zoom}
   :is(.records-open,.agent-open) .termhost :is(.xterm,.xterm-viewport){overscroll-behavior:auto}
   .termhost .xterm-viewport{background:transparent!important;color-scheme:dark}
   /* Style the native scrollbar only; keep its hit area and xterm's layer order. */

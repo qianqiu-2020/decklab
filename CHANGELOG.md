@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.130] - 2026-12-05
+
+### Added
+
+- 工位可以保存并重复运行自定义 Fastboot 命令序列。刷机任务记录实际使用的执行器、主机 USB 连接变化和命令应答。
+- 在待识别设备的槽位接线中，可用串口控制器复位板卡。DeckLab 从原串口识别设备后，即可保存接线。
+
+### Fixed
+
+- 手机连续滑动时，实时串口和归档终端会跟随手指滚动。
+- 串口识别在等待登录提示时结束，会释放占用。任务详情可复查需人工确认的旧占用。
+
 ## [1.19.129] - 2026-12-05
 
 ### Fixed
@@ -645,7 +657,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.123...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.130...HEAD
+[1.19.130]: https://github.com/qianqiu-2020/decklab/compare/v1.19.129...v1.19.130
 [1.19.129]: https://github.com/qianqiu-2020/decklab/compare/v1.19.128...v1.19.129
 [1.19.128]: https://github.com/qianqiu-2020/decklab/compare/v1.19.127...v1.19.128
 [1.19.127]: https://github.com/qianqiu-2020/decklab/compare/v1.19.126...v1.19.127

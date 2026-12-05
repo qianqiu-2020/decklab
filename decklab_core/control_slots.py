@@ -288,6 +288,11 @@ class ControlSlots:
             raise TaskError('控制机未启用配置管理', 503)
         op = payload.get('action', 'list')
         owner = self._registry()
+        if op == 'identify-serial-slot':
+            if owner is None:
+                raise TaskError('当前工位未启用可追踪的串口识别任务', 503)
+            from .serial_slot_onboarding import start
+            return start(self, payload, owner)
         if owner is not None and op == 'identify-slot':
             from .native_slot_control import start
             return start(self, payload)

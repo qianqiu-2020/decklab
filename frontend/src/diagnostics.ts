@@ -102,7 +102,7 @@ const deckLabDiagnostics = (function (global: Window) {
     progress?: {phase?: string; done?: number; total?: number; stages?: {phase: string; at_ms: number; endpoint?: string}[]};
     targets?: {resolved_serial?: string; serial?: string; connection_id?: string}[];
     flash_targets?: {target_id?: string; generation?: string}[];
-    flash?: {slot_control?: object};
+    flash?: {slot_control?: object; identify_attachment?: object};
     result?: {
       code?: string;
       artifact?: {name?: string; size?: number; sha256?: string};
@@ -235,7 +235,8 @@ const deckLabDiagnostics = (function (global: Window) {
         raw ? h('button', {type:'button', onClick: () => downloadSerial(task.id, raw)}, '下载串口片段') : null,
         task.recovery ? h('button', {type:'button', disabled:task.recovery.submitted,
           onClick: () => recoverTask(report)}, task.recovery.kind === 'serial-rescue'
-            ? '确认停止并释放板卡' : '确认停止并释放控制槽位') : null),
+          ? '确认停止并释放板卡' : task.recovery.kind === 'identify'
+            ? '确认停止并释放串口' : '确认停止并释放控制槽位') : null),
       log ? h(Fragment, null,
         h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
           .filter(Boolean).join(' · ')),
@@ -434,8 +435,9 @@ const deckLabDiagnostics = (function (global: Window) {
       const confirmation = result.recovery_confirmation;
       const updated = t.updated;
       const slotIdentification = t.kind === 'hardware-enter-download' && !!t.flash?.slot_control;
+      const uartIdentification = t.kind === 'identify' && !!t.flash?.identify_attachment;
       const serialRescue = t.kind === 'serial-rescue' && t.outcome === 'unknown';
-      const canRecover = (slotIdentification || serialRescue) && result.cleanup_confirmed === false
+      const canRecover = (slotIdentification || uartIdentification || serialRescue) && result.cleanup_confirmed === false
         && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
         && updated != null && Number.isFinite(updated) && options.canRecover();
       if (t.kind === 'serial-rescue') {

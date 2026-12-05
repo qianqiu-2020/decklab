@@ -118,3 +118,18 @@ class ControllerRecognitionTests(unittest.TestCase):
             device.terminal.input_pending = False
             device.probe_controller()
             write.assert_not_called()
+
+    def test_silent_controller_gets_one_delayed_retry(self):
+        device = self.device
+        with (mock.patch('decklab_core.device.time.monotonic', return_value=100) as clock,
+              mock.patch.object(device, '_write', return_value=(True, '')) as write):
+            device.set_controller_candidate('A1:B2')
+            device.probe_controller()
+            device.probe_controller()
+            write.assert_called_once_with('help\n', controller_probe=True)
+            clock.return_value = 103
+            device.probe_controller()
+            device.probe_controller()
+            self.assertEqual(write.call_count, 2)
+        device.append(HELP)
+        self.assertEqual(device.controller_role['provider'], 'esphome-board')

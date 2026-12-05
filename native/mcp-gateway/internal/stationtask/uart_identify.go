@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -28,18 +29,21 @@ func validUARTTaskTarget(kind, serial string, hasLease bool) bool {
 
 var invalidUARTIdentify = &QueueFailure{400, "invalid UART identification"}
 var staleUARTIdentify = &QueueFailure{409, "UART identification attachment changed"}
+var resetSlotEndpoint = regexp.MustCompile(`^[A-Za-z0-9_.%\-]{1,64}:slot-[0-3]$`)
 
 type uartIdentifyAttachment struct {
 	Path       string `json:"path"`
 	Device     string `json:"device"`
 	BootMarker string `json:"boot_marker,omitempty"`
+	ResetSlot  string `json:"reset_slot,omitempty"`
 }
 
 func (attachment uartIdentifyAttachment) valid() bool {
 	return attachment.Path != "" && attachment.Device != "" && validIdentityPath(attachment.Path) &&
 		validIdentityPath(attachment.Device) && !strings.ContainsFunc(attachment.Path, unicode.IsControl) &&
 		!strings.ContainsFunc(attachment.Device, unicode.IsControl) &&
-		(attachment.BootMarker == "" || bootMarkerPattern.MatchString(attachment.BootMarker))
+		(attachment.BootMarker == "" || bootMarkerPattern.MatchString(attachment.BootMarker)) &&
+		(attachment.ResetSlot == "" || attachment.BootMarker == "" && desktopDigest.MatchString(attachment.ResetSlot))
 }
 
 func (attachment uartIdentifyAttachment) pathResource() string {
@@ -49,6 +53,9 @@ func (attachment uartIdentifyAttachment) pathResource() string {
 
 func (attachment uartIdentifyAttachment) resources(serial, connection string) []string {
 	resources := []string{"control-uart:" + connection, attachment.pathResource()}
+	if attachment.ResetSlot != "" {
+		resources = append(resources, "control-slot:"+attachment.ResetSlot)
+	}
 	if serial != "" {
 		resources = append(resources, "board:"+serial)
 	}
@@ -109,11 +116,13 @@ func readUARTIdentifyProgress(raw json.RawMessage) (terminalOpenProgress, bool) 
 		return progress, false
 	}
 	for _, step := range progress.Stages {
-		if step.At <= 0 || step.Endpoint != "" {
+		resetStep := step.Phase == "sending-slot-reset" || step.Phase == "waiting-slot-boot"
+		if step.At <= 0 || step.Endpoint != "" && (!resetStep || !resetSlotEndpoint.MatchString(step.Endpoint)) {
 			return progress, false
 		}
 		switch step.Phase {
-		case "checking-probe-settings", "acquiring-console", "checking-shell", "sending-probe", "waiting-probe-response",
+		case "checking-probe-settings", "sending-slot-reset", "waiting-slot-boot",
+			"acquiring-console", "checking-shell", "sending-probe", "waiting-probe-response",
 			"reading-probe-result", "applying-probe-result", "probe-finished":
 		default:
 			return progress, false
@@ -391,7 +400,8 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 					beforeIssue = true
 				}
 			}
-			if !valid || !binding.Issued && !beforeIssue {
+			resetPhase := progress.Phase == "sending-slot-reset" || progress.Phase == "waiting-slot-boot"
+			if !valid || !binding.Issued && !beforeIssue || resetPhase && binding.Identify.ResetSlot == "" {
 				return false, invalidUARTIdentify
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE tasks SET progress=?,updated=? WHERE id=?", string(req.Progress), now, req.TaskID)
@@ -461,6 +471,7 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			rowState := request{Event: req.Event, Kind: uartIdentifyKind, State: row.State, Outcome: outcome,
 				Cancelled: req.Cancelled || row.Cancelled, Entered: req.Entered, CleanupConfirmed: boardCleanup(row.Result)}
 			clean = !binding.Issued || progress.Phase == "checking-probe-settings" || progress.Phase == "acquiring-console" ||
+				progress.Phase == "checking-shell" || progress.Phase == "waiting-slot-boot" ||
 				completeUARTFrame(progress) ||
 				binding.IdentifiedSerial != ""
 			if binding.provisionsBootMarker() {
@@ -475,6 +486,12 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 				outcome = "observed"
 			}
 			message = "识别设备失败，请核对原串口连接和执行步骤"
+			if progress.Phase == "sending-slot-reset" {
+				message = "未收到串口控制器的复位确认，请核对原任务和板卡状态"
+			}
+			if progress.Phase == "waiting-slot-boot" {
+				message = "串口控制器已确认复位，但原串口未收到系统启动输出"
+			}
 			if string(row.Result["code"]) == `"identity-mismatch"` {
 				outcome = "observed"
 				message = "当前串口未核实为已登记板卡，请核对接线后重新识别"
