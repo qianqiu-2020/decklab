@@ -105,6 +105,21 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(json.loads(handler.wfile.getvalue()), capabilities().payload)
         self.assertTrue(capabilities().payload['file_transfer']['requires_linux_shell'])
 
+    def test_only_linux_board_registry_collectors_advertise_durable_serial_reconnect(self):
+        for platform, support in (('linux', True), ('linux', False), ('win32', True)):
+            with self.subTest(platform=platform, support=support), mock.patch.object(web, 'MGR') as manager, \
+                    mock.patch.object(web.sys, 'platform', platform):
+                manager.tasks.registry_owner.supports_board = support
+                handler = web.Handler.__new__(web.Handler)
+                handler.path = '/api/capabilities'
+                handler._json = mock.Mock()
+                handler.do_GET()
+                status, result = handler._json.call_args.args
+                self.assertEqual(status, 200)
+                self.assertEqual(result['features'].get('serial_reconnect_task'),
+                                 True if platform == 'linux' and support else None)
+                manager.resolve.assert_not_called()
+
     def test_ssh_authentication_failure_exposes_only_safe_manual_retry_metadata(self):
         with mock.patch.object(self.device, 'ssh_connect', side_effect=SSHAuthenticationError('ubuntu')):
             result = self.actions.execute('ssh-connect', {'ssh_user': 'ubuntu',

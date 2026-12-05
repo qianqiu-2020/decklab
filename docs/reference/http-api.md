@@ -45,6 +45,9 @@ configuration and connection still determine availability. Query
 `/api/hardware`, `/api/desktop/sessions` or `/api/flash-capabilities` for the
 actual target. NOR backup and storage inventory additionally require the
 corresponding `nor_workspace_supported` / `storage_inventory_supported` flags.
+Linux collectors that support a durable USB serial reconnect expose
+`features.serial_reconnect_task`. Submit `request_id` to `/api/rescue` and
+use the original ID with `/api/task` to resolve an uncertain response.
 
 The response retains `api_version: 1` and adds
 `contract: {name: "decklab-execution", revision: 1, compatibility: ...}`.

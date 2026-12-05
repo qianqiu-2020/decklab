@@ -10,6 +10,17 @@ const {launchBrowser, stopBrowser} = require('./browser_launch');
 const timingArg = process.argv.indexOf('--measure-homepage');
 const root = timingArg >= 0 && process.argv[timingArg + 1]
   ? path.resolve(process.argv[timingArg + 1]) : path.resolve(__dirname, '..');
+function optionPath(name) {
+  const index = process.argv.indexOf(name);
+  if (index < 0) return null;
+  const value = process.argv[index + 1];
+  if (!value || value.startsWith('--')) throw new Error(name + ' requires a path');
+  return path.resolve(value);
+}
+const gateway = optionPath('--native-gateway');
+const screenshotDirectory = optionPath('--screenshots-dir') || path.join(root, 'dist');
+const demoArguments = ['decklab_demo.py', '--port', '0'];
+if (gateway) demoArguments.push('--native-gateway', gateway);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-demo-browser-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let demo, chrome, ws;
@@ -22,7 +33,7 @@ async function until(check, description) {
   throw new Error('Timed out: ' + description);
 }
 (async () => {
-  demo = spawn(process.env.PYTHON || 'python3', ['decklab_demo.py', '--port', '0'], {cwd: root});
+  demo = spawn(process.env.PYTHON || 'python3', demoArguments, {cwd: root});
   let output = '';
   demo.stdout.on('data', chunk => { output += chunk; });
   demo.stderr.on('data', chunk => errors.push(String(chunk)));
@@ -60,6 +71,11 @@ async function until(check, description) {
     const result = await rpc('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
     if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
     return result.result.value;
+  };
+  const saveScreenshot = async name => {
+    const shot = await rpc('Page.captureScreenshot', {format:'png'});
+    fs.mkdirSync(screenshotDirectory, {recursive:true});
+    fs.writeFileSync(path.join(screenshotDirectory, name), Buffer.from(shot.data, 'base64'));
   };
   await rpc('Runtime.enable');
   await rpc('Page.enable');
@@ -642,15 +658,12 @@ async function until(check, description) {
   assert.ok(logs.boots.some(boot => boot.cross_day));
   await evaluate('demoTerm.paste("dmesg\\r")');
   await until(() => evaluate(contents + '.includes("mmc0: initialized")'), 'demo overview output');
-  const overview = await rpc('Page.captureScreenshot', {format: 'png'});
-  fs.mkdirSync(path.join(root, 'dist'), {recursive: true});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-overview.png'), Buffer.from(overview.data, 'base64'));
+  await saveScreenshot('demo-overview.png');
   await evaluate('window.originalDemoTerm=demoTerm;window.originalClientId=DeckLabUI.clientId;DeckLabI18n.setLocale("en")');
   await until(() => evaluate('document.querySelector("#b-input-owner").textContent.includes("Reserve input")'), 'English UI');
   assert.equal(await evaluate('demoTerm===originalDemoTerm && DeckLabUI.clientId===originalClientId'), true);
   assert.equal(await evaluate('document.querySelector("#b-agent-share").textContent.includes("AI access")'), true);
-  const englishOverview = await rpc('Page.captureScreenshot', {format: 'png'});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-overview-en.png'), Buffer.from(englishOverview.data, 'base64'));
+  await saveScreenshot('demo-overview-en.png');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   // Two independent page instances use the production ownership API and UI.
   await evaluate('document.querySelector("#b-input-owner").click()');
@@ -721,8 +734,7 @@ async function until(check, description) {
   await evaluate(`peerPage.contentDocument.querySelector('#b-send').click()`);
   await until(() => evaluate(contents + '.split("\\n").some(line => line.trim() === "shared-ssh-output")'),
     'original page sees the peer command result');
-  const takeover = await rpc('Page.captureScreenshot', {format:'png'});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-session-takeover.png'), Buffer.from(takeover.data, 'base64'));
+  await saveScreenshot('demo-session-takeover.png');
   await evaluate('document.querySelector("#b-takeover").click()');
   await until(() => evaluate('!document.querySelector("#d-in").disabled'
     + ' && peerPage.contentDocument.querySelector("#d-in").disabled'
@@ -772,8 +784,7 @@ async function until(check, description) {
     [endpoint.querySelector('code')?.textContent,
      [...endpoint.querySelectorAll('dt')].some(label => label.textContent === '已校验')])`),
     [['/root/log.txt', true], ['/tmp/browser-copy.log', true]], 'receipt links both original paths to independently verified bytes');
-  const transferReceipt = await rpc('Page.captureScreenshot', {format:'png'});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-transfer-receipt.png'), Buffer.from(transferReceipt.data, 'base64'));
+  await saveScreenshot('demo-transfer-receipt.png');
   await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.equal(await evaluate(`(() => {
     const receipt = document.querySelector('#ft-review-dialog');
@@ -812,8 +823,7 @@ async function until(check, description) {
   }
   await rpc('Emulation.setDeviceMetricsOverride', {width:320,height:1200,deviceScaleFactor:1,mobile:true});
   await evaluate('document.querySelector("#d-tasks .task-card").scrollIntoView({block:"center",inline:"nearest"})');
-  const narrowTasks = await rpc('Page.captureScreenshot', {format:'png'});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-task-drawer-narrow.png'), Buffer.from(narrowTasks.data, 'base64'));
+  await saveScreenshot('demo-task-drawer-narrow.png');
   await evaluate('window.fetch=window.originalTasksFetch; delete window.originalTasksFetch;');
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
   const previousClient = await evaluate('DeckLabUI.clientId');
@@ -931,9 +941,7 @@ async function until(check, description) {
   assert.equal(downloaded.size, uploadedBytes.length);
   assert.equal(downloaded.sha, uploaded.result.sha256);
   assert.equal(downloaded.header, uploaded.result.sha256);
-  const shot = await rpc('Page.captureScreenshot', {format: 'png'});
-  fs.mkdirSync(path.join(root, 'dist'), {recursive: true});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-ui.png'), Buffer.from(shot.data, 'base64'));
+  await saveScreenshot('demo-ui.png');
 
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
     const fallback = window.fetch.bind(window);
@@ -1193,8 +1201,7 @@ async function until(check, description) {
   assert.ok(await evaluate(`document.querySelector('#device-agent-replay-decision').textContent === '点开网络设置' &&
     document.querySelector('#device-agent-replay-facts').textContent.includes('(640, 240)') &&
     document.querySelector('#device-agent-replay-facts').textContent.includes('fixture-click')`));
-  const caseReplayShot = await rpc('Page.captureScreenshot', {format:'png'});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-board-test-replay.png'), Buffer.from(caseReplayShot.data, 'base64'));
+  await saveScreenshot('demo-board-test-replay.png');
   await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.ok(await evaluate(`(() => {
     const replay = document.querySelector('#device-agent-replay');
@@ -1278,8 +1285,7 @@ async function until(check, description) {
     return [steps.length, !!steps[1]?.querySelector('button'), steps[2]?.textContent.includes('缺少回执'),
       !!steps[2]?.querySelector('button')];
   })()`), [3, true, true, false], 'steps without a source frame stay in the timeline without a click marker');
-  const replayShot = await rpc('Page.captureScreenshot', {format:'png'});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-device-agent-replay.png'), Buffer.from(replayShot.data, 'base64'));
+  await saveScreenshot('demo-device-agent-replay.png');
   await evaluate(`document.querySelector('#device-agent-replay-play').click()`);
   await until(() => evaluate(`document.querySelector('#device-agent-replay-position').textContent === '2 / 2' &&
     document.querySelector('#device-agent-replay-play').textContent === '播放' &&
@@ -1325,8 +1331,7 @@ async function until(check, description) {
     await rpc('Emulation.setDeviceMetricsOverride', {width,height:844,deviceScaleFactor:1,mobile:width<500});
     assert.ok(await evaluate('document.querySelector("#device-agent").getBoundingClientRect().right <= innerWidth'));
   }
-  const assistant = await rpc('Page.captureScreenshot', {format: 'png'});
-  fs.writeFileSync(path.join(root, 'dist', 'demo-device-agent.png'), Buffer.from(assistant.data, 'base64'));
+  await saveScreenshot('demo-device-agent.png');
   await evaluate(`sessionStorage.setItem('demo-agent-restricted', '1')`);
   await rpc('Page.reload');
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'restricted assistant entry');

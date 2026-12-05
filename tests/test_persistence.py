@@ -496,7 +496,13 @@ class PersistenceTests(unittest.TestCase):
         self.manager.hardware = HardwareBook(hardware)
         old_dir = Path(d.stable_dir())
         d.append(b'old board\n')
-        key = self.manager.prepare_switch(d, 'operator')
+        for target in ({'serial': 'ANOTHER-BOARD', 'connection_id': old_connection},
+                       {'serial': d.serial, 'connection_id': 'old-connection'}):
+            with self.assertRaisesRegex(IdentityError, '已变化'):
+                self.manager.prepare_switch(d, 'operator', **target)
+            self.assertEqual(d.connection_id, old_connection)
+            self.assertEqual(discovery.get('a' * 24)['serial'], d.serial)
+        key = self.manager.prepare_switch(d, 'operator', serial=d.serial, connection_id=old_connection)
         self.assertTrue(key.startswith('unprovisioned-'))
         self.assertEqual(d.serial, '')
         self.assertNotEqual(d.connection_id, old_connection)

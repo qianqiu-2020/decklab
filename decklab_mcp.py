@@ -42,7 +42,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'get_probe_settings', 'set_probe_settings', 'get_station_settings',
                          'preview_station_settings', 'save_station_settings', 'activate_station_settings',
                          'check_station_update', 'list_device_agent_chats', 'read_device_agent_chat',
-                         'get_device_agent_frame'})
+                         'get_device_agent_frame', 'get_station_diagnostics', 'rename_device',
+                         'prepare_device_replacement', 'reconnect_serial'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -1071,6 +1072,61 @@ class Adapter:
         route = '/api/usb-topology' if view == 'topology' else '/api/usb-throughput'
         return self.client(token).request(route)
 
+    def station_diagnostics(self, token=None):
+        return self.client(token).request('/api/diagnostics')
+
+    def rename_device(self, device, connection_id, label, token=None):
+        if not connection_id:
+            raise ClientError('Use the connection_id returned by list_devices')
+        client = self.client(token, device, writing=True, connection_id=connection_id)
+        with self.writing(client):
+            return client.post('/api/label', label=label, serial=client.serial or '', connection_id=connection_id)
+
+    def prepare_device_replacement(self, device, connection_id, confirmed, token=None):
+        if confirmed is not True or not connection_id:
+            raise ClientError('Confirm the physical replacement and supply the current connection_id')
+        client = self.client(token, device, writing=True, connection_id=connection_id)
+        if not client.serial:
+            raise ClientError('Board replacement requires a registered board on the current connection')
+        with self.writing(client):
+            return client.post('/api/switch-mode', connection_id=connection_id)
+
+    def reconnect_serial(self, device, connection_id, request_id, confirmed, token=None):
+        if confirmed is not True or not connection_id:
+            raise ClientError('Confirm the serial interruption and supply the current connection_id')
+        request_id = validate_request_id(request_id)
+        client = self.client(token, device, writing=True, connection_id=connection_id)
+        features = client.request('/api/capabilities').get('features', {})
+        if features.get('serial_reconnect_task') is not True:
+            raise ClientError('This collector does not support a durable serial reconnect task',
+                              code='unsupported-contract')
+
+        def verified(reply):
+            TaskReceipt.from_response(reply, request_id)
+            task = reply['task']
+            targets = task.get('targets')
+            if (task.get('kind') != 'serial-rescue' or not isinstance(targets, list) or len(targets) != 1
+                    or not isinstance(targets[0], dict) or targets[0].get('connection_id') != connection_id):
+                raise ClientError('The receipt does not match the original serial connection')
+            return reply
+
+        with self.writing(client):
+            try:
+                reply = client.post('/api/rescue', serial=client.serial or '', connection_id=connection_id,
+                                    mode='rebind', request_id=request_id)
+            except ClientError as error:
+                if error.status is not None and error.status < 500 and error.status != 408:
+                    raise
+            else:
+                try:
+                    return verified(reply)
+                except ClientError:
+                    pass
+            try:
+                return verified(client.task_by_request(request_id))
+            except ClientError as error:
+                raise SubmissionUnconfirmed(request_id, error) from error
+
     def device_preferences(self, token=None):
         return self.client(token).request('/api/device-preferences')
 
@@ -1803,6 +1859,29 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_usb_diagnostics(view: Literal['topology', 'throughput'], ctx: Context) -> dict[str, Any]:
         """Owner only. Read the collector's physical wiring and USB buses, or sample one second of USB traffic. Join rates by path and enumeration instance. Topology may verify already available ADB bindings."""
         return owner_call(ctx, adapter.usb_diagnostics, view=view)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_station_diagnostics(ctx: Context) -> dict[str, Any]:
+        """Owner only. Read the sanitized station report with collector uptime, logging, disk usage and board status. Contains no board logs or login credentials."""
+        return owner_call(ctx, adapter.station_diagnostics)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def rename_device(device: str, connection_id: str, label: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Change the display label of a board or a pending serial connection. Use its connection ID from list_devices, including for historical boards. A label change preserves identity and log history."""
+        return owner_call(ctx, adapter.rename_device, device=device, connection_id=connection_id, label=label)
+
+    @server.tool(annotations=write, structured_output=True)
+    def prepare_device_replacement(device: str, connection_id: str, confirmed: bool, ctx: Context) -> dict[str, Any]:
+        """Owner only. After the operator confirms the physical board, detach its current serial, flash USB and control slot bindings for replacement. Keep its historical logs. If the reply is uncertain, inspect the device list and wiring before another action."""
+        return owner_call(ctx, adapter.prepare_device_replacement, device=device,
+                          connection_id=connection_id, confirmed=confirmed)
+
+    @server.tool(annotations=write, structured_output=True)
+    def reconnect_serial(device: str, connection_id: str, request_id: str, confirmed: bool,
+                         ctx: Context) -> dict[str, Any]:
+        """Owner only. After the operator confirms the interruption, request USB serial reconnect on the current Linux attachment. Read the task with get_task using the original request ID. If the submission is unconfirmed, read it before any further action."""
+        return owner_call(ctx, adapter.reconnect_serial, device=device, connection_id=connection_id,
+                          request_id=request_id, confirmed=confirmed)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_device_preferences(ctx: Context) -> dict[str, Any]:

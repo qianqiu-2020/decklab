@@ -163,8 +163,7 @@ const deckLabProbeSettings = (function (browser: Window) {
     };
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
     dialog.addEventListener('close', () => { if (!dialog.open) clear(); });
-    ui.byId('b-probe-settings').addEventListener('click', open);
-    return {close, check() { if (active && !current(active)) close(); }};
+    return {open, close, check() { if (active && !current(active)) close(); }};
   }
 
   const registered = {create};

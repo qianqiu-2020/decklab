@@ -27,6 +27,33 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
+    def test_serial_reconnect_recovers_only_the_original_attachment_receipt(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        with mock.patch.object(adapter, 'client') as new_client:
+            client = new_client.return_value
+            client.token, client.serial = 'fixture-owner', 'FIXTURE-A'
+            arguments = ('board-a', 'connection-a', 'reconnect-fixture', True)
+            response = {'task': {'id': 'task-a', 'kind': 'serial-rescue', 'state': 'running',
+                                 'request_id': 'reconnect-fixture',
+                                 'targets': [{'connection_id': 'connection-a'}]}}
+            client.request.return_value = {'features': {}}
+            with self.assertRaisesRegex(mcp.ClientError, 'durable serial reconnect'):
+                adapter.reconnect_serial(*arguments)
+            client.post.assert_not_called()
+            client.request.return_value = {'features': {'serial_reconnect_task': True}}
+            client.post.side_effect = mcp.ClientError('connection interrupted')
+            client.task_by_request.return_value = response
+            self.assertEqual(adapter.reconnect_serial(*arguments), response)
+            client.post.assert_called_once_with('/api/rescue', serial='FIXTURE-A', connection_id='connection-a',
+                                               mode='rebind', request_id='reconnect-fixture')
+            client.task_by_request.assert_called_once_with('reconnect-fixture')
+            for target in ([{'connection_id': 'connection-b'}], None):
+                response['task']['targets'] = target
+                with self.assertRaises(mcp.SubmissionUnconfirmed) as error:
+                    adapter.reconnect_serial(*arguments)
+                self.assertEqual(error.exception.request_id, 'reconnect-fixture')
+            self.assertEqual(client.post.call_count, 3)
+
     def test_power_task_schema_covers_the_station_power_and_boot_actions(self):
         from decklab_core.api_contract import BOARD_POWER_ACTIONS
 
@@ -888,6 +915,45 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIn('409', json.dumps(stale))
             fixture.send.assert_not_called()
             fixture.probe.assert_not_called()
+
+    def test_owner_device_maintenance_matches_the_web_and_rejects_unconfirmed_actions(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            target = {'device': device.key, 'connection_id': device.connection_id}
+
+            def tool(name, token=fixture.owner_token, **args):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': args})
+
+            def payload(reply):
+                self.assertIn('structuredContent', reply['result'], reply)
+                return reply['result']['structuredContent']
+
+            for name in ('get_station_diagnostics', 'rename_device', 'prepare_device_replacement', 'reconnect_serial'):
+                self.assertIn('error', tool(name, token=fixture.token))
+
+            report = payload(tool('get_station_diagnostics'))
+            status, web_report = api_request(fixture.url, '/api/diagnostics', fixture.owner_token)
+            self.assertEqual(status, 200, web_report)
+            for name in ('version', 'boards', 'retention'):
+                self.assertEqual(report[name], web_report[name])
+            self.assertNotIn(device.key, json.dumps(report))
+
+            stale = tool('rename_device', **dict(target, connection_id='stale-connection'), label='wrong')
+            self.assertTrue(stale['result']['isError'], stale)
+            self.assertEqual(payload(tool('rename_device', **target, label='renamed-fixture'))['device_key'], device.key)
+            _, listing = api_request(fixture.url, '/api/devices', fixture.owner_token)
+            self.assertEqual(listing['devices'][0]['label'], 'renamed-fixture')
+            self.assertEqual(listing['devices'][0]['connection_id'], device.connection_id)
+
+            with mock.patch.object(fixture.manager, 'prepare_switch') as swap, mock.patch(
+                    'decklab_core.actions.try_rescue') as rescue:
+                denied = tool('prepare_device_replacement', **target, confirmed=False)
+                self.assertTrue(denied['result']['isError'], denied)
+                unsupported = tool('reconnect_serial', **target, request_id='reconnect-fixture', confirmed=True)
+                self.assertIn('unsupported-contract', json.dumps(unsupported))
+                swap.assert_not_called()
+                rescue.assert_not_called()
+            fixture.send.assert_not_called()
 
     def test_share_tools_use_the_same_grants_and_links_as_web(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):

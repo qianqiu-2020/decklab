@@ -596,6 +596,9 @@ class Manager:
                     raise IdentityError('采集器正在关闭，请重新打开后准备换板')
                 if not device.serial or not device.present:
                     raise IdentityError('只有已识别且在线的设备可以进入换板识别模式')
+                if ((serial is not None and serial != device.serial)
+                        or (connection_id is not None and connection_id != device.connection_id)):
+                    raise IdentityError('板卡或串口连接已变化，请刷新后准备换板')
                 old_serial, old_record = device.serial, device.record
                 try:
                     targets = discovery.switch_bindings(old_serial, device.connection_id)

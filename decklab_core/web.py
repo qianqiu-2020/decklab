@@ -216,6 +216,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
 
         if route == '/api/capabilities':
             result = capabilities()
+            registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            if sys.platform.startswith('linux') and getattr(registry, 'supports_board', False) is True:
+                result.payload['features']['serial_reconnect_task'] = True
             return self._json(result.status, result.payload)
 
         if self.manager is None:

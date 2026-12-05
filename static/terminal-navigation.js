@@ -703,7 +703,7 @@ const deckLabTerminalWorkspace = (function (browser) {
         return slot;
     }
     function create(options) {
-        const workspace = $('workspace'), detail = $('detail'), info = $('b-info'), tools = displayHost();
+        const workspace = $('workspace'), detail = $('detail'), tools = displayHost();
         const paneHost = controlHost('device-pane-toggle', 'b-device-pane');
         for (const discover of [true, false]) {
             render(h(FlashLaunchers, { discover, open: options.openFlash }), flashLaunchHost(discover));
@@ -748,15 +748,15 @@ const deckLabTerminalWorkspace = (function (browser) {
             detail.classList.toggle('info-open', layout.infoOpen);
             document.body.classList.toggle('detail-open', layout.detailOpen);
             document.body.classList.toggle('terminal-max', layout.expanded);
-            info.setAttribute('aria-expanded', String(layout.infoOpen));
+            options.onInfoExpanded(layout.infoOpen);
             render(h(DevicePaneButton, { collapsed: layout.paneCollapsed, toggle: togglePane }), paneHost);
             paintTools();
         }
-        info.addEventListener('click', () => {
+        function toggleInfo() {
             layout.infoOpen = !layout.infoOpen;
             paintLayout();
             setTimeout(options.resize, 0);
-        });
+        }
         function setDisplayContext(ctx) {
             const serial = ctx.sid === 'serial';
             if (display.serial === serial && display.readonly === ctx.readonly)
@@ -777,7 +777,7 @@ const deckLabTerminalWorkspace = (function (browser) {
             render(h(ReturnToDirectory, { brand: true, activate: returnToDirectory }), controlHost('device-directory-home', 'b-home'));
             render(h(ReturnToDirectory, { brand: false, activate: returnToDirectory }), controlHost('device-directory-close', 'b-close'));
         }
-        return { showDetail, detailVisible: () => layout.detailOpen, bindDirectoryNavigation,
+        return { showDetail, detailVisible: () => layout.detailOpen, bindDirectoryNavigation, toggleInfo,
             setDisplayContext, updateTools: paintTools };
     }
     function createLifecycle(options) {

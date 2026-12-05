@@ -20,6 +20,9 @@ const deckLabBoardActions = (function (browser: Window) {
   interface DeviceMenuOptions {
     current(): View | null;
     isCurrent(view: View): boolean;
+    toggleInfo(): void;
+    identify(): void;
+    probeSettings(): void;
     diagnostics(view: View): void;
   }
   interface Receipt {
@@ -83,7 +86,9 @@ const deckLabBoardActions = (function (browser: Window) {
     return host;
   }
 
-  function DeviceMenu(options: DeviceMenuOptions) {
+  function DeviceMenu({options, infoAvailable, infoExpanded}: {
+    options: DeviceMenuOptions; infoAvailable: boolean; infoExpanded: boolean;
+  }) {
     return h(Fragment, null,
       h('button', {id:'b-device-menu', type:'button', className:'menu-trigger', popovertarget:'device-menu',
         'aria-controls':'device-menu', 'aria-expanded':'false'}, icon('devices'), '设备'),
@@ -92,11 +97,13 @@ const deckLabBoardActions = (function (browser: Window) {
           const menu = event.currentTarget;
           if ((event.target as Element | null)?.closest?.('button') && menu.matches(':popover-open')) menu.hidePopover();
         }},
-        h('button', {id:'b-info', type:'button', 'aria-expanded':'false'}, icon('info'), '设备信息'),
-        h('button', {id:'b-identify', type:'button', title:'自动登录并读取板子序列号 / IP / sshd'}, icon('scan'), '识别设备'),
+        h('button', {id:'b-info', type:'button', disabled:!infoAvailable,
+          'aria-controls':'d-info', 'aria-expanded':String(infoExpanded), onClick:options.toggleInfo}, icon('info'), '设备信息'),
+        h('button', {id:'b-identify', type:'button', title:'自动登录并读取板子序列号 / IP / sshd',
+          onClick:options.identify}, icon('scan'), '识别设备'),
         h('span', {id:'web-share-device-control', style:'display:contents'}),
         h('hr', null),
-        h('button', {id:'b-probe-settings', type:'button'}, icon('adjustments-horizontal'), '探测设置'),
+        h('button', {id:'b-probe-settings', type:'button', onClick:options.probeSettings}, icon('adjustments-horizontal'), '探测设置'),
         h('span', {id:'terminal-board-reconnect', style:'display:contents'}),
         h('button', {id:'b-device-diagnostics', type:'button', 'aria-haspopup':'dialog', onClick:() => {
           const view = options.current();
@@ -105,10 +112,24 @@ const deckLabBoardActions = (function (browser: Window) {
   }
 
   function mountMenu(options: DeviceMenuOptions) {
-    render(h(DeviceMenu, options), byId('terminal-device-actions'));
-    const info = byId('b-info') as HTMLButtonElement;
+    const host = byId('terminal-device-actions');
     const panel = byId('d-info');
-    return {setInfoAvailable(visible: boolean) { panel.hidden = info.disabled = !visible; }};
+    let infoAvailable = false, infoExpanded = false;
+    const paint = () => render(h(DeviceMenu, {options, infoAvailable, infoExpanded}), host);
+    paint();
+    return {
+      setInfoAvailable(visible: boolean) {
+        panel.hidden = !visible;
+        if (infoAvailable === visible) return;
+        infoAvailable = visible;
+        paint();
+      },
+      setInfoExpanded(expanded: boolean) {
+        if (infoExpanded === expanded) return;
+        infoExpanded = expanded;
+        paint();
+      },
+    };
   }
 
   function bind(options: Options) {

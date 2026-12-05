@@ -163,7 +163,6 @@ const deckLabIdentityAssociation = (function (browser: Window) {
     };
     dialog.addEventListener('cancel', () => { if (active) actions.cancel(active); });
     dialog.addEventListener('close', () => { if (!dialog.open) clearPrompt(); });
-    ui.byId('b-identify').addEventListener('click', () => { void identify(options.current()); });
     function followArchive(view: View | null, board: Board) {
       if (!view) return;
       const submitted = request;
@@ -181,7 +180,7 @@ const deckLabIdentityAssociation = (function (browser: Window) {
         request = submitted;
       }
     }
-    return {close, followArchive, check() {
+    return {close, followArchive, identifyCurrent() { void identify(options.current()); }, check() {
       if (active && !current(active)) closePrompt();
       if (request && !options.currentConnection(request.view, request.connectionId)) request = null;
     }};

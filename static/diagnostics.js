@@ -600,8 +600,7 @@ const deckLabProbeSettings = (function (browser) {
         dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
         dialog.addEventListener('close', () => { if (!dialog.open)
             clear(); });
-        ui.byId('b-probe-settings').addEventListener('click', open);
-        return { close, check() { if (active && !current(active))
+        return { open, close, check() { if (active && !current(active))
                 close(); } };
     }
     const registered = { create };
@@ -751,7 +750,6 @@ const deckLabIdentityAssociation = (function (browser) {
             actions.cancel(active); });
         dialog.addEventListener('close', () => { if (!dialog.open)
             clearPrompt(); });
-        ui.byId('b-identify').addEventListener('click', () => { void identify(options.current()); });
         function followArchive(view, board) {
             if (!view)
                 return;
@@ -770,7 +768,7 @@ const deckLabIdentityAssociation = (function (browser) {
                 request = submitted;
             }
         }
-        return { close, followArchive, check() {
+        return { close, followArchive, identifyCurrent() { void identify(options.current()); }, check() {
                 if (active && !current(active))
                     closePrompt();
                 if (request && !options.currentConnection(request.view, request.connectionId))
@@ -839,24 +837,42 @@ const deckLabBoardActions = (function (browser) {
         legacy.forEach(node => node.remove());
         return host;
     }
-    function DeviceMenu(options) {
+    function DeviceMenu({ options, infoAvailable, infoExpanded }) {
         return h(Fragment, null, h('button', { id: 'b-device-menu', type: 'button', className: 'menu-trigger', popovertarget: 'device-menu',
             'aria-controls': 'device-menu', 'aria-expanded': 'false' }, icon('devices'), '设备'), h('div', { id: 'device-menu', className: 'action-menu', popover: 'auto', 'aria-label': '设备',
             onClick: (event) => {
                 const menu = event.currentTarget;
                 if (event.target?.closest?.('button') && menu.matches(':popover-open'))
                     menu.hidePopover();
-            } }, h('button', { id: 'b-info', type: 'button', 'aria-expanded': 'false' }, icon('info'), '设备信息'), h('button', { id: 'b-identify', type: 'button', title: '自动登录并读取板子序列号 / IP / sshd' }, icon('scan'), '识别设备'), h('span', { id: 'web-share-device-control', style: 'display:contents' }), h('hr', null), h('button', { id: 'b-probe-settings', type: 'button' }, icon('adjustments-horizontal'), '探测设置'), h('span', { id: 'terminal-board-reconnect', style: 'display:contents' }), h('button', { id: 'b-device-diagnostics', type: 'button', 'aria-haspopup': 'dialog', onClick: () => {
+            } }, h('button', { id: 'b-info', type: 'button', disabled: !infoAvailable,
+            'aria-controls': 'd-info', 'aria-expanded': String(infoExpanded), onClick: options.toggleInfo }, icon('info'), '设备信息'), h('button', { id: 'b-identify', type: 'button', title: '自动登录并读取板子序列号 / IP / sshd',
+            onClick: options.identify }, icon('scan'), '识别设备'), h('span', { id: 'web-share-device-control', style: 'display:contents' }), h('hr', null), h('button', { id: 'b-probe-settings', type: 'button', onClick: options.probeSettings }, icon('adjustments-horizontal'), '探测设置'), h('span', { id: 'terminal-board-reconnect', style: 'display:contents' }), h('button', { id: 'b-device-diagnostics', type: 'button', 'aria-haspopup': 'dialog', onClick: () => {
                 const view = options.current();
                 if (view && options.isCurrent(view))
                     options.diagnostics(view);
             } }, icon('radar'), '设备诊断')));
     }
     function mountMenu(options) {
-        render(h(DeviceMenu, options), byId('terminal-device-actions'));
-        const info = byId('b-info');
+        const host = byId('terminal-device-actions');
         const panel = byId('d-info');
-        return { setInfoAvailable(visible) { panel.hidden = info.disabled = !visible; } };
+        let infoAvailable = false, infoExpanded = false;
+        const paint = () => render(h(DeviceMenu, { options, infoAvailable, infoExpanded }), host);
+        paint();
+        return {
+            setInfoAvailable(visible) {
+                panel.hidden = !visible;
+                if (infoAvailable === visible)
+                    return;
+                infoAvailable = visible;
+                paint();
+            },
+            setInfoExpanded(expanded) {
+                if (infoExpanded === expanded)
+                    return;
+                infoExpanded = expanded;
+                paint();
+            },
+        };
     }
     function bind(options) {
         const hint = byId('d-hint');

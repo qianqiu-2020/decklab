@@ -1,4 +1,4 @@
-/* Wire the workbench controllers after their original browser scripts have loaded. */
+/* Compose the workbench controllers and connect their component events. */
 (function (browser: Window) {
   'use strict';
 
@@ -62,6 +62,9 @@
   const deviceMenu = window.DeckLabBoardActions.mountMenu({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
+    toggleInfo: () => workspace.toggleInfo(),
+    identify: () => identity.identifyCurrent(),
+    probeSettings: () => { void probeSettings.open(); },
     diagnostics: function (ctx) { diagnostics.device(ctx); }
   });
   const renderTaskStatus = window.DeckLabTerminalTaskStatus.mount($('d-status'));
@@ -269,7 +272,7 @@
     focusTerminal: function () { terminalView.current?.term.focus(); }
   });
   const workspace = window.DeckLabTerminalWorkspace.create({
-    resize: resizeTerm, syncSerialSize: terminalView.syncSerialSize,
+    resize: resizeTerm, onInfoExpanded: deviceMenu.setInfoExpanded, syncSerialSize: terminalView.syncSerialSize,
     refreshPreview: archives.refreshPreview, redraw: terminalView.redraw,
     fontSize: function () { return terminalView.fontSize; }, fontSizes: terminalView.fontSizes,
     setFontSize: terminalView.setFontSize, recordVisible: records.visible, toggleRecord: records.toggle,
