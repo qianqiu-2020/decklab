@@ -132,7 +132,7 @@ class EEPROMTask:
         if self.link_probe is None:
             probe = self.executor.discover(self.discovery.argv, probe=True, device=binding.device, check=check)
         else:
-            probe = {'devices': [self.link_probe(binding, check)]}
+            probe = {'devices': [self.link_probe(binding, check, allow_bootrom=True)]}
         candidates = probe.get('devices') if isinstance(probe, dict) else None
         if (not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict)
                 or _selector(candidates[0].get('device')) != binding.device):
@@ -146,7 +146,7 @@ class EEPROMTask:
             raise TaskError('当前 USB 设备没有可读取 EEPROM 的下载加载器', 409)
         linked = None
         if self.link_probe is not None:
-            verified = self.link_probe(binding, check)
+            verified = self.link_probe(binding, check) if candidate.get('mode') == 'bootrom' else candidate
             if verified.get('mode') != 'loader' or not isinstance(verified.get('identity', {}), dict):
                 raise TaskError('无法核实最终 USB 加载器的串口回显', 409)
             self.link_probe.record_verified()

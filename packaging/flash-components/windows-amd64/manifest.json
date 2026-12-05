@@ -9,8 +9,8 @@
     "path": "flash-loaders",
     "files": {
       "BUILD-INFO.txt": {
-        "sha256": "4bff5ed90afe5af92d0315fc19898940496ea7cf8875e2dfb0799f3308954c0d",
-        "size": 1182
+        "sha256": "43f88ea093adbf555258b13e77abbed590d493308c3fa53fdcd2c18b9af09445",
+        "size": 1216
       },
       "CONFIGURATION.txt": {
         "sha256": "769c37f016fea4b8ae6b94d665a7a4674690ebd4f0d48a1cac41a8941a31461c",
@@ -105,20 +105,20 @@
         "size": 1486328
       },
       "k3/FSBL-CONFIGURATION.txt": {
-        "sha256": "e061073d50ee3afc9e1c276347dbbec08bd50e579627bd0f6212d2c7515f64d5",
-        "size": 56640
+        "sha256": "1439589c9ac37d1aeedf07d17060d2508578c451b34f71dfa0abe71b28943daf",
+        "size": 56698
       },
       "k3/FSBL.bin": {
-        "sha256": "b971b060137183a77cae3a8f78dcbb24d900c2bea66d7f384f3115643aa73abe",
-        "size": 459712
+        "sha256": "de1597e3b3220afbc4ae5cf6be32f619697cfe2ae3bcc332e71b1209e50f01e2",
+        "size": 460800
       },
       "k3/OPENSBI-LICENSE.txt": {
         "sha256": "82d13fb1bf6bb162629deeea9eb9c117e74548d3b707e478967691fe79a68e21",
         "size": 1396
       },
       "k3/SOURCE-OFFER.txt": {
-        "sha256": "a5fb0b5881fcdc7585c6955f59f870ece8ac328aaf5a4be0a0b54bcec6562cd6",
-        "size": 1100
+        "sha256": "93ed8cc8276a44cf088923954d53058f406ec0e81a508ec20ae1c605079b59a1",
+        "size": 1379
       },
       "k3/u-boot-usb2.itb": {
         "sha256": "023cfa17a4e1e257a6a1f611f895147f493741540e5a0277edadffcae9169c4c",
@@ -145,7 +145,7 @@
         "size": 1176365
       },
       "manifest.json": {
-        "sha256": "daa9b4838163a344423b1d01ab2b92577e882d2259514cbd2f037e01024bfb84",
+        "sha256": "debe4d218e8d9b85a5a3e2de47f88a80c6d4833b6c94df5828b39c7908fb41b5",
         "size": 2244
       },
       "patches/0002-k3-ram-fastboot-speed-follows-oem-speed.patch": {

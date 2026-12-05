@@ -1,5 +1,10 @@
 The K3 download FSBL uses U-Boot revision
-88206a912b449de51bca97104ba48fd73a7102d2 and FSBL-CONFIGURATION.txt.
+a6877905021898981d333251c6878d6a5feeea70 and FSBL-CONFIGURATION.txt.
+Build with tools/build_k3_fsbl.py, --config FSBL-CONFIGURATION.txt and the
+compiler recorded in the configuration. Use SOURCE_DATE_EPOCH=1795145228 to
+reproduce the bundled build timestamp.
+The SPL uses log level 3. Its two DDR training offsets are recorded in
+../manifest.json.
 The temporary U-Boot uses c3b2fd89a30d6c70582198a88057655f707affff and
 the configuration and parameters in ../CONFIGURATION.txt, ../LOGGING.config and
 ../BUILD-INFO.txt.

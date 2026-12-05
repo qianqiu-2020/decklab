@@ -15,6 +15,7 @@ type slotControlAdmission struct {
 	PriorSerial string `json:"prior_serial"`
 	Controller  string `json:"controller"`
 	SlotNumber  int    `json:"slot_number"`
+	Provider    string `json:"provider,omitempty"`
 }
 
 type slotControlConflict struct {
@@ -27,6 +28,11 @@ func (e *slotControlConflict) Unwrap() error { return e.QueueFailure }
 const slotUSBObservationStopped = "slot-usb-observation-stopped"
 
 func (slot slotControlAdmission) valid() bool {
+	if slot.Provider != "" {
+		return slot.Provider == "esphome-board" && desktopDigest.MatchString(slot.SlotDigest) &&
+			slot.PriorSerial == "" && controlIdentifier.MatchString(slot.Controller) &&
+			slot.SlotNumber >= 0 && slot.SlotNumber <= 3
+	}
 	return desktopDigest.MatchString(slot.SlotDigest) &&
 		(slot.PriorSerial == "" || validRegistrySerial(slot.PriorSerial)) &&
 		slot.Controller != "" && len(slot.Controller) <= 2048 && !strings.ContainsFunc(slot.Controller, unicode.IsControl) &&
@@ -42,6 +48,12 @@ func (slot slotControlAdmission) resources(connection string) []string {
 }
 
 func (slot slotControlAdmission) matchesReceipt(receipt controlReceipt) bool {
+	if slot.Provider != "" {
+		return receipt.Provider == slot.Provider && receipt.Controller == slot.Controller &&
+			receipt.Slot != nil && *receipt.Slot == slot.SlotNumber &&
+			(receipt.Transport == "serial" || receipt.Transport == "" && !receipt.Acknowledged) &&
+			(!receipt.Acknowledged || receipt.SerialWritten)
+	}
 	return receipt.Provider == "home-assistant" && receipt.Controller == slot.Controller &&
 		receipt.Slot != nil && *receipt.Slot == slot.SlotNumber
 }

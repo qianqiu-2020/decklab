@@ -5293,7 +5293,35 @@ test('wiring scopes tokens to the chosen controller and opens the task blocking 
   assert.equal(h.requests.filter(req => req.body?.action === 'identify-slot').length, 1);
 });
 
-test('an unidentified UART can be reset through a local slot and then bound to its verified serial', async () => {
+test('moving between Home Assistant controllers confirms the old and new wiring together', async () => {
+  const h = harness({wiring:true, confirm:true});
+  const origin = 'https://ha.example.test', serial = 'FIXTURE-BOARD';
+  const controllers = ['A', 'B'].map(id => ({id, origin, name:'Controller ' + id, area:'Desk', credential_saved:true}));
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  void h.wiring.open(serial);
+  request('list').resolve({revision:'fixture-revision', connections:[origin], controllers,
+    boards:[{serial, uart:'COM8'}], bindings:[{origin, key:'A/3', serial}]});
+  await drain();
+  request('discover').resolve({origin, scan:'old-fixture-scan', controllers, slots:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const choose = children(dialog).find(node => node.tagName === 'select');
+  choose.value = 'B'; choose.emit('change');
+  request('discover').resolve({origin, scan:'fixture-scan', controllers,
+    slots:[{key:'B/3', name:'Controller B', entities:{reset:'switch.fixture'}, present:true, serial:'', allow_agent:false}]});
+  await drain();
+  button('绑定到空槽').click();
+  button('保存接线').click();
+  const save = request('save');
+  assert.deepEqual(save.body.changes['B/3'], {serial, allow_agent:true, move_from:{origin, key:'A/3'}});
+  assert.match(h.dialogs.at(-1).text, /Controller B.*FIXTURE-BOARD\n解除旧接线 · Controller A/);
+  save.resolve({ok:true});
+  await drain();
+});
+
+test('a local slot identifies a pending UART in download mode and offers to save its verified serial', async () => {
   const h = harness({wiring:true, confirm:true});
   const pending = {key:'pending-board', connection_id:'target-uart'};
   const controller = {key:'local-controller', connection_id:'controller-uart', label:'USB controller',
@@ -5307,16 +5335,16 @@ test('an unidentified UART can be reset through a local slot and then bound to i
   const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
   const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
   const select = () => children(dialog).find(node => node.getAttribute?.('id') === 'wiring-local-slot');
-  assert.ok(button('复位并识别').disabled);
+  assert.ok(button('进入下载模式并识别').disabled);
   assert.ok(select().children.find(node => node.value === '1').disabled);
   select().value = '0'; select().emit('change');
-  assert.equal(button('复位并识别').disabled, false);
-  button('复位并识别').click();
+  assert.equal(button('进入下载模式并识别').disabled, false);
+  button('进入下载模式并识别').click();
   const start = request('identify-serial-slot');
   assert.deepEqual([start.body.key, start.body.connection_id, start.body.controller_key,
     start.body.controller_connection_id, start.body.slot],
     [pending.key, pending.connection_id, controller.key, controller.connection_id, 0]);
-  assert.match(h.dialogs.at(-1).text, /槽位 0[\s\S]*COM8/);
+  assert.match(h.dialogs.at(-1).text, /槽位 0[^\n]*进入下载模式[\s\S]*COM8/);
   start.resolve({task:{id:'c'.repeat(24), state:'completed', result:{serial:'VERIFIED-BOARD'}}});
   await drain();
   assert.match(dialog.textContent, /已识别 VERIFIED-BOARD/);

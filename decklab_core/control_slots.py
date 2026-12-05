@@ -417,15 +417,33 @@ class ControlSlots:
                         if not controller or ha_slots.controller_id(key) == controller}
             rotate = scan.store_token and conn.get('controller_tokens', {}).get(controller) != scan.token
             affected = {row['serial'] for row in existing.values()} if rotate else set()
-            slot_keys = changes.keys() | existing.keys() | inventory.keys() if rotate else changes.keys()
+            slot_keys = changes.keys() | existing.keys() | inventory.keys() if rotate else set(changes)
+            touched_slots = {(url, key) for key in slot_keys}
+            saved_bindings = {row['serial']: (origin, key)
+                              for origin, config in connections.items() for key, row in config['slots'].items()}
             if rotate:
                 conn.setdefault('controller_tokens', {})[controller] = scan.token
             assigned = set()
             for key, change in changes.items():
                 if (key not in inventory and key not in existing or not isinstance(change, dict)
+                        or set(change) - {'serial', 'allow_agent', 'move_from'}
                         or not isinstance(change.get('serial'), str) or type(change.get('allow_agent')) is not bool):
                     raise TaskError('请选择清单中的槽位和板卡')
                 serial = change['serial']
+                previous = saved_bindings.get(serial)
+                move = change.get('move_from')
+                if move is not None:
+                    if (not serial or not isinstance(move, dict) or set(move) != {'origin', 'key'}
+                            or not previous or previous == (url, key) or previous != (move['origin'], move['key'])
+                            or previous[0] == url and previous[1] in changes):
+                        raise TaskError('原 Home Assistant 接线已变化，请重新打开并确认移交', 409)
+                    old_origin, old_key = previous
+                    del edited['home_assistant'][old_origin]['slots'][old_key]
+                    touched_slots.add(previous)
+                elif previous and previous != (url, key):
+                    cleared = changes.get(previous[1]) if previous[0] == url else None
+                    if not isinstance(cleared, dict) or cleared.get('serial') == serial:
+                        raise TaskError('该板仍绑定在旧的 Home Assistant 槽位，请确认移交后保存', 409)
                 current = slots.pop(key, None) or old.get(key)
                 if current:
                     if serial and serial != current['serial'] and self._online(current['serial']):
@@ -436,6 +454,8 @@ class ControlSlots:
                     for action in old[key]['actions']:
                         previous.pop(action)
                 if serial:
+                    if serial in assigned:
+                        raise TaskError('同一块开发板只能绑定一个 Home Assistant 槽位', 409)
                     if key not in inventory:
                         raise TaskError('尚未检测到此槽位，只能解除绑定', 409)
                     if serial not in self.manager.boards or (owner is None and self.manager.store.has_conflict(serial)):
@@ -454,7 +474,7 @@ class ControlSlots:
                 raise TaskError('所选板卡仍被任务占用，请结束后再改接线', 423)
             self._prune_fallbacks(edited, affected)
             native_targets = {serial: serial in assigned for serial in sorted(affected)} if owner is not None else None
-            native_slots = [_slot_digest(url, key) for key in sorted(slot_keys)] if owner is not None else ()
+            native_slots = [_slot_digest(origin, key) for origin, key in sorted(touched_slots)] if owner is not None else ()
             revision = self._apply(edited, snapshot['revision'], native_targets=native_targets, native_slots=native_slots)
             self.scans.pop(payload['scan'])
             return {'ok': True, 'revision': revision}

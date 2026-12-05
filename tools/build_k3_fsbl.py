@@ -24,6 +24,7 @@ import tarfile
 import tempfile
 
 BOOTROM_LIMIT = 475136
+SPL_LOGLEVEL = 3  # 4 and above exceed the SRAM link region on the bundled K3 build.
 
 
 def digest(path):
@@ -46,7 +47,7 @@ def training_slots(nm, elf, image):
     slots = {}
     for kind, symbol in (('lpddr5', 'lp4x_training_fw'), ('lpddr4x', 'lp5_training_fw')):
         offset, size = symbols[symbol]
-        if size < TRAINING_INFO_SIZE or offset < 0x1000 or offset + TRAINING_INFO_SIZE > len(image):
+        if size < TRAINING_INFO_SIZE or offset < 0x1000 or offset + size > len(image):
             raise RuntimeError('training slot %s does not fit the image' % symbol)
         slots[kind] = {'offset': offset, 'size': TRAINING_INFO_SIZE}
     return slots
@@ -58,6 +59,7 @@ def main():
     parser.add_argument('--commit', required=True)
     parser.add_argument('--cross-compile', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--config', type=Path, help='use a reviewed FSBL configuration as the build baseline')
     parser.add_argument('--jobs', type=int, default=8)
     args = parser.parse_args()
     if args.output.exists():
@@ -73,10 +75,18 @@ def main():
             archive.extractall(source)
         make = ['make', 'CROSS_COMPILE=' + args.cross_compile]
         with (args.output / 'build.log.txt').open('w') as log:
-            subprocess.run(make + ['k3_defconfig'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
+            if args.config:
+                shutil.copyfile(args.config, source / '.config')
+            else:
+                subprocess.run(make + ['k3_defconfig'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
             subprocess.run([str(source / 'scripts/config'), '--file', str(source / '.config'),
-                            '--set-str', 'LOCALVERSION', '-decklab-ram'], check=True)
+                            '--set-str', 'LOCALVERSION', '-decklab-ram',
+                            '--set-val', 'SPL_LOGLEVEL', str(SPL_LOGLEVEL)], check=True)
             subprocess.run(make + ['olddefconfig'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
+            configuration = set((source / '.config').read_text().splitlines())
+            required = {'CONFIG_TARGET_SPACEMIT_K3=y', f'CONFIG_SPL_LOGLEVEL={SPL_LOGLEVEL}'}
+            if not required <= configuration:
+                raise RuntimeError('K3 FSBL configuration or SPL log level was not applied')
             subprocess.run(make + ['-j%d' % args.jobs], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
         fsbl = source / 'FSBL.bin'
         if not 0 < fsbl.stat().st_size <= BOOTROM_LIMIT:
@@ -90,7 +100,8 @@ def main():
         shutil.copyfile(source / '.config', args.output / 'FSBL-CONFIGURATION.txt')
     (args.output / 'BUILD-INPUT.json').write_text(json.dumps({
         'uboot_commit': commit, 'source_patches': [], 'cross_compile': args.cross_compile,
-        'configuration': 'k3_defconfig', 'localversion': '-decklab-ram', 'training_slots': slots,
+        'configuration': args.config.name if args.config else 'k3_defconfig',
+        'localversion': '-decklab-ram', 'spl_loglevel': SPL_LOGLEVEL, 'training_slots': slots,
         'fsbl_sha256': digest(args.output / 'k3/FSBL.bin')}, indent=2) + '\n')
     print(args.output / 'k3/FSBL.bin')
 

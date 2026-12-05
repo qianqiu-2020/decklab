@@ -5,14 +5,14 @@
       "protocol": "spacemit-ram-v1",
       "fsbl": {
         "file": "k3/FSBL.bin",
-        "sha256": "b971b060137183a77cae3a8f78dcbb24d900c2bea66d7f384f3115643aa73abe",
+        "sha256": "de1597e3b3220afbc4ae5cf6be32f619697cfe2ae3bcc332e71b1209e50f01e2",
         "training_slots": {
           "lpddr5": {
-            "offset": 251560,
+            "offset": 252464,
             "size": 38912
           },
           "lpddr4x": {
-            "offset": 314800,
+            "offset": 315704,
             "size": 38912
           }
         }

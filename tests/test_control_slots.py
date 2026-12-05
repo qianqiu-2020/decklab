@@ -1,5 +1,4 @@
 import json
-import re
 from pathlib import Path
 from contextlib import nullcontext
 import tempfile
@@ -12,8 +11,7 @@ from unittest.mock import Mock, patch
 from decklab_core.control_slots import ControlSlots, _serial_slot_digest, _slot_digest
 from decklab_core.ha_slots import SlotAction, inventory
 from decklab_core.hardware import HardwareBook
-from decklab_core.native_slot_control import _wait_for_new_target
-from decklab_core.results import response
+from decklab_core.native_slot_control import LinkProbe, _wait_for_new_target
 from decklab_core.tasks import TaskError
 from decklab_core.tasks import TaskManager
 from decklab_core.storage import Store
@@ -101,13 +99,11 @@ class ControlSlotsTests(unittest.TestCase):
         self.slots.execute(self.serial_payload('B', controller_key=duplicated.key,
                                                connection_id=duplicated.connection_id, slot=0))
 
-    def test_pending_serial_slot_resets_then_waits_for_original_uart_before_probe(self):
+    def test_pending_serial_slot_uses_verified_download_task_without_system_probe(self):
         controller = self.controller()
         controller.by_path = 'COM7'
         pending = SimpleNamespace(key='pending-board', serial='', present=True, fd=object(), by_path='COM8',
-            connection_id='b' * 24, stop=threading.Event(), profile=SimpleNamespace(probe='linux'),
-            manager=self.manager, now_off=lambda: 42)
-        pending._wait = Mock(side_effect=lambda _offset, pattern, _timeout: re.search(pattern, 'debian login:'))
+            connection_id='b' * 24, stop=threading.Event(), manager=self.manager)
         self.manager.devices['COM8'] = pending
         self.manager.resolve = lambda key: next((item for item in self.manager.devices.values() if item.key == key), None)
         owner = Mock(supports_board=True)
@@ -116,33 +112,30 @@ class ControlSlotsTests(unittest.TestCase):
         payload = dict(action='identify-serial-slot', revision=self.slots.execute({})['revision'],
             controller_key=controller.key, controller_connection_id=controller.connection_id,
             connection_id=pending.connection_id, key=pending.key, slot=0, request_id='fixture-serial-slot')
-        with (patch('decklab_core.serial_slot_onboarding.TaskActions.start') as admit,
-              patch('decklab_core.serial_slot_onboarding.transactions_for') as transactions,
+        with (patch('decklab_core.serial_slot_onboarding.start_download') as admit,
               patch('decklab_core.esphome_control.BoundSerialController.run', autospec=True) as command):
-            transactions.return_value.begin.return_value = nullcontext(Mock())
-            context = Mock()
-            def simulate_controller(bound, check, *, outcome, **options):
-                self.assertEqual((bound.route.action, bound.route.slot), ('reset', 0))
+            def simulate_controller(bound, check, *, outcome, transport, actor):
+                self.assertEqual((bound.route.action, bound.route.slot, actor), ('enter-download', 0, 'web'))
                 check()
+                transport('serial')
                 for value in ('issued', 'written', 'acknowledged'):
                     outcome(value)
 
-            def run_probe(request, device, actor, *, slot_reset):
-                self.assertIs(device, pending)
-                self.assertEqual((request['kind'], actor), ('identify', 'web'))
-                digest, reset = slot_reset
-                self.assertEqual(digest, _serial_slot_digest({'controller_identity': 'fixture-unit', 'slot': 0}))
-                reset(context)
-                pending._wait.assert_called_once()
-                self.assertEqual(pending._wait.call_args.args[0], 42)
-                return response(202, {'task': {'id': 'receipt'}})
+            def run_probe(console, slot_control, client, request_id, digest, check, send, replay, *, endpoint):
+                self.assertIs(console.device, pending)
+                self.assertEqual(console.connection_id, pending.connection_id)
+                self.assertEqual((slot_control['provider'], slot_control['slot_number']), ('esphome-board', 0))
+                self.assertEqual(slot_control['slot_digest'],
+                                 _serial_slot_digest({'controller_identity': 'fixture-unit', 'slot': 0}))
+                outcome, transport = Mock(), Mock()
+                send(check, outcome, transport)
+                transport.assert_called_once_with('serial')
+                self.assertEqual([call.args[0] for call in outcome.call_args_list], ['issued', 'written', 'acknowledged'])
+                return {'task': {'id': 'receipt'}}
 
             command.side_effect = simulate_controller
             admit.side_effect = run_probe
             self.assertEqual(self.slots.execute(payload), {'task': {'id': 'receipt'}})
-            context.issued.assert_called_once()
-            self.assertEqual([call.args[0] for call in context.stage.call_args_list],
-                             ['sending-slot-reset', 'waiting-slot-boot'])
             with self.assertRaisesRegex(TaskError, '被控板卡'):
                 self.slots.execute(dict(payload, key=controller.key, connection_id=controller.connection_id))
             self.assertEqual(command.call_count, 1)
@@ -196,6 +189,25 @@ class ControlSlotsTests(unittest.TestCase):
         self.slots.execute({'action':'remove-serial', 'serial':'A', 'revision':self.slots.execute({})['revision']})
         self.assertEqual(self.slots.execute({})['serial_bindings'], [])
         self.assertEqual(self.manager.hardware.command('A', 'reset', 'agent').key, ONE)
+
+    def test_moving_network_slot_requires_exact_previous_binding_and_preserves_serial_route(self):
+        self.connect_board()
+        self.controller()
+        self.save(self.scan(), {ONE: 'A'})
+        self.slots.execute(self.serial_payload(fallback=True))
+        destination = self.scan(TOKEN_B, controller='controllerB')
+        request = dict(action='save', scan=destination['scan'], revision=destination['revision'])
+        change = {'serial': 'A', 'allow_agent': True}
+        with self.assertRaisesRegex(TaskError, '仍绑定在旧的 Home Assistant 槽位'):
+            self.slots.execute(dict(request, changes={TWO: change}))
+        with self.assertRaisesRegex(TaskError, '原 Home Assistant 接线已变化'):
+            self.slots.execute(dict(request, changes={TWO: dict(change, move_from={'origin': URL, 'key': TWO})}))
+        self.assertEqual([row['key'] for row in self.slots.execute({})['bindings']], [ONE])
+        self.slots.execute(dict(request, changes={TWO: dict(change, move_from={'origin': URL, 'key': ONE})}))
+        inventory = self.slots.execute({})
+        self.assertEqual([(row['key'], row['serial']) for row in inventory['bindings']], [(TWO, 'A')])
+        self.assertEqual([(row['serial'], row['slot'], row['fallback']) for row in inventory['serial_bindings']],
+                         [('A', 1, False)])
 
     def test_slot_zero_attaches_both_home_assistant_power_fallbacks(self):
         self.connect_board()
@@ -285,6 +297,22 @@ class ControlSlotsTests(unittest.TestCase):
                 else:
                     console.parent.stage.assert_called_once_with('slot-usb-observation-stopped')
 
+    def test_bootrom_can_be_silent_but_loader_must_echo_on_the_original_uart(self):
+        discovery, console = Mock(), Mock()
+        usb = {'port_path': [2, 3], 'vendor_id': 0x361c, 'product_id': 0x1001, 'usb_address': 4}
+        binding = SimpleNamespace(device=usb)
+        discovery.executor.discover.return_value = {'devices': [dict(device=usb, mode='bootrom')]}
+        probe = LinkProbe(discovery, console)
+        links = discovery.manager.console_links
+        self.assertEqual(probe(binding, Mock(), allow_bootrom=True)['mode'], 'bootrom')
+        links.finish.assert_not_called()
+        discovery.executor.discover.return_value = {'devices': [dict(device=usb, mode='loader', link_sent=True)]}
+        links.finish.return_value = [Mock()]
+        with self.assertRaisesRegex(TaskError, '未在原串口'):
+            probe(binding, Mock())
+        links.finish.return_value = [console.device]
+        self.assertEqual(probe(binding, Mock())['mode'], 'loader')
+
     def test_offline_slot_can_identify_replacement_but_online_slot_is_protected(self):
         self.save(self.scan(), {ONE: 'B'})
         self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'A'})
@@ -370,7 +398,7 @@ class ControlSlotsTests(unittest.TestCase):
         self.assertNotIn(TOKEN,json.dumps(self.slots.execute({})))
         with self.assertRaisesRegex(TaskError,'更新'):
             self.save(first, {ONE:'B'})
-        with self.assertRaisesRegex(ValueError,'重复绑定'):
+        with self.assertRaisesRegex(TaskError,'仍绑定在旧的 Home Assistant 槽位'):
             self.save(self.scan(), {ONE:'B'})
         self.assertEqual(self.manager.hardware.command('A','reset','web').key,ONE)
         self.save(self.scan('', controller=''), {ONE:'B',TWO:'A'})

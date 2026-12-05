@@ -240,7 +240,10 @@ token in the request. A scoped `save` or `identify-slot` only accepts slots
 under the controller recorded by that scan. `save` accepts an empty `changes`
 object to store the controller credential without binding a board. Home
 Assistant checks control permission when the selected action is sent. The
-registry lists controller and entity metadata visible to the credentials used
+destination change can include `move_from: {origin, key}` when the user
+confirms a move from an already saved slot. The station checks that the
+source still belongs to the same board and commits both slot changes together.
+The registry lists controller and entity metadata visible to the credentials used
 for discovery. Slot rows report `timed_power` when the slot has both a power
 button and its duration control. For this Home Assistant fallback, the station
 sets the duration through the upstream `/api/services/number/set_value` service,
@@ -250,9 +253,11 @@ For a board without a registered identity, `identify-serial-slot` accepts the
 current wiring `revision`, the board's `key` and `connection_id`, the
 `controller_key` and `controller_connection_id` from the serial controller
 list, a numeric `slot`, and a `request_id`. The task reserves the slot and
-original serial connection, sends reset through the controller, waits for the
-controller acknowledgment and boot output on the original UART, then reads
-identity through that UART. The task returns the verified serial number.
+original serial connection, sends the controller's Fastboot action, and waits
+for a newly enumerated download device. The station can load a temporary
+reader into RAM. The reader verifies the original UART with a one-time USB
+query before reading the EEPROM serial number. The task returns that verified
+serial and leaves the board in the download environment.
 `save-serial` uses that serial number to save the wiring.
 
 Session packets contain `off`, `alive` and `data_b64`. Decode bytes incrementally

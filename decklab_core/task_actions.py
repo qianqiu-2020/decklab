@@ -144,7 +144,7 @@ class TaskActions:
             identifier = '请求编号 ' + reference['request_id']
         return response(503, dict(reference, ok=False, code=code, error='原' + operation + '结果待核对。' + identifier))
 
-    def start(self, payload, device, actor, *, slot_reset=None):
+    def start(self, payload, device, actor):
         try:
             if not isinstance(payload, dict):
                 raise TaskError('JSON object required')
@@ -288,8 +288,6 @@ class TaskActions:
                 identify_attachment = {'path': device.by_path, 'device': device.dev}
                 if marker:
                     identify_attachment['boot_marker'] = marker
-                if slot_reset is not None:
-                    identify_attachment['reset_slot'] = slot_reset[0]
             transactions = transactions_for(device)
             channel = 'serial'
             if kind in ('file-upload', 'file-download'):
@@ -403,9 +401,7 @@ class TaskActions:
                 try:
                     with transactions.task_scope(context.cancelled, connection, stop,
                                                  task_id=context.id if native_terminal or native_identify else None):
-                        if slot_reset is not None:
-                            slot_reset[1](context)
-                        elif not marker:
+                        if not marker:
                             context.issued()
                         if recovery_boot:
                             action_options['recovery_boot'] = recovery_boot

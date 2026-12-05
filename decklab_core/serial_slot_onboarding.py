@@ -1,19 +1,11 @@
-"""Use a chosen serial controller slot to identify a still-unregistered board."""
-import time
-
+"""Identify a pending UART through the serial controller's download mode."""
 from . import esphome_control
 from .actions import valid_client_id
 from .control_slots import _serial_slot_digest
 from .flash_store import validate_request
-from .native_slot_control import SlotConsole
-from .protocol import RE_LOGIN, RE_PROMPT
+from .native_slot_control import SlotConsole, start_download
 from .task_actions import TaskActions
 from .tasks import TaskError
-from .transactions import transactions_for
-
-
-PROMPT = rf'(?m)(?:{RE_LOGIN}\s*$|{RE_PROMPT})'
-LINUX_BOOT = r'^\[\s*\d+\.\d+\]\s+(?:Linux version |earlycon:)'
 
 
 def start(slots, payload, owner):
@@ -30,10 +22,17 @@ def start(slots, payload, owner):
     actions = TaskActions(manager)
     request = dict(payload, kind='identify', serial='')
     digest = actions.tasks.store.request_digest(actions._request_input(request))
-    validate_request(payload.get('request_id'), digest)
-    original = owner.match_board_request('web', payload['request_id'], digest, kind='identify')
-    if original:
-        return {'task': actions.tasks.store.get(original)}
+    request_id = payload.get('request_id')
+    validate_request(request_id, digest)
+
+    def replay():
+        original = owner.match_board_request('web', request_id, digest)
+        if original:
+            return {'task': actions.tasks.store.get(original)}
+
+    previous = replay()
+    if previous:
+        return previous
     snapshot = slots.settings.snapshot(secrets=True)
     document = snapshot['configuration']['documents'].get('hardware', {})
     if revision != snapshot['revision']:
@@ -58,54 +57,15 @@ def start(slots, payload, owner):
                 if any(route.controller_identity == identity and route.slot == slot
                        for route in manager.hardware.serial_controller_routes.values()):
                     raise TaskError('串口控制器槽位已绑定其他板卡，请先核对原接线', 423)
-                if device.profile.probe == 'manual':
-                    raise TaskError('当前串口未启用设备识别，请先选择探测模式', 409)
-
         check_wiring()
-    command = esphome_control.SerialControllerAction(controller_key, identity, slot, 'reset', False).bind(device)
-    slot_digest = _serial_slot_digest({'controller_identity': identity, 'slot': slot})
+    command = esphome_control.SerialControllerAction(controller_key, identity, slot, 'enter-download', False).bind(device)
+    controller_info = {
+        'provider': esphome_control.PROVIDER, 'controller': identity, 'prior_serial': '', 'slot_number': slot,
+        'slot_digest': _serial_slot_digest({'controller_identity': identity, 'slot': slot}),
+    }
     endpoint = controller.dev.rsplit('/', 1)[-1] + ':slot-' + str(slot)
 
-    def reset(context):
-        console.parent = context
-        transactions = transactions_for(device)
-        with transactions.begin('slot-uart-reset', 95, expected_connection=connection) as lease:
-            start_offset = None
-            acknowledged = False
+    def send(check, outcome, transport):
+        command.run(check, outcome=outcome, actor='web', transport=transport)
 
-            def check():
-                lease.check()
-                check_wiring()
-
-            def outcome(value):
-                nonlocal start_offset, acknowledged
-                if value == 'issued':
-                    check()
-                    context.issued()
-                    context.stage('sending-slot-reset', endpoint, total=1)
-                    start_offset = device.now_off()
-                elif value == 'acknowledged':
-                    acknowledged = True
-                    context.stage('waiting-slot-boot', endpoint, total=1)
-
-            command.run(check, outcome=outcome, actor='web', transport=lambda _channel: None)
-            if not acknowledged:
-                raise TaskError('未收到串口控制器的复位确认，请核对原任务和板卡状态', 502)
-            boot = device._wait(start_offset, rf'{PROMPT}|(?P<linux>{LINUX_BOOT})', 85)
-            if not boot:
-                raise TaskError('串口控制器已确认复位，但原串口未收到系统启动输出', 409)
-            if boot.group('linux'):
-                # Some images only print the login prompt after Enter. Let
-                # Linux finish booting, then let the usual probe open its shell.
-                settle = min(30, lease.deadline - time.monotonic() - 1)
-                if settle > 0:
-                    device._wait(start_offset, PROMPT, settle)
-            check()
-
-    admitted = actions.start(request, device, 'web', slot_reset=(slot_digest, reset))
-    if admitted.status != 202:
-        error = TaskError(admitted.payload.get('error', '无法启动复位识别'), admitted.status)
-        if blocker := admitted.payload.get('blocking_task_id'):
-            error.blocking_task_id = blocker
-        raise error
-    return {'task': admitted.payload['task']}
+    return start_download(console, controller_info, client, request_id, digest, check_wiring, send, replay, endpoint=endpoint)

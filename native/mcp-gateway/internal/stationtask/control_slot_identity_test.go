@@ -10,6 +10,11 @@ import (
 )
 
 func TestSlotEEPROMProofAndBoardBindingCommitTogether(t *testing.T) {
+	t.Run("home assistant", func(t *testing.T) { checkSlotEEPROMProof(t, false) })
+	t.Run("serial ESPHome", func(t *testing.T) { checkSlotEEPROMProof(t, true) })
+}
+
+func checkSlotEEPROMProof(t *testing.T, serialController bool) {
 	conn, reader := flashEEPROMFixture(t)
 	ctx := t.Context()
 	exec := func(statement string, args ...any) {
@@ -37,10 +42,25 @@ func TestSlotEEPROMProofAndBoardBindingCommitTogether(t *testing.T) {
 		ConnectionID: connection, RequestID: "fixture-slot-parent", InputDigest: strings.Repeat("d", 64), Limit: 3},
 		Kind: controlDownloadKind, SlotControl: &slotControlAdmission{SlotDigest: strings.Repeat("6", 64),
 			Controller: "Fixture", SlotNumber: 2}}
-	parent := claimBoardJournalTask(t, conn, req)
-	for _, transition := range [][3]string{
+	transitions := [][3]string{
 		{"update", pendingSlotPrepared, ""}, {"issue", "", ""}, {"update", pendingSlotAcknowledged, "acknowledged"},
-	} {
+	}
+	if serialController {
+		req.SlotControl.Provider = "esphome-board"
+		transitions = [][3]string{
+			{"update", `{"control":{"provider":"esphome-board","observation":"not-checked","controller":"Fixture","slot":2}}`, ""},
+			{"update", `{"control":{"provider":"esphome-board","observation":"not-checked","controller":"Fixture","slot":2,"transport":"serial"}}`, ""},
+			{"issue", "", ""},
+			{"update", `{"control":{"provider":"esphome-board","observation":"not-checked","controller":"Fixture","slot":2,"transport":"serial","serial_written":true},"control_result":"written"}`, ""},
+			{"update", `{"control":{"provider":"esphome-board","observation":"not-checked","controller":"Fixture","slot":2,"transport":"serial","serial_written":true,"acknowledged":true},"control_result":"acknowledged"}`, "acknowledged"},
+		}
+	}
+	parent := claimBoardJournalTask(t, conn, req)
+	if serialController {
+		_, err := pendingSlotTransition(t, conn, parent, "update", pendingSlotPrepared, "")
+		checkDesktopFailure(t, err, 400)
+	}
+	for _, transition := range transitions {
 		if changed, err := pendingSlotTransition(t, conn, parent, transition[0], transition[1], transition[2]); err != nil || !changed {
 			t.Fatalf("pending control stage %s: %t %v", transition[0], changed, err)
 		}

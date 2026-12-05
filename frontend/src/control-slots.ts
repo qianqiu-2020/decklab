@@ -69,7 +69,7 @@
     slots: Slot[];
     controllers: Controller[];
   }
-  interface Delta {serial: string; allow_agent: boolean}
+  interface Delta {serial: string; allow_agent: boolean; move_from?: {origin: string; key: string}}
   interface Group {id: string; rows: Slot[]}
   interface PendingDevice {key: string; connection_id: string}
   interface Task {
@@ -279,13 +279,14 @@
               ' 确认为同一控制器并启用 Home Assistant 兜底',
               h('small', {className:'log-note', 'data-i18n-ignore':''},
                 [fallbackController?.area, fallbackController?.name || fallback.key, fallback.origin].filter(Boolean).join(' · '))) : null)
-            : h('p', {className:'log-note'}, '选择接线槽位，DeckLab 会通过控制器复位，并从原串口识别板卡。'),
+            : h('p', {className:'log-note'}, '选择接线槽位，DeckLab 会让板卡进入下载模式，核对刷机 USB 与原串口后读取板号。'),
           h('div', {className:'ft-actions'},
+            state.changes.size ? h('small', {className:'log-note'}, '请先保存或撤销网络接线变更。') : null,
             binding ? h('button', {type:'button', disabled:!!state.changes.size,
               onClick:actions.removeLocal}, '移除串口接线') : null,
             recognizing
               ? h('button', {type:'button', className:'pri', disabled:!canUseLocalSlot(inventory, draft),
-                  onClick:actions.identifyLocal}, '复位并识别')
+                  onClick:actions.identifyLocal}, '进入下载模式并识别')
               : h('button', {type:'button', className:'pri', disabled:!canSaveLocal(inventory, draft) || !!state.changes.size,
                   onClick:actions.saveLocal}, '保存串口接线'))));
   }
@@ -491,7 +492,7 @@
         if (!controller) return;
         selection = {action:'identify-serial-slot', controller_key:controller.key,
           controller_connection_id:controller.connection_id, slot:draft.slot};
-        confirmation = '确认复位 ' + (controller.label || controller.key) + ' · 槽位 ' + draft.slot + '？';
+        confirmation = '确认让 ' + (controller.label || controller.key) + ' · 槽位 ' + draft.slot + ' 进入下载模式？板卡会复位。';
       }
       if (!global.confirm(confirmation + (targetPort ? '\n目标板串口：' + targetPort : ''))) return;
       const client = global.DeckLabTasks.createClient(global.DeckLabUI.fetch);
@@ -499,7 +500,7 @@
         byte => byte.toString(16).padStart(2, '0')).join('');
       state.busy = true;
       state.details = undefined;
-      state.status = row ? '正在等待板卡进入下载模式并核对串口…' : '正在等待串口控制器确认复位…';
+      state.status = '正在等待板卡进入下载模式并核对串口…';
       draw();
       let id: string | undefined;
       try {
@@ -517,11 +518,8 @@
           if (task.progress?.phase === 'reading-board-serial') {
             state.status = 'USB 和串口已核对，正在读取板载序列号…';
             draw();
-          } else if (task.progress?.phase === 'waiting-slot-boot') {
-            state.status = '控制器已确认复位，等待原串口出现系统登录提示…';
-            draw();
-          } else if (!row && task.progress?.phase === 'checking-shell') {
-            state.status = '已收到启动后的串口输出，正在识别板卡…';
+          } else if (task.progress?.phase === 'checking-usb-identity') {
+            state.status = '控制器已确认，正在等待下载 USB 并核对原串口…';
             draw();
           }
         }, present);
@@ -557,14 +555,28 @@
     async function save() {
       if (!present() || state.busy || !state.inventory || !state.scanId || (unrecognized && !state.serial)) return;
       const rows = allRows();
-      const lines = rows.filter(row => state.changes.has(row.key)).map(row =>
-        row.name + ' / ' + number(row) + '：' + (row.serial || '未绑定') + ' → ' + (state.changes.get(row.key)?.serial || '未绑定'));
-      if (lines.length && !(confirmingHandoff(state) && state.changes.size === 1)
+      const changes = new Map(state.changes);
+      const lines = rows.flatMap(row => {
+        const change = changes.get(row.key);
+        if (!change) return [];
+        const prior = state.inventory?.bindings.find(binding => binding.serial === change.serial
+          && (binding.origin !== state.origin || binding.key !== row.key));
+        const line = row.name + ' / ' + number(row) + '：' + (row.serial || '未绑定') + ' → ' + (change.serial || '未绑定');
+        const priorChange = prior?.origin === state.origin && changes.get(prior.key);
+        if (!prior || priorChange && priorChange.serial !== change.serial) return [line];
+        const controller = state.inventory?.controllers.find(item => item.origin === prior.origin
+          && item.id === prior.key.split('/')[0]);
+        changes.set(row.key, {...change, move_from:{origin:prior.origin, key:prior.key}});
+        return [line, '解除旧接线 · ' + (controller?.name || prior.key.split('/')[0])
+          + ' / ' + prior.key.split('/')[1] + ' · ' + change.serial];
+      });
+      const moving = [...changes.values()].some(change => change.move_from);
+      if (lines.length && (moving || !(confirmingHandoff(state) && changes.size === 1))
         && !global.confirm(lines.join('\n') + '\n\n保存并立即应用这些接线？')) return;
       state.busy = true;
       draw();
       try {
-        await api({action:'save', revision:state.inventory.revision, scan:state.scanId, changes:Object.fromEntries(state.changes)});
+        await api({action:'save', revision:state.inventory.revision, scan:state.scanId, changes:Object.fromEntries(changes)});
         global.dispatchEvent(new Event('decklab-wiring-saved'));
         if (present()) dialog.close();
       } catch (error) {
