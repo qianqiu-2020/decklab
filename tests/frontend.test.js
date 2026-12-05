@@ -109,14 +109,6 @@ function harness(options = {}) {
   searchField.setAttribute('id', 'terminal-search');
   searchField.parentElement = searchTools;
   searchTools.appendChild(searchField);
-  const recordsHeader = new Element('div'), historyTabs = new Element('div');
-  historyTabs.setAttribute('id', 'history-tabs');
-  historyTabs.parentElement = recordsHeader;
-  recordsHeader.appendChild(historyTabs);
-  const commandHistory = new Element('section'), historyHeading = new Element('h3');
-  historyHeading.setAttribute('id', 'command-history-heading');
-  historyHeading.parentElement = commandHistory;
-  commandHistory.appendChild(historyHeading);
   function findId(node, id) {
     if (node?.getAttribute?.('id') === id) return node;
     for (const child of node?.children || []) {
@@ -125,6 +117,8 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    const record = findId(elements.get('d-records'), id);
+    if (record) return record;
     if (id.startsWith('ft-') && id !== 'ft-review-dialog') {
       const field = findId(elements.get(id.startsWith('ft-review-') ? 'ft-review-dialog' : 'file-transfer-dialog'), id);
       if (field) return field;
@@ -140,14 +134,6 @@ function harness(options = {}) {
     if (id === 'conn-dot' || id === 'conn-txt') {
       const field = findId(elements.get('b-system-diagnostics'), id);
       if (field) return field;
-    }
-    if (id === 'd-command-history' || id.startsWith('command-history-')) {
-      const control = findId(commandHistory, id);
-      if (control) return control;
-    }
-    if (id === 'd-command-nav' || id.startsWith('command-nav-')) {
-      const control = findId(elements.get('command-buffer-panel'), id);
-      if (control) return control;
     }
     if (id === 'terminal-search' || id.startsWith('terminal-search-') && id !== 'terminal-search-status') {
       const control = findId(searchTools, id);
@@ -170,28 +156,15 @@ function harness(options = {}) {
       const field = findId(elements.get('terminal-view-tools'), id);
       if (field) return field;
     }
-    if (id.startsWith('record-tab-') || ['history-tabs', 'records-heading', 'b-records-close', 'task-refresh'].includes(id)) {
-      const field = findId(recordsHeader, id);
-      if (field) return field;
-    }
-    if (id === 'd-activity' || id.startsWith('activity-') || id === 'd-events' || id.startsWith('event-')) {
-      const panel = id === 'd-events' || id.startsWith('event-') ? 'events' : 'sessions';
-      const field = findId(elements.get('record-panel-' + panel), id);
-      if (field) return field;
-    }
     const archiveHosts = {
       'archive-earlier':'d-archive','archive-pages':'d-archive','archive-later':'d-archive',
       'archive-position-seek':'archive-position','archive-position-value':'archive-position',
       'archive-live-follow':'archive-preview-tools','archive-copy-line':'archive-preview-tools',
-      'archive-copy-fallback':'archive-preview-link','archive-filter':'archive-filter-control',
+      'archive-copy-fallback':'archive-preview-link',
     };
     if (archiveHosts[id]) {
       const control = findId(elements.get(archiveHosts[id]), id);
       if (control) return control;
-    }
-    if (['d-tasks', 'task-status', 'task-retry', 'task-pager', 'task-prev', 'task-next', 'task-page'].includes(id)) {
-      const field = findId(elements.get('record-panel-tasks'), id);
-      if (field) return field;
     }
     if (id.startsWith('device-agent-replay-')) {
       const field = findId(elements.get('device-agent-replay'), id);

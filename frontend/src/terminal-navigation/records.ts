@@ -71,6 +71,34 @@ const deckLabTerminalRecords = (function (browser: Window) {
         onClick:close}, icon('close')));
   }
 
+  function RecordPanel({name, children}: {name: Panel; children?: import('preact').ComponentChildren}) {
+    const history = isHistory(name);
+    return h('div', {id:'record-panel-' + name, class:'records-panel', hidden:name !== 'logs',
+      role:history ? 'tabpanel' : 'region', 'aria-labelledby':history ? 'record-tab-' + name : 'records-heading'}, children);
+  }
+
+  function Contents() {
+    return h(Fragment, null,
+      h('div', {id:'records-title', class:'records-title'}),
+      h(RecordPanel, {name:'logs'},
+        h('div', {class:'archive-navigator'},
+          h('div', {id:'archive-connections', class:'archive-picker', hidden:true}),
+          h('span', {id:'archive-filter-control', style:{display:'contents'}}),
+          h('div', {id:'d-logs', class:'logs'}),
+          h('div', {id:'log-location', class:'archive-location'})),
+        h('section', {id:'boot-search-results', class:'boot-search-results', hidden:true, 'aria-label':'全部启动日志搜索结果'})),
+      h(RecordPanel, {name:'inputs'},
+        h('div', {id:'command-buffer-panel', style:{display:'contents'}}),
+        h('section', {id:'command-history', class:'command-history', 'aria-labelledby':'command-history-heading'})),
+      h(RecordPanel, {name:'sessions'}),
+      h(RecordPanel, {name:'events'}),
+      h(RecordPanel, {name:'tasks'}),
+      h(RecordPanel, {name:'commands'},
+        h('p', {class:'log-note'}, '点击命令填入输入框，按回车发送。'),
+        h('div', {id:'d-commands', class:'commands'})),
+      h(RecordPanel, {name:'usage'}, h('div', {id:'d-usage-history', class:'usage-history'})));
+  }
+
   function resizeControl(layout: HTMLElement, panel: HTMLElement) {
     const separator = $('records-resize'), storageKey = 'decklab-records-width';
     let drag: {id: number; x: number; width: number; appliedWidth?: number} | null = null;
@@ -141,12 +169,10 @@ const deckLabTerminalRecords = (function (browser: Window) {
 
   function create(load: Record<Panel, () => void>, {compare, paintTools}: {compare(): void; paintTools(): void}) {
     const panel = $('d-records'), layout = $('console-layout');
-    const header = $('history-tabs').parentElement!;
-    const navigation = $('terminal-primary-tools') || $('b-records').parentElement!;
+    // Mount once so switching panels keeps the nested views, filter inputs and their listeners.
+    render(h(Contents, null), panel);
+    const header = $('records-title'), navigation = $('terminal-primary-tools');
     let selected: Panel = 'logs';
-    // Take over the header before the task client binds the refresh button.
-    header.textContent = '';
-    navigation.textContent = '';
     const cancelDrag = resizeControl(layout, panel);
 
     function paint() {

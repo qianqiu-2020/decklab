@@ -108,7 +108,7 @@ const deckLabArchives = (function (global) {
         bootPanel.textContent = '';
         const bootDraft = { since: '', until: '', page: '1' };
         const catalogBox = $('d-logs'), captureBox = $('archive-connections');
-        const filterBox = previewSlot('archive-filter-control', 'archive-filter');
+        const filterBox = $('archive-filter-control');
         const locationBox = $('log-location');
         let catalogView = null;
         function connectionQuery(ctx) {

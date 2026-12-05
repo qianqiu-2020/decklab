@@ -551,6 +551,9 @@ async function until(check, description) {
     demoTerm.onResize(() => recordsTerminalResizes++);
     document.querySelector('#b-records').click();`);
   await until(() => evaluate('!!document.querySelector("#d-logs details[open] .boot-row")'), 'archive list');
+  const recordMounts = ['record-panel-logs', 'record-panel-sessions', 'record-panel-events', 'record-panel-inputs',
+    'record-panel-commands', 'record-panel-tasks', 'record-panel-usage', 'archive-filter', 'task-refresh'];
+  await evaluate(`void (window.recordMounts = ${JSON.stringify(recordMounts)}.map(id => document.getElementById(id)));`);
   const handle = await bounds('#records-resize');
   const dragX = handle.left + handle.width / 2;
   const dragY = await evaluate('document.querySelector("#records-resize").getBoundingClientRect().top + 50');
@@ -577,6 +580,9 @@ async function until(check, description) {
   await evaluate('document.querySelector("#terminal-tools-trigger").click(); document.querySelector("#b-commands").click()');
   assert.equal(await evaluate('document.querySelector("#record-panel-commands").hidden'), false);
   await evaluate('document.querySelector("#b-records").click()');
+  assert.equal(await evaluate(`recordMounts.every(node => node && node.isConnected &&
+    document.querySelectorAll('#' + node.id).length === 1 && document.getElementById(node.id) === node)`), true,
+    'switching terminal side panels keeps a single mounted copy of each view and its controls');
   await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.equal(await evaluate(`Array.from(document.querySelectorAll('#history-tabs button,#b-records-close')).every(b=>{
     const r=b.getBoundingClientRect(); return r.width>0 && r.left>=0 && r.right<=innerWidth && r.bottom<=innerHeight;

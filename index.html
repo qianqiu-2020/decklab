@@ -121,57 +121,7 @@
     <form id="desktop-connection" class="desktop-connection" hidden></form>
     <div id="records-resize" class="records-resize" role="separator" tabindex="0" aria-orientation="vertical"
       aria-label="调整记录侧栏宽度" aria-controls="d-records" title="拖动调整记录侧栏宽度"></div>
-    <section class="records" id="d-records" hidden>
-      <div class="records-title">
-        <div class="records-tabs" id="history-tabs" role="tablist" aria-label="历史日志">
-          <button id="record-tab-logs" type="button" role="tab" aria-controls="record-panel-logs">串口日志</button>
-          <button id="record-tab-sessions" type="button" role="tab" aria-controls="record-panel-sessions">终端会话</button>
-          <button id="record-tab-events" type="button" role="tab" aria-controls="record-panel-events">操作记录</button>
-        </div>
-        <strong id="records-heading" hidden></strong>
-        <button id="task-refresh" type="button" hidden>刷新</button>
-        <button id="b-records-close" class="icon-button" type="button" title="关闭侧栏" aria-label="关闭侧栏"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-close"/></svg></button>
-      </div>
-      <div class="records-panel" id="record-panel-logs" role="tabpanel" aria-labelledby="record-tab-logs">
-        <div class="archive-navigator">
-          <div id="archive-connections" class="archive-picker" hidden></div>
-          <input id="archive-filter" type="search" placeholder="搜索别名、日期或文件名" aria-label="筛选归档日志">
-          <div class="logs" id="d-logs"></div>
-          <div id="log-location" class="archive-location"></div>
-        </div>
-        <section id="boot-search-results" class="boot-search-results" hidden aria-label="全部启动日志搜索结果"></section>
-      </div>
-      <div class="records-panel" id="record-panel-inputs" role="region" aria-labelledby="records-heading" hidden>
-        <div id="command-buffer-panel" style="display:contents"></div>
-        <section class="command-history" aria-labelledby="command-history-heading">
-          <h3 id="command-history-heading">归档中的命令</h3>
-          <p id="command-history-status" class="log-note" role="status"></p>
-          <div id="d-command-history" class="command-nav-list"></div>
-          <div id="command-history-pager" class="command-nav-controls" hidden>
-            <button id="command-history-prev" type="button">较新</button>
-            <span id="command-history-position"></span>
-            <button id="command-history-next" type="button">更早</button>
-          </div>
-        </section>
-      </div>
-      <div class="records-panel" id="record-panel-sessions" role="tabpanel" aria-labelledby="record-tab-sessions" hidden>
-        <label>连接方式 <select id="activity-kind"><option value="">全部</option><option value="adb">USB ADB</option><option value="ssh">SSH</option></select></label>
-        <div id="d-activity" class="activity"></div>
-        <div id="activity-pager" class="pager" hidden><button id="activity-prev" type="button">较新</button><span id="activity-page"></span><button id="activity-next" type="button">更早</button></div>
-      </div>
-      <div class="records-panel" id="record-panel-events" role="tabpanel" aria-labelledby="record-tab-events" hidden>
-        <div id="d-events" class="activity"></div>
-        <div id="event-pager" class="pager" hidden><button id="event-prev" type="button">较新</button><span id="event-page"></span><button id="event-next" type="button">更早</button></div>
-      </div>
-      <div class="records-panel" id="record-panel-tasks" role="region" aria-labelledby="records-heading" hidden></div>
-      <div class="records-panel" id="record-panel-commands" role="region" aria-labelledby="records-heading" hidden>
-        <p class="log-note">点击命令填入输入框，按回车发送。</p>
-        <div class="commands" id="d-commands"></div>
-      </div>
-      <div class="records-panel" id="record-panel-usage" role="region" aria-labelledby="records-heading" hidden>
-        <div id="d-usage-history" class="usage-history"></div>
-      </div>
-    </section>
+    <section class="records" id="d-records" hidden></section>
     </div>
   </div>
 <aside id="device-agent" class="device-agent" aria-labelledby="device-agent-title" hidden></aside>

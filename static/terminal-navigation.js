@@ -45,7 +45,7 @@ const deckLabTerminalNavigation = (function (global) {
     }
     function create(options) {
         var $ = options.byId, isCurrent = options.isCurrent;
-        let bufferedRoot;
+        const bufferedRoot = $('command-buffer-panel');
         function terminalMatches(ctx, query) {
             var active = ctx && ctx.term && ctx.term.buffer && ctx.term.buffer.active;
             if (!active || !query)
@@ -191,17 +191,11 @@ const deckLabTerminalNavigation = (function (global) {
         }
         function paintNavigation(ctx) {
             const { h, render } = global.preact;
-            if (bufferedRoot) {
-                render(h(BufferedPanel, { key: ctx?.gen ?? 'empty', view: ctx,
-                    onJump: index => { if (ctx)
-                        jumpToCommand(ctx, index); },
-                    onMove: step => { if (ctx)
-                        moveBuffered(ctx, step); } }), bufferedRoot);
-                return;
-            }
-            render(ctx ? h(BufferedCommands, { entries: ctx.navEntries, selected: ctx.navSelected,
-                onJump: index => jumpToCommand(ctx, index) }) : null, $('d-command-nav'));
-            $('command-nav-count').textContent = (ctx?.navEntries.length ?? 0) + ' 条';
+            render(h(BufferedPanel, { key: ctx?.gen ?? 'empty', view: ctx,
+                onJump: index => { if (ctx)
+                    jumpToCommand(ctx, index); },
+                onMove: step => { if (ctx)
+                    moveBuffered(ctx, step); } }), bufferedRoot);
         }
         function clearNavigation() {
             paintNavigation(null);
@@ -228,24 +222,9 @@ const deckLabTerminalNavigation = (function (global) {
             const { h, render } = global.preact;
             render(typeof entries === 'string' ? entries || null : h(FrequentCommands, { entries, onUse }), $('d-commands'));
         }
-        function renderArchived(entries, onOpen) {
-            const { h, render } = global.preact;
-            render(h(ArchivedCommands, { entries, onOpen }), $('d-command-history'));
-        }
-        // Older installed templates have separate list and controls nodes.
         function mountCommands(actions) {
-            bufferedRoot = $('command-buffer-panel');
-            if (!bufferedRoot) {
-                const controls = $('command-nav-prev').parentElement;
-                bufferedRoot = global.document.createElement('div');
-                bufferedRoot.id = 'command-buffer-panel';
-                bufferedRoot.style.display = 'contents';
-                controls.parentElement.insertBefore(bufferedRoot, controls);
-                controls.remove();
-                $('d-command-nav').remove();
-            }
             paintNavigation(null);
-            const historyBox = $('command-history-heading').parentElement;
+            const historyBox = $('command-history');
             let frequentSequence = 0, historySequence = 0;
             function current(scope) {
                 const view = options.getView();
@@ -345,7 +324,7 @@ const deckLabTerminalNavigation = (function (global) {
         return {
             search: searchTerminal, resetMatch,
             clearDecorations: clearCommandDecorations, clearNavigation, renderNavigation: renderCommandNav,
-            scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, renderArchived, mountCommands
+            scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, mountCommands
         };
     }
     const registered = { create };
@@ -411,6 +390,14 @@ const deckLabTerminalRecords = (function (browser) {
             tabIndex: tab === selected ? 0 : -1, class: tab === selected ? 'on' : undefined,
             onClick: () => open(tab), onKeyDown: (event) => handleKey(tab, event) }, titles[tab]))), h('strong', { id: 'records-heading', hidden: history }, history ? '' : titles[selected]), h('button', { id: 'task-refresh', type: 'button', hidden: selected !== 'tasks' }, '刷新'), h('button', { id: 'b-records-close', class: 'icon-button', type: 'button', title: '关闭侧栏', 'aria-label': '关闭侧栏',
             onClick: close }, icon('close')));
+    }
+    function RecordPanel({ name, children }) {
+        const history = isHistory(name);
+        return h('div', { id: 'record-panel-' + name, class: 'records-panel', hidden: name !== 'logs',
+            role: history ? 'tabpanel' : 'region', 'aria-labelledby': history ? 'record-tab-' + name : 'records-heading' }, children);
+    }
+    function Contents() {
+        return h(Fragment, null, h('div', { id: 'records-title', class: 'records-title' }), h(RecordPanel, { name: 'logs' }, h('div', { class: 'archive-navigator' }, h('div', { id: 'archive-connections', class: 'archive-picker', hidden: true }), h('span', { id: 'archive-filter-control', style: { display: 'contents' } }), h('div', { id: 'd-logs', class: 'logs' }), h('div', { id: 'log-location', class: 'archive-location' })), h('section', { id: 'boot-search-results', class: 'boot-search-results', hidden: true, 'aria-label': '全部启动日志搜索结果' })), h(RecordPanel, { name: 'inputs' }, h('div', { id: 'command-buffer-panel', style: { display: 'contents' } }), h('section', { id: 'command-history', class: 'command-history', 'aria-labelledby': 'command-history-heading' })), h(RecordPanel, { name: 'sessions' }), h(RecordPanel, { name: 'events' }), h(RecordPanel, { name: 'tasks' }), h(RecordPanel, { name: 'commands' }, h('p', { class: 'log-note' }, '点击命令填入输入框，按回车发送。'), h('div', { id: 'd-commands', class: 'commands' })), h(RecordPanel, { name: 'usage' }, h('div', { id: 'd-usage-history', class: 'usage-history' })));
     }
     function resizeControl(layout, panel) {
         const separator = $('records-resize'), storageKey = 'decklab-records-width';
@@ -499,12 +486,10 @@ const deckLabTerminalRecords = (function (browser) {
     }
     function create(load, { compare, paintTools }) {
         const panel = $('d-records'), layout = $('console-layout');
-        const header = $('history-tabs').parentElement;
-        const navigation = $('terminal-primary-tools') || $('b-records').parentElement;
+        // Mount once so switching panels keeps the nested views, filter inputs and their listeners.
+        render(h(Contents, null), panel);
+        const header = $('records-title'), navigation = $('terminal-primary-tools');
         let selected = 'logs';
-        // Take over the header before the task client binds the refresh button.
-        header.textContent = '';
-        navigation.textContent = '';
         const cancelDrag = resizeControl(layout, panel);
         function paint() {
             render(h(Header, { selected, open, close: closeAndFocus }), header);

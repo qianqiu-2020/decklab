@@ -56,8 +56,7 @@ const deckLabTerminalNavigation = (function (global: Window) {
   }
 
   interface NavigationOptions {
-    byId(id: 'command-buffer-panel' | 'd-command-nav' | 'command-nav-count'
-      | 'd-commands' | 'd-command-history' | 'command-history-heading' | 'command-nav-prev'): HTMLElement;
+    byId(id: 'command-buffer-panel' | 'd-commands' | 'command-history'): HTMLElement;
     getView(): NavigationView | null;
     isCurrent(view: NavigationView | null): view is NavigationView;
     navigationVisible(): boolean;
@@ -154,7 +153,7 @@ const deckLabTerminalNavigation = (function (global: Window) {
 
   function create(options: NavigationOptions) {
     var $ = options.byId, isCurrent = options.isCurrent;
-    let bufferedRoot: HTMLElement | undefined;
+    const bufferedRoot = $('command-buffer-panel');
     function terminalMatches(ctx: NavigationView, query: string) {
       var active = ctx && ctx.term && ctx.term.buffer && ctx.term.buffer.active;
       if (!active || !query) return [];
@@ -287,15 +286,9 @@ const deckLabTerminalNavigation = (function (global: Window) {
 
     function paintNavigation(ctx: NavigationView | null) {
       const {h, render} = global.preact;
-      if (bufferedRoot) {
-        render(h(BufferedPanel, {key:ctx?.gen ?? 'empty', view:ctx,
-          onJump:index => { if (ctx) jumpToCommand(ctx, index); },
-          onMove:step => { if (ctx) moveBuffered(ctx, step); }}), bufferedRoot);
-        return;
-      }
-      render(ctx ? h(BufferedCommands, {entries:ctx.navEntries, selected:ctx.navSelected,
-        onJump:index => jumpToCommand(ctx, index)}) : null, $('d-command-nav'));
-      $('command-nav-count').textContent = (ctx?.navEntries.length ?? 0) + ' 条';
+      render(h(BufferedPanel, {key:ctx?.gen ?? 'empty', view:ctx,
+        onJump:index => { if (ctx) jumpToCommand(ctx, index); },
+        onMove:step => { if (ctx) moveBuffered(ctx, step); }}), bufferedRoot);
     }
 
     function clearNavigation() {
@@ -324,25 +317,9 @@ const deckLabTerminalNavigation = (function (global: Window) {
       render(typeof entries === 'string' ? entries || null : h(FrequentCommands, {entries, onUse}), $('d-commands'));
     }
 
-    function renderArchived(entries: ArchivedCommand[], onOpen?: (entry: ArchivedCommand) => void) {
-      const {h, render} = global.preact;
-      render(h(ArchivedCommands, {entries, onOpen}), $('d-command-history'));
-    }
-
-    // Older installed templates have separate list and controls nodes.
     function mountCommands(actions: CommandOptions) {
-      bufferedRoot = $('command-buffer-panel');
-      if (!bufferedRoot) {
-        const controls = $('command-nav-prev').parentElement!;
-        bufferedRoot = global.document.createElement('div');
-        bufferedRoot.id = 'command-buffer-panel';
-        bufferedRoot.style.display = 'contents';
-        controls.parentElement!.insertBefore(bufferedRoot, controls);
-        controls.remove();
-        $('d-command-nav').remove();
-      }
       paintNavigation(null);
-      const historyBox = $('command-history-heading').parentElement!;
+      const historyBox = $('command-history');
       let frequentSequence = 0, historySequence = 0;
       function current(scope: ReturnType<typeof commandScope>) {
         const view = options.getView();
@@ -432,7 +409,7 @@ const deckLabTerminalNavigation = (function (global: Window) {
     return {
       search: searchTerminal, resetMatch,
       clearDecorations: clearCommandDecorations, clearNavigation, renderNavigation: renderCommandNav,
-      scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, renderArchived, mountCommands
+      scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, mountCommands
     };
   }
   const registered = {create};
