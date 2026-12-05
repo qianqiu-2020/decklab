@@ -88,6 +88,13 @@ decisions and purge are checked. The changed package is a temporary fixture,
 not a release version. Image/dependency downloads and sufficient VM resources
 are required; this is separate from the fast hardware-free regression suite.
 
+For the installed Web updater, pass `--package <deb> --web-archive <zip>
+--web-metadata <json>` with a reviewed runtime component built against that
+package. The guest checks the selected component and served index after
+installation and rollback, and compares systemd process and invocation IDs for
+the collector and Agent. Physical serial and in-flight task continuity are
+verified on the workstation separately.
+
 Use four spaces and snake_case in Python, two spaces and camelCase in JavaScript.
 Keep one serial reader per connection; writers must not reconfigure termios.
 Preserve connection generations and expected serial checks across asynchronous
