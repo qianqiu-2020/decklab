@@ -23,11 +23,7 @@ const deckLabImageStore = (function (browser: Window) {
   interface CatalogPage {entries: CatalogImage[]; sources?: {id: string}[]}
   interface ImageLibrary {artifacts: StoreImage[]; tasks?: ImageTask[]}
   interface DownloadResult {artifact?: StoreImage; download?: {name: string}; image?: {name: string}; preparation_task?: ImageTask}
-  interface ImageTask {
-    id: string;
-    kind?: string;
-    state: string;
-    created?: number;
+  interface ImageTask extends DeckLabImageDownloads.TaskSummary {
     progress?: {phase?: string; done?: number; total?: number};
     result?: DownloadResult;
   }
@@ -65,7 +61,7 @@ const deckLabImageStore = (function (browser: Window) {
   interface Choice {id: string; name: string}
   interface ReleaseGroup extends Choice {path?: string; paths?: string[]; files?: CatalogImage[]}
   interface FolderChoice {base: string; options: Choice[]; value: string}
-  interface DownloadRow {id: string; preparing: boolean; text: string; cancellable: boolean; cancelPending: boolean}
+  type DownloadRow = DeckLabImageDownloads.ProgressRow;
   interface Options {
     byId(id: string): HTMLElement;
     fetch: typeof fetch;
@@ -598,24 +594,6 @@ const deckLabImageStore = (function (browser: Window) {
       } catch (error) { if (seq === generation) status(errorMessage(error)); }
       finally { if (seq === generation) { loading = false; paintStore(); } }
     }
-    function taskDetails(id: string) {
-      const openDetails = options.openTaskDetails;
-      return openDetails && button('任务详情', () => openDetails(id));
-    }
-    function taskName(task: ImageTask) {
-      return task.result?.artifact?.name || task.result?.download?.name || task.result?.image?.name
-        || (task.kind === 'image-download' ? '下载镜像' : '准备镜像');
-    }
-    const taskStates: Record<string, string> = {queued:'等待执行', running:'执行中', completed:'已完成',
-      failed:'失败', cancelled:'已取消', interrupted:'已中断'};
-
-    function TaskHistoryRow({task}: {task: ImageTask}) {
-      return h('div', {class:'activity-row'},
-        h('strong', {'data-i18n-ignore':''}, taskName(task)),
-        h('span', null, taskStates[task.state] || task.state),
-        task.created && task.created > 0 ? h('time', null, new Date(task.created * 1000).toLocaleString()) : null,
-        taskDetails(task.id));
-    }
     async function loadTaskHistory() {
       if (!historyOpen || !dialog.open) return;
       const revision = ++historyRevision, list = $('is-task-list');
@@ -624,9 +602,7 @@ const deckLabImageStore = (function (browser: Window) {
       try {
         const data = await client.request<ImageLibrary>('/api/image-library?history=1');
         if (!current()) return;
-        const tasks = data.tasks || [];
-        render(h(Fragment, null, tasks.length ?
-          tasks.map(task => h(TaskHistoryRow, {key:task.id, task})) : '尚无镜像任务记录'), list);
+        render(h(DeckLabImageDownloads.History, {tasks:data.tasks || [], open:options.openTaskDetails}), list);
       } catch (error) {
         if (current()) render(h(Fragment, null, errorMessage(error)), list);
       }
@@ -642,18 +618,15 @@ const deckLabImageStore = (function (browser: Window) {
         drawDownloads();
       }
     }
-    function DownloadProgressRow({row}: {row: DownloadRow}) {
-      return h('div', null, h('span', null, row.text),
-        row.cancellable && button(row.preparing ? '取消准备' : '取消下载', () => cancelDownload(row), {disabled:row.cancelPending}),
-        taskDetails(row.id));
-    }
     function drawDownloads() {
-      render(h(Fragment, null, Array.from(downloads.values(), row => h(DownloadProgressRow, {key:row.id, row}))), $('is-downloads'));
+      render(h(DeckLabImageDownloads.Progress, {
+        rows:[...downloads.values()], cancel:cancelDownload, open:options.openTaskDetails,
+      }), $('is-downloads'));
     }
     function follow(task: ImageTask, givenName?: string) {
       const existing = followed.get(task.id);
       if (existing) return existing;
-      const preparing = task.kind === 'image-prepare', name = givenName || taskName(task);
+      const preparing = task.kind === 'image-prepare', name = givenName || DeckLabImageDownloads.taskName(task);
       const row = {id:task.id, preparing, text:preparing ? '正在准备镜像…' : '正在下载…',
         cancellable:true, cancelPending:false};
       downloads.set(task.id, row);
@@ -690,9 +663,9 @@ const deckLabImageStore = (function (browser: Window) {
         const existing = jobs.get(url);
         if (existing) return existing;
         const id = global.crypto?.randomUUID ? global.crypto.randomUUID() : Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
-        const job = client.request<{task: ImageTask}>('/api/image-download', {url,name:value.name,request_id:id,actor:'web'}).then(result => {
-          if (result.task.state === 'completed') return result.task.result;
-          return follow(result.task,value.name);
+        const job = DeckLabImageDownloads.submit<ImageTask>(client, {url,name:value.name,request_id:id,actor:'web'}).then(task => {
+          if (task.state === 'completed') return task.result;
+          return follow(task,value.name);
         }).then(result => {
           downloaded.set(url, result?.artifact ? 'cached' : 'uncached');
           return result;
@@ -714,9 +687,8 @@ const deckLabImageStore = (function (browser: Window) {
           selected(artifact);
         } else if (dialog.open) status('镜像已缓存在控制机。');
       } catch (error) {
-        const lostSubmission = !(error && typeof error === 'object' && 'result' in error && error.result);
-        if (lostSubmission) unknown = true;
-        status(lostSubmission ? '提交结果未知，请打开“已下载”检查原下载任务；不会自动重新提交。' : errorMessage(error));
+        if (error instanceof DeckLabImageDownloads.UnconfirmedDownload) unknown = true;
+        status(errorMessage(error));
         if (source !== 'local' && dialog.open) draw();
       }
     }

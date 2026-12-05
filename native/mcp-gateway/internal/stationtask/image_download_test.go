@@ -14,6 +14,9 @@ func TestImageDownloadAliasFollowsOriginalTaskWithoutSecondWorker(t *testing.T) 
 	if _, err := conn.ExecContext(ctx, testArtifactSchema); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn.ExecContext(ctx, "ALTER TABLE task_flash_targets ADD COLUMN generation TEXT"); err != nil {
+		t.Fatal(err)
+	}
 	serial, digest := "", strings.Repeat("a", 64)
 	first := imageDownloadRequest{Action: "accept", Actor: "web", Serial: &serial, RequestID: "mirror-request-1",
 		InputDigest: digest, Limit: 1}
@@ -37,6 +40,11 @@ func TestImageDownloadAliasFollowsOriginalTaskWithoutSecondWorker(t *testing.T) 
 	found, err := imageDownloadJournal(ctx, conn, lookup)
 	if err != nil || found.TaskID == nil || *found.TaskID != id {
 		t.Fatalf("lookup alias: %+v %v", found, err)
+	}
+	receipt := ReadReceipt(ctx, conn, ReceiptQuery{Actor: alias.Actor, RequestID: &alias.RequestID})
+	if receipt.Status != 200 || receipt.Task == nil || receipt.Task.ID != id ||
+		receipt.Task.RequestID == nil || *receipt.Task.RequestID != alias.RequestID {
+		t.Fatalf("original task during alias lookup: %+v", receipt)
 	}
 	lookup.Actor = "other-actor"
 	if missing, err := imageDownloadJournal(ctx, conn, lookup); err != nil || missing.TaskID != nil {

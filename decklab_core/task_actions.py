@@ -543,6 +543,8 @@ class TaskActions:
                         and (not task['targets'] or any(target['connection_id'] != connection_id
                                                        for target in task['targets']))):
                     raise TaskError('task not found', 404)
+                if request_id is not None:
+                    task['request_id'] = request_id
                 return response(200, {'task': task})
             tasks = self.tasks.store.list(actor=actor if actor != 'web' else None,
                                          serials=[serial] if serial is not None else None,

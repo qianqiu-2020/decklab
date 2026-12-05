@@ -260,8 +260,14 @@ class ImageDownloads:
         try:
             if not isinstance(payload, dict) or set(payload) - {
                     'url', 'name', 'sha256', 'request_id', 'client_id', 'actor', 'key', 'serial',
-                    'target_id', 'target_generation', 'connection_id', 'task_id'}:
+                    'target_id', 'target_generation', 'connection_id', 'task_id', 'lookup_only'}:
                 raise TaskError('invalid image download request')
+            lookup = payload.get('lookup_only', False)
+            if type(lookup) is not bool:
+                raise TaskError('invalid image download operation')
+            if lookup and (actor != 'web' or any(payload.get(key) for key in
+                    ('key', 'serial', 'connection_id', 'target_id', 'target_generation', 'task_id'))):
+                raise TaskError('only the station owner can look up a controller download', 403)
             owner = getattr(self.manager.tasks, 'registry_owner', None)
             if owner is not None and payload.get('task_id'):
                 raise TaskError('the native registry does not support waiting flash payload selection', 503)
@@ -306,14 +312,22 @@ class ImageDownloads:
                 previous = (owner.image_download('request', actor=actor, request_id=request_id,
                             input_digest=digest).get('task_id') if owner is not None else
                             self.manager.tasks.store.find_request(actor, request_id, digest))
+                if lookup:
+                    if not previous:
+                        raise TaskError('controller download request not found', 404)
+                    task = self.manager.tasks.store.get(previous)
+                    if task['kind'] != 'image-download':
+                        raise TaskError('controller download request does not match the original task', 409)
+                    return response(200, {'ok': True, 'task': task, 'request_id': request_id})
                 if previous:
-                    return response(202, {'ok': True, 'task': self.manager.tasks.store.get(previous)})
+                    return response(202, {'ok': True, 'task': self.manager.tasks.store.get(previous),
+                                          'request_id': request_id})
                 match = preferred_download(download_matches(self.manager, actor, keys), keys)
                 if match is None:
                     task = self.manager.tasks.start('image-download', actor, payload.get('client_id', ''),
                         [{'serial': serial, 'connection_id': 'image-downloads'}], download,
                         request_id=request_id, input_digest=digest)
-                    return response(202, {'ok': True, 'task': task})
+                    return response(202, {'ok': True, 'task': task, 'request_id': request_id})
                 # Bind this request as well, so a lost response can recover the
                 # exact same task even if the cached file is deleted afterward.
                 if owner is not None:
@@ -322,7 +336,8 @@ class ImageDownloads:
                     if not bound.get('task_id'):
                         raise TaskError('cached image changed while attaching the download request', 409)
                     if bound.get('replayed'):
-                        return response(202, {'ok': True, 'task': self.manager.tasks.store.get(bound['task_id'])})
+                        return response(202, {'ok': True, 'task': self.manager.tasks.store.get(bound['task_id']),
+                                              'request_id': request_id})
                 else:
                     with self.manager.store.lock, self.manager.store.db:
                         self.manager.store.db.execute('INSERT INTO flash_requests VALUES (?,?,?,?)',
@@ -333,6 +348,7 @@ class ImageDownloads:
                 preparation = for_manager(self.manager).latest(task['result']['artifact']['id'], actor)
                 if preparation:
                     task['result']['preparation_task'] = preparation
-            return response(202, {'ok': True, 'task': task, 'cache_hit': bool(match['artifact_id'])})
+            return response(202, {'ok': True, 'task': task, 'cache_hit': bool(match['artifact_id']),
+                                  'request_id': request_id})
         except (TaskError, ValueError, OSError) as error:
             return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})

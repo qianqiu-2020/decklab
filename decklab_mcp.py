@@ -45,7 +45,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'get_device_agent_frame', 'get_station_diagnostics', 'rename_device',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_image_workspace', 'list_team_test_groups',
-                         'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case'})
+                         'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
+                         'download_controller_image'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -980,8 +981,38 @@ class Adapter:
         return self.client(token, device or None).get('/api/image-catalog', source=source, path=path,
                                                      refresh='1' if refresh else '0')
 
-    def image_library(self, device='', token=None):
-        return self.client(token, device or None).get('/api/image-library')
+    def image_library(self, device='', token=None, *, history=False):
+        query = {'history': '1'} if history else {}
+        return self.client(token, device or None).get('/api/image-library', **query)
+
+    def download_controller_image(self, url, request_id, name='', sha256='', token=None):
+        request_id = validate_request_id(request_id)
+        client = self.client(token)
+        if client.negotiate('image-download').get('features', {}).get('durable_controller_image_download') is not True:
+            raise ClientError('The collector does not advertise exact controller download lookup',
+                              code='unsupported-contract')
+        route = '/api/image-download'
+        payload = {'url': url, 'request_id': request_id}
+        payload.update({key: value for key, value in (('name', name), ('sha256', sha256)) if value})
+
+        def checked(reply):
+            TaskReceipt.from_response(reply)
+            task = reply['task']
+            if (reply.get('request_id') != request_id or task.get('kind') != 'image-download'
+                    or task.get('targets') != [{'serial': '', 'connection_id': 'image-downloads'}]):
+                raise ClientError('Receipt does not belong to the requested controller download')
+            return reply
+
+        with self.writing(client, identity='image-download:' + request_id):
+            try:
+                return checked(client.request(route, payload=payload))
+            except ClientError as error:
+                if error.status is not None and error.status < 500 and error.status != 408:
+                    raise
+            try:
+                return checked(client.request(route, payload={**payload, 'lookup_only': True}))
+            except ClientError as error:
+                raise SubmissionUnconfirmed(request_id, error) from error
 
     def controller_image_sources(self, directory='', token=None):
         return self.client(token).request('/api/image-workspace', payload={
@@ -1924,9 +1955,16 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return call(ctx, adapter.images, source=source, path=path, refresh=refresh, device=device)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def list_downloaded_images(ctx: Context, device: str = '') -> dict[str, Any]:
-        """List ready uploaded/downloaded images and active imports owned by this grant, optionally filtered by device. Other users' images are not exposed."""
-        return call(ctx, adapter.image_library, device=device)
+    def list_downloaded_images(ctx: Context, device: str = '', history: bool = False) -> dict[str, Any]:
+        """List ready images and active imports visible to the caller, or recent download and preparation task receipts with history=true."""
+        return call(ctx, adapter.image_library, device=device, history=history)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def download_controller_image(url: str, request_id: str, ctx: Context,
+                                  name: str = '', sha256: str = '') -> dict[str, Any]:
+        """Download an HTTP(S) image into the same controller library used by the Web store, without selecting a board. Requires the station owner. Use get_task for progress and the original receipt."""
+        return owner_call(ctx, adapter.download_controller_image, url=url, request_id=request_id,
+                          name=name, sha256=sha256)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_controller_image_sources(ctx: Context, directory: str = '') -> dict[str, Any]:

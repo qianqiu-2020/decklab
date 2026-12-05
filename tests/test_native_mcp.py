@@ -1665,6 +1665,87 @@ class InstalledGatewayTests(unittest.TestCase):
 
         return automatic_flashing(open_registry=open_registry)
 
+    def test_controller_image_download_recovers_exact_web_receipt_and_shares_cache(self):
+        from http.server import ThreadingHTTPServer
+        from decklabctl import Client, ClientError
+        from test_image_download import DATA, ImageHandler
+
+        route = '/api/image-download'
+        submitted = []
+        upstream = []
+        original_request = Client.request
+
+        class ImageSource(ImageHandler):
+            def do_GET(self):
+                upstream.append(self.path)
+                super().do_GET()
+
+        def lose_submission(client, path, payload=None, **kwargs):
+            result = original_request(client, path, payload=payload, **kwargs)
+            if path == route and not payload.get('lookup_only'):
+                submitted.append(payload['request_id'])
+                raise ClientError('fixture lost download receipt after acceptance')
+            return result
+
+        with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, _), \
+                ThreadingHTTPServer(('127.0.0.1', 0), ImageSource) as origin, ExitStack() as cleanup:
+            worker = threading.Thread(target=origin.serve_forever, daemon=True)
+            worker.start()
+            cleanup.callback(worker.join, 3)
+            cleanup.callback(origin.shutdown)
+            address = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, origin.server_address)
+            cleanup.enter_context(mock.patch('decklab_core.image_download._addresses', return_value=[address]))
+            grant, _ = fixture.grants.issue('all')
+            intent = {'url': 'http://images.example.test/opensbi.itb?fixture=signed', 'name': 'opensbi.itb',
+                      'request_id': 'owner-controller-download', 'sha256': hashlib.sha256(DATA).hexdigest()}
+
+            def tool(tool_name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': tool_name, 'arguments': arguments})
+
+            def success(tool_name, **arguments):
+                reply = tool(tool_name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            self.assertIn('error', tool('download_controller_image', token=grant, **intent))
+            status, _ = api_request(fixture.url, route, fixture.token, payload={**intent, 'lookup_only': True})
+            self.assertEqual(status, 404)
+            self.assertEqual(upstream, [])
+            with mock.patch.object(Client, 'request', lose_submission):
+                initial = success('download_controller_image', **intent)
+            task_id = initial['task']['id']
+            code, stored = api_request(fixture.url, route, fixture.token, payload={**intent, 'lookup_only': True})
+            self.assertEqual((code, stored['task']['id']), (200, task_id))
+            for changes in ({'name': 'another.itb'}, {'sha256': 'a' * 64}, {'url': intent['url'] + 'a'}):
+                code, _ = api_request(fixture.url, route, fixture.token, payload={**intent, **changes, 'lookup_only': True})
+                self.assertEqual(code, 409)
+            code, _ = api_request(fixture.url, route, grant, payload={**intent, 'lookup_only': True})
+            self.assertEqual(code, 403)
+            for _ in range(100):
+                status, observed = api_request(fixture.url, '/api/task', fixture.token, query={'id': task_id})
+                self.assertEqual(status, 200, observed)
+                task = observed['task']
+                if task['state'] not in ('running', 'queued'):
+                    break
+                time.sleep(.025)
+            self.assertEqual(task['state'], 'completed', task)
+            artifact = task['result']['artifact']
+            self.assertEqual(artifact['sha256'], intent['sha256'])
+            self.assertNotIn('fixture=signed', json.dumps(task))
+
+            alias = dict(intent, request_id='owner-cached-download')
+            with mock.patch.object(Client, 'request', lose_submission):
+                reused = success('download_controller_image', **alias)
+            self.assertEqual((reused['task']['id'], reused['request_id']), (task_id, alias['request_id']))
+            found = success('get_task', request_id=alias['request_id'])['task']
+            self.assertEqual((found['id'], found['request_id']), (task_id, alias['request_id']))
+            self.assertEqual(submitted, [intent['request_id'], alias['request_id']])
+            self.assertEqual(upstream, ['/opensbi.itb?fixture=signed'])
+            code, web_history = api_request(fixture.url, '/api/image-library', fixture.token, query={'history': '1'})
+            self.assertEqual(code, 200)
+            self.assertEqual(success('list_downloaded_images', history=True), web_history)
+            self.assertIn(artifact['id'], {item['id'] for item in success('list_downloaded_images')['artifacts']})
+
     def test_controller_image_import_shares_web_tasks_and_recovers_a_lost_reply(self):
         from zipfile import ZipFile
         from test_image_workspaces import WorkspaceTests

@@ -134,6 +134,11 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 	if !visibleReceipt(record, req) {
 		return readFailure(404, "task not found")
 	}
+	if req.RequestID != nil {
+		// Cached downloads can bind several request IDs to the same task.
+		// A lookup by request returns the identity that resolved this receipt.
+		record.RequestID = req.RequestID
+	}
 	reply := ReceiptReply{Status: 200, Task: &record}
 	if req.FlashEventsAfter != nil {
 		if (record.Kind != "flash" && record.Kind != "flash-inspect" && record.Kind != "ram-boot" && record.Kind != flashPreviewKind) ||

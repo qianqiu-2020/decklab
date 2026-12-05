@@ -16,7 +16,7 @@ module.exports = async function imageStoreNavigation({evaluate, until}) {
 
   await inPage(() => {
     const original = window.fetch;
-    const fixture = window.imageNavigationFixture = {original, requests:[], history:[], posts:[]};
+    const fixture = window.imageNavigationFixture = {original, requests:[], history:[], posts:[], downloadRequests:[]};
     const directory = path => ({name:path.split('/').at(-2),path,kind:'directory'});
     const entry = (name, id) => ({id,name,size:1024,kind:'package',url:'https://images.example.test/'+name});
     const tree = {
@@ -34,6 +34,14 @@ module.exports = async function imageStoreNavigation({evaluate, until}) {
     window.fetch = (resource, init) => {
       const url = new URL(resource, location.href), query = Object.fromEntries(url.searchParams);
       if (init?.method === 'POST' && /\/api\/(?:artifact-delete|image-download|task-start)/.test(url.pathname)) fixture.posts.push(url.pathname);
+      if (url.pathname === '/api/image-download' && fixture.testDownload) {
+        const request = JSON.parse(init.body);
+        fixture.downloadRequests.push(request);
+        if (!request.lookup_only) return Promise.reject(new TypeError('fixture lost submission response'));
+        const task = {id:'fixture-recovered-download', kind:'image-download', state:'completed',
+          result:{artifact:{id:'fixture-ready-image', name:request.name}}};
+        return Promise.resolve(Response.json({task, request_id:request.request_id}));
+      }
       if (url.pathname === '/api/image-library') {
         if (query.history) return new Promise(resolve => fixture.history.push(resolve));
         return Promise.resolve(Response.json({artifacts:[
@@ -106,8 +114,19 @@ module.exports = async function imageStoreNavigation({evaluate, until}) {
     await shown('#is-task-list','recent fixture task');
     assert.equal(await inPage(() => !document.querySelector('#is-task-list').textContent.includes('obsolete task')),true);
     assert.deepEqual(await evaluate('imageNavigationFixture.posts'),[]);
+    await inPage(() => { imageNavigationFixture.testDownload = true; });
+    await act('#is-source','public');
+    await shown('#is-list','下载到控制机');
+    await click('#is-list .is-row button');
+    await shown('#is-status','镜像已缓存在控制机');
+    assert.ok(await inPage(() => {
+      const [submit, lookup, duplicate] = imageNavigationFixture.downloadRequests;
+      return submit && lookup && !duplicate && !submit.lookup_only && lookup.lookup_only
+        && submit.request_id === lookup.request_id && submit.url === lookup.url && submit.name === lookup.name;
+    }));
     return {catalogControls:true, preservedSearchFocus:true, failuresAndSourceSwitch:true, staleCatalogSuppressed:true,
-      persistedCacheFilters:true, historyReopenIgnoresStaleData:true, browsingOnly:true};
+      persistedCacheFilters:true, historyReopenIgnoresStaleData:true, browsingOnly:true,
+      downloadRecoveredWithoutResubmitting:true};
   } finally {
     await evaluate('window.fetch = imageNavigationFixture.original');
   }
