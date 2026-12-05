@@ -9,7 +9,8 @@ from .tasks import TaskError, _check_result_fields
 
 
 MAX_EVENTS = 256
-AUDIT_EVENTS = ('command', 'command-limit', 'loader-material', 'firmware-skipped', 'usb-link')
+PROTOCOL_EVENTS = ('command', 'command-limit', 'loader-material', 'firmware-skipped', 'usb-link')
+AUDIT_EVENTS = PROTOCOL_EVENTS + ('executor-start', 'executor-end', 'executor-error', 'host-usb')
 
 
 def encode_document(document, limit=65536):

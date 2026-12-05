@@ -24,11 +24,12 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from .flash_store import AUDIT_EVENTS
+from .flash_store import AUDIT_EVENTS, PROTOCOL_EVENTS
 from .hardware import PosixProcess
 from .legacy_components import read_legacy_components
 from .profiles import _unique_object
 from .tasks import RegistryUnavailable, TaskError, _check_result_fields
+from .version import __version__
 
 
 MAX_LINE = 256 * 1024
@@ -321,6 +322,46 @@ def executor_capabilities(argv):
         return None
 
 
+@lru_cache(maxsize=16)
+def _executor_digest(path, file_identity):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as binary:
+        for block in iter(lambda: binary.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _executor_evidence(argv, request):
+    evidence = {'decklab_version': __version__}
+    if argv:
+        try:
+            binary = Path(argv[0]).stat()
+            identity = (binary.st_dev, binary.st_ino, binary.st_size, binary.st_mtime_ns, binary.st_ctime_ns)
+            evidence['executor_sha256'] = _executor_digest(argv[0], identity)
+        except OSError:
+            pass
+    device = request.get('device') or {}
+    ports = device.get('port_path')
+    if (isinstance(ports, (list, tuple)) and 2 <= len(ports) <= 16
+            and all(type(n) is int and 1 <= n <= (255 if index else 65535) for index, n in enumerate(ports))):
+        evidence['usb_port'] = f'{ports[0]}-' + '.'.join(map(str, ports[1:]))
+    for key, upper in (('usb_address', 127), ('vendor_id', 65535), ('product_id', 65535)):
+        value = device.get(key)
+        if type(value) is int and 1 <= value <= upper:
+            evidence[key] = value
+    if request.get('skip_usb3') is True:
+        evidence['usb_speed_policy'] = 'skip-superspeed-request'
+    plan = request.get('plan') or {}
+    image = request.get('artifact') or plan.get('artifact') or {}
+    materials = request.get('boot_materials') or request.get('loader') or {}
+    for key, digest in (('image_sha256', image.get('sha256') or request.get('archive_sha256')),
+                        ('fsbl_sha256', (materials.get('fsbl') or {}).get('sha256')),
+                        ('uboot_sha256', (materials.get('uboot') or {}).get('sha256'))):
+        if isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
+            evidence[key] = digest
+    return evidence
+
+
 @lru_cache(maxsize=8)
 def _executor_capabilities(argv, identity):
     result = subprocess.run([*argv, '--capabilities'], stdin=subprocess.DEVNULL,
@@ -335,11 +376,7 @@ def _executor_capabilities(argv, identity):
         # the exact vendor-supplied executable once per observed file identity.
         reviewed = read_legacy_components()['stream_v2_executors']
         if reviewed:
-            digest = hashlib.sha256()
-            with Path(argv[0]).open('rb') as helper:
-                for block in iter(lambda: helper.read(1024 * 1024), b''):
-                    digest.update(block)
-            if digest.hexdigest() in reviewed:
+            if _executor_digest(argv[0], identity) in reviewed:
                 flags.add('stream_flash_v2')
     return frozenset(flags)
 
@@ -1341,10 +1378,55 @@ class LocalFlashExecutor:
         outcome, nor_snapshots = {}, {}
         trace_phase = ''
         events = queue.Queue(maxsize=32)
+        invocation = secrets.token_hex(6)
+        started_ns = time.monotonic_ns()
+        usb_watch, usb_ports = None, set()
+
+        def record(event, received=None):
+            if on_event is None:
+                return
+            if event['event'] in AUDIT_EVENTS:
+                wall_ns, monotonic_ns = received or (time.time_ns(), time.monotonic_ns())
+                event.update(operation=operation, invocation=invocation, received_ms=wall_ns // 10**6,
+                             elapsed_ms=(monotonic_ns - started_ns) // 10**6)
+                if trace_phase and not event.get('phase'):
+                    event['phase'] = trace_phase
+            on_event(event)
+
+        def drain_usb():
+            nonlocal usb_watch
+            if usb_watch is None:
+                return
+            from .flash_usb_events import receive_usb_event
+            for _ in range(64):
+                try:
+                    packet, peer = usb_watch.recvfrom(16384)
+                except BlockingIOError:
+                    return
+                except OSError:
+                    usb_watch.close()
+                    usb_watch = None
+                    record({'event': 'host-usb', 'status': 'observation-interrupted'})
+                    return
+                if peer[0] == 0 and (event := receive_usb_event(packet, usb_ports)):
+                    record(event)
+
         try:
             with os.fdopen(descriptor, 'wb') as target:
                 target.write(encoded)
-            process = stream_process(list(binding.argv) + [operation, '--request', path])
+            if on_event and operation != 'storage-metadata':
+                evidence = _executor_evidence(binding.argv, request)
+                if operation in ('prepare', 'stream-flash', 'execute', 'ram-boot') and evidence.get('usb_port'):
+                    from .flash_usb_events import watch_usb
+                    usb_watch, usb_ports, status = watch_usb(request['device'])
+                    evidence.update(usb_observation=status, watched_usb_ports=sorted(usb_ports))
+                record(dict(evidence, event='executor-start'))
+            check()
+            try:
+                process = stream_process(list(binding.argv) + [operation, '--request', path])
+            except OSError:
+                record({'event': 'executor-error', 'code': 'host-process-start-failed'})
+                raise
             def put(value):
                 while not stopping.is_set():
                     try:
@@ -1362,7 +1444,7 @@ class LocalFlashExecutor:
                         total += len(line)
                         if len(line) > MAX_LINE or total > MAX_OUTPUT:
                             raise FlashRunnerError('flashing event stream exceeded its limit')
-                        put(line)
+                        put((line, (time.time_ns(), time.monotonic_ns())))
                 except BaseException as error:
                     put(error)
                 finally:
@@ -1373,12 +1455,14 @@ class LocalFlashExecutor:
             root_exited = None
             while True:
                 check()
+                drain_usb()
                 if operation == 'execute' and not skip_sent and skip_verification and skip_verification():
                     # One monotonic control alongside the private immutable
                     # request; the child checks it only between readback blocks.
                     os.close(os.open(skip_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
                     skip_sent = True
                 if time.monotonic() >= deadline:
+                    record({'event': 'executor-error', 'code': 'host-process-timeout'})
                     raise FlashRunnerError('flashing executor timed out; write outcome may be partial', 504)
                 if process.poll() is not None:
                     if root_exited is None:
@@ -1409,12 +1493,13 @@ class LocalFlashExecutor:
                     continue
                 if isinstance(line, BaseException):
                     raise line
+                line, received = line
                 try:
                     event = _json(line.decode('utf-8'))
                 except (ValueError, UnicodeError):
                     raise FlashRunnerError('flashing executor returned invalid JSON') from None
                 if (not isinstance(event, dict)
-                        or event.get('event') not in ('progress', 'phase', 'result', 'error', 'ddr-training') + AUDIT_EVENTS):
+                        or event.get('event') not in ('progress', 'phase', 'result', 'error', 'ddr-training') + PROTOCOL_EVENTS):
                     raise FlashRunnerError('flashing executor returned an invalid event')
                 if event['event'] == 'ddr-training':
                     # Kept per board; never forwarded to the task event log.
@@ -1549,6 +1634,19 @@ class LocalFlashExecutor:
                         message = '这是 NOR 固件刷机包；当前自动刷机仅支持 GPT 镜像包，尚未支持 NOR 固件刷写。'
                     if diagnostic_id:
                         message += '（诊断 ' + diagnostic_id + '）'
+                    receipt = {'event': 'executor-error'}
+                    if isinstance(code, str) and _IDENTIFIER.fullmatch(code):
+                        receipt['code'] = code
+                    if diagnostic_id:
+                        receipt['diagnostic_id'] = diagnostic_id
+                    if code == 'loader-superspeed-failed':
+                        receipt['boundary'] = 'waiting-for-uboot-usb'
+                    if code == 'loader-fsbl-timeout' and isinstance(diagnostic, str):
+                        if 'RAM FSBL did not reach its download stage' in diagnostic:
+                            receipt['boundary'] = 'waiting-for-fsbl-usb'
+                        elif 'RAM U-Boot did not start after the FSBL loaded it' in diagnostic:
+                            receipt['boundary'] = 'waiting-for-uboot-usb'
+                    record(receipt, received)
                     raise FlashRunnerError(message, outcome=outcome, code=code)
                 if result is not None:
                     raise FlashRunnerError('flashing executor emitted events after its result')
@@ -1565,19 +1663,16 @@ class LocalFlashExecutor:
                         raise FlashRunnerError('flashing executor reported an unsuccessful result', outcome=outcome)
                 else:
                     safe = safe_event(event)
-                    if safe['event'] in AUDIT_EVENTS:
-                        safe['operation'] = operation
-                        if trace_phase:
-                            safe['phase'] = trace_phase
-                    elif safe.get('phase'):
+                    if safe['event'] not in AUDIT_EVENTS and safe.get('phase'):
                         trace_phase = safe['phase']
-                    if on_event:
-                        on_event(safe)
+                    record(safe, received)
             check()
             if process.returncode:
+                record({'event': 'executor-error', 'code': 'host-process-exit', 'exit_status': process.returncode})
                 raise FlashRunnerError('flashing executor exited with status %s; write outcome may be partial' % process.returncode,
                                        outcome=outcome)
             if result is None:
+                record({'event': 'executor-error', 'code': 'host-process-no-result'})
                 raise FlashRunnerError('flashing executor exited without a result')
             if operation == 'execute':
                 if result.get('write_result') != 'completed':
@@ -1588,6 +1683,8 @@ class LocalFlashExecutor:
                     raise FlashRunnerError('flashing executor skipped verification without an operator request', outcome=outcome)
                 if request.get('plan', {}).get('verify') == 'required' and result.get('verify_result') != 'verified' and not skipped:
                     raise FlashRunnerError('required flash verification was not confirmed', outcome=outcome)
+            if operation != 'storage-metadata':
+                record({'event': 'executor-end', 'status': 'completed'})
             return result
         except BaseException as error:
             # Cancellation or a transport exception can race a confirmed final
@@ -1602,6 +1699,8 @@ class LocalFlashExecutor:
                 error.operation = operation
             raise
         finally:
+            if usb_watch is not None:
+                usb_watch.close()
             stopping.set()
             try:
                 if process is not None and not cleanup_attempted:

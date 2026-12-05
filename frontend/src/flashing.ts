@@ -27,7 +27,7 @@ const deckLabFlashing = (function (browser: Window) {
     byId(id: string): HTMLElement;
     fetch: typeof browser.fetch;
     formatBytes(bytes?: number | null): string;
-    copyText(text: string, silent?: boolean): boolean;
+    copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
     clientId?: string;
     canBind?(): boolean;
     bindControl(target: Board): void;

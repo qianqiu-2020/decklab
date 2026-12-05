@@ -242,8 +242,39 @@ class FlashRunnerTests(unittest.TestCase):
         workspace = self.runner._directory(self.runner.root / 'cache' / 'plan-audit-snapshot')
         observed = []
         result = self.runner.snapshot(binding, workspace, on_event=observed.append)
-        self.assertEqual(observed, [dict(event, operation='snapshot-nor') for event in audit])
+        start, *records, end = observed
+        self.assertEqual(start['event'], 'executor-start')
+        self.assertEqual(end['event'], 'executor-end')
+        self.assertRegex(start['executor_sha256'], r'^[0-9a-f]{64}$')
+        for expected, recorded in zip(audit, records, strict=True):
+            self.assertEqual(recorded, dict(expected, operation='snapshot-nor', invocation=start['invocation'],
+                                           received_ms=recorded['received_ms'], elapsed_ms=recorded['elapsed_ms']))
+            self.assertGreaterEqual(recorded['elapsed_ms'], start['elapsed_ms'])
         self.assertEqual(result['write_result'], 'not-started')
+
+    def test_flash_evidence_keeps_usb_stages_and_omits_private_executor_diagnostics(self):
+        from decklab_core.flash_usb_events import receive_usb_event
+
+        packet = (b'ACTION=add\0DEVPATH=/devices/usb2/2-3/2-3.4\0SUBSYSTEM=usb\0DEVTYPE=usb_device\0'
+                  b'PRODUCT=361c/1001/100\0DEVNUM=025\0SERIAL=private-value\0')
+        self.assertIsNone(receive_usb_event(packet, {'2-3.5'}))
+        self.assertIsNone(receive_usb_event(packet.replace(b'usb_device', b'usb_interface'), {'2-3.4'}))
+        self.assertEqual(receive_usb_event(packet, {'2-3.4'}), {'event': 'host-usb', 'status': 'add',
+            'usb_port': '2-3.4', 'usb_address': 25, 'vendor_id': 0x361c, 'product_id': 0x1001})
+
+        error = {'event': 'error', 'code': 'loader-fsbl-timeout',
+                 'message': 'RAM U-Boot did not start after the FSBL loaded it: /private/host-file'}
+        binding = self.binding('print(json.dumps(%r))' % error)
+        observed = []
+        with self.assertRaises(FlashRunnerError):
+            self.runner._run(binding, 'inspect', {'device': {'port_path': [2, 3, 4], 'usb_address': 24,
+                'usb_serial': 'private-serial'}, 'boot_materials': {'fsbl': {'sha256': 'a' * 64,
+                'path': '/private/fsbl'}}}, observed.append)
+        self.assertEqual(observed[0]['usb_port'], '2-3.4')
+        self.assertEqual(observed[0]['fsbl_sha256'], 'a' * 64)
+        self.assertEqual(observed[-1]['boundary'], 'waiting-for-uboot-usb')
+        self.assertRegex(observed[-1]['diagnostic_id'], r'^[0-9a-f]{12}$')
+        self.assertNotIn('private', json.dumps(observed))
 
     def test_execute_passes_snapshot_reference_without_changing_the_fixed_plan(self):
         workspace = self.runner._directory(self.runner.root / 'cache' / 'plan-nor-execute')
@@ -520,7 +551,8 @@ class FlashRunnerTests(unittest.TestCase):
         self.assertEqual(result['write_result'], 'completed')
         if os.name == 'posix':
             self.assertEqual(result['private_mode'], 0o600)
-        self.assertEqual(events, [{'event': 'progress', 'phase': 'write', 'done': 4, 'total': 4}])
+        self.assertEqual([event['event'] for event in events], ['executor-start', 'progress', 'executor-end'])
+        self.assertEqual(events[1], {'event': 'progress', 'phase': 'write', 'done': 4, 'total': 4})
         self.assertEqual(list((self.root / 'workspace' / 'requests').iterdir()), [])
 
     def test_skip_control_preserves_required_plan_and_cleans_private_sidecar(self):

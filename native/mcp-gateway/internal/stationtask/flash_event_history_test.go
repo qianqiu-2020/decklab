@@ -3,9 +3,55 @@
 package stationtask
 
 import (
+	"database/sql"
 	"encoding/json"
 	"testing"
 )
+
+func TestFlashPreviewRetainsExecutorAndHostUSBEvidence(t *testing.T) {
+	ctx := t.Context()
+	db, fixture := flashPrepareFixture(t)
+	if _, err := db.ExecContext(ctx, `INSERT INTO tasks VALUES(?,'flash-preview','web','','running','{}','{}','',1,1,0)`, fixture.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO flash_details VALUES(?,'{}',0)`, fixture.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := boardTransaction(ctx, db, func(tx *sql.Tx) (bool, error) {
+		for _, event := range []string{
+			`{"event":"executor-start","invocation":"preview-1"}`,
+			`{"event":"host-usb","usb_port":"3-4.1","status":"remove"}`,
+			`{"event":"executor-error","boundary":"waiting-for-uboot-usb"}`,
+			`{"event":"phase","phase":"sealing-preview"}`,
+		} {
+			if err := appendFlashPrepareEvent(ctx, tx, fixture.TaskID, json.RawMessage(event), 1); err != nil {
+				return false, err
+			}
+		}
+		for i := 0; i < 260; i++ {
+			if err := appendFlashPrepareEvent(ctx, tx, fixture.TaskID, json.RawMessage(`{"event":"progress"}`), 2); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := int64(0)
+	receipt := ReadReceipt(ctx, db, ReceiptQuery{Actor: "web", TaskID: &fixture.TaskID, FlashEventsAfter: &after})
+	if receipt.Status != 200 || receipt.FlashEvents == nil || len(receipt.FlashEvents.Events) < 3 {
+		t.Fatalf("preview evidence unavailable: %+v", receipt)
+	}
+	for index, expected := range []string{"executor-start", "host-usb", "executor-error"} {
+		var event struct {
+			Kind string `json:"event"`
+		}
+		if err := json.Unmarshal(receipt.FlashEvents.Events[index], &event); err != nil || event.Kind != expected {
+			t.Fatalf("archived receipt %d: %+v, %v", index, event, err)
+		}
+	}
+}
 
 func TestFlashEventHistoryUsesOriginalTaskScopeAndCursor(t *testing.T) {
 	ctx := t.Context()

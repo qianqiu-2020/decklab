@@ -23,6 +23,26 @@ const deckLabFlashViews = (function (global: Window) {
     type?: string;
     done?: number;
     total?: number;
+    received_ms?: number;
+    elapsed_ms?: number;
+    invocation?: string;
+    decklab_version?: string;
+    executor_sha256?: string;
+    usb_port?: string;
+    usb_address?: number;
+    vendor_id?: number;
+    product_id?: number;
+    usb_link_speed?: number;
+    usb_speed_policy?: string;
+    usb_observation?: string;
+    watched_usb_ports?: string[];
+    image_sha256?: string;
+    fsbl_sha256?: string;
+    uboot_sha256?: string;
+    diagnostic_id?: string;
+    boundary?: string;
+    code?: string;
+    exit_status?: number;
   }
   interface EventPage {
     events?: TraceEvent[];
@@ -50,6 +70,7 @@ const deckLabFlashViews = (function (global: Window) {
   interface TaskReport {
     label: string;
     fields: [label: string, value: string][];
+    attachment?: string;
   }
   interface TraceView {
     counts: Partial<Record<Stage, number>>;
@@ -62,7 +83,7 @@ const deckLabFlashViews = (function (global: Window) {
     byId: (id: string) => HTMLElement;
     request: <T>(url: string) => Promise<T>;
     formatBytes: (value: number) => string;
-    copyText?: (value: string, silent?: boolean) => boolean;
+    copyText?: (value: string, silent?: boolean, container?: HTMLElement) => boolean;
     hasLayout: (task: FlashTask) => boolean;
     taskError: (task: FlashTask) => string;
     resumeLayout: (task: FlashTask, current: () => boolean, close: () => void) => Promise<void>;
@@ -70,7 +91,7 @@ const deckLabFlashViews = (function (global: Window) {
   interface HistoryActions {
     close: () => void;
     page: (offset: number) => void;
-    read: (entry: HistoryEntry) => void;
+    read: (entry: HistoryEntry, copyAll?: boolean) => void;
     resume: (entry: HistoryEntry) => void;
   }
   const stages = {loader:'加载临时环境', read:'读取与核对', write:'写入分区', verify:'回读校验', boot:'复位与启动'};
@@ -100,6 +121,41 @@ const deckLabFlashViews = (function (global: Window) {
   }
   function finiteTime(seconds: number | undefined) {
     return seconds && Number.isFinite(Number(seconds)) ? new Date(Number(seconds) * 1000).toLocaleString() : '';
+  }
+
+  function boardSerials(task: FlashTask) {
+    return (task.board_targets || []).map(value => typeof value === 'string' ? value : value.serial).filter(Boolean).join(', ');
+  }
+
+  function attachmentLabel(task: FlashTask) {
+    const target = task.flash_targets?.[0];
+    const generation = task.flash?.target_generation || target?.generation || target?.target_generation;
+    return [boardSerials(task), task.flash?.target_id || target?.target_id, generation].filter(Boolean).join(' · ');
+  }
+
+  function eventTime(event: TraceEvent) {
+    return typeof event.received_ms === 'number' && Math.abs(event.received_ms) <= 8.64e15
+      ? new Date(event.received_ms).toISOString() : '';
+  }
+
+  function evidenceText(event: TraceEvent, usbLabel?: string) {
+    const fields = [eventTime(event), event.invocation, event.operation, event.event];
+    if (event.decklab_version) fields.push('DeckLab ' + event.decklab_version);
+    if (event.usb_port) fields.push('USB ' + event.usb_port + (event.usb_address ? ' @' + event.usb_address : ''));
+    if (event.vendor_id && event.product_id) fields.push(event.vendor_id.toString(16).padStart(4, '0') + ':' + event.product_id.toString(16).padStart(4, '0'));
+    if (event.usb_speed_policy) fields.push(event.usb_speed_policy);
+    if (event.usb_observation) fields.push('host USB: ' + event.usb_observation +
+      (event.watched_usb_ports?.length ? ' (' + event.watched_usb_ports.join(', ') + ')' : ''));
+    if (event.executor_sha256) fields.push('Executor SHA-256 ' + event.executor_sha256);
+    if (event.image_sha256) fields.push(translate('镜像') + ' SHA-256 ' + event.image_sha256);
+    if (event.fsbl_sha256) fields.push('FSBL SHA-256 ' + event.fsbl_sha256);
+    if (event.uboot_sha256) fields.push('U-Boot SHA-256 ' + event.uboot_sha256);
+    if (usbLabel) fields.push(usbLabel);
+    else if (event.usb_link_speed) fields.push('USB speed=' + event.usb_link_speed);
+    fields.push(event.boundary, event.code, event.diagnostic_id, event.status);
+    if (typeof event.exit_status === 'number') fields.push('exit=' + event.exit_status);
+    if (typeof event.elapsed_ms === 'number') fields.push('+' + event.elapsed_ms + ' ms');
+    return fields.filter(Boolean).join(' · ');
   }
 
   function WriteScope({medium, caption, format}: {medium: Medium; caption: string; format: EvidenceOptions['formatBytes']}) {
@@ -183,16 +239,17 @@ const deckLabFlashViews = (function (global: Window) {
     const record = entry.record;
     const title = [finiteTime(record.created), translate(historyKinds[record.kind] || ''),
       translate(entry.awaitingLayout ? '等待确认分区表' : historyStates[record.state] || record.state),
-      (record.board_targets || []).join(', ')].filter(Boolean).join(' · ');
+      boardSerials(record)].filter(Boolean).join(' · ');
     return h('details', {onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => {
-      if (event.currentTarget.open && !entry.loaded && record.kind !== 'flash-preview') actions.read(entry);
+      if (event.currentTarget.open && !entry.loaded) actions.read(entry);
     }},
     h('summary', null, title), h('small', {'data-i18n-ignore':''}, record.id),
     record.error ? h('p', null, entry.problem) : null,
     entry.awaitingLayout ? h('button', {type:'button', disabled:entry.resuming, onClick:() => actions.resume(entry)}, '继续确认分区表') : null,
-    record.kind === 'flash-preview' ? null : h(Fragment, null,
-      h('pre', {'data-i18n-ignore':''}, entry.trace),
-      h('button', {type:'button', hidden:!entry.more, disabled:entry.reading, onClick:() => actions.read(entry)}, '更多命令')));
+    h('pre', {'data-i18n-ignore':''}, entry.trace),
+    h('div', {className:'ft-actions'},
+      h('button', {type:'button', hidden:!entry.more, disabled:entry.reading, onClick:() => actions.read(entry)}, '更多命令'),
+      h('button', {type:'button', disabled:entry.reading, onClick:() => actions.read(entry, true)}, '复制完整协议日志')));
   }
 
   function HistoryDialog({state, actions}: {state: History; actions: HistoryActions}) {
@@ -239,26 +296,33 @@ const deckLabFlashViews = (function (global: Window) {
       }
     }
 
-    async function read(entry: HistoryEntry) {
+    async function read(entry: HistoryEntry, copyAll = false) {
       const generation = version;
       if (!current(generation) || !state.entries.includes(entry) || entry.reading) return;
       entry.reading = true;
       draw();
       try {
-        const result = await options.request<EventPage>(
-          '/api/flash-events?id=' + encodeURIComponent(entry.record.id) + '&after=' + entry.after);
-        if (!current(generation)) return;
-        const lines = (result.events || []).map(event => [
-          event.cursor || event.seq, event.command || event.partition || event.phase || event.event,
-          event.status || event.message, event.total ? event.done + ' / ' + event.total : '',
-        ].filter(Boolean).join(' · '));
-        if (result.truncated_before) lines.unshift(translate('较早的进度事件已超出保留范围。'));
-        entry.trace += (entry.trace && lines.length ? '\n' : '') + lines.join('\n');
+        while (!entry.loaded || entry.more) {
+          const result = await options.request<EventPage>(
+            '/api/flash-events?id=' + encodeURIComponent(entry.record.id) + '&after=' + entry.after);
+          if (!current(generation)) return;
+          const lines = (result.events || []).map(event => [event.cursor || event.seq,
+            event.event?.startsWith('executor-') || event.event === 'usb-link' || event.event === 'host-usb' ? evidenceText(event) : [
+              event.command || event.partition || event.phase || event.event, event.status || event.message,
+              eventTime(event), event.invocation, event.operation, event.total ? event.done + ' / ' + event.total : '',
+            ].filter(Boolean).join(' · '),
+          ].filter(Boolean).join(' · '));
+          if (result.truncated_before) lines.unshift(translate('较早的进度事件已超出保留范围。'));
+          entry.trace += (entry.trace && lines.length ? '\n' : '') + lines.join('\n');
+          entry.loaded = true;
+          entry.more = !!result.has_more && (result.next_after ?? 0) > entry.after;
+          entry.after = result.next_after ?? entry.after;
+          if (!copyAll) break;
+        }
         if (!entry.trace) entry.trace = translate('暂无执行事件');
-        entry.loaded = true;
-        entry.more = !!result.has_more && (result.next_after ?? 0) > entry.after;
-        entry.after = result.next_after ?? entry.after;
-        state.note = '';
+        state.note = copyAll ? (options.copyText?.([
+          translate('任务 ID') + ' ' + entry.record.id, attachmentLabel(entry.record), entry.problem, entry.trace,
+        ].filter(Boolean).join('\n\n'), true, dialog) ? '执行记录已复制' : '复制失败，请手动选中执行记录。') : '';
       } catch (error) {
         if (current(generation)) { state.note = errorText(error); entry.more = true; }
       } finally {
@@ -298,21 +362,21 @@ const deckLabFlashViews = (function (global: Window) {
     const record = options.byId('fl-task-details');
     const report: TaskReport = {label:'', fields:[]};
     let trace = emptyTrace();
-    let pending: KeyCommand | null = null;
+    let pending: (KeyCommand & {received: string; last: string; invocation?: string}) | null = null;
     let lines: string[] = [];
 
     function draw() { render(h(TaskRecord, {report, trace, copy}), record); }
     function copy() {
       if (!trace.raw) return;
-      trace.note = options.copyText?.(report.label + '\n\n' + trace.raw, true)
+      trace.note = options.copyText?.([report.label, report.attachment, trace.raw].filter(Boolean).join('\n\n'), true, record)
         ? '执行记录已复制' : '复制失败，请手动选中执行记录。';
       draw();
     }
 
     function command(event: TraceEvent) {
       const label = 'Fastboot ' + (event.command || translate('命令参数已隐藏'));
-      if (event.status === 'issuing' || !pending || label !== pending.command) {
-        pending = {command:label, line:lines.length, replies:[]};
+      if (event.status === 'issuing' || !pending || label !== pending.command || event.invocation !== pending.invocation) {
+        pending = {command:label, line:lines.length, replies:[], received:eventTime(event), last:'', invocation:event.invocation};
         const stage = commandStage(event);
         trace.counts[stage] = (trace.counts[stage] || 0) + 1;
         trace.commandCount++;
@@ -321,7 +385,9 @@ const deckLabFlashViews = (function (global: Window) {
       }
       if (event.status && event.status !== 'issuing')
         pending.replies.push(commandErrors[event.status] ? translate(commandErrors[event.status]) : event.status);
-      lines[pending.line] = label + ' · ' + (pending.replies.join(' → ') || translate('发送中'));
+      if (event.status && event.status !== 'issuing') pending.last = eventTime(event);
+      const time = [pending.received, pending.last !== pending.received ? pending.last : ''].filter(Boolean).join(' → ');
+      lines[pending.line] = [label, pending.replies.join(' → ') || translate('发送中'), pending.invocation, time].filter(Boolean).join(' · ');
     }
 
     function append(event: TraceEvent, usbLabel?: string) {
@@ -336,7 +402,9 @@ const deckLabFlashViews = (function (global: Window) {
         }
         case 'firmware-skipped': lines.push([translate('包内 NOR 固件已跳过'), event.partition].join(' · ')); return;
         case 'usb-link':
-          if (usbLabel) { lines.push([translate('刷机环境 USB 连接'), usbLabel].join(' · ')); return; }
+          lines.push([translate('刷机环境 USB 连接'), evidenceText(event, usbLabel)].join(' · ')); return;
+        case 'executor-start': case 'executor-end': case 'executor-error': case 'host-usb':
+          lines.push(evidenceText(event)); return;
       }
       lines.push([event.phase || event.event || event.type, event.message,
         event.done === undefined ? '' : event.total ? event.done + ' / ' + event.total : event.done]
@@ -346,6 +414,7 @@ const deckLabFlashViews = (function (global: Window) {
     function showTask(task: FlashTask, waitingLayout: boolean, waiting: boolean) {
       report.label = [translate(waitingLayout ? '等待确认分区表' : waiting ? '等待确认' : runningStates[task.state] || task.state),
         finiteTime(task.started || task.created), translate('任务 ID') + ' ' + task.id].filter(Boolean).join(' · ');
+      report.attachment = attachmentLabel(task);
       const result = task.result || {}, details = task.flash || {};
       report.fields = (result.verification_scope || details.verification_scope) === 'payloads-and-outside-selected-partitions'
         ? [['校验范围', '写入文件与所选分区之外的全部内容'], ['回读 / 比较',
@@ -361,7 +430,7 @@ const deckLabFlashViews = (function (global: Window) {
     return {
       append, showTask,
       showLabel(label: string) { report.label = label; draw(); },
-      clearTask() { report.label = ''; report.fields = []; render(null, results); draw(); },
+      clearTask() { report.label = ''; report.attachment = ''; report.fields = []; render(null, results); draw(); },
       startPage(truncated: boolean) {
         if (truncated) lines.push(translate('较早的进度事件已超出保留范围。'));
         trace.note = '';

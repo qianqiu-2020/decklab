@@ -4659,6 +4659,31 @@ test('flash history shows a disconnected target and its recorded commands withou
   assert.equal(h.requests.some(r => /flash-capabilities|task-start|flash-plan/.test(r.url)),false);
 });
 
+test('flash history copies all evidence pages for a failed preview', async () => {
+  let copied = '';
+  const h = harness(null, {copyText(value) { copied = value; return true; }});
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:[{id:'preview-failed',kind:'flash-preview',
+    state:'failed', created:1, error:'USB timeout', board_targets:[{serial:'FIXTURE-K3'}],
+    flash_targets:[{target_id:'fixture-target',generation:'fixture-generation'}]}]});
+  await drain();
+  const row = h.get('fl-history-list').children[0];
+  row.open = true; row.emit('toggle');
+  h.take('/api/flash-events?id=preview-failed&after=0').resolve({events:[{cursor:1,event:'executor-start',
+    operation:'prepare',invocation:'same-invocation', received_ms:1796400000000, usb_port:'2-3.4', usb_address:9}],
+    next_after:1, has_more:true});
+  await drain();
+  const actions = row.children.at(-1);
+  actions.children.at(-1).click();
+  h.take('/api/flash-events?id=preview-failed&after=1').resolve({events:[{cursor:2,event:'host-usb',
+    invocation:'same-invocation',usb_port:'2-3.4',usb_address:9,status:'remove'},{cursor:3,event:'executor-error',
+    invocation:'same-invocation',boundary:'waiting-for-uboot-usb',diagnostic_id:'012345abcdef'}],next_after:3});
+  await drain();
+  assert.match(copied,/任务 ID preview-failed\n\nFIXTURE-K3 · fixture-target · fixture-generation\n\nUSB timeout[\s\S]*executor-start · USB 2-3\.4 @9/);
+  assert.match(copied,/host-usb · USB 2-3\.4 @9 · remove/);
+  assert.match(copied,/executor-error · waiting-for-uboot-usb · 012345abcdef/);
+});
+
 test('flash history pagination drops late old command replies', async () => {
   const h = harness();
   const task = {kind:'flash', state:'completed', created:1};

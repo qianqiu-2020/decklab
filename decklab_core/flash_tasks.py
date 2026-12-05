@@ -1375,7 +1375,7 @@ class FlashActions:
                 result, details = receipt['flash_events'], receipt['task']['flash']
             else:
                 task = self.manager.tasks.store.get(task_id)
-                if (task['kind'] not in ('flash', 'flash-inspect', 'ram-boot') or actor != 'web' and task['actor'] != actor
+                if (task['kind'] not in ('flash', 'flash-inspect', 'flash-preview', 'ram-boot') or actor != 'web' and task['actor'] != actor
                         or serial is not None and not self.manager.tasks.store.visible_serial(task, serial)
                         or target_id is not None and not any(value['target_id'] == target_id
                                                             for value in task.get('flash_targets', []))
