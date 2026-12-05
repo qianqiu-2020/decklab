@@ -107,6 +107,44 @@ def check_web_component():
     assert config.read_bytes() == saved and marker.read_text() == 'preserve runtime across service upgrades'
     print('PASS: installed updater switched and rolled back Web runtime without restarting the collector or Agent', flush=True)
 
+def check_image_workspace():
+    import secrets
+    import tempfile
+    from installed_image_workspace_check import check
+
+    unit = pathlib.Path('/run/systemd/system/decklab.service.d/90-installed-image-check.conf')
+    ca = base / 'web-tls/issuer.pem'
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='decklab-install-check-', dir='/run') as temporary:
+        directory = pathlib.Path(temporary)
+        token = secrets.token_urlsafe(32)
+        environment = directory / 'web.env'
+        environment.touch(mode=0o600)
+        environment.write_text(f'DECKLAB_AUTH_TOKEN={token}\nDECKLAB_BIND=127.0.0.1\nDECKLAB_HTTPS_PORT=8443\n')
+        source = directory / 'images'
+        directory.chmod(0o755)
+        source.mkdir(mode=0o755)
+        with unit.open('x') as config_override:
+            config_override.write(f'[Service]\nEnvironmentFile={environment}\n')
+        try:
+            command('systemctl', 'daemon-reload')
+            command('systemctl', 'restart', 'decklab.service')
+            until = time.monotonic() + 30
+            while time.monotonic() < until:
+                with subprocess.Popen(['ss', '-Hltn', 'sport', '=', ':8443'], stdout=subprocess.PIPE) as listener:
+                    if listener.communicate()[0] and ca.is_file():
+                        break
+                time.sleep(.1)
+            else:
+                raise AssertionError('installed HTTPS listener did not start')
+            certificate = ca.read_text().split('-----END CERTIFICATE-----', 1)[0] + '-----END CERTIFICATE-----\n'
+            check('https://127.0.0.1:8443', token, certificate, source)
+        finally:
+            unit.unlink()
+            command('systemctl', 'daemon-reload')
+            command('systemctl', 'restart', 'decklab.service')
+    assert ready() == first
+
 subprocess.run(['apt-get', 'update', '-qq'], check=True)
 previous = pathlib.Path('/tmp/decklab-previous.deb').is_file()
 initial = '/tmp/decklab-previous.deb' if previous else '/tmp/decklab.deb'
@@ -168,6 +206,8 @@ if previous:
 agent_ready()
 subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:8898'],
                check=True, timeout=30)
+if pathlib.Path('/tmp/installed_image_workspace_check.py').is_file():
+    check_image_workspace()
 account = pwd.getpwnam('decklab')
 control_pid = command('systemctl', 'show', '-p', 'MainPID', '--value', 'decklab.service').strip()
 assert pathlib.Path('/proc/' + control_pid).stat().st_uid == account.pw_uid
@@ -271,6 +311,7 @@ def main():
     parser.add_argument('--wrong-edition', type=Path, help='alternate-channel package to reject before that upgrade')
     parser.add_argument('--web-archive', type=Path, help='Web component bound to the package under test')
     parser.add_argument('--web-metadata', type=Path, help='reviewed metadata for --web-archive')
+    parser.add_argument('--image-workspace', action='store_true', help='exercise local image import via installed HTTPS MCP and Web')
     args = parser.parse_args()
     if bool(args.web_archive) != bool(args.web_metadata):
         parser.error('--web-archive and --web-metadata must be provided together')
@@ -347,6 +388,9 @@ def main():
                           'installed_ssh_credentials_check.py')]
                 if args.upgrade_from:
                     files.append((args.upgrade_from.resolve(), 'decklab-previous.deb'))
+                if args.image_workspace:
+                    files.append((Path(__file__).with_name('installed_image_workspace_check.py'),
+                                  'installed_image_workspace_check.py'))
                 if args.wrong_edition:
                     files.append((args.wrong_edition.resolve(), 'decklab-other-edition.deb'))
                 if args.web_archive:

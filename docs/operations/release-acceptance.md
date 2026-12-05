@@ -15,6 +15,8 @@
 
 安装包和接口的独立验收使用模拟设备。下面的发版回归使用专用实板工位。两类验收均需通过。模拟回归见[开发流程](../../CONTRIBUTING.md)。
 
+Ubuntu 虚拟机验收可为 `tools/test_deb_vm.py` 加上 `--image-workspace`。用候选包和经过摘要核对的云镜像运行。断网后，已安装的网页及 HTTPS MCP 应能共用主访问授权和镜像导入任务，普通分享令牌看不到控制机目录工具。验收记录保留候选包与云镜像摘要。
+
 ## Windows 跨版本 Web 预检
 
 在候选提交手动运行 GitHub Actions 的 `Windows packages`。填写上一同渠道正式版的 `web_base_version`、安装包 SHA-256 和安装档位。Web 服务代码也有变动时勾选 `web_include_runtime`。该任务会校验并临时安装原版安装包，用其中的资产校验器预检候选 Web 压缩包，并在 `decklab-windows-web-earlier-station` 中保存压缩包、兼容信息和 `predecessor-staging.json`。上一版须已支持独立 Web 更新。
