@@ -13,15 +13,14 @@ import time
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.parse import quote
 
+from .desktop_actions import PUBLIC_INPUT_FIELDS
 from .profiles import _unique_object
 from .results import response
 from .tasks import TaskError
 from .transactions import TransactionError, transactions_for
 
 MAX_IMAGE = 8 * 1024 ** 2
-INPUT_FIELDS = {'click': {'x', 'y', 'button'}, 'scroll': {'x', 'y', 'steps'},
-                'drag': {'x', 'y', 'end_x', 'end_y', 'button'},
-                'key': {'keys'}, 'text': {'text'}, 'secret': {'text'}}
+INPUT_FIELDS = {**PUBLIC_INPUT_FIELDS, 'secret': {'text'}}
 
 
 class DesktopBook:

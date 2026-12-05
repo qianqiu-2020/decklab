@@ -13,7 +13,8 @@ import threading
 import time
 import uuid
 
-from .device_agent import (DEFAULT_MODEL, AgentError, BoardTools, DESKTOP_INPUTS, DesktopTurn, check_visual_model,
+from .agent_tool_catalog import DESKTOP_INPUTS
+from .device_agent import (DEFAULT_MODEL, AgentError, BoardTools, DesktopTurn, check_visual_model,
                            checked_input_limits, model_request, model_settings, read_json, run, runtime_state)
 from .device_agent_chats import ChatError, chat_store, checked_id
 from .visual_fixtures import ACCOUNT, BOOT_ID, DIGEST, NAMES, FixtureBoard, FixtureOutcomeUnknown, prepare_samples

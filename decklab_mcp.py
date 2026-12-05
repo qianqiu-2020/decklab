@@ -18,6 +18,7 @@ from pathlib import Path
 import time
 
 from decklabctl import Client, ClientError, DEFAULT_URL, execute, environment_setting, validate_request_id
+from decklab_core.desktop_actions import PUBLIC_INPUT_FIELDS
 
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
@@ -349,7 +350,7 @@ class Adapter:
         return self.client(token).request('/api/visual-case-definition', payload={
             'action': 'draft', 'description': description, 'current': current or {}})
 
-    def save_visual_case(self, title, steps, assertion, case_id=None, version=None, token=None):
+    def save_visual_case(self, title, steps, assertion, case_id=None, version=None, token=None, input_limits=None):
         if case_id is not None and (not case_id or type(version) is not int or version < 1):
             raise ClientError('Provide the custom case ID and its current version when updating')
         if case_id is None and version is not None:
@@ -357,6 +358,8 @@ class Adapter:
         payload = {'action': 'save', 'title': title, 'steps': steps, 'assertion': assertion}
         if case_id is not None:
             payload.update(case_id=case_id, version=version)
+        if input_limits is not None:
+            payload['input_limits'] = input_limits
         return self.client(token).request('/api/visual-case-definition', payload=payload)
 
     def visual_case_replay(self, run_id, case_id, frame_id=None, token=None):
@@ -960,10 +963,9 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                       screenshot: bool = True, execution_lease: dict[str, Any] | None = None,
                       end_x: int | None = None, end_y: int | None = None) -> list:
         """Use screenshot pixel coordinates. Click a point, drag from (x,y) to (end_x,end_y), scroll (positive steps down), press named keys together, or type text. For GNOME applications use keys ["Super_L","a"]. Requires authorization and a frame_id from capture_desktop. Reuse request_id after a lost response and poll the original task. The returned screenshot lets you check the effect."""
-        parameters = ({'x': x, 'y': y, 'button': button} if action == 'click' else
-            {'x': x, 'y': y, 'end_x': end_x, 'end_y': end_y, 'button': button} if action == 'drag' else
-            {'x': x, 'y': y, 'steps': steps} if action == 'scroll' else
-            {'keys': keys or []} if action == 'key' else {'text': text})
+        values = {'x': x, 'y': y, 'button': button, 'end_x': end_x, 'end_y': end_y,
+                  'steps': steps, 'keys': keys or [], 'text': text}
+        parameters = {field: values[field] for field in PUBLIC_INPUT_FIELDS[action]}
         return image_result(call(ctx, adapter.desktop_input, device=device, sid=sid,
             frame_id=frame_id, request_id=request_id, action=action, parameters=parameters,
             screenshot=screenshot, execution_lease=execution_lease))
@@ -1317,10 +1319,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=write, structured_output=True)
     def save_visual_case(title: str, steps: str, assertion: str, ctx: Context,
-                         case_id: str | None = None, version: int | None = None) -> dict[str, Any]:
-        """Owner only. Save a reviewed custom graphical case. Omit case_id and version to create, or use both from the catalogue to update. A stale version is rejected. Saving does not run the case."""
+                         case_id: str | None = None, version: int | None = None,
+                         input_limits: dict[str, int] | None = None) -> dict[str, Any]:
+        """Owner only. Save a reviewed custom graphical case. Omit case_id and version to create, or use both from the catalogue to update. A stale version is rejected. Set input_limits to restrict the selected input tools and their maximum counts. Omitting it preserves any saved limits. Saving does not run the case."""
         return owner_call(ctx, adapter.save_visual_case, title=title, steps=steps, assertion=assertion,
-                    case_id=case_id, version=version)
+                    case_id=case_id, version=version, input_limits=input_limits)
 
     @server.tool(annotations=staging, structured_output=True)
     def inspect_flash_disks(target: FlashTarget, binding_revision: int, request_id: str,

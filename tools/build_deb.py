@@ -33,7 +33,7 @@ TITANX_UNITS = ('decklab-titanx.service', 'decklab-titanx-prepare.service',
                 'decklab-titanx-boards.path', 'decklab-titanx-boards.service')
 
 
-WEB_AGENT_MODULES = frozenset({'device_agent.py', 'device_agent_chats.py', 'visual_suites.py',
+WEB_AGENT_MODULES = frozenset({'agent_tool_catalog.py', 'device_agent.py', 'device_agent_chats.py', 'visual_suites.py',
                                'visual_login.py', 'visual_fixtures.py', 'visual_frames.py'})
 NODE_TERMINAL_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
 NATIVE_COLLECTOR_PACKAGES = (
@@ -43,7 +43,8 @@ NATIVE_COLLECTOR_PACKAGES = (
 
 
 def agent_build_id(docker_group, root=ROOT):
-    modules = WEB_AGENT_MODULES | {'agent_grants.py', 'control_server.py', 'httpd.py', 'hermes_component.py'}
+    modules = WEB_AGENT_MODULES | {'agent_grants.py', 'control_server.py', 'desktop_actions.py',
+                                  'httpd.py', 'hermes_component.py'}
     sources = [root / 'decklab_core' / name for name in modules]
     sources.extend(root / name for name in ('decklabctl.py', 'packaging/decklab-agent-runner.service',
                                             'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py'))

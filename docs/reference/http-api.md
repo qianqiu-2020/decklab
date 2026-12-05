@@ -973,6 +973,7 @@ is private Web access. `action=draft` accepts `description` and optional current
 reviewed fields and can set `input_limits` using the same limits as an ad-hoc
 interactive run. A registered interactive case can declare these limits in
 `visual-cases.json`. Its limits must cover any declared `required_inputs`.
+The owner-only Streamable HTTP tool `save_visual_case` accepts the same limits.
 Include `case_id` and `version` to update a custom case. Custom cases
 run by exact ID and do not alter the bundled release groups.
 `POST /api/visual-case-run` starts a background run under a board occupation.

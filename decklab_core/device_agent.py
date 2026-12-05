@@ -23,6 +23,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from .agent_tool_catalog import DESKTOP_INPUTS, tool_catalog
 from .hermes_component import docker_command, docker_runtime_state, image_inputs
 from .station_defaults import model_url
 
@@ -38,8 +39,6 @@ GUI_SESSION_GUIDANCE = (
     'Use Super_L+a when the test asks for the application grid. Avoid guessing top-bar icon functions.'
 )
 DESKTOP_MODES = ('none', 'observe', 'interact')
-DESKTOP_INPUTS = {'click_desktop': 'click', 'press_desktop_key': 'key',
-                  'drag_desktop': 'drag', 'scroll_desktop': 'scroll', 'type_desktop_text': 'text'}
 COMMAND_CHANNELS = ('ssh', 'adb', 'serial')
 COMMAND_FINISHED = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 TERMINAL_HANDOFF_WAIT = 10
@@ -1089,6 +1088,8 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
             message += '\n\n' + GUI_SESSION_GUIDANCE
     try:
         input_limits = tools.desktop.remaining_inputs if tools.desktop else None
+        catalogue = tool_catalog(mode, bool(assertion), bool(tools.visual_library),
+                                 bool(tools.command_serial), bool(tools.terminal_serial), input_limits)
         # The base image declares /opt/data as a volume. This worker stores its
         # temporary session in /tmp, so keep /opt/data off disk as well.
         process = subprocess.Popen([docker, 'run', '--rm', '--pull=never', '--name', name, '-i',
@@ -1108,11 +1109,8 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
 
         send({'message': message, 'model': model, 'deepseek': urlsplit(endpoint).hostname == 'api.deepseek.com',
               'history': history or [],
-              'desktop': mode, 'assertion': assertion, 'steps': steps,
-              'input_limits': input_limits,
-              'visual_library': bool(tools.visual_library) and not assertion,
-              'board_commands': bool(tools.command_serial) and not assertion,
-              'observe_terminal': bool(tools.terminal_serial) and not assertion})
+              'assertion': assertion, 'steps': steps, 'tools': catalogue,
+              'input_tools': sorted(DESKTOP_INPUTS.keys() & catalogue.keys())})
         if on_event and input_limits is not None:
             on_event({'phase': 'tool-end', 'tool': 'visual_input_limits', 'step': 'input-limits',
                       'ok': True, 'input_limits': dict(input_limits)})
@@ -1162,8 +1160,8 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
                 arguments = item.get('arguments', {})
                 if not isinstance(tool, str) or not isinstance(arguments, dict):
                     break
-                if assertion and tool != 'capture_desktop' and tool not in DESKTOP_INPUTS:
-                    raise AgentError('图形用例执行器只能使用本用例的桌面工具')
+                if tool not in catalogue or tool == 'report_test_result':
+                    raise AgentError('图形用例执行器只能使用本用例的桌面工具' if assertion else '未授权的板卡工具')
                 reason = arguments.pop('reason', None)
                 decision = ' '.join(reason.split()) if isinstance(reason, str) else ''
                 if tool == 'type_desktop_text' and isinstance(arguments.get('text'), str):

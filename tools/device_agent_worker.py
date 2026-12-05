@@ -13,16 +13,6 @@ from threading import Lock, Thread
 MAX_MESSAGE = 16 * 1024 * 1024
 WIRE = sys.stdout
 WIRE_LOCK = Lock()
-EMPTY = {'type': 'object', 'properties': {}, 'additionalProperties': False}
-FRAME_ID = {'type': 'string', 'minLength': 1, 'maxLength': 200}
-COORDINATE = {'type': 'integer', 'minimum': 0, 'maximum': 8191}
-INPUT_TOOLS = frozenset(('click_desktop', 'press_desktop_key', 'drag_desktop',
-                         'scroll_desktop', 'type_desktop_text'))
-SCREEN_TOOLS = INPUT_TOOLS | {'capture_desktop'}
-
-
-def schema(**fields):
-    return {'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}
 
 
 def emit(kind, **values):
@@ -54,84 +44,11 @@ def final_verdict(result):
         return {}
 
 
-def tool_catalog(mode, test, visual_library=False, board_commands=False, observe_terminal=False, input_limits=None):
-    tools = {} if test else {
-        'list_devices': ('List device availability in this DeckLab instance.', EMPTY),
-        'get_device_status': ('Read cached identity, OS and capture status for the selected board.', EMPTY),
-        'read_serial': ('Read recent serial output explicitly shared for this turn.', EMPTY),
-    }
-    if mode != 'none':
-        tools['capture_desktop'] = ('Read the selected board screenshot and its original pixel dimensions.', EMPTY)
-    if mode == 'interact':
-        tools['click_desktop'] = ('Click one pixel position in the latest screenshot.',
-                                  schema(frame_id=FRAME_ID, x=COORDINATE, y=COORDINATE))
-        tools['press_desktop_key'] = ('Send a key combination based on the latest screenshot. Use separate key names, '
-                                       'for example ["Control_L", "a"], or ["Escape"] for one key.',
-                                       schema(frame_id=FRAME_ID, keys={'type': 'array', 'minItems': 1,
-                                           'maxItems': 4, 'items': {'type': 'string', 'maxLength': 40}}))
-        tools['drag_desktop'] = ('Drag the primary mouse button between two points in the latest screenshot.',
-                                 schema(frame_id=FRAME_ID, x=COORDINATE, y=COORDINATE,
-                                        end_x=COORDINATE, end_y=COORDINATE))
-        tools['scroll_desktop'] = ('Scroll at the given point, positive down and negative up.',
-                                    schema(frame_id=FRAME_ID, x=COORDINATE, y=COORDINATE,
-                                           steps={'type': 'integer', 'minimum': -20, 'maximum': 20}))
-        tools['type_desktop_text'] = ('Type short non-secret test text into the focused GUI field. Never use credentials.',
-                                       schema(frame_id=FRAME_ID, text={'type': 'string', 'minLength': 1,
-                                                                      'maxLength': 256}))
-        if input_limits is not None:
-            for name in INPUT_TOOLS:
-                if name not in input_limits:
-                    del tools[name]
-                else:
-                    description, params = tools[name]
-                    tools[name] = (f'{description} This test may call this input at most {input_limits[name]} times.',
-                                   params)
-    if test:
-        tools['report_test_result'] = ('Report a verdict after verifying a final screenshot.', schema(
-            verdict={'enum': ['PASS', 'FAIL', 'INCONCLUSIVE']},
-            reason={'type': 'string', 'minLength': 1, 'maxLength': 600}))
-    if board_commands and not test:
-        arguments = schema(command={'type': 'string', 'minLength': 1, 'maxLength': 2048})
-        arguments['properties']['channel'] = {'enum': ['auto', 'ssh', 'adb', 'serial'],
-            'description': 'Default auto tries SSH, ADB, then serial. Use a specific channel when requested.'}
-        tools['run_board_command'] = (
-            'Run a POSIX shell command on the selected board through DeckLab. Use only for the current user request. '
-            'Returns the channel, exit code, output and the terminal session or task ID. Never use credentials in commands. '
-            'If results are unconfirmed, report the original session or task and do not resend.', arguments)
-        tools['manage_terminal_input'] = (
-            'Claim input for the selected serial, ADB or SSH terminal only when a command is essential to the current '
-            'user request, or release your claim to return control. For a claim, explain what requires taking over.',
-            schema(session_id={'type': 'string', 'maxLength': 40}, action={'enum': ['claim', 'release']}))
-    if observe_terminal and not test:
-        tools['read_shared_terminal'] = (
-            'Read the last output and controller of a live serial, ADB or SSH session on the selected board. '
-            'Use this for human-led debugging. When several sessions match, choose one before reading.',
-            {'type': 'object', 'additionalProperties': False, 'properties': {
-                'session_id': {'type': 'string', 'maxLength': 40},
-                'channel': {'enum': ['serial', 'adb', 'ssh']}}})
-    if visual_library and not test:
-        tools['list_visual_cases'] = ('Read the registered graphical cases and exact catalogue revision.', EMPTY)
-        tools['start_visual_case_run'] = ('Start an explicitly requested registered graphical case or stage. '
-                                          'Use the exact catalogue revision. An empty case_id runs the stage. '
-                                          'Use post-setup with an empty case_id for login and desktop together.',
-                                          schema(revision={'type': 'string', 'maxLength': 64},
-                                                 stage={'enum': ['setup', 'desktop', 'login', 'post-setup']},
-                                                 case_id={'type': 'string', 'maxLength': 40}))
-        tools['get_visual_case_run'] = ('Read the original graphical run using its returned ID.',
-                                       schema(run_id={'type': 'string', 'maxLength': 32}))
-    for name, (description, params) in tools.items():
-        if name != 'report_test_result':
-            tools[name] = (description, {**params, 'properties': {**params['properties'], 'reason': {
-                'type': 'string', 'maxLength': 200, 'description': 'Brief user-facing purpose of this step.'}}})
-    return tools
-
-
 class Broker:
     def __init__(self, setup):
         self.setup = setup
-        self.tools = tool_catalog(setup['desktop'], bool(setup['assertion']), setup.get('visual_library', False),
-                                  setup.get('board_commands', False), setup.get('observe_terminal', False),
-                                  setup.get('input_limits'))
+        self.tools = setup['tools']
+        self.inputs = frozenset(setup['input_tools'])
         self.capture = None
         self.verdict = {}
         self.steps = setup.get('steps', 6)
@@ -150,11 +67,11 @@ class Broker:
                 return {'error': 'A valid verdict and reason are required.'}
             self.verdict = verdict
             return {'recorded': True}
-        if name in SCREEN_TOOLS:
+        if name == 'capture_desktop' or name in self.inputs:
             self.capture = None
             self.verdict = {}
         result = ask('tool', name=name, arguments=args,
-                     observe_after_input=bool(self.setup['assertion']) and name in INPUT_TOOLS)
+                     observe_after_input=bool(self.setup['assertion']) and name in self.inputs)
         observation = result if name == 'capture_desktop' else result.get('observation')
         if isinstance(observation, dict):
             image = observation.pop('image', None)
@@ -267,7 +184,7 @@ def run(setup, home):
                     'Report INCONCLUSIVE if evidence is missing. If you finish without calling report_test_result, '
                     'your entire final reply must be one JSON object with the same verdict and reason fields, '
                     'without Markdown or other text.')
-        elif setup.get('visual_library'):
+        elif 'start_visual_case_run' in broker.tools:
             role = ('You are the DeckLab device assistant. Dispatch a registered test only at the user’s explicit '
                     'request. Return its run ID and status immediately. The platform executes the test in the background.')
         else:

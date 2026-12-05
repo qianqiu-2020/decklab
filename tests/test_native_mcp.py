@@ -25,6 +25,38 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
+    def test_mcp_owner_can_save_input_limits_for_a_custom_graphical_case(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        registry = ToolRegistry(adapter)
+        arguments = {'title': 'Menu', 'steps': 'Click once', 'assertion': 'Menu visible',
+                     'case_id': 'CASE-FIXTURE', 'version': 2, 'input_limits': {'click_desktop': 1}}
+        with mock.patch.object(adapter, 'client') as client:
+            with self.assertRaises(mcp.ClientError):
+                registry.call('save_visual_case', arguments, 'Bearer fixture-owner', owner=False)
+            client.assert_not_called()
+            client.return_value.request.return_value = {'ok': True}
+            registry.call('save_visual_case', arguments, 'Bearer fixture-owner', owner=True)
+            client.return_value.request.assert_called_once_with('/api/visual-case-definition',
+                                                                 payload={'action': 'save', **arguments})
+
+    def test_remote_desktop_tools_forward_only_fields_for_the_selected_action(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        registry = ToolRegistry(adapter)
+        token = 'decklab-ag-' + 'a' * 24
+        arguments = {'device': 'fixture', 'sid': 'session', 'frame_id': 'frame', 'request_id': 'request',
+                     'x': 3, 'y': 5, 'end_x': 8, 'end_y': 13, 'button': 'right',
+                     'steps': -3, 'keys': ['Escape'], 'text': 'example'}
+        expected = {'click': {'x': 3, 'y': 5, 'button': 'right'},
+                    'drag': {'x': 3, 'y': 5, 'end_x': 8, 'end_y': 13, 'button': 'right'},
+                    'scroll': {'x': 3, 'y': 5, 'steps': -3},
+                    'key': {'keys': ['Escape']}, 'text': {'text': 'example'}}
+        for action, fields in expected.items():
+            with self.subTest(action=action), mock.patch.object(adapter, 'desktop_input',
+                                                                return_value={'task': {}}) as submit:
+                registry.call('desktop_input', {**arguments, 'action': action}, 'Bearer ' + token, owner=False)
+                submit.assert_called_once_with(device='fixture', sid='session', frame_id='frame', request_id='request',
+                                               action=action, parameters=fields, screenshot=True, token=token)
+
     def test_shared_tools_authorization_and_image_results(self):
         adapter = mcp.Adapter(mcp.Settings())
         registry = ToolRegistry(adapter)

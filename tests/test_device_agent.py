@@ -11,10 +11,15 @@ import unittest
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError, URLError
 
+from decklab_core.agent_tool_catalog import DESKTOP_INPUTS, tool_catalog
+from decklab_core.desktop_actions import PUBLIC_INPUT_FIELDS
 from decklab_core.device_agent import (AgentError, BoardTools, DesktopTurn, check_visual_model,
                                       configuration, model_request, read_model_stream, run, visual_verdict,
                                       with_terminal_handoff_guidance)
-from tools.device_agent_worker import Broker, SCREEN_TOOLS, final_verdict, serve_broker, tool_catalog
+from tools.device_agent_worker import Broker, final_verdict, serve_broker
+
+
+SCREEN_TOOLS = DESKTOP_INPUTS.keys() | {'capture_desktop'}
 
 
 class ModelRequestTests(unittest.TestCase):
@@ -186,7 +191,8 @@ class SandboxTests(unittest.TestCase):
                     archive.assert_called_once_with(before, 'before-image')
 
     def test_worker_offers_the_post_input_frame_to_the_model_without_embedded_tool_data(self):
-        setup = {'desktop': 'interact', 'assertion': 'Application appears', 'model': 'fixture', 'deepseek': False}
+        setup = {'assertion': 'Application appears', 'model': 'fixture', 'deepseek': False,
+                 'tools': tool_catalog('interact', True), 'input_tools': list(DESKTOP_INPUTS)}
         reply = {'outcome': 'acknowledged', 'observation': {'frame': {'id': 'after'}, 'image': 'fixture-image'}}
         worker = Broker(setup)
         with patch('tools.device_agent_worker.ask', return_value=reply) as wire:
@@ -309,8 +315,9 @@ class SandboxTests(unittest.TestCase):
     def test_graphical_turn_http_client_receives_frame_and_cannot_dispatch(self):
         from mcp import Client
         from mcp.client.streamable_http import streamable_http_client
-        setup = {'desktop': 'interact', 'assertion': 'Window visible', 'model': 'fixture', 'deepseek': False,
-                 'visual_library': True, 'board_commands': True}
+        setup = {'assertion': 'Window visible', 'model': 'fixture', 'deepseek': False,
+                 'tools': tool_catalog('interact', True, visual_library=True, board_commands=True),
+                 'input_tools': list(DESKTOP_INPUTS)}
         worker = Broker(setup)
         frame = {'frame': {'id': 'source', 'width': 1280, 'height': 800}, 'image': 'fixture-pixels'}
 
@@ -357,8 +364,11 @@ class SandboxTests(unittest.TestCase):
         self.assertNotIn('fixture-image-bytes', json.dumps(events))
 
     def test_case_worker_has_only_desktop_tools_and_cannot_dispatch(self):
-        self.assertEqual(set(tool_catalog('interact', True, visual_library=True)),
-                         SCREEN_TOOLS | {'report_test_result'})
+        graphical = tool_catalog('interact', True, visual_library=True)
+        self.assertEqual(set(graphical), SCREEN_TOOLS | {'report_test_result'})
+        for name, action in DESKTOP_INPUTS.items():
+            self.assertEqual(set(graphical[name][1]['required']),
+                             PUBLIC_INPUT_FIELDS[action] - {'button'} | {'frame_id'})
         self.assertEqual(set(tool_catalog('observe', True)), {'capture_desktop', 'report_test_result'})
         self.assertNotIn('run_board_command', tool_catalog('interact', True, board_commands=True))
         self.assertNotIn('run_board_command', tool_catalog('none', False))
@@ -402,7 +412,10 @@ class SandboxTests(unittest.TestCase):
         with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
              patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
             run(config, 'Inspect fixture desktop', tools, 'The application is visible', on_event=events.append)
-        self.assertEqual(json.loads(process.stdin.write.call_args_list[0].args[0])['input_limits'], limits)
+        setup = json.loads(process.stdin.write.call_args_list[0].args[0])
+        self.assertEqual(set(setup['tools']), {'click_desktop', 'capture_desktop', 'report_test_result'})
+        self.assertEqual(setup['input_tools'], ['click_desktop'])
+        self.assertIn('at most 1', setup['tools']['click_desktop'][0])
         self.assertEqual(events[0]['input_limits'], limits)
         self.assertEqual(events[0]['tool'], 'visual_input_limits')
 
