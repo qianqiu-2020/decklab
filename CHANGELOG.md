@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.127] - 2026-12-05
+
 ### Changed
 
 - 远程桌面工作区统一由前端组件管理。切换连接设置或悬浮状态时，沿用当前桌面画布与连接。
@@ -622,6 +624,7 @@
   while preserving horizontal scrolling for long lines.
 
 [Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.123...HEAD
+[1.19.127]: https://github.com/qianqiu-2020/decklab/compare/v1.19.126...v1.19.127
 [1.19.126]: https://github.com/qianqiu-2020/decklab/compare/v1.19.125...v1.19.126
 [1.19.125]: https://github.com/qianqiu-2020/decklab/compare/v1.19.124...v1.19.125
 [1.19.124]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.124
