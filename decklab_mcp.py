@@ -45,7 +45,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'get_device_agent_frame', 'get_station_diagnostics', 'rename_device',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_image_workspace', 'list_team_test_groups',
-                         'list_team_test_group_members'})
+                         'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -549,13 +549,21 @@ class Adapter:
         return self.client(token, device).get('/api/team-test-cases', view='round',
                                               task_id=task_id, round=round_number)
 
-    def run_team_case(self, device, case_id, request_id, connection_id, rounds=1, token=None):
+    def team_test_failure(self, device, connection_id, plan_id, job_id, record_id, token=None):
+        if not connection_id:
+            raise ClientError('Use the selected connection_id from list_devices')
+        return self.client(token, device, connection_id).get('/api/team-test-cases', view='retry',
+            plan_id=plan_id, job_id=job_id, record_id=record_id)
+
+    def run_team_case(self, device, case_id, request_id, connection_id, rounds=1, token=None, *, retry=None):
         if not request_id or not connection_id:
             raise ClientError('Use the selected connection_id and a stable request_id')
         client = self.client(token, device, connection_id, writing=True)
+        fields = {'source': 'titanx', 'case': case_id, 'rounds': rounds, 'connection_id': client.connection_id}
+        if retry is not None:
+            fields['retry'] = retry
         with self.writing(client):
-            return client.submit_task('board-test', request_id, source='titanx', case=case_id,
-                                      rounds=rounds, connection_id=client.connection_id)
+            return client.submit_task('board-test', request_id, **fields)
 
     def local_test_cases(self, device='', token=None):
         client = self.client(token, device or None)
@@ -1563,6 +1571,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Read a round of your TitanX task on this board, including commands, script, output and serial log."""
         return call(ctx, adapter.team_round, device=device, task_id=task_id, round_number=round_number)
 
+    @server.tool(annotations=read_only, structured_output=True)
+    def inspect_team_test_failure(device: str, connection_id: str, plan_id: str, job_id: str,
+                                  record_id: str, ctx: Context) -> dict[str, Any]:
+        """Verify a TitanX failure against this board and return the original case, round and available command receipts. Requires station owner access."""
+        return owner_call(ctx, adapter.team_test_failure, device=device, connection_id=connection_id,
+                          plan_id=plan_id, job_id=job_id, record_id=record_id)
+
     @server.tool(annotations=write, structured_output=True)
     def run_team_test_case(device: str, connection_id: str, case_id: int, request_id: str,
                            ctx: Context, rounds: int = 1) -> dict[str, Any]:
@@ -1570,6 +1585,15 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         Query get_task with the same request_id after a lost reply. Edge claims the board for the job."""
         return call(ctx, adapter.run_team_case, device=device, connection_id=connection_id,
                     case_id=case_id, request_id=request_id, rounds=rounds)
+
+    @server.tool(annotations=write, structured_output=True)
+    def retry_team_test_case(device: str, connection_id: str, case_id: int, request_id: str,
+                             plan_id: str, job_id: str, record_id: str, ctx: Context,
+                             rounds: int = 1) -> dict[str, Any]:
+        """Start a new run linked to a verified failed TitanX round. Use the case and reference from inspect_team_test_failure. Keep the same request_id for receipt lookup after a lost response. Requires station owner access."""
+        return owner_call(ctx, adapter.run_team_case, device=device, connection_id=connection_id,
+                          case_id=case_id, request_id=request_id, rounds=rounds,
+                          retry={'plan_id': plan_id, 'job_id': job_id, 'record_id': record_id})
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_local_test_cases(ctx: Context, device: str = '') -> dict[str, Any]:

@@ -28,6 +28,11 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 工位主访问凭据可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
 `list_team_test_group_members(group_id)` 读取组内用例、执行顺序和各自配置的轮次。
 
+有工位主访问凭据时，可以从 TitanX 的复测链接取得原计划、作业及失败记录编号。调用
+`inspect_team_test_failure` 核对板卡、当前连接、原用例和失败轮次，并查看当时的命令回执。
+确认后用同一组编号和返回的 `case.id` 调用 `retry_team_test_case`。新任务的
+`result.retry_of` 会记录原失败轮次。提交后按原 `request_id` 查回执。
+
 ### 先添加客户端，再在对话里发任务
 
 MCP 在客户端配置一次，连接成功后，对话里只需描述任务。按下面对应客户端的步骤添加服务，
@@ -300,6 +305,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_local_test_cases` | 读取内置和自定义 Shell 用例，指定设备时查询该设备当前可用的测试连接 |
 | `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
 | `run_local_test_case` | 在指定连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号 |
+| `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。更新现有自定义用例需要提供其编号和当前版本 |
 | `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |

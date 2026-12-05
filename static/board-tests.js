@@ -177,7 +177,6 @@ const deckLabBoardTests = (function (browser) {
             group: '', groups: null, draft: '', query: '', page: 1, pages: 0, items: [], picked: null, busy: false, status: '',
         };
         let teamCase = null;
-        const { reviewStates } = DeckLabTeamCatalogue;
         function linkedRetry(serial) {
             const params = new URLSearchParams((global.location?.hash || '').slice(1));
             const plan = params.get('plan'), job = params.get('job'), record = params.get('record');
@@ -186,15 +185,15 @@ const deckLabBoardTests = (function (browser) {
                 return null;
             return plan && job && record ? { plan_id: plan, job_id: job, record_id: record } : null;
         }
-        async function openOriginalReceipt(entry, kind, button, gen, request) {
+        async function openOriginalReceipt(id, kind, button, gen, request) {
             if (!openAdbReceipt)
                 return;
             button.disabled = true;
             try {
-                const result = await client.request('/api/task?id=' + encodeURIComponent(entry.id) + query());
+                const result = await client.request('/api/task?id=' + encodeURIComponent(id) + query());
                 if (!current(gen) || request !== detailRequest)
                     return;
-                if (result.task?.id !== entry.id || result.task?.kind !== kind) {
+                if (result.task?.id !== id || result.task?.kind !== kind) {
                     throw new Error('回执与选择的任务不符');
                 }
                 dialog.close();
@@ -208,23 +207,9 @@ const deckLabBoardTests = (function (browser) {
                 button.disabled = false;
             }
         }
-        function originalReceipts(rows, gen, request, kind) {
-            if (!openAdbReceipt || !Array.isArray(rows) || !rows.length)
-                return null;
-            const channel = { 'serial-command': '串口', 'ssh-command': ' SSH ', 'adb-command': ' ADB ' }[kind];
-            return h('details', null, h('summary', null, '原作业的' + channel + '命令回执'), h('ul', null, rows.map(entry => {
-                const title = entry.round ? '第 ' + entry.round + ' 轮' : '作业共用步骤';
-                const status = Number.isInteger(entry.exit_code) ? '退出码 ' + entry.exit_code : states[entry.state] || entry.state;
-                return h('li', { key: entry.id }, h('button', { type: 'button', onClick: (event) => openOriginalReceipt(entry, kind, event.currentTarget, gen, request) }, title + ' · ' + status + ' · ' + entry.command_id));
-            })));
-        }
-        async function startTeamCase(item, form, gen, retry) {
+        async function startTeamCase(item, rounds, gen, retry) {
             if (!current(gen) || taskSubmissionBlocked())
                 return;
-            const count = form.elements.namedItem('rounds');
-            if (!count.reportValidity() || !Number.isInteger(count.valueAsNumber))
-                return;
-            const rounds = count.valueAsNumber;
             const action = retry ? '复测' : '执行';
             if (!global.confirm('在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？'))
                 return;
@@ -253,25 +238,18 @@ const deckLabBoardTests = (function (browser) {
                 }
             }
         }
-        function teamExecution(data, gen, retry) {
-            if (!data.mapped) {
-                return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'), h('button', { type: 'button', onClick: () => global.DeckLabTitanX.openBoard(selected) }, '接入当前板卡'));
-            }
-            if (!data.case.runnable) {
-                return h('p', null, !data.case.automated ? '此用例尚未自动化。'
-                    : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
-            }
-            return h('form', { class: 'team-run-actions', onSubmit: (event) => {
-                    event.preventDefault();
-                    startTeamCase(data.case, event.currentTarget, gen, retry);
-                } }, h('label', { class: 'ft-field' }, '轮数', h('input', { name: 'rounds', type: 'number', defaultValue: '1', min: '1', max: '100' })), h('button', { class: 'pri', type: 'submit', disabled: taskSubmissionBlocked() }, retry ? '在当前板上复测' : '在当前板上执行'));
-        }
         function renderTeamCase() {
             const view = teamCase;
-            const data = view?.data;
-            const item = data?.case;
-            mount(h(Fragment, null, h('p', { id: 'team-detail-prompt', hidden: !!view }, '选择用例查看步骤和执行条件。'), h('section', { id: 'board-tests-team-detail', hidden: !view, 'aria-busy': !!view && !view.data && !view.status }, data && item && view ? h(Fragment, null, h('h3', { 'data-i18n-ignore': '' }, item.name), h('small', null, reviewStates[item.review_status ?? -1] || '评审状态未知'), data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'), item.prerequisite && h(Fragment, null, h('h4', null, '执行条件'), h('p', { 'data-i18n-ignore': '' }, item.prerequisite)), item.steps.length ? h('h4', null, '执行步骤') : null, h('ol', null, item.steps.map((step, index) => h('li', { key: index }, h('span', { 'data-i18n-ignore': '' }, step.command || ''), step.expected && h('p', null, '预期结果 · ', h('span', { 'data-i18n-ignore': '' }, step.expected))))), !item.steps.length && h('p', null, '该用例尚未填写步骤。'), h('div', { class: 'team-execution' }, h('small', null, '执行板卡'), h('strong', { 'data-i18n-ignore': '' }, selected.label || selected.key || selected.serial), teamExecution(data, view.generation, view.retry)), originalReceipts(data.adb_receipts, view.generation, view.request, 'adb-command'), originalReceipts(data.ssh_receipts, view.generation, view.request, 'ssh-command'), originalReceipts(data.serial_receipts, view.generation, view.request, 'serial-command'))
-                : view && h('p', { role: 'status' }, view.status || '正在读取用例…'))), teamCaseHost);
+            mount(h(DeckLabTeamCatalogue.Detail, {
+                open: !!view, data: view?.data, status: view?.status, target: selected?.label || selected?.key || selected?.serial || '',
+                retry: !!view?.retry, blocked: taskSubmissionBlocked(), taskStates: states,
+                bind: () => global.DeckLabTitanX.openBoard(selected),
+                run(rounds) {
+                    if (view?.data && teamCase === view)
+                        startTeamCase(view.data.case, rounds, view.generation, view.retry);
+                },
+                openReceipt: openAdbReceipt && view ? (id, kind, button) => openOriginalReceipt(id, kind, button, view.generation, view.request) : undefined,
+            }), teamCaseHost);
         }
         async function showTeamCase(id, retry) {
             const view = { generation: sequence, request: ++detailRequest, retry, status: '' };
@@ -1557,7 +1535,7 @@ var DeckLabLocalCaseDefinition;
 var DeckLabTeamCatalogue;
 (function (DeckLabTeamCatalogue) {
     const { h, Fragment } = window.preact;
-    DeckLabTeamCatalogue.reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
+    const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
     function Search({ group, groups, draft, changeGroup, changeDraft, search }) {
         return h('form', { id: 'board-tests-team-search', class: 'team-search',
             onSubmit: (event) => {
@@ -1572,7 +1550,7 @@ var DeckLabTeamCatalogue;
         return h(Fragment, null, h('p', { id: 'board-tests-team-status', role: 'status' }, status), h('ul', { id: 'board-tests-team-list', class: 'board-tests-team-list', 'aria-busy': busy }, items.map(item => {
             const subtitle = group ? item.code + ' · 顺序 ' + item.order + ' · ' + item.times + ' 次'
                 : [item.code, item.automated ? '已自动化' : '待自动化',
-                    DeckLabTeamCatalogue.reviewStates[item.review_status ?? -1] || '评审状态未知'].filter(Boolean).join(' · ');
+                    reviewStates[item.review_status ?? -1] || '评审状态未知'].filter(Boolean).join(' · ');
             return h('li', { key: item.id }, h('button', { type: 'button',
                 'aria-current': picked === item.id ? 'true' : undefined, onClick: () => select(item.id) }, h('strong', { 'data-i18n-ignore': '' }, item.name), h('small', null, subtitle)));
         })), h('div', { class: 'team-pagination' }, h('button', { id: 'board-tests-team-prev', type: 'button', disabled: busy || page <= 1 || !pages,
@@ -1580,4 +1558,41 @@ var DeckLabTeamCatalogue;
             onClick: () => loadPage(page + 1) }, '下一页')));
     }
     DeckLabTeamCatalogue.Results = Results;
+    function Execution({ data, retry, blocked, bind, run }) {
+        if (!data.mapped) {
+            return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'), h('button', { type: 'button', onClick: bind }, '接入当前板卡'));
+        }
+        if (!data.case.runnable) {
+            return h('p', null, !data.case.automated ? '此用例尚未自动化。'
+                : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
+        }
+        return h('form', { class: 'team-run-actions',
+            onSubmit: (event) => {
+                event.preventDefault();
+                if (blocked)
+                    return;
+                const count = event.currentTarget.elements.namedItem('rounds');
+                if (count.reportValidity() && Number.isInteger(count.valueAsNumber))
+                    run(count.valueAsNumber);
+            } }, h('label', { class: 'ft-field' }, '轮数', h('input', { name: 'rounds', type: 'number', defaultValue: '1', min: '1', max: '100' })), h('button', { class: 'pri', type: 'submit', disabled: blocked }, retry ? '在当前板上复测' : '在当前板上执行'));
+    }
+    function ReceiptList({ rows, kind, taskStates, openReceipt }) {
+        if (!openReceipt || !Array.isArray(rows) || !rows.length)
+            return null;
+        const channel = { 'serial-command': '串口', 'ssh-command': ' SSH ', 'adb-command': ' ADB ' }[kind];
+        return h('details', null, h('summary', null, '原作业的' + channel + '命令回执'), h('ul', null, rows.map(entry => {
+            const title = entry.round ? '第 ' + entry.round + ' 轮' : '作业共用步骤';
+            const status = Number.isInteger(entry.exit_code) ? '退出码 ' + entry.exit_code
+                : taskStates[entry.state] || entry.state;
+            return h('li', { key: entry.id }, h('button', { type: 'button',
+                onClick: (event) => openReceipt(entry.id, kind, event.currentTarget) }, title + ' · ' + status + ' · ' + entry.command_id));
+        })));
+    }
+    function Detail(props) {
+        const { open, data, status, target, taskStates, openReceipt, retry, blocked, bind, run } = props;
+        const item = data?.case;
+        return h(Fragment, null, h('p', { id: 'team-detail-prompt', hidden: open }, '选择用例查看步骤和执行条件。'), h('section', { id: 'board-tests-team-detail', hidden: !open, 'aria-busy': open && !data && !status }, data && item ? h(Fragment, null, h('h3', { 'data-i18n-ignore': '' }, item.name), h('small', null, reviewStates[item.review_status ?? -1] || '评审状态未知'), data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'), item.prerequisite && h(Fragment, null, h('h4', null, '执行条件'), h('p', { 'data-i18n-ignore': '' }, item.prerequisite)), item.steps.length ? h('h4', null, '执行步骤') : null, h('ol', null, item.steps.map((step, index) => h('li', { key: index }, h('span', { 'data-i18n-ignore': '' }, step.command || ''), step.expected && h('p', null, '预期结果 · ', h('span', { 'data-i18n-ignore': '' }, step.expected))))), !item.steps.length && h('p', null, '该用例尚未填写步骤。'), h('div', { class: 'team-execution' }, h('small', null, '执行板卡'), h('strong', { 'data-i18n-ignore': '' }, target), h(Execution, { data, retry, blocked, bind, run })), h(ReceiptList, { rows: data.adb_receipts, kind: 'adb-command', taskStates, openReceipt }), h(ReceiptList, { rows: data.ssh_receipts, kind: 'ssh-command', taskStates, openReceipt }), h(ReceiptList, { rows: data.serial_receipts, kind: 'serial-command', taskStates, openReceipt }))
+            : open && h('p', { role: 'status' }, status || '正在读取用例…')));
+    }
+    DeckLabTeamCatalogue.Detail = Detail;
 })(DeckLabTeamCatalogue || (DeckLabTeamCatalogue = {}));

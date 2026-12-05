@@ -26,7 +26,7 @@ const deckLabBoardTests = (function (browser: Window) {
     failed_expected?: string;
     command_results?: {index: number; status: string; expected_matched?: boolean}[];
   }
-  interface RetryTarget {plan_id: string; job_id: string; record_id: string}
+  type RetryTarget = DeckLabTeamCatalogue.RetryReference;
   interface BoardResult {
     case?: string;
     case_name?: string;
@@ -64,17 +64,9 @@ const deckLabBoardTests = (function (browser: Window) {
     test_cases_reason?: string;
     test_case_connection?: {usb_port: string; uart: string};
   }
-  type ReceiptKind = 'serial-command' | 'ssh-command' | 'adb-command';
+  type ReceiptKind = DeckLabTeamCatalogue.ReceiptKind;
   type TeamEntry = DeckLabTeamCatalogue.Entry;
-  interface TeamReceipt {id: string; round?: number; exit_code?: number; state: string; command_id?: string}
-  interface TeamDetails {
-    case: TeamEntry & {runnable?: boolean; prerequisite?: string; steps: CaseCommand[]};
-    mapped?: boolean;
-    retry_of?: RetryTarget & {round: number};
-    adb_receipts?: TeamReceipt[];
-    ssh_receipts?: TeamReceipt[];
-    serial_receipts?: TeamReceipt[];
-  }
+  type TeamDetails = DeckLabTeamCatalogue.Details;
   interface TeamCases {configured?: boolean; page: number; total: number; page_size: number; cases: TeamEntry[]; members?: TeamEntry[]}
   interface TeamBrowserView {
     group: string; groups: TeamEntry[] | null; draft: string; query: string;
@@ -83,7 +75,7 @@ const deckLabBoardTests = (function (browser: Window) {
   interface TeamCaseView {
     request: number; generation: number; retry?: RetryTarget; data?: TeamDetails; status: string;
   }
-  interface TeamCommand extends TeamReceipt {
+  interface TeamCommand extends DeckLabTeamCatalogue.Receipt {
     scope?: string;
     phase?: string;
     kind: ReceiptKind;
@@ -437,7 +429,6 @@ const deckLabBoardTests = (function (browser: Window) {
       group:'', groups:null, draft:'', query:'', page:1, pages:0, items:[], picked:null, busy:false, status:'',
     };
     let teamCase: TeamCaseView | null = null;
-    const {reviewStates} = DeckLabTeamCatalogue;
     function linkedRetry(serial: string): RetryTarget | null {
       const params = new URLSearchParams((global.location?.hash || '').slice(1));
       const plan = params.get('plan'), job = params.get('job'), record = params.get('record');
@@ -445,14 +436,14 @@ const deckLabBoardTests = (function (browser: Window) {
           || !/^[A-Za-z0-9_-]{1,100}$/.test(job || '') || !/^[1-9][0-9]{0,17}$/.test(record || '')) return null;
       return plan && job && record ? {plan_id:plan, job_id:job, record_id:record} : null;
     }
-    async function openOriginalReceipt(entry: TeamReceipt, kind: ReceiptKind, button: HTMLButtonElement,
+    async function openOriginalReceipt(id: string, kind: ReceiptKind, button: HTMLButtonElement,
         gen: number, request: number) {
       if (!openAdbReceipt) return;
       button.disabled = true;
       try {
-        const result = await client.request<TaskReply>('/api/task?id=' + encodeURIComponent(entry.id) + query());
+        const result = await client.request<TaskReply>('/api/task?id=' + encodeURIComponent(id) + query());
         if (!current(gen) || request !== detailRequest) return;
-        if (result.task?.id !== entry.id || result.task?.kind !== kind) {
+        if (result.task?.id !== id || result.task?.kind !== kind) {
           throw new Error('回执与选择的任务不符');
         }
         dialog.close();
@@ -463,23 +454,8 @@ const deckLabBoardTests = (function (browser: Window) {
         button.disabled = false;
       }
     }
-    function originalReceipts(rows: TeamReceipt[] | undefined, gen: number, request: number, kind: ReceiptKind) {
-      if (!openAdbReceipt || !Array.isArray(rows) || !rows.length) return null;
-      const channel = {'serial-command':'串口','ssh-command':' SSH ','adb-command':' ADB '}[kind];
-      return h('details', null, h('summary', null, '原作业的' + channel + '命令回执'),
-        h('ul', null, rows.map(entry => {
-          const title = entry.round ? '第 ' + entry.round + ' 轮' : '作业共用步骤';
-          const status = Number.isInteger(entry.exit_code) ? '退出码 ' + entry.exit_code : states[entry.state] || entry.state;
-          return h('li', {key:entry.id},
-            h('button', {type:'button', onClick:(event: ButtonClick) => openOriginalReceipt(entry, kind, event.currentTarget, gen, request)},
-              title + ' · ' + status + ' · ' + entry.command_id));
-        })));
-    }
-    async function startTeamCase(item: TeamDetails['case'], form: HTMLFormElement, gen: number, retry?: RetryTarget) {
+    async function startTeamCase(item: TeamDetails['case'], rounds: number, gen: number, retry?: RetryTarget) {
       if (!current(gen) || taskSubmissionBlocked()) return;
-      const count = form.elements.namedItem('rounds') as HTMLInputElement;
-      if (!count.reportValidity() || !Number.isInteger(count.valueAsNumber)) return;
-      const rounds = count.valueAsNumber;
       const action = retry ? '复测' : '执行';
       if (!global.confirm('在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
       const rid = global.crypto.randomUUID?.() || Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
@@ -501,49 +477,18 @@ const deckLabBoardTests = (function (browser: Window) {
         if (current(gen)) { pending = false; render(); }
       }
     }
-    function teamExecution(data: TeamDetails, gen: number, retry?: RetryTarget) {
-      if (!data.mapped) {
-        return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
-          h('button', {type:'button', onClick:() => global.DeckLabTitanX.openBoard(selected)}, '接入当前板卡'));
-      }
-      if (!data.case.runnable) {
-        return h('p', null, !data.case.automated ? '此用例尚未自动化。'
-          : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
-      }
-      return h('form', {class:'team-run-actions', onSubmit:(event: FormSubmit) => {
-        event.preventDefault();
-        startTeamCase(data.case, event.currentTarget, gen, retry);
-      }},
-      h('label', {class:'ft-field'}, '轮数',
-        h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100'})),
-      h('button', {class:'pri', type:'submit', disabled:taskSubmissionBlocked()},
-        retry ? '在当前板上复测' : '在当前板上执行'));
-    }
     function renderTeamCase() {
       const view = teamCase;
-      const data = view?.data;
-      const item = data?.case;
-      mount(h(Fragment, null,
-        h('p', {id:'team-detail-prompt', hidden:!!view}, '选择用例查看步骤和执行条件。'),
-        h('section', {id:'board-tests-team-detail', hidden:!view, 'aria-busy':!!view && !view.data && !view.status},
-          data && item && view ? h(Fragment, null,
-            h('h3', {'data-i18n-ignore':''}, item.name),
-            h('small', null, reviewStates[item.review_status ?? -1] || '评审状态未知'),
-            data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'),
-            item.prerequisite && h(Fragment, null, h('h4', null, '执行条件'),
-              h('p', {'data-i18n-ignore':''}, item.prerequisite)),
-            item.steps.length ? h('h4', null, '执行步骤') : null,
-            h('ol', null, item.steps.map((step, index) => h('li', {key:index},
-              h('span', {'data-i18n-ignore':''}, step.command || ''),
-              step.expected && h('p', null, '预期结果 · ', h('span', {'data-i18n-ignore':''}, step.expected))))),
-            !item.steps.length && h('p', null, '该用例尚未填写步骤。'),
-            h('div', {class:'team-execution'}, h('small', null, '执行板卡'),
-              h('strong', {'data-i18n-ignore':''}, selected.label || selected.key || selected.serial),
-              teamExecution(data, view.generation, view.retry)),
-            originalReceipts(data.adb_receipts, view.generation, view.request, 'adb-command'),
-            originalReceipts(data.ssh_receipts, view.generation, view.request, 'ssh-command'),
-            originalReceipts(data.serial_receipts, view.generation, view.request, 'serial-command'))
-          : view && h('p', {role:'status'}, view.status || '正在读取用例…'))), teamCaseHost);
+      mount(h(DeckLabTeamCatalogue.Detail, {
+        open:!!view, data:view?.data, status:view?.status, target:selected?.label || selected?.key || selected?.serial || '',
+        retry:!!view?.retry, blocked:taskSubmissionBlocked(), taskStates:states,
+        bind:() => global.DeckLabTitanX.openBoard(selected),
+        run(rounds) {
+          if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
+        },
+        openReceipt: openAdbReceipt && view ? (id, kind, button) =>
+          openOriginalReceipt(id, kind, button, view.generation, view.request) : undefined,
+      }), teamCaseHost);
     }
 
     async function showTeamCase(id: number | null, retry?: RetryTarget) {

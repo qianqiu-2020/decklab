@@ -33,7 +33,8 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
           return Promise.resolve(Response.json(data));
         }
         if (params.view === 'retry') {
-          return Promise.resolve(Response.json({mapped:true,case:members[21],retry_of:{...params,round:3}}));
+          return Promise.resolve(Response.json({mapped:true,case:members[21],retry_of:{...params,round:3},
+            adb_receipts:[{id:'fixture-old-adb',round:3,state:'failed',exit_code:2,command_id:'original-command'}]}));
         }
         if (params.view === 'round') return Promise.resolve(Response.json({round:{},commands:[],logs:[]}));
         const result = {configured:true,page:Number(params.page),page_size:2,total:4,cases:members.slice(0,2)};
@@ -122,10 +123,23 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`document.getElementById('b-board-tests').click();`);
   await until(() => evaluate(`teamNode('detail').textContent.includes('第 3 轮失败') &&
     teamNode('detail').querySelector('button[type="submit"]')?.textContent.includes('复测')`), 'deep-linked retry');
+  assert.ok(await evaluate(`teamNode('detail').querySelector('details').textContent
+    .includes('第 3 轮 · 退出码 2 · original-command')`));
   assert.deepEqual(await evaluate(`(() => {
     const {plan_id,job_id,record_id,key,serial,connection_id} = teamFixture.queries.find(q => q.view === 'retry');
     return [plan_id,job_id,record_id,key,serial,connection_id];
   })()`), ['123','job_1','321',boardKey,serial,connection]);
+  await evaluate(`(() => {
+    const form = teamNode('detail').querySelector('form');
+    form.elements.namedItem('rounds').value = '101'; form.requestSubmit();
+    form.elements.namedItem('rounds').value = '3'; form.requestSubmit(); form.requestSubmit();
+  })()`);
+  await until(() => evaluate(`teamFixture.starts.length === 2`), 'verified retry submitted');
+  const {request_id: retryRequest, client_id: retryClient, ...retry} = await evaluate('teamFixture.starts[1]');
+  assert.ok(retryRequest && retryRequest !== request_id);
+  assert.equal(retryClient, await evaluate('teamFixture.starts[0].client_id'));
+  assert.deepEqual(retry, {key:boardKey, serial, connection_id:connection, kind:'board-test',
+    source:'titanx', case:22, rounds:3, retry:{plan_id:'123',job_id:'job_1',record_id:'321'}});
   return {server_and_group_paging:true, stale_list_and_detail_ignored:true, exact_team_scope:true,
-    acknowledged_launch_clears_request:true, next_launch_available:true, existing_retry_link:true};
+    acknowledged_launch_clears_request:true, next_launch_available:true, retry_submission:true};
 };

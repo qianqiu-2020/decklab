@@ -837,6 +837,119 @@ class InstalledGatewayTests(unittest.TestCase):
                         self.assertEqual([(row['id'], row['order'], row['times']) for row in result['members']],
                                          [(7, 1, 12), (3, 2, 8)])
 
+    @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
+                         'the production registry fixture needs Linux pidfd support')
+    def test_team_test_retry_shares_verified_failure_and_task_with_web(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.team_cases import TeamCases
+        from decklabctl import Client, ClientError
+        from test_flash_discovery_integration import automatic_flashing
+
+        serial = 'RETRY-FIXTURE'
+        reference = {'plan_id': '15', 'job_id': 'job-old', 'record_id': '801'}
+        origin = {**reference, 'round': 3, 'case_id': 5}
+        old_round = {'id': 801, 'jobId': 'job-old', 'taskId': 15, 'taskCaseId': 41,
+                     'index': 3, 'status': -1, 'decklabUrl': 'https://decklab.example.test/#device=' + serial}
+        board = {'code': 'fixture', 'deviceId': 'edge:0', 'serial': 'usb:2-1',
+                 'state': 'idle', 'project': 'K3', 'decklabSerial': serial, 'decklabSlot': 0}
+        plan = {}
+        dispatches = []
+
+        def platform_response(path, body=None):
+            if path == '/taskInfo/saveOrUpdate':
+                dispatches.append(body)
+                plan.update(body['taskInfo'], id=23, status=0)
+                return {'id': 23}
+            if path == '/taskInfo/start?taskId=23':
+                plan['status'] = 2
+                return None
+            responses = {
+                '/task/record/job/job-old': [old_round], '/taskInfo/15': {'id': 15, 'status': 2},
+                '/taskInfo/taskCase/list/15': [{'id': 41, 'caseId': 5}],
+                '/caseInfo/5': {'id': 5, 'caseName': 'Resume', 'caseCode': 'R',
+                                'isAutomated': True, 'isAutomationCompleted': True, 'reviewStatus': 2},
+                '/caseInfo/caseStep?caseId=5': [], '/deviceBoard/listVO': {'list': [board], 'total': 1},
+                '/userInfo/detail': {'id': 1}, '/taskInfo/23': plan,
+                '/taskInfo/taskDevice/list/23': [{'deviceId': 'fixture'}],
+                '/taskInfo/taskCase/list/23': [{'id': 42, 'caseId': 5, 'times': 1}],
+                '/taskInfo/listJob/page': {'total': 1, 'list': [{'taskId': 23, 'deviceId': 'fixture', 'id': 'job-new'}]},
+                '/task/record/job/job-new': [{'jobId': 'job-new', 'taskCaseId': 42, 'index': 1, 'status': 1}],
+            }
+            return responses[path]
+
+        @contextmanager
+        def open_registry(base):
+            with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), station_lock(base) as guard, \
+                    station_registry(guard, gateway=Path(BINARY)) as registry:
+                yield registry
+
+        real_post = Client.post
+
+        def lose_receipt(client, route, **payload):
+            response = real_post(client, route, **payload)
+            if route == '/api/task-start':
+                raise ClientError('fixture transport closed after task admission')
+            return response
+
+        station = automatic_flashing([(serial, 'retry-board')], open_registry=open_registry)
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            owner = fixture.token
+            grant, _ = fixture.grants.issue('all')
+            device = fixture.manager.resolve('retry-board')
+            device.present = True
+            device.board.attach(device)
+            fixture.manager.board_registry.attach_connection(serial, device.connection_id)
+            base = {'device': device.key, 'connection_id': device.connection_id, **reference}
+            web_scope = {'key': device.key, 'serial': serial, 'connection_id': device.connection_id}
+
+            def tool(name, args, token=owner):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': args})
+
+            def success(name, args):
+                reply = tool(name, args)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            mapped = {'code': 'fixture', 'device_id': 'edge:0'}
+            binding = {'usb_port': '2-1', 'serial': serial, 'connection_id': device.connection_id}
+            platform = TeamCases('https://platform.example.test', 'fixture')
+            with mock.patch.object(TeamCases, 'configured', return_value=platform), \
+                    mock.patch.object(platform, 'request', side_effect=platform_response), \
+                    mock.patch('decklab_core.team_run.board_mapping', return_value=mapped), \
+                    mock.patch('decklab_core.team_run.adb_binding', return_value=binding):
+                status, web = api_request(fixture.url, '/api/team-test-cases', owner,
+                                          query={**web_scope, 'view': 'retry', **reference})
+                self.assertEqual(status, 200, web)
+                self.assertEqual(success('inspect_team_test_failure', base), web)
+                self.assertEqual(web['retry_of'], origin)
+                run = {**base, 'case_id': 5, 'request_id': 'fixture-team-retry-01'}
+                self.assertIn('error', tool('inspect_team_test_failure', base, grant))
+                self.assertIn('error', tool('retry_team_test_case', run, grant))
+                for invalid in (dict(run, case_id=7), dict(run, connection_id='older-connection')):
+                    reply = tool('retry_team_test_case', invalid)
+                    self.assertTrue(reply['result']['isError'], reply)
+                self.assertEqual(dispatches, [])
+                with mock.patch.object(Client, 'post', lose_receipt):
+                    task_id = success('retry_team_test_case', run)['task']['id']
+
+                status, replay = api_request(fixture.url, '/api/task-start', owner, payload={
+                    **web_scope, 'kind': 'board-test', 'source': 'titanx', 'case': 5, 'rounds': 1,
+                    'retry': reference, 'request_id': run['request_id']})
+                self.assertEqual(status, 202, replay)
+                self.assertEqual(replay['task']['id'], task_id)
+                for _ in range(100):
+                    status, observed = api_request(fixture.url, '/api/task', owner, query={'id': task_id})
+                    self.assertEqual(status, 200, observed)
+                    task = observed['task']
+                    if task['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.assertEqual(task['state'], 'completed', task)
+                self.assertEqual(task['result']['retry_of'], origin)
+                self.assertEqual(task['result']['platform_task_id'], 23)
+                self.assertEqual(success('get_task', {'request_id': run['request_id']})['task']['id'], task_id)
+                self.assertEqual(len(dispatches), 1)
+
     def test_local_cases_share_definitions_and_run_receipts_with_web(self):
         from decklab_core.models import Board
 
