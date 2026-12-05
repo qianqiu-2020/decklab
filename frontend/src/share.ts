@@ -24,24 +24,12 @@ const deckLabSharing = (function (browser: Window) {
     share_enabled?: boolean;
     agent_share_enabled?: boolean;
   }
-  interface Grant {
-    id: string;
-    scope: 'all' | 'device' | 'connection';
-    serial?: string;
-    key?: string;
-    connection_id?: string;
-    actor: string;
-    created: number;
-    expires?: number | null;
-    revoked?: number | null;
-  }
+  type Grant = deckLabShareDialog.Grant;
   interface ShareLink {path: string; expires_in?: number}
-  type Scope = 'device' | 'all';
-  type LocationMode = 'local' | 'lan';
+  type Scope = deckLabShareDialog.Scope;
+  type LocationMode = deckLabShareDialog.LocationMode;
   type GrantRequest = {scope: Scope; serial: string}
     | {scope:'connection'; key: string; connection_id: string};
-  type SelectChange = import('preact').TargetedEvent<HTMLSelectElement>;
-  type AddressChange = import('preact').TargetedEvent<HTMLInputElement>;
   interface View {
     board: Board | null;
     scope: Scope;
@@ -194,7 +182,23 @@ const deckLabSharing = (function (browser: Window) {
   function visible(current: View) { return view === current && dialog.open; }
 
   function paint(current: View) {
-    if (view === current) render(h(AgentSharing, {current}), dialog);
+    if (view !== current) return;
+    const {endpoint, error} = connection(current);
+    const {scope, mode, address, notice, grants, listError, revoking, creating, issued} = current;
+    render(h(deckLabShareDialog.AgentSharing, {
+      current:{scope, mode, address, notice, grants, listError, revoking, creating, issued:!!issued},
+      endpoint, error, config:configText(current, endpoint), hint:grantHint(current),
+      publicOrigin:!!access.public_origin, fixedOrigin:!!(access.public_origin || access.dedicated_https),
+      canCreate:scope === 'all' || !!deviceGrant(current.board),
+      close:() => { dismiss(); dialog.close(); },
+      setScope:value => { current.scope = value; current.issued = null; announce(current, ''); },
+      setMode:value => chooseAddress(current, value),
+      setAddress:value => { current.address = value; paint(current); },
+      setEndpointField:node => { current.endpointField = node; },
+      setConfigField:node => { current.configField = node; },
+      copy:config => { void copyAgent(current, config); }, issue:() => { void issue(current); },
+      refresh:() => { void loadGrants(current); }, revoke:grant => { void revoke(current, grant); },
+    }), dialog);
   }
 
   function announce(current: View, text: string) {
@@ -320,72 +324,6 @@ const deckLabSharing = (function (browser: Window) {
       field?.select();
       announce(current, config ? '请手动复制选中的接入配置' : '请手动复制选中的 MCP 地址');
     }
-  }
-
-  function grantLabel(grant: Grant) {
-    const identify = grant.scope === 'all' ? '全部设备' : grant.scope === 'connection'
-      ? '串口连接 ' + (grant.key || '') + ' · ' + (grant.connection_id || '').slice(0, 12) : 'SN ' + (grant.serial || '');
-    const lifetime = grant.revoked ? ' · 已撤销' : grant.expires
-      ? ' · 有效期至 ' + new Date(grant.expires * 1000).toLocaleString('zh-CN') : ' · 不限期';
-    return identify + ' · ' + grant.actor + ' · ' + new Date(grant.created * 1000).toLocaleString('zh-CN') + lifetime;
-  }
-
-  function GrantRows({current}: {current: View}) {
-    return h('div', {id:'agent-share-grants', className:'agent-share-grants'},
-      current.listError || (current.grants?.length === 0 ? '尚无 Agent 授权' : current.grants?.map(grant =>
-        h('div', {key:grant.id, className:'agent-grant' + (grant.revoked ? ' revoked' : '')},
-          h('span', null, grantLabel(grant)),
-          !grant.revoked && h('button', {type:'button', disabled:current.revoking.has(grant.id),
-            onClick:() => { void revoke(current, grant); }}, '撤销')))));
-  }
-
-  function AgentSharing({current}: {current: View}) {
-    const {endpoint, error} = connection(current);
-    const config = configText(current, endpoint);
-    const createDisabled = !endpoint || current.creating || !!current.issued
-      || current.scope === 'device' && !deviceGrant(current.board);
-    return h(Fragment, null,
-      h('div', {className:'agent-share-head'},
-        h('div', null, h('strong', {id:'agent-share-title'}, 'AI 授权'), h('small', null, '生成独立令牌；默认不限期，可随时撤销')),
-        h('button', {type:'button', id:'agent-share-close', onClick:() => { dismiss(); dialog.close(); }}, '关闭')),
-      h('p', {id:'agent-share-hint'}, grantHint(current)),
-      h('div', {className:'agent-share-fields'},
-        h('label', null, '授权范围',
-          h('select', {id:'agent-share-scope', value:current.scope, disabled:current.creating,
-            onChange:(event: SelectChange) => {
-              if (current.creating) { event.currentTarget.value = current.scope; return; }
-              current.scope = event.currentTarget.value === 'device' ? 'device' : 'all';
-              current.issued = null;
-              announce(current, '');
-            }}, h('option', {value:'device'}, '当前设备'), h('option', {value:'all'}, '全部设备'))),
-        h('label', null, '连接位置',
-          h('select', {id:'agent-share-address-mode', value:current.mode, onChange:(event: SelectChange) => {
-            chooseAddress(current, event.currentTarget.value === 'local' ? 'local' : 'lan');
-          }}, h('option', {value:'local'}, '本机'), h('option', {value:'lan'}, access.public_origin ? '工位对外地址' : '局域网'))),
-        h('label', null, 'Agent 可访问的服务地址', h('input', {id:'agent-share-url', type:'url', spellcheck:false,
-          placeholder:'http://上位机IP:8898', value:current.address, readOnly:!!(access.public_origin || access.dedicated_https),
-          onInput:(event: AddressChange) => { current.address = event.currentTarget.value; paint(current); }}))),
-      h('p', null, '在客户端选择 Streamable HTTP，填入下方地址。生成授权后，将配置中的 Bearer 令牌保存到客户端凭据设置。'),
-      h('div', {className:'agent-share-endpoint'},
-        h('label', {className:'agent-share-launcher'}, 'MCP 服务地址',
-          h('input', {id:'agent-share-endpoint', type:'url', readOnly:true, spellcheck:false, 'data-i18n-ignore':'',
-            value:endpoint, ref:(node: HTMLInputElement | null) => { current.endpointField = node; }})),
-        h('button', {type:'button', id:'agent-share-copy-endpoint', disabled:!endpoint,
-          onClick:() => { void copyAgent(current, false); }}, '复制地址')),
-      h('p', {id:'agent-share-mcp-status', role:'status', hidden:!error}, error),
-      h('div', {className:'agent-share-actions'},
-        h('button', {className:'pri', type:'button', id:'agent-share-create', hidden:!!current.issued, disabled:createDisabled,
-          onClick:() => { void issue(current); }}, '生成并复制'),
-        h('button', {className:'pri', type:'button', id:'agent-share-copy', hidden:!current.issued, disabled:!config,
-          onClick:() => { void copyAgent(current, true); }}, '再次复制'),
-        h('span', {id:'agent-share-status', role:'status'}, current.notice)),
-      h('textarea', {id:'agent-share-text', hidden:!config, readOnly:true, spellcheck:false,
-        'aria-label':'Agent 接入配置', 'data-i18n-ignore':'', value:config,
-        ref:(node: HTMLTextAreaElement | null) => { current.configField = node; }}),
-      h('div', {className:'agent-share-head agent-share-list-head'},
-        h('strong', null, '全站已有授权'),
-        h('button', {id:'agent-share-refresh', type:'button', onClick:() => { void loadGrants(current); }}, '刷新')),
-      h(GrantRows, {current}));
   }
 
   function dismiss() {

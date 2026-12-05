@@ -238,6 +238,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务 |
 | `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |
 | `compare_boots` | 返回网页「启动对比」同一份变化与线索。两块板都须在当前授权范围内 |
+| `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「复制此行链接」的定位路径。收件人使用自己的网页访问权限打开 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
 | `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
 | `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率 |
@@ -274,8 +275,11 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | --- | --- |
 | `set_log_alias` | 给日志文件或单次启动设置或清除别名 |
 | `manage_terminal_input` | 接管终端输入、交还给原操作者或释放，使用网页的同一份控制记录 |
+| `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
+| `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
 | `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
 | `get_device_preferences` / `change_device_preferences` | 查询、预览和保存板卡标签及端口探测偏好。使用同一份包含连接状态的版本号，适合提交少量变更 |
+| `get_probe_settings` / `set_probe_settings` | 打开和保存单个串口的探测设置。使用当前连接编号核对目标，保存操作只更新设置 |
 | `get_fleet_station` / `enroll_fleet_station` | 查询工位注册与同步状态，使用一次性码登记到中心 |
 | `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对中心确认的版本 |
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本 |

@@ -16,6 +16,7 @@ from typing import Any, Literal
 import weakref
 from pathlib import Path
 import time
+from urllib.parse import quote, urlencode
 
 from decklabctl import (
     Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, TaskReceipt, execute, environment_setting,
@@ -36,7 +37,9 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'get_device_preferences', 'change_device_preferences',
                          'discover_desktop_endpoint', 'configure_desktop', 'prepare_cached_image',
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
-                         'configure_fleet_sharing', 'unenroll_fleet_station'})
+                         'configure_fleet_sharing', 'unenroll_fleet_station',
+                         'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
+                         'get_probe_settings', 'set_probe_settings'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -1004,6 +1007,26 @@ class Adapter:
         bounded(offset, 0, 2 ** 63 - 1, 'offset')
         return self.client(token, device).get('/api/log', file=file, view='lines', off=offset)
 
+    def archive_line_link(self, device, file, offset, boot_id='', archive_connection='', token=None):
+        bounded(offset, 0, 2 ** 53 - 1, 'offset')
+        client = self.client(token, device)
+        read = {'file': file, 'off': offset}
+        location = {'log': file, 'at': offset}
+        if archive_connection:
+            read['archive_connection'] = archive_connection
+        if archive_connection or (not client.serial and client.connection_id):
+            location['connection'] = archive_connection or client.connection_id
+        page = client.get('/api/log', view='lines', **read)
+        if page.get('focus') != offset:
+            raise ClientError('Log position must be the start of an existing line')
+        if boot_id:
+            boot = client.get('/api/boot-log', id=boot_id, view='preview', **read)
+            if not boot.get('lines'):
+                raise ClientError('Log position is outside the requested boot')
+            location['boot'] = boot_id
+        target = quote(client.serial or client.key, safe='')
+        return {'path': '/#device=' + target + '&' + urlencode(location)}
+
     def archived_commands(self, device, view='history', offset=0, limit=20, token=None):
         bounded(offset, 0, 2 ** 31 - 1, 'offset')
         bounded(limit, 1, 50, 'limit')
@@ -1036,11 +1059,49 @@ class Adapter:
     def device_preferences(self, token=None):
         return self.client(token).request('/api/device-preferences')
 
+    def probe_settings(self, device, connection_id, mode=None, command='', token=None):
+        if not connection_id:
+            raise ClientError('Use the current connection_id from list_devices')
+        client = self.client(token, device, connection_id=connection_id)
+        if mode is None:
+            return client.get('/api/probe-settings', connection_id=connection_id)
+        return client.post('/api/probe-settings', connection_id=connection_id, mode=mode, command=command)
+
     def fleet_station(self, token=None):
         return self.client(token).request('/api/fleet-node')
 
     def update_fleet_station(self, action, token=None, **fields):
         return self.client(token).request('/api/fleet-node', payload={'action': action, **fields})
+
+    def agent_grants(self, token=None):
+        return self.client(token).request('/api/agent-grants')
+
+    def issue_agent_grant(self, scope, device, connection_id, token=None):
+        if scope == 'all' and not device and not connection_id:
+            client = self.client(token)
+            payload = {'scope': scope}
+        elif scope == 'device' and device and not connection_id:
+            client = self.client(token, device)
+            if not client.serial:
+                raise ClientError('Identify the device or grant access to its current connection')
+            payload = {'scope': scope, 'serial': client.serial}
+        elif scope == 'connection' and device and connection_id:
+            client = self.client(token, device, connection_id=connection_id)
+            payload = {'scope': scope, 'key': client.key, 'connection_id': connection_id}
+        else:
+            raise ClientError('Provide device for device scope, device and connection_id for connection scope, or neither for all')
+        return client.request('/api/agent-share', payload=payload)
+
+    def revoke_agent_grant(self, grant_id, token=None):
+        return self.client(token).request('/api/agent-revoke', payload={'id': grant_id})
+
+    def create_web_share_link(self, device, token=None):
+        client = self.client(token, device or None)
+        access = client.request('/api/access')
+        link = {'path': '/'} if access.get('open_access') else client.request('/api/share-link', payload={})
+        if device:
+            link['path'] += '#device=' + quote(client.serial or client.key, safe='')
+        return link
 
     def change_device_preferences(self, action, revision, configuration, token=None):
         if action not in ('preview', 'save'):
@@ -1479,6 +1540,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return call(ctx, adapter.read_archive_log, device=device, file=file, offset=offset)
 
     @server.tool(annotations=read_only, structured_output=True)
+    def create_log_line_link(device: str, file: str, offset: int, ctx: Context, boot_id: str = '',
+                             archive_connection: str = '') -> dict[str, Any]:
+        """Validate an archived line and return its path relative to the Web station origin. The recipient needs existing Web access. Use a literal byte offset from read_archive_log or search_boots."""
+        return call(ctx, adapter.archive_line_link, device=device, file=file, offset=offset, boot_id=boot_id,
+                    archive_connection=archive_connection)
+
+    @server.tool(annotations=read_only, structured_output=True)
     def list_archived_commands(device: str, ctx: Context, view: Literal['history', 'frequent'] = 'history',
                                offset: int = 0, limit: int = 20) -> dict[str, Any]:
         """List recognized shell echoes from serial, SSH and ADB archives. History is newest first and provides offset pagination, total, and original file and byte off. Frequent returns the top commands with use counts."""
@@ -1704,6 +1772,18 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                           revision=revision, configuration=configuration)
 
     @server.tool(annotations=read_only, structured_output=True)
+    def get_probe_settings(device: str, connection_id: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Read the probe mode, command and login policy for the current serial connection."""
+        return owner_call(ctx, adapter.probe_settings, device=device, connection_id=connection_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def set_probe_settings(device: str, connection_id: str, mode: Literal['linux', 'custom', 'manual'],
+                           ctx: Context, command: str = '') -> dict[str, Any]:
+        """Owner only. Save probe settings for the selected serial port. The command is stored for future identification; this tool sends no serial input."""
+        return owner_call(ctx, adapter.probe_settings, device=device, connection_id=connection_id,
+                          mode=mode, command=command)
+
+    @server.tool(annotations=read_only, structured_output=True)
     def get_fleet_station(ctx: Context) -> dict[str, Any]:
         """Read this workstation's resource-center registration and sharing settings. Use revision for edits. synced_revision is the last settings revision acknowledged by the center."""
         return owner_call(ctx, adapter.fleet_station)
@@ -1726,6 +1806,27 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def unenroll_fleet_station(revision: int, ctx: Context) -> dict[str, Any]:
         """Retire this workstation's registration after its allocations and commands are settled. The center must confirm retirement. A new invitation is needed to re-enroll."""
         return owner_call(ctx, adapter.update_fleet_station, action='unenroll', revision=revision)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_agent_grants(ctx: Context) -> dict[str, Any]:
+        """Owner only. List the station's Agent grants and their revocation status. Does not reveal tokens."""
+        return owner_call(ctx, adapter.agent_grants)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def create_agent_grant(scope: Literal['all', 'device', 'connection'], ctx: Context,
+                           device: str = '', connection_id: str = '') -> dict[str, Any]:
+        """Owner only. Issue an Agent grant for the requested scope. The secret is returned once. If the response is lost, list grants before retrying."""
+        return owner_call(ctx, adapter.issue_agent_grant, scope=scope, device=device, connection_id=connection_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def revoke_agent_grant(grant_id: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Revoke the grant by ID and report whether its shared sessions were closed."""
+        return owner_call(ctx, adapter.revoke_agent_grant, grant_id=grant_id)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def create_web_share_link(ctx: Context, device: str = '') -> dict[str, Any]:
+        """Owner only. Return a link path relative to the station's browser origin. It grants full Web access. Device only chooses the page to open."""
+        return owner_call(ctx, adapter.create_web_share_link, device=device)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_control_slots(ctx: Context, serial: str = '') -> dict[str, Any]:

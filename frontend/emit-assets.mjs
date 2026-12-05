@@ -1,5 +1,6 @@
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
+  ['archives.js', ['archives/preview-view.js']],
   ['board-tests.js', ['board-tests/local-definition.js']],
   ['device-card.js', ['device-card/order.js']],
   ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
@@ -16,6 +17,7 @@ const companionModules = new Map([
     'flash-evidence/workspace-lifecycle.js', 'flash-evidence/preview-submission.js', 'flash-evidence/exports.js',
   ]],
   ['diagnostics.js', ['diagnostics/probe-settings.js', 'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
+  ['share.js', ['share/agent-dialog.js']],
   ['control-slots.js', ['control-slots/model.js', 'control-slots/view.js']],
   ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js', 'terminal-navigation/workspace.js']],

@@ -3,7 +3,7 @@
 // Board archive selection and boot search. Terminal tabs remain owned by app.
 const deckLabArchives = (function (global) {
     'use strict';
-    const { h, render, Fragment, Component } = global.preact;
+    const { h, render, Fragment } = global.preact;
     function errorMessage(error) {
         return error instanceof Error ? error.message : String(error);
     }
@@ -26,44 +26,6 @@ const deckLabArchives = (function (global) {
                     }
                 } }));
         }));
-    }
-    class ArchiveLineView extends Component {
-        constructor() {
-            super(...arguments);
-            this.attach = (element) => {
-                this.props.line.element = element;
-                if (element)
-                    this.paintText(element);
-            };
-        }
-        paintText(element) {
-            element.textContent = '';
-            global.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
-        }
-        shouldComponentUpdate(next) {
-            return next.selected !== this.props.selected || next.query !== this.props.query;
-        }
-        componentDidUpdate(previous) {
-            const { line, query } = this.props;
-            if (line.element && previous.query !== query)
-                this.paintText(line.element);
-        }
-        render({ selected }) {
-            return h('div', { className: 'archive-line', 'data-i18n-ignore': '',
-                'aria-current': selected ? 'true' : undefined, ref: this.attach, onClick: () => this.props.choose(this.props.line) });
-        }
-    }
-    class ArchivePageView extends Component {
-        constructor() {
-            super(...arguments);
-            this.attach = (element) => { this.props.block.element = element; };
-        }
-        shouldComponentUpdate(next) {
-            return next.lines !== this.props.lines || next.selected !== this.props.selected || next.query !== this.props.query;
-        }
-        render({ lines, query, selected, choose }) {
-            return h('div', { ref: this.attach }, lines.map((line, index) => h(ArchiveLineView, { key: index, line, query, selected: line === selected, choose })));
-        }
     }
     function ArchiveAliasEditor({ edit, pending, change, save, close }) {
         return h(Fragment, null, h('header', { class: 'agent-share-head' }, h('strong', { id: 'archive-alias-title' }, '日志别名'), h('button', { type: 'button', onClick: close }, '关闭')), h('form', { id: 'archive-alias-form', 'aria-busy': pending, onSubmit: (event) => {
@@ -187,7 +149,7 @@ const deckLabArchives = (function (global) {
             };
             previewContent.hidden = preview.hidden = !view;
             render(h(Fragment, null, h('button', { id: 'archive-earlier', type: 'button', hidden: !blocks[0]?.previous,
-                onClick: () => readPage('earlier') }, '更早日志'), h('div', { id: 'archive-pages' }, blocks.map(block => h(ArchivePageView, { key: block.id, block, lines: block.lines, query: view?.searchQuery || '', choose,
+                onClick: () => readPage('earlier') }, '更早日志'), h('div', { id: 'archive-pages' }, blocks.map(block => h(deckLabArchivePreview.ArchivePageView, { key: block.id, block, lines: block.lines, query: view?.searchQuery || '', choose,
                 selected: current && block.lines.includes(current) ? current : undefined }))), h('button', { id: 'archive-later', type: 'button', hidden: !blocks[blocks.length - 1]?.next,
                 onClick: () => readPage('later') }, '后续日志')), preview);
         }
@@ -1085,3 +1047,48 @@ const deckLabArchives = (function (global) {
     Object.assign(global, { DeckLabArchives: api });
     return api;
 })(window);
+
+"use strict";
+var deckLabArchivePreview;
+(function (deckLabArchivePreview) {
+    const { h, Component } = window.preact;
+    class ArchiveLineView extends Component {
+        constructor() {
+            super(...arguments);
+            this.attach = (element) => {
+                this.props.line.element = element;
+                if (element)
+                    this.paintText(element);
+            };
+        }
+        paintText(element) {
+            element.textContent = '';
+            window.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
+        }
+        shouldComponentUpdate(next) {
+            return next.selected !== this.props.selected || next.query !== this.props.query;
+        }
+        componentDidUpdate(previous) {
+            const { line, query } = this.props;
+            if (line.element && previous.query !== query)
+                this.paintText(line.element);
+        }
+        render({ selected }) {
+            return h('div', { className: 'archive-line', 'data-i18n-ignore': '',
+                'aria-current': selected ? 'true' : undefined, ref: this.attach, onClick: () => this.props.choose(this.props.line) });
+        }
+    }
+    class ArchivePageView extends Component {
+        constructor() {
+            super(...arguments);
+            this.attach = (element) => { this.props.block.element = element; };
+        }
+        shouldComponentUpdate(next) {
+            return next.lines !== this.props.lines || next.selected !== this.props.selected || next.query !== this.props.query;
+        }
+        render({ lines, query, selected, choose }) {
+            return h('div', { ref: this.attach }, lines.map((line, index) => h(ArchiveLineView, { key: index, line, query, selected: line === selected, choose })));
+        }
+    }
+    deckLabArchivePreview.ArchivePageView = ArchivePageView;
+})(deckLabArchivePreview || (deckLabArchivePreview = {}));

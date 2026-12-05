@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import hashlib
+from http.cookiejar import CookieJar
 import json
 import os
 import socket
@@ -16,7 +17,8 @@ import time
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 import decklab_mcp as mcp
 from decklab_core.mcp_host import MCPHost
@@ -884,6 +886,115 @@ class InstalledGatewayTests(unittest.TestCase):
             stale = tool('change_device_preferences', action='save', **patch)
             self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
             self.assertIn('409', json.dumps(stale))
+            fixture.send.assert_not_called()
+            fixture.probe.assert_not_called()
+
+    def test_share_tools_use_the_same_grants_and_links_as_web(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            route = '/api/agent-grants'
+            device = fixture.device
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def web_grants():
+                status, result = api_request(fixture.url, route, fixture.owner_token)
+                self.assertEqual(status, 200, result)
+                return result
+
+            original = web_grants()
+            self.assertEqual(success('list_agent_grants'), original)
+            self.assertIn('error', tool('list_agent_grants', token=fixture.token))
+            self.assertIn('error', tool('create_agent_grant', token=fixture.token, scope='all'))
+            self.assertIn('error', tool('create_web_share_link', token=fixture.token))
+            self.assertIn('error', tool('revoke_agent_grant', token=fixture.token, grant_id=fixture.grant['id']))
+            stale = tool('create_agent_grant', scope='connection', device=device.key, connection_id='old-connection')
+            self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
+            self.assertEqual(web_grants(), original)
+
+            issued = success('create_agent_grant', scope='connection', device=device.key,
+                             connection_id=device.connection_id)
+            grant_id = issued['grant']['id']
+            self.assertEqual(issued['grant']['connection_id'], device.connection_id)
+            listed = web_grants()
+            self.assertEqual(success('list_agent_grants'), listed)
+            self.assertIn(grant_id, {row['id'] for row in listed['grants']})
+            self.assertNotIn(issued['token'], json.dumps(listed))
+            self.assertEqual(api_request(fixture.url, '/api/devices', issued['token'])[0], 200)
+
+            revoked = success('revoke_agent_grant', grant_id=grant_id)
+            self.assertEqual(revoked['id'], grant_id)
+            self.assertIn('sessions_closed', revoked)
+            self.assertEqual(api_request(fixture.url, '/api/devices', issued['token'])[0], 401)
+            self.assertTrue(next(row for row in web_grants()['grants'] if row['id'] == grant_id)['revoked'])
+
+            link = success('create_web_share_link', device=device.key)
+            target = urlsplit(link['path'])
+            self.assertEqual(unquote(target.fragment), 'device=' + device.key)
+            self.assertGreater(link['expires_in'], 0)
+            browser = build_opener(HTTPCookieProcessor(CookieJar()))
+            with browser.open(fixture.url + target.path, timeout=3) as page:
+                self.assertEqual(page.status, 200)
+            with browser.open(fixture.url + '/api/devices', timeout=3) as response:
+                self.assertIn(device.key, {board['key'] for board in json.load(response)['devices']})
+            fixture.send.assert_not_called()
+            fixture.probe.assert_not_called()
+
+    def test_log_line_link_uses_the_archived_byte_position_and_connection_scope(self):
+        from test_archive_connections import NAME, OLD, write_capture
+
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            root = Path(device.stable_dir()).parent
+            data = write_capture(root, device.connection_id, 'share this line')
+            write_capture(root, OLD, 'other connection')
+            offset = data.index(b'\n') + 1
+
+            def link(token, **extra):
+                args = {'device': device.key, 'file': NAME, 'offset': offset, **extra}
+                return rpc(token, 'tools/call', {'name': 'create_log_line_link', 'arguments': args})['result']
+
+            path = link(fixture.token)['structuredContent']['path']
+            self.assertEqual(parse_qs(urlsplit(path).fragment), {
+                'device': [device.key], 'log': [NAME], 'at': [str(offset)], 'connection': [device.connection_id]})
+            self.assertTrue(link(fixture.token, offset=offset + 1)['isError'])
+            self.assertTrue(link(fixture.token, archive_connection=OLD)['isError'])
+            _, catalog = api_request(fixture.url, '/api/logs', fixture.owner_token,
+                                     query={'key': device.key, 'archive_connection': OLD})
+            boot = catalog['boots'][0]['id']
+            path = link(fixture.owner_token, archive_connection=OLD, boot_id=boot)['structuredContent']['path']
+            self.assertEqual(parse_qs(urlsplit(path).fragment), {
+                'device': [device.key], 'log': [NAME], 'at': [str(offset)], 'connection': [OLD], 'boot': [boot]})
+
+    def test_probe_settings_share_the_web_connection_check_and_saved_command(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            query = {'key': device.key, 'connection_id': device.connection_id}
+            args = {'device': device.key, 'connection_id': device.connection_id}
+            route = '/api/probe-settings'
+
+            def tool(name, token=fixture.owner_token, **extra):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': {**args, **extra}})
+
+            status, original = api_request(fixture.url, route, fixture.owner_token, query=query)
+            self.assertEqual(status, 200, original)
+            self.assertEqual(tool('get_probe_settings')['result']['structuredContent'], original)
+            patch = {'mode': 'custom', 'command': "printf 'fixture-host\\n'"}
+            stale = tool('set_probe_settings', connection_id='old-connection', **patch)
+            self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
+            self.assertIn('error', tool('set_probe_settings', token=fixture.token, **patch))
+            self.assertEqual(api_request(fixture.url, route, fixture.owner_token, query=query), (200, original))
+
+            saved = tool('set_probe_settings', **patch)['result']
+            self.assertIn('structuredContent', saved)
+            status, current = api_request(fixture.url, route, fixture.owner_token, query=query)
+            self.assertEqual(status, 200, current)
+            self.assertEqual({key: current[key] for key in patch}, patch)
             fixture.send.assert_not_called()
             fixture.probe.assert_not_called()
 
