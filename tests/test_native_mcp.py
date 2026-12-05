@@ -1729,6 +1729,96 @@ class InstalledGatewayTests(unittest.TestCase):
                 denied('quick_open_desktop', {**identity, 'system_login': True})
                 quick.assert_called_with(device, None, actor='web', system_login=True)
 
+    def test_confirm_task_recovery_owner_uses_original_receipt_after_lost_response(self):
+        from decklab_core.board_maintenance import maintenance_for
+        from test_flash_discovery_integration import automatic_flashing
+
+        serial = 'RECOVERY-FIXTURE'
+        with self.https_owner_gateway(automatic_flashing([(serial, 'recovery')])) as (fixture, _, rpc, _):
+            device = fixture.manager.resolve('recovery')
+            tasks = fixture.manager.tasks.store
+            task_id = tasks.create('hardware-reset', 'fixture-platform', '',
+                                   [{'serial': serial, 'connection_id': device.connection_id}])
+            tasks.retain_cleanup_failure(task_id, serial)
+            tasks.update(task_id, state='failed', outcome='unknown', error='helper not reaped')
+            initial = tasks.get(task_id)
+            self.assertTrue(maintenance_for(fixture.manager).holds(serial))
+            args = {'task_id': task_id, 'expected_updated': initial['updated'], 'process_stopped_confirmed': True,
+                    'reason': 'operator checked the original fixture process'}
+            grant, _ = fixture.grants.issue('device', serial=serial)
+            visible = rpc(grant, 'tools/list', {})['result']['tools']
+            self.assertNotIn('confirm_task_recovery', {tool['name'] for tool in visible})
+
+            def recover(token=fixture.token, **changes):
+                return rpc(token, 'tools/call', {'name': 'confirm_task_recovery', 'arguments': {**args, **changes}})
+
+            posts = []
+            original_post = mcp.Client.post
+
+            def lose_recovery_reply(client, route, **payload):
+                response = original_post(client, route, **payload)
+                if route == '/api/task-recovery':
+                    posts.append(payload)
+                    raise mcp.ClientError('fixture response lost')
+                return response
+
+            with mock.patch.object(mcp.Client, 'post', lose_recovery_reply):
+                self.assertIn('error', recover(grant))
+                self.assertTrue(recover(process_stopped_confirmed=False)['result']['isError'])
+                changed = recover(expected_updated=initial['updated'] - 1)
+                self.assertTrue(changed['result']['isError'])
+                self.assertFalse(posts)
+                receipt = recover()['result']['structuredContent']['task']
+                self.assertEqual(receipt, tasks.get(task_id))
+                self.assertEqual((receipt['state'], receipt['outcome']), ('failed', 'unknown'))
+                proof = receipt['result']['recovery_confirmation']
+                self.assertEqual((proof['reason'], proof['previous_updated']), (args['reason'], initial['updated']))
+                self.assertTrue(proof['confirmed_stopped'])
+                self.assertIs(receipt['result']['cleanup_confirmed'], False)
+                self.assertEqual(maintenance_for(fixture.manager).holds(serial), [])
+                self.assertEqual(recover()['result']['structuredContent']['task'], receipt)
+                self.assertTrue(recover(reason='different confirmation')['result']['isError'])
+                self.assertEqual(len(posts), 1)
+
+    def test_confirm_task_recovery_releases_a_hold_managed_by_the_go_registry(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.storage import Store
+        from decklab_core.tasks import TaskStore
+        from test_flash_discovery_integration import automatic_flashing
+
+        serial, actor = 'RECOVERY-FIXTURE', 'fixture-platform'
+        initial = {}
+
+        @contextmanager
+        def open_registry(base):
+            store = Store(base / 'registry.sqlite3')
+            try:
+                tasks = TaskStore(store)
+                task_id = tasks.create('serial-command', actor, '', [{'serial': serial, 'connection_id': 'c' * 24}])
+                tasks.retain_cleanup_failure(task_id, serial)
+                tasks.update(task_id, state='failed', outcome='unknown', error='helper not reaped')
+                initial.update(tasks.get(task_id))
+            finally:
+                store.close()
+            with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), station_lock(base) as guard, \
+                    station_registry(guard, gateway=Path(BINARY)) as registry:
+                yield registry
+
+        station = automatic_flashing([(serial, 'recovery')], open_registry=open_registry)
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            owner = fixture.manager.tasks.registry_owner
+            self.assertFalse(owner.actor_stopped(actor))
+            reply = rpc(fixture.token, 'tools/call', {'name': 'confirm_task_recovery', 'arguments': {
+                'task_id': initial['id'], 'expected_updated': initial['updated'], 'process_stopped_confirmed': True,
+                'reason': 'operator checked the original fixture process',
+            }})
+            self.assertIn('structuredContent', reply['result'], reply)
+            record = reply['result']['structuredContent']['task']
+            self.assertEqual((record['state'], record['outcome']), ('failed', 'unknown'))
+            self.assertIs(record['result']['cleanup_confirmed'], False)
+            self.assertTrue(record['result']['recovery_confirmation']['confirmed_stopped'])
+            self.assertTrue(owner.actor_stopped(actor))
+
     def test_desktop_configuration_shares_web_discovery_revision_and_active_session_checks(self):
         from test_desktop_setup import SetupTests
 

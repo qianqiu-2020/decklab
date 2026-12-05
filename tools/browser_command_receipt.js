@@ -45,7 +45,8 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
         fixture.recoveries.push(JSON.parse(options.body));
         return new Promise(resolve => {
           fixture.finishRecovery = () => resolve(Response.json({task:{...ssh,
-            result:{...ssh.result,recovery_confirmation:{process_stopped:true}}}}));
+            result:{...ssh.result,recovery_confirmation:{confirmed_stopped:true, previous_updated:ssh.updated,
+              reason:'confirmed original process stopped'}}}}));
         });
       }
       return fetch(input, options);

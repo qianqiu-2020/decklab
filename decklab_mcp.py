@@ -47,7 +47,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
-                         'download_controller_image'})
+                         'download_controller_image', 'confirm_task_recovery'})
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -763,6 +763,58 @@ class Adapter:
         if request_id:
             return client.task_by_request(request_id)
         return client.get('/api/task', id=task_id)
+
+    def confirm_task_recovery(self, task_id, expected_updated, process_stopped_confirmed, reason, token=None):
+        if (type(expected_updated) not in (float, int) or not 0 < expected_updated <= 2**53
+                or process_stopped_confirmed is not True or not isinstance(reason, str) or len(reason.encode()) > 2048
+                or any(ord(char) < 32 for char in reason) or not reason.strip()):
+            raise ClientError('Recovery requires the reviewed task revision and the reason from the confirming operator')
+        reason = reason.strip()
+        client = self.client(token)
+
+        def read_task():
+            record = client.get('/api/task', id=task_id).get('task') or {}
+            if record.get('id') != task_id:
+                raise ClientError('Task lookup did not return the reviewed task')
+            return record
+
+        def confirmed(record):
+            result = record.get('result') or {}
+            proof = result.get('recovery_confirmation') or {}
+            return (record.get('id') == task_id and result.get('cleanup_confirmed') is False
+                    and proof.get('confirmed_stopped') is True and proof.get('actor') == 'web'
+                    and proof.get('previous_updated') == expected_updated and proof.get('reason') == reason)
+
+        with self.writing(client, 'task-recovery:' + task_id):
+            original = read_task()
+            if confirmed(original):
+                return {'ok': True, 'task': original}
+            if original.get('updated') != expected_updated:
+                raise ClientError('Operation changed; read the original task again', status=409, code='stale')
+            if ((original.get('result') or {}).get('cleanup_confirmed') is not False
+                    or original.get('state') not in ('failed', 'cancelled', 'interrupted', 'completed')):
+                raise ClientError('The reviewed task has no pending operation cleanup', status=409)
+
+            def matches(record):
+                return confirmed(record) and all(record.get(field) == original.get(field)
+                                                for field in ('kind', 'state', 'outcome'))
+
+            try:
+                result = client.post('/api/task-recovery', id=task_id, expected_updated=expected_updated,
+                                     process_stopped_confirmed=True, reason=reason)
+                if matches(result.get('task') or {}):
+                    return result
+            except ClientError as error:
+                if error.status is not None and error.status < 500 and error.status != 408:
+                    raise
+            try:
+                record = read_task()
+                if matches(record):
+                    return {'ok': True, 'task': record}
+            except ClientError:
+                pass
+            raise ClientError(f'Recovery of task {task_id} could not be confirmed. Read the original task before acting.',
+                              code='task-recovery-unconfirmed')
 
     def create_file_artifact(self, device, connection_id, name, size, token=None):
         client = self.file_client(device, connection_id, token)
@@ -1788,6 +1840,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_task(ctx: Context, task_id: str = '', device: str = '', request_id: str = '') -> dict[str, Any]:
         """Read the original task by task_id OR this actor's request_id. Lifecycle state and physical outcome are independent; completed does not imply verification."""
         return call(ctx, adapter.task, device=device, task_id=task_id, request_id=request_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def confirm_task_recovery(task_id: str, expected_updated: float, process_stopped_confirmed: bool,
+                              reason: str, ctx: Context) -> dict[str, Any]:
+        """Record the human operator's explicit confirmation that the original task and its external processes stopped. Station owner only. Review get_task first and supply its updated value as expected_updated. Use the operator's reason. Releases the matching recovery hold and preserves the original outcome. A lost response is checked by original task ID."""
+        return owner_call(ctx, adapter.confirm_task_recovery, task_id=task_id, expected_updated=expected_updated,
+                          process_stopped_confirmed=process_stopped_confirmed, reason=reason)
 
     @server.tool(annotations=staging, structured_output=True)
     def create_file_artifact(device: str, connection_id: str, name: str, size: int, ctx: Context) -> dict[str, Any]:

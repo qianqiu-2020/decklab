@@ -5288,7 +5288,9 @@ test('slot identification recovery releases only the exact reviewed hardware tas
   const post = h.take('/api/task-recovery');
   assert.deepEqual(post.body, {id:task.id, expected_updated:task.updated, process_stopped_confirmed:true,
     reason, client_id:h.clientId});
-  post.resolve({ok:true, task:{...task, result:{...task.result, recovery_confirmation:{confirmed_stopped:true}}}});
+  post.resolve({ok:true, task:{...task, result:{...task.result, recovery_confirmation:{
+    confirmed_stopped:true, previous_updated:task.updated, reason,
+  }}}});
   await drain();
   assert.equal(recovery(), undefined);
   assert.match(h.get('diagnostics-status').textContent, /原任务结果保持不变/);
@@ -5433,7 +5435,7 @@ test('authorized serial rescue diagnostics release only the reviewed task and di
   assert.deepEqual(post.body, {id:task.id, expected_updated:task.updated, process_stopped_confirmed:true,
     reason:reason.trim(), client_id:h.clientId});
   post.resolve({ok:true, task:{...task, result:{...task.result, recovery_confirmation:{
-    actor:'web', confirmed_at:1700000001, confirmed_stopped:true, reason:reason.trim(),
+    actor:'web', confirmed_at:1700000001, confirmed_stopped:true, previous_updated:task.updated, reason:reason.trim(),
   }}}});
   await drain();
   assert.match(body.textContent, /结果未知.*helper response lost.*恢复执行占用已确认.*核对辅助程序已退出/);
@@ -5470,6 +5472,21 @@ test('an unconfirmed serial rescue release requires reading task details before 
     recovery_confirmation:{confirmed_stopped:true, reason:'confirmed'}}}});
   await drain();
   assert.equal(recovery(), undefined);
+});
+
+test('a recovery receipt must acknowledge the reviewed revision and reason', async () => {
+  const task = {id:'123456789012345678901234', kind:'serial-rescue', state:'failed', outcome:'unknown',
+    updated:1700000000, result:{cleanup_confirmed:false}};
+  const {h, recovery} = await rescueDetails(task, {confirm:true, prompt:() => 'original process inspected'});
+  recovery().click();
+  h.take('/api/task-recovery').resolve({task:{...task, result:{...task.result, recovery_confirmation:{
+    confirmed_stopped:true, previous_updated:task.updated, reason:'another confirmation',
+  }}}});
+  await drain();
+  assert.match(h.get('diagnostics-status').textContent, /恢复尚未确认.*任务响应与请求不匹配/);
+  assert.equal(recovery().disabled, true);
+  recovery().click();
+  assert.equal(h.requests.filter(r => r.url === '/api/task-recovery').length, 1);
 });
 
 test('custom probe settings work before identification and save without running a command', async () => {

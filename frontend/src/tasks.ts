@@ -70,7 +70,7 @@ const deckLabTasks = (function (browser: Window) {
     desktop_route?: string;
     serial_artifact_id?: string;
     cleanup_confirmed?: boolean;
-    recovery_confirmation?: object;
+    recovery_confirmation?: DeckLabTaskRecovery.Confirmation;
   }
   interface TaskProgress extends TransferProgress {
     phase?: string;
@@ -583,7 +583,7 @@ const deckLabTasks = (function (browser: Window) {
     originalOpen: boolean;
     watchError: string;
     serial: SerialReceiptPage | null;
-    recovering: boolean;
+    recovery: '' | 'submitting' | 'needs-review';
   }
   const commandKinds = ['adb-command', 'ssh-command', 'serial-command'];
   const commandStates = {checking:'正在核对 USB 和板卡身份', exited:'已收到退出回执',
@@ -596,6 +596,7 @@ const deckLabTasks = (function (browser: Window) {
   }
   function canRecoverCommand(task: Task, allowed: boolean) {
     return allowed && commandKinds.includes(task.kind) && !active(task)
+      && Number.isFinite(task.updated)
       && task.result?.cleanup_confirmed === false && !task.result.recovery_confirmation;
   }
   function sameSerialWindow(first?: SerialWindow, second?: SerialWindow) {
@@ -667,7 +668,7 @@ const deckLabTasks = (function (browser: Window) {
               if (current(view)) { dialog.close(); options.openLogs(); }
             }}, '打开串口归档'),
             h('button', {id:'adb-command-recover', type:'button', hidden:!canRecoverCommand(task, options.canRecover()),
-              disabled:view.recovering, onClick:() => recover(view)}, '确认停止并释放板卡')),
+            disabled:!!view.recovery, onClick:() => recover(view)}, '确认停止并释放板卡')),
           h('section', {id:'adb-command-serial', hidden:!serial, 'aria-busy':!!serial?.busy},
             h('p', {id:'adb-command-serial-status', className:'log-note', role:'status'}, serial?.message),
             h('pre', {id:'adb-command-serial-output', 'data-i18n-ignore':''}, serial?.text)))), dialog);
@@ -688,7 +689,7 @@ const deckLabTasks = (function (browser: Window) {
         generation:++generation,
         context:{key:target.key,serial:target.serial,connectionId:target.connectionId},
         board:options.boardLabel(target) + ' · SN ' + target.serial,
-        task:record, originalOpen:commandKinds.includes(record.kind), serial:null, watchError:'', recovering:false,
+        task:record, originalOpen:commandKinds.includes(record.kind), serial:null, watchError:'', recovery:'',
       };
       receipt = view;
       paint(view);
@@ -735,21 +736,24 @@ const deckLabTasks = (function (browser: Window) {
     }
 
     async function recover(view: CommandView) {
-      if (!current(view) || view.recovering || !canRecoverCommand(view.task, options.canRecover())) return;
+      if (!current(view) || view.recovery || !canRecoverCommand(view.task, options.canRecover())) return;
       const reason = global.prompt(commandTranslation('确认原板端操作已停止后，填写判断依据。'))?.trim();
       if (!reason) return;
       const task = view.task;
-      view.recovering = true;
+      view.recovery = 'submitting';
       paint(view);
       try {
-        const response = await client.request<{task: Task}>('/api/task-recovery', {id:task.id, expected_updated:task.updated,
-          process_stopped_confirmed:true, reason});
+        const result = await DeckLabTaskRecovery.confirm<Task>(client.request, task, reason);
+        view.recovery = '';
         options.refresh();
-        if (current(view)) update(view, response.task);
+        if (current(view)) update(view, result);
       } catch (error) {
-        if (current(view)) view.watchError = taskError(error).message;
+        view.recovery = 'needs-review';
+        options.refresh();
+        if (current(view)) view.watchError = [commandTranslation('恢复尚未确认'), taskError(error).message,
+          commandTranslation('请先查询原操作，不重复恢复')].join(' · ');
       } finally {
-        if (current(view)) { view.recovering = false; paint(view); }
+        if (current(view)) paint(view);
       }
     }
     return {open};

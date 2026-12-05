@@ -467,6 +467,7 @@ const deckLabTasks = (function (browser) {
     }
     function canRecoverCommand(task, allowed) {
         return allowed && commandKinds.includes(task.kind) && !active(task)
+            && Number.isFinite(task.updated)
             && task.result?.cleanup_confirmed === false && !task.result.recovery_confirmation;
     }
     function sameSerialWindow(first, second) {
@@ -524,7 +525,7 @@ const deckLabTasks = (function (browser) {
                         options.openLogs();
                     }
                 } }, '打开串口归档'), h('button', { id: 'adb-command-recover', type: 'button', hidden: !canRecoverCommand(task, options.canRecover()),
-                disabled: view.recovering, onClick: () => recover(view) }, '确认停止并释放板卡')), h('section', { id: 'adb-command-serial', hidden: !serial, 'aria-busy': !!serial?.busy }, h('p', { id: 'adb-command-serial-status', className: 'log-note', role: 'status' }, serial?.message), h('pre', { id: 'adb-command-serial-output', 'data-i18n-ignore': '' }, serial?.text)))), dialog);
+                disabled: !!view.recovery, onClick: () => recover(view) }, '确认停止并释放板卡')), h('section', { id: 'adb-command-serial', hidden: !serial, 'aria-busy': !!serial?.busy }, h('p', { id: 'adb-command-serial-status', className: 'log-note', role: 'status' }, serial?.message), h('pre', { id: 'adb-command-serial-output', 'data-i18n-ignore': '' }, serial?.text)))), dialog);
         }
         function update(view, task) {
             view.task = task;
@@ -543,7 +544,7 @@ const deckLabTasks = (function (browser) {
                 generation: ++generation,
                 context: { key: target.key, serial: target.serial, connectionId: target.connectionId },
                 board: options.boardLabel(target) + ' · SN ' + target.serial,
-                task: record, originalOpen: commandKinds.includes(record.kind), serial: null, watchError: '', recovering: false,
+                task: record, originalOpen: commandKinds.includes(record.kind), serial: null, watchError: '', recovery: '',
             };
             receipt = view;
             paint(view);
@@ -599,30 +600,31 @@ const deckLabTasks = (function (browser) {
             }
         }
         async function recover(view) {
-            if (!current(view) || view.recovering || !canRecoverCommand(view.task, options.canRecover()))
+            if (!current(view) || view.recovery || !canRecoverCommand(view.task, options.canRecover()))
                 return;
             const reason = global.prompt(commandTranslation('确认原板端操作已停止后，填写判断依据。'))?.trim();
             if (!reason)
                 return;
             const task = view.task;
-            view.recovering = true;
+            view.recovery = 'submitting';
             paint(view);
             try {
-                const response = await client.request('/api/task-recovery', { id: task.id, expected_updated: task.updated,
-                    process_stopped_confirmed: true, reason });
+                const result = await DeckLabTaskRecovery.confirm(client.request, task, reason);
+                view.recovery = '';
                 options.refresh();
                 if (current(view))
-                    update(view, response.task);
+                    update(view, result);
             }
             catch (error) {
+                view.recovery = 'needs-review';
+                options.refresh();
                 if (current(view))
-                    view.watchError = taskError(error).message;
+                    view.watchError = [commandTranslation('恢复尚未确认'), taskError(error).message,
+                        commandTranslation('请先查询原操作，不重复恢复')].join(' · ');
             }
             finally {
-                if (current(view)) {
-                    view.recovering = false;
+                if (current(view))
                     paint(view);
-                }
             }
         }
         return { open };
@@ -634,3 +636,23 @@ const deckLabTasks = (function (browser) {
     global.DeckLabTasks = taskModule;
     return taskModule;
 })(window);
+
+"use strict";
+var DeckLabTaskRecovery;
+(function (DeckLabTaskRecovery) {
+    async function confirm(request, original, reason) {
+        if (!Number.isFinite(original.updated))
+            throw new Error('原任务版本不可用，请刷新任务详情');
+        const { task } = await request('/api/task-recovery', {
+            id: original.id, expected_updated: original.updated, process_stopped_confirmed: true, reason,
+        });
+        const confirmation = task?.result?.recovery_confirmation;
+        if (task?.id !== original.id || task.kind !== original.kind || task.state !== original.state
+            || task.outcome !== original.outcome || task.result?.cleanup_confirmed !== false
+            || confirmation?.confirmed_stopped !== true || confirmation.previous_updated !== original.updated
+            || confirmation.reason !== reason)
+            throw new Error('任务响应与请求不匹配');
+        return task;
+    }
+    DeckLabTaskRecovery.confirm = confirm;
+})(DeckLabTaskRecovery || (DeckLabTaskRecovery = {}));

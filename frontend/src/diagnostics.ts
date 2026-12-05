@@ -129,7 +129,7 @@ const deckLabDiagnostics = (function (global: Window) {
       identity_task_id?: string;
       note?: string;
       cleanup_confirmed?: boolean;
-      recovery_confirmation?: {confirmed_stopped?: boolean; actor?: string; confirmed_at?: number; reason?: string};
+      recovery_confirmation?: DeckLabTaskRecovery.Confirmation;
     };
   }
   interface WindowLog {from?: number; to?: number; data?: string; limited?: boolean}
@@ -138,7 +138,7 @@ const deckLabDiagnostics = (function (global: Window) {
     running: boolean;
     summary: string;
     serialUrl?: string;
-    recovery?: {updated: number; kind: string; submitted?: boolean};
+    recovery?: DeckLabTaskRecovery.Snapshot & {submitted?: boolean};
   }
   interface Report {
     sections: Section[];
@@ -504,7 +504,7 @@ const deckLabDiagnostics = (function (global: Window) {
       const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
         + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
       return {sections, task:{id, running:t.state === 'running' || t.state === 'queued', summary, serialUrl,
-        recovery:canRecover ? {updated, kind:t.kind} : undefined}};
+        recovery:canRecover ? {id, updated, kind:t.kind, state:t.state, outcome:t.outcome} : undefined}};
     }
 
     function current(state: OpenReport): boolean {
@@ -532,14 +532,8 @@ const deckLabDiagnostics = (function (global: Window) {
       state.busy = true;
       draw();
       try {
-        const {task: receipt} = await taskClient.request<{task: Task}>('/api/task-recovery', {
-          id:task.id, expected_updated:recovery.updated, process_stopped_confirmed:true, reason,
-        });
+        const receipt = await DeckLabTaskRecovery.confirm<Task>(taskClient.request, recovery, reason);
         if (!latest()) return;
-        if (receipt?.id !== task.id || receipt.kind !== recovery.kind
-            || receipt.result?.recovery_confirmation?.confirmed_stopped !== true) {
-          throw new Error(translate('任务响应与请求不匹配'));
-        }
         state.report = {...describeTask(state.context, receipt), windowLog:view.windowLog};
         state.status = translate('已人工恢复执行占用；原任务结果保持不变');
       } catch (error) {
