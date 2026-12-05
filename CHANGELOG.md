@@ -6,8 +6,24 @@
 
 ## [Unreleased]
 
+## [1.19.136]
+
+### Added
+
+- 远程 MCP 支持网页同款的自动桌面连接、只读旁观和首次设置进度查询。共享串口、ADB 和 SSH 会话可按原会话旁观、接管和交还。
+- 远程 MCP 可查阅图形用例的历史与原始回放，并与网页共用控制机镜像目录、下载任务和缓存。
+- 主访问 MCP 支持在核对原任务后确认释放恢复占用。刷机、内存启动和板卡用例沿用原执行编号核对。
+
+### Changed
+
 - 运行中的任务详情自动更新。任务列表和详情显示实际经过的通路，详情按步骤标出端点，便于核对串口到 SSH、板控到 Fastboot 等操作。
 - 设备信息按板控动作显示优先和备用通路，MCP 设备列表提供同一份已授权的路线配置。
+- 网页拆分设备导航、团队用例、镜像下载、终端和远程桌面组件。图形回放保留原图、点击位置和执行回执。
+
+### Fixed
+
+- Ubuntu 网页系统更新期间保留安装器的有效标准输入，修复已有安装升级时可能中断的问题。
+- 恢复确认或启动请求在响应丢失后按原任务回查。桌面切板时取消正在等待的首次设置查询。
 
 ## [1.19.135] - 2026-12-05
 
@@ -693,7 +709,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.135...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.136...HEAD
+[1.19.136]: https://github.com/qianqiu-2020/decklab/compare/v1.19.135...v1.19.136
 [1.19.135]: https://github.com/qianqiu-2020/decklab/compare/v1.19.134...v1.19.135
 [1.19.134]: https://github.com/qianqiu-2020/decklab/compare/v1.19.133...v1.19.134
 [1.19.133]: https://github.com/qianqiu-2020/decklab/compare/v1.19.132...v1.19.133
