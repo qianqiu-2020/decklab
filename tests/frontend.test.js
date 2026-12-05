@@ -3738,7 +3738,7 @@ test('agent SSH activity opens read-only without input or resize writes', async 
   assert.equal(h.get('b-takeover').hidden, false);
   h.get('b-takeover').click();
   const takeover = h.take('/api/session-takeover');
-  assert.deepEqual(takeover.body, { key: 'A', sid: 'sshabc', actor: 'web', client_id: h.clientId });
+  assert.deepEqual(takeover.body, { key: 'A', sid: 'sshabc', client_id: h.clientId });
   assert.equal(h.get('b-takeover').disabled, true);
   h.get('b-takeover').click();
   assert.equal(h.requests.filter(request => request.url === '/api/session-takeover').length, 1);
@@ -4105,13 +4105,16 @@ test('controlled ADB labels the browser and hands the same session back to its A
   assert.equal(h.get('d-in').disabled,true);
   assert.equal(h.get('b-takeover').hidden,false);
   h.get('b-takeover').click();
-  h.take('/api/session-takeover').resolve({ok:true,sid,terminal_writable:true,terminal_state:{...state,control_revision:4}});
+  const takeover = h.take('/api/session-takeover');
+  assert.equal(takeover.body.control_revision,3);
+  takeover.resolve({ok:true,sid,terminal_writable:true,terminal_state:{...state,control_revision:4}});
   await drain();
   assert.match(h.get('d-status').textContent,/已接管 ADB 输入/);
   h.showTerminalStatus('正在查看任务记录');
   h.streams.at(-1).emit({...readResponse('A','',0,sid),terminal_writable:false,
-    terminal_state:{...state,control_revision:5,controller:{actor,client_id:''}}});
+    terminal_state:{...state,control_revision:5,controller:{actor:'web',client_id:'mcp-123abc'}}});
   assert.equal(h.get('d-in').disabled,true);
+  assert.match(h.get('terminal-controller').textContent,/远程 MCP · 123abc/);
   assert.equal(h.get('d-status').textContent,'正在查看任务记录','a change of controller leaves other notices visible');
 });
 

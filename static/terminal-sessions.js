@@ -3,7 +3,7 @@
 const deckLabTerminalSessions = (function (browser) {
     'use strict';
     const global = browser;
-    const { h, render, Fragment, createRef } = global.preact;
+    const { h, render, Fragment } = global.preact;
     const { byId: $, fetch, showTerminalStatus } = global.DeckLabUI;
     function shared(kind) { return kind === 'adb' || kind === 'ssh'; }
     function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
@@ -15,9 +15,11 @@ const deckLabTerminalSessions = (function (browser) {
         if (!controller)
             return translate('空闲');
         const actor = controller.actor || '';
-        if (actor === 'web')
-            return translate(owns(controller) ? '当前页面' : '网页客户端')
-                + (controller.client_id ? ' · ' + controller.client_id.slice(-6) : '');
+        if (actor === 'web') {
+            const label = owns(controller) ? '当前页面'
+                : controller.client_id?.startsWith('mcp-') ? '远程 MCP' : '网页客户端';
+            return translate(label) + (controller.client_id ? ' · ' + controller.client_id.slice(-6) : '');
+        }
         if (actor.startsWith('device-agent/'))
             return translate('设备助手') + ' · ' + actor.slice(-6);
         return actor;
@@ -87,19 +89,6 @@ const deckLabTerminalSessions = (function (browser) {
         return h(Fragment, null, h('button', { id: 'b-takeover', type: 'button', hidden: !mayTakeOver, disabled: busy,
             title: '获得此共享终端会话的输入与尺寸控制权，并记录介入事件', onClick: takeOver }, icon('lock'), '介入此会话'), h('button', { id: 'b-release-session', type: 'button', hidden: !mayRelease, disabled: busy, onClick: release,
             title: returnTo ? '将此会话的输入控制权交回原操作者' : '释放此会话的输入控制权，保留会话和输出' }, icon(returnTo ? 'switch' : 'lock-open', 'release-session-icon'), h('span', { id: 'release-session-label' }, returnTo ? returnTo.actor === 'web' ? '交还原操作者' : '交还 Agent' : '释放终端控制权')), h('span', { id: 'terminal-control-owner', className: 'log-note', role: 'status', hidden: !owner }, h('span', { id: 'terminal-control-label' }, owner?.label || '控制者'), ' ', h('strong', { id: 'terminal-controller' }, owner?.name || '')));
-    }
-    function sessionControlsHost() {
-        const existing = $('terminal-session-controls');
-        if (existing)
-            return existing;
-        const host = document.createElement('span');
-        host.id = 'terminal-session-controls';
-        host.style.display = 'contents';
-        const first = $('b-takeover');
-        first.parentNode?.insertBefore(host, first);
-        for (const id of ['b-takeover', 'b-release-session', 'terminal-control-owner'])
-            $(id)?.remove();
-        return host;
     }
     function sessionIdentity(view) {
         return JSON.stringify([view.key, view.serial, view.connectionId, view.sid]);
@@ -236,6 +225,241 @@ const deckLabTerminalSessions = (function (browser) {
         }
         return { make, read, open };
     }
+    function create(options) {
+        const takenOver = new Set();
+        const pendingControl = new Set();
+        const takeoverNotices = new WeakMap();
+        const controls = $('terminal-session-controls');
+        let closing = false;
+        function canClose(view, session) {
+            if (session.kind === 'log')
+                return true;
+            if (!shared(session.kind))
+                return false;
+            const controller = controllerOn(view, session);
+            if (controller !== undefined)
+                return owns(controller);
+            return !session.actor || session.actor === 'web' || takenOver.has(session.sid);
+        }
+        async function post(route, payload) {
+            const response = await fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            const receipt = await response.json();
+            return { receipt, status: response.status };
+        }
+        async function close(view, targets) {
+            if (closing || !options.isCurrent(view) || !targets.length)
+                return;
+            closing = true;
+            view.sessionsSeq++;
+            renderTabs();
+            const closed = new Set();
+            const failures = [];
+            // Close by the original attachment. Responses may arrive after switching tabs or devices.
+            await Promise.all(targets.map(async (session) => {
+                if (session.kind === 'log') {
+                    closed.add(session.sid);
+                    return;
+                }
+                try {
+                    const { receipt, status } = await post('/api/session-close', { key: view.key, serial: view.serial, connection_id: view.connectionId, sid: session.sid });
+                    if (!receipt.ok && status !== 404)
+                        throw new Error(actionError(receipt));
+                    closed.add(session.sid);
+                }
+                catch (error) {
+                    failures.push(errorMessage(error));
+                }
+            }));
+            closing = false;
+            const current = options.current();
+            if (!options.isCurrent(current))
+                return;
+            if (view.key !== current.key || view.serial !== current.serial || view.connectionId !== current.connectionId) {
+                renderTabs();
+                return;
+            }
+            current.sessionsSeq++;
+            options.setSessions(options.sessions().filter(session => !closed.has(session.sid)));
+            if (closed.has(current.sid))
+                options.open('serial');
+            else
+                renderTabs();
+            if (failures.length)
+                showTerminalStatus('未能关闭 ' + failures.length + ' 个会话 · ' + failures[0]);
+        }
+        function SessionTab({ view, session }) {
+            const active = session.sid === view.sid;
+            const readonly = session.kind === 'log' || (active && view.readonly)
+                || (!active && session.actor && session.actor !== 'web' && !takenOver.has(session.sid));
+            let label = session.kind === 'adb'
+                ? 'ADB · ' + (session.actor?.startsWith('device-agent/') ? '设备助手 · ' : '') + session.sid.slice(-6)
+                : session.kind === 'serial' ? '串口'
+                    : session.kind === 'log' ? session.label || ''
+                        : 'SSH ' + (session.actor ? session.actor + ' · ' : '') + (session.ip || session.sid);
+            if (readonly)
+                label += ' · 只读';
+            if (session.log_error)
+                label += ' · 日志写入失败';
+            const hint = session.kind === 'adb' ? 'USB ADB · ' + (session.ip || '')
+                : session.kind === 'serial' ? '板子控制台（实时输出）'
+                    : session.kind === 'log' ? '归档日志快照，只读显示在终端中'
+                        : session.persistent ? 'agent 持久 SSH 会话；同一 agent 后续命令复用此标签，直到手动关闭'
+                            : 'SSH 会话，独立记录到 ssh-*.log';
+            const controller = controllerOn(view, session);
+            const closeHint = session.kind === 'adb' ? '关闭 ADB 会话' : session.kind === 'log' ? '关闭这个归档标签'
+                : session.persistent ? '关闭这个 agent 持久 SSH 会话' : '关闭这条 SSH 会话';
+            return h(Fragment, null, h('button', { type: 'button', className: active ? 'on' : '', 'data-kind': session.kind,
+                title: hint + (controller ? ' · ' + controllerName(controller) : ''),
+                onClick: () => { if (options.isCurrent(view))
+                    options.open(session.sid); } }, label), (canClose(view, session) || shared(session.kind) && session.persistent) &&
+                h('button', { type: 'button', className: 'x', title: closeHint, disabled: closing,
+                    onClick: (event) => { event.stopPropagation(); void close(view, [session]); } }, '×'));
+        }
+        function SessionTabs({ view }) {
+            const sessions = options.sessions();
+            const closable = sessions.filter(session => canClose(view, session));
+            const saved = options.sshSaved(view);
+            const adbEnabled = !!(view.serial && view.connectionId);
+            const canConnectAdb = options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting);
+            return h(Fragment, null, sessions.map(session => h(SessionTab, { key: session.sid, view, session })), h('button', { type: 'button', disabled: !canConnectAdb,
+                title: adbEnabled || view.adbConnecting ? '打开独立的 USB ADB 终端' : '请先连接并识别板卡',
+                onClick: () => options.connectAdb(view) }, sessions.some(session => session.kind === 'adb') ? '+ ADB 会话' : 'ADB'), h('span', { className: 'sp' }, closable.length > 1 &&
+                h('button', { type: 'button', className: 'session-close-all', disabled: closing,
+                    title: '关闭当前板卡的可操作终端和归档标签，保留串口和日志',
+                    onClick: () => { void close(view, closable); } }, '关闭全部会话'), h('button', { type: 'button', disabled: !!view.connecting, onClick: () => options.connectSsh(view),
+                title: '创建独立 SSH 会话；认证失败后可填写账号和密码' }, '+ SSH 会话'), h('button', { type: 'button', disabled: !!view.connecting, onClick: () => options.openSshSettings(view),
+                title: saved ? '修改服务端已保存的 SSH 账号和密码' : '填写 SSH 用户和密码' }, saved ? 'SSH 设置 · 已保存' : 'SSH 设置')));
+        }
+        function renderTabs() {
+            const view = options.current();
+            if (options.isCurrent(view))
+                render(h(SessionTabs, { view }), $('d-tabs'));
+        }
+        function renderControls(view) {
+            const notice = takeoverNotices.get(view);
+            if (view.readonly && notice) {
+                if (notice())
+                    showTerminalStatus('');
+                takeoverNotices.delete(view);
+            }
+            const serial = view.sid === 'serial' && view.inputOwner?.scope !== 'board' ? view.inputOwner : null;
+            const hasOwner = shared(view.kind) && view.sessionController !== undefined || serial;
+            const owner = hasOwner ? { label: serial ? '串口控制者' : view.kind.toUpperCase() + ' 控制者',
+                name: controllerName(serial || view.sessionController) } : undefined;
+            const origin = options.sessions().find(session => session.sid === view.sid)?.actor;
+            const returnTo = view.returnController || (view.returnController === undefined && origin && origin !== 'web' ? { actor: origin } : null);
+            render(h(SessionControls, {
+                state: { mayTakeOver: !!view.canTakeover, mayRelease: shared(view.kind) && !!view.releaseSupported && owns(view.sessionController),
+                    busy: pendingControl.has(sessionIdentity(view)), owner, returnTo },
+                takeOver: () => { void takeOverSession(view); }, release: () => { void releaseSession(view); },
+            }), controls);
+        }
+        function beginControl(view) {
+            const identity = sessionIdentity(view);
+            if (!options.isCurrent(view) || pendingControl.has(identity))
+                return;
+            pendingControl.add(identity);
+            renderControls(view);
+            return identity;
+        }
+        function controlCurrent(view, identity) {
+            return options.isCurrent(view) && sessionIdentity(view) === identity;
+        }
+        function finishControl(view, identity) {
+            pendingControl.delete(identity);
+            const current = options.current();
+            if (!options.isCurrent(current) || sessionIdentity(current) !== identity)
+                return;
+            renderControls(current);
+            if (current !== view)
+                options.loadSessions();
+        }
+        async function takeOverSession(view) {
+            if (!view.canTakeover)
+                return;
+            const identity = beginControl(view);
+            if (!identity)
+                return;
+            try {
+                const { receipt } = await post('/api/session-takeover', { key: view.key, serial: view.serial,
+                    connection_id: view.connectionId, sid: view.sid,
+                    control_revision: view.releaseSupported ? view.controllerRevision : undefined });
+                if (!controlCurrent(view, identity))
+                    return;
+                if (!receipt.ok) {
+                    options.loadSessions();
+                    throw new Error(actionError(receipt));
+                }
+                options.updateState(view, receipt);
+                if (typeof receipt.terminal_writable !== 'boolean') {
+                    view.readonly = false;
+                    view.canTakeover = false;
+                }
+                if (view.readonly)
+                    takenOver.delete(view.sid);
+                else
+                    takenOver.add(view.sid);
+                options.setInputMode(view);
+                renderTabs();
+                options.resize();
+                if (!view.readonly) {
+                    const notice = (view.kind === 'adb' ? '已接管 ADB 输入' : '已接管 SSH 输入') + '，输入和输出继续记录';
+                    takeoverNotices.set(view, showTerminalStatus(notice));
+                }
+            }
+            catch (error) {
+                if (controlCurrent(view, identity))
+                    showTerminalStatus(' 介入失败：' + errorMessage(error));
+            }
+            finally {
+                finishControl(view, identity);
+            }
+        }
+        async function releaseSession(view) {
+            if (!shared(view.kind) || !view.releaseSupported || !owns(view.sessionController))
+                return;
+            const identity = beginControl(view);
+            if (!identity)
+                return;
+            view.inputQueue = [];
+            try {
+                const { receipt } = await post('/api/session-release', { key: view.key, serial: view.serial,
+                    connection_id: view.connectionId, sid: view.sid, control_revision: view.controllerRevision });
+                if (!controlCurrent(view, identity))
+                    return;
+                if (!receipt.ok) {
+                    options.loadSessions();
+                    throw new Error(actionError(receipt));
+                }
+                takenOver.delete(view.sid);
+                options.updateState(view, receipt);
+                renderTabs();
+                const controller = receipt.terminal_state?.controller;
+                showTerminalStatus(controller ? '已交还输入控制权 · ' + controllerName(controller) : '已释放终端控制权');
+            }
+            catch (error) {
+                if (controlCurrent(view, identity))
+                    showTerminalStatus(errorMessage(error));
+            }
+            finally {
+                finishControl(view, identity);
+            }
+        }
+        return { renderTabs, renderControls, controllerName, takenOver: (sid) => takenOver.has(sid) };
+    }
+    const registered = { create, createAdbConnection, createSessionList, createArchiveTabs };
+    Object.assign(global, { DeckLabTerminalSessions: registered });
+    return registered;
+})(window);
+
+"use strict";
+const deckLabSshConnection = (function (browser) {
+    'use strict';
+    const { h, render, Fragment, createRef } = browser.preact;
+    const { byId: $, fetch, showTerminalStatus } = browser.DeckLabUI;
+    function errorMessage(error) {
+        return error instanceof Error ? error.message : String(error);
+    }
     function CredentialFields({ message, user, password, cancel }) {
         return h(Fragment, null, h('div', { className: 'ssh-credentials-fields' }, h('label', null, 'SSH 用户', h('input', { id: 'ssh-credentials-user', type: 'text', autoComplete: 'username', ref: user,
             maxLength: 128, required: true, spellcheck: false, 'data-i18n-ignore': '' })), h('label', null, 'SSH 密码', h('input', { id: 'ssh-credentials-password', type: 'password', autoComplete: 'off', ref: password,
@@ -255,11 +479,9 @@ const deckLabTerminalSessions = (function (browser) {
             onToggle: (event) => toggle(event.currentTarget.open) }, h('summary', null, '需要 root 密码登录？'), h('p', null, '普通 SSH 用户可直接连接。需要 root 密码登录时，先在板上启用对应策略，再到上方验证并保存账号。'), h('p', null, 'Debian / Ubuntu 已运行 OpenSSH 时，优先使用本板已授权的 USB ADB。ADB 无需输入板端账号密码，配置命令需要 root 或免密 sudo。点击后可预览命令，执行时会检查配置并重新加载 SSH 服务，沿用已有 root 密码。'), h('button', { id: 'ssh-root-adb', type: 'button', disabled: loading, onClick: preview }, '预览 ADB 配置命令'), h('div', { id: 'ssh-root-adb-preview', hidden: !script }, h('pre', { id: 'ssh-root-adb-script', 'data-i18n-ignore': '' }, script), h('button', { id: 'ssh-root-adb-copy', type: 'button', onClick: copyPreview }, '复制到剪贴板')), h('p', null, '没有可用的 ADB 时，在串口用该镜像提供的 root 账号密码或有 sudo 权限的账号登录。已是 root 时省略 sudo，编辑器可用 vi。仅在需要设置新密码时执行第一步。'), h('p', null, '请分步执行，完成当前命令的密码输入并返回 shell 后，再执行下一步。不要将整份指引一次性粘贴到串口。'), rootGuideSteps.map(step => h(Fragment, { key: step.id }, step.id === 'config' && h('p', null, '将以下两项放在配置文件开头、Include 之前，然后保存退出。'), h('div', { className: 'ssh-root-step' }, h(step.id === 'config' ? 'span' : 'strong', null, step.title), step.id !== 'config' && h('button', { id: 'ssh-root-stage-' + step.id, type: 'button',
             onClick: () => stage(step.command) }, '填入串口'), h('button', { id: 'ssh-root-copy-' + step.id, type: 'button', onClick: () => copy(step.command) }, step.copy)), step.id === 'passwd' && h('p', null, step.note), h('pre', null, h('code', { id: 'ssh-root-command-' + step.id }, step.command)))), h('p', null, '确认两项均为 yes 后，在上方填写 root 和刚设置的密码重试。'), h('p', { id: 'ssh-root-copy-status', role: 'status' }, notice));
     }
-    function createSsh(options) {
+    function create(options) {
         const dialog = $('ssh-credentials-dialog');
         const user = createRef(), password = createRef();
-        // Older Web installations supply all of the former inline controls.
-        dialog.textContent = '';
         const connecting = new Map();
         let prompt = null;
         function paintPrompt() {
@@ -478,227 +700,7 @@ const deckLabTerminalSessions = (function (browser) {
         return { settings, open, close, connect, followArchive, check() { if (prompt && !isOpen(prompt))
                 close(); } };
     }
-    function create(options) {
-        const takenOver = new Set();
-        const pendingControl = new Set();
-        const takeoverNotices = new WeakMap();
-        const controls = sessionControlsHost();
-        let closing = false;
-        function canClose(view, session) {
-            if (session.kind === 'log')
-                return true;
-            if (!shared(session.kind))
-                return false;
-            const controller = controllerOn(view, session);
-            if (controller !== undefined)
-                return owns(controller);
-            return !session.actor || session.actor === 'web' || takenOver.has(session.sid);
-        }
-        async function post(route, payload) {
-            const response = await fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-            const receipt = await response.json();
-            return { receipt, status: response.status };
-        }
-        async function close(view, targets) {
-            if (closing || !options.isCurrent(view) || !targets.length)
-                return;
-            closing = true;
-            view.sessionsSeq++;
-            renderTabs();
-            const closed = new Set();
-            const failures = [];
-            // Close by the original attachment. Responses may arrive after switching tabs or devices.
-            await Promise.all(targets.map(async (session) => {
-                if (session.kind === 'log') {
-                    closed.add(session.sid);
-                    return;
-                }
-                try {
-                    const { receipt, status } = await post('/api/session-close', { key: view.key, serial: view.serial, connection_id: view.connectionId, sid: session.sid });
-                    if (!receipt.ok && status !== 404)
-                        throw new Error(actionError(receipt));
-                    closed.add(session.sid);
-                }
-                catch (error) {
-                    failures.push(errorMessage(error));
-                }
-            }));
-            closing = false;
-            const current = options.current();
-            if (!options.isCurrent(current))
-                return;
-            if (view.key !== current.key || view.serial !== current.serial || view.connectionId !== current.connectionId) {
-                renderTabs();
-                return;
-            }
-            current.sessionsSeq++;
-            options.setSessions(options.sessions().filter(session => !closed.has(session.sid)));
-            if (closed.has(current.sid))
-                options.open('serial');
-            else
-                renderTabs();
-            if (failures.length)
-                showTerminalStatus('未能关闭 ' + failures.length + ' 个会话 · ' + failures[0]);
-        }
-        function SessionTab({ view, session }) {
-            const active = session.sid === view.sid;
-            const readonly = session.kind === 'log' || (active && view.readonly)
-                || (!active && session.actor && session.actor !== 'web' && !takenOver.has(session.sid));
-            let label = session.kind === 'adb'
-                ? 'ADB · ' + (session.actor?.startsWith('device-agent/') ? '设备助手 · ' : '') + session.sid.slice(-6)
-                : session.kind === 'serial' ? '串口'
-                    : session.kind === 'log' ? session.label || ''
-                        : 'SSH ' + (session.actor ? session.actor + ' · ' : '') + (session.ip || session.sid);
-            if (readonly)
-                label += ' · 只读';
-            if (session.log_error)
-                label += ' · 日志写入失败';
-            const hint = session.kind === 'adb' ? 'USB ADB · ' + (session.ip || '')
-                : session.kind === 'serial' ? '板子控制台（实时输出）'
-                    : session.kind === 'log' ? '归档日志快照，只读显示在终端中'
-                        : session.persistent ? 'agent 持久 SSH 会话；同一 agent 后续命令复用此标签，直到手动关闭'
-                            : 'SSH 会话，独立记录到 ssh-*.log';
-            const controller = controllerOn(view, session);
-            const closeHint = session.kind === 'adb' ? '关闭 ADB 会话' : session.kind === 'log' ? '关闭这个归档标签'
-                : session.persistent ? '关闭这个 agent 持久 SSH 会话' : '关闭这条 SSH 会话';
-            return h(Fragment, null, h('button', { type: 'button', className: active ? 'on' : '', 'data-kind': session.kind,
-                title: hint + (controller ? ' · ' + controllerName(controller) : ''),
-                onClick: () => { if (options.isCurrent(view))
-                    options.open(session.sid); } }, label), (canClose(view, session) || shared(session.kind) && session.persistent) &&
-                h('button', { type: 'button', className: 'x', title: closeHint, disabled: closing,
-                    onClick: (event) => { event.stopPropagation(); void close(view, [session]); } }, '×'));
-        }
-        function SessionTabs({ view }) {
-            const sessions = options.sessions();
-            const closable = sessions.filter(session => canClose(view, session));
-            const saved = options.sshSaved(view);
-            const adbEnabled = !!(view.serial && view.connectionId);
-            const canConnectAdb = options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting);
-            return h(Fragment, null, sessions.map(session => h(SessionTab, { key: session.sid, view, session })), h('button', { type: 'button', disabled: !canConnectAdb,
-                title: adbEnabled || view.adbConnecting ? '打开独立的 USB ADB 终端' : '请先连接并识别板卡',
-                onClick: () => options.connectAdb(view) }, sessions.some(session => session.kind === 'adb') ? '+ ADB 会话' : 'ADB'), h('span', { className: 'sp' }, closable.length > 1 &&
-                h('button', { type: 'button', className: 'session-close-all', disabled: closing,
-                    title: '关闭当前板卡的可操作终端和归档标签，保留串口和日志',
-                    onClick: () => { void close(view, closable); } }, '关闭全部会话'), h('button', { type: 'button', disabled: !!view.connecting, onClick: () => options.connectSsh(view),
-                title: '创建独立 SSH 会话；认证失败后可填写账号和密码' }, '+ SSH 会话'), h('button', { type: 'button', disabled: !!view.connecting, onClick: () => options.openSshSettings(view),
-                title: saved ? '修改服务端已保存的 SSH 账号和密码' : '填写 SSH 用户和密码' }, saved ? 'SSH 设置 · 已保存' : 'SSH 设置')));
-        }
-        function renderTabs() {
-            const view = options.current();
-            if (options.isCurrent(view))
-                render(h(SessionTabs, { view }), $('d-tabs'));
-        }
-        function renderControls(view) {
-            const notice = takeoverNotices.get(view);
-            if (view.readonly && notice) {
-                if (notice())
-                    showTerminalStatus('');
-                takeoverNotices.delete(view);
-            }
-            const serial = view.sid === 'serial' && view.inputOwner?.scope !== 'board' ? view.inputOwner : null;
-            const hasOwner = shared(view.kind) && view.sessionController !== undefined || serial;
-            const owner = hasOwner ? { label: serial ? '串口控制者' : view.kind.toUpperCase() + ' 控制者',
-                name: controllerName(serial || view.sessionController) } : undefined;
-            const origin = options.sessions().find(session => session.sid === view.sid)?.actor;
-            const returnTo = view.returnController || (view.returnController === undefined && origin && origin !== 'web' ? { actor: origin } : null);
-            render(h(SessionControls, {
-                state: { mayTakeOver: !!view.canTakeover, mayRelease: shared(view.kind) && !!view.releaseSupported && owns(view.sessionController),
-                    busy: pendingControl.has(sessionIdentity(view)), owner, returnTo },
-                takeOver: () => { void takeOverSession(view); }, release: () => { void releaseSession(view); },
-            }), controls);
-        }
-        function beginControl(view) {
-            const identity = sessionIdentity(view);
-            if (!options.isCurrent(view) || pendingControl.has(identity))
-                return;
-            pendingControl.add(identity);
-            renderControls(view);
-            return identity;
-        }
-        function controlCurrent(view, identity) {
-            return options.isCurrent(view) && sessionIdentity(view) === identity;
-        }
-        function finishControl(view, identity) {
-            pendingControl.delete(identity);
-            const current = options.current();
-            if (!options.isCurrent(current) || sessionIdentity(current) !== identity)
-                return;
-            renderControls(current);
-            if (current !== view)
-                options.loadSessions();
-        }
-        async function takeOverSession(view) {
-            if (!view.canTakeover)
-                return;
-            const identity = beginControl(view);
-            if (!identity)
-                return;
-            try {
-                const { receipt } = await post('/api/session-takeover', { key: view.key, serial: view.serial, sid: view.sid, actor: 'web' });
-                if (!controlCurrent(view, identity))
-                    return;
-                if (!receipt.ok)
-                    throw new Error(actionError(receipt));
-                options.updateState(view, receipt);
-                if (typeof receipt.terminal_writable !== 'boolean') {
-                    view.readonly = false;
-                    view.canTakeover = false;
-                }
-                if (view.readonly)
-                    takenOver.delete(view.sid);
-                else
-                    takenOver.add(view.sid);
-                options.setInputMode(view);
-                renderTabs();
-                options.resize();
-                if (!view.readonly) {
-                    const notice = (view.kind === 'adb' ? '已接管 ADB 输入' : '已接管 SSH 输入') + '，输入和输出继续记录';
-                    takeoverNotices.set(view, showTerminalStatus(notice));
-                }
-            }
-            catch (error) {
-                if (controlCurrent(view, identity))
-                    showTerminalStatus(' 介入失败：' + errorMessage(error));
-            }
-            finally {
-                finishControl(view, identity);
-            }
-        }
-        async function releaseSession(view) {
-            if (!shared(view.kind) || !view.releaseSupported || !owns(view.sessionController))
-                return;
-            const identity = beginControl(view);
-            if (!identity)
-                return;
-            view.inputQueue = [];
-            try {
-                const { receipt } = await post('/api/session-release', { key: view.key, serial: view.serial,
-                    connection_id: view.connectionId, sid: view.sid, control_revision: view.controllerRevision });
-                if (!controlCurrent(view, identity))
-                    return;
-                if (!receipt.ok) {
-                    options.loadSessions();
-                    throw new Error(actionError(receipt));
-                }
-                takenOver.delete(view.sid);
-                options.updateState(view, receipt);
-                renderTabs();
-                const controller = receipt.terminal_state?.controller;
-                showTerminalStatus(controller ? '已交还输入控制权 · ' + controllerName(controller) : '已释放终端控制权');
-            }
-            catch (error) {
-                if (controlCurrent(view, identity))
-                    showTerminalStatus(errorMessage(error));
-            }
-            finally {
-                finishControl(view, identity);
-            }
-        }
-        return { renderTabs, renderControls, controllerName, takenOver: (sid) => takenOver.has(sid) };
-    }
-    const registered = { create, createSsh, createAdbConnection, createSessionList, createArchiveTabs };
-    Object.assign(global, { DeckLabTerminalSessions: registered });
-    return registered;
+    return { create };
 })(window);
 
 "use strict";

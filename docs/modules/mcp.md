@@ -229,7 +229,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_input_owner` | 只读查询公开占用、代次与恢复状态，不返回私密证明 |
 | `claim_board` / `renew_board` / `release_board` | 可选的控制机板级执行占用，证明只存在当前 MCP 进程内，不进入工具结果 |
 | `list_devices` | 获取授权范围内设备、当前连接 ID 和身份状态 |
-| `read_terminal` | 读取串口或指定 SSH 会话；返回字节游标及丢失/截断信息 |
+| `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
+| `read_terminal` | 读取串口、ADB 或 SSH 会话，返回字节游标和截断信息 |
 | `send_input` | 向当前终端发送原始文本或控制字符，可选追加回车；不要求特定操作系统 |
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
 | `start_task` | 提交设备识别、建立终端或板卡控制。控制动作有复位、上电、断电、唤醒和进入下载模式，按目标的授权和能力启用 |
@@ -272,6 +273,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | 工具 | 用途 |
 | --- | --- |
 | `set_log_alias` | 给日志文件或单次启动设置或清除别名 |
+| `manage_terminal_input` | 接管终端输入、交还给原操作者或释放，使用网页的同一份控制记录 |
 | `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。更新现有自定义用例需要提供其编号和当前版本 |
 | `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
@@ -291,6 +293,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 设备范围授权按正式序列号固定；当前连接授权按连接代次固定，不会扩展到替换开发板。
 
 `read_terminal` 默认最多返回 16 KiB，下一次使用返回的 `off`。
+
+旁观已有会话时，先调用 `list_terminal_sessions`，再用其中的 `sid` 读取输出。确需输入时，主访问客户端为自己生成一个随机的 32 位小写十六进制字符串作为 `control_id`。接管时传当前 `connection_id`，并把 ADB 或 SSH 的 `terminal_state.control_revision` 填入 `observed`。串口使用 `serial_input_owner.id`，空闲时传空字符串。后续读、写、关闭及交还沿用同一个 `control_id`。交还使用接管后返回的版本或串口占用编号。设备连接或控制者变化、接管应答丢失时，重新读取会话状态后再决定下一步。分享令牌沿用原授权范围，可以旁观该范围内的终端。
 `gap` 表示已丢失服务缓冲中的历史数据，`truncated_bytes` 表示本次输出超出工具上限，
 `start_off` 是实际返回数据的开始位置。`read_boot` 默认返回 32 KiB，`more=true` 时继续使用 `off`，
 同一次读取应始终使用相同 `boot_id`。文本按 UTF-8 解码；字节分页边界可能出现替代字符。

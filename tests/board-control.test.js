@@ -41,8 +41,10 @@ function harness({owner = false} = {}) {
     }
   }
   function get(id) {
-    const field = find(nodes.get('board-control-dialog'), id);
-    if (field) return field;
+    for (const host of ['board-control-dialog', 'board-power-launcher', 'board-slot-launcher']) {
+      const field = find(nodes.get(host), id);
+      if (field) return field;
+    }
     if (!nodes.has(id)) nodes.set(id, new Element());
     return nodes.get(id);
   }

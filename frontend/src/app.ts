@@ -405,7 +405,7 @@
     if (result === 'occupied') return '串口输入框已有内容，请先发送或清空';
     return '已填入串口，按回车执行';
   }
-  const ssh = window.DeckLabTerminalSessions.createSsh({
+  const ssh = deckLabSshConnection.create({
     board: deviceDirectory.find, currentConnection: connectionCurrent,
     currentView: function () { return terminalView.current; },
     selectTerminalSerial: function () {

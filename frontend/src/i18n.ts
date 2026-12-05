@@ -1351,7 +1351,7 @@
     '另一客户端正在控制 SSH；请先介入此会话': 'Another client controls SSH; take over this session first',
     'ADB 会话的输入控制权已变化': 'ADB session controller changed',
     'SSH 会话的输入控制权已变化': 'SSH session controller changed',
-    '释放终端控制权': 'Release terminal control', '控制者': 'Controller', '网页客户端': 'Web client',
+    '释放终端控制权': 'Release terminal control', '控制者': 'Controller', '网页客户端': 'Web client', '远程 MCP': 'Remote MCP',
     'ADB 控制者': 'ADB controller', 'SSH 控制者': 'SSH controller', '串口控制者': 'Serial controller',
     '串口健康': 'Serial health', '串口输入占用': 'Serial input owner', '板级执行占用': 'Board execution owner',
     '已接管 ADB 输入，输入和输出继续记录': 'ADB input taken over. Input and output are still recorded.',

@@ -2,7 +2,7 @@
 import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -633,7 +633,8 @@ class InstalledGatewayTests(unittest.TestCase):
                                     payload={'jsonrpc': '2.0', 'id': 5, 'method': 'tools/list'})
             self.assertEqual(status, 401)
 
-    def test_https_owner_and_scoped_tool_visibility(self):
+    @contextmanager
+    def https_owner_gateway(self):
         from decklab_core.web_tls import https_listener
 
         with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
@@ -654,17 +655,111 @@ class InstalledGatewayTests(unittest.TestCase):
                         'X-DeckLab-MCP-Owner': '1'})
                     with urlopen(request, context=trust, timeout=3) as response:
                         return json.load(response)
-                owner = rpc(fixture.owner_token, 'tools/list', {})['result']['tools']
-                self.assertEqual({t['name'] for t in owner}, set(host._bridge.registry.functions))
-                scoped = rpc(fixture.token, 'tools/list', {})['result']['tools']
-                self.assertFalse({t['name'] for t in scoped} & mcp.OWNER_TOOLS)
-                params = {'name': 'get_usb_diagnostics', 'arguments': {'view': 'topology'}}
-                with mock.patch('decklab_core.usb_topology.usb_tree', return_value={'buses': []}) as sample:
-                    result = rpc(fixture.owner_token, 'tools/call', params)['result']
-                    self.assertEqual(result['structuredContent'], {'buses': []})
-                    sample.assert_called_once()
-                    self.assertIn('error', rpc(fixture.token, 'tools/call', params))
-                    sample.assert_called_once()
+                yield fixture, host, rpc, base
+
+    def test_https_owner_and_scoped_tool_visibility(self):
+        with self.https_owner_gateway() as (fixture, host, rpc, _):
+            owner = rpc(fixture.owner_token, 'tools/list', {})['result']['tools']
+            self.assertEqual({t['name'] for t in owner}, set(host._bridge.registry.functions))
+            scoped = rpc(fixture.token, 'tools/list', {})['result']['tools']
+            self.assertFalse({t['name'] for t in scoped} & mcp.OWNER_TOOLS)
+            params = {'name': 'get_usb_diagnostics', 'arguments': {'view': 'topology'}}
+            with mock.patch('decklab_core.usb_topology.usb_tree', return_value={'buses': []}) as sample:
+                result = rpc(fixture.owner_token, 'tools/call', params)['result']
+                self.assertEqual(result['structuredContent'], {'buses': []})
+                sample.assert_called_once()
+                self.assertIn('error', rpc(fixture.token, 'tools/call', params))
+                sample.assert_called_once()
+
+    def test_shared_terminal_handoff_uses_the_browser_session_and_rejects_stale_clients(self):
+        from decklab_core.models import Board
+        from decklab_core.session_base import SessionBase
+
+        class TestShell(SessionBase):
+            def _dispose_transport(self, fd):
+                pass
+
+        class ADBShell(TestShell):
+            kind = 'adb'
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base), ExitStack() as cleanup:
+            device = fixture.device
+            record = fixture.manager.store.bind({'serial': 'TERMINAL-FIXTURE', 'hostname': 'fixture',
+                'identity_status': 'confirmed', 'serial_source': 'device-tree'}, device.by_path, device.dev)
+            board = Board(record)
+            fixture.manager.boards[board.serial] = board
+            board.attach(device)
+            grant, _ = fixture.grant_store.issue('device', device.serial)
+            target = {'device': device.key, 'connection_id': device.connection_id}
+            browser = {'key': device.key, 'serial': device.serial, 'connection_id': device.connection_id,
+                       'client_id': 'browser-fixture', 'actor': 'web'}
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            for sid, session_type in (('adb123', ADBShell), ('ssh123', TestShell), ('serial', None)):
+                with self.subTest(channel=sid):
+                    if session_type:
+                        session = session_type(sid, '127.0.0.1', 'fixture', base)
+                        device.ssh_sessions[sid] = session
+                        cleanup.callback(session.close)
+                        session.append_marker('shared shell output')
+                        session.fd = object()
+                        self.assertTrue(session.takeover('web', browser['client_id'], 0))
+                        release_route = '/api/session-release'
+                    else:
+                        status, original = api_request(fixture.url, '/api/input-claim', fixture.owner_token,
+                                                       payload=browser)
+                        self.assertEqual(status, 200, original)
+                        release_route = '/api/input-release'
+
+                    current = success('list_terminal_sessions', device=device.key, token=grant)
+                    self.assertEqual(current['connection_id'], target['connection_id'])
+                    row = next(item for item in current['sessions'] if item['sid'] == sid)
+                    observed = (row['terminal_state']['control_revision'] if session_type
+                                else current['serial_input_owner']['id'])
+                    handoff = {**target, 'sid': sid, 'control_id': 'a' * 32, 'observed': observed}
+                    self.assertIn('error', tool('manage_terminal_input', token=grant, action='claim', **handoff))
+                    claimed = success('manage_terminal_input', action='claim', **handoff)
+                    updated = (claimed['terminal_state']['control_revision'] if session_type
+                               else claimed['input_owner']['id'])
+                    if session_type:
+                        read = {'device': device.key, 'sid': sid}
+                        peer = success('read_terminal', **read, control_id='b' * 32)
+                        self.assertIn('shared shell output', peer['data'])
+                        self.assertFalse(peer['terminal_writable'])
+                        self.assertTrue(success('read_terminal', **read, control_id='a' * 32)['terminal_writable'])
+                        with mock.patch.object(session, '_send') as send:
+                            unpinned = tool('send_input', **read, control_id='a' * 32, data='missing connection')
+                            self.assertTrue(unpinned.get('error') or unpinned['result'].get('isError'), unpinned)
+                            refused = tool('send_input', **target, sid=sid, control_id='b' * 32, data='wrong client')
+                            self.assertTrue(refused.get('error') or refused['result'].get('isError'), refused)
+                            send.assert_not_called()
+                            success('send_input', **target, sid=sid, control_id='a' * 32, data='owner input')
+                            send.assert_called_once_with(session.fd, b'owner input')
+
+                    stale = tool('manage_terminal_input', action='release', **handoff)
+                    self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
+                    release = dict(handoff, observed=updated)
+                    wrong_client = tool('manage_terminal_input', action='release', **dict(release, control_id='b' * 32))
+                    self.assertTrue(wrong_client.get('error') or wrong_client['result'].get('isError'), wrong_client)
+                    returned = success('manage_terminal_input', action='release', **release)
+                    if session_type:
+                        state = returned['terminal_state']
+                        controller = state['controller']
+                        release_fields = {'sid': sid, 'control_revision': state['control_revision']}
+                    else:
+                        controller = returned['input_owner']
+                        release_fields = {'id': controller['id']}
+                    self.assertEqual(controller['client_id'], browser['client_id'])
+                    status, released = api_request(fixture.url, release_route, fixture.owner_token,
+                                                   payload={**browser, **release_fields})
+                    self.assertEqual(status, 200, released)
 
 
 if __name__ == '__main__':

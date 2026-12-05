@@ -335,9 +335,11 @@ class Client:
     def post(self, route, **payload):
         return self.request(route, payload=dict(payload, key=self.key))
 
-    def read(self, sid, off, timeout=None):
-        result = self.request('/api/session', query={'key': self.key, 'sid': sid, 'off': off},
-                              timeout=timeout)
+    def read(self, sid, off, timeout=None, *, client_id=''):
+        query = {'key': self.key, 'sid': sid, 'off': off}
+        if client_id:
+            query['client_id'] = client_id
+        result = self.request('/api/session', query=query, timeout=timeout)
         if result.get('key') != self.key or result.get('sid') != sid:
             raise ClientError('Response belongs to a different device or session')
         try:
