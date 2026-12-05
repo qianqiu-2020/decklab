@@ -105,6 +105,54 @@ class PublishedEditionTests(unittest.TestCase):
         self.assertEqual(latest['installer_alias_downloads']['windows-station']['status'], 'verification_failed')
         self.assertEqual(summarize({'community': latest}, self.version)['result'], 'download_verification_failed')
 
+    def test_published_checksum_entries_must_match_installer_and_alias_metadata(self):
+        contents = {'linux': b'deb fixture', 'windows': b'exe fixture'}
+        assets = {kind: {'name': updates.package_name(kind, self.version),
+                         'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+                  for kind, raw in contents.items()}
+        release = self.public_release_with_aliases(assets)
+        prefix = f'{updates.PROJECT}/releases/download/v{self.version}/'
+        sums_url = prefix + 'SHA256SUMS.txt'
+        aliases = {item['name']: item['digest'][7:] for item in release['assets']}
+        lines = [digest + '  ' + name for name, digest in aliases.items()]
+
+        def audit(manifest, *, altered_after_publish=False, missing=False, pinned=False):
+            descriptor = {**release, 'assets': release['assets'][:]}
+            payloads = {prefix + asset['name']: contents[kind] for kind, asset in assets.items()}
+            payloads.update({f'{updates.PROJECT}/releases/latest/download/{updates.GITHUB_INSTALLER_ALIASES[kind]}': raw
+                             for kind, raw in contents.items()})
+            if not missing:
+                raw = ('\n'.join(manifest) + '\n').encode()
+                descriptor['assets'].append(dict(name='SHA256SUMS.txt', size=len(raw), state='uploaded',
+                                                 digest='sha256:' + hashlib.sha256(raw).hexdigest(),
+                                                 browser_download_url=sums_url))
+                payloads[sums_url] = b'x' * len(raw) if altered_after_publish else raw
+            if pinned:
+                api = updates.LATEST.split('/releases/', 1)[0] + '/git/'
+                payloads[api + 'ref/tags/v' + self.version] = json.dumps({
+                    'ref': 'refs/tags/v' + self.version, 'object': {'sha': 'a' * 40, 'type': 'tag'}}).encode()
+                payloads[api + 'tags/' + 'a' * 40] = json.dumps({
+                    'tag': 'v' + self.version, 'sha': 'a' * 40,
+                    'object': {'sha': self.commit, 'type': 'commit'}}).encode()
+            return audit_channel('latest', 'tag', lambda url: self.response(descriptor) if url in ('latest', 'tag')
+                                 else io.BytesIO(payloads[url]), None, self.version, assets, downloads=True,
+                                 public_commit=self.commit if pinned else None)
+
+        verified = audit(lines)
+        self.assertEqual(verified['published_checksum']['status'], 'verified')
+        self.assertEqual(verified['published_checksum']['entries_checked'], 4)
+        self.assertEqual(audit(lines, altered_after_publish=True)['published_checksum']['status'], 'verification_failed')
+        self.assertEqual(audit(lines + [lines[0]])['published_checksum']['status'], 'invalid_entries')
+        bad = audit(lines[:-2] + ['f' * 64 + lines[-1][64:]])
+        self.assertEqual(bad['published_checksum']['missing'], [updates.GITHUB_INSTALLER_ALIASES['linux']])
+        self.assertEqual(bad['published_checksum']['digest_differences'], [updates.GITHUB_INSTALLER_ALIASES['windows']])
+        self.assertEqual(summarize({'community': bad}, self.version)['result'], 'download_verification_failed')
+        legacy = audit(lines, missing=True)
+        self.assertNotIn('published_checksum', legacy)
+        required = audit(lines, missing=True, pinned=True)
+        self.assertEqual(required['published_checksum']['status'], 'missing_or_invalid_metadata')
+        self.assertEqual(summarize({'community': required}, self.version)['result'], 'download_verification_failed')
+
     def test_published_assets_require_the_reviewed_annotated_tag_with_a_candidate(self):
         assets = self.metadata()['packages']
         public = self.public_release_with_aliases(assets)

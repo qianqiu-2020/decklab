@@ -133,6 +133,8 @@ python3 tools/check_published_editions.py --version "$VERSION" \
 
 `both_current` 表示两个渠道都将指定版本作为当前正式更新，并通过本次启用的核对。使用 `--candidates` 或 `--verify-downloads` 时也核对 GitHub 固定下载别名的大小和摘要。指定版本为当前正式版时，`--verify-downloads` 还从用户点击的 `releases/latest/download` 地址读回各别名，验证其内容与对应版本化安装包一致。`partially_published` 表示只有一边发出该版本。`published_not_current` 表示两边均有版本记录，但默认更新仍有差异。`artifact_mismatch` 给出标签提交或附件与候选记录不一致的明细。`download_verification_failed` 表示已有附件的下载失败或内容不匹配。`check_failed` 保留各端点的请求错误及 HTTP 状态。仅 `both_current` 返回退出码 0。
 
+启用 `--verify-downloads` 时，工具还会下载 GitHub 的 `SHA256SUMS.txt`，核对文件自身的大小和摘要，并把安装包、固定下载别名及组件的条目与发布元数据逐项对照。传入 `--candidates` 的正式验收必须包含该摘要文件。缺项、重复条目或摘要不同均记入 `published_checksum`，并使下载验收失败。内部渠道以 Nexus 版本记录中的 SHA-256 为准。
+
 为 GitHub 草稿构建 Ubuntu 离线附件时，在本次发布的 `main` 提交手动运行
 「Ubuntu offline release kit」。填写该提交成功的 Linux 回归运行编号，以及已审核的
 APT 归档和 Hermes 镜像的 HTTPS 地址与 SHA-256。工作流使用该次 Linux 回归的工位包和桌面包，

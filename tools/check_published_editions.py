@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
 from http.client import HTTPException
+import io
 import json
 from pathlib import Path
 import re
@@ -23,6 +24,9 @@ OPTIONAL_COMPONENTS = (*updates.MODBUS_COMPONENTS, *updates.ESPHOME_BOARD_COMPON
 UBUNTU_OFFLINE_ROLES = tuple(OFFLINE_ASSETS[key] for key in ('apt', 'manifest', 'installer'))
 SHARED_UBUNTU_ROLES = (OFFLINE_ASSETS['apt'], OFFLINE_ASSETS['hermes'])
 GIT_OBJECT_ID = re.compile(r'[0-9a-f]{40}')
+CHECKSUM_MANIFEST = 'SHA256SUMS.txt'
+MAX_CHECKSUM_MANIFEST = 128 * 1024
+CHECKSUM_LINE = re.compile(r'([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._-]*)')
 
 
 def read_ubuntu_offline_assets(data, version, base):
@@ -173,6 +177,10 @@ def read_release(url, opener, base=None, requested=None):
                 if item is not None:
                     aliases[kind] = {key: item[key] for key in ('name', 'size', 'sha256')}
             result['installer_aliases'] = aliases
+            if any(item.get('name') == CHECKSUM_MANIFEST for item in data['assets']):
+                manifest = updates.github_release_asset(data, version, CHECKSUM_MANIFEST)
+                result['checksum_manifest'] = ({key: manifest[key] for key in ('name', 'size', 'sha256')}
+                                               if manifest else None)
         return result
     except HTTPError as exc:
         exc.close()
@@ -202,6 +210,36 @@ def verify_downloads(assets, opener, prefix):
     return results
 
 
+def verify_checksum_manifest(asset, assets, opener, prefix):
+    evidence = {'name': CHECKSUM_MANIFEST}
+    if not asset or asset['size'] > MAX_CHECKSUM_MANIFEST:
+        return dict(evidence, status='missing_or_invalid_metadata')
+    content = io.BytesIO()
+    try:
+        with opener(prefix + CHECKSUM_MANIFEST) as response:
+            evidence.update(updates.verify_package_stream(response, asset, output=content))
+    except HTTPError as exc:
+        exc.close()
+        return dict(evidence, status='request_error', http_status=exc.code)
+    except (OSError, HTTPException) as exc:
+        return dict(evidence, status='request_error', error=type(exc).__name__)
+    except updates.UpdateError:
+        return dict(evidence, status='verification_failed')
+
+    entries = {}
+    for line in content.getvalue().decode('ascii', errors='replace').splitlines():
+        entry = CHECKSUM_LINE.fullmatch(line)
+        if entry is None or entry[2] in entries:
+            return dict(evidence, status='invalid_entries')
+        entries[entry[2]] = entry[1]
+    expected = {item['name']: item['sha256'] for item in assets}
+    missing = sorted(expected.keys() - entries.keys())
+    differences = sorted(name for name in expected.keys() & entries.keys() if entries[name] != expected[name])
+    if missing or differences:
+        return dict(evidence, status='entry_mismatch', missing=missing, digest_differences=differences)
+    return dict(evidence, status='verified', entries_checked=len(expected))
+
+
 def audit_channel(latest_url, target_url, opener, base, version, expected, *, downloads=False, public_commit=None):
     latest = read_release(latest_url, opener, base)
     target = read_release(target_url, opener, base, version)
@@ -217,7 +255,8 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
         result['latest_matches_versioned_assets'] = (
             latest['assets'] == target['assets']
             and latest.get('default_installers') == target.get('default_installers')
-            and latest.get('installer_aliases') == target.get('installer_aliases'))
+            and latest.get('installer_aliases') == target.get('installer_aliases')
+            and latest.get('checksum_manifest') == target.get('checksum_manifest'))
     if not base and target['status'] == 'published' and (downloads or expected is not None):
         aliases = target['installer_aliases']
         result['installer_alias_differences'] = sorted(
@@ -228,6 +267,10 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
                 aliases, opener, f'{updates.PROJECT}/releases/latest/download/')
     if downloads and target['status'] == 'published':
         prefix = f'{base}/v{version}/' if base else f'{updates.PROJECT}/releases/download/v{version}/'
+        if not base and ('checksum_manifest' in target or public_commit is not None):
+            result['published_checksum'] = verify_checksum_manifest(
+                target.get('checksum_manifest'), (*target['assets'].values(), *target['installer_aliases'].values()),
+                opener, prefix)
         result['downloads'] = verify_downloads(target['assets'], opener, prefix)
     return result
 
@@ -258,6 +301,8 @@ def summarize(channels, version):
     latest = {edition: state['latest'].get('version') for edition, state in channels.items()}
     payload_status = {asset['status'] for channel in channels.values()
                       for key in ('downloads', 'installer_alias_downloads') for asset in channel.get(key, {}).values()}
+    payload_status.update(channel['published_checksum']['status'] for channel in channels.values()
+                          if 'published_checksum' in channel)
     paired_assets = {edition: channel['requested']['assets'] for edition, channel in channels.items()} \
         if count == 2 and set(channels) == {'community', 'internal'} else {}
     modbus = shared_modbus_differences(paired_assets) if paired_assets else []
@@ -334,7 +379,7 @@ def main():
                         help='internal installation resources containing the packaged update channel and CA')
     parser.add_argument('--candidates', type=Path, help='JSON output from check_release_editions.py')
     parser.add_argument('--verify-downloads', action='store_true',
-                        help='stream the exact versioned attachments and verify their size and SHA-256')
+                        help='verify the downloaded attachments and the public SHA256SUMS.txt')
     args = parser.parse_args()
     try:
         updates.version_key(args.version)
