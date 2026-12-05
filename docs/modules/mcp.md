@@ -303,6 +303,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `activate_station_settings` | 应用已保存的版本。该操作可能重启工位服务，通过当前生效版本和应用状态核对结果 |
 | `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
 | `list_device_agent_chats` / `read_device_agent_chat` / `get_device_agent_frame` | 搜索设备助手会话，按网页相同的游标读取消息和工具回执，通过原回放编号读取截图 |
+| `get_device_agent_runtime` / `retry_device_agent_runtime` | 查看网页模型设置中的运行状态，或按已保存的配置重新准备运行环境。模型密钥在网页设置中填写 |
+| `send_device_agent_message` / `read_device_agent_turn` | 在网页设备助手的同一会话中发消息，按原消息编号读取流式文字、工具步骤和最终回执 |
 | `get_fleet_station` / `enroll_fleet_station` | 查询工位注册与同步状态，使用一次性码登记到中心 |
 | `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对中心确认的版本 |
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本 |
@@ -314,6 +316,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `run_local_test_case` | 在指定连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号 |
 | `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。更新现有自定义用例需要提供其编号和当前版本 |
+| `get_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 在原连接上查看图形登录专用账号、允许或撤销 Agent 与 MCP 执行登录用例，或移除保存记录。新口令在网页配置 |
 | `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `watch_desktop` | 用 `list_devices` 返回的当前连接编号旁观已有桌面，返回等待、繁忙或正在旁观的状态。取得画面时附带 PNG 和实际传输方式 |

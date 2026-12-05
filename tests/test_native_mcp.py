@@ -27,6 +27,18 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
+    def test_unconfirmed_device_assistant_reply_points_to_the_original_turn(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        chat, turn = 'a' * 32, 'b' * 32
+        with mock.patch.object(adapter, 'client') as factory:
+            api = factory.return_value.request
+            api.side_effect = mcp.ClientError('connection interrupted')
+            with self.assertRaisesRegex(mcp.ClientError, f'{chat}.*{turn}.*read_device_agent_turn') as error:
+                adapter.send_device_agent_message(chat, turn, 'Inspect the station')
+            self.assertEqual(error.exception.code, 'device-agent-turn-unconfirmed')
+            api.assert_called_once()
+            self.assertEqual(api.call_args.kwargs['payload']['request_id'], turn)
+
     def test_visual_launch_lookup_rejects_same_id_with_different_inputs(self):
         adapter = mcp.Adapter(mcp.Settings())
         run_id, connection = 'a' * 32, 'fixture-connection'
@@ -831,6 +843,117 @@ class InstalledGatewayTests(unittest.TestCase):
                 sample.assert_called_once()
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
+
+    def test_visual_login_account_management_shares_web_state_without_returning_the_password(self):
+        from decklab_core.visual_login import load_account
+        from test_flash_discovery_integration import automatic_flashing
+
+        serial, key = 'LOGIN-FIXTURE', 'login-board'
+        path = '/api/visual-login-account'
+        station = automatic_flashing([(serial, key)])
+        with self.https_owner_gateway(station) as (fixture, _, rpc, base), \
+                mock.patch('decklab_core.control_server.BASE', base), ExitStack() as cleanup:
+            device = fixture.manager.resolve(key)
+            port = cleanup.enter_context(tempfile.TemporaryFile())
+            cleanup.enter_context(mock.patch.object(device, 'fd', port.fileno()))
+            cleanup.enter_context(mock.patch.object(device, 'present', True))
+            device.board.attach(device)
+            scope = {'key': key, 'connection_id': device.connection_id}
+            arguments = {'device': key, 'connection_id': device.connection_id}
+            web = {'username': 'fixture_user', 'password_saved': True, 'allow_mcp': False}
+            password = 'fixture-only-password'
+            save = dict(scope, action='save', username=web['username'], password=password)
+            self.assertEqual(api_request(fixture.url, path, fixture.token, save), (200, web))
+            grant, _ = fixture.grants.issue('device', serial)
+
+            def tool(name, token=fixture.token, **fields):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': dict(arguments, **fields)})
+
+            read, change, remove = ('get_visual_login_account', 'set_visual_login_access', 'remove_visual_login_account')
+            owner_tools = {row['name']: row for row in rpc(fixture.token, 'tools/list', {})['result']['tools']}
+            scoped_tools = {row['name'] for row in rpc(grant, 'tools/list', {})['result']['tools']}
+            for name in (read, change, remove):
+                self.assertNotIn('password', owner_tools[name]['inputSchema']['properties'])
+                self.assertNotIn(name, scoped_tools)
+            self.assertIn('error', tool(read, token=grant))
+            self.assertEqual(tool(read)['result']['structuredContent'], web)
+            self.assertTrue(tool(change, username='other_user', allow_mcp=True)['result']['isError'])
+            self.assertTrue(tool(change, username=web['username'], allow_mcp=True,
+                                 connection_id='replaced-connection')['result']['isError'])
+            result = tool(change, username=web['username'], allow_mcp=True)['result']
+            self.assertNotIn(password, json.dumps(result))
+            self.assertEqual(result['structuredContent'], dict(web, allow_mcp=True))
+            self.assertEqual(api_request(fixture.url, path, fixture.token, query=scope),
+                             (200, result['structuredContent']))
+            self.assertEqual(load_account(base, serial)['password'], password)
+
+            self.assertEqual(api_request(fixture.url, path, fixture.token, dict(save, username='new_user'))[0], 200)
+            self.assertTrue(tool(remove, username=web['username'])['result']['isError'])
+            self.assertEqual(load_account(base, serial)['username'], 'new_user')
+            removed = tool(remove, username='new_user')['result']['structuredContent']
+            self.assertEqual(removed, {'username': '', 'password_saved': False, 'allow_mcp': False})
+            self.assertEqual(api_request(fixture.url, path, fixture.token, query=scope), (200, removed))
+
+    def test_device_assistant_message_uses_the_web_turn_and_checks_replayed_permissions(self):
+        chat, turn = 'b' * 32, 'c' * 32
+        started, finish = threading.Event(), threading.Event()
+        model_key = 'fixture-model-key'
+        model_url = 'https://model.example.test/v1/chat/completions'
+
+        def model(config, message, tools, _assertion, *, history, on_event, on_frame, on_output):
+            self.assertEqual(message, 'Check the connection')
+            self.assertEqual(tools.key, selected.key)
+            self.assertFalse(history)
+            on_event({'tool': 'device_status', 'phase': 'tool-end', 'ok': True})
+            on_output('Reading device status')
+            started.set()
+            self.assertTrue(finish.wait(5))
+            return {'answer': 'The connection is available', 'tools': []}
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base), \
+                mock.patch('decklab_core.control_server.BASE', base), \
+                mock.patch('decklab_core.device_agent.configuration', return_value=('', '', '', model_url, model_key)), \
+                mock.patch('decklab_core.device_agent.model_settings', return_value=(model_url, model_key)), \
+                mock.patch('decklab_core.device_agent.runtime_state', return_value='ready') as runtime, \
+                mock.patch('decklab_core.device_agent.run', side_effect=model) as agent, \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            selected = fixture.device
+            arguments = {'chat_id': chat, 'request_id': turn, 'message': 'Check the connection',
+                         'device': selected.key, 'connection_id': selected.connection_id}
+
+            def tool(name, params, token=fixture.owner_token):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': params})
+
+            send = 'send_device_agent_message'
+            self.assertIn('error', tool(send, arguments, token=fixture.token))
+            status = tool('get_device_agent_runtime', {})['result']['structuredContent']
+            self.assertTrue(status['available'])
+            self.assertNotIn(model_key, json.dumps(status))
+            self.assertEqual(tool('retry_device_agent_runtime', {})['result']['structuredContent'], status)
+            self.assertTrue(runtime.call_args.args[1])
+            reply = pool.submit(tool, send, arguments)
+            try:
+                self.assertTrue(started.wait(3))
+                scope = {'chat_id': chat, 'turn_id': turn}
+                read = tool('read_device_agent_turn', scope)['result']['structuredContent']
+                web = api_request(fixture.url, '/api/device-agent/chats', fixture.owner_token, query=scope)
+                self.assertEqual(web, (200, read))
+                self.assertEqual(read['turn']['state'], 'running')
+                self.assertEqual(read['turn']['answer'], 'Reading device status')
+                self.assertEqual(read['turn']['events'][0]['tool'], 'device_status')
+                replay = tool(send, arguments)['result']['structuredContent']
+                self.assertEqual(replay['turn']['id'], turn)
+                self.assertTrue(tool(send, dict(arguments, share_serial=True))['result']['isError'])
+            finally:
+                finish.set()
+            result = reply.result(timeout=3)['result']['structuredContent']
+            self.assertEqual((result['chat_id'], result['turn_id']), (chat, turn))
+            self.assertEqual(result['answer'], 'The connection is available')
+            archive = api_request(fixture.url, '/api/device-agent/chats', fixture.owner_token, query={'chat_id': chat})[1]
+            self.assertEqual(archive['turns'][0]['answer'], result['answer'])
+            self.assertEqual(archive['turns'][0]['state'], 'completed')
+            agent.assert_called_once()
+            fixture.send.assert_not_called()
 
     def test_team_test_groups_share_the_web_catalogue_and_owner_scope(self):
         from decklab_core.team_cases import TeamCases

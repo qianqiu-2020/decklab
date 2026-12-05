@@ -59,12 +59,16 @@ class Chats:
                 CREATE TABLE IF NOT EXISTS turns (
                     id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), started INTEGER NOT NULL,
                     state TEXT NOT NULL, message TEXT NOT NULL, answer TEXT, completed INTEGER,
-                    desktop_closed INTEGER, verdict TEXT, events TEXT NOT NULL DEFAULT '[]');
+                    desktop_closed INTEGER, verdict TEXT, events TEXT NOT NULL DEFAULT '[]',
+                    request_fingerprint TEXT NOT NULL DEFAULT '');
                 CREATE INDEX IF NOT EXISTS turns_order ON turns(chat_id, started, id);
                 CREATE TABLE IF NOT EXISTS replay_frames (
                     turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
                     frame_id TEXT NOT NULL, png BLOB NOT NULL, PRIMARY KEY(turn_id, frame_id));
             """)
+            db.execute('BEGIN IMMEDIATE')
+            if not any(row['name'] == 'request_fingerprint' for row in db.execute('PRAGMA table_info(turns)')):
+                db.execute("ALTER TABLE turns ADD COLUMN request_fingerprint TEXT NOT NULL DEFAULT ''")
 
     @contextlib.contextmanager
     def connect(self):
@@ -74,7 +78,7 @@ class Chats:
             with db:
                 yield db
 
-    def begin(self, chat_id, turn_id, source, target, board, message, *, title=None):
+    def begin(self, chat_id, turn_id, source, target, board, message, *, title=None, request_fingerprint=''):
         checked_id(chat_id)
         checked_id(turn_id)
         now = now_ms()
@@ -86,7 +90,8 @@ class Chats:
                 raise ChatError('会话与当前设备或来源不匹配，请新建会话')
             existing = db.execute('SELECT * FROM turns WHERE id=?', (turn_id,)).fetchone()
             if existing:
-                if existing['chat_id'] != chat_id or existing['message'] != message:
+                if (existing['chat_id'] != chat_id or existing['message'] != message
+                        or existing['request_fingerprint'] != request_fingerprint):
                     raise ChatError('消息编号已用于其他请求')
                 return self.public_turn(existing, now), []
             history = []
@@ -104,8 +109,8 @@ class Chats:
                         ORDER BY started DESC, id DESC LIMIT 6
                         """, (chat_id,)).fetchall()
                 db.execute('UPDATE chats SET updated=?, last_turn=? WHERE id=?', (now, turn_id, chat_id))
-            db.execute("INSERT INTO turns(id,chat_id,started,state,message) VALUES (?,?,?,'running',?)",
-                       (turn_id, chat_id, now, message))
+            db.execute("""INSERT INTO turns(id,chat_id,started,state,message,request_fingerprint)
+                          VALUES (?,?,?,'running',?,?)""", (turn_id, chat_id, now, message, request_fingerprint))
         context = []
         for row in reversed(history):
             context.extend(({'role': 'user', 'content': row['message']},

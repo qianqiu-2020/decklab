@@ -109,13 +109,13 @@ class Client:
         self.platform_device_id = None
         self.contract = None
 
-    def request(self, route, payload=None, query=None, timeout=None):
+    def request(self, route, payload=None, query=None, timeout=None, *, exact_payload=False):
         board_scoped = route.startswith('/api/desktop/') or route in ('/api/input-owner', '/api/input-renew',
                                 '/api/flash-capabilities', '/api/flash-plan', '/api/flash-selection',
                                 '/api/flash-recovery', '/api/flash-events') or (
             route == '/api/input-release' and isinstance(payload, dict) and payload.get('scope') == 'board') or (
             route == '/api/task-start' and isinstance(payload, dict) and payload.get('kind') in ('flash', 'nor-backup'))
-        if payload is not None:
+        if payload is not None and not exact_payload:
             payload = dict(payload, actor=self.actor)
             if self.execution_lease and route not in ('/api/input-claim', '/api/input-renew', '/api/input-release',
                                                       '/api/agent-revoke'):

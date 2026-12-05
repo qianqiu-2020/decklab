@@ -1,6 +1,8 @@
 """Exercise durable device-assistant chats with no model network or board traffic."""
 from pathlib import Path
 from urllib.request import Request, urlopen
+from contextlib import closing
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,6 +16,30 @@ def identifier(n):
 
 
 class DeviceAgentChatTests(unittest.TestCase):
+    def test_old_turn_remains_readable_after_request_fingerprint_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'chats.sqlite3'
+            chat, first, second = map(identifier, (1, 2, 3))
+            with closing(sqlite3.connect(path)) as legacy, legacy:
+                legacy.execute("""CREATE TABLE chats (
+                    id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL, board TEXT NOT NULL,
+                    title TEXT NOT NULL, updated INTEGER NOT NULL, last_turn TEXT NOT NULL)""")
+                legacy.execute("""CREATE TABLE turns (
+                    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), started INTEGER NOT NULL,
+                    state TEXT NOT NULL, message TEXT NOT NULL, answer TEXT, completed INTEGER,
+                    desktop_closed INTEGER, verdict TEXT, events TEXT NOT NULL DEFAULT '[]')""")
+                legacy.execute('INSERT INTO chats VALUES (?,?,?,?,?,?,?)',
+                               (chat, 'web', 'Fixture', 'board', 'Saved session', 2, first))
+                legacy.execute('INSERT INTO turns (id,chat_id,started,state,message,answer,completed) VALUES (?,?,?,?,?,?,?)',
+                               (first, chat, 1, 'completed', 'Earlier question', 'Earlier answer', 2))
+            chats = Chats(path)
+            self.assertEqual(chats.turn(chat, first)['answer'], 'Earlier answer')
+            with self.assertRaises(ChatError):
+                chats.begin(chat, first, 'web', 'Fixture', 'board', 'Earlier question', request_fingerprint='new-arguments')
+            self.assertEqual(chats.begin(chat, second, 'web', 'Fixture', 'board', 'Next question',
+                                         request_fingerprint='new-arguments'), (None, [
+                {'role': 'user', 'content': 'Earlier question'}, {'role': 'assistant', 'content': 'Earlier answer'}]))
+
     def test_full_visual_turn_retains_the_last_input_and_its_observation(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'chats.sqlite3'

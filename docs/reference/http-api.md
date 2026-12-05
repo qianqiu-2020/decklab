@@ -804,8 +804,9 @@ With `share_serial=true`, the exact selected connection may contribute up to
 available through a tool. Requests use the instance's primary Web credential.
 
 Send a 32-character lowercase hexadecimal `chat_id` and `request_id` to
-continue a Web chat and identify one turn. Repeating that turn returns its
-existing state. Further messages in a board chat use the same physical board,
+continue a Web chat and identify one turn. Repeating the same request returns its
+existing state. Reusing the ID with changed content, device connection or tool
+permissions returns HTTP 409. Further messages in a board chat use the same physical board,
 with its current connection. A fresh Web chat can omit both identifiers.
 Set `stream_answer: true` on a Web chat to receive updates in the saved turn's
 `answer` while its `state` is `running`. The final answer replaces the preview.
@@ -837,7 +838,8 @@ or target names and `source` (`web`, `visual`, or `diagnostics`) to filter by ro
 Pass the returned `next` as `before` for the next page.
 With `chat_id` the endpoint returns conversation turns and tool events, including
 while a turn runs. Pass `previous` as `before` for earlier messages in that
-conversation. These records require the main Web credential. The records
+conversation. Supply both `chat_id` and `turn_id` to read one turn independently
+of its position in the history. These records require the main Web credential. The records
 contain prompts, answers and redacted tool receipts, and exclude raw tool
 responses, image bytes and typed input. A step can include `decision`, a
 short description supplied by the executing model. A saved capture advertises
@@ -1037,6 +1039,8 @@ An empty password reuses the saved password when the username matches.
 Use `action="remove"` to remove the account. Only the primary access
 credential can manage this configuration. Use HTTPS or the control host's
 loopback interface when supplying a new password.
+Supply `expected_username` when removing a previously read account. The station
+returns HTTP 409 if a different account is now configured.
 
 For `stage="login"` the local executor verifies the USB-bound GNOME System
 Login endpoint, uses the saved account and checks actual session and GDM

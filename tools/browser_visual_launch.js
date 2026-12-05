@@ -125,9 +125,9 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
   await evaluate(`visualNode('login').open = true; visualNode('login-remove').click(); visualFixture.replyAccount();`);
   await until(() => evaluate(`visualNode('login-remove').hidden && visualNode('run').disabled`), 'removed account blocks login cases');
   assert.deepEqual(await evaluate(`(() => {
-    const {key,serial,connection_id,action,password} = visualFixture.writes.at(-1).body;
-    return [key,serial,connection_id,action,password];
-  })()`), [boardKey,serial,connection,'remove','']);
+    const {key,serial,connection_id,action,expected_username,password} = visualFixture.writes.at(-1).body;
+    return [key,serial,connection_id,action,expected_username,password === undefined];
+  })()`), [boardKey,serial,connection,'remove','fixture',true]);
   return {catalog_and_camera:true, account_error_retry:true, credential_scope:true, account_removal:true,
     single_launch:true, active_and_stored_runs:true};
 };

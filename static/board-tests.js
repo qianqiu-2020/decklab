@@ -215,11 +215,18 @@ const deckLabBoardTests = (function (browser) {
         const inspectorHost = $('board-tests-inspector');
         let visualStage = 'desktop', visualCaseId = '', visualCamera = false;
         let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
-        let loginUser = '', loginMcp = false, loginOpen = false, loginStatus = '';
-        let loginPassword = null;
         let visualEditor = null, visualSavePending = false;
         let historyRequest = 0, catalogRequest = 0;
-        let loginAccount, loginPending = false, loginRequest = 0;
+        const login = DeckLabVisualLogin.create({
+            request: (path, body) => client.request(path, body),
+            selectedScope() {
+                if (!usesLogin() || !selected?.connectionId)
+                    return undefined;
+                const generation = sequence;
+                return { target: scope(), current: () => current(generation) };
+            },
+            changed: renderVisualControls,
+        });
         function selectSource(next) {
             if (source !== next)
                 navigationRevision++;
@@ -229,7 +236,7 @@ const deckLabBoardTests = (function (browser) {
                 stopVisualReads();
                 historyRequest++;
                 visualHistory.busy = false;
-                clearLoginPassword();
+                login.clearPassword();
                 closeVisualEditor();
             }
             renderLibrary();
@@ -263,10 +270,6 @@ const deckLabBoardTests = (function (browser) {
             }
             return entries;
         }
-        function clearLoginPassword() {
-            if (loginPassword)
-                loginPassword.value = '';
-        }
         function openVisualArchive() {
             if (!visualArchive || getView()?.serial !== selected.serial)
                 return;
@@ -284,16 +287,16 @@ const deckLabBoardTests = (function (browser) {
                 return;
             visualStage = option[0];
             populateVisual();
-            if (usesLogin() && !loginPending)
-                updateLoginAccount();
+            if (usesLogin())
+                void login.load();
             else
-                clearLoginPassword();
+                login.clearPassword();
         }
         function canLaunchVisual() {
             const cases = visualSelection();
             return !!(!visualRunBusy() && selected?.connectionId &&
                 (cases.some(entry => entry.id === visualCaseId) || cases.some(entry => !entry.custom)) &&
-                (!usesLogin() || (loginAccount?.password_saved && !loginPending)));
+                (!usesLogin() || login.ready()));
         }
         function renderVisualControls() {
             const cases = visualSelection();
@@ -301,11 +304,8 @@ const deckLabBoardTests = (function (browser) {
             const usesCamera = cases.some(row => row.camera_test_card && (!visualCaseId || row.id === visualCaseId));
             if (!usesCamera)
                 visualCamera = false;
-            const login = usesLogin();
             const connected = Boolean(selected?.connectionId);
             const visualBusy = visualRunBusy();
-            const loginLocked = loginPending || visualBusy || !connected;
-            const savedPassword = Boolean(loginAccount?.password_saved);
             mount(h('div', { class: 'board-tests-form board-tests-visual-controls' }, h('label', { class: 'ft-field' }, '阶段', h('select', { id: 'board-tests-visual-stage', value: visualStage,
                 disabled: visualBusy, onChange: (event) => changeVisualStage(event.currentTarget.value) }, visualStages.map(([id, title]) => h('option', { key: id, value: id }, title)))), h('label', { class: 'ft-field' }, '图形用例', h('select', { id: 'board-tests-visual-case', value: visualCaseId,
                 disabled: visualBusy || combinedVisual(), onChange: (event) => {
@@ -318,18 +318,7 @@ const deckLabBoardTests = (function (browser) {
             mount(h('details', { id: 'board-tests-visual-definition', hidden: !item, open: definitionOpen,
                 onToggle: (event) => { definitionOpen = event.currentTarget.open; } }, h('summary', null, '用例详情'), h('p', { id: 'board-tests-visual-steps' }, item?.steps), h('p', { id: 'board-tests-visual-assertion' }, item?.assertion), h('button', { type: 'button', id: 'board-tests-visual-edit', disabled: visualSavePending, onClick: () => openVisualEditor(item) }, item?.custom ? '修改用例' : '复制为自定义用例')), visualDefinitionHost);
             mount(h(Fragment, null, h('label', { id: 'board-tests-visual-camera-field', class: 'ft-check', hidden: !usesCamera }, h('input', { id: 'board-tests-visual-camera', type: 'checkbox', checked: visualCamera, disabled: visualBusy,
-                onChange: event => { visualCamera = event.currentTarget.checked; } }), '相机已连接且只对准测试卡'), h('details', { id: 'board-tests-visual-login', hidden: !login, open: loginOpen,
-                onToggle: (event) => { loginOpen = event.currentTarget.open; } }, h('summary', { id: 'board-tests-visual-login-summary' }, savedPassword ? '专用登录账号已保存' : '配置专用登录账号'), h('p', null, 'GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。'), h('form', { id: 'board-tests-visual-login-form', class: 'board-tests-form', onSubmit: (event) => {
-                    event.preventDefault();
-                    const fields = new FormData(event.currentTarget);
-                    updateLoginAccount('save', String(fields.get('username') ?? '').trim(), String(fields.get('password') ?? ''), fields.has('allow_mcp'));
-                } }, h('label', { class: 'ft-field' }, '测试用户名', h('input', { id: 'board-tests-visual-login-user', name: 'username',
-                value: loginUser, autoComplete: 'off', maxLength: 32, required: true, disabled: loginLocked,
-                onInput: event => { loginUser = event.currentTarget.value; } })), h('label', { class: 'ft-field' }, '板端口令', h('input', { id: 'board-tests-visual-login-password', name: 'password',
-                ref: element => { loginPassword = element; }, type: 'password', autoComplete: 'new-password', maxLength: 256,
-                placeholder: savedPassword ? '已保存，留空沿用' : '', required: !savedPassword, disabled: loginLocked })), h('label', { class: 'ft-check' }, h('input', { id: 'board-tests-visual-login-mcp', name: 'allow_mcp', type: 'checkbox',
-                checked: loginMcp, disabled: loginLocked, onChange: event => { loginMcp = event.currentTarget.checked; } }), '允许设备助手和已授权的 MCP 客户端运行此板的登录用例'), h('div', { class: 'visual-login-actions' }, h('button', { type: 'submit', id: 'board-tests-visual-login-save', disabled: loginLocked }, '保存账号'), h('button', { type: 'button', id: 'board-tests-visual-login-remove', hidden: !savedPassword,
-                disabled: loginLocked, onClick: () => updateLoginAccount('remove') }, '移除账号'))), h('p', { id: 'board-tests-visual-login-status', role: 'status' }, loginStatus)), h('p', { id: 'board-tests-visual-status', role: 'status' }, visualStatus), h('button', { type: 'button', id: 'board-tests-visual-copy-run', value: visualCopyId,
+                onChange: event => { visualCamera = event.currentTarget.checked; } }), '相机已连接且只对准测试卡'), h(login.Form, { visible: usesLogin(), locked: visualBusy || !connected }), h('p', { id: 'board-tests-visual-status', role: 'status' }, visualStatus), h('button', { type: 'button', id: 'board-tests-visual-copy-run', value: visualCopyId,
                 hidden: !visualCopyId, onClick: copyVisualRun }, visualCopyLabel)), loginHost);
         }
         function populateVisual(preferred = visualCaseId) {
@@ -337,43 +326,6 @@ const deckLabBoardTests = (function (browser) {
             visualCaseId = !combinedVisual() && cases.some(item => item.id === preferred)
                 ? preferred : visualOptions(cases)[0]?.id ?? '';
             renderVisualControls();
-        }
-        function paintLoginAccount(account) {
-            loginAccount = account;
-            loginUser = account.username;
-            loginMcp = account.allow_mcp;
-            loginOpen = !account.password_saved;
-            clearLoginPassword();
-        }
-        async function updateLoginAccount(action, username = loginUser.trim(), password = '', allowMcp = loginMcp) {
-            if (!usesLogin() || !selected?.connectionId || loginPending || action && visualRunBusy())
-                return;
-            const gen = sequence, request = ++loginRequest;
-            const path = '/api/visual-login-account';
-            const isCurrent = () => current(gen) && request === loginRequest;
-            clearLoginPassword();
-            loginPending = true;
-            loginStatus = '';
-            renderVisualControls();
-            try {
-                const account = action ? await client.request(path, {
-                    ...scope(), action, username, password, allow_mcp: allowMcp,
-                }) : await client.request(path + '?' + new URLSearchParams(scope()));
-                if (isCurrent())
-                    paintLoginAccount(account);
-            }
-            catch (error) {
-                if (isCurrent()) {
-                    loginOpen = true;
-                    loginStatus = failure(error).message;
-                }
-            }
-            finally {
-                if (isCurrent()) {
-                    loginPending = false;
-                    renderVisualControls();
-                }
-            }
         }
         async function loadVisual(preferred, refreshRun = true) {
             const gen = sequence, request = ++catalogRequest;
@@ -385,8 +337,8 @@ const deckLabBoardTests = (function (browser) {
                 if (!visualFocus)
                     visualStatus = data.cases.length ? '' : '工位尚未载入图形用例目录';
                 populateVisual(preferred);
-                if (usesLogin() && !loginPending)
-                    await updateLoginAccount();
+                if (usesLogin())
+                    await login.load();
                 if (refreshRun) {
                     if (visualFocus)
                         void followVisual(visualFocus);
@@ -1092,9 +1044,8 @@ const deckLabBoardTests = (function (browser) {
             closeVisualEditor();
             visualCopyId = '';
             visualCopyLabel = '复制运行编号';
-            visualStatus = loginStatus = '';
-            loginPending = false;
-            paintLoginAccount({ username: '', password_saved: false, allow_mcp: false });
+            visualStatus = '';
+            login.reset();
             visualCamera = false;
             renderVisualControls();
             mount(null, visualResults);
@@ -1175,7 +1126,7 @@ const deckLabBoardTests = (function (browser) {
                 sequence++;
                 window.clearTimeout(timer);
                 stopVisualReads();
-                clearLoginPassword();
+                login.clearPassword();
                 closeVisualEditor();
                 resetInspector();
             }
@@ -1614,3 +1565,82 @@ var DeckLabVisualRuns;
     }
     DeckLabVisualRuns.History = History;
 })(DeckLabVisualRuns || (DeckLabVisualRuns = {}));
+
+"use strict";
+var DeckLabVisualLogin;
+(function (DeckLabVisualLogin) {
+    function create({ request, selectedScope, changed }) {
+        const { h, createRef } = window.preact;
+        const password = createRef();
+        let account;
+        let username = '', allowMcp = false, open = true, status = '';
+        let pending = false;
+        function clearPassword() {
+            if (password.current)
+                password.current.value = '';
+        }
+        function setAccount(next) {
+            account = next;
+            username = next?.username || '';
+            allowMcp = next?.allow_mcp || false;
+            open = !next?.password_saved;
+            status = '';
+            clearPassword();
+        }
+        async function update(change) {
+            const binding = selectedScope();
+            if (!binding || pending)
+                return;
+            clearPassword();
+            pending = true;
+            status = '';
+            changed();
+            const path = '/api/visual-login-account';
+            try {
+                const next = change ? await request(path, { ...binding.target, ...change })
+                    : await request(path + '?' + new URLSearchParams({ ...binding.target }));
+                if (binding.current())
+                    setAccount(next);
+            }
+            catch (error) {
+                if (binding.current()) {
+                    open = true;
+                    status = error instanceof Error ? error.message : String(error);
+                }
+            }
+            finally {
+                if (binding.current()) {
+                    pending = false;
+                    changed();
+                }
+            }
+        }
+        function Form({ visible, locked }) {
+            const saved = Boolean(account?.password_saved);
+            const disabled = locked || pending;
+            function save(event) {
+                event.preventDefault();
+                if (disabled || !visible)
+                    return;
+                const fields = new FormData(event.currentTarget);
+                void update({ action: 'save', username: String(fields.get('username') ?? '').trim(),
+                    password: String(fields.get('password') ?? ''), allow_mcp: fields.has('allow_mcp') });
+            }
+            return h('details', { id: 'board-tests-visual-login', hidden: !visible, open,
+                onToggle: (event) => { open = event.currentTarget.open; } }, h('summary', { id: 'board-tests-visual-login-summary' }, saved ? '专用登录账号已保存' : '配置专用登录账号'), h('p', null, 'GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。'), h('form', { id: 'board-tests-visual-login-form', class: 'board-tests-form', onSubmit: save }, h('label', { class: 'ft-field' }, '测试用户名', h('input', { id: 'board-tests-visual-login-user', name: 'username',
+                value: username, autoComplete: 'off', maxLength: 32, required: true, disabled,
+                onInput: event => { username = event.currentTarget.value; } })), h('label', { class: 'ft-field' }, '板端口令', h('input', { id: 'board-tests-visual-login-password', name: 'password',
+                ref: password, type: 'password', autoComplete: 'new-password', maxLength: 256,
+                placeholder: saved ? '已保存，留空沿用' : '', required: !saved, disabled })), h('label', { class: 'ft-check' }, h('input', { id: 'board-tests-visual-login-mcp', name: 'allow_mcp', type: 'checkbox',
+                checked: allowMcp, disabled, onChange: event => { allowMcp = event.currentTarget.checked; } }), '允许设备助手和已授权的 MCP 客户端运行此板的登录用例'), h('div', { class: 'visual-login-actions' }, h('button', { type: 'submit', id: 'board-tests-visual-login-save', disabled }, '保存账号'), h('button', { type: 'button', id: 'board-tests-visual-login-remove', hidden: !saved, disabled,
+                onClick: () => {
+                    if (visible && !disabled && account?.password_saved) {
+                        void update({ action: 'remove', expected_username: account.username });
+                    }
+                } }, '移除账号'))), h('p', { id: 'board-tests-visual-login-status', role: 'status' }, status));
+        }
+        return { Form, clearPassword, load: () => update(), ready: () => !!account?.password_saved && !pending,
+            reset() { pending = false; setAccount(); } };
+    }
+    DeckLabVisualLogin.create = create;
+})(DeckLabVisualLogin || (DeckLabVisualLogin = {}));

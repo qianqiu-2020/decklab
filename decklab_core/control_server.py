@@ -784,6 +784,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                             'png_base64': base64.b64encode(image).decode('ascii')})
                 return self._png(image)
             before = query.get('before', '')
+            if 'turn_id' in query:
+                chat_id, turn_id = query.get('chat_id'), query['turn_id']
+                return self._json(200, {'chat_id': chat_id, 'turn': chats.turn(chat_id, turn_id)})
             if 'chat_id' not in query:
                 return self._json(200, chats.list(before, query.get('q', ''), query.get('source', '')))
             chat_id = query['chat_id']
@@ -923,6 +926,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if write:
                     action = data.get('action')
                     if action == 'remove':
+                        expected = data.get('expected_username')
+                        if expected is not None and (not isinstance(expected, str) or not expected):
+                            return self._json(400, {'error': '请选择要移除的专用测试账号'})
+                        if expected is not None and account and account['username'] != expected:
+                            return self._json(409, {'error': '专用测试账号已变化，请重新读取'})
                         account = None
                     elif action == 'save':
                         username, password = data.get('username'), data.get('password')
@@ -1095,7 +1103,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             turn_id = uuid.uuid4().hex if turn_id is None else turn_id
             chats = chat_store(BASE)
             source = 'visual' if assertion else 'diagnostics' if delegated else 'web'
-            existing, history = chats.begin(chat_id, turn_id, source, target, binding, message.strip(), title=run_title)
+            fingerprint = ''
+            if source == 'web':
+                arguments = (key, generation, share, desktop_mode, allow_visual_cases, allow_board_commands,
+                             share_terminal, stream_answer)
+                fingerprint = hashlib.sha256(json.dumps(arguments).encode()).hexdigest()
+            existing, history = chats.begin(chat_id, turn_id, source, target, binding, message.strip(),
+                                            title=run_title, request_fingerprint=fingerprint)
             if existing is not None:
                 if reserved:
                     raise ChatError('图形测试已登记，请使用原会话和消息编号查看结果')

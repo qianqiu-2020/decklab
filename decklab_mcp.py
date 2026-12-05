@@ -27,8 +27,9 @@ from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_F
 
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
-OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_case',
-                         'save_visual_case', 'inspect_flash_disks', 'manage_terminal_input',
+OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_case', 'save_visual_case',
+                         'get_visual_login_account', 'set_visual_login_access', 'remove_visual_login_account',
+                         'inspect_flash_disks', 'manage_terminal_input',
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
                          'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
@@ -43,7 +44,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'get_probe_settings', 'set_probe_settings', 'get_station_settings',
                          'preview_station_settings', 'save_station_settings', 'activate_station_settings',
                          'check_station_update', 'list_device_agent_chats', 'read_device_agent_chat',
-                         'get_device_agent_frame', 'get_station_diagnostics', 'rename_device',
+                         'get_device_agent_frame', 'get_device_agent_runtime', 'retry_device_agent_runtime',
+                         'send_device_agent_message', 'read_device_agent_turn', 'get_station_diagnostics', 'rename_device',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
@@ -308,6 +310,40 @@ class Adapter:
     def device_agent_chat(self, chat_id, before='', token=None):
         return self.client(token).request('/api/device-agent/chats', query={'chat_id': chat_id, 'before': before})
 
+    def device_agent_turn(self, chat_id, turn_id, token=None):
+        return self.client(token).request('/api/device-agent/chats', query={'chat_id': chat_id, 'turn_id': turn_id})
+
+    def device_agent_runtime(self, retry=False, token=None):
+        client = self.client(token)
+        if retry:
+            return client.request('/api/device-agent/runtime', payload={}, exact_payload=True)
+        return client.request('/api/device-agent')
+
+    def send_device_agent_message(self, chat_id, request_id, message, device='', connection_id='',
+                                  share_serial=False, desktop='none', allow_visual_cases=False,
+                                  allow_board_commands=False, share_terminal=False, token=None):
+        if not all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value)
+                   for value in (chat_id, request_id)):
+            raise ClientError('Supply 32-character lowercase hexadecimal chat and request IDs')
+        if bool(device) != bool(connection_id):
+            raise ClientError('Supply the selected device and its current connection_id together')
+        client = self.client(token, device or None, connection_id=connection_id)
+        payload = {'chat_id': chat_id, 'request_id': request_id, 'message': message,
+                   'key': client.key if device else '', 'connection_id': connection_id,
+                   'share_serial': share_serial, 'desktop': desktop, 'allow_visual_cases': allow_visual_cases,
+                   'allow_board_commands': allow_board_commands, 'share_terminal': share_terminal, 'stream_answer': True}
+        try:
+            result = client.request('/api/device-agent', timeout=180, payload=payload)
+            if result.get('chat_id') == chat_id and result.get('turn_id') == request_id:
+                return result
+            raise ClientError('Mismatched device assistant response')
+        except ClientError as error:
+            if error.status is not None and error.status < 500 and error.status != 408:
+                raise
+            raise ClientError(f'Device assistant response unconfirmed. Read chat {chat_id}, turn {request_id} '
+                              'with read_device_agent_turn before starting another turn.',
+                              code='device-agent-turn-unconfirmed') from error
+
     def device_agent_frame(self, chat_id, turn_id, frame_id, token=None):
         return self.client(token).request('/api/device-agent/frame', query={
             'chat_id': chat_id, 'turn_id': turn_id, 'frame_id': frame_id, 'format': 'json',
@@ -432,6 +468,18 @@ class Adapter:
         if frame_id is not None:
             query['frame_id'] = frame_id
         return self.client(token).get('/api/visual-case-replay', **query)
+
+    def visual_login_account(self, device, connection_id, change=None, token=None):
+        if not connection_id:
+            raise ClientError('Use the current connection_id returned by list_devices')
+        client = self.client(token, device, connection_id=connection_id)
+        if not client.serial:
+            raise ClientError('Graphical login requires an identified board')
+        scope = {'key': client.key, 'connection_id': connection_id}
+        path = '/api/visual-login-account'
+        if change is None:
+            return client.request(path, query=scope)
+        return client.request(path, payload={**scope, **change})
 
     def desktop(self, device, action='sessions', sid='', token=None, *, control_id='', connection_id='',
                 system_login=False):
@@ -1568,6 +1616,33 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Owner only. Read messages and tool receipts of one archived session. Use previous as before for earlier turns."""
         return owner_call(ctx, adapter.device_agent_chat, chat_id=chat_id, before=before)
 
+    @server.tool(annotations=read_only, structured_output=True)
+    def read_device_agent_turn(chat_id: str, turn_id: str, ctx: Context) -> dict[str, Any]:
+        """Read one device assistant turn, including live answer text and tool steps, by its chat ID and turn ID. The original request ID is the turn ID."""
+        return owner_call(ctx, adapter.device_agent_turn, chat_id=chat_id, turn_id=turn_id)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def get_device_agent_runtime(ctx: Context) -> dict[str, Any]:
+        """Read the station's device assistant configuration and status, as opening its Web panel does. This may prepare the configured runtime. The API key is never returned."""
+        return owner_call(ctx, adapter.device_agent_runtime)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def retry_device_agent_runtime(ctx: Context) -> dict[str, Any]:
+        """Request preparation again using the station's saved device assistant configuration, as in the Web panel."""
+        return owner_call(ctx, adapter.device_agent_runtime, retry=True)
+
+    @server.tool(annotations=write, structured_output=True)
+    def send_device_agent_message(chat_id: str, request_id: str, message: str, ctx: Context,
+                                  device: str = '', connection_id: str = '', share_serial: bool = False,
+                                  desktop: Literal['none', 'observe', 'interact'] = 'none',
+                                  allow_visual_cases: bool = False, allow_board_commands: bool = False,
+                                  share_terminal: bool = False) -> dict[str, Any]:
+        """Send a message to the station's built-in device assistant, in the same history as the Web panel. Supply a fresh 32-character lowercase hexadecimal request ID and reuse the chat ID for the same board or use a new one. Explicit switches allow serial output, desktop observation or control, starting graphical cases, board commands, and shared terminal viewing. Use read_device_agent_turn with the original IDs for live text, tool steps or recovery after a lost response."""
+        return owner_call(ctx, adapter.send_device_agent_message, chat_id=chat_id, request_id=request_id,
+                          message=message, device=device, connection_id=connection_id, share_serial=share_serial,
+                          desktop=desktop, allow_visual_cases=allow_visual_cases,
+                          allow_board_commands=allow_board_commands, share_terminal=share_terminal)
+
     @server.tool(annotations=read_only, structured_output=False)
     def get_device_agent_frame(chat_id: str, turn_id: str, frame_id: str, ctx: Context) -> list:
         """Owner only. Read the original PNG linked to an archived turn, using its replay frame ID."""
@@ -2404,6 +2479,24 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Owner only. Save a reviewed custom graphical case. Omit case_id and version to create, or use both from the catalogue to update. A stale version is rejected. Set input_limits to restrict the selected input tools and their maximum counts. Omitting it preserves any saved limits. Saving does not run the case."""
         return owner_call(ctx, adapter.save_visual_case, title=title, steps=steps, assertion=assertion,
                     case_id=case_id, version=version, input_limits=input_limits)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_visual_login_account(device: str, connection_id: str, ctx: Context) -> dict[str, Any]:
+        """Read the graphical test account name, whether a password is saved, and whether device assistant and MCP may run login cases. The password is never returned."""
+        return owner_call(ctx, adapter.visual_login_account, device=device, connection_id=connection_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def set_visual_login_access(device: str, connection_id: str, username: str, allow_mcp: bool,
+                                ctx: Context) -> dict[str, Any]:
+        """Allow or deny device assistant and MCP graphical login cases for the existing dedicated test account. Read get_visual_login_account first and supply its username. Uses the existing station password; enter new passwords in the Web form."""
+        return owner_call(ctx, adapter.visual_login_account, device=device, connection_id=connection_id,
+                          change={'action': 'save', 'username': username, 'password': '', 'allow_mcp': allow_mcp})
+
+    @server.tool(annotations=write, structured_output=True)
+    def remove_visual_login_account(device: str, connection_id: str, username: str, ctx: Context) -> dict[str, Any]:
+        """Remove the saved graphical test account from the station, which prevents its login cases from running. Read get_visual_login_account first and supply its username. Leaves the actual board account alone."""
+        return owner_call(ctx, adapter.visual_login_account, device=device, connection_id=connection_id,
+                          change={'action': 'remove', 'expected_username': username})
 
     @server.tool(annotations=staging, structured_output=True)
     def inspect_flash_disks(target: FlashTarget, binding_revision: int, request_id: str,
