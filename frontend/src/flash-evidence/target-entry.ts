@@ -89,6 +89,7 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
     'target-unavailable': '无法打开 USB 下载连接。请检查数据线、驱动或其他刷机程序是否占用了设备。',
     'probe-protocol-failed': 'USB 数据传输失败，尚未读取芯片型号。请检查数据线和端口，重新进入下载模式后检测。',
     'download-capability-unavailable': '设备尚未提供下载能力，无法确认下载模式。请重新进入下载模式后检测。',
+    'board-identity-read-required': '请点击「读取板载身份」后继续。',
     'connection-generation-unavailable': '无法确认当前 USB 连接，请重新检测。',
     'layout-discovery-unavailable': '当前下载环境没有提供可识别的存储布局。',
     'live-layout-invalid': '现场存储布局校验失败，不能生成写入计划。',
@@ -147,13 +148,15 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
           return;
         }
         const page = options.view().page, serial = options.linkedSerial(resolved);
-        if (page && serial !== page.serial || manualPage && (linkConflicts(resolved.console_link)
+        const canReadIdentity = !serial && capabilities.reason === 'board-identity-read-required';
+        if (page && serial !== page.serial && !canReadIdentity || manualPage && (linkConflicts(resolved.console_link)
             || serial && manualPage.serial && serial !== manualPage.serial)) {
           options.restorePage(page, manualPage);
           status('USB 设备身份已变化，请检查当前开发板的接线。', true);
           return;
         }
         selected.serial = resolved.serial || '';
+        selected.serialIdentity = page?.serial || manualPage?.serial;
         selected.target_generation = resolvedGeneration || selected.target_generation;
         selected.label = resolved.label || selected.label;
         options.showCapabilities(capabilities);

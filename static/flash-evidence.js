@@ -1861,7 +1861,7 @@ const deckLabFlashEeprom = (function (browser) {
         let bootValue = '', bootSourceId = '';
         let bootRequest;
         function showIdentity() {
-            const { board, flow, identitySupported, identityWriteSupported, busy, task } = options.context();
+            const { board, flow, identitySupported, identityWriteSupported, needsIdentity, busy, task } = options.context();
             if (attachment !== board || generation !== board?.target_generation) {
                 attachment = board;
                 generation = board?.target_generation;
@@ -1872,7 +1872,9 @@ const deckLabFlashEeprom = (function (browser) {
             }
             const active = task?.state === 'running' || task?.state === 'queued';
             const location = board?.target_id && options.port(board);
-            identity.hidden = flow !== 'normal' || !identitySupported;
+            identity.hidden = !identitySupported || flow !== 'normal' && !needsIdentity;
+            if (needsIdentity)
+                identity.open = true;
             const disabled = identity.hidden || busy || active || !location || !generation || board?.present === false;
             const current = receipt?.result, value = draft.trim();
             const unchanged = current && (field === 'mac' ? current.mac.toLowerCase() === value.toLowerCase() : current.serial === value);
@@ -1886,7 +1888,7 @@ const deckLabFlashEeprom = (function (browser) {
                 read: () => editIdentity(pending?.action === 'eeprom-save'), save: () => editIdentity(true) }), identity);
         }
         async function editIdentity(writing) {
-            const { board, sequence, identityTaskResume } = options.context(), previous = receipt, original = pending;
+            const { board, sequence, identityTaskResume, needsIdentity } = options.context(), previous = receipt, original = pending;
             if (!board?.target_id || !board.target_generation || !$('flash-dialog').open
                 || $(writing && !original ? 'fl-identity-save' : 'fl-identity-read').disabled)
                 return;
@@ -1937,6 +1939,8 @@ const deckLabFlashEeprom = (function (browser) {
                 else {
                     receipt = { id: task.id, result };
                     note = '';
+                    if (needsIdentity && !await options.refreshIdentity(board, sequence) && options.current(board, sequence))
+                        note = tr('请重新检测下载设备后继续。');
                 }
             }
             catch (error) {
@@ -5530,6 +5534,7 @@ const deckLabFlashTargetEntry = (function (browser) {
         'target-unavailable': '无法打开 USB 下载连接。请检查数据线、驱动或其他刷机程序是否占用了设备。',
         'probe-protocol-failed': 'USB 数据传输失败，尚未读取芯片型号。请检查数据线和端口，重新进入下载模式后检测。',
         'download-capability-unavailable': '设备尚未提供下载能力，无法确认下载模式。请重新进入下载模式后检测。',
+        'board-identity-read-required': '请点击「读取板载身份」后继续。',
         'connection-generation-unavailable': '无法确认当前 USB 连接，请重新检测。',
         'layout-discovery-unavailable': '当前下载环境没有提供可识别的存储布局。',
         'live-layout-invalid': '现场存储布局校验失败，不能生成写入计划。',
@@ -5592,13 +5597,15 @@ const deckLabFlashTargetEntry = (function (browser) {
                     return;
                 }
                 const page = options.view().page, serial = options.linkedSerial(resolved);
-                if (page && serial !== page.serial || manualPage && (linkConflicts(resolved.console_link)
+                const canReadIdentity = !serial && capabilities.reason === 'board-identity-read-required';
+                if (page && serial !== page.serial && !canReadIdentity || manualPage && (linkConflicts(resolved.console_link)
                     || serial && manualPage.serial && serial !== manualPage.serial)) {
                     options.restorePage(page, manualPage);
                     status('USB 设备身份已变化，请检查当前开发板的接线。', true);
                     return;
                 }
                 selected.serial = resolved.serial || '';
+                selected.serialIdentity = page?.serial || manualPage?.serial;
                 selected.target_generation = resolvedGeneration || selected.target_generation;
                 selected.label = resolved.label || selected.label;
                 options.showCapabilities(capabilities);

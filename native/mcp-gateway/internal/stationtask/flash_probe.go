@@ -16,6 +16,7 @@ const flashProbeMarker = "native-usb-capability-v1"
 
 type flashProbeRequest struct {
 	WorkerCapacity *workerCapacity `json:"worker_capacity,omitempty"`
+	VerifiedSerial string          `json:"verified_serial,omitempty"`
 
 	Action       string           `json:"action"`
 	TaskID       string           `json:"task_id"`
@@ -75,12 +76,16 @@ var flashProbeStale = &QueueFailure{409, "flash USB target generation or identit
 var flashProbeHeld = &QueueFailure{423, "board or flash endpoint is reserved by another operation"}
 
 func flashProbeResources(d flashProbeDetails) []string {
-	return []string{"board:" + d.Serial, "flash-target:" + d.TargetID, "flash-usb:local:" + d.Endpoint}
+	resources := []string{"flash-target:" + d.TargetID, "flash-usb:local:" + d.Endpoint}
+	if d.Serial != "" {
+		resources = append(resources, "board:"+d.Serial)
+	}
+	return resources
 }
 
 func (d flashProbeDetails) valid(taskID string) bool {
 	return d.Marker == flashProbeMarker && taskReceiptID.MatchString(d.TargetID) &&
-		taskReceiptID.MatchString(d.Generation) && d.Attempt == taskID && validRegistrySerial(d.Serial) &&
+		taskReceiptID.MatchString(d.Generation) && d.Attempt == taskID && (d.Serial == "" || validRegistrySerial(d.Serial)) &&
 		strings.Contains(d.Endpoint, ".") && len(d.Endpoint) <= 65 &&
 		!strings.ContainsFunc(d.Endpoint, func(ch rune) bool { return ch != '.' && (ch < '0' || ch > '9') })
 }
@@ -109,8 +114,16 @@ func probeSelectedTarget(ctx context.Context, tx *sql.Tx, req flashProbeRequest)
 	// The legacy JSON encoder escapes Unicode before hashing. Validate the
 	// normalized device and original path but keep its stored fingerprint.
 	observed, err := normalizeObservedFlashDevice(flashObservation{Selector: string(data.Device)})
+	serial := ""
+	if row.Serial != nil {
+		serial = *row.Serial
+	}
+	var selector flashUSBSelector
+	if serial == "" && (json.Unmarshal(data.Device, &selector) != nil || selector.USBAddress == nil) {
+		return row, "", flashProbeStale
+	}
 	if err != nil || observed.Endpoint != data.Endpoint || !row.Present || data.Superseded != "" ||
-		row.Generation != req.Generation || row.Serial == nil || *row.Serial != req.Serial {
+		row.Generation != req.Generation || serial != req.Serial {
 		return row, "", flashProbeStale
 	}
 	return row, data.Endpoint, nil
@@ -146,11 +159,13 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 	if err != nil {
 		return err
 	}
-	if err := permitProbeBoard(ctx, tx, req, now); err != nil {
-		return err
-	}
-	if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
-		return err
+	if req.Serial != "" {
+		if err := permitProbeBoard(ctx, tx, req, now); err != nil {
+			return err
+		}
+		if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
+			return err
+		}
 	}
 	var busy bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM flash_resource_holds WHERE resource IN (?,?,?))`,
@@ -176,11 +191,15 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 		{`INSERT INTO tasks VALUES(?,'flash-inspect',?,?,'running','{"phase":"inspection-pending"}',
 			'{"_task_outcome":"not-issued","cleanup_confirmed":true}','',?,?,0)`, []any{req.TaskID, req.Actor, req.ClientID, now, now}},
 		{"INSERT INTO task_flash_targets VALUES(?,?,?)", []any{req.TaskID, req.TargetID, req.Generation}},
-		{"INSERT INTO task_board_targets VALUES(?,?)", []any{req.TaskID, req.Serial}},
 		{"INSERT INTO flash_requests VALUES(?,?,?,?)", []any{req.Actor, "inspect-" + req.TaskID, hex.EncodeToString(digest[:]), req.TaskID}},
 		{"INSERT INTO flash_details VALUES(?,?,0)", []any{req.TaskID, string(encoded)}},
 	} {
 		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
+			return err
+		}
+	}
+	if req.Serial != "" {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO task_board_targets VALUES(?,?)", req.TaskID, req.Serial); err != nil {
 			return err
 		}
 	}
@@ -226,8 +245,8 @@ func probeTaskState(ctx context.Context, tx *sql.Tx, id string) (flashProbeDetai
 	}
 	var matches bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_flash_targets WHERE task_id=? AND target_id=? AND generation=?)
-		AND EXISTS(SELECT 1 FROM task_board_targets WHERE task_id=? AND serial=?)`,
-		id, d.TargetID, d.Generation, id, d.Serial).Scan(&matches); err != nil {
+		AND (?='' OR EXISTS(SELECT 1 FROM task_board_targets WHERE task_id=? AND serial=?))`,
+		id, d.TargetID, d.Generation, d.Serial, id, d.Serial).Scan(&matches); err != nil {
 		return d, "", "", err
 	}
 	if !matches {
@@ -246,8 +265,10 @@ func issueFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d f
 		}
 		return flashProbeStale
 	}
-	if err := permitProbeBoard(ctx, tx, req, now); err != nil {
-		return err
+	if req.Serial != "" {
+		if err := permitProbeBoard(ctx, tx, req, now); err != nil {
+			return err
+		}
 	}
 	var cancelled bool
 	if err := tx.QueryRowContext(ctx, "SELECT cancel_requested FROM tasks WHERE id=?", req.TaskID).
@@ -330,14 +351,60 @@ func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d 
 			observation[key] = previous[key]
 		}
 	}
+	serial := d.Serial
+	if serial == "" && req.VerifiedSerial != "" {
+		var identity struct {
+			Serial string `json:"serialno"`
+			EEPROM string `json:"eeprom-serial"`
+		}
+		if json.Unmarshal(observation["identity"], &identity) != nil || identity.Serial != req.VerifiedSerial ||
+			(identity.EEPROM != "" && identity.EEPROM != req.VerifiedSerial) || !validRegistrySerial(req.VerifiedSerial) {
+			return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "observed", "USB board identity could not be confirmed", true, now)
+		}
+		source := "fastboot"
+		if identity.EEPROM == identity.Serial {
+			source = "eeprom"
+		}
+		record, err := boardFromFlashRead(ctx, tx, d.TargetID, identity.Serial, source, now)
+		if err != nil {
+			return err
+		}
+		if record == nil {
+			return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "observed", "conflicting USB board identity; resolve the duplicate before probing", true, now)
+		}
+		serial = record.Serial
+		observation["label"], err = json.Marshal(record.Label)
+		if err != nil {
+			return err
+		}
+	}
 	encoded, err := json.Marshal(observation)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE flash_targets SET document=?,seen=? WHERE id=?", string(encoded), now, req.TargetID); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE flash_targets SET serial=NULLIF(?,''),document=?,seen=? WHERE id=?", serial, string(encoded), now, req.TargetID); err != nil {
 		return err
 	}
 	return terminalFlashProbe(ctx, tx, req.TaskID, d, "completed", "observed", "", true, now)
+}
+
+// Record an identity read from the pinned USB attachment without claiming a UART.
+func boardFromFlashRead(ctx context.Context, tx *sql.Tx, target, serial, source string, now float64) (*boardRegistryRecord, error) {
+	var conflict bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)
+		OR EXISTS(SELECT 1 FROM flash_targets WHERE id<>? AND present=1 AND serial=?
+		AND COALESCE(json_extract(document,'$.superseded_by'),'')='')`, serial, target, serial).Scan(&conflict); err != nil || conflict {
+		return nil, err
+	}
+	old, err := readBoardRegistryRow(ctx, tx, serial)
+	if old != nil || err != nil {
+		return old, err
+	}
+	info, err := json.Marshal(map[string]string{"serial": serial, "serial_source": source, "identity_status": "confirmed"})
+	if err != nil {
+		return nil, err
+	}
+	return upsertBoardIdentity(ctx, tx, boardIdentityRequest{Serial: serial, Info: info}, now)
 }
 
 func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, state string, now float64) error {
@@ -412,8 +479,11 @@ func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest)
 	}
 	if !taskReceiptID.MatchString(req.TaskID) || req.Actor == "" || len(req.Actor) > 80 ||
 		len(req.ClientID) > 80 || len(req.Error) > 2048 || len(req.Document) > 768<<10 ||
-		(req.Action != "recover" && !validRegistrySerial(req.Serial)) {
+		(req.Action != "recover" && req.Serial != "" && !validRegistrySerial(req.Serial)) {
 		return flashProbeReply{}, &QueueFailure{400, "invalid USB capability probe request"}
+	}
+	if req.Serial == "" && req.Actor != "web" {
+		return flashProbeReply{}, &QueueFailure{403, "unidentified USB targets require the web owner"}
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashProbeReply, error) {
 		now := desktopJournalTime()

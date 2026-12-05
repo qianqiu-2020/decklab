@@ -83,7 +83,7 @@ _FLASH_OBSERVATION_ERRORS = {
 }
 _FLASH_PROBE_ERRORS = {
     400: ('invalid USB capability probe request', 'invalid USB capability record'),
-    403: ('only a human operator can confirm flash recovery',),
+    403: ('only a human operator can confirm flash recovery', 'unidentified USB targets require the web owner'),
     404: ('flash board is not registered',),
     409: ('flash USB target generation or identity changed',
           'conflicting USB board identity; resolve the duplicate before probing',

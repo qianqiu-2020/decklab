@@ -283,10 +283,35 @@ const deckLabFlashing = (function (browser) {
                     identitySupported: (capabilities || board)?.eeprom_identity_supported === true,
                     identityWriteSupported: (capabilities || board)?.eeprom_identity_write_supported !== false,
                     identityTaskResume: typeof (capabilities?.eeprom_identity_write_supported ?? board?.eeprom_identity_write_supported) === 'boolean',
+                    needsIdentity: capabilities?.reason === 'board-identity-read-required',
                     selecting: !!task && awaitingSelection(task) };
             },
             busy: function (value) { busy = value; updateControls(); },
-            invalidate: function () { capabilities = null; invalidatePlan(); }
+            invalidate: function () { capabilities = null; invalidatePlan(); },
+            refreshIdentity: async function (selected, seq) {
+                const generation = selected.target_generation;
+                try {
+                    const { target, capabilities: inspected } = await client.request('/api/flash-target', scope(selected));
+                    if (!same(selected, seq) || selected.target_generation !== generation)
+                        return false;
+                    if (!target?.serial || target.target_id !== selected.target_id || target.target_generation !== generation || !inspected)
+                        return false;
+                    if (selected.serialIdentity && target.serial !== selected.serialIdentity) {
+                        status('USB 设备身份已变化，请检查当前开发板的接线。', true);
+                        return false;
+                    }
+                    Object.assign(selected, target);
+                    capabilities = inspected;
+                    connectedTarget.renderCapabilities(inspected);
+                    connectedTarget.showAttachment(selected);
+                    return true;
+                }
+                catch (error) {
+                    if (same(selected, seq))
+                        status(error instanceof Error ? error.message : String(error), true);
+                    return false;
+                }
+            }
         });
         var writeConfirmation = global.DeckLabFlashEvidence.createWriteConfirmation({
             request: client.request, scope: scope, current: same, operationReference: operationReference, requestId: id,

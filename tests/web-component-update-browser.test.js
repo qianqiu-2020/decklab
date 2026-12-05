@@ -21,7 +21,7 @@ const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[ref
 let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
 let holdInstall = false, deferredInstall, dropWebReply = false;
 let rollbackOffer, dropRollbackReply = false;
-let windowsWebStatus, webOffered = true;
+let windowsWebStatus, webOffered = true, componentFixture = false;
 let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
@@ -103,7 +103,10 @@ const server = http.createServer(async (request, response) => {
       return null;
     });
     if (asset === null) return response.writeHead(404).end();
-    response.writeHead(200, {'Content-Type':mime.get(path.extname(target)) || 'application/octet-stream'});
+    response.writeHead(200, {'Content-Type':mime.get(path.extname(target)) || 'application/octet-stream', 'Cache-Control':'no-store'});
+    if (pathname === '/static/web-update.js' && componentFixture) {
+      return response.end(asset.toString('utf8') + '\n{ const create = DeckLabWebUpdate.create; DeckLabWebUpdate.create = refresh => create(refresh, true); }');
+    }
     response.end(asset);
   } catch (error) {
     errors.push(error.message);
@@ -208,6 +211,14 @@ const server = http.createServer(async (request, response) => {
   await rpc('Page.navigate', {url:address});
   await until(element('decklab-version') + `?.textContent === 'v${baseline}'`, 'initial package version');
   assert.equal(await evaluate(refreshNotice + '.hidden'), true);
+  const initialClient = await evaluate('DeckLabUI.clientId');
+  await press('decklab-version');
+  await until(element('update-open-installer') + '?.checkVisibility()', 'whole-package update offer');
+  assert.equal(await evaluate(element('update-web') + '.hidden'), true);
+  assert.equal(await evaluate(element('update-rollback') + '.hidden'), true);
+  componentFixture = true;
+  await rpc('Page.navigate', {url:address});
+  await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(initialClient)} && ${element('decklab-version')}?.textContent === 'v${baseline}'`, 'component test fixture');
   const markdownURL = '/vendor/markdown-it/markdown-it.min.js';
   const markdownRequests = () => evaluate('performance.getEntriesByType("resource").filter(entry=>new URL(entry.name).pathname==='
     +JSON.stringify(markdownURL)+').length');

@@ -77,7 +77,7 @@ const deckLabWebUpdate = (function (browser) {
         }
         return offer;
     }
-    function create(refreshAccess) {
+    function create(refreshAccess, componentUpdates = false) {
         const { byId: $, fetch, copyText } = global.DeckLabUI;
         const dialog = $('update-dialog');
         const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version');
@@ -126,6 +126,8 @@ const deckLabWebUpdate = (function (browser) {
                 draw();
         }
         async function checkRollback() {
+            if (!componentUpdates)
+                return;
             checkingRollback?.abort();
             rollback = undefined;
             if (!dialog.open)
@@ -172,7 +174,7 @@ const deckLabWebUpdate = (function (browser) {
                     return;
                 if (!response.ok)
                     throw new Error(update.error || '检查更新失败');
-                offer = checkedOffer(update);
+                offer = checkedOffer(componentUpdates ? update : { ...update, web_component: null, web_update_status: undefined });
                 void formatPendingNotes(offer);
             }
             catch (error) {
@@ -187,6 +189,8 @@ const deckLabWebUpdate = (function (browser) {
             }
         }
         async function start(component) {
+            if (!componentUpdates && component !== 'package')
+                return;
             const restoring = component === 'web-rollback';
             const web = component !== 'package';
             const selectedRollback = restoring ? rollback : undefined;
@@ -264,7 +268,8 @@ const deckLabWebUpdate = (function (browser) {
             const pending = receipt?.state === 'downloading' || receipt?.state === 'installing';
             if (!installing && !starting && pending && receipt.version && targetVersion.test(receipt.version)
                 && (!receipt.component || receipt.component === 'package' || receipt.component === 'web'
-                    || receipt.component === 'web-rollback')) {
+                    || receipt.component === 'web-rollback')
+                && (componentUpdates || !receipt.component || receipt.component === 'package')) {
                 discardCheck();
                 const component = receipt.component === 'web' || receipt.component === 'web-rollback' ? receipt.component : 'package';
                 installing = { version: receipt.version, component, restart: component === 'package' ? 'linux' : undefined };

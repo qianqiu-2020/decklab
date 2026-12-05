@@ -83,7 +83,7 @@ class Executor(CalibrateExecutor):
 @unittest.skipUnless(GATEWAY and sys.platform in ('linux', 'win32'), 'requires a native Go station gateway')
 class NativeFlashCalibrationTests(unittest.TestCase):
     @contextmanager
-    def station(self, bootrom=False):
+    def station(self, bootrom=False, registered=True):
         candidate = usb_candidate(serial=SERIAL, strong=True)
         candidate.update(mode='loader', serial_source='eeprom', profile={
             'id': 'auto-spacemit-gpt-v1', 'chip_family': 'k3', 'ram_loader_protocol': 'spacemit-ram-v1',
@@ -99,10 +99,11 @@ class NativeFlashCalibrationTests(unittest.TestCase):
 
         @contextmanager
         def open_registry(base):
-            with closing(Store(base / 'registry.sqlite3')) as store:
-                store.db.execute('INSERT INTO flash_targets VALUES (?,?,?,?,?,1)',
-                                 (SCOPE['target_id'], SCOPE['target_generation'], SERIAL, json.dumps(document), time.time()))
-                store.db.commit()
+            if registered:
+                with closing(Store(base / 'registry.sqlite3')) as store:
+                    store.db.execute('INSERT INTO flash_targets VALUES (?,?,?,?,?,1)',
+                                     (SCOPE['target_id'], SCOPE['target_generation'], SERIAL, json.dumps(document), time.time()))
+                    store.db.commit()
             with station_lock(base) as guard, station_registry(guard) as registry:
                 yield registry
 
@@ -110,7 +111,7 @@ class NativeFlashCalibrationTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {**env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), \
                 mock.patch('decklab_core.native_binary.bundled_gateway', return_value=Path(GATEWAY)), \
                 mock.patch('decklab_core.native_flash_calibration.k3_dedicated_ram_loader_installed', return_value=bootrom), \
-                automatic_flashing([(SERIAL, 'calibration-fixture')], open_registry=open_registry) as fixture:
+                automatic_flashing([(SERIAL, 'calibration-fixture')] if registered else (), open_registry=open_registry) as fixture:
             fixture.manager.flash_executor = fixture.executor = Executor(fixture.manager.artifacts.root.parent)
             fixture.executor.candidates = [candidate]
             yield fixture
@@ -126,6 +127,28 @@ class NativeFlashCalibrationTests(unittest.TestCase):
                 return reply['task']
             time.sleep(0.05)
         self.fail('calibration did not reach a terminal state')
+
+    def test_first_native_probe_resolves_the_selected_usb_without_a_registered_board(self):
+        for board_serial in (SERIAL, ''):
+            with self.subTest(serial=board_serial), self.station(bootrom=not board_serial, registered=False) as fixture:
+                if not board_serial:
+                    candidate = fixture.executor.candidates[0]
+                    candidate.update(strong_serial=False, serial='', identity={'version-brom': 'K3-BROM'})
+                code, found = self.api(fixture, '/api/flash-discover')
+                self.assertEqual(code, 200, found)
+                target, = found['targets']
+                self.assertEqual(target['serial'], '')
+                scope = dict(target_id=target['target_id'], target_generation=target['target_generation'])
+                self.assertEqual(self.api(fixture, '/api/flash-target', dict(scope, target_generation='c' * 24))[0], 409)
+                code, inspected = self.api(fixture, '/api/flash-target', dict(scope, serial=''))
+                self.assertEqual(code, 200, inspected)
+                self.assertEqual(inspected['target']['target_generation'], scope['target_generation'])
+                self.assertEqual(inspected['target']['serial'], board_serial)
+                self.assertEqual(inspected['capabilities']['supported'], bool(board_serial))
+                self.assertEqual(bool(fixture.manager.board_registry.get(SERIAL)), bool(board_serial))
+                if board_serial:
+                    self.assertIsNone(fixture.manager.boards[SERIAL].connection)
+                self.assertFalse(fixture.executor.executions)
 
     def test_native_owner_default_replay_visibility_and_reset(self):
         route = '/api/flash-calibrate'

@@ -284,7 +284,7 @@ class FlashActions:
             else:
                 target = discovery.probe(payload.get('target_id'), payload.get('target_generation'),
                     actor=actor, client_id=client, expected_serial=payload.get('serial'))
-            self._device(None, dict(payload, target_generation=target['target_generation']), actor)
+            self._device(None, dict(payload, target_generation=target['target_generation'], serial=target['serial']), actor)
             capabilities = self.capabilities(None, actor, target['target_id'], target['target_generation'])
             if capabilities.status != 200:
                 return capabilities

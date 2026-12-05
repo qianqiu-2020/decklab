@@ -645,6 +645,8 @@
     '请先结束当前刷机准备或等待任务完成。': 'End flash preparation or wait for the running task.',
     '已回读校验。请重启板卡并重新识别。': 'Verified by readback. Restart the board and detect it again.',
     '请重新检测 USB 后读取板载身份。': 'Detect USB again and read the board identity.',
+    '请点击「读取板载身份」后继续。': 'Select Read board identity to continue.',
+    '请重新检测下载设备后继续。': 'Detect the download-mode device again to continue.',
     'EEPROM 第二启动介质': 'EEPROM secondary boot device',
     '未读取到有效的系统盘分区表。': 'No valid system partition table was read.',
     '读取系统盘分区表': 'Reading system partition table', '读取系统盘版本信息': 'Reading system versions',

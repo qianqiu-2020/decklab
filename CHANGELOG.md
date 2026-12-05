@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.128] - 2026-12-05
+
 ### Changed
 
 - 本地、TitanX 和图形用例的页面由 Preact 组件创建。切换用例来源时，保留已打开的执行结果和回放内容。
@@ -14,6 +16,11 @@
 - 设备列表会分开显示 SpacemiT BMC 的可达性、板卡身份和管理代理状态。仅观察的档案不占用板卡，也不增加在线设备计数。
 - 终端记录侧栏由 Preact 创建。切换历史日志、会话、任务或性能记录时，各面板保留原来的状态，终端会话和尺寸保持稳定。
 - Go 工位进程统一判断刷机、内存启动和 TitanX 用例的任务容量。队列满时，按原请求编号仍可查到已接受的任务。
+- 网页更新入口使用完整安装包升级。
+
+### Fixed
+
+- 刷机工作区能按物理 USB 位置探测刚进入下载模式的板卡。芯片下载模式未上报序列号时，可先读取板载身份，再继续刷机。
 
 ## [1.19.127] - 2026-12-05
 
@@ -633,6 +640,7 @@
   while preserving horizontal scrolling for long lines.
 
 [Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.123...HEAD
+[1.19.128]: https://github.com/qianqiu-2020/decklab/compare/v1.19.127...v1.19.128
 [1.19.127]: https://github.com/qianqiu-2020/decklab/compare/v1.19.126...v1.19.127
 [1.19.126]: https://github.com/qianqiu-2020/decklab/compare/v1.19.125...v1.19.126
 [1.19.125]: https://github.com/qianqiu-2020/decklab/compare/v1.19.124...v1.19.125

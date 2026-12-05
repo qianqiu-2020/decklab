@@ -8,8 +8,7 @@ const deckLabFlashEeprom = (function (browser: Window) {
   type Field = 'mac' | 'serial';
   type IdentityAction = 'eeprom-read' | 'eeprom-save';
   interface USB {port_path?: number[]}
-  interface Board {target_id?: string; target_generation?: string; usb?: USB; present?: boolean; serial?: string;
-    priorityInventory?: Task | null}
+  type Board = FlashBoard;
   interface Reading {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
   interface ReadTask {id: string}
   interface PendingIdentity {request: string; target: string; generation: string; port?: string;
@@ -17,7 +16,7 @@ const deckLabFlashEeprom = (function (browser: Window) {
   interface Priority {state: string; verify_result?: string}
   type Task = FlashTaskReceipt;
   interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string;
-    identitySupported: boolean; identityWriteSupported: boolean; identityTaskResume: boolean; selecting: boolean}
+    identitySupported: boolean; identityWriteSupported: boolean; identityTaskResume: boolean; needsIdentity: boolean; selecting: boolean}
   interface Options {
     byId(id: string): HTMLElement;
     context(): Context;
@@ -27,6 +26,7 @@ const deckLabFlashEeprom = (function (browser: Window) {
     current(board: Board, sequence: number): boolean;
     busy(value: boolean): void;
     invalidate(): void;
+    refreshIdentity(board: Board, sequence: number): Promise<boolean>;
     observe(job: Task, board: Board, sequence: number): void;
     status(message: string, failed?: boolean): void;
     client: {
@@ -79,14 +79,15 @@ const deckLabFlashEeprom = (function (browser: Window) {
     let bootValue = '', bootSourceId = '';
     let bootRequest: {job: string; value: string; expected: string; request_id: string; lookup?: boolean} | undefined;
     function showIdentity() {
-      const {board,flow,identitySupported,identityWriteSupported,busy,task} = options.context();
+      const {board,flow,identitySupported,identityWriteSupported,needsIdentity,busy,task} = options.context();
       if (attachment !== board || generation !== board?.target_generation) {
         attachment = board; generation = board?.target_generation; receipt = undefined; draft = note = '';
         if (pending && (pending.target !== board?.target_id || pending.port !== board?.usb?.port_path?.join('.'))) pending = undefined;
       }
       const active = task?.state === 'running' || task?.state === 'queued';
       const location = board?.target_id && options.port(board);
-      identity.hidden = flow !== 'normal' || !identitySupported;
+      identity.hidden = !identitySupported || flow !== 'normal' && !needsIdentity;
+      if (needsIdentity) (identity as HTMLDetailsElement).open = true;
       const disabled = identity.hidden || busy || active || !location || !generation || board?.present === false;
       const current = receipt?.result, value = draft.trim();
       const unchanged = current && (field === 'mac' ? current.mac.toLowerCase() === value.toLowerCase() : current.serial === value);
@@ -100,7 +101,7 @@ const deckLabFlashEeprom = (function (browser: Window) {
         read:() => editIdentity(pending?.action === 'eeprom-save'), save:() => editIdentity(true)}), identity);
     }
     async function editIdentity(writing: boolean) {
-      const {board,sequence,identityTaskResume} = options.context(), previous = receipt, original = pending;
+      const {board,sequence,identityTaskResume,needsIdentity} = options.context(), previous = receipt, original = pending;
       if (!board?.target_id || !board.target_generation || !($('flash-dialog') as HTMLDialogElement).open
           || ($(writing && !original ? 'fl-identity-save' : 'fl-identity-read') as HTMLButtonElement).disabled) return;
       const target = board.target_id, before = board.target_generation, action = writing ? 'eeprom-save' : 'eeprom-read';
@@ -136,7 +137,11 @@ const deckLabFlashEeprom = (function (browser: Window) {
         board.target_generation = generation = result.target_generation; board.usb = result.usb; draft = '';
         if (writing || before !== generation) { board.serial = ''; options.invalidate(); }
         if (writing) note = tr('已回读校验。请重启板卡并重新识别。');
-        else { receipt = {id:task.id,result}; note = ''; }
+        else {
+          receipt = {id:task.id,result}; note = '';
+          if (needsIdentity && !await options.refreshIdentity(board, sequence) && options.current(board, sequence))
+            note = tr('请重新检测下载设备后继续。');
+        }
       } catch (error) {
         if (current()) {
           const failure = error as {status?: number; task?: Task};
