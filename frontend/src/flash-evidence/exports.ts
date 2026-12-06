@@ -1,6 +1,8 @@
 /* Register the typed flash controllers together on the existing browser entry. */
 const deckLabFlashEvidence = {
-  ...deckLabFlashViews,
+  ...deckLabFlashTaskRecord,
+  ...deckLabFlashStorageView,
+  ...deckLabFlashWriteReview,
   ...deckLabFlashCatalogue,
   ...deckLabFlashControlledDownload,
   ...deckLabFlashDeviceLaunch,

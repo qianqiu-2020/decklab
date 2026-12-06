@@ -345,12 +345,26 @@ class VisualSuites:
             return None, {}
         return run['state'], {row['turn_id']: recorded_images(row) for row in run['results'] if row.get('turn_id')}
 
-    def replay(self, run_id, case_id, serial, frame_id=None, *, raw=False):
+    def replay(self, run_id, case_id, serial, frame_id=None, *, raw=False, recorded=False):
         run = self._status(run_id, 'web')
         case = next((row for row in run['cases'] if row['id'] == case_id), None)
         if not case or serial is not None and serial != run['board']['serial']:
             raise ChatError('找不到图形测试回放', 404)
         result = next((row for row in run['results'] if row['id'] == case_id), {})
+        archives = recorded_images(result)
+
+        def recorded_frame(evidence):
+            png = self.screenshot(run_id, case_id, 'web', evidence.get('before'))
+            if raw:
+                return png
+            return {'run_id': run_id, 'case_id': case_id, 'frame': evidence['frame'],
+                    'png_base64': b64encode(png).decode('ascii')}
+
+        if recorded:
+            if frame_id not in archives:
+                raise ChatError('找不到归档截图', 404)
+            return recorded_frame(archives[frame_id])
+
         replay = {'run_id': run_id, 'case_id': case_id, 'case_title': case['title'],
                   'steps_expected': case['steps'], 'assertion': case['assertion'],
                   'catalogue_revision': run.get('revision'), 'board': run['board'],
@@ -358,7 +372,6 @@ class VisualSuites:
         if case['session'] != 'login' and 'agent_runtime' in run:
             replay['agent_runtime'] = run['agent_runtime']
         chats = chat_store(str(self.base))
-        archives = recorded_images(result)
         finished_turn = result.get('turn_id')
         turn_id = finished_turn or run.get('case_turns', {}).get(case_id)
         turn = None
@@ -381,9 +394,7 @@ class VisualSuites:
                 png = chats.frame(run_id, turn_id, frame_id)
                 frame = frames[frame_id]
             elif frame_id in archives:
-                evidence = archives[frame_id]
-                png = self.screenshot(run_id, case_id, 'web', evidence.get('before'))
-                frame = evidence['frame']
+                return recorded_frame(archives[frame_id])
             else:
                 raise ChatError('找不到回放截图', 404)
             if raw:

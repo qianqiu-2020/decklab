@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 import decklab_mcp as mcp
@@ -297,6 +297,44 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
+    def test_adb_wiring_uses_the_web_attachment_and_device_scope(self):
+        from test_flash_discovery_integration import automatic_flashing
+
+        serial = 'WIRING-FIXTURE'
+        with self.https_owner_gateway(automatic_flashing([(serial, 'wiring-board')])) as (fixture, _, rpc, _):
+            device = fixture.manager.resolve('wiring-board')
+            device.present = True
+            device.board.attach(device)
+            connection = device.connection_id
+            scope = {'key': device.key, 'serial': serial, 'connection_id': connection}
+            grant, _ = fixture.grants.issue('device', serial)
+            attachment_grant, _ = fixture.grants.issue('connection', key=device.key, connection_id=connection)
+            expected = {'serial': serial, 'connection_id': connection, 'usb_port': '2-3.1', 'boot_id': 'fixture-boot'}
+
+            def verify(token, connection_id=connection):
+                return rpc(token, 'tools/call', {'name': 'verify_adb_wiring', 'arguments': {
+                    'device': device.key, 'connection_id': connection_id}})['result']
+
+            with mock.patch('decklab_core.board_cases.platform_tools.adb_executable', return_value='fixture-adb'), \
+                    mock.patch('decklab_core.usb_topology.usb_device', return_value={
+                        'generation': 'fixture-usb', 'speed_mbps': 5000}), \
+                    mock.patch('decklab_core.board_cases.find_transport',
+                               return_value=(expected['usb_port'], 'fixture-adb-transport', expected)) as binding:
+                status, web = api_request(fixture.url, '/api/hardware', fixture.token,
+                                          query={**scope, 'adb_binding': '1'})
+                self.assertEqual((status, web['adb_binding']), (200, expected))
+                self.assertEqual(verify(fixture.token)['structuredContent'], web)
+                self.assertEqual(verify(grant)['structuredContent'], web)
+                self.assertTrue(verify(attachment_grant)['isError'])
+                self.assertTrue(verify(fixture.token, 'previous-connection')['isError'])
+                self.assertEqual(binding.call_count, 3)
+                self.assertEqual(device.adb_wiring['path'], expected['usb_port'])
+                self.assertEqual(device.adb_wiring['generation'], 'fixture-usb')
+                self.assertEqual(fixture.manager.adb_usb_paths[serial], expected['usb_port'])
+            with mock.patch('decklab_core.board_cases.adb_binding', return_value={
+                    **expected, 'connection_id': 'different-connection'}):
+                self.assertTrue(verify(grant)['isError'])
+
     def test_terminal_pages_preserve_bytes_and_reject_a_replaced_attachment(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
             device = fixture.device
@@ -1515,6 +1553,15 @@ class InstalledGatewayTests(unittest.TestCase):
             screenshot = tool('get_visual_case_replay', **replay, frame_id=frame['id'])['result']['content']
             self.assertEqual(screenshot[1], {'type': 'image', 'mimeType': 'image/png', 'data': png})
             self.assertEqual(json.loads(screenshot[0]['text'])['frame'], frame)
+            recorded = {**replay, 'frame_id': result['results'][0]['screenshot']['id'], 'recorded': True}
+            with mock.patch.object(fixture.control.RequestHandlerClass, 'agent_socket', Path(base) / 'stopped.sock'):
+                selected = tool('get_visual_case_replay', **recorded)['result']['content']
+                self.assertEqual(selected, screenshot)
+                self.assertTrue(tool('get_visual_case_replay', token=other_board, **recorded)['result']['isError'])
+                image_url = fixture.url + route + '?' + urlencode({**recorded, 'recorded': '1', 'format': 'png'})
+                with urlopen(Request(image_url, headers={'Authorization': 'Bearer ' + fixture.token}), timeout=5) as image:
+                    self.assertEqual(image.headers.get_content_type(), 'image/png')
+                    self.assertEqual(image.read(), base64.b64decode(selected[1]['data']))
             code, current = api_request(fixture.url, '/api/input-owner', grant, query={**scoped, 'scope': 'board'})
             self.assertEqual((code, current['input_owner']['id']), (200, proof['id']))
             code, _ = api_request(fixture.url, '/api/input-release', grant,
@@ -1875,6 +1922,40 @@ class InstalledGatewayTests(unittest.TestCase):
             path = link(fixture.owner_token, archive_connection=OLD, boot_id=boot)['structuredContent']['path']
             self.assertEqual(parse_qs(urlsplit(path).fragment), {
                 'device': [device.key], 'log': [NAME], 'at': [str(offset)], 'connection': [OLD], 'boot': [boot]})
+
+    def test_mcp_log_download_returns_the_same_file_as_the_web_archive(self):
+        from test_archive_connections import NAME, OLD, write_capture
+
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            root = Path(device.stable_dir()).parent
+            current = write_capture(root, device.connection_id, '串口原始日志')
+            earlier = write_capture(root, OLD, 'earlier capture')
+
+            def lookup(token, **extra):
+                arguments = {'device': device.key, 'file': NAME, **extra}
+                return rpc(token, 'tools/call', {'name': 'get_log_download', 'arguments': arguments})['result']
+
+            def download(path, token):
+                with urlopen(Request(fixture.url + path, headers={'Authorization': 'Bearer ' + token}),
+                             timeout=5) as response:
+                    self.assertIn('attachment', response.headers['Content-Disposition'])
+                    return response.read()
+
+            item = lookup(fixture.token)['structuredContent']
+            expected_path = '/api/log?' + urlencode({'key': device.key, 'file': NAME,
+                                                       'connection_id': device.connection_id, 'download': 1})
+            self.assertEqual(item['size'], len(current))
+            self.assertEqual(download(item['download_path'], fixture.token), download(expected_path, fixture.token))
+            self.assertEqual(download(item['download_path'], fixture.token), current)
+            self.assertTrue(lookup(fixture.token, archive_connection=OLD)['isError'])
+            self.assertTrue(lookup(fixture.token, file='../' + NAME)['isError'])
+            older = lookup(fixture.owner_token, archive_connection=OLD)['structuredContent']
+            self.assertEqual(download(older['download_path'], fixture.owner_token), earlier)
+            with self.assertRaises(HTTPError) as denied:
+                download(older['download_path'], fixture.token)
+            self.assertEqual(denied.exception.code, 403)
+            denied.exception.close()
 
     def test_probe_settings_share_the_web_connection_check_and_saved_command(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):

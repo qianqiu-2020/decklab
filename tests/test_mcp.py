@@ -293,7 +293,7 @@ class AdapterTests(APICase):
         self.assertEqual(self.api.calls[-1][2]['off'], '71')
         self.adapter.archives.archived_commands('board-B', 'history', offset=40, token=TOKEN_B)
         self.assertEqual(self.api.calls[-1][2]['offset'], '40')
-        history = self.adapter.board_usage_history('board-B', 'week', offset=1, limit=1, token=TOKEN_B)
+        history = self.adapter.board_information.board_usage_history('board-B', 'week', offset=1, limit=1, token=TOKEN_B)
         self.assertEqual(history['samples'], [[2, 21, 41, 61]])
         self.assertEqual((history['total'], history['next_offset']), (3, 2))
         self.assertEqual(history['usage'], {'source':'ssh'})
@@ -311,7 +311,7 @@ class AdapterTests(APICase):
             self.adapter.confirm_stream_flash_layout(target, '2' * 24, '', 'request-123')
 
     def test_hardware_discovery_and_typed_control_tasks_use_authenticated_api(self):
-        self.adapter.hardware('board-B', token=TOKEN_B)
+        self.adapter.board_information.hardware('board-B', token=TOKEN_B)
         self.assertEqual(self.api.calls[-1][1], '/api/hardware')
         for kind in ('hardware-reset', 'hardware-power-on', 'hardware-power-off', 'hardware-enter-download', 'hardware-wake'):
             self.assertEqual(self.adapter.start_task('board-B', kind, token=TOKEN_B)['task']['kind'], kind)

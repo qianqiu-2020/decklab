@@ -19,8 +19,8 @@ namespace DeckLabVisualRuns {
     verdict: string;
     answer?: string;
     turn_id?: string;
-    screenshot?: object;
-    input_observations?: object[];
+    screenshot?: {id?: string};
+    input_observations?: {frame?: {id?: string}}[];
     desktop_connection?: {provider: string; transport?: string};
   }
   export interface VisualRun {
@@ -49,14 +49,20 @@ namespace DeckLabVisualRuns {
   }
 
   function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {
-    const images = (result?.input_observations || []).map((_, index) =>
-      ({label:'输入前截图 ' + (index + 1), before:String(index + 1)}));
-    if (result?.screenshot) images.unshift({label:'最终截图', before:''});
-    return images.length ? h('p', null, images.map(({label, before}, index) => {
+    const images = (result?.input_observations || []).map((observation, index) =>
+      ({label:'输入前截图 ' + (index + 1), before:String(index + 1), frame:observation.frame?.id}));
+    if (result?.screenshot) images.unshift({label:'最终截图', before:'', frame:result.screenshot.id});
+    return images.length ? h('p', null, images.map(({label, before, frame}, index) => {
       const params = new URLSearchParams({run_id:runId, case_id:caseId});
-      if (before) params.set('before', before);
+      let route = '/api/visual-case-screenshot';
+      if (frame) {
+        route = '/api/visual-case-replay';
+        params.set('frame_id', frame);
+        params.set('recorded', '1');
+        params.set('format', 'png');
+      } else if (before) params.set('before', before);
       return h(Fragment, {key:before}, index ? ' · ' : null,
-        h('a', {href:'/api/visual-case-screenshot?' + params, target:'_blank', rel:'noopener'}, label));
+        h('a', {href:route + '?' + params, target:'_blank', rel:'noopener'}, label));
     })) : null;
   }
 

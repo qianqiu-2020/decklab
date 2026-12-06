@@ -737,6 +737,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _agent_route(self, route, *, write=False):
         if route in ('/api/device-agent/chats', '/api/device-agent/frame'):
             return self._device_agent_chats(route)
+        if not write and route == '/api/visual-case-replay':
+            query = dict(parse_qsl(urlparse(self.path).query))
+            if query.get('recorded') == '1':
+                return self._visual_case_runs(route)
         if self._has_separate_agent_runner():
             return self._agent_execution_proxy(write)
         if route in VISUAL_CASE_ROUTES or route == VISUAL_CASE_DEFINITION:
@@ -918,7 +922,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._png(image)
             if route == '/api/visual-case-replay':
                 result = service.replay(query.get('run_id'), query.get('case_id'), None if owner else grant['serial'],
-                                        query.get('frame_id'), raw=query.get('format') == 'png')
+                                        query.get('frame_id'), raw=query.get('format') == 'png',
+                                        recorded=query.get('recorded') == '1')
                 return self._png(result) if isinstance(result, bytes) else self._json(200, result)
             if not write:
                 if 'serial' in query:

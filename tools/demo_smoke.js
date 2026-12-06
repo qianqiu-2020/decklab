@@ -1184,11 +1184,15 @@ async function until(check, description) {
   assert.ok(await evaluate(`expandedLiveCase === document.querySelector('#board-tests-visual-results details') && expandedLiveCase.open`));
   const reference = await evaluate(`(() => {
     const copy = document.querySelector('#board-tests-visual-copy-run');
-    const before = document.querySelector('#board-tests-visual-results a[href*="before=1"]');
+    const before = document.querySelector('#board-tests-visual-results a[href*="frame_id=initial"]');
     return {id:copy.value, visible:copy.checkVisibility(), image:before?.href};
   })()`);
   assert.ok(reference.visible && /^[0-9a-f]{32}$/.test(reference.id));
-  assert.equal(new URL(reference.image).searchParams.get('run_id'), reference.id);
+  const imageReference = new URL(reference.image);
+  assert.equal(imageReference.pathname, '/api/visual-case-replay');
+  assert.equal(imageReference.searchParams.get('run_id'), reference.id);
+  assert.equal(imageReference.searchParams.get('recorded'), '1');
+  assert.equal(imageReference.searchParams.get('format'), 'png');
   await evaluate(`document.querySelector('#board-tests-visual-history').click()`);
   await until(() => evaluate(`document.querySelector('#board-tests-visual-history-list li')?.textContent.includes('历史 GNOME 桌面检查') &&
     !document.querySelector('#board-tests-visual-history-more').disabled`), 'case library run history');

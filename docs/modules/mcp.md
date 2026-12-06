@@ -244,11 +244,13 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
 | `start_task` | 提交设备识别、建立终端或板卡控制。控制动作有复位、上电、断电、唤醒和进入下载模式，按目标的授权和能力启用 |
 | `hardware_actions` | 查询当前授权可用的控制动作、配置的通路、接线版本和已保存的管理控制器观测 |
+| `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
 | `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务。`category=flashing` 使用网页刷机记录的筛选，`target_id` 可限定为记录中指定的 USB 目标。`category=file-transfer` 查询文件传输 |
 | `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |
 | `compare_boots` | 返回网页「启动对比」同一份变化与线索。两块板都须在当前授权范围内 |
 | `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「复制此行链接」的定位路径。收件人使用自己的网页访问权限打开 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
+| `get_log_download` | 获取网页归档里同一个完整日志文件的下载路径，使用原 MCP 令牌向工位下载 |
 | `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
 | `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率 |
 | `get_activity` | 查询会话与操作记录。`session_kind=adb` 或 `ssh` 沿用网页的连接方式筛选 |
@@ -270,6 +272,10 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_visual_cases` / `start_visual_case_run` / `get_visual_case_run` | 查询用例目录、发起执行并按运行编号跟踪 |
 | `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
+
+图形结果中的「最终截图」和「输入前截图」可通过同一个回放接口读取。把
+`result.screenshot.id` 或 `result.input_observations[].frame.id` 作为 `frame_id`，
+给 `get_visual_case_replay` 传 `recorded=true`。返回保存时的原始 PNG，适用范围与该板卡的执行记录相同。
 
 `search_boots` 的 `since` 和 `until` 使用采集器本地时间，格式为 `YYYY-MM-DDTHH:MM[:SS]`。两者留空时正常搜索全部时间，传入 `recent=true` 则搜索最近 24 小时。
 先读取第一页。从返回的 `anchor` 取 `file` 和 `file_off`，分别作为 `anchor_file` 和 `anchor_off` 传回。翻页沿用这个位置、原关键词和时间范围，并使用 `next_offset`。如果首请求选了 `recent=true`，后续请求使用回执 `bounds` 里的固定范围。需要精确总数时沿用同一位置和范围，传入 `count=true`。

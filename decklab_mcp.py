@@ -25,6 +25,7 @@ from decklab_core.api_contract import BOARD_POWER_ACTIONS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
 from decklab_core.mcp_tools import bounded
 from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
+from decklab_core.mcp_tools.board_information import BoardInformation, register_board_information_tools
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
@@ -113,6 +114,7 @@ class Adapter:
     def __init__(self, settings, client_factory=Client):
         self.settings, self.client_factory = settings, client_factory
         self.archives = ArchiveAccess(self.client)
+        self.board_information = BoardInformation(self.client)
         self.station = StationAccess(self.client)
         # Locks live only while an invocation holds a reference. Token hashes are
         # keys, so credentials never appear in lock diagnostics or dictionaries.
@@ -476,10 +478,14 @@ class Adapter:
             payload['input_limits'] = input_limits
         return self.client(token).request('/api/visual-case-definition', payload=payload)
 
-    def visual_case_replay(self, run_id, case_id, frame_id=None, token=None):
+    def visual_case_replay(self, run_id, case_id, frame_id=None, token=None, *, recorded=False):
         query = {'run_id': run_id, 'case_id': case_id}
         if frame_id is not None:
             query['frame_id'] = frame_id
+        if recorded:
+            if not frame_id:
+                raise ClientError('Select a saved result frame ID from this graphical case')
+            query['recorded'] = '1'
         return self.client(token).get('/api/visual-case-replay', **query)
 
     def visual_login_account(self, device, connection_id, change=None, token=None):
@@ -765,9 +771,6 @@ class Adapter:
         with self.writing(client):
             return client.submit_task('adb-command', request_id, connection_id=client.connection_id,
                                       command=command, timeout=timeout)
-
-    def hardware(self, device, token=None):
-        return self.client(token, device).get('/api/hardware')
 
     def control_slots(self, action, token=None, **fields):
         return self.client(token).request('/api/control-slots', payload={'action': action, **fields})
@@ -1396,23 +1399,6 @@ class Adapter:
                 parameters[key] = value
         return self.flash_api(target, '/api/image-download', parameters, post=True, token=token)
 
-    def board_usage_history(self, device, window='hour', offset=0, limit=120, token=None):
-        bounded(offset, 0, 2 ** 31 - 1, 'offset')
-        bounded(limit, 1, 500, 'limit')
-        result = self.client(token, device).get('/api/board-usage-history', range=window)
-        usage = dict(result['usage'])
-        trend = usage.pop('trend', [])
-        # Page newest first to expose the most useful data without a week of
-        # samples in every tool response. The server returns chronological rows.
-        rows = trend[::-1][offset:offset + limit]
-        end = offset + len(rows)
-        return dict(result, usage=usage, samples=rows, total=len(trend),
-                    offset=offset, next_offset=end if end < len(trend) else None)
-
-    def usb_diagnostics(self, view, token=None):
-        route = '/api/usb-topology' if view == 'topology' else '/api/usb-throughput'
-        return self.client(token).request(route)
-
     def rename_device(self, device, connection_id, label, token=None):
         if not connection_id:
             raise ClientError('Use the connection_id returned by list_devices')
@@ -1754,9 +1740,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return call(ctx, adapter.visual_case_runs, device=device, before=before)
 
     @server.tool(annotations=read_only, structured_output=False)
-    def get_visual_case_replay(run_id: str, case_id: str, ctx: Context, frame_id: str | None = None):
-        """Review a running or archived GUI case with the owner credential or a grant for its board. Returns recorded steps, decisions and input receipts as they become available, plus the result once saved. Pass a replay_frame ID to retrieve its original screenshot. Reads evidence without interacting with the desktop."""
-        return image_result(call(ctx, adapter.visual_case_replay, run_id=run_id, case_id=case_id, frame_id=frame_id))
+    def get_visual_case_replay(run_id: str, case_id: str, ctx: Context, frame_id: str | None = None,
+                               recorded: bool = False):
+        """Review a running or archived GUI case with the owner credential or a grant for its board. Pass a replay_frame ID to retrieve its original screenshot. Set recorded=true with result.screenshot.id or result.input_observations[].frame.id to read the exact saved result image shown in the Web results. Reads evidence without interacting with the desktop."""
+        return image_result(call(ctx, adapter.visual_case_replay, run_id=run_id, case_id=case_id,
+                                 frame_id=frame_id, recorded=recorded))
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_input_owner(device: str, ctx: Context) -> dict[str, Any]:
@@ -2005,10 +1993,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                     request_id=request_id, wiring_revision=wiring_revision, control_id=control_id,
                     execution_lease=execution_lease, resolve_flash_target=resolve_flash_target)
 
-    @server.tool(annotations=read_only, structured_output=True)
-    def hardware_actions(device: str, ctx: Context) -> dict[str, Any]:
-        """Read allowed board control actions and the latest stored management observation. Does not trigger hardware calls."""
-        return call(ctx, adapter.hardware, device=device)
+    register_board_information_tools(server, adapter.board_information, Context, read_only, write, call, owner_call)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_tasks(ctx: Context, device: str = '', offset: int = 0, limit: int = 20,
@@ -2069,12 +2054,6 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return call(ctx, adapter.task, device=device, task_id=task_id, cancel=True, execution_lease=execution_lease)
 
     register_archive_tools(server, adapter.archives, Context, read_only, write, call, owner_call)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_board_usage_history(device: str, ctx: Context, window: Literal['hour', 'day', 'week'] = 'hour',
-                                offset: int = 0, limit: int = 120) -> dict[str, Any]:
-        """Read retained performance for an identified board, including offline boards. Samples are newest first: [Unix time, CPU %, memory %, disk %, optional CPU model percentages]. Usage contains the latest full measurement. Follow next_offset for older samples."""
-        return call(ctx, adapter.board_usage_history, device=device, window=window, offset=offset, limit=limit)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_activity(device: str, ctx: Context, session_offset: int = 0, event_offset: int = 0,
@@ -2318,11 +2297,6 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Import an HTTP(S) image on the control machine as an async task. Reuse request_id; poll get_task for its artifact. Optional SHA-256 checks the source. For an awaiting-selection task supply task_id and its original target. No board storage writes."""
         return call(ctx, adapter.download_image, target=target, url=url, request_id=request_id,
                     name=name, sha256=sha256, task_id=task_id, execution_lease=execution_lease)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_usb_diagnostics(view: Literal['topology', 'throughput'], ctx: Context) -> dict[str, Any]:
-        """Owner only. Read the collector's physical wiring and USB buses, or sample one second of USB traffic. Join rates by path and enumeration instance. Topology may verify already available ADB bindings."""
-        return owner_call(ctx, adapter.usb_diagnostics, view=view)
 
     @server.tool(annotations=staging, structured_output=True)
     def rename_device(device: str, connection_id: str, label: str, ctx: Context) -> dict[str, Any]:

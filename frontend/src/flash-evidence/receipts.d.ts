@@ -64,13 +64,21 @@ interface FlashPayloadMetadataReceipt {
   board_comparison?: FlashPayloadComparisonReceipt & {backup_id?: string; backup_sha256?: string};
 }
 
+interface FlashPayloadCandidate {
+  id?: string; artifact_id?: string; name?: string; size?: number; sha256?: string; storage?: string; partition?: string;
+}
+
 interface FlashInspectionDiskReceipt {
   id: string;
+  label?: string;
+  name?: string;
+  component?: string;
   size?: number;
   physical_device?: string;
   capacity_source?: string;
   capacity_verified?: boolean;
   partitions?: FlashPartitionReceipt[];
+  error?: string;
 }
 
 interface FlashStorageInventoryReceipt {
@@ -88,14 +96,28 @@ interface FlashInspectionReceipt {
 
 interface FlashWriteScopeReceipt {
   storage?: string;
+  storage_id?: string;
   component?: string;
   partition?: string;
+  partition_id?: string;
   target?: string;
   kind?: string;
   offset?: number;
+  capacity?: number;
   size?: number;
+  bytes?: number;
   write_size?: number;
   sha256?: string;
+  write_sha256?: string;
+}
+
+interface FlashEraseScopeReceipt {
+  storage: string;
+  component?: string;
+  name?: string;
+  id?: string;
+  offset: number;
+  size: number;
 }
 
 interface FlashPlanReceipt extends FlashDraftReceipt, FlashWorkspacePlan {
@@ -104,6 +126,9 @@ interface FlashPlanReceipt extends FlashDraftReceipt, FlashWorkspacePlan {
   binding_revision?: number;
   layout_digest?: string;
   writes?: FlashWriteScopeReceipt[];
+  erase_ranges?: FlashEraseScopeReceipt[];
+  ram_loaders?: {name: string; sha256: string; size: number}[];
+  warnings?: string[];
   storage_layouts?: FlashInspectionDiskReceipt[];
   physical_storage?: string;
   skip_ec?: boolean;

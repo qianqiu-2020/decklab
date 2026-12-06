@@ -60,6 +60,20 @@ class ArchiveAccess:
         scope = {'archive_connection': archive_connection} if archive_connection else {}
         return self.client(token, device).get('/api/log', file=file, view='lines', off=offset, **scope)
 
+    def log_download(self, device, file, token=None, *, archive_connection=''):
+        client = self.client(token, device)
+        scope = {'archive_connection': archive_connection} if archive_connection else {}
+        catalogue = client.get('/api/logs', **scope)
+        entry = next((row for row in catalogue['files'] if row['name'] == file), None)
+        if entry is None:
+            raise ClientError('Log file is unavailable in this capture', status=404)
+        query = {'key': client.key, 'file': file, 'download': '1', **scope}
+        if client.serial:
+            query['serial'] = client.serial
+        if client.connection_id:
+            query['connection_id'] = client.connection_id
+        return {'file': file, 'size': entry['size'], 'download_path': '/api/log?' + urlencode(query)}
+
     def archive_line_link(self, device, file, offset, boot_id='', archive_connection='', token=None):
         bounded(offset, 0, 2 ** 53 - 1, 'offset')
         client = self.client(token, device)
@@ -130,6 +144,11 @@ def register_archive_tools(server, access, Context, read_only, write, call, owne
         """Read original serial, SSH or ADB lines around a file byte offset. Use the filename and any selected archive_connection from the original search or listing."""
         return call(ctx, access.read_archive_log, device=device, file=file, offset=offset,
                     archive_connection=archive_connection)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_log_download(device: str, file: str, ctx: Context, archive_connection: str = '') -> dict[str, Any]:
+        """Get the authenticated HTTP download path for a complete log file, as in Web archive downloads. Use a filename and capture from list_logs. Fetch the path from the same origin as /mcp using the same Bearer credential."""
+        return call(ctx, access.log_download, device=device, file=file, archive_connection=archive_connection)
 
     @server.tool(annotations=read_only, structured_output=True)
     def create_log_line_link(device: str, file: str, offset: int, ctx: Context, boot_id: str = '',

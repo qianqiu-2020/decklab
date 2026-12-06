@@ -1065,6 +1065,10 @@ Web UI. Steps and frames are readable as the runner saves them, including
 evidence saved before an interruption. The case result appears after the
 runner saves it. This endpoint only reads stored data.
 With `frame_id` and `format=png`, the HTTP endpoint returns the archived PNG directly.
+With `recorded=1`, the frame must be a saved result image identified by
+`result.screenshot.id` or `result.input_observations[].frame.id`. The Web process
+reads that image from the saved run even when the Agent runner is unavailable.
+The equivalent MCP option is `recorded=true`.
 
 `GET /api/visual-login-account?key=…&connection_id=…` returns the configured
 test username, `password_saved`, and `allow_mcp` for the selected board.
