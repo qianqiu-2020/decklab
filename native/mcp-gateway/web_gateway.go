@@ -3,17 +3,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -27,56 +24,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type bridge struct {
-	base, key string
-	client    *http.Client
-}
-
-type toolBridge interface {
-	post(context.Context, string, []byte, http.Header, any, int64) error
-}
-
-func newBridge(base, key string) (*bridge, error) {
-	u, err := url.Parse(base)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || len(key) < 32 {
-		return nil, errors.New("invalid private bridge configuration")
-	}
-	return &bridge{base: base, key: key, client: &http.Client{
-		Transport:     &http.Transport{},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Timeout:       3610 * time.Second,
-	}}, nil
-}
-
 const maxBridgeResult = 8 << 20
 
 // The visual API permits a 6 MiB Base64 screenshot and another 6 MiB
 // of input observations. MCP carries both in structuredContent and text.
 const maxVisualScreenshotResult = maxBridgeResult + 4*(6<<20)
-
-func (b *bridge) post(ctx context.Context, path string, payload []byte, headers http.Header, out any, limit int64) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, b.base+path, bytes.NewReader(payload))
-	if err != nil {
-		return errors.New("invalid private bridge URL")
-	}
-	request.Header.Set("X-DeckLab-Bridge-Key", b.key)
-	request.Header.Set("Content-Type", "application/json")
-	for _, name := range []string{"Authorization", "X-DeckLab-MCP-Owner"} {
-		if value := headers.Get(name); value != "" {
-			request.Header.Set(name, value)
-		}
-	}
-	response, err := b.client.Do(request)
-	if err != nil {
-		return errors.New("DeckLab control bridge unavailable; check the original operation before retrying")
-	}
-	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || int64(len(data)) > limit || response.StatusCode != http.StatusOK || json.Unmarshal(data, out) != nil {
-		return errors.New("invalid DeckLab control bridge reply; check the original operation before retrying")
-	}
-	return nil
-}
 
 type catalog struct {
 	Instructions   string              `json:"instructions"`
@@ -89,7 +41,7 @@ func toolError(message string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
 }
 
-func bridgeHandler(b toolBridge, tool *mcp.Tool) (mcp.ToolHandler, error) {
+func bridgeHandler(b *pipeBridge, tool *mcp.Tool) (mcp.ToolHandler, error) {
 	data, err := json.Marshal(tool.InputSchema)
 	if err != nil {
 		return nil, err
@@ -126,7 +78,7 @@ func bridgeHandler(b toolBridge, tool *mcp.Tool) (mcp.ToolHandler, error) {
 			limit = maxVisualScreenshotResult
 		}
 		var raw json.RawMessage
-		if err := b.post(ctx, "/call", payload, req.Extra.Header, &raw, limit); err != nil {
+		if err := b.request(ctx, "call", payload, req.Extra.Header, &raw, limit); err != nil {
 			return toolError(err.Error()), nil
 		}
 		var result mcp.CallToolResult
@@ -147,11 +99,11 @@ func bridgeHandler(b toolBridge, tool *mcp.Tool) (mcp.ToolHandler, error) {
 	}, nil
 }
 
-func service(b toolBridge, proxyKey string) (http.Handler, error) {
+func service(b *pipeBridge, proxyKey string) (http.Handler, error) {
 	var c catalog
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := b.post(ctx, "/catalog", nil, nil, &c, maxBridgeResult); err != nil {
+	if err := b.request(ctx, "catalog", nil, nil, &c, maxBridgeResult); err != nil {
 		return nil, err
 	}
 	if len(c.Tools) == 0 || len(proxyKey) < 32 {
@@ -236,27 +188,10 @@ func runWeb() error {
 	ready := flag.String("ready-file", "", "private host readiness file")
 	pipe := flag.Bool("tool-pipe", false, "use inherited pipes for private DeckLab tool calls")
 	flag.Parse()
-	if *ready == "" || flag.NArg() != 0 {
-		return errors.New("a private readiness file from DeckLab is required")
+	if *ready == "" || !*pipe || flag.NArg() != 0 {
+		return errors.New("a private readiness file and tool pipes from DeckLab are required")
 	}
-	var b toolBridge
-	parentDone := make(chan struct{})
-	if *pipe {
-		channel := newPipeBridge(os.Stdin, os.Stdout)
-		b = channel
-		parentDone = channel.done
-	} else {
-		legacy, err := newBridge(os.Getenv("DECKLAB_MCP_BRIDGE_URL"), os.Getenv("DECKLAB_MCP_BRIDGE_KEY"))
-		if err != nil {
-			return err
-		}
-		b = legacy
-		go func() {
-			// Earlier Web processes hold the write end until exit.
-			_, _ = io.Copy(io.Discard, os.Stdin)
-			close(parentDone)
-		}()
-	}
+	b := newPipeBridge(os.Stdin, os.Stdout)
 	handler, err := service(b, os.Getenv("DECKLAB_MCP_GATEWAY_KEY"))
 	if err != nil {
 		return err
@@ -278,7 +213,7 @@ func runWeb() error {
 	}
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	go func() {
-		<-parentDone
+		<-b.done
 		_ = srv.Close()
 	}()
 	err = srv.Serve(listener)

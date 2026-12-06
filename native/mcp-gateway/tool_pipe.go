@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -60,7 +59,7 @@ func (b *pipeBridge) readReplies(input io.Reader) {
 	}
 }
 
-func (b *pipeBridge) post(ctx context.Context, path string, payload []byte, headers http.Header, out any, limit int64) error {
+func (b *pipeBridge) request(ctx context.Context, operation string, payload []byte, headers http.Header, out any, limit int64) error {
 	ctx, cancel := context.WithTimeout(ctx, 3610*time.Second)
 	defer cancel()
 	unavailable := errors.New("DeckLab control bridge unavailable; check the original operation before retrying")
@@ -75,7 +74,7 @@ func (b *pipeBridge) post(ctx context.Context, path string, payload []byte, head
 		delete(b.pending, id)
 		b.mutex.Unlock()
 	}()
-	frame, err := json.Marshal(pipeToolRequest{ID: id, Operation: strings.TrimPrefix(path, "/"), Payload: payload,
+	frame, err := json.Marshal(pipeToolRequest{ID: id, Operation: operation, Payload: payload,
 		Authorization: headers.Get("Authorization"), Owner: headers.Get("X-DeckLab-MCP-Owner") == "1"})
 	if err != nil || len(payload) > 65536 || len(frame) >= 96<<10 {
 		return errors.New("DeckLab tool request exceeds the private channel limit")

@@ -1019,8 +1019,6 @@ class InstalledGatewayTests(unittest.TestCase):
 
     def test_private_pipe_keeps_parallel_calls_and_their_results_separate(self):
         gateway = Path(BINARY)
-        if not MCPHost._tool_pipe_supported(gateway):
-            self.skipTest('installed gateway uses the legacy loopback tool adapter')
         slow_started, unblock = threading.Event(), threading.Event()
 
         def devices(_adapter, token=None):

@@ -198,17 +198,6 @@ class MCPHost:
             raise RuntimeError('安装缺少内置 MCP 网关，请修复 DeckLab 安装')
         return None
 
-    @staticmethod
-    def _tool_pipe_supported(gateway, environment=None):
-        # An independently updated Web service may keep an older installed binary.
-        try:
-            options = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)} if os.name == 'nt' else {}
-            probe = subprocess.run([str(gateway), '--tool-pipe-version'], input=b'', capture_output=True, env=environment,
-                                   timeout=3, check=False, **options)
-            return probe.returncode == 0 and probe.stdout.strip() == b'1'
-        except subprocess.TimeoutExpired:
-            return False
-
     def _command(self, ready):
         override = os.environ.get('DECKLAB_MCP_PYTHON')
         bundled = CODE_ROOT / 'mcp-runtime' / 'decklab-mcp-worker'
@@ -273,28 +262,21 @@ class MCPHost:
             options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         try:
             gateway = self._native_gateway()
-            tool_pipe = False
             if gateway:
-                from .native_mcp import NativeBridge, PipeToolBridge
+                from .native_mcp import PipeToolBridge
                 self.proxy_secret = secrets.token_urlsafe(32)
                 environment['DECKLAB_MCP_GATEWAY_KEY'] = self.proxy_secret
                 options['stdin'] = subprocess.PIPE
-                command = [str(gateway), '--ready-file', str(ready)]
-                tool_pipe = self._tool_pipe_supported(gateway, environment)
-                if tool_pipe:
-                    self._bridge = PipeToolBridge(self.control_url, self.station_reader)
-                    options['stderr'] = subprocess.PIPE
-                    command.append('--tool-pipe')
-                else:
-                    self._bridge = NativeBridge(self.control_url, self.station_reader)
-                    environment.update(self._bridge.environment())
+                options['stderr'] = subprocess.PIPE
+                command = [str(gateway), '--ready-file', str(ready), '--tool-pipe']
+                self._bridge = PipeToolBridge(self.control_url, self.station_reader)
             else:
                 command = self._command(ready)
             if self._closed.is_set():
                 return False
             self.process = subprocess.Popen(command, **options)
-            self._log.attach(self.process.stderr if tool_pipe else self.process.stdout)
-            if tool_pipe:
+            self._log.attach(self.process.stderr if gateway else self.process.stdout)
+            if self._bridge is not None:
                 self._bridge.attach(self.process)
             deadline = time.monotonic() + self.startup_timeout
             probe_status = None

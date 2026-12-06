@@ -99,10 +99,10 @@ See [database upgrades](../operations/storage-upgrades.md) for the recovery set.
 
 ### Host paths, listening and authentication
 
-The native MCP launcher generates `DECKLAB_MCP_BRIDGE_URL`,
-`DECKLAB_MCP_BRIDGE_KEY` and `DECKLAB_MCP_GATEWAY_KEY` for its private child
-process. They are local to one running service. Do not configure them in client
-settings, publish them in the Web UI, or copy them into a service environment.
+The native MCP launcher generates `DECKLAB_MCP_GATEWAY_KEY` for its private
+child process. It authenticates the Web process to the gateway on loopback.
+The gateway calls the tool adapter over inherited process pipes. Clients send
+their own credentials to the workstation's `/mcp` endpoint.
 
 The archive reader supplies `DECKLAB_ARCHIVE_QUERY` to its short-lived search
 process for a single request. The search term stays out of the command line.

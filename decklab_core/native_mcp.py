@@ -1,12 +1,9 @@
 """Private channels between the Go MCP gateway and the station's tool adapter."""
 from dataclasses import fields, is_dataclass
 from functools import partial
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
-import hmac
 import inspect
 import json
-import secrets
 import threading
 from types import SimpleNamespace, UnionType
 from typing import Any, Literal, Union, get_args, get_origin
@@ -162,63 +159,6 @@ class StationQueryClient(Client):
 def _tool_registry(control_url, station_reader=None):
     factory = partial(StationQueryClient, station_reader=station_reader) if station_reader else Client
     return ToolRegistry(Adapter(Settings(url=control_url), client_factory=factory))
-
-
-class BridgeHandler(BaseHTTPRequestHandler):
-    """Only the child holding this launch's secret may invoke a registered tool."""
-    def do_POST(self):
-        if not hmac.compare_digest(self.headers.get('X-DeckLab-Bridge-Key', '').encode(),
-                                   self.server.secret.encode()):
-            return self.answer(403, {})
-        if self.path == '/catalog':
-            return self.answer(200, self.server.registry.catalog())
-        if self.path != '/call':
-            return self.answer(404, {})
-        try:
-            length = int(self.headers['Content-Length'])
-            if length <= 0 or length > 65536:
-                return self.answer(413, {})
-            payload = json.loads(self.rfile.read(length))
-            result = self.server.registry.invoke(payload,
-                    self.headers.get('Authorization', ''), self.headers.get('X-DeckLab-MCP-Owner') == '1')
-        except (ValueError, TypeError, KeyError):
-            result = tool_error('Invalid tool arguments')
-        return self.answer(200, result)
-
-    def answer(self, status, value):
-        payload = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
-        self.send_response(status)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(payload)))
-        try:
-            self.end_headers()
-            self.wfile.write(payload)
-        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-            self.close_connection = True
-
-    def log_message(self, *_):
-        pass
-
-
-class NativeBridge:
-    """Loopback compatibility for a Web-only upgrade over an older gateway."""
-    def __init__(self, control_url, station_reader=None):
-        self.registry = _tool_registry(control_url, station_reader)
-        self.server = ThreadingHTTPServer(('127.0.0.1', 0), BridgeHandler)
-        self.server.secret = secrets.token_urlsafe(32)
-        self.server.registry = self.registry
-        self.thread = threading.Thread(name='mcp-bridge', target=self.server.serve_forever,
-                                       kwargs={'poll_interval': .1}, daemon=True)
-        self.thread.start()
-
-    def environment(self):
-        return {'DECKLAB_MCP_BRIDGE_URL': 'http://127.0.0.1:%d' % self.server.server_port,
-                'DECKLAB_MCP_BRIDGE_KEY': self.server.secret}
-
-    def close(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join()
 
 
 class PipeToolBridge:

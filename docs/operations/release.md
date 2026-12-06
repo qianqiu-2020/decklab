@@ -36,14 +36,14 @@ Linux 构建工作流也生成 amd64 的 Linux 和 Windows 独立板控驱动包
 python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0 --require-go-terminal --require-web-components
 ```
 
-Linux 和 Windows 流水线各从本次轻量工位安装包生成独立 Web ZIP 和兼容元数据。草稿要求两平台的两份附件齐全，校验器核对源码、发行渠道、工位版本、采集器与 Agent 指纹。同版附件用于离线启用和恢复。网页「仅更新网页」要求组件版本高于当前网页版本，并绑定目标工位的采集器与 Agent。若要给更早的 Ubuntu 工位单独交付网页，可手动运行 Linux 工作流，提供该工位版本和审核过的安装包 SHA-256，从 `decklab-ubuntu-web-earlier-station` 取得组件。正式交付前，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)验收安装和回滚。
+Linux 和 Windows 流水线各从本次轻量工位安装包生成独立 Web ZIP 和兼容元数据。草稿要求两平台的两份附件齐全，校验器核对源码、发行渠道、工位版本、采集器与 Agent 指纹。同版附件用于离线启用和恢复。网页「仅更新网页」要求组件版本高于当前网页版本，并绑定目标工位的采集器与 Agent。交付跨版组件时，从 1.19.148 开始选取同渠道受支持的工位版本，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)验收安装和回滚。
 
 验证跨版附件时，从原发行渠道取得旧工位包，核对该包已发布的 SHA-256，再以解包得到的安装目录运行以下命令。校验结果列出绑定的工位、ZIP 和 JSON 的摘要。Windows 使用 `--web-component windows` 和原安装目录，内部渠道额外传入 `--edition internal`。Linux 手动构建还用旧工位更新器将 ZIP 暂存到临时目录，核对旧版允许的网页资源。跨版候选需要用实际候选索引和旧工位更新器单独验收，每个平台的发布索引只能指向一对 Web 附件。
 
 ```sh
-python3 tools/verify_release.py /path/to/decklab-web-assets_1.19.120_amd64.zip \
-  --version 1.19.120 --web-component linux --base-installation /path/to/unpacked/usr/lib/decklab \
-  --public-source-commit <reviewed-commit>
+python3 tools/verify_release.py "/path/to/decklab-web-assets_${VERSION}_amd64.zip" \
+  --version "$VERSION" --web-component linux --base-installation /path/to/unpacked/usr/lib/decklab \
+  --public-source-commit "$CORE_COMMIT"
 ```
 
 标签流水线默认校验随同版工位构建的附件。要发布指向前版工位的 Web 附件，在同一个已审阅的 `main` 提交上手动运行 Linux 或 Windows 包工作流，填写旧版安装器的版本、档位和 SHA-256。工作流用原安装目录及原验证器检查组件，并在独立工件保存 ZIP、兼容 JSON 和 `predecessor-release.json`。创建候选标签前设置 `DECKLAB_UBUNTU_WEB_RUN_ID` 或 `DECKLAB_WINDOWS_WEB_RUN_ID`。标签工作流核对所选手动运行的成功结果及提交，再逐字节核对被替换的 Web 组件，同时校验当前版本的工位和完整安装器。创建草稿前还会查询 GitHub 当前正式版及其版本记录，核对回执中的前版安装器名称、大小、SHA-256 和安装档位。如果当前正式版已推进，须按新的前版重建对应附件。
@@ -59,9 +59,7 @@ python3 tools/check_web_predecessors.py --version "$VERSION" --public-source-com
   --internal-web-predecessor "$INTERNAL_WINDOWS_RECEIPT" > web-preflight.json
 ```
 
-如果某渠道的当前正式安装包尚无独立 Web 更新功能，先用原渠道提供完整安装器进行升级验收，再按正式发版流程交付具备该功能的版本。后续版本以这份正式安装包为基线验收独立 Web 更新。
-
-带 Web 服务代码的更新组件根据前一版工位安装记录决定是否包含 MCP 工具。支持此能力的工位在切换和回滚后各查询一次 `tools/list`，并核对一项网页与 MCP 共用操作的授权和回执。仍由整站包更新工具的工位继续接收原格式的 Web 组件。
+验证含 Web 服务代码的组件时，在切换和回滚后各查询一次 `tools/list`，并核对一项网页与 MCP 共用操作的授权和回执。
 
 随版本交付 Ubuntu 22.04 amd64 离线安装介质时，在对应渠道的版本目录一并交付离线清单、APT 依赖归档和安装脚本。GitHub 发布将摘要写入 `SHA256SUMS.txt`，Nexus 发布将摘要写入渠道的组件记录。清单引用该渠道已经验收的同版工位包、桌面包、Hermes 镜像和可选的内部 TitanX 包。每个渠道分别校验实际附件，在断网环境验收安装、Docker Engine 和 Hermes 导入。从正式渠道回读离线附件及清单引用的文件，逐项核对名称、大小和 SHA-256。联网新工位仍可使用对应渠道的轻量工位包和更新入口。[离线构建与校验](../development/complete-build.md#ubuntu-2204-离线安装介质)
 
