@@ -10,6 +10,8 @@ COMPONENTS = {
     'fleet-center': ('decklab_fleet/__init__.py', 'decklab_fleet/__main__.py',
                     'decklab_fleet/store.py', 'decklab_fleet/http.py', 'decklab_fleet/frontend.py', 'decklab_fleet/mcp.py',
                     'decklab_fleet/ui/index.html', 'decklab_fleet/ui/style.css', 'decklab_fleet/ui/app.js',
+                    'decklab_core/tool_dispatch.py', 'vendor/preact/preact.umd.js',
+                    'vendor/preact/LICENSE', 'vendor/preact/source.json',
                     'tools/build_fleet_center.py', 'LICENSE', 'NOTICE'),
     'mcp-gateway': ('native/mcp-gateway/go.mod', 'native/mcp-gateway/go.sum',
                    'native/mcp-gateway/registry-slice.mod', 'native/mcp-gateway/registry-slice.sum',
