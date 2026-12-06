@@ -47,7 +47,7 @@ class StationAccess:
 
         def read(name, path):
             try:
-                return client.request(path)
+                return client.request(path, timeout=min(client.timeout, 5))
             except ClientError as error:
                 if error.status in (401, 403):
                     raise
