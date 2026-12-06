@@ -1,4 +1,5 @@
-import type {Board, BrowserFetch, ById, DeviceReply, Filter, Info, Overview, SerialWarning, TerminalView} from './model';
+import type {DeviceInfo} from '../board-links/model';
+import type {Board, BrowserFetch, ById, DeviceReply, Filter, Overview, SerialWarning, TerminalView} from './model';
 import {cardContent, cardTelemetry, mountDirectory, type DirectoryRow} from './card';
 import {mountConnection, mountOverview} from './overview';
 import {mountUsageHistory} from './usage-history';
@@ -17,7 +18,7 @@ interface Options {
   followArchive?(view: TerminalView | null, board: Board): void;
   updateBoardHeading?(view: TerminalView, board: Board): void;
   updateInputOwner?(view: TerminalView, owner: TerminalInputLease | null | undefined): void;
-  renderInfo(info: Info | undefined, board: Board | undefined): void;
+  renderInfo(info: DeviceInfo | undefined, board: Board | undefined): void;
   showUsage?(key: string): void;
   updateUsageHistory?(board: Board | undefined): void;
   loadSessions(): void;

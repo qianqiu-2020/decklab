@@ -1,3 +1,4 @@
+import type {BoardLink, DeviceInfo, UsbWiring} from '../board-links/model';
 import type {DeviceUsage} from './usage-model';
 
 interface DeviceBmcObservation {
@@ -14,16 +15,7 @@ export type Filter = 'all' | 'active' | 'pending' | 'online' | 'offline';
 export type Sort = 'status' | 'manual';
 export interface Filters {query: string; filter: Filter; sort: Sort}
 export interface Overview extends Filters {online: number; offline: number; pending: number}
-export interface Info {
-  ts?: number;
-  serial_source?: string;
-  identity_status?: string;
-  ips?: string[];
-}
 type InputOwner = TerminalInputLease;
-interface Wire {state: string; path?: string; device?: string; attachment?: string; mode?: string; speed_mbps?: number}
-type Wiring = Partial<Record<'serial' | 'adb' | 'flash', Wire>>;
-interface Link {state: string; label?: string; capabilities?: string[]; location?: string}
 export interface Board {
   key: string;
   label?: string;
@@ -37,7 +29,7 @@ export interface Board {
   dev?: string;
   last_dev?: string;
   hostname?: string;
-  info?: Info;
+  info?: DeviceInfo;
   identity_error?: string;
   reported_serial?: string;
   needs_provisioning?: boolean;
@@ -52,8 +44,8 @@ export interface Board {
   serial_health?: {status?: string; reason?: string; last_success?: number};
   rescue_note?: string;
   log_error?: string;
-  usb_wiring?: Wiring;
-  links?: Record<string, Link>;
+  usb_wiring?: UsbWiring;
+  links?: Record<string, BoardLink>;
   recent_output?: {text?: string; at?: number; archived?: boolean}[];
   last_line?: string;
   last_rx?: number;

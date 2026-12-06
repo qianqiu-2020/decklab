@@ -1,14 +1,7 @@
 import type {ComponentChildren as Child} from 'preact';
 import {taskServices} from '../tasks/browser';
+import type {BoardLink, DeviceInfo, UsbWiring, Wire, WireKind} from './model';
 import {describeUsbPath, usbRate, type Translate} from './usb-labels';
-
-interface BoardLink {
-  state: string;
-  label?: string;
-  capabilities?: string[];
-  location?: string;
-  routes?: Record<string, string[]>;
-}
 
 const legacyLabels: Record<string, string> = {serial: '串口', adb: 'ADB', fastboot: 'Fastboot', ssh: 'SSH', control: '板卡控制'};
 const states: Record<string, string> = {connected: '已连接', observed: '已探测', configured: '已配置',
@@ -57,34 +50,14 @@ function boardLinks(links: Record<string, BoardLink> | undefined) {
   return rows.length ? h('div', {key:'links'}, h('span', {className:'k'}, '设备链路'),
     h('dl', {className:'board-link-list'}, rows)) : null;
 }
-type WireKind = 'serial' | 'adb' | 'flash';
-interface Wire {
-  state: string;
-  path?: string;
-  device?: string;
-  attachment?: string;
-  mode?: string;
-  speed_mbps?: number;
-}
 interface Wiring {
   id: string;
-  rows: Partial<Record<WireKind, Wire>>;
+  rows: UsbWiring;
   expanded: boolean;
   setExpanded(open: boolean): void;
   check?: {pending?: boolean; error?: string};
   verify?: () => void;
   translate: Translate;
-}
-interface DeviceInfo {
-  serial?: string;
-  serial_source?: string;
-  identity_status?: string;
-  reported_serial?: string;
-  hostname?: string;
-  ips?: string[];
-  sshd?: string;
-  ts?: number;
-  raw?: string;
 }
 
 const wiringNames = {serial:'串口', adb:'ADB', flash:'刷机口'} as const;
