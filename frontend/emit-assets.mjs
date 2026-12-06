@@ -15,6 +15,7 @@ const moduleEntries = new Map([
   ['settings.js', 'settings/index.ts'],
   ['tasks.js', 'tasks/index.ts'],
   ['terminal-sessions.js', 'terminal-sessions/index.ts'],
+  ['terminal-view.js', 'terminal-view/index.ts'],
   ['titanx-setup.js', 'titanx-setup/index.ts'],
 ]);
 
@@ -44,7 +45,6 @@ const companionModules = new Map([
   ['diagnostics.js', ['diagnostics/report-model.js', 'diagnostics/report-view.js', 'diagnostics/station-report.js', 'diagnostics/probe-settings.js',
     'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
   ['share.js', ['share/agent-dialog.js']],
-  ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js', 'terminal-view/output-stream.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js', 'terminal-navigation/workspace.js']],
   ['web-update.js', ['web-update/view.js']],
 ]);

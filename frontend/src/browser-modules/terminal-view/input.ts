@@ -1,0 +1,65 @@
+import type {SendReceipt, View} from './model';
+import type {createSessionClient} from './session-client';
+
+interface Options {
+  current(): View | null;
+  isCurrent(view: View | null): view is View;
+  client: Pick<ReturnType<typeof createSessionClient>, 'send'>;
+  prepare(view: View, text: string, paste: boolean): void;
+  controlChanged(view: View, receipt: SendReceipt): void;
+  loadCommands(): void;
+  showStatus(message: string): void;
+}
+
+export function createTerminalInput(options: Options) {
+  const {isCurrent} = options;
+  async function flushInput(ctx: View) {
+    if (!isCurrent(ctx) || ctx.serialStartupPending || ctx.inputSending || ctx.inputTimer || !ctx.inputQueue.length) return;
+    const item = ctx.inputQueue.shift();
+    if (!item) return;
+    ctx.inputSending = true;
+    try {
+      const receipt = await options.client.send(ctx, item.data);
+      if (!isCurrent(ctx)) return;
+      if (!receipt.ok) {
+        options.showStatus(' 写入失败：' + (receipt.error || ''));
+        if (receipt.code === 'session-controlled') options.controlChanged(ctx, receipt);
+      } else if (/[\r\n]/.test(item.data)) {
+        options.loadCommands();
+      }
+    } catch (error) {
+      if (isCurrent(ctx)) options.showStatus(' 写入失败：' + (error instanceof Error ? error.message : String(error)));
+    } finally {
+      ctx.inputSending = false;
+      if (isCurrent(ctx)) {
+        if (item.slow && ctx.inputQueue.length) {
+          // EFI Serial I/O polling in GRUB can lose a bulk write.  Spacing is
+          // opt-in and affects only pasted serial bytes, never normal typing.
+          ctx.inputTimer = window.setTimeout(() => {
+            ctx.inputTimer = 0;
+            void flushInput(ctx);
+          }, 50);
+        } else void flushInput(ctx);
+      }
+    }
+  }
+
+  function send(text: string, ctx?: View | null, slow = false, paste = false) {
+    ctx = ctx || options.current();
+    if (!isCurrent(ctx)) return;
+    if (ctx.readonly) {
+      options.showStatus(ctx.kind === 'log' ? ' 当前是只读归档日志' : ' 当前会话由另一客户端控制，可介入后输入');
+      return;
+    }
+    options.prepare(ctx, text, paste);
+    clearTimeout(ctx.serialSizeTimer);
+    // Preserve order.  Ordinary keystrokes coalesce during a network round
+    // trip; firmware paste deliberately stays one character per write.
+    const last = ctx.inputQueue[ctx.inputQueue.length - 1];
+    if (!slow && last && !last.slow) last.data += text;
+    else ctx.inputQueue.push({ data: text, slow: !!slow });
+    void flushInput(ctx);
+  }
+
+  return {send, flushInput};
+}

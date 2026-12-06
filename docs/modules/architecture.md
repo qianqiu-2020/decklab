@@ -120,7 +120,7 @@ sequenceDiagram
 
 SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调整终端尺寸、输入和交还沿用采集器的会话控制规则。工作台入口用类型化接口调用 `frontend/src/browser-modules/terminal-sessions/` 下的会话模块。模块内用 TypeScript 导入连接、活动记录、标签、归档和占用控制。Preact 标签按每条会话的当前控制者显示只读状态。主访问 MCP 可以像网页一样为 SSH 建连任务提供指定账号，是否保存由原有登录和板卡身份校验决定。 [终端协调](console-transactions.md)
 
-网页的 `frontend/src/terminal-view/output-stream.ts` 负责按同一个字节位置续读、断线后改用轮询，以及在切换会话或重绘时取消原读取。终端视图负责把输出交给 xterm，并更新当前会话的输入状态。ADB 和 SSH 建立会话时都生成请求编号。提交响应丢失后，网页沿用原连接和请求编号回查后台任务。 [后台任务](tasks.md)
+终端视图代码位于 `frontend/src/browser-modules/terminal-view/`。Preact 管理终端挂载和输入控件，xterm 解析终端数据。`output-stream.ts` 管理续读、断线轮询和取消，`input.ts` 管理键盘及粘贴的写入顺序，`layout.ts` 根据视口和当前终端尺寸计算显示方式。调整尺寸和写入数据共用会话客户端，提交时同时附带板卡、连接编号和会话编号。远程 MCP 的 `resize_terminal`、`send_input` 使用同一组采集接口，采集器按原连接和输入控制权处理。 [终端协调](console-transactions.md)
 
 桌面旁观由 `frontend/src/desktop-ui/observation.ts` 管理请求、画面和设备切换时的取消。桌面窗口只负责布局和交互入口。主访问 MCP 的 `watch_desktop` 与网页调用同一个旁观接口。采集服务核对当前连接，从已有会话读取画面，原会话保留输入控制。 [MCP 工具](mcp.md#工具与终端行为)
 

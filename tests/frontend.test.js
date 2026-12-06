@@ -3871,12 +3871,17 @@ test('automatic serial resize waits for idle prompt, cancels on typing and uses 
   assert.ok(h.timer(400));
   terminal.data('u');
   assert.equal(h.timer(400), undefined, 'typing must cancel queued setup');
-  const h2 = await setup(); const t2 = h2.select('A');
+  const h2 = harness();
+  h2.take('/api/devices').resolve({devices: sshBoards()});
+  await drain();
+  const t2 = h2.select('A');
   h2.take('/api/session').resolve(readResponse('A', 'root@ubuntu:~# '));
   await drain(); t2.flush();
   h2.fire(h2.timer(400)[0]);
   const request = h2.take('/api/session-resize');
   assert.equal(request.body.automatic, true);
+  assert.deepEqual([request.body.key, request.body.serial, request.body.connection_id, request.body.sid],
+    ['A', 'SN-A', 'connection-A', 'serial']);
   assert.ok(request.body.client_id);
   request.resolve({ok: true, skipped: true, geometry: {cols: 100, rows: 30}});
   await drain();

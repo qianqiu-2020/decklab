@@ -4123,6 +4123,15 @@ class InstalledGatewayTests(unittest.TestCase):
                         controller = state['controller']
                         skipped = success('resize_terminal', **dict(dimensions, cols=100), control_id='a' * 32)
                         self.assertEqual((skipped['skipped'], skipped['cols']), (True, 96))
+                        stale_target = {**browser, 'connection_id': 'previous-attachment',
+                                        'sid': sid, 'cols': 112, 'rows': 38}
+                        status, _ = api_request(fixture.url, '/api/session-resize', fixture.owner_token,
+                                                payload=stale_target)
+                        self.assertEqual(status, 404)
+                        stale_resize = tool('resize_terminal', **dict(dimensions, connection_id='previous-attachment'),
+                                            control_id='a' * 32)
+                        self.assertTrue(stale_resize.get('error') or stale_resize['result'].get('isError'))
+                        self.assertEqual((session.cols, session.rows), (96, 32))
                         status, resized = api_request(fixture.url, '/api/session-resize', fixture.owner_token,
                                                      payload={**browser, 'sid': sid, 'cols': 108, 'rows': 36})
                         self.assertEqual((status, resized['cols'], resized['rows']), (200, 108, 36))

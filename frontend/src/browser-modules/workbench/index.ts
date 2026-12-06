@@ -2,6 +2,7 @@ import type {taskModule} from '../tasks';
 import type {boardTestsUI} from '../board-tests';
 import type {deviceDirectory as deviceDirectoryModule} from '../device-directory';
 import type {terminalSessions as sessionModules} from '../terminal-sessions';
+import type {terminalViewModule} from '../terminal-view';
 import type {stationSettings} from '../settings';
 import {createWorkbenchFlashEntry} from './flashing';
 import {mountWorkbenchToolbar} from './toolbar';
@@ -10,7 +11,7 @@ import {mountWorkbenchToolbar} from './toolbar';
 (function (browser: Window) {
   'use strict';
 
-  type Terminal = ReturnType<typeof deckLabTerminalView.create>;
+  type Terminal = ReturnType<typeof terminalViewModule.create>;
   type View = NonNullable<Terminal['current']>;
   type Directory = ReturnType<typeof deviceDirectoryModule.create>;
   type Board = NonNullable<ReturnType<Directory['find']>>;
@@ -44,7 +45,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabTerminalNavigation: typeof deckLabTerminalNavigation;
     DeckLabTerminalRecords: typeof deckLabTerminalRecords;
     DeckLabTerminalSessions: typeof sessionModules;
-    DeckLabTerminalView: typeof deckLabTerminalView & typeof deckLabTerminalClipboard;
+    DeckLabTerminalView: typeof terminalViewModule;
     DeckLabTerminalWorkspace: typeof deckLabTerminalWorkspace;
     DeckLabWebUpdate: typeof deckLabWebUpdate;
     DeckLabControlSlots?: object;
