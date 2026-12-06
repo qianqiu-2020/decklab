@@ -160,6 +160,8 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 工位接线由 `frontend/src/browser-modules/control-slots/` 提供。Preact 显示串口与 Home Assistant 槽位，控制器保留当前接线草稿、扫描编号和配置版本。网页与工位 MCP 都可发现新控制器、核对槽位并保存接线。Home Assistant 令牌随经确认的接线提交，只保存在工位。 [工位接线](hardware-control.md)
 
+调度中心网页位于 `frontend/src/browser-modules/fleet-dashboard/`。Preact 视图接收项目和分配状态，控制器把操作提交给中心，旁观模块独立管理原终端会话和已确认的读取位置。中心网页的 HTTP API 与 Streamable HTTP MCP 使用同一套项目权限和操作记录。从 MCP 打开的终端可在网页按原操作回执旁观、关闭，并释放同一笔分配。 [中心调度](fleet.md)
+
 启动日志对比的入口、控制器和 Preact 视图位于 `frontend/src/browser-modules/boot-compare/`，用 TypeScript 导入声明依赖。控制器读取归档和比较结果，切换对象或关闭时取消旧请求。视图接收选择状态和操作回调。开发和发布构建都将模块合并到现有的 `boot-compare.js`。网页和远程 MCP 使用同一个比较接口。
 
 刷机工作区按职责拆分。任务记录负责协议事件、历史和执行回执，存储视图负责已读介质、目标盘和分区选择，写入预览负责展示计划中的写入和擦除范围。存储视图、镜像目录和写入预览共用分区图及载荷信息组件。三个刷机入口继续加载同一个工作区资源。

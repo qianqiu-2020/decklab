@@ -1,0 +1,28 @@
+const api = '/api/fleet';
+
+export class ProjectCredentialError extends Error {}
+
+export function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export async function request<T>(token: string, path: string, body?: object, signal?: AbortSignal): Promise<T> {
+  const headers = new Headers({Authorization: 'Bearer ' + token});
+  if (body) headers.set('Content-Type', 'application/json');
+  const response = await window.fetch(api + path, {method: body ? 'POST' : 'GET', headers, signal,
+    body: body ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'omit',
+    referrerPolicy: 'no-referrer', redirect: 'error'});
+  const data = await response.json() as T & {error?: string; code?: string};
+  if (!response.ok) {
+    const reason = data.error || data.code || String(response.status);
+    if (response.status === 401) throw new ProjectCredentialError(reason);
+    throw new Error(reason);
+  }
+  return data;
+}
+
+export function randomId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function selectionPath(id: string) { return '/allocations/' + encodeURIComponent(id); }

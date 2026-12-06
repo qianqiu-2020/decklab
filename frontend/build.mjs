@@ -35,7 +35,7 @@ try {
     if (!bundles.has(file)) throw new Error(`Station page loads a script without TypeScript source: ${file}`);
   }
   const assets = [...bundles].map(([file, contents]) => [new URL(file, staticDir), contents]);
-  assets.push([fleetDashboard, bundleFleetDashboard(emitted)]);
+  assets.push([fleetDashboard, bundleFleetDashboard()]);
   for (const [target, contents] of assets) {
     if (check) {
       // Git for Windows may materialize the same checked-in text with CRLF.

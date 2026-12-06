@@ -1,0 +1,303 @@
+import {errorText, ProjectCredentialError, randomId, request, selectionPath} from './client';
+import {allows, leaseOpen, operationArgs, operationDraft, type Allocation, type Command, type DraftField, type NodeSummary,
+  type Operation, type Resource} from './model';
+import {createTerminalWatch, outputBytes} from './terminal-watch';
+import {FleetDashboard} from './view';
+
+interface Pending {signature: string; id: string}
+type Action = 'request' | 'lease' | 'release' | 'operation' | 'follow';
+interface Project {token: string; busy: Action | null; request: Pending | null; operation: Pending | null}
+
+function mount(root: HTMLElement) {
+  const {h, render, createRef} = window.preact;
+  const watchOutput = createRef<HTMLPreElement>();
+  let project: Project | null = null, loginAttempt = 0, authenticating = false, dashboardKey = 0;
+  let status = {text: '', error: false}, revision = 0, pollId = 0, poll: AbortController | null = null;
+  let resources: Resource[] = [], nodes: NodeSummary[] = [], allocations: Allocation[] = [], commands: Command[] = [];
+  let allocationId = '', commandId = '', allocation: Allocation | undefined, currentCommand: Command | undefined;
+  let operation: Operation = 'task-start', draft = operationDraft();
+  let receiptText = '';
+
+  const watch = createTerminalWatch({canWatch, output:() => watchOutput.current, changed:paint, message});
+  const actions = {
+    submitLogin, submitRequest, submitLease, submitOperation, selectAllocation, selectCommand, release, followReceipt, toggleWatching,
+    logout:() => reset(),
+    refresh:() => { void refresh(); },
+    selectOperation(kind: Operation) { operation = kind; paint(); },
+    editDraft(name: DraftField, value: string) { draft[name] = value; },
+  };
+
+  function canWatch(id: string) {
+    return Boolean(allocation?.id === id && allocationId === id && allocation.state === 'active' && leaseOpen(allocation));
+  }
+
+  function toggleWatching() {
+    const receipt = currentCommand?.result;
+    if (project && receipt) watch.toggle(project.token, allocationId, receipt);
+  }
+
+  function paint() {
+    render(h(FleetDashboard, {
+      authenticated:!!project, authenticating, dashboardKey, status, busy:project?.busy ?? null,
+      resources, nodes, allocations, commands, allocation, allocationId, commandId, currentCommand,
+      operation, draft, receiptText, canWatch:canWatch(allocationId), watch:watch.view(), watchOutput, actions,
+    }), root);
+  }
+
+  function message(text: string, error = false) {
+    status = {text, error};
+    paint();
+  }
+
+  function showCommand(id: string) {
+    if (commandId === id) return;
+    watch.stop(true);
+    currentCommand = undefined;
+    receiptText = '';
+    commandId = id;
+  }
+
+  function selectCommand(id: string) {
+    showCommand(id);
+    paint();
+    void refresh();
+  }
+
+  function chooseAllocation(id: string) {
+    if (allocationId === id) return;
+    watch.stop(true);
+    showCommand('');
+    commands = [];
+    allocation = undefined;
+    allocationId = id;
+    operation = 'task-start';
+    draft = operationDraft();
+  }
+
+  function selectAllocation(id: string) {
+    chooseAllocation(id);
+    paint();
+    void refresh();
+  }
+
+  function stopPolling() {
+    window.clearTimeout(pollId);
+    poll?.abort();
+    poll = null;
+  }
+
+  async function refresh() {
+    stopPolling();
+    const owner = project;
+    if (!owner) return;
+    const round = ++revision;
+    const load = new AbortController();
+    poll = load;
+    const {signal} = load;
+    const current = () => owner === project && revision === round && !signal.aborted;
+    let overview = true;
+    try {
+      const [inventory, requests, registered] = await Promise.all([
+        request<{resources: Resource[]}>(owner.token, '/resources', undefined, signal),
+        request<{allocations: Allocation[]}>(owner.token, '/allocations', undefined, signal),
+        request<{nodes: NodeSummary[]}>(owner.token, '/nodes', undefined, signal),
+      ]);
+      if (!current()) return;
+      overview = false;
+      resources = inventory.resources;
+      allocations = requests.allocations;
+      nodes = registered.nodes;
+      if (!allocationId && allocations.length) chooseAllocation(allocations[0].id);
+      const a = allocations.find(item => item.id === allocationId);
+      allocation = a;
+      if (!canWatch(allocationId)) watch.stop(true);
+      if (a?.state === 'recovery' && !allows(a, operation)) operation = 'task-get';
+      if (!a) {
+        showCommand('');
+        commands = [];
+      }
+      paint();
+      if (!a) return;
+      const path = selectionPath(a.id) + '/commands';
+      const history = await request<{commands: Command[]}>(owner.token, path, undefined, signal);
+      if (!current()) return;
+      commands = history.commands.filter(item => item.allocation_id === a.id);
+      paint();
+      const selected = commandId;
+      if (!selected) return;
+      const result = await request<{command: Command}>(owner.token, path + '/' + encodeURIComponent(selected), undefined, signal);
+      if (!current() || commandId !== selected) return;
+      const entry = result.command;
+      if (entry?.id !== selected || entry?.allocation_id !== a.id) {
+        watch.stop(true);
+        currentCommand = undefined;
+        receiptText = '';
+        throw new Error('操作回执与当前申请或操作不符');
+      }
+      const receipt = entry.result;
+      receiptText = typeof receipt?.data_b64 === 'string'
+        ? (receipt.gap ? '部分早期输出已归档。\n' : '') + new TextDecoder().decode(outputBytes(receipt.data_b64))
+          || '当前偏移暂无新输出。'
+        : JSON.stringify(entry, null, 2);
+      currentCommand = entry;
+      paint();
+    } catch (error) {
+      if (current()) {
+        if (overview && error instanceof ProjectCredentialError) reset('项目令牌已失效，请重新连接。');
+        else message('读取项目状态失败 · ' + errorText(error), true);
+      }
+    } finally {
+      if (current()) {
+        poll = null;
+        if (!document.hidden) pollId = window.setTimeout(() => { void refresh(); }, 4000);
+      }
+    }
+  }
+
+  function reset(reason = '') {
+    stopPolling();
+    loginAttempt++;
+    authenticating = false;
+    watch.stop(true);
+    project = null;
+    chooseAllocation('');
+    resources = [];
+    allocations = [];
+    nodes = [];
+    dashboardKey++;
+    message(reason, Boolean(reason));
+  }
+
+  async function submitLogin(event: SubmitEvent & {currentTarget: HTMLFormElement}) {
+    event.preventDefault();
+    if (authenticating || project) return;
+    const form = event.currentTarget;
+    const token = String(new FormData(form).get('token') ?? '').trim();
+    const attempt = ++loginAttempt;
+    authenticating = true;
+    paint();
+    try {
+      await request<{resources: Resource[]}>(token, '/resources');
+      if (attempt !== loginAttempt) return;
+      form.reset();
+      project = {token, busy: null, request: null, operation: null};
+      message('');
+      await refresh();
+    } catch (error) {
+      if (attempt === loginAttempt) message('无法连接项目 · ' + errorText(error), true);
+    } finally {
+      if (attempt === loginAttempt) {
+        authenticating = false;
+        paint();
+      }
+    }
+  }
+
+  async function mutate(action: Action, callback: (owner: Project) => Promise<void>) {
+    const owner = project;
+    if (!owner || owner.busy) return;
+    owner.busy = action;
+    paint();
+    try {
+      await callback(owner);
+    } catch (error) {
+      if (owner === project) message('操作未确认，请刷新并核对原申请或操作记录。' + errorText(error), true);
+    } finally {
+      owner.busy = null;
+      if (owner === project) {
+        paint();
+        void refresh();
+      }
+    }
+  }
+
+  async function command(owner: Project, id: string, kind: string, args: object) {
+    const signature = JSON.stringify([id, kind, args]);
+    if (owner.operation?.signature !== signature) owner.operation = {signature, id: randomId()};
+    const data = await request<{command: Command}>(owner.token, selectionPath(id) + '/commands',
+      {request_id: owner.operation.id, kind, args});
+    const entry = data.command;
+    if (entry?.allocation_id !== id || entry?.kind !== kind || !/^[0-9a-f]{32}$/.test(entry?.id)) {
+      throw new Error('操作请求的回执与当前申请不符');
+    }
+    owner.operation = null;
+    if (owner !== project || id !== allocationId) return;
+    showCommand(entry.id);
+    message('已提交，可在操作记录查看回执。');
+  }
+
+  function submitRequest(event: SubmitEvent & {currentTarget: HTMLFormElement}) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const model = String(fields.get('model') ?? '').trim();
+    const capabilities = String(fields.get('caps') ?? '').split(/[,，\s]+/).filter(Boolean);
+    const ttl = Number(fields.get('minutes')) * 60;
+    const spec = {capabilities, ttl, ...(model ? {model} : {})};
+    void mutate('request', async owner => {
+      // A lost response must be looked up using the original request key.
+      const signature = JSON.stringify(spec);
+      if (owner.request?.signature !== signature) owner.request = {signature, id: randomId()};
+      const result = await request<{allocation: Allocation}>(owner.token, '/allocations',
+        {...spec, request_id: owner.request.id});
+      owner.request = null;
+      if (owner !== project) return;
+      chooseAllocation(result.allocation.id);
+      message('申请已提交。');
+    });
+  }
+
+  function submitLease(event: SubmitEvent & {currentTarget: HTMLFormElement}) {
+    event.preventDefault();
+    if (allocation?.state !== 'active') return;
+    const id = allocation.id;
+    const ttl = Number(new FormData(event.currentTarget).get('minutes')) * 60;
+    void mutate('lease', owner => command(owner, id, 'renew', {ttl}));
+  }
+
+  function release() {
+    if (!allocation || !['active', 'claiming', 'queued', 'recovery'].includes(allocation.state)) return;
+    const id = allocation.id;
+    void mutate('release', owner => command(owner, id, 'release', {}));
+  }
+
+  function submitOperation(event: SubmitEvent & {currentTarget: HTMLFormElement}) {
+    event.preventDefault();
+    if (!allocation || !allows(allocation, operation)) return;
+    const id = allocation.id;
+    const fields = new FormData(event.currentTarget);
+    const kind = operation;
+    void mutate('operation', owner => {
+      const [name, args] = operationArgs(kind, fields);
+      return command(owner, id, name, args);
+    });
+  }
+
+  function followReceipt() {
+    const a = allocation;
+    const receipt = currentCommand?.result;
+    if (!a || !receipt) return;
+    const kind = receipt.session_id ? 'terminal-read' : 'task-get';
+    if (!allows(a, kind)) return;
+    if (receipt.session_id) {
+      draft.sessionId = receipt.session_id;
+      draft.offset = String(receipt.off || 0);
+    } else if (receipt.task_id) {
+      draft.taskId = receipt.task_id;
+    } else return;
+    operation = kind;
+    void mutate('follow', owner => command(owner, a.id, kind, receipt.session_id
+      ? {session_id: receipt.session_id, offset: receipt.off || 0} : {task_id: receipt.task_id}));
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopPolling();
+      watch.stop();
+      paint();
+    } else void refresh();
+  });
+  paint();
+}
+
+const root = document.getElementById('fleet-app');
+if (root) mount(root);

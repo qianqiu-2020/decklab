@@ -5,7 +5,7 @@ const {execFileSync, spawn} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const path = require('node:path');
 
-async function checkTerminalObserver({origin, token, revokeCredential, api, rpc, evaluate, click, wait, until}) {
+async function checkTerminalObserver({origin, token, revokeCredential, api, mcp, rpc, evaluate, click, wait, until}) {
   const fill = (selector, value) => evaluate(`(() => {
     const field = document.querySelector(${JSON.stringify(selector)});
     field.value = ${JSON.stringify(value)};
@@ -58,10 +58,11 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, rpc,
   const {allocations: [allocation, duplicate]} = await api('/allocations');
   assert.equal(duplicate, undefined, 'retry after response loss must reuse the original allocation');
   assert.equal(allocation.capabilities[0], 'ssh');
+  const {allocations: mcpAllocations} = await mcp('list_allocations', {});
+  assert.deepEqual(mcpAllocations.map(entry => entry.id), [allocation.id]);
   // The project client already owns the terminal when the observer opens its receipt.
   const base = '/allocations/' + allocation.id;
   const commands = base + '/commands';
-  const submit = (kind, args) => api(commands, {request_id:'browser-' + kind, kind, args});
   const completed = command => until(async () => {
     const row = (await api(commands + '/' + command.id)).command;
     if (['queued', 'sent'].includes(row.status)) return false;
@@ -70,9 +71,12 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, rpc,
   }, command.kind);
   await until(async () => (await api(base)).allocation.state === 'active', 'activate the observer fixture lease');
   assert.equal((await api(base)).allocation.serial, 'DEMO-002');
-  const {command: open} = await submit('terminal-open', {channel:'ssh'});
+  const {command: open} = await mcp('open_terminal', {allocation_id:allocation.id,
+    request_id:'browser-terminal-open', channel:'ssh'});
   await completed(open);
-  const {session_id} = (await api(commands + '/' + open.id)).command.result;
+  const original = await mcp('get_operation', {allocation_id:allocation.id, command_id:open.id});
+  assert.deepEqual(original, await api(commands + '/' + open.id));
+  const {session_id} = original.command.result;
 
   const receiptButton = `Array.from(document.querySelectorAll('#commands button')).find(b => b.textContent.includes(${JSON.stringify(open.id.slice(0, 8))}))`;
   await wait('!!' + receiptButton, 'find the existing terminal receipt');
@@ -106,6 +110,7 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, rpc,
   await click('#release');
   await until(async () => (await api(base)).allocation.state === 'released', 'release the lease from the dashboard');
   assert.equal((await api(base)).allocation.state, 'released');
+  assert.deepEqual(await mcp('get_allocation', {allocation_id:allocation.id}), await api(base));
   await evaluate(`(() => {
     const send = window.fetch;
     window.fetch = (url, options) => {
@@ -132,7 +137,7 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, rpc,
   assert.ok(await evaluate('!document.querySelector("#dashboard").checkVisibility() && !document.querySelector("#auth-form [name=token]").value'));
   assert.doesNotMatch(await evaluate('document.querySelector("#resources").textContent'), /DEMO-002/);
   console.log('ok - center preserves request drafts, retries the same allocation and discards responses from a signed-out session');
-  console.log('ok - center follows the existing lease and terminal with read operations only');
+  console.log('ok - center Web and Streamable HTTP MCP share a lease, terminal observation, and original receipts');
 }
 
 // Register through the workstation Web UI and verify which boards the real center receives.
@@ -166,6 +171,15 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
         headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(body)});
       assert.equal(response.status, 200);
       return response.json();
+    };
+    const mcp = async (name, args) => {
+      const response = await fetch(origin + '/mcp', {method:'POST', headers:{Authorization:'Bearer ' + token,
+        Accept:'application/json, text/event-stream', 'Content-Type':'application/json', 'MCP-Protocol-Version':'2025-06-18'},
+      body:JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/call', params:{name, arguments:args}})});
+      assert.equal(response.status, 200);
+      const reply = await response.json();
+      assert.ok(reply.result?.structuredContent && !reply.result.isError, name + ' did not return a successful receipt');
+      return reply.result.structuredContent;
     };
     const resources = async () => (await api('/resources')).resources;
     const state = async () => (await fetch(address + 'api/fleet-node')).json();
@@ -219,7 +233,7 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
       const id = createHash('sha256').update(browser).digest('hex').slice(0, 24);
       execFileSync(python, ['-m', 'decklab_fleet', '--db', database, 'revoke-token', 'demo', id], {cwd});
     };
-    await checkTerminalObserver({origin, token:browser, revokeCredential, api, rpc, evaluate, click, wait, until});
+    await checkTerminalObserver({origin, token:browser, revokeCredential, api, mcp, rpc, evaluate, click, wait, until});
     await rpc('Page.navigate', {url:address});
     await wait('document.querySelectorAll(".dev").length === 3', 'return to the registered workstation');
     await click('#b-settings');
