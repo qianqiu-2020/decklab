@@ -542,4 +542,3 @@ function create(options: Options) {
 }
 
 export const imageStore = {create};
-Object.assign(window, {DeckLabImageStore: imageStore});

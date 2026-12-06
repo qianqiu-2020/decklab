@@ -1,12 +1,12 @@
 import {webUpdate as webUpdateModule} from '../web-update';
 import type {Sharing} from '../sharing';
-import type {desktop as desktopModule} from '../desktop';
+import {desktop as desktopModule} from '../desktop';
 import {boardControl as boardControlModule} from '../board-control';
 import {createControlSlots} from '../control-slots';
 import {boardActions, diagnostics as diagnosticsModule, identityAssociation, probeSettings as deviceProbeSettings} from '../diagnostics';
-import type {imageStore as imageStoreModule} from '../image-store';
-import type {fileTransfer as fileTransferModule} from '../file-transfer';
-import type {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
+import {imageStore as imageStoreModule} from '../image-store';
+import {createFileTransfer} from '../file-transfer';
+import {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
 import {createArchives} from '../archives';
 import {createBootComparison} from '../boot-compare/controller';
 import {navigation, records as terminalRecords, workspace as terminalWorkspace} from '../terminal-navigation';
@@ -38,10 +38,6 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
   type TaskUI = ReturnType<typeof createTaskDrawer>;
   interface WorkbenchModules {
-    DeckLabDesktop?: typeof desktopModule;
-    DeckLabFileTransfer?: typeof fileTransferModule;
-    DeckLabImageStore?: typeof imageStoreModule;
-    DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
     DeckLabSharing?: Sharing;
     DeckLabDeviceAgent?: {selectionChanged(): void};
     DeckLabShareSelection?: () => Board | null;
@@ -88,7 +84,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
       boardRecoveryAuthorized = recovery;
       desktopPreviewAuthorized = preview;
       boardControl.refresh(terminalView.current);
-      desktop?.refresh(terminalView.current);
+      desktop.refresh(terminalView.current);
       if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
     }
   });
@@ -256,6 +252,8 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     resetMatch: terminalNavigation.resetMatch,
     focusTerminal: function () { terminalView.current?.term.focus(); }
   });
+  const fileTransfer = createFileTransfer(window, {fetch, formatBytes:fmt,
+    dialog:$('file-transfer-dialog') as HTMLDialogElement, reviewDialog:$('ft-review-dialog') as HTMLDialogElement});
   const workspace = terminalWorkspace.create({
     resize: resizeTerm, onInfoExpanded: deviceMenu.setInfoExpanded, syncSerialSize: terminalView.syncSerialSize,
     refreshPreview: archives.refreshPreview, redraw: terminalView.redraw,
@@ -263,7 +261,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     setFontSize: terminalView.setFontSize, recordVisible: records.visible, toggleRecord: records.toggle,
     openTransfer: function () {
       const selected = deviceDirectory.find(deviceDirectory.selected);
-      if (selected) window.DeckLabFileTransfer?.open(selected, deviceDirectory.items);
+      if (selected) fileTransfer.open(selected, deviceDirectory.items);
     },
     openFlash: function (flow, discover) {
       const selected = discover ? null : deviceDirectory.find(deviceDirectory.selected);
@@ -294,7 +292,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     },
     openBoardTest: function (task) { void boardTests.open(task); },
     openCommandReceipt: function (task) { if (commandReceipt) commandReceipt.open(task); },
-    openTransfer: function (ctx, task) { window.DeckLabFileTransfer?.review(ctx, task); },
+    openTransfer: fileTransfer.review,
     openDetails: function (ctx, id) { diagnostics.task(ctx, id); },
     openFlash: function (task) {
       const target = task.flash_targets && task.flash_targets[0];
@@ -327,9 +325,9 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     const current = UI.showTerminalStatus(message);
     return () => { if (current()) UI.showTerminalStatus(''); };
   });
-  const imageStore = window.DeckLabImageStore && window.DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt,
+  const imageStore = imageStoreModule.create({byId:$,fetch:fetch,formatBytes:fmt,
     openTaskDetails: function (id) { diagnostics.task(null, id); }});
-  const imageWorkspaces = window.DeckLabImageWorkspaces && window.DeckLabImageWorkspaces.create({byId:$,fetch:fetch,copyText:copyText,formatBytes:fmt});
+  const imageWorkspaces = imageWorkspacesModule.create({byId:$,fetch:fetch,copyText:copyText,formatBytes:fmt});
   function selectedBoardStillCurrent(board: Board | null | undefined) {
     if (!board) return () => true;
     const {key, serial, connection_id} = board;
@@ -345,8 +343,8 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
       const ctx = terminalView.current;
       if (ctx && ctx.connectionId === context.connection_id) boardControl.bind(ctx);
     },
-    openImageStore: function (choose, picker) { if (imageStore) imageStore.open(choose, picker); },
-    openImageWorkspace: function (artifact, choose, settings) { if (imageWorkspaces) imageWorkspaces.open(artifact, choose, settings); }
+    openImageStore: imageStore.open,
+    openImageWorkspace: imageWorkspaces.open
   }, message => {
     const host = $(deviceDirectory.selected ? 'd-status' : 'share-status');
     const current = UI.showTerminalStatus(message, host);
@@ -365,7 +363,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     openTaskDetails: function (ctx, id) { diagnostics.task(ctx, id); },
     onTask: function () { taskUI.refresh(); }
   });
-  const desktop = window.DeckLabDesktop && window.DeckLabDesktop.create({byId:$,fetch:fetch,
+  const desktop = desktopModule.create({byId:$,fetch:fetch,
     isOwner:function () { return boardRecoveryAuthorized; },
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
@@ -412,7 +410,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     board: deviceDirectory.find, currentConnection: connectionCurrent,
     currentView: function () { return terminalView.current; },
     selectTerminalSerial: function () {
-      if (desktop) desktop.showTerminal();
+      desktop.showTerminal();
       selectSetupSerial();
       return terminalView.current;
     },
@@ -445,7 +443,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   });
   function renderInfo(info: Board['info'] | undefined, board?: Board) {
     boardControl.refresh(terminalView.current);
-    if (desktop) desktop.refresh(terminalView.current);
+    desktop.refresh(terminalView.current);
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
     const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory.describeWiring(selected),
@@ -462,7 +460,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     directory: deviceDirectory, terminal: terminalView, workspace: workspace,
     sessions: sessionList, archives: archives, boardHeading,
     closeDiagnostics: diagnostics.selectionChanged,
-    closeBoardControls: function () { boardControl.close(); desktop?.close(); },
+    closeBoardControls: function () { boardControl.close(); desktop.close(); },
     closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); },
     clearTerminalSearch: terminalSearch.clear, resetSlowPaste: serialInputOwner.resetSlowPaste,
     resetInputTools: function () { serialInputOwner.closeOptions(); terminalClipboard.reset(); },
@@ -486,7 +484,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
   mountWorkbenchToolbar({
-    openImages: () => imageStore?.open(),
+    openImages: () => imageStore.open(),
     openShortcuts,
     openSettings: () => openWorkbenchSettings({openWiring: controlSlots.open, showActivation: diagnostics.activation})
   });

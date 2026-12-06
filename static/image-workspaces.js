@@ -641,5 +641,7 @@
     return { open };
   }
   var imageWorkspaces = { create };
+
+  // src/browser-modules/image-workspaces/browser-compat.ts
   Object.assign(window, { DeckLabImageWorkspaces: imageWorkspaces });
 })();

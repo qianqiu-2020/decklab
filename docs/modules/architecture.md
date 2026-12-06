@@ -100,7 +100,7 @@ sequenceDiagram
 
 设备目录负责工位设备快照、筛选和选板。板卡详情负责呈现已核实的接线和身份。工位 USB 拓扑负责按需读取整机数据和采样吞吐量，两处用同一模块解释端口路径和速率。 [设备身份](device-identity.md)
 
-文件传输位于 `frontend/src/browser-modules/file-transfer/`。表单、传输控制器和记录视图各自负责输入、执行与回执展示，并使用工作台共用的任务客户端。网页与 MCP 共用采集器公布的通路参数、任务请求编号和传输回执。网页提交失去响应时按原请求读取任务，并核对原传输两端的连接。 [文件传输](file-transfer.md)
+文件传输位于 `frontend/src/browser-modules/file-transfer/`。工作台将传输表单和记录面板交给同一个控制器，工具栏和任务列表都使用它。网页与 MCP 共用采集器公布的通路参数、任务请求编号和传输回执。网页提交失去响应时按原请求读取任务，并核对原传输两端的连接。网页和 MCP 都可以按原串口连接筛选未识别设备的传输记录。 [文件传输](file-transfer.md)
 
 工位沿用原有 SQLite 任务表。Go 根据当前记录决定是否启动或取消排队任务，采集服务在修改记录时再次核对原状态。取消尚未启动的任务会同时写下结果并释放它的活动占用。任务已启动时，取消请求交给执行器处理。恢复中的占用继续保留，重启后不会重新执行旧任务。
 
@@ -130,7 +130,7 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 终端视图代码位于 `frontend/src/browser-modules/terminal-view/`。Preact 管理终端挂载和输入控件，xterm 解析终端数据。`output-stream.ts` 管理续读、断线轮询和取消，`input.ts` 管理键盘及粘贴的写入顺序，`layout.ts` 根据视口和当前终端尺寸计算显示方式。调整尺寸和写入数据共用会话客户端，提交时同时附带板卡、连接编号和会话编号。远程 MCP 的 `resize_terminal`、`send_input` 使用同一组采集接口，采集器按原连接和输入控制权处理。 [终端协调](console-transactions.md)
 
-远程桌面的源码位于 `frontend/src/browser-modules/desktop/`，网页加载 `desktop.js`。安装包保留旧版更新器要求的空 `desktop-ui.js` 兼容文件。窗口、输入、画面和连接通过 TypeScript 导入组合。`observation.ts` 管理旁观请求、画面和切换设备时的取消。主访问 MCP 的 `watch_desktop` 与网页调用同一个旁观接口。采集服务核对当前连接，从已有会话读取画面，原会话保留输入控制。 [MCP 工具](mcp.md#工具与终端行为)
+工作台将远程桌面、镜像商店和镜像编辑通过 TypeScript 模块接入，刷机时使用同一个镜像选择入口。远程桌面的窗口、输入、画面和连接位于 `frontend/src/browser-modules/desktop/`。`observation.ts` 管理旁观请求、画面和切换设备时的取消。主访问 MCP 的 `watch_desktop` 与网页调用同一个旁观接口。采集服务核对当前连接，从已有会话读取画面，原会话保留输入控制。 [MCP 工具](mcp.md#工具与终端行为)
 
 自动连接和首次设置进度也共用采集服务的桌面接口。网页的 `setup-progress.ts` 管理首次设置轮询和请求取消。MCP 以同一个客户端标识查询进度、截图、输入和关闭，会话归属仍由采集服务核对。 [主访问工具](mcp.md#主访问工具)
 

@@ -3,178 +3,178 @@
 (() => {
   // src/browser-modules/file-transfer/form.ts
   function channelOptions() {
-    const { h: h2 } = window.preact;
-    return [h2("option", { value: "serial" }, "串口"), h2("option", { value: "adb" }, "USB ADB"), h2("option", { value: "ssh" }, "SSH")];
+    const { h } = window.preact;
+    return [h("option", { value: "serial" }, "串口"), h("option", { value: "adb" }, "USB ADB"), h("option", { value: "ssh" }, "SSH")];
   }
-  function TransferFields({ draft: draft2, busy: busy2, devices: devices2, updateDraft: updateDraft2 }) {
-    const { h: h2, Fragment } = window.preact;
-    const { mode, channel, destinationKey, destinationChannel, source, target, overwrite } = draft2;
-    return h2(
+  function TransferFields({ draft, busy, devices, updateDraft }) {
+    const { h, Fragment } = window.preact;
+    const { mode, channel, destinationKey, destinationChannel, source, target, overwrite } = draft;
+    return h(
       Fragment,
       null,
-      h2(
+      h(
         "label",
         { class: "ft-field" },
         "操作",
-        h2(
+        h(
           "select",
-          { id: "ft-mode", value: mode, disabled: busy2, onChange: (event) => {
+          { id: "ft-mode", value: mode, disabled: busy, onChange: (event) => {
             const value = event.currentTarget.value;
-            if (value === "upload" || value === "download" || value === "copy") updateDraft2({ mode: value });
+            if (value === "upload" || value === "download" || value === "copy") updateDraft({ mode: value });
           } },
-          h2("option", { value: "upload" }, "本地上传到板子"),
-          h2("option", { value: "download" }, "从板子下载到本地"),
-          h2("option", { value: "copy" }, "复制到另一块板子")
+          h("option", { value: "upload" }, "本地上传到板子"),
+          h("option", { value: "download" }, "从板子下载到本地"),
+          h("option", { value: "copy" }, "复制到另一块板子")
         )
       ),
-      h2(
+      h(
         "label",
         { class: "ft-field" },
-        h2("span", { id: "ft-channel-label" }, mode === "copy" ? "源通路" : "传输通路"),
-        h2("select", {
+        h("span", { id: "ft-channel-label" }, mode === "copy" ? "源通路" : "传输通路"),
+        h("select", {
           id: "ft-channel",
-          disabled: busy2,
+          disabled: busy,
           value: channel,
-          onChange: (event) => updateDraft2({ channel: event.currentTarget.value })
+          onChange: (event) => updateDraft({ channel: event.currentTarget.value })
         }, channelOptions())
       ),
-      h2(
+      h(
         "label",
         { id: "ft-local-field", class: "ft-field", hidden: mode !== "upload" },
         "本地文件",
-        h2("input", { id: "ft-file", type: "file", onChange: (event) => {
+        h("input", { id: "ft-file", type: "file", onChange: (event) => {
           const file = event.currentTarget.files?.[0];
-          updateDraft2({ file, target: !draft2.target && file ? "/tmp/" + file.name : draft2.target });
+          updateDraft({ file, target: !draft.target && file ? "/tmp/" + file.name : draft.target });
         } })
       ),
-      h2(
+      h(
         "label",
         { id: "ft-source-field", class: "ft-field", hidden: mode === "upload" },
         "板端源路径",
-        h2("input", {
+        h("input", {
           id: "ft-source",
           type: "text",
           placeholder: "/home/ubuntu/file.bin",
           spellcheck: false,
           value: source,
-          onInput: (event) => updateDraft2({ source: event.currentTarget.value })
+          onInput: (event) => updateDraft({ source: event.currentTarget.value })
         })
       ),
-      h2(
+      h(
         "label",
         { id: "ft-target-device-field", class: "ft-field", hidden: mode !== "copy" },
         "目标开发板",
-        h2(
+        h(
           "select",
           {
             id: "ft-target-device",
             value: destinationKey,
-            disabled: busy2 || mode !== "copy",
-            onChange: (event) => updateDraft2({ destinationKey: event.currentTarget.value })
+            disabled: busy || mode !== "copy",
+            onChange: (event) => updateDraft({ destinationKey: event.currentTarget.value })
           },
-          devices2.map((item) => h2("option", { value: item.key, key: item.key }, item.serial ? item.key + " · SN " + item.serial : item.key))
+          devices.map((item) => h("option", { value: item.key, key: item.key }, item.serial ? item.key + " · SN " + item.serial : item.key))
         )
       ),
-      h2(
+      h(
         "label",
         { id: "ft-destination-channel-field", class: "ft-field", hidden: mode !== "copy" },
         "目标通路",
-        h2("select", {
+        h("select", {
           id: "ft-destination-channel",
           value: destinationChannel,
-          disabled: busy2 || mode !== "copy",
-          onChange: (event) => updateDraft2({ destinationChannel: event.currentTarget.value })
+          disabled: busy || mode !== "copy",
+          onChange: (event) => updateDraft({ destinationChannel: event.currentTarget.value })
         }, channelOptions())
       ),
-      h2(
+      h(
         "label",
         { id: "ft-target-field", class: "ft-field", hidden: mode === "download" },
         "板端目标路径",
-        h2("input", {
+        h("input", {
           id: "ft-target",
           type: "text",
           placeholder: "/tmp/file.bin",
           spellcheck: false,
           value: target,
-          onInput: (event) => updateDraft2({ target: event.currentTarget.value })
+          onInput: (event) => updateDraft({ target: event.currentTarget.value })
         })
       ),
-      h2(
+      h(
         "label",
         { id: "ft-overwrite-field", class: "ft-check", hidden: mode === "download" },
-        h2("input", {
+        h("input", {
           id: "ft-overwrite",
           type: "checkbox",
           checked: overwrite,
-          onChange: (event) => updateDraft2({ overwrite: event.currentTarget.checked })
+          onChange: (event) => updateDraft({ overwrite: event.currentTarget.checked })
         }),
         "允许覆盖已存在的目标文件"
       )
     );
   }
   function TransferDialog({
-    draft: draft2,
-    busy: busy2,
-    devices: devices2,
-    updateDraft: updateDraft2,
-    formVersion: formVersion2,
-    board: board2,
-    percent: percent2,
-    feedback: feedback2,
-    downloadLink: downloadLink2,
-    beginDrag: beginDrag2,
-    moveDrag: moveDrag2,
-    endDrag: endDrag2,
+    draft,
+    busy,
+    devices,
+    updateDraft,
+    formVersion,
+    board,
+    percent,
+    feedback,
+    downloadLink,
+    beginDrag,
+    moveDrag,
+    endDrag,
     openHistory,
     close,
-    cancel: cancel2,
-    startTransfer: startTransfer2
+    cancel,
+    startTransfer
   }) {
-    const { h: h2, Fragment } = window.preact;
-    return h2(
+    const { h, Fragment } = window.preact;
+    return h(
       Fragment,
       null,
-      h2(
+      h(
         "div",
         {
           class: "ft-head",
           title: "拖动标题可移动窗口",
-          onPointerDown: beginDrag2,
-          onPointerMove: moveDrag2,
-          onPointerUp: endDrag2,
-          onPointerCancel: endDrag2
+          onPointerDown: beginDrag,
+          onPointerMove: moveDrag,
+          onPointerUp: endDrag,
+          onPointerCancel: endDrag
         },
-        h2("div", null, h2("strong", { id: "ft-title" }, "文件传输"), h2(
+        h("div", null, h("strong", { id: "ft-title" }, "文件传输"), h(
           "small",
           { id: "ft-board" },
-          board2 && (board2.serial ? board2.key + " · SN " + board2.serial : board2.key)
+          board && (board.serial ? board.key + " · SN " + board.serial : board.key)
         )),
-        h2("div", { class: "ft-head-actions" }, h2("button", {
+        h("div", { class: "ft-head-actions" }, h("button", {
           id: "ft-history",
           type: "button",
           "aria-haspopup": "dialog",
           onClick: openHistory
-        }, "传输记录"), h2("button", { id: "ft-close", type: "button", onClick: close }, "关闭"))
+        }, "传输记录"), h("button", { id: "ft-close", type: "button", onClick: close }, "关闭"))
       ),
-      h2("p", { class: "ft-intro" }, "串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。"),
-      h2(TransferFields, { key: formVersion2, draft: draft2, busy: busy2, devices: devices2, updateDraft: updateDraft2 }),
-      h2("progress", { id: "ft-progress", max: 100, value: percent2 }),
-      h2(
+      h("p", { class: "ft-intro" }, "串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。"),
+      h(TransferFields, { key: formVersion, draft, busy, devices, updateDraft }),
+      h("progress", { id: "ft-progress", max: 100, value: percent }),
+      h(
         "div",
         { id: "ft-status", role: "status" },
-        feedback2,
-        downloadLink2 && h2("a", { class: "log-download", href: downloadLink2.href, download: downloadLink2.name }, "保存到本地")
+        feedback,
+        downloadLink && h("a", { class: "log-download", href: downloadLink.href, download: downloadLink.name }, "保存到本地")
       ),
-      h2(
+      h(
         "div",
         { class: "ft-actions" },
-        h2("button", { id: "ft-cancel", type: "button", disabled: !busy2, onClick: cancel2 }, "取消传输"),
-        h2("button", {
+        h("button", { id: "ft-cancel", type: "button", disabled: !busy, onClick: cancel }, "取消传输"),
+        h("button", {
           id: "ft-start",
           type: "button",
           class: "pri",
-          disabled: busy2 || draft2.mode === "copy" && !draft2.destinationKey,
-          onClick: startTransfer2
+          disabled: busy || draft.mode === "copy" && !draft.destinationKey,
+          onClick: startTransfer
         }, "开始传输")
       )
     );
@@ -206,10 +206,9 @@
 
   // src/browser-modules/file-transfer/review.ts
   var { isActive: active, createClient, stateLabel, fileTransferName, fileTransferRoute } = taskServices;
-  function createReview(taskClient2) {
-    const { h: h2, render: renderComponent2, Fragment } = window.preact;
-    const reviewDialog = document.getElementById("ft-review-dialog");
-    const pageSize = 8, sizeText = window.DeckLabUI.formatBytes;
+  function createReview(taskClient, reviewDialog, sizeText) {
+    const { h, render: renderComponent, Fragment } = window.preact;
+    const pageSize = 8;
     let context = { key: "" };
     let page = 0, historyVersion = 0, recordVersion = 0;
     let history = false, loading = false, hasNext = false;
@@ -261,54 +260,54 @@
       const attempted = value?.attempted_bytes;
       const verified = value?.verified_bytes;
       const showCounts = number(bytesRead) && (bytesRead > 0 || number(attempted) && attempted > 0 || value?.state === "complete");
-      return h2(
+      return h(
         "div",
         { className: "ft-review-endpoint" },
-        h2("div", { className: "ft-review-endpoint-head" }, h2("span", null, label), link && h2("small", null, link)),
-        station ? h2("strong", null, "控制机") : name ? h2("strong", { "data-i18n-ignore": "" }, name) : h2("strong", null, active2 ? "等待端点信息" : "旧记录未保存端点"),
-        value?.device && value.serial && h2("small", { "data-i18n-ignore": "" }, "SN " + value.serial),
-        (value?.path || value?.name) && h2("code", { "data-i18n-ignore": "" }, value.path || value.name),
-        state && h2("small", null, state),
-        showCounts && h2(
+        h("div", { className: "ft-review-endpoint-head" }, h("span", null, label), link && h("small", null, link)),
+        station ? h("strong", null, "控制机") : name ? h("strong", { "data-i18n-ignore": "" }, name) : h("strong", null, active2 ? "等待端点信息" : "旧记录未保存端点"),
+        value?.device && value.serial && h("small", { "data-i18n-ignore": "" }, "SN " + value.serial),
+        (value?.path || value?.name) && h("code", { "data-i18n-ignore": "" }, value.path || value.name),
+        state && h("small", null, state),
+        showCounts && h(
           "dl",
           { className: "ft-review-endpoint-counts" },
-          number(attempted) && attempted > bytesRead && h2(
+          number(attempted) && attempted > bytesRead && h(
             Fragment,
             null,
-            h2("dt", null, "尝试传输"),
-            h2("dd", { "data-i18n-ignore": "" }, sizeText(attempted))
+            h("dt", null, "尝试传输"),
+            h("dd", { "data-i18n-ignore": "" }, sizeText(attempted))
           ),
-          h2("dt", null, counterLabel),
-          h2("dd", { "data-i18n-ignore": "" }, sizeText(bytesRead)),
-          number(verified) && h2(
+          h("dt", null, counterLabel),
+          h("dd", { "data-i18n-ignore": "" }, sizeText(bytesRead)),
+          number(verified) && h(
             Fragment,
             null,
-            h2("dt", null, "已校验"),
-            h2("dd", { "data-i18n-ignore": "" }, sizeText(verified))
+            h("dt", null, "已校验"),
+            h("dd", { "data-i18n-ignore": "" }, sizeText(verified))
           )
         )
       );
     }
     function endpoints(task, receipt, result) {
-      const copy2 = task.kind === "file-copy", upload2 = task.kind === "file-upload";
+      const copy = task.kind === "file-copy", upload = task.kind === "file-upload";
       const matches = (task.targets || []).filter(function(target) {
         return context.serial && [target.serial, target.resolved_serial].includes(context.serial) || context.connectionId && target.connection_id === context.connectionId;
       });
       const original = matches[0] || (task.targets || [])[0];
-      const board2 = original && { device: context.key, serial: original.resolved_serial || original.serial, path: result.path };
-      const source = receipt.source || (copy2 ? { device: result.source_device } : upload2 ? null : board2);
-      const destination = receipt.destination || (copy2 ? { device: result.destination_device, path: result.path } : upload2 ? board2 : { name: result.name });
+      const board = original && { device: context.key, serial: original.resolved_serial || original.serial, path: result.path };
+      const source = receipt.source || (copy ? { device: result.source_device } : upload ? null : board);
+      const destination = receipt.destination || (copy ? { device: result.destination_device, path: result.path } : upload ? board : { name: result.name });
       const running = active(task);
-      return h2(
+      return h(
         "div",
         { id: "ft-review-endpoints", className: "ft-review-endpoints" },
-        h2(EndpointCard, { label: "来源端", value: source, station: upload2, counterLabel: "已读取", active: running }),
-        h2(EndpointCard, { label: "目标端", value: destination, station: task.kind === "file-download", counterLabel: "已接收", active: running })
+        h(EndpointCard, { label: "来源端", value: source, station: upload, counterLabel: "已读取", active: running }),
+        h(EndpointCard, { label: "目标端", value: destination, station: task.kind === "file-download", counterLabel: "已接收", active: running })
       );
     }
     function receiptFields(task, receipt) {
-      const progress2 = task.progress || {}, result = task.result || {};
-      const size = result.size ?? receipt.total_bytes ?? progress2.total;
+      const progress = task.progress || {}, result = task.result || {};
+      const size = result.size ?? receipt.total_bytes ?? progress.total;
       const hash = result.sha256 || receipt.sha256;
       const failure = labelFor(failedOperations, receipt.failed_operation);
       const rates = result.rate_diagnostics || receipt.rate_diagnostics || {};
@@ -318,14 +317,14 @@
         ["目标写入速率", rates.destination_kib_s]
       ];
       function field(label, value, literal = false) {
-        return value ? h2(
+        return value ? h(
           "div",
           { key: label },
-          h2("dt", null, label),
-          h2("dd", { "data-i18n-ignore": literal ? "" : void 0 }, value)
+          h("dt", null, label),
+          h("dd", { "data-i18n-ignore": literal ? "" : void 0 }, value)
         ) : null;
       }
-      return h2(
+      return h(
         "dl",
         { className: "ft-review-details", id: "ft-review-details" },
         field("传输通路", route(task, receipt)),
@@ -359,41 +358,41 @@
       if (receipt.source?.state === "complete") appendMilestone("来源文件读取并校验完成", receipt.source.finished_at);
       if (receipt.destination?.state === "complete") appendMilestone("目标文件传输并校验完成", receipt.destination.finished_at);
       milestones.sort((a, b) => (a.at || 0) - (b.at || 0));
-      return h2(
+      return h(
         "section",
         { id: "ft-review-stages", "aria-labelledby": "ft-review-stages-title", hidden: !milestones.length },
-        h2("h3", { id: "ft-review-stages-title" }, "传输过程"),
-        h2("ol", { id: "ft-review-timeline", className: "ft-review-timeline" }, milestones.map((step, index) => h2(
+        h("h3", { id: "ft-review-stages-title" }, "传输过程"),
+        h("ol", { id: "ft-review-timeline", className: "ft-review-timeline" }, milestones.map((step, index) => h(
           "li",
           { key: index },
-          h2("strong", null, step.label),
-          step.at ? h2("time", { "data-i18n-ignore": "" }, timestamp(step.at)) : null
+          h("strong", null, step.label),
+          step.at ? h("time", { "data-i18n-ignore": "" }, timestamp(step.at)) : null
         )))
       );
     }
     function Receipt({ task }) {
-      const progress2 = task.progress || {}, result = task.result || {};
-      const receipt = progress2.transfer || result.transfer || {};
-      const total = progress2.total, done = progress2.done;
+      const progress = task.progress || {}, result = task.result || {};
+      const receipt = progress.transfer || result.transfer || {};
+      const total = progress.total, done = progress.done;
       const measured = number(total) && total > 0 && number(done);
       const artifact = task.kind === "file-download" && task.state === "completed" && result.artifact_id;
       const downloadUrl = artifact ? "/api/artifact-download?id=" + encodeURIComponent(artifact) + "&" + query() + (context.serial ? "&serial=" + encodeURIComponent(context.serial) : "") : void 0;
-      return h2(
+      return h(
         Fragment,
         null,
-        h2(
+        h(
           "div",
           { className: "ft-review-record-head" },
-          h2("strong", { id: "ft-review-operation" }, fileTransferName(task)),
-          h2("span", { className: "ft-review-chip", id: "ft-review-state", "data-state": task.state }, stateLabel(task.state))
+          h("strong", { id: "ft-review-operation" }, fileTransferName(task)),
+          h("span", { className: "ft-review-chip", id: "ft-review-state", "data-state": task.state }, stateLabel(task.state))
         ),
         endpoints(task, receipt, result),
-        h2(
+        h(
           "div",
           { className: "ft-review-progress", id: "ft-review-progress", hidden: !active(task) },
-          h2("span", { id: "ft-review-phase" }, labelFor(phases, progress2.phase) || "等待执行"),
-          h2("span", { id: "ft-review-progress-amount", "data-i18n-ignore": "" }, measured ? sizeText(done) + " / " + sizeText(total) : ""),
-          h2("progress", {
+          h("span", { id: "ft-review-phase" }, labelFor(phases, progress.phase) || "等待执行"),
+          h("span", { id: "ft-review-progress-amount", "data-i18n-ignore": "" }, measured ? sizeText(done) + " / " + sizeText(total) : ""),
+          h("progress", {
             id: "ft-review-meter",
             "aria-label": "传输进度",
             max: measured ? total : void 0,
@@ -402,7 +401,7 @@
         ),
         receiptFields(task, receipt),
         timeline(receipt),
-        h2("a", {
+        h("a", {
           id: "ft-review-download",
           className: "log-download",
           hidden: !downloadUrl,
@@ -413,56 +412,56 @@
     }
     function History() {
       const version = historyVersion;
-      return h2(
+      return h(
         "section",
         { id: "ft-review-history", "aria-labelledby": "ft-review-board", hidden: !history },
-        h2(
+        h(
           "div",
           { className: "ft-review-history-head" },
-          h2(
+          h(
             "strong",
             { id: "ft-review-board", "data-i18n-ignore": "" },
             [context.key, context.serial && "SN " + context.serial].filter(Boolean).join(" · ")
           ),
-          h2("button", { id: "ft-review-refresh", type: "button", disabled: loading, onClick: () => load(page) }, "刷新")
+          h("button", { id: "ft-review-refresh", type: "button", disabled: loading, onClick: () => load(page) }, "刷新")
         ),
-        h2("div", { id: "ft-review-list" }, rows.map((task) => h2(
+        h("div", { id: "ft-review-list" }, rows.map((task) => h(
           "div",
           { key: task.id },
-          h2("button", { type: "button", "aria-pressed": selected?.id === task.id, onClick: () => {
+          h("button", { type: "button", "aria-pressed": selected?.id === task.id, onClick: () => {
             if (historyVersion === version && reviewDialog.open) show(task);
           } }, title(task)),
-          h2("small", { "data-i18n-ignore": "" }, timestamp(task.created))
+          h("small", { "data-i18n-ignore": "" }, timestamp(task.created))
         ))),
-        h2(
+        h(
           "div",
           { className: "ft-review-pager", id: "ft-review-pager", hidden: !page && !hasNext },
-          h2("button", { id: "ft-review-prev", type: "button", disabled: loading || page === 0, onClick: () => load(page - 1) }, "上一页"),
-          h2("span", { id: "ft-review-page" }, "第 " + (page + 1) + " 页"),
-          h2("button", { id: "ft-review-next", type: "button", disabled: loading || !hasNext, onClick: () => load(page + 1) }, "下一页")
+          h("button", { id: "ft-review-prev", type: "button", disabled: loading || page === 0, onClick: () => load(page - 1) }, "上一页"),
+          h("span", { id: "ft-review-page" }, "第 " + (page + 1) + " 页"),
+          h("button", { id: "ft-review-next", type: "button", disabled: loading || !hasNext, onClick: () => load(page + 1) }, "下一页")
         )
       );
     }
     function paint() {
-      renderComponent2(h2(
+      renderComponent(h(
         Fragment,
         null,
-        h2(
+        h(
           "header",
           { className: "agent-share-head" },
-          h2("strong", { id: "ft-review-title" }, "传输记录"),
-          h2("button", { type: "button", id: "ft-review-close", onClick: () => reviewDialog.close() }, "关闭")
+          h("strong", { id: "ft-review-title" }, "传输记录"),
+          h("button", { type: "button", id: "ft-review-close", onClick: () => reviewDialog.close() }, "关闭")
         ),
-        h2(
+        h(
           "div",
           { className: "ft-review-body" },
-          h2(History, null),
-          h2(
+          h(History, null),
+          h(
             "section",
             { id: "ft-review-record", "aria-labelledby": "ft-review-operation", hidden: !selected },
-            selected && h2(Receipt, { task: selected })
+            selected && h(Receipt, { task: selected })
           ),
-          h2("p", {
+          h("p", {
             className: "log-note",
             id: "ft-review-status",
             role: "status",
@@ -485,7 +484,7 @@
         notice = latest.error || (active(latest) && latest.cancel_requested ? "已请求取消" : "");
         paint();
       }
-      if (active(task)) taskClient2.watchResult(task, ctx, update, current).catch((error) => {
+      if (active(task)) taskClient.watchResult(task, ctx, update, current).catch((error) => {
         if (current() && !hasTask(error)) {
           notice = errorMessage(error);
           literalNotice = false;
@@ -507,7 +506,7 @@
       literalNotice = false;
       paint();
       try {
-        const data = await taskClient2.request("/api/tasks?category=file-transfer&" + query() + "&limit=" + (pageSize + 1) + "&offset=" + page * pageSize + filter);
+        const data = await taskClient.request("/api/tasks?category=file-transfer&" + query() + "&limit=" + (pageSize + 1) + "&offset=" + page * pageSize + filter);
         if (!current()) return;
         const transfers = (data.tasks || []).filter(fileTransferName);
         hasNext = transfers.length > pageSize;
@@ -556,355 +555,354 @@
 
   // src/browser-modules/file-transfer/index.ts
   var { createClient: createClient2, fileTransferRoute: fileTransferRoute2 } = taskServices;
-  var global = window;
-  var { h, render: renderComponent } = global.preact;
-  var fetch = global.DeckLabUI.fetch;
-  var dialog = document.getElementById("file-transfer-dialog");
-  var board = null;
-  var devices = [];
-  var busy = false;
-  var cancelled = false;
-  var meter = null;
-  var drag = null;
-  var activeTask = null;
-  var taskStarting = false;
-  var taskClient = createClient2(fetch);
-  function newDraft(destinationKey = "") {
-    return { mode: "upload", channel: "serial", destinationKey, destinationChannel: "serial", source: "", target: "", overwrite: false };
-  }
-  var formVersion = 0;
-  var draft = newDraft();
-  var percent = 0;
-  var feedback = "";
-  var downloadLink;
-  function status(text, link) {
-    feedback = text;
-    downloadLink = link;
-    paintTransfer();
-  }
-  function routeSuffix(record) {
-    var route = fileTransferRoute2(record);
-    return route ? " · " + route : "";
-  }
-  async function checkChannels(mode, channels) {
-    const { file_transfer: contract } = await taskClient.request("/api/capabilities");
-    const exactParameters = mode === "copy" ? Array.isArray(contract?.copy_channel_parameters) && contract.copy_channel_parameters.length === 2 && contract.copy_channel_parameters[0] === "source_channel" && contract.copy_channel_parameters[1] === "destination_channel" : contract?.channel_parameter === "channel";
-    const supported = contract?.channels;
-    if (contract?.automatic_fallback !== false || !exactParameters || !Array.isArray(supported) || !channels.every((channel) => supported.includes(channel)))
-      throw new Error("当前采集器不支持所选传输通路。");
-    checkCancelled();
-  }
-  function rateText(value) {
-    return global.DeckLabUI.formatBytes(Math.round(value)) + "/s";
-  }
-  function basename(path) {
-    return path.split("/").filter(Boolean).pop() || "board-file";
-  }
-  function bytes(raw) {
-    var binary = "";
-    for (var i = 0; i < raw.length; i++) binary += String.fromCharCode(raw[i]);
-    return btoa(binary);
-  }
-  function beginProgress() {
-    var now = performance.now();
-    meter = { start: now, samples: [{ time: now, offset: 0 }], shown: 0 };
-    return meter;
-  }
-  function averageRate(size) {
-    return meter ? size / Math.max(1e-3, (performance.now() - meter.start) / 1e3) : 0;
-  }
-  function completedRate(result) {
-    var measured = result.rate_diagnostics?.effective_kib_s;
-    return number(measured) ? measured * 1024 : averageRate(result.size ?? 0);
-  }
-  function progress(offset, size, detail) {
-    percent = size ? Math.round(offset / size * 100) : 100;
-    var progressMeter = meter || beginProgress();
-    var now = performance.now();
-    progressMeter.samples.push({ time: now, offset });
-    while (progressMeter.samples.length > 2 && progressMeter.samples[1].time < now - 5e3) progressMeter.samples.shift();
-    if (now - progressMeter.shown < 500 && offset < size) {
-      paintTransfer();
-      return;
+  function createFileTransfer(browser, options) {
+    const { h, render: renderComponent } = browser.preact;
+    const { dialog, formatBytes, reviewDialog } = options;
+    let board = null, devices = [], busy = false, cancelled = false;
+    let meter = null, drag = null;
+    let activeTask = null, taskStarting = false;
+    const taskClient = createClient2(options.fetch);
+    function newDraft(destinationKey = "") {
+      return { mode: "upload", channel: "serial", destinationKey, destinationChannel: "serial", source: "", target: "", overwrite: false };
     }
-    var first = progressMeter.samples[0], elapsed = (now - first.time) / 1e3;
-    var rate = elapsed > 0.05 ? (offset - first.offset) / elapsed : 0;
-    var remaining = rate > 0 ? (size - offset) / rate : Infinity;
-    status(global.DeckLabUI.formatBytes(offset) + " / " + global.DeckLabUI.formatBytes(size) + " · " + (rate > 0 ? rateText(rate) : "速率计算中") + " · 预计剩余 " + duration(remaining) + (detail ? " · " + detail : ""));
-    progressMeter.shown = now;
-  }
-  function checkCancelled() {
-    if (cancelled) throw new Error("已取消传输");
-  }
-  function scope(selected) {
-    return { key: selected.key, serial: selected.serial || "", actor: "web" };
-  }
-  function statusCode(error) {
-    return error instanceof Error ? error.status : void 0;
-  }
-  var openReview = createReview(taskClient);
-  async function upload(selected, file, target, overwrite, channel) {
-    var artifact = null, submitted = false;
-    try {
-      status("正在暂存文件，请保持页面打开直到任务提交。");
-      artifact = (await taskClient.request("/api/artifact-create", Object.assign(
-        scope(selected),
-        { name: file.name, size: file.size }
-      ))).artifact;
-      beginProgress();
-      for (var offset = 0; offset < file.size; ) {
-        checkCancelled();
-        var chunk = new Uint8Array(await file.slice(offset, offset + 1024 * 1024).arrayBuffer());
-        checkCancelled();
-        if (!chunk.length) throw new Error("本地文件读取失败");
-        var staged = (await taskClient.request("/api/artifact-append", Object.assign(
-          scope(selected),
-          { id: artifact.id, offset, data_b64: bytes(chunk) }
-        ))).artifact;
-        offset += chunk.length;
-        if (staged.received !== offset) throw new Error("暂存偏移不匹配");
-        progress(offset, file.size, "上传到上位机，尚未写入开发板");
+    let formVersion = 0, draft = newDraft();
+    let percent = 0, feedback = "", downloadLink;
+    function status(text, link) {
+      feedback = text;
+      downloadLink = link;
+      paintTransfer();
+    }
+    function routeSuffix(record) {
+      var route = fileTransferRoute2(record);
+      return route ? " · " + route : "";
+    }
+    async function checkChannels(mode, channels) {
+      const { file_transfer: contract } = await taskClient.request("/api/capabilities");
+      const exactParameters = mode === "copy" ? Array.isArray(contract?.copy_channel_parameters) && contract.copy_channel_parameters.length === 2 && contract.copy_channel_parameters[0] === "source_channel" && contract.copy_channel_parameters[1] === "destination_channel" : contract?.channel_parameter === "channel";
+      const supported = contract?.channels;
+      if (contract?.automatic_fallback !== false || !exactParameters || !Array.isArray(supported) || !channels.every((channel) => supported.includes(channel)))
+        throw new Error("当前采集器不支持所选传输通路。");
+      checkCancelled();
+    }
+    function rateText(value) {
+      return formatBytes(Math.round(value)) + "/s";
+    }
+    function basename(path) {
+      return path.split("/").filter(Boolean).pop() || "board-file";
+    }
+    function bytes(raw) {
+      var binary = "";
+      for (var i = 0; i < raw.length; i++) binary += String.fromCharCode(raw[i]);
+      return btoa(binary);
+    }
+    function beginProgress() {
+      var now = performance.now();
+      meter = { start: now, samples: [{ time: now, offset: 0 }], shown: 0 };
+      return meter;
+    }
+    function averageRate(size) {
+      return meter ? size / Math.max(1e-3, (performance.now() - meter.start) / 1e3) : 0;
+    }
+    function completedRate(result) {
+      var measured = result.rate_diagnostics?.effective_kib_s;
+      return number(measured) ? measured * 1024 : averageRate(result.size ?? 0);
+    }
+    function progress(offset, size, detail) {
+      percent = size ? Math.round(offset / size * 100) : 100;
+      var progressMeter = meter || beginProgress();
+      var now = performance.now();
+      progressMeter.samples.push({ time: now, offset });
+      while (progressMeter.samples.length > 2 && progressMeter.samples[1].time < now - 5e3) progressMeter.samples.shift();
+      if (now - progressMeter.shown < 500 && offset < size) {
+        paintTransfer();
+        return;
       }
-      checkCancelled();
-      var sealed = (await taskClient.request("/api/artifact-seal", Object.assign(
-        scope(selected),
-        { id: artifact.id }
-      ))).artifact;
-      if (sealed.size !== file.size || !sealed.sha256 || !/^[a-f0-9]{64}$/.test(sealed.sha256))
-        throw new Error("暂存文件校验失败");
-      checkCancelled();
-      submitted = true;
+      var first = progressMeter.samples[0], elapsed = (now - first.time) / 1e3;
+      var rate = elapsed > 0.05 ? (offset - first.offset) / elapsed : 0;
+      var remaining = rate > 0 ? (size - offset) / rate : Infinity;
+      status(formatBytes(offset) + " / " + formatBytes(size) + " · " + (rate > 0 ? rateText(rate) : "速率计算中") + " · 预计剩余 " + duration(remaining) + (detail ? " · " + detail : ""));
+      progressMeter.shown = now;
+    }
+    function checkCancelled() {
+      if (cancelled) throw new Error("已取消传输");
+    }
+    function scope(selected) {
+      return { key: selected.key, serial: selected.serial || "", actor: "web" };
+    }
+    function statusCode(error) {
+      return error instanceof Error ? error.status : void 0;
+    }
+    const openReview = createReview(taskClient, reviewDialog, formatBytes);
+    async function upload(selected, file, target, overwrite, channel) {
+      var artifact = null, submitted = false;
+      try {
+        status("正在暂存文件，请保持页面打开直到任务提交。");
+        artifact = (await taskClient.request("/api/artifact-create", Object.assign(
+          scope(selected),
+          { name: file.name, size: file.size }
+        ))).artifact;
+        beginProgress();
+        for (var offset = 0; offset < file.size; ) {
+          checkCancelled();
+          var chunk = new Uint8Array(await file.slice(offset, offset + 1024 * 1024).arrayBuffer());
+          checkCancelled();
+          if (!chunk.length) throw new Error("本地文件读取失败");
+          var staged = (await taskClient.request("/api/artifact-append", Object.assign(
+            scope(selected),
+            { id: artifact.id, offset, data_b64: bytes(chunk) }
+          ))).artifact;
+          offset += chunk.length;
+          if (staged.received !== offset) throw new Error("暂存偏移不匹配");
+          progress(offset, file.size, "上传到上位机，尚未写入开发板");
+        }
+        checkCancelled();
+        var sealed = (await taskClient.request("/api/artifact-seal", Object.assign(
+          scope(selected),
+          { id: artifact.id }
+        ))).artifact;
+        if (sealed.size !== file.size || !sealed.sha256 || !/^[a-f0-9]{64}$/.test(sealed.sha256))
+          throw new Error("暂存文件校验失败");
+        checkCancelled();
+        submitted = true;
+        var done = await runTask(
+          {
+            ...scope(selected),
+            kind: "file-upload",
+            channel,
+            connection_id: selected.connection_id,
+            path: target,
+            overwrite,
+            artifact_id: artifact.id
+          },
+          { key: selected.key, serial: selected.serial || "" }
+        );
+        percent = 100;
+        status("上传完成 · 平均 " + rateText(completedRate(done)) + routeSuffix(done) + " · " + done.path + " · SHA-256 " + done.sha256);
+      } finally {
+        if (artifact && !submitted) await taskClient.request(
+          "/api/artifact-delete",
+          Object.assign(scope(selected), { id: artifact.id })
+        ).catch(function() {
+        });
+      }
+    }
+    async function download(selected, source, channel) {
       var done = await runTask(
         {
           ...scope(selected),
-          kind: "file-upload",
+          kind: "file-download",
           channel,
           connection_id: selected.connection_id,
-          path: target,
-          overwrite,
-          artifact_id: artifact.id
+          path: source
         },
         { key: selected.key, serial: selected.serial || "" }
       );
+      if (!done.artifact_id) throw new Error("任务回执未提供下载文件，请查看传输记录。");
       percent = 100;
-      status("上传完成 · 平均 " + rateText(completedRate(done)) + routeSuffix(done) + " · " + done.path + " · SHA-256 " + done.sha256);
-    } finally {
-      if (artifact && !submitted) await taskClient.request(
-        "/api/artifact-delete",
-        Object.assign(scope(selected), { id: artifact.id })
-      ).catch(function() {
+      status("下载已校验 · " + formatBytes(done.size ?? 0) + " · 平均 " + rateText(completedRate(done)) + routeSuffix(done) + " · SHA-256 " + done.sha256 + " · ", {
+        name: done.name || basename(source),
+        href: "/api/artifact-download?id=" + encodeURIComponent(done.artifact_id) + "&key=" + encodeURIComponent(selected.key) + (selected.serial ? "&serial=" + encodeURIComponent(selected.serial) : "")
       });
     }
-  }
-  async function download(selected, source, channel) {
-    var done = await runTask(
-      {
-        ...scope(selected),
-        kind: "file-download",
-        channel,
-        connection_id: selected.connection_id,
-        path: source
-      },
-      { key: selected.key, serial: selected.serial || "" }
-    );
-    if (!done.artifact_id) throw new Error("任务回执未提供下载文件，请查看传输记录。");
-    percent = 100;
-    status("下载已校验 · " + global.DeckLabUI.formatBytes(done.size ?? 0) + " · 平均 " + rateText(completedRate(done)) + routeSuffix(done) + " · SHA-256 " + done.sha256 + " · ", {
-      name: done.name || basename(source),
-      href: "/api/artifact-download?id=" + encodeURIComponent(done.artifact_id) + "&key=" + encodeURIComponent(selected.key) + (selected.serial ? "&serial=" + encodeURIComponent(selected.serial) : "")
-    });
-  }
-  function cancelTask() {
-    const entry = activeTask;
-    if (!entry || entry.cancelPending) return;
-    entry.cancelPending = true;
-    taskClient.request("/api/task-cancel", { id: entry.id, key: entry.key, actor: "web" }).then(function() {
-      if (activeTask === entry) status("已请求取消；请在后台任务中确认最终结果。");
-    }).catch(function(error) {
-      if (activeTask === entry) status("取消请求失败：" + errorMessage(error) + "；可在后台任务中重试。");
-    }).finally(function() {
-      entry.cancelPending = false;
-    });
-  }
-  async function runTask(payload, ctx) {
-    const requestId = Array.from(
-      global.crypto.getRandomValues(new Uint8Array(16)),
-      (value) => value.toString(16).padStart(2, "0")
-    ).join("");
-    const targets = [{ connectionId: payload.connection_id, serial: payload.serial }];
-    if (payload.kind === "file-copy") targets.push({ connectionId: payload.to_connection_id, serial: payload.to_serial });
-    const query = new URLSearchParams();
-    if (targets.length === 1 && payload.connection_id) query.set("connection_id", payload.connection_id);
-    const matches = ({ targets: actual }) => Array.isArray(actual) && actual.length === targets.length && targets.every((target) => target.connectionId && actual.some((endpoint) => endpoint.connection_id === target.connectionId && (endpoint.serial || "") === target.serial));
-    taskStarting = true;
-    activeTask = null;
-    beginProgress();
-    status("正在提交后台传输；提交后关闭面板或刷新页面不会取消。");
-    try {
-      return await taskClient.start({ ...payload, request_id: requestId }, function(task) {
-        var first = !activeTask;
-        if (first) activeTask = { id: task.id, key: payload.key };
-        taskStarting = false;
-        if (first && cancelled) cancelTask();
-        var p = task.progress || {};
-        var route = routeSuffix(p) || routeSuffix(payload);
-        if (p.phase === "checking" || task.state === "queued") {
-          percent = void 0;
-          status("正在准备板端传输 · 任务 " + task.id + route);
-        } else if (p.phase === "verifying") {
-          percent = 100;
-          status("正在校验文件 · 任务 " + task.id + route);
-        } else if (p.total !== void 0) {
-          progress(p.done || 0, p.total, "任务 " + task.id + route);
-        } else status("后台传输 " + task.id + route + " · 可关闭面板，在任务列表中查看。");
-      }, ctx, { query, matches }) || {};
-    } catch (error) {
-      const code = statusCode(error);
-      if (!activeTask && (!code || code >= 500))
-        throw new Error(errorMessage(error) + "。提交结果未确认，请在任务列表中核实后再重试。请求编号 " + requestId);
-      throw error;
-    } finally {
-      taskStarting = false;
+    function cancelTask() {
+      const entry = activeTask;
+      if (!entry || entry.cancelPending) return;
+      entry.cancelPending = true;
+      taskClient.request("/api/task-cancel", { id: entry.id, key: entry.key, actor: "web" }).then(function() {
+        if (activeTask === entry) status("已请求取消；请在后台任务中确认最终结果。");
+      }).catch(function(error) {
+        if (activeTask === entry) status("取消请求失败：" + errorMessage(error) + "；可在后台任务中重试。");
+      }).finally(function() {
+        entry.cancelPending = false;
+      });
+    }
+    async function runTask(payload, ctx) {
+      const requestId = Array.from(
+        browser.crypto.getRandomValues(new Uint8Array(16)),
+        (value) => value.toString(16).padStart(2, "0")
+      ).join("");
+      const targets = [{ connectionId: payload.connection_id, serial: payload.serial }];
+      if (payload.kind === "file-copy") targets.push({ connectionId: payload.to_connection_id, serial: payload.to_serial });
+      const query = new URLSearchParams();
+      if (targets.length === 1 && payload.connection_id) query.set("connection_id", payload.connection_id);
+      const matches = ({ targets: actual }) => Array.isArray(actual) && actual.length === targets.length && targets.every((target) => target.connectionId && actual.some((endpoint) => endpoint.connection_id === target.connectionId && (endpoint.serial || "") === target.serial));
+      taskStarting = true;
       activeTask = null;
+      beginProgress();
+      status("正在提交后台传输；提交后关闭面板或刷新页面不会取消。");
+      try {
+        return await taskClient.start({ ...payload, request_id: requestId }, function(task) {
+          var first = !activeTask;
+          if (first) activeTask = { id: task.id, key: payload.key };
+          taskStarting = false;
+          if (first && cancelled) cancelTask();
+          var p = task.progress || {};
+          var route = routeSuffix(p) || routeSuffix(payload);
+          if (p.phase === "checking" || task.state === "queued") {
+            percent = void 0;
+            status("正在准备板端传输 · 任务 " + task.id + route);
+          } else if (p.phase === "verifying") {
+            percent = 100;
+            status("正在校验文件 · 任务 " + task.id + route);
+          } else if (p.total !== void 0) {
+            progress(p.done || 0, p.total, "任务 " + task.id + route);
+          } else status("后台传输 " + task.id + route + " · 可关闭面板，在任务列表中查看。");
+        }, ctx, { query, matches }) || {};
+      } catch (error) {
+        const code = statusCode(error);
+        if (!activeTask && (!code || code >= 500))
+          throw new Error(errorMessage(error) + "。提交结果未确认，请在任务列表中核实后再重试。请求编号 " + requestId);
+        throw error;
+      } finally {
+        taskStarting = false;
+        activeTask = null;
+      }
     }
-  }
-  async function copy(selected, source, destination, target, overwrite, sourceChannel, destinationChannel) {
-    var done = await runTask({
-      ...scope(selected),
-      kind: "file-copy",
-      source_channel: sourceChannel,
-      destination_channel: destinationChannel,
-      connection_id: selected.connection_id,
-      path: source,
-      to_key: destination.key,
-      to_serial: destination.serial || "",
-      to_connection_id: destination.connection_id,
-      to_path: target,
-      overwrite
-    }, { key: selected.key });
-    percent = 100;
-    var rates = done.rate_diagnostics || {};
-    status("板间复制完成 · 平均 " + rateText((rates.effective_kib_s || 0) * 1024) + " · 源读取 " + rateText((rates.source_kib_s || 0) * 1024) + " · 目标写入 " + rateText((rates.destination_kib_s || 0) * 1024) + routeSuffix(done) + " · " + destination.key + ":" + target + " · SHA-256 " + done.sha256);
-  }
-  function updateDraft(change) {
-    draft = { ...draft, ...change };
-    paintTransfer();
-  }
-  function paintTransfer() {
-    renderComponent(h(TransferDialog, {
-      draft,
-      busy,
-      devices,
-      updateDraft,
-      formVersion,
-      board,
-      percent,
-      feedback,
-      downloadLink,
-      beginDrag,
-      moveDrag,
-      endDrag,
-      openHistory: () => openReview(board),
-      close: () => dialog.close(),
-      cancel,
-      startTransfer
-    }), dialog);
-  }
-  function open(selected, available) {
-    if (busy) {
-      dialog.show();
-      return;
+    async function copy(selected, source, destination, target, overwrite, sourceChannel, destinationChannel) {
+      var done = await runTask({
+        ...scope(selected),
+        kind: "file-copy",
+        source_channel: sourceChannel,
+        destination_channel: destinationChannel,
+        connection_id: selected.connection_id,
+        path: source,
+        to_key: destination.key,
+        to_serial: destination.serial || "",
+        to_connection_id: destination.connection_id,
+        to_path: target,
+        overwrite
+      }, { key: selected.key });
+      percent = 100;
+      var rates = done.rate_diagnostics || {};
+      status("板间复制完成 · 平均 " + rateText((rates.effective_kib_s || 0) * 1024) + " · 源读取 " + rateText((rates.source_kib_s || 0) * 1024) + " · 目标写入 " + rateText((rates.destination_kib_s || 0) * 1024) + routeSuffix(done) + " · " + destination.key + ":" + target + " · SHA-256 " + done.sha256);
     }
-    dialog.removeAttribute("style");
-    if (!formVersion) dialog.textContent = "";
-    formVersion++;
-    board = { ...selected };
-    devices = available.filter((item) => item.alive && item.key !== selected.key && item.connection_id).map((item) => ({ ...item }));
-    draft = newDraft(devices[0]?.key);
-    percent = 0;
-    status("选择文件或填写绝对路径后开始。");
-    dialog.show();
-  }
-  function beginDrag(event) {
-    if (event.button !== 0 || event.target?.closest("button")) return;
-    var rect = dialog.getBoundingClientRect();
-    drag = {
-      id: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      left: rect.left,
-      top: rect.top
-    };
-    dialog.style.position = "fixed";
-    dialog.style.inset = "auto";
-    dialog.style.margin = "0";
-    dialog.style.left = rect.left + "px";
-    dialog.style.top = rect.top + "px";
-    event.currentTarget.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  }
-  function moveDrag(event) {
-    if (!drag || drag.id !== event.pointerId) return;
-    var rect = dialog.getBoundingClientRect();
-    var left = Math.max(0, Math.min(window.innerWidth - rect.width, drag.left + event.clientX - drag.x));
-    var top = Math.max(0, Math.min(window.innerHeight - rect.height, drag.top + event.clientY - drag.y));
-    dialog.style.left = left + "px";
-    dialog.style.top = top + "px";
-  }
-  function endDrag(event) {
-    if (drag && drag.id === event.pointerId) drag = null;
-  }
-  window.addEventListener("resize", function() {
-    if (!dialog.open || !dialog.style.left) return;
-    var rect = dialog.getBoundingClientRect();
-    dialog.style.left = Math.max(0, Math.min(rect.left, window.innerWidth - rect.width)) + "px";
-    dialog.style.top = Math.max(0, Math.min(rect.top, window.innerHeight - rect.height)) + "px";
-  });
-  function cancel() {
-    if (!busy) return;
-    cancelled = true;
-    if (activeTask || taskStarting) {
-      status("正在请求取消后台传输…");
-      cancelTask();
-    } else status("正在取消，等待当前分块结束…");
-  }
-  async function startTransfer() {
-    if (busy || !board) return;
-    const selected = board;
-    const {
-      mode: selectedMode,
-      source: sourcePath,
-      target: targetPath,
-      file,
-      overwrite,
-      channel,
-      destinationChannel,
-      destinationKey
-    } = draft;
-    const source = sourcePath.trim(), target = targetPath.trim();
-    const destination = devices.find((device) => device.key === destinationKey);
-    if (selectedMode === "upload" && !file || selectedMode !== "upload" && !source.startsWith("/") || selectedMode !== "download" && !target.startsWith("/") || selectedMode === "copy" && !destination) {
-      status("请选择本地文件、在线目标板，并填写板端绝对路径。");
-      return;
-    }
-    busy = true;
-    cancelled = false;
-    percent = 0;
-    status("正在准备传输…");
-    try {
-      if (channel !== "serial" || selectedMode === "copy" && destinationChannel !== "serial")
-        await checkChannels(selectedMode, selectedMode === "copy" ? [channel, destinationChannel] : [channel]);
-      if (selectedMode === "upload" && file) await upload(selected, file, target, overwrite, channel);
-      else if (selectedMode === "download") await download(selected, source, channel);
-      else if (selectedMode === "copy" && destination) await copy(selected, source, destination, target, overwrite, channel, destinationChannel);
-    } catch (error) {
-      status("传输未完成：" + errorMessage(error));
-    } finally {
-      busy = false;
-      cancelled = false;
+    function updateDraft(change) {
+      draft = { ...draft, ...change };
       paintTransfer();
     }
+    function paintTransfer() {
+      renderComponent(h(TransferDialog, {
+        draft,
+        busy,
+        devices,
+        updateDraft,
+        formVersion,
+        board,
+        percent,
+        feedback,
+        downloadLink,
+        beginDrag,
+        moveDrag,
+        endDrag,
+        openHistory: () => openReview(board),
+        close: () => dialog.close(),
+        cancel,
+        startTransfer
+      }), dialog);
+    }
+    function open(selected, available) {
+      if (busy) {
+        dialog.show();
+        return;
+      }
+      dialog.removeAttribute("style");
+      if (!formVersion) dialog.textContent = "";
+      formVersion++;
+      board = { ...selected };
+      devices = available.filter((item) => item.alive && item.key !== selected.key && item.connection_id).map((item) => ({ ...item }));
+      draft = newDraft(devices[0]?.key);
+      percent = 0;
+      status("选择文件或填写绝对路径后开始。");
+      dialog.show();
+    }
+    function beginDrag(event) {
+      if (event.button !== 0 || event.target?.closest("button")) return;
+      var rect = dialog.getBoundingClientRect();
+      drag = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        left: rect.left,
+        top: rect.top
+      };
+      dialog.style.position = "fixed";
+      dialog.style.inset = "auto";
+      dialog.style.margin = "0";
+      dialog.style.left = rect.left + "px";
+      dialog.style.top = rect.top + "px";
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    }
+    function moveDrag(event) {
+      if (!drag || drag.id !== event.pointerId) return;
+      var rect = dialog.getBoundingClientRect();
+      var left = Math.max(0, Math.min(browser.innerWidth - rect.width, drag.left + event.clientX - drag.x));
+      var top = Math.max(0, Math.min(browser.innerHeight - rect.height, drag.top + event.clientY - drag.y));
+      dialog.style.left = left + "px";
+      dialog.style.top = top + "px";
+    }
+    function endDrag(event) {
+      if (drag && drag.id === event.pointerId) drag = null;
+    }
+    browser.addEventListener("resize", function() {
+      if (!dialog.open || !dialog.style.left) return;
+      var rect = dialog.getBoundingClientRect();
+      dialog.style.left = Math.max(0, Math.min(rect.left, browser.innerWidth - rect.width)) + "px";
+      dialog.style.top = Math.max(0, Math.min(rect.top, browser.innerHeight - rect.height)) + "px";
+    });
+    function cancel() {
+      if (!busy) return;
+      cancelled = true;
+      if (activeTask || taskStarting) {
+        status("正在请求取消后台传输…");
+        cancelTask();
+      } else status("正在取消，等待当前分块结束…");
+    }
+    async function startTransfer() {
+      if (busy || !board) return;
+      const selected = board;
+      const {
+        mode: selectedMode,
+        source: sourcePath,
+        target: targetPath,
+        file,
+        overwrite,
+        channel,
+        destinationChannel,
+        destinationKey
+      } = draft;
+      const source = sourcePath.trim(), target = targetPath.trim();
+      const destination = devices.find((device) => device.key === destinationKey);
+      if (selectedMode === "upload" && !file || selectedMode !== "upload" && !source.startsWith("/") || selectedMode !== "download" && !target.startsWith("/") || selectedMode === "copy" && !destination) {
+        status("请选择本地文件、在线目标板，并填写板端绝对路径。");
+        return;
+      }
+      busy = true;
+      cancelled = false;
+      percent = 0;
+      status("正在准备传输…");
+      try {
+        if (channel !== "serial" || selectedMode === "copy" && destinationChannel !== "serial")
+          await checkChannels(selectedMode, selectedMode === "copy" ? [channel, destinationChannel] : [channel]);
+        if (selectedMode === "upload" && file) await upload(selected, file, target, overwrite, channel);
+        else if (selectedMode === "download") await download(selected, source, channel);
+        else if (selectedMode === "copy" && destination) await copy(selected, source, destination, target, overwrite, channel, destinationChannel);
+      } catch (error) {
+        status("传输未完成：" + errorMessage(error));
+      } finally {
+        busy = false;
+        cancelled = false;
+        paintTransfer();
+      }
+    }
+    return { open, review: openReview };
   }
-  var fileTransfer = { open, review: openReview };
-  Object.assign(window, { DeckLabFileTransfer: fileTransfer });
+
+  // src/browser-modules/file-transfer/browser-compat.ts
+  Object.assign(window, { DeckLabFileTransfer: createFileTransfer(window, {
+    fetch: window.DeckLabUI.fetch,
+    formatBytes: window.DeckLabUI.formatBytes,
+    dialog: document.getElementById("file-transfer-dialog"),
+    reviewDialog: document.getElementById("ft-review-dialog")
+  }) });
 })();

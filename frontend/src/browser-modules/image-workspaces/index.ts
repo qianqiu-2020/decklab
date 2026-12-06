@@ -321,4 +321,3 @@ function create(options: WorkspaceOptions) {
 }
 
 export const imageWorkspaces = {create};
-Object.assign(window, {DeckLabImageWorkspaces: imageWorkspaces});

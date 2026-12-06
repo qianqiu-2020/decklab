@@ -686,4 +686,3 @@ function create(options: Options) {
 }
 
 export const desktop = {create, createSurface};
-Object.assign(window, {DeckLabDesktop: desktop});

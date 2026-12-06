@@ -5,10 +5,10 @@ import {duration, errorMessage, hasTask, labelFor, number, type Endpoint,
 
 const {isActive: active, createClient, stateLabel, fileTransferName, fileTransferRoute} = taskServices;
 
-export function createReview(taskClient: ReturnType<typeof createClient>) {
+export function createReview(taskClient: ReturnType<typeof createClient>, reviewDialog: HTMLDialogElement,
+    sizeText: (bytes: number) => string) {
   const {h, render: renderComponent, Fragment} = window.preact;
-  const reviewDialog = document.getElementById('ft-review-dialog') as HTMLDialogElement;
-  const pageSize = 8, sizeText = window.DeckLabUI.formatBytes;
+  const pageSize = 8;
   let context: TaskContext = {key:''};
   let page = 0, historyVersion = 0, recordVersion = 0;
   let history = false, loading = false, hasNext = false;

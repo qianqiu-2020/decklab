@@ -1090,5 +1090,7 @@
     return { open };
   }
   var imageStore = { create };
+
+  // src/browser-modules/image-store/browser-compat.ts
   Object.assign(window, { DeckLabImageStore: imageStore });
 })();

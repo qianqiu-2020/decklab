@@ -138,6 +138,8 @@ async function run({evaluate,rpc,out,fixtures,posts,mock}) {
     await until(() => evaluate(el('file-transfer-dialog') + '.open'), 'open file transfer from the board toolbar');
     assert.equal(await evaluate(el('file-transfer-dialog') + '.matches(":modal")'), false);
   };
+  assert.deepEqual(await evaluate(`['DeckLabFileTransfer','DeckLabDesktop','DeckLabImageStore','DeckLabImageWorkspaces']
+    .filter(name => window[name])`), []);
   async function fields(mode, expected) {
     await change('ft-mode', mode);
     const visible = await evaluate(`['local','source','target','target-device','destination-channel','overwrite']

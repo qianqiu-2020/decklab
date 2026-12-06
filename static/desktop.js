@@ -2913,5 +2913,7 @@
     } };
   }
   var desktop = { create, createSurface };
+
+  // src/browser-modules/desktop/browser-compat.ts
   Object.assign(window, { DeckLabDesktop: desktop });
 })();
