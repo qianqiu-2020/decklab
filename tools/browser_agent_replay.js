@@ -220,6 +220,16 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     assert.deepEqual(await inPage(() => [document.querySelector('#device-agent-replay').open,
       document.querySelector('#device-agent-replay-image').width,agentReplayFixture.started]),[false,0,[]]);
 
+    await click('#device-agent-new');
+    await shown('#device-agent-log','开始一段新会话');
+    assert.equal(await inPage(async () => {
+      const previousReads = agentReplayFixture.frames.length;
+      agentReplayFixture.opener.click();
+      await new Promise(requestAnimationFrame);
+      return !document.querySelector('#device-agent-replay').open &&
+        agentReplayFixture.frames.length === previousReads;
+    }),true,'an action rendered for the previous chat cannot open replay in the new chat');
+
     await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
     await click('#device-agent-close');
     await click('#grid [data-key="demo-k3"]');
@@ -309,6 +319,7 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     return {originalPixels:true, exactMarkerCoordinates:true, retainedPreviousFrame:true, pendingFramesPrefetched:true,
       previousFrameCached:true,
       groupedReceipts:true, keyboardFocusPreserved:true, playbackRestartsAndStops:true, chatAndCaseScopes:true, closeCancelsReads:true,
+      staleChatReplayIgnored:true,
       latestCaseClickWins:true, liveCaseBeforeFirstResult:true, liveReviewReopensOriginalRun:true, liveScopeMismatchRejected:true,
       interruptedCaseEvidence:true, interruptedRunStopsPolling:true};
   } finally {

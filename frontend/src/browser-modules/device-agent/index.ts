@@ -1,5 +1,6 @@
 import {Composer, type ComposerAccess, type DesktopPermission, type TurnPermissions} from './composer';
-import * as trace from './turn-trace';
+import {stepFrame, type ReplayFrame, type ReplayStep} from './turn-trace';
+import {ChatTimeline, executors, states, timestamp, type AgentSource, type ChatNotice, type ChatTurn} from './timeline';
 import {createReplay} from './replay';
 import {createDeviceAgentModelSettings} from './model-settings';
 
@@ -7,27 +8,11 @@ export interface AgentBoard {key: string; serial?: string; connection_id?: strin
 
 export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | null,
     reviewTerminal?: (sid: string, connectionId: string) => void) {
-  type AgentSource = 'web' | 'diagnostics' | 'visual';
   interface AgentChat {
     id: string; board: string; title: string; target?: string; source: AgentSource; state: string; updated?: number;
   }
-  type ReplayFrame = trace.ReplayFrame;
-  type ReplayStep = trace.ReplayStep;
-  type ReplayTurn = trace.ReplayTurn;
-  interface ChatTurn extends ReplayTurn {
-    id: string;
-    message: string;
-    answer?: string;
-    started?: number;
-    completed?: number;
-    events?: ReplayStep[];
-    recorded_frames?: Record<string, ReplayFrame>;
-    verdict?: 'PASS' | 'FAIL' | 'INCONCLUSIVE';
-    desktop_cleanup_confirmed?: boolean;
-  }
   interface ChatHistory {chat: AgentChat; turns: ChatTurn[]; previous: string; visual_run_state?: string}
   interface ChatList {chats: AgentChat[]; next: string}
-  interface ChatNotice {text: string; warning: boolean}
   interface VisualRunScope {serial: string; target: string}
   interface TurnRequest {
     chat_id: string; request_id: string; message: string; key: string; connection_id: string;
@@ -68,9 +53,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
   let form: HTMLFormElement, settings: HTMLDetailsElement, history: HTMLElement, log: HTMLElement;
   const composer = createRef<Composer>();
   const replay = $('device-agent-replay');
-  const states: Record<string, string> = {running: '运行中', failed: '失败', interrupted: '结果待核对'};
   const sources = {web: '设备助手对话', diagnostics: '外部诊断', visual: '图形用例执行'};
-  const executors = {web: '设备助手', diagnostics: '外部诊断', visual: '图形用例执行器'};
   const storageKey = 'decklab-device-agent-chat';
   let markdown = makeMarkdown(), markdownLoading = false;
 
@@ -174,11 +157,6 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     return body;
   }
 
-  function timestamp(value?: number) {
-    return value ? new Date(value).toLocaleString(document.documentElement.lang || undefined,
-      {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '';
-  }
-
   function binding(board: AgentBoard | null) {
     return board ? (board.serial || board.key + '@' + (board.connection_id || '')) : '';
   }
@@ -261,54 +239,6 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
       send:submitTurn, submitForm:() => form.requestSubmit()}) : null, form);
   }
 
-  function TurnTrace({turn}: {turn: ChatTurn}) {
-    const {stepFrame, toolLabel, TraceRows} = trace;
-    const steps = new Map<string | number | undefined, ReplayStep>();
-    for (const event of turn.events || []) steps.set(event.step, event);
-    if (!steps.size) return null;
-    const frames = new Map(Object.entries(turn.recorded_frames || {}));
-    for (const event of steps.values()) if (event.replay_frame && event.frame) frames.set(event.replay_frame, event.frame);
-    const events = [...steps.values()];
-    function action(event: ReplayStep) {
-      if (frames.has(stepFrame(event))) return {
-        label:'看此步画面', description:'看此步画面 · ' + toolLabel(event.tool),
-        open:() => openReplay(active, turn, steps, frames, event),
-      };
-      const {sid, connection_id: connectionId} = event;
-      if (!reviewTerminal || !sid || !/^(adb|ssh)[0-9a-f]+$/.test(sid)
-          || !connectionId || connectionId !== selected()?.connection_id) return;
-      return {label:'查看共享终端', open:() => reviewTerminal(sid, connectionId)};
-    }
-    return h('details', {className:'device-agent-trace', open:expanded.get(turn.id) ?? turn.state === 'running',
-      onToggle: event => expanded.set(turn.id, (event.currentTarget as HTMLDetailsElement).open)},
-    h('summary', null, steps.size + ' 个执行步骤'),
-    h('div', {className:'device-agent-trace-block'},
-      events.some(event => frames.has(stepFrame(event))) && h('button', {type:'button', className:'device-agent-replay-link',
-        onClick:() => openReplay(active, turn, steps, frames)}, '查看回放'),
-      h('ol', null, h(TraceRows, {steps:events, turn, action}))));
-  }
-
-  function TurnAnswer({text}: {text: string}) {
-    const attrs = {className:'device-agent-markdown', 'data-i18n-ignore':''};
-    return markdown ? h('div', {...attrs, dangerouslySetInnerHTML:{__html:markdown.render(text)}})
-      : h('div', attrs, text);
-  }
-
-  function TurnCard({turn, source}: {turn: ChatTurn; source: AgentSource}) {
-    const executor = turn.events?.some(event => event.tool === 'gnome_login') ? 'DeckLab 登录检查' :
-      executors[source] || executors.web;
-    return h('div', {className:'device-agent-turn'},
-      h('article', {className:'device-agent-user'}, h('p', {'data-i18n-ignore':''}, turn.message)),
-      h('article', {className:'device-agent-answer'},
-        h('header', null, h('strong', null, executor), h('time', null, timestamp(turn.completed || turn.started))),
-        h(TurnTrace, {turn}),
-        turn.answer ? h(TurnAnswer, {text:turn.answer}) : null,
-        turn.state === 'running' ? h('p', {className:'log-note'}, turn.answer ? '正在生成…' : '正在处理…') :
-          states[turn.state] && !turn.answer && h('p', {className:'device-agent-warning'}, states[turn.state]),
-        turn.verdict && h('p', null, ({PASS:'用例通过', FAIL:'用例失败', INCONCLUSIVE:'结果未确认'})[turn.verdict]),
-        turn.desktop_cleanup_confirmed === false && h('p', {className:'device-agent-warning'}, '请在设备页核对桌面会话是否已关闭。')));
-  }
-
   function chatTurns() {
     const outgoing = pending.get(active);
     const turns = [...new Map([...olderTurns, ...(conversation ? conversation.turns : [])]
@@ -321,20 +251,21 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     return turns;
   }
 
-  function ChatTimeline({turns, source, cursor, notice, warnings}: {
-    turns: ChatTurn[]; source: AgentSource; cursor: string; notice: ChatNotice | null; warnings: string[];
-  }) {
-    return h(Fragment, null, notice ? h('p', {className:notice.warning ? 'device-agent-warning' : 'device-agent-empty'}, notice.text) : [
-      cursor ? h('button', {key:'before:' + cursor, type:'button', className:'device-agent-earlier',
-        disabled:!!earlierRead, onClick:loadEarlier}, earlierError || '更早的消息') : null,
-      turns.length === 0 && h('p', {className:'device-agent-empty'}, '开始一段新会话，或从「会话」继续。'),
-      ...turns.map(turn => h(TurnCard, {key:turn.id, turn, source})),
-    ], warnings.map((warning, index) => h('p', {key:index, className:'device-agent-warning'}, warning)));
-  }
-
   function paintTimeline(turns: ChatTurn[]) {
-    render(h(ChatTimeline, {key:active, turns, source:conversation?.chat.source || 'web', cursor:previous,
-      notice:chatNotice, warnings:chatWarnings}), log);
+    const chat = active, renderer = markdown;
+    render(h(ChatTimeline, {
+      key:chat, turns, source:conversation?.chat.source || 'web', cursor:previous, notice:chatNotice,
+      warnings:chatWarnings, earlierPending:!!earlierRead, earlierError, loadEarlier,
+      expanded, setExpanded:(id, open) => { expanded.set(id, open); },
+      renderMarkdown:renderer && (text => renderer.render(text)),
+      currentConnection:selected()?.connection_id,
+      reviewTerminal:reviewTerminal && ((sid, connectionId) => {
+        if (active === chat && connectionId === selected()?.connection_id) reviewTerminal(sid, connectionId);
+      }),
+      openReplay:(turn, steps, frames, event) => {
+        if (active === chat) openReplay(chat, turn, steps, frames, event);
+      },
+    }), log);
   }
 
   function showChatNotice(text: string, warning = false) {
@@ -629,7 +560,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
       if (signal?.aborted || !current()) return;
       const steps = new Map(data.steps.map((event, index) => [index, event]));
       const frames = new Map(Object.entries(data.frames));
-      const used = new Set(data.steps.map(trace.stepFrame));
+      const used = new Set(data.steps.map(stepFrame));
       for (const [id, frame] of frames) {
         if (!used.has(id)) steps.set(steps.size, {tool:'capture_desktop', phase:'tool-end', ok:true, frame});
       }
