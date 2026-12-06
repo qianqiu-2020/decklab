@@ -16,7 +16,8 @@ between edits, checks syntax and writes development assets to a temporary
 directory. Run `npm --prefix frontend run build` to check types and update the
 generated files in `static/` before committing them.
 
-Saving Python restarts the simulated backend on the same address. The open page
+Saving Python, including the MCP adapter and its station API client, restarts
+the simulated backend on the same address. The open page
 reloads when the service is ready. Demo sessions and temporary device state
 reset on a backend restart. Use an installed package to verify the installer,
 service registration, upgrades and rollbacks.

@@ -31,7 +31,8 @@ def source_state(paths):
 
 
 def python_sources():
-    yield ROOT / 'decklab_demo.py'
+    for name in ('decklab_demo.py', 'decklab_mcp.py', 'decklabctl.py'):
+        yield ROOT / name
     for directory in ('decklab_core', 'decklab_fleet'):
         yield from (ROOT / directory).rglob('*.py')
 
