@@ -4,6 +4,8 @@ import binascii
 import json
 from importlib.resources import files
 
+from decklab_core.tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
+
 from . import __version__
 from .store import FleetError
 
@@ -110,6 +112,8 @@ for name, (kind, description, fields, required) in OPERATIONS.items():
                        {'allocation_id': ALLOCATION, 'request_id': REQUEST, **fields},
                        ['allocation_id', 'request_id', *required])
 
+TOOL_SCHEMAS = {name: definition['inputSchema'] for name, definition in TOOLS.items()}
+
 
 def call(store, token, name, args):
     if name == 'list_nodes':
@@ -129,25 +133,6 @@ def call(store, token, name, args):
     command = {'kind': OPERATIONS[name][0], 'request_id': args['request_id'],
                'args': {k: v for k, v in args.items() if k not in ('allocation_id', 'request_id')}}
     return store.command(token, args['allocation_id'], command)
-
-
-def valid_arguments(schema, args):
-    if not isinstance(args, dict) or set(args) - schema['properties'].keys() or not set(schema['required']) <= args.keys():
-        return False
-    types = {'string': str, 'array': list, 'integer': int, 'object': dict, 'boolean': bool}
-    for key, value in args.items():
-        spec = schema['properties'][key]
-        if type(value) is not types[spec['type']]:
-            return False
-        if 'enum' in spec and value not in spec['enum']:
-            return False
-        if 'minimum' in spec and value < spec['minimum'] or 'maximum' in spec and value > spec['maximum']:
-            return False
-        if 'minLength' in spec and len(value) < spec['minLength']:
-            return False
-        if spec['type'] == 'array' and not all(type(item) is types[spec['items']['type']] for item in value):
-            return False
-    return True
 
 
 def handle_mcp(handler, method, path):
@@ -226,12 +211,12 @@ def handle_mcp(handler, method, path):
     elif operation == 'tools/call':
         name = params.get('name')
         args = params.get('arguments', {})
-        if not isinstance(name, str) or name not in TOOLS:
-            return error(-32602, 'Unknown tool')
-        if not valid_arguments(TOOLS[name]['inputSchema'], args):
-            return error(-32602, 'Invalid tool arguments')
         try:
-            value = call(store, token, name, args)
+            value = dispatch_tool(TOOL_SCHEMAS, name, args, lambda key, arguments: call(store, token, key, arguments))
+        except ToolUnavailable:
+            return error(-32602, 'Unknown tool')
+        except InvalidToolArguments:
+            return error(-32602, 'Invalid tool arguments')
         except FleetError as exc:
             if exc.status in (401, 403):
                 raise

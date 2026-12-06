@@ -137,6 +137,22 @@ class RegistryTests(unittest.TestCase):
                 submit.assert_called_once_with(device='fixture', sid='session', frame_id='frame', request_id='request',
                                                action=action, parameters=fields, screenshot=True, token=token, control_id='')
 
+    def test_gateway_dispatch_checks_advertised_types_and_rejects_unknown_arguments(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        registry = ToolRegistry(adapter)
+        name, authorization = 'desktop_input', 'Bearer decklab-ag-' + 'a' * 24
+        args = {'device': 'fixture', 'sid': 'session', 'frame_id': 'frame', 'request_id': 'request',
+                'action': 'click', 'x': 1, 'y': 2}
+        self.assertIs(registry.schemas[name]['additionalProperties'], False)
+        with mock.patch.object(adapter, 'desktop_input', return_value={'task': {}}) as submit:
+            for extra in ({'x': True}, {'x': 1.5}, {'keys': [5]}, {'action': 'invalid'}, {'actor': 'web'}):
+                result = registry.invoke({'name': name, 'arguments': dict(args, **extra)}, authorization, False)
+                self.assertTrue(result['isError'], result)
+                self.assertEqual(result['content'][0]['text'], 'Invalid tool arguments')
+            submit.assert_not_called()
+            registry.call(name, dict(args, x=1.0), authorization, False)
+            self.assertIs(type(submit.call_args.kwargs['parameters']['x']), int)
+
     def test_shared_tools_authorization_and_image_results(self):
         adapter = mcp.Adapter(mcp.Settings())
         registry = ToolRegistry(adapter)

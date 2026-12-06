@@ -12,6 +12,7 @@ from typing import Any, Literal, Union, get_args, get_origin
 
 from decklab_mcp import (Adapter, ClientError, MCP_INSTRUCTIONS, MCP_OWNER,
                          OWNER_TOOLS, Settings, register_tools)
+from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
 
 
 def schema_for(annotation, definitions):
@@ -29,6 +30,7 @@ def schema_for(annotation, definitions):
     if is_dataclass(annotation):
         name = annotation.__name__
         definitions[name] = {'type': 'object', 'title': name, 'description': inspect.getdoc(annotation),
+                             'additionalProperties': False,
                              'properties': {f.name: dict(schema_for(f.type, definitions),
                                 default=f.default, title=f.name.replace('_', ' ').title())
                                 for f in fields(annotation)}}
@@ -51,6 +53,7 @@ class ToolRegistry:
         self.tools = []
         self.functions = {}
         self.parameters = {}
+        self.schemas = {}
         register_tools(self, adapter, SimpleNamespace, annotations, ClientError, dict, image_content)
 
     def tool(self, *, annotations, structured_output):
@@ -66,7 +69,8 @@ class ToolRegistry:
                     required.append(name)
                 else:
                     properties[name]['default'] = param.default
-            schema = {'type': 'object', 'properties': properties, 'title': func.__name__ + 'Arguments'}
+            schema = {'type': 'object', 'properties': properties, 'additionalProperties': False,
+                      'title': func.__name__ + 'Arguments'}
             if definitions:
                 schema['$defs'] = definitions
             if required:
@@ -79,26 +83,31 @@ class ToolRegistry:
             self.tools.append(info)
             self.functions[func.__name__] = func
             self.parameters[func.__name__] = parameters
+            self.schemas[func.__name__] = schema
             return func
         return register
 
     def call(self, name, arguments, authorization, owner):
-        if name not in self.functions or name in OWNER_TOOLS and not owner:
+        if isinstance(name, str) and name in OWNER_TOOLS and not owner:
             raise ClientError('Tool unavailable for this credential')
+        try:
+            return dispatch_tool(self.schemas, name, arguments,
+                                 lambda key, args: self._invoke(key, args, authorization, owner))
+        except ToolUnavailable as error:
+            raise ClientError('Tool unavailable for this credential') from error
+        except InvalidToolArguments as error:
+            raise ClientError('Invalid tool arguments') from error
+
+    def _invoke(self, name, arguments, authorization, owner):
         params = {}
         for key, value in arguments.items():
-            parameter = self.parameters[name].get(key)
-            if parameter is None:
-                continue
-            kind = parameter.annotation
+            kind = self.parameters[name][key].annotation
             variants = get_args(kind)
             if (value is not None and get_origin(kind) in (UnionType, Union)
                     and len(variants) == 2 and type(None) in variants):
                 kind = next(variant for variant in variants if variant is not type(None))
             if is_dataclass(kind):
                 value = kind(**{field.name: value[field.name] for field in fields(kind) if field.name in value})
-            elif type(value) is float and value.is_integer() and (kind is int or int in get_args(kind)):
-                value = int(value)
             params[key] = value
         marker = MCP_OWNER.set(owner)
         try:

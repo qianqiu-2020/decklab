@@ -338,7 +338,7 @@ class SandboxTests(unittest.TestCase):
         wire.assert_called_once_with('tool', name='capture_desktop', arguments={}, observe_after_input=False)
 
     def test_replay_decision_does_not_include_typed_values_or_model_key(self):
-        typed = 'sensitive-value-' * 15
+        typed = 'sensitive-value-' * 8
         frame = {'id': 'frame-a', 'width': 1280, 'height': 800}
         messages = [dict(type='tool', name='capture_desktop', arguments={'reason': 'Inspect the current screen'}),
                     dict(type='tool', name='type_desktop_text', arguments={'frame_id': 'frame-a', 'text': typed,
@@ -363,6 +363,27 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(events[3]['decision'], 'Enter … with …')
         self.assertEqual(events[3]['id'], 'receipt')
         self.assertNotIn('fixture-image-bytes', json.dumps(events))
+
+    def test_turn_rejects_arguments_outside_its_catalogue_before_dispatching(self):
+        process = Mock()
+        messages = [
+            dict(type='tool', name='capture_desktop', arguments={'device': 'other-board'}),
+            dict(type='tool', name='click_desktop', arguments={'frame_id': 'fixture-frame', 'x': True, 'y': 2}),
+            dict(type='tool', name='click_desktop', arguments={'frame_id': 'fixture-frame', 'x': 1.0, 'y': 2}),
+            dict(type='answer', text='Completed'),
+        ]
+        process.stdout.readline.side_effect = [(json.dumps(message) + '\n').encode() for message in messages]
+        tools = Mock(desktop=Mock(mode='interact', remaining_inputs=None), visual_library=None, events=[])
+        tools.call.return_value = {'outcome': 'acknowledged'}
+        events = []
+        with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
+             patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
+            run(('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key'),
+                'Inspect fixture', tools, on_event=events.append)
+        tools.call.assert_called_once_with('click_desktop', {'frame_id': 'fixture-frame', 'x': 1, 'y': 2})
+        self.assertEqual([event['outcome'] for event in tools.events], ['not-issued', 'not-issued', 'acknowledged'])
+        self.assertEqual([event['step'] for event in events if event['phase'] == 'tool-end'], [0, 1, 2])
+        self.assertNotIn('other-board', json.dumps(events))
 
     def test_case_worker_has_only_desktop_tools_and_cannot_dispatch(self):
         graphical = tool_catalog('interact', True, visual_library=True)

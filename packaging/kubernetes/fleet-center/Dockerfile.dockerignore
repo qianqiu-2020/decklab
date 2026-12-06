@@ -5,6 +5,7 @@
 !decklab_fleet/**
 !decklab_core/
 !decklab_core/version.py
+!decklab_core/tool_dispatch.py
 !tools/
 !tools/build_fleet_center.py
 !vendor/

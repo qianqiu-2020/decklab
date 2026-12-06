@@ -20,9 +20,10 @@ def build(output):
             target.write(b'#!/usr/bin/env python3\n')
             with zipfile.ZipFile(target, 'w') as archive:
                 content = {'__main__.py': b'from decklab_fleet.__main__ import main\nmain()\n'}
-                # The center shares the station's release version without starting a collector.
+                # The center uses the shared version and tool dispatch without a collector.
                 content['decklab_core/__init__.py'] = b''
-                for shared in ('decklab_core/version.py', 'LICENSE', 'NOTICE', 'vendor/preact/preact.umd.js',
+                for shared in ('decklab_core/version.py', 'decklab_core/tool_dispatch.py',
+                               'LICENSE', 'NOTICE', 'vendor/preact/preact.umd.js',
                                'vendor/preact/LICENSE', 'vendor/preact/source.json'):
                     content[shared] = (ROOT / shared).read_bytes()
                 for item in ASSETS:

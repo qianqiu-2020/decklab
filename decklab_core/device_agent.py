@@ -29,6 +29,7 @@ from .hermes_component import docker_command, docker_runtime_state, image_inputs
 from .station_defaults import model_url
 from .terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess, TerminalHandoffUnconfirmed,
                               terminal_channel)
+from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
 
 
 LIMIT = 1024 * 1024
@@ -1094,6 +1095,9 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
         input_limits = tools.desktop.remaining_inputs if tools.desktop else None
         catalogue = tool_catalog(mode, bool(assertion), bool(tools.visual_library),
                                  bool(tools.command_serial), bool(tools.terminal_serial), input_limits)
+        # The verdict is handled inside the worker. Only tools the host can
+        # execute are registered for dispatch across the process pipe.
+        schemas = {name: fields for name, (_, fields) in catalogue.items() if name != 'report_test_result'}
         # The base image declares /opt/data as a volume. This worker stores its
         # temporary session in /tmp, so keep /opt/data off disk as well.
         process = subprocess.Popen([docker, 'run', '--rm', '--pull=never', '--name', name, '-i',
@@ -1119,7 +1123,18 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
             on_event({'phase': 'tool-end', 'tool': 'visual_input_limits', 'step': 'input-limits',
                       'ok': True, 'input_limits': dict(input_limits)})
 
-        def invoke_tool(tool, arguments, decision):
+        def invoke_tool(tool, arguments, decision=None):
+            if decision is None:
+                decision = ' '.join(arguments.pop('reason', '').split())
+                if tool == 'type_desktop_text':
+                    typed = ' '.join(arguments['text'].split())
+                    if typed:
+                        decision = decision.replace(typed, '…')
+                if tool == 'run_board_command':
+                    decision = ''
+                decision = decision.replace(key, '…')[:200] if key else decision[:200]
+            if tool == 'manage_terminal_input':
+                arguments['reason'] = decision
             started = time.monotonic()
             index = len(tools.events)
             if on_event:
@@ -1162,25 +1177,20 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
             if kind == 'tool':
                 tool = item.get('name')
                 arguments = item.get('arguments', {})
-                if not isinstance(tool, str) or not isinstance(arguments, dict):
-                    break
-                if tool not in catalogue or tool == 'report_test_result':
-                    raise AgentError('图形用例执行器只能使用本用例的桌面工具' if assertion else '未授权的板卡工具')
-                reason = arguments.pop('reason', None)
-                decision = ' '.join(reason.split()) if isinstance(reason, str) else ''
-                if tool == 'type_desktop_text' and isinstance(arguments.get('text'), str):
-                    typed = ' '.join(arguments['text'].split())
-                    if typed:
-                        decision = decision.replace(typed, '…')
-                if tool == 'run_board_command':
-                    decision = ''
-                decision = decision.replace(key, '…')[:200] if key else decision[:200]
-                if tool == 'manage_terminal_input':
-                    arguments['reason'] = decision
-                answer = invoke_tool(tool, arguments, decision)
+                try:
+                    answer = dispatch_tool(schemas, tool, arguments, invoke_tool)
+                except ToolUnavailable as error:
+                    raise AgentError('图形用例执行器只能使用本用例的桌面工具' if assertion else '未授权的板卡工具') from error
+                except InvalidToolArguments:
+                    answer = {'error': '工具参数与本轮定义不符', 'outcome': 'not-issued'}
+                    index = len(tools.events)
+                    tools.events.append({'tool': tool, 'ok': False, **answer})
+                    if on_event:
+                        on_event({'phase': 'tool-end', 'step': index, 'duration_ms': 0, **tools.events[-1]})
                 if (assertion and tool in DESKTOP_INPUTS and item.get('observe_after_input') is True
                         and answer.get('outcome') == 'acknowledged' and 'error' not in answer):
-                    observation = invoke_tool('capture_desktop', {}, '查看本次已确认输入后的画面')
+                    observation = dispatch_tool(schemas, 'capture_desktop', {},
+                        lambda name, args: invoke_tool(name, args, '查看本次已确认输入后的画面'))
                     answer = {**answer, 'observation': observation}
                 send(answer)
             elif kind == 'model':

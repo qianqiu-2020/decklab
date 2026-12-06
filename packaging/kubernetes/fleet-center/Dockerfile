@@ -3,7 +3,7 @@ FROM ${PYTHON_IMAGE} AS builder
 WORKDIR /source
 COPY tools/build_fleet_center.py tools/
 COPY decklab_fleet decklab_fleet/
-COPY decklab_core/version.py decklab_core/
+COPY decklab_core/version.py decklab_core/tool_dispatch.py decklab_core/
 COPY vendor/preact/preact.umd.js vendor/preact/LICENSE vendor/preact/source.json vendor/preact/
 COPY LICENSE NOTICE ./
 RUN python3 -B tools/build_fleet_center.py /artifact/decklab-center.pyz
