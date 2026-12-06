@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call, patch
@@ -531,7 +532,7 @@ class BoardToolsTests(unittest.TestCase):
             {'off': 10 + len(raw), 'alive': True, 'data_b64': base64.b64encode(raw).decode()},
         ])
         with patch('decklab_core.device_agent.secrets.token_hex', return_value='ab12'):
-            result = self.tools.run_shared_terminal(target, 'uname -a', 100)
+            result = self.tools.run_shared_terminal(target, 'uname -a', time.monotonic() + 2)
         self.assertEqual((result['sid'], result['exit_code'], result['stdout']), ('adba1', 0, 'answer'))
         self.assertEqual([item.args[0] for item in self.tools.command_request.call_args_list],
                          ['/api/sessions', '/api/session', '/api/session-send', '/api/session'])

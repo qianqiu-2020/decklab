@@ -1,10 +1,11 @@
 """Shared terminal commands and observation published through remote MCP."""
 import re
+import time
 from typing import Any, Literal
 
 from decklabctl import ClientError
 from decklab_core.tasks import TASK_ID
-from decklab_core.terminal_access import InvalidTerminalOutput, TerminalAccess
+from decklab_core.terminal_access import InvalidTerminalOutput, TerminalAccess, run_shared_command
 
 from . import bounded
 
@@ -19,6 +20,33 @@ def read_output(client, sid, offset, limit, *, mode, wait_seconds=0, **caller):
                                                  wait_seconds=wait_seconds, **caller)
     except InvalidTerminalOutput as error:
         raise ClientError(str(error), code='terminal-output-invalid') from error
+
+
+def execute_in_session(client, sid, command, timeout, **caller):
+    deadline = time.monotonic() + timeout
+    scope = {'key': client.key, 'sid': sid, 'connection_id': client.connection_id, **caller}
+    read_only = {}
+
+    def remaining():
+        duration = deadline - time.monotonic()
+        if duration <= 0:
+            raise TimeoutError('Terminal command deadline elapsed')
+        return min(client.timeout, duration)
+
+    def read(offset):
+        packet = client.request('/api/session', query={**scope, 'off': offset, 'wait': 0,
+            'window': 'page', 'max_bytes': 65536}, timeout=remaining())
+        if packet.get('key') != client.key or packet.get('sid') != sid:
+            raise InvalidTerminalOutput('Output belongs to a different terminal')
+        if offset == 2**63 - 1 and packet.get('terminal_writable') is not True:
+            read_only['terminal_access'] = 'observe'
+            read_only['controller'] = (packet.get('terminal_state') or {}).get('controller')
+            raise ClientError('Use the current input controller or observe this terminal')
+        return packet
+
+    result = run_shared_command(sid, command, deadline, read,
+        lambda data: client.request('/api/session-send', payload={**scope, 'data': data}, timeout=remaining()))
+    return {**result, **read_only, 'connection_id': client.connection_id}
 
 
 def close_sessions(client, sids, **caller):
@@ -142,6 +170,14 @@ def register_terminal_tools(server, adapter, Context, read_only, write, call, ow
         """Start one USB ADB shell command on a verified board. Check get_task for the saved command, output, confirmed exit and serial cursor. Command and output enter history. A lost receipt requires observing the original task."""
         return call(ctx, adapter.adb_command, device=device, command=command, request_id=request_id,
                     timeout=timeout, connection_id=connection_id, execution_lease=execution_lease)
+
+    @server.tool(annotations=write, structured_output=True)
+    def execute_terminal_command(device: str, sid: str, connection_id: str, command: str, ctx: Context,
+                                 control_id: str = '', timeout: int = 30,
+                                 execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run one POSIX shell command inside the existing ADB or SSH tab that a person can watch. Use the listed session and connection, and the same control_id used for an owner session. Verify the shell is ready. No new session is opened and control is never taken automatically. A verified frame returns its exit code and byte range. If outcome is unknown, read the original session from start_off before any retry."""
+        return call(ctx, adapter.execute_terminal_command, device=device, sid=sid, connection_id=connection_id,
+                    command=command, control_id=control_id, timeout=timeout, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_activity(device: str, ctx: Context, session_offset: int = 0, event_offset: int = 0,

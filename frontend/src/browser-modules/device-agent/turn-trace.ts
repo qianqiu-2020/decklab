@@ -21,6 +21,7 @@ export interface ReplayStep {
   attempts?: {channel: string}[];
   exit_code?: number;
   sid?: string;
+  connection_id?: string;
   terminal_access?: string;
   confirmation?: 'observed';
   controller?: {actor: string; client?: string};

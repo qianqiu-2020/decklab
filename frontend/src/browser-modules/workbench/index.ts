@@ -232,7 +232,11 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   });
   const selectedBoard = () => deviceDirectory.find(deviceDirectory.selected) || null;
   const sharing = mountSharing($('agent-share-dialog') as HTMLDialogElement, selectedBoard);
-  const deviceAgent = browser.document.getElementById('device-agent') ? mountDeviceAgent(browser, selectedBoard) : undefined;
+  const deviceAgent = browser.document.getElementById('device-agent') ? mountDeviceAgent(browser, selectedBoard,
+    async (sid, connectionId) => {
+      if (await sessionList.openObserved(sid, connectionId)) desktop.showTerminal();
+      else if (terminalView.current?.connectionId === connectionId) showTaskStatus(terminalView.current, '原终端当前不可用。');
+    }) : undefined;
   const archives = createArchives({
     byId: $, formatBytes: fmt, fetch: fetch, isCurrent: isCurrent,
     shareOrigin: sharing.origin,

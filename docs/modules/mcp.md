@@ -253,6 +253,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `read_terminal_screen` | 查看同一会话在网页上的当前终端画面与输入占用。携带连接编号，得到终端尺寸及 Base64 编码的终端重放字节。画面不可用时仍可用 `read_terminal` 读取设备输出 |
 | `resize_terminal` | 通过网页使用的同一接口调整终端尺寸，遵守当前会话的输入控制权 |
 | `send_input` | 向当前终端发送原始文本或控制字符，可选追加回车；不要求特定操作系统 |
+| `execute_terminal_command` | 在已打开的 ADB 或 SSH 终端执行一条 Shell 命令。旁观者从网页的原页签看输出，工具返回退出码和字节范围。控制权由原会话核对，结果待核实时用 `read_terminal` 从 `start_off` 查询 |
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
 | `execute_adb_command` | 通过已核实的 USB ADB 执行板端命令。按原任务编号读取输出、退出码和串口游标 |
 | `start_task` | 提交设备识别、建立终端或板卡控制，包括复位、上电、断电、唤醒和进入下载模式。主访问 MCP 可用 `kind=ssh-connect` 和原连接编号、请求编号提交 SSH 用户及密码。登录成功并核对板卡身份后可保存凭据，回执无密码 |

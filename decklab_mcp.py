@@ -36,7 +36,7 @@ from decklab_core.mcp_tools.flashing import FlashTarget, register_flash_tools
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.mcp_tools.terminal import OWNER_TOOLS as TERMINAL_OWNER_TOOLS, register_terminal_tools
-from decklab_core.mcp_tools.terminal import close_sessions, command_serial_page, read_output
+from decklab_core.mcp_tools.terminal import close_sessions, command_serial_page, execute_in_session, read_output
 from decklab_core.mcp_tools.titanx import OWNER_TOOLS as TITANX_OWNER_TOOLS, TitanXAccess, register_titanx_tools
 from decklab_core.mcp_tools.visual_cases import OWNER_TOOLS as VISUAL_CASE_OWNER_TOOLS
 from decklab_core.mcp_tools.visual_cases import VisualCaseAccess, register_visual_case_tools
@@ -77,7 +77,7 @@ SINGLE_BOARD_AGENT_TOOLS = DELEGATED_BOARD_TOOLS | frozenset({
 })
 IDENTIFIED_BOARD_TOOLS = frozenset({
     'get_board_usage_history', 'verify_adb_wiring', 'compare_boots', 'close_adb',
-    'execute_command', 'execute_adb_command',
+    'execute_command', 'execute_adb_command', 'execute_terminal_command',
     'list_desktop_sessions', 'open_desktop', 'capture_desktop', 'desktop_input', 'close_desktop',
     'list_team_test_cases', 'get_team_test_case', 'get_team_test_round', 'run_team_test_case',
     'list_images', 'list_downloaded_images', 'download_image',
@@ -670,6 +670,17 @@ class Adapter:
         client = self.client(token, device, connection_id, writing=True)
         with self.writing(client):
             return execute(client, command, timeout)
+
+    def execute_terminal_command(self, device, sid, connection_id, command, control_id='', timeout=30, token=None):
+        if terminal_channel(sid) not in ('adb', 'ssh') or not connection_id:
+            raise ClientError('Use an existing ADB or SSH shell and its current connection_id')
+        bounded(timeout, 1, 60, 'timeout')
+        caller = self._control_client(control_id)
+        client = self.client(token, device, connection_id, writing=True)
+        if not client.serial:
+            raise ClientError('A shared shell command requires an identified board')
+        with self.writing(client):
+            return execute_in_session(client, sid, command, timeout, **caller)
 
     def team_cases(self, device='', name='', page=1, case_id=None, connection_id='', token=None):
         if connection_id and not device:

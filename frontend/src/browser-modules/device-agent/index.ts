@@ -5,7 +5,8 @@ import {createDeviceAgentModelSettings} from './model-settings';
 
 export interface AgentBoard {key: string; serial?: string; connection_id?: string; label?: string; hostname?: string}
 
-export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | null) {
+export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | null,
+    reviewTerminal?: (sid: string, connectionId: string) => void) {
   type AgentSource = 'web' | 'diagnostics' | 'visual';
   interface AgentChat {
     id: string; board: string; title: string; target?: string; source: AgentSource; state: string; updated?: number;
@@ -200,12 +201,13 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     const hidden = panelAccess !== 'allowed' || panelMode === 'directory' || readonly;
     const loading = Boolean(active && !conversation && !pending.has(active));
     const working = running();
-    const {available, board_commands} = model.runtime;
+    const {available, board_commands, terminal_observe} = model.runtime;
     const target = available ? approval(board) : null;
     const desktop = Boolean(target && board?.serial);
     return {
       board, chat, readonly, hidden,
-      access:{version:composerVersion, target, desktop, commands:desktop && board_commands === true},
+      access:{version:composerVersion, target, desktop, terminal:desktop && terminal_observe === true,
+        commands:desktop && board_commands === true},
       disabled:readonly || wrongBoard, unavailable:hidden || loading || working || !available || wrongBoard,
       note:wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : '',
     };
@@ -267,16 +269,23 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     const frames = new Map(Object.entries(turn.recorded_frames || {}));
     for (const event of steps.values()) if (event.replay_frame && event.frame) frames.set(event.replay_frame, event.frame);
     const events = [...steps.values()];
+    function action(event: ReplayStep) {
+      if (frames.has(stepFrame(event))) return {
+        label:'看此步画面', description:'看此步画面 · ' + toolLabel(event.tool),
+        open:() => openReplay(active, turn, steps, frames, event),
+      };
+      const {sid, connection_id: connectionId} = event;
+      if (!reviewTerminal || !sid || !/^(adb|ssh)[0-9a-f]+$/.test(sid)
+          || !connectionId || connectionId !== selected()?.connection_id) return;
+      return {label:'查看共享终端', open:() => reviewTerminal(sid, connectionId)};
+    }
     return h('details', {className:'device-agent-trace', open:expanded.get(turn.id) ?? turn.state === 'running',
       onToggle: event => expanded.set(turn.id, (event.currentTarget as HTMLDetailsElement).open)},
     h('summary', null, steps.size + ' 个执行步骤'),
     h('div', {className:'device-agent-trace-block'},
       events.some(event => frames.has(stepFrame(event))) && h('button', {type:'button', className:'device-agent-replay-link',
         onClick:() => openReplay(active, turn, steps, frames)}, '查看回放'),
-      h('ol', null, h(TraceRows, {steps:events, turn, action: event => frames.has(stepFrame(event)) ? {
-        label:'看此步画面', description:'看此步画面 · ' + toolLabel(event.tool),
-        open:() => openReplay(active, turn, steps, frames, event),
-      } : undefined}))));
+      h('ol', null, h(TraceRows, {steps:events, turn, action}))));
   }
 
   function TurnAnswer({text}: {text: string}) {
@@ -342,7 +351,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
   function renderChat(force = false) {
     refreshComposer();
     const turns = chatTurns();
-    const signature = JSON.stringify([active, previous, conversation?.chat.source, turns]);
+    const signature = JSON.stringify([active, previous, conversation?.chat.source, selected()?.connection_id, turns]);
     if (!force && signature === lastDisplay) return;
     lastDisplay = signature;
     const stick = force || log.scrollHeight - log.scrollTop - log.clientHeight < 64;
@@ -606,7 +615,10 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
   }
 
   const deviceAgent = {
-    selectionChanged: refreshComposer,
+    selectionChanged() {
+      if (chatVisible() && (conversation || pending.has(active))) renderChat();
+      else refreshComposer();
+    },
     openArchive(id: string, live?: VisualRunScope) {
       if (panelAccess !== 'restricted') pendingArchive = {id, live};
       open(true);
@@ -645,7 +657,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
       connection_id:board?.connection_id || '', share_serial:granted && permissions.serial,
       desktop:allowCases && !model.runtime.board_commands ? 'none' : mode, allow_visual_cases:allowCases,
       allow_board_commands:granted && current.commands && permissions.commands,
-      share_terminal:model.runtime.terminal_observe === true && granted && current.desktop, stream_answer:true});
+      share_terminal:granted && current.terminal && permissions.terminal, stream_answer:true});
     return true;
   }
 

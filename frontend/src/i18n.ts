@@ -1333,6 +1333,8 @@
     '另一客户端已占用串口输入；输出仍可查看': 'Serial input reserved by another client; output remains visible',
     '串口': 'Serial', '填入命令输入框': 'Fill command input', '查看记录': 'View transcript', '实时查看': 'View live',
     '尚无终端会话记录': 'No terminal session history', '+ ADB 会话': '+ ADB shell',
+    '查看共享终端': 'Open shared terminal', '原终端当前不可用。': 'The original terminal is unavailable.',
+    '允许本轮旁观 ADB 和 SSH 终端': 'Allow observing ADB and SSH terminals for this turn',
     'ADB 记录 · ': 'ADB transcript · ', '打开独立的 USB ADB 终端': 'Open an independent USB ADB shell',
     '首次设置：按画面提示创建普通用户，完成后用新账号登录 Debian。': 'Initial setup: create your user in the wizard, then sign in to Debian.',
     '未找到可共享的 Bianbu Wayland 桌面。请核对板上的图形登录服务和 wayvnc。': 'No Bianbu Wayland desktop is available to share. Check the graphical login service and wayvnc on the board.',

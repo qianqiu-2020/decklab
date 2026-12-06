@@ -60,10 +60,20 @@ export function createSessionList(options: SessionListOptions) {
       sessions = data.sessions.concat(archives);
       if (!find(view.sid)) open('serial');
       else options.renderTabs();
+      return true;
     } catch {
       // Keep the current terminal and its tabs during a transient read failure.
     }
   }
 
-  return {reset, find, open, refresh, sessions: () => sessions, setSessions: (list: Session[]) => { sessions = list; }};
+  async function openObserved(sid: string, connectionId: string) {
+    const view = options.current();
+    const current = () => options.isCurrent(view) && options.connection(view.key) === connectionId
+      && view.connectionId === connectionId;
+    if (!current() || !await refresh() || !current() || !find(sid)?.alive) return false;
+    open(sid);
+    return true;
+  }
+
+  return {reset, find, open, openObserved, refresh, sessions: () => sessions, setSessions: (list: Session[]) => { sessions = list; }};
 }

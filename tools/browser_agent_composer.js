@@ -42,6 +42,13 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
         fixture.reportedConnection = device?.connection_id;
         return Response.json(reply);
       });
+      if (url.pathname === '/api/sessions' && url.searchParams.get('key') === fixture.board.key) {
+        const sessions = [{sid:'serial', kind:'serial', alive:true}];
+        if (url.searchParams.get('connection_id') === 'original-connection') sessions.push({
+          sid:'adb123', kind:'adb', alive:true, actor:'device-agent/fixture',
+          terminal_state:{controller:{actor:'device-agent/fixture'}, control_revision:1}});
+        return Promise.resolve(Response.json({key:fixture.board.key, sessions}));
+      }
       if (url.pathname === '/api/device-agent' && options?.method === 'POST') {
         const payload = JSON.parse(options.body), turn = {id:payload.request_id, started:Date.now(), state:'running',
           message:payload.message, answer:'**流式回复**', events:[{step:'run',phase:'tool-start',tool:'call_model'}]};
@@ -49,7 +56,8 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
         fixture.posts.push(payload); fixture.chats[payload.chat_id] = {chat, turns:[turn], previous:''};
         return new Promise(resolve => fixture.finish.push(() => {
           turn.state = 'completed'; turn.answer = '**回复结束**';
-          turn.events = [{step:'run',phase:'tool-end', tool:'call_model', ok:true, duration_ms:25}];
+          turn.events = [{step:'run',phase:'tool-end', tool:'run_board_command', ok:true,
+            sid:'adb123', channel:'adb', connection_id:payload.connection_id, exit_code:0, duration_ms:25}];
           resolve(Response.json({chat_id:payload.chat_id}));
         }));
       }
@@ -77,6 +85,7 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   await click('#device-agent-new');
   assert.equal(await evaluate(`document.querySelectorAll('${field}').length`), 1);
   assert.deepEqual(await context(), [[false,true],[false,true],[false,'interact'],[false,true]]);
+  assert.ok(await evaluate(`document.querySelector('${input('terminal')}').checked`));
 
   await draft('检查板卡');
   await until(() => evaluate(`!document.querySelector('${send}').disabled`), 'send enabled for a draft');
@@ -104,10 +113,18 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   await evaluate('composerFixture.finish[0]()');
   await until(() => evaluate(`!document.querySelector('${send}').disabled &&
     document.querySelector('${log}').textContent.includes('回复结束')`), 'draft survives last turn completion');
+  await evaluate(`document.querySelector('${log} details').open = true;
+    document.querySelector('${log} .device-agent-replay-link').click()`);
+  await until(() => evaluate(`document.querySelector('#d-tabs .on[data-kind="adb"]')?.textContent.includes('只读')`),
+    'assistant record opens the original terminal without taking control');
 
   // A refreshed connection must not inherit permissions from an earlier approval.
   await evaluate("composerFixture.board.connection_id = 'new-connection'");
   await until(() => evaluate('composerFixture.reportedConnection === "new-connection"'), 'collector reports the reattachment');
+  await evaluate('DeckLabDeviceAgent.selectionChanged()');
+  assert.ok(await evaluate(`!document.querySelector('${log} .device-agent-replay-link')`),
+    'a reattachment removes the link to the original terminal');
+  assert.equal(await evaluate(`document.querySelector('${input('terminal')}').checked`), false);
   await click(send);
   await until(() => evaluate('composerFixture.posts.length === 2'), 'send with a new connection ID');
   assert.deepEqual(await payload(1), ['new-connection','忙时准备下一条',false,false,'none',false,false,true]);
@@ -133,5 +150,5 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   assert.deepEqual(await payload(0), ['original-connection','旧执行器图形用例',true,false,'none',true,false,true]);
   await evaluate('composerFixture.finish[0]()');
   return {ime_and_keyboard:true, explicit_tool_permissions:true, stale_connection_grants_cleared:true,
-    streamed_turn_and_trace:true, legacy_executor:true, graphical_archive_read_only:true};
+    streamed_turn_and_trace:true, shared_terminal_review:true, legacy_executor:true, graphical_archive_read_only:true};
 };

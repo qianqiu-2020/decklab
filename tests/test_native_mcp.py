@@ -8,6 +8,7 @@ import hashlib
 from http.cookiejar import CookieJar
 import json
 import os
+import re
 import socket
 import ssl
 import sys
@@ -4900,6 +4901,40 @@ class InstalledGatewayTests(unittest.TestCase):
                             send.assert_not_called()
                             success('send_input', **target, sid=sid, control_id='a' * 32, data='owner input')
                             send.assert_called_once_with(session.fd, b'owner input')
+
+                        def answer(fd, frame):
+                            self.assertIs(fd, session.fd)
+                            self.assertIn(b'printf shared-review', frame)
+                            nonce = re.search(rb'[0-9a-f]{24}__', frame)[0].decode()
+                            session._append(f'\r\n__SD_AGENT_B_{nonce}\r\nshared-review\r\n__SD_AGENT_E_{nonce}:3\r\n')
+
+                        command = {**target, 'sid': sid, 'command': 'printf shared-review', 'timeout': 2}
+                        with mock.patch.object(session, '_send', side_effect=answer) as written:
+                            denied = success('execute_terminal_command', **command, control_id='b' * 32)
+                            self.assertEqual((denied['outcome'], denied['terminal_access']), ('not-issued', 'observe'))
+                            written.assert_not_called()
+                            receipt = success('execute_terminal_command', **command, control_id='a' * 32)
+                            self.assertEqual((receipt['sid'], receipt['outcome'], receipt['exit_code']),
+                                             (sid, 'observed', 3))
+                            self.assertEqual(receipt['stdout'], 'shared-review')
+                            status, visible = api_request(fixture.url, '/api/session', fixture.owner_token, query={
+                                **browser, 'sid': sid, 'off': receipt['start_off'], 'wait': 0})
+                            self.assertEqual(status, 200, visible)
+                            self.assertIn('shared-review', visible['data'])
+                            written.assert_called_once()
+
+                            request = mcp.Client.request
+                            def lose_input_reply(client, route, *args, **kwargs):
+                                reply = request(client, route, *args, **kwargs)
+                                if route == '/api/session-send':
+                                    raise mcp.ClientError('fixture lost the input response')
+                                return reply
+
+                            with mock.patch.object(mcp.Client, 'request', lose_input_reply):
+                                uncertain = success('execute_terminal_command', **command, control_id='a' * 32)
+                            self.assertEqual((uncertain['sid'], uncertain['outcome']), (sid, 'unknown'))
+                            self.assertEqual(uncertain['start_off'], receipt['off'])
+                            self.assertEqual(written.call_count, 2)
                     else:
                         peer = success('read_terminal', token=grant, **target)
                         self.assertEqual(peer['input_owner'], claimed['input_owner'])

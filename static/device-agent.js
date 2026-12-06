@@ -9,8 +9,8 @@
 
   // src/browser-modules/device-agent/composer.ts
   var { h, Fragment, Component, createRef } = window.preact;
-  function defaultPermissions({ target, desktop, commands }) {
-    return { serial: Boolean(target), commands, desktop: desktop ? "interact" : "none", cases: commands };
+  function defaultPermissions({ target, desktop, terminal, commands }) {
+    return { serial: Boolean(target), terminal, commands, desktop: desktop ? "interact" : "none", cases: commands };
   }
   var Composer = class extends Component {
     constructor() {
@@ -25,10 +25,12 @@
     }
     static getDerivedStateFromProps({ access }, state) {
       const previous = state.access;
-      return access.version !== previous.version || access.target !== previous.target || access.desktop !== previous.desktop || access.commands !== previous.commands ? { access, permissions: defaultPermissions(access) } : null;
+      if (access.version === previous.version && access.target === previous.target && access.desktop === previous.desktop && access.terminal === previous.terminal && access.commands === previous.commands) return null;
+      const permissions = state.text.trim() ? { serial: false, terminal: false, commands: false, desktop: "none", cases: false } : defaultPermissions(access);
+      return { access, permissions };
     }
     clear() {
-      this.setState({ text: "" });
+      this.setState({ text: "", permissions: defaultPermissions(this.props.access) });
     }
     focus() {
       if (!this.props.disabled) this.field.current?.focus();
@@ -97,6 +99,18 @@
               onChange: (event) => this.setPermission({ serial: event.currentTarget.checked })
             }),
             "允许本轮将所选设备的串口片段发给模型"
+          ),
+          h(
+            "label",
+            { className: "device-agent-share", hidden: !access.terminal },
+            h("input", {
+              id: "device-agent-terminal",
+              type: "checkbox",
+              checked: permissions.terminal,
+              disabled: !access.terminal,
+              onChange: (event) => this.setPermission({ terminal: event.currentTarget.checked })
+            }),
+            "允许本轮旁观 ADB 和 SSH 终端"
           ),
           h(
             "label",
@@ -727,7 +741,7 @@
   }
 
   // src/browser-modules/device-agent/index.ts
-  function mountDeviceAgent(browser2, selected) {
+  function mountDeviceAgent(browser2, selected, reviewTerminal) {
     const global = browser2;
     const { fetch } = global.DeckLabUI;
     const $ = global.DeckLabUI.byId;
@@ -864,7 +878,7 @@
       const hidden = panelAccess !== "allowed" || panelMode === "directory" || readonly;
       const loading = Boolean(active && !conversation && !pending.has(active));
       const working = running();
-      const { available, board_commands } = model.runtime;
+      const { available, board_commands, terminal_observe } = model.runtime;
       const target = available ? approval(board) : null;
       const desktop = Boolean(target && board?.serial);
       return {
@@ -872,7 +886,13 @@
         chat,
         readonly,
         hidden,
-        access: { version: composerVersion, target, desktop, commands: desktop && board_commands === true },
+        access: {
+          version: composerVersion,
+          target,
+          desktop,
+          terminal: desktop && terminal_observe === true,
+          commands: desktop && board_commands === true
+        },
         disabled: readonly || wrongBoard,
         unavailable: hidden || loading || working || !available || wrongBoard,
         note: wrongBoard ? "切到原设备继续，或新建会话" : working ? "设备助手正在处理" : ""
@@ -991,6 +1011,16 @@
       const frames = new Map(Object.entries(turn.recorded_frames || {}));
       for (const event of steps.values()) if (event.replay_frame && event.frame) frames.set(event.replay_frame, event.frame);
       const events = [...steps.values()];
+      function action(event) {
+        if (frames.has(stepFrame2(event))) return {
+          label: "看此步画面",
+          description: "看此步画面 · " + toolLabel2(event.tool),
+          open: () => openReplay(active, turn, steps, frames, event)
+        };
+        const { sid, connection_id: connectionId } = event;
+        if (!reviewTerminal || !sid || !/^(adb|ssh)[0-9a-f]+$/.test(sid) || !connectionId || connectionId !== selected()?.connection_id) return;
+        return { label: "查看共享终端", open: () => reviewTerminal(sid, connectionId) };
+      }
       return h2(
         "details",
         {
@@ -1007,11 +1037,7 @@
             className: "device-agent-replay-link",
             onClick: () => openReplay(active, turn, steps, frames)
           }, "查看回放"),
-          h2("ol", null, h2(TraceRows2, { steps: events, turn, action: (event) => frames.has(stepFrame2(event)) ? {
-            label: "看此步画面",
-            description: "看此步画面 · " + toolLabel2(event.tool),
-            open: () => openReplay(active, turn, steps, frames, event)
-          } : void 0 }))
+          h2("ol", null, h2(TraceRows2, { steps: events, turn, action }))
         )
       );
     }
@@ -1082,7 +1108,7 @@
     function renderChat(force = false) {
       refreshComposer();
       const turns = chatTurns();
-      const signature = JSON.stringify([active, previous, conversation?.chat.source, turns]);
+      const signature = JSON.stringify([active, previous, conversation?.chat.source, selected()?.connection_id, turns]);
       if (!force && signature === lastDisplay) return;
       lastDisplay = signature;
       const stick = force || log.scrollHeight - log.scrollTop - log.clientHeight < 64;
@@ -1372,7 +1398,10 @@
       if (available && !board_commands) void model.load(false);
     }
     const deviceAgent = {
-      selectionChanged: refreshComposer,
+      selectionChanged() {
+        if (chatVisible() && (conversation || pending.has(active))) renderChat();
+        else refreshComposer();
+      },
       openArchive(id, live) {
         if (panelAccess !== "restricted") pendingArchive = { id, live };
         open(true);
@@ -1419,7 +1448,7 @@
         desktop: allowCases && !model.runtime.board_commands ? "none" : mode,
         allow_visual_cases: allowCases,
         allow_board_commands: granted && current.commands && permissions.commands,
-        share_terminal: model.runtime.terminal_observe === true && granted && current.desktop,
+        share_terminal: granted && current.terminal && permissions.terminal,
         stream_answer: true
       });
       return true;

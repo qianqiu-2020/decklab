@@ -28,7 +28,7 @@ from .desktop_actions import DesktopInputUnconfirmed, submit_desktop_input
 from .hermes_component import docker_command, docker_runtime_state, image_inputs
 from .station_defaults import model_url
 from .terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess, TerminalHandoffUnconfirmed,
-                              terminal_channel)
+                              run_shared_command, terminal_channel)
 from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
 
 
@@ -637,8 +637,6 @@ class BoardTools:
         self.borrowed_inputs.clear()
 
     def run_shared_terminal(self, target, command, deadline, original_sid=''):
-        from decklabctl import frame_command, parse_frame
-
         query = {key: target[key] for key in ('key', 'serial', 'connection_id')}
         channel = 'ssh' if original_sid.startswith('ssh') else 'adb'
         result = {'channel': channel, 'outcome': 'not-issued'}
@@ -653,35 +651,13 @@ class BoardTools:
             sid = terminal['sid'] if terminal else self.command_request('/api/adb-connect', target, deadline)['sid']
             if not isinstance(sid, str) or not re.fullmatch(channel + r'[0-9a-f]+', sid):
                 raise ValueError('invalid session ID')
-            result['sid'] = sid
             query['sid'] = sid
-            head = self.command_request('/api/session', {**query, 'off': 2**63 - 1, 'wait': 0},
-                                        deadline, read=True)
-            off = head['off']
-            if not head.get('alive') or type(off) is not int or not 0 <= off < 2**63 - 1:
-                raise AgentError('终端已断开')
-            nonce = secrets.token_hex(12)
-            framed = frame_command(command, nonce)
-            result['outcome'] = 'unknown'
-            self.command_request('/api/session-send', {**target, 'sid': sid, 'data': framed}, deadline)
-            captured = bytearray()
-            while True:
-                packet = self.command_request('/api/session', {**query, 'off': off, 'wait': 0},
-                                              deadline, read=True)
-                data = base64.b64decode(packet['data_b64'], validate=True)
-                if packet['off'] != off + len(data):
-                    raise AgentError('命令输出有缺口，请查看原终端')
-                off = packet['off']
-                captured.extend(data)
-                if len(captured) > LIMIT:
-                    raise AgentError('命令输出超过读取上限，请查看原终端')
-                code, output = parse_frame(captured, nonce)
-                if code is not None:
-                    return {**result, 'outcome': 'observed', 'exit_code': code, 'stdout': output[:8192],
-                            'output_truncated': len(output) > 8192}
-                if not packet.get('alive'):
-                    raise AgentError('终端已断开，命令结果待核对')
-                time.sleep(.15)
+            return run_shared_command(sid, command, deadline,
+                lambda off: self.command_request('/api/session', {**query, 'off': off, 'wait': 0,
+                                                                 'window': 'page', 'max_bytes': 65536},
+                                                 deadline, read=True),
+                lambda data: self.command_request('/api/session-send', {**target, 'sid': sid, 'data': data}, deadline),
+                transport_errors=(AgentError, http.client.HTTPException))
         except AgentError as error:
             return {**result, 'error': str(error)}
         except (OSError, ValueError, http.client.HTTPException, KeyError):
@@ -1166,6 +1142,8 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
                                            'input', 'shortcut', 'channel', 'exit_code', 'sid', 'controller',
                                            'terminal_access', 'confirmation')
                      if k in answer}
+            if terminal_channel(trace.get('sid')) in ('adb', 'ssh'):
+                trace['connection_id'] = tools.connection_id
             if tool == 'run_board_command':
                 trace['attempts'] = [{key: attempt[key] for key in ('channel', 'outcome', 'id', 'sid') if key in attempt}
                                      for attempt in answer.get('attempts', [])]

@@ -1092,8 +1092,8 @@
 
   // src/browser-modules/device-agent/composer.ts
   var { h: h3, Fragment: Fragment2, Component, createRef } = window.preact;
-  function defaultPermissions({ target, desktop: desktop2, commands }) {
-    return { serial: Boolean(target), commands, desktop: desktop2 ? "interact" : "none", cases: commands };
+  function defaultPermissions({ target, desktop: desktop2, terminal, commands }) {
+    return { serial: Boolean(target), terminal, commands, desktop: desktop2 ? "interact" : "none", cases: commands };
   }
   var Composer = class extends Component {
     constructor() {
@@ -1108,10 +1108,12 @@
     }
     static getDerivedStateFromProps({ access }, state) {
       const previous = state.access;
-      return access.version !== previous.version || access.target !== previous.target || access.desktop !== previous.desktop || access.commands !== previous.commands ? { access, permissions: defaultPermissions(access) } : null;
+      if (access.version === previous.version && access.target === previous.target && access.desktop === previous.desktop && access.terminal === previous.terminal && access.commands === previous.commands) return null;
+      const permissions = state.text.trim() ? { serial: false, terminal: false, commands: false, desktop: "none", cases: false } : defaultPermissions(access);
+      return { access, permissions };
     }
     clear() {
-      this.setState({ text: "" });
+      this.setState({ text: "", permissions: defaultPermissions(this.props.access) });
     }
     focus() {
       if (!this.props.disabled) this.field.current?.focus();
@@ -1180,6 +1182,18 @@
               onChange: (event) => this.setPermission({ serial: event.currentTarget.checked })
             }),
             "允许本轮将所选设备的串口片段发给模型"
+          ),
+          h3(
+            "label",
+            { className: "device-agent-share", hidden: !access.terminal },
+            h3("input", {
+              id: "device-agent-terminal",
+              type: "checkbox",
+              checked: permissions.terminal,
+              disabled: !access.terminal,
+              onChange: (event) => this.setPermission({ terminal: event.currentTarget.checked })
+            }),
+            "允许本轮旁观 ADB 和 SSH 终端"
           ),
           h3(
             "label",
@@ -1810,7 +1824,7 @@
   }
 
   // src/browser-modules/device-agent/index.ts
-  function mountDeviceAgent(browser6, selected) {
+  function mountDeviceAgent(browser6, selected, reviewTerminal) {
     const global8 = browser6;
     const { fetch: fetch6 } = global8.DeckLabUI;
     const $7 = global8.DeckLabUI.byId;
@@ -1947,7 +1961,7 @@
       const hidden = panelAccess !== "allowed" || panelMode === "directory" || readonly;
       const loading = Boolean(active2 && !conversation && !pending.has(active2));
       const working = running();
-      const { available, board_commands } = model.runtime;
+      const { available, board_commands, terminal_observe } = model.runtime;
       const target = available ? approval(board) : null;
       const desktop2 = Boolean(target && board?.serial);
       return {
@@ -1955,7 +1969,13 @@
         chat,
         readonly,
         hidden,
-        access: { version: composerVersion, target, desktop: desktop2, commands: desktop2 && board_commands === true },
+        access: {
+          version: composerVersion,
+          target,
+          desktop: desktop2,
+          terminal: desktop2 && terminal_observe === true,
+          commands: desktop2 && board_commands === true
+        },
         disabled: readonly || wrongBoard,
         unavailable: hidden || loading || working || !available || wrongBoard,
         note: wrongBoard ? "切到原设备继续，或新建会话" : working ? "设备助手正在处理" : ""
@@ -2074,6 +2094,16 @@
       const frames = new Map(Object.entries(turn.recorded_frames || {}));
       for (const event of steps.values()) if (event.replay_frame && event.frame) frames.set(event.replay_frame, event.frame);
       const events = [...steps.values()];
+      function action(event) {
+        if (frames.has(stepFrame2(event))) return {
+          label: "看此步画面",
+          description: "看此步画面 · " + toolLabel2(event.tool),
+          open: () => openReplay(active2, turn, steps, frames, event)
+        };
+        const { sid, connection_id: connectionId } = event;
+        if (!reviewTerminal || !sid || !/^(adb|ssh)[0-9a-f]+$/.test(sid) || !connectionId || connectionId !== selected()?.connection_id) return;
+        return { label: "查看共享终端", open: () => reviewTerminal(sid, connectionId) };
+      }
       return h35(
         "details",
         {
@@ -2090,11 +2120,7 @@
             className: "device-agent-replay-link",
             onClick: () => openReplay(active2, turn, steps, frames)
           }, "查看回放"),
-          h35("ol", null, h35(TraceRows2, { steps: events, turn, action: (event) => frames.has(stepFrame2(event)) ? {
-            label: "看此步画面",
-            description: "看此步画面 · " + toolLabel2(event.tool),
-            open: () => openReplay(active2, turn, steps, frames, event)
-          } : void 0 }))
+          h35("ol", null, h35(TraceRows2, { steps: events, turn, action }))
         )
       );
     }
@@ -2165,7 +2191,7 @@
     function renderChat(force = false) {
       refreshComposer();
       const turns = chatTurns();
-      const signature = JSON.stringify([active2, previous, conversation?.chat.source, turns]);
+      const signature = JSON.stringify([active2, previous, conversation?.chat.source, selected()?.connection_id, turns]);
       if (!force && signature === lastDisplay) return;
       lastDisplay = signature;
       const stick = force || log.scrollHeight - log.scrollTop - log.clientHeight < 64;
@@ -2455,7 +2481,10 @@
       if (available && !board_commands) void model.load(false);
     }
     const deviceAgent = {
-      selectionChanged: refreshComposer,
+      selectionChanged() {
+        if (chatVisible() && (conversation || pending.has(active2))) renderChat();
+        else refreshComposer();
+      },
       openArchive(id, live) {
         if (panelAccess !== "restricted") pendingArchive = { id, live };
         open(true);
@@ -2502,7 +2531,7 @@
         desktop: allowCases && !model.runtime.board_commands ? "none" : mode,
         allow_visual_cases: allowCases,
         allow_board_commands: granted && current.commands && permissions.commands,
-        share_terminal: model.runtime.terminal_observe === true && granted && current.desktop,
+        share_terminal: granted && current.terminal && permissions.terminal,
         stream_answer: true
       });
       return true;
@@ -17268,10 +17297,18 @@
         sessions = data.sessions.concat(archives);
         if (!find(view.sid)) open("serial");
         else options.renderTabs();
+        return true;
       } catch {
       }
     }
-    return { reset, find, open, refresh, sessions: () => sessions, setSessions: (list) => {
+    async function openObserved(sid, connectionId) {
+      const view = options.current();
+      const current = () => options.isCurrent(view) && options.connection(view.key) === connectionId && view.connectionId === connectionId;
+      if (!current() || !await refresh() || !current() || !find(sid)?.alive) return false;
+      open(sid);
+      return true;
+    }
+    return { reset, find, open, openObserved, refresh, sessions: () => sessions, setSessions: (list) => {
       sessions = list;
     } };
   }
@@ -22217,7 +22254,14 @@
     });
     const selectedBoard = () => deviceDirectory2.find(deviceDirectory2.selected) || null;
     const sharing = mountSharing($7("agent-share-dialog"), selectedBoard);
-    const deviceAgent = browser6.document.getElementById("device-agent") ? mountDeviceAgent(browser6, selectedBoard) : void 0;
+    const deviceAgent = browser6.document.getElementById("device-agent") ? mountDeviceAgent(
+      browser6,
+      selectedBoard,
+      async (sid, connectionId) => {
+        if (await sessionList.openObserved(sid, connectionId)) desktop2.showTerminal();
+        else if (terminalView.current?.connectionId === connectionId) showTaskStatus(terminalView.current, "原终端当前不可用。");
+      }
+    ) : void 0;
     const archives = createArchives({
       byId: $7,
       formatBytes: fmt,

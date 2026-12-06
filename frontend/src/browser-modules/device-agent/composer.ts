@@ -2,10 +2,10 @@ const {h, Fragment, Component, createRef} = window.preact;
 
 export type DesktopPermission = 'none' | 'observe' | 'interact';
 export interface TurnPermissions {
-  serial: boolean; commands: boolean; desktop: DesktopPermission; cases: boolean;
+  serial: boolean; terminal: boolean; commands: boolean; desktop: DesktopPermission; cases: boolean;
 }
 export interface ComposerAccess {
-  version: number; target: string | null; desktop: boolean; commands: boolean;
+  version: number; target: string | null; desktop: boolean; terminal: boolean; commands: boolean;
 }
 interface ComposerProps {
   access: ComposerAccess; unavailable: boolean; disabled: boolean; note: string;
@@ -14,8 +14,8 @@ interface ComposerProps {
 }
 interface ComposerState {text: string; access: ComposerAccess; permissions: TurnPermissions}
 
-function defaultPermissions({target, desktop, commands}: ComposerAccess): TurnPermissions {
-  return {serial:Boolean(target), commands, desktop:desktop ? 'interact' : 'none', cases:commands};
+function defaultPermissions({target, desktop, terminal, commands}: ComposerAccess): TurnPermissions {
+  return {serial:Boolean(target), terminal, commands, desktop:desktop ? 'interact' : 'none', cases:commands};
 }
 
 export class Composer extends Component<ComposerProps & import('preact').ClassAttributes<Composer>, ComposerState> {
@@ -25,14 +25,21 @@ export class Composer extends Component<ComposerProps & import('preact').ClassAt
   private field = createRef<HTMLTextAreaElement>();
   private details = createRef<HTMLDetailsElement>();
 
-  static getDerivedStateFromProps({access}: ComposerProps, state: ComposerState) {
+  static getDerivedStateFromProps({access}: ComposerProps, state: ComposerState):
+      Pick<ComposerState, 'access' | 'permissions'> | null {
     const previous = state.access;
-    return access.version !== previous.version || access.target !== previous.target ||
-      access.desktop !== previous.desktop || access.commands !== previous.commands
-      ? {access, permissions:defaultPermissions(access)} : null;
+    if (access.version === previous.version && access.target === previous.target
+        && access.desktop === previous.desktop && access.terminal === previous.terminal
+        && access.commands === previous.commands) return null;
+    // A typed draft survives a refresh. Its earlier approval belongs to the
+    // observed attachment and must not be replaced with defaults for a new one.
+    const permissions = state.text.trim()
+      ? {serial:false, terminal:false, commands:false, desktop:'none' as const, cases:false}
+      : defaultPermissions(access);
+    return {access, permissions};
   }
 
-  clear() { this.setState({text:''}); }
+  clear() { this.setState({text:'', permissions:defaultPermissions(this.props.access)}); }
   focus() { if (!this.props.disabled) this.field.current?.focus(); }
 
   submit() {
@@ -70,6 +77,9 @@ export class Composer extends Component<ComposerProps & import('preact').ClassAt
         h('label', {className:'device-agent-share'},
           h('input', {id:'device-agent-serial', type:'checkbox', checked:permissions.serial, disabled:!access.target,
             onChange:(event) => this.setPermission({serial:event.currentTarget.checked})}), '允许本轮将所选设备的串口片段发给模型'),
+        h('label', {className:'device-agent-share', hidden:!access.terminal},
+          h('input', {id:'device-agent-terminal', type:'checkbox', checked:permissions.terminal, disabled:!access.terminal,
+            onChange:(event) => this.setPermission({terminal:event.currentTarget.checked})}), '允许本轮旁观 ADB 和 SSH 终端'),
         h('label', {className:'device-agent-desktop', htmlFor:'device-agent-desktop'}, '图形操作',
           h('select', {id:'device-agent-desktop', value:permissions.desktop, disabled:!access.desktop,
             onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
