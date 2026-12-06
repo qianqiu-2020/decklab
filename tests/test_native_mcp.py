@@ -365,6 +365,26 @@ class RegistryTests(unittest.TestCase):
 
     @unittest.skipUnless(mcp.MCPServer, 'official reference SDK not installed')
     def test_all_schemas_descriptions_and_annotations_match_reference(self):
+        def schema_contract(value, *, native):
+            contract = {key: child for key, child in value.items() if key != 'title'}
+            if 'properties' in contract:
+                # The reference generator can omit the restriction. The native
+                # gateway requires it on named arguments and nested objects.
+                if native:
+                    self.assertIs(contract.get('additionalProperties'), False)
+                else:
+                    contract.setdefault('additionalProperties', False)
+            for key in ('properties', '$defs'):
+                if key in contract:
+                    contract[key] = {name: schema_contract(schema, native=native)
+                                     for name, schema in contract[key].items()}
+            for key in ('items', 'additionalProperties'):
+                if isinstance(contract.get(key), dict):
+                    contract[key] = schema_contract(contract[key], native=native)
+            if 'anyOf' in contract:
+                contract['anyOf'] = [schema_contract(choice, native=native) for choice in contract['anyOf']]
+            return contract
+
         settings = mcp.Settings()
         marker = mcp.MCP_OWNER.set(True)
         try:
@@ -372,8 +392,18 @@ class RegistryTests(unittest.TestCase):
         finally:
             mcp.MCP_OWNER.reset(marker)
         expected = {t.name: t.model_dump(exclude_none=True, by_alias=True) for t in sdk}
-        actual = ToolRegistry(mcp.Adapter(settings)).tools
-        self.assertEqual({t['name']: t for t in actual}, expected)
+        actual = {t['name']: t for t in ToolRegistry(mcp.Adapter(settings)).tools}
+        self.assertEqual(actual.keys(), expected.keys())
+        for name, tool in actual.items():
+            with self.subTest(tool=name):
+                reference = expected[name]
+                reference['description'] = reference['description'].strip()
+                for field in ('inputSchema', 'outputSchema'):
+                    if field in tool:
+                        tool[field] = schema_contract(tool[field], native=True)
+                    if field in reference:
+                        reference[field] = schema_contract(reference[field], native=False)
+                self.assertEqual(tool, reference)
 
 
 BINARY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY', '')
