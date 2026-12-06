@@ -393,6 +393,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 `read_terminal` 默认用 `tail` 返回最新的最多 16 KiB。需要逐段追踪时，用 `mode=page`，从返回的 `off` 继续读取，并沿用原 `connection_id`。`page` 带 `data_b64`，可精确拼接原始字节。`head_off` 表示采集器当时已经读到的位置。
 
+串口输出同时返回公开的 `input_owner`。空闲时该字段为 `null`。旧版采集器缺少这项字段时，用 `list_terminal_sessions` 查看占用者。
+
 采集器在 `get_capabilities` 声明 `bounded_terminal_wait` 时，可设置 `wait_seconds=1` 到 `5`。先按原游标补齐已有输出，再从 `off` 等待新字节。等待期间换板、断开原连接或撤销授权，读取会失败。继续旁观时先核对原连接状态。
 
 从串口、ADB 或 SSH 的命令回执追踪串口时，把 `get_task` 的原任务编号交给 `read_command_serial`。首次调用可省略 `offset`。续读时用返回的 `off` 作为 `offset`，并沿用返回的 `connection_id`。读取范围会随串口后续输出增长。若返回 `gap` 或原连接已被替换，可用 `read_task_serial_log` 查询任务时段内已归档的输出。

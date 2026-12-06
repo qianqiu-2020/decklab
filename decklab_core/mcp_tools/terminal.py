@@ -89,8 +89,10 @@ def register_terminal_tools(server, adapter, Context, read_only, write, call, ow
         Tail returns the latest text and reports truncated_bytes. Page returns consecutive bytes
         as data_b64. Continue at off, using the original connection_id. Drain more=true immediately.
         Gap means the requested bytes have left the buffer. With a nonzero cursor, wait_seconds
-        (0–5) can wait for new bytes. Check get_capabilities for bounded_terminal_wait. Owners
-        can pass control_id to check input control.
+        (0–5) can wait for new bytes. Check get_capabilities for bounded_terminal_wait. Serial
+        output includes the public input_owner when the collector supports it, or null when
+        unowned. Older collectors can be queried with list_terminal_sessions. Owners can pass
+        control_id to check input control.
         """
         return call(ctx, adapter.read, device=device, sid=sid, offset=offset, limit=limit, control_id=control_id,
                     mode=mode, connection_id=connection_id, wait_seconds=wait_seconds)

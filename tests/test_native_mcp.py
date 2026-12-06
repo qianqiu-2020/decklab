@@ -469,9 +469,11 @@ class InstalledGatewayTests(unittest.TestCase):
                     'device': device.key, 'connection_id': connection, 'limit': 4, **arguments}})['result']
 
             _, web = api_request(fixture.url, '/api/session', fixture.token, query={
-                'key': device.key, 'connection_id': connection, 'off': 1, 'window': 'page', 'max_bytes': 4})
+                'key': device.key, 'connection_id': connection, 'off': 1, 'window': 'page', 'max_bytes': 4,
+                'include_owner': 1})
             first = read(mode='page', offset=1)['structuredContent']
             self.assertEqual(first, web)
+            self.assertIsNone(first['input_owner'])
             self.assertEqual((first['start_off'], first['off'], first['gap'], first['head_off']),
                              (10, 14, True, 10 + len(contents)))
             assembled, page = base64.b64decode(first['data_b64']), first
@@ -4669,6 +4671,9 @@ class InstalledGatewayTests(unittest.TestCase):
                             send.assert_not_called()
                             success('send_input', **target, sid=sid, control_id='a' * 32, data='owner input')
                             send.assert_called_once_with(session.fd, b'owner input')
+                    else:
+                        peer = success('read_terminal', token=grant, **target)
+                        self.assertEqual(peer['input_owner'], claimed['input_owner'])
 
                     stale = tool('manage_terminal_input', action='release', **handoff)
                     self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
@@ -4695,6 +4700,8 @@ class InstalledGatewayTests(unittest.TestCase):
                         self.assertEqual((status, resized['cols'], resized['rows']), (200, 108, 36))
                     else:
                         controller = returned['input_owner']
+                        page = success('read_terminal', token=grant, **target, mode='page')
+                        self.assertEqual(page['input_owner'], controller)
                     self.assertEqual(controller['client_id'], browser['client_id'])
 
                     collector_address = fixture.control.RequestHandlerClass.collector_socket

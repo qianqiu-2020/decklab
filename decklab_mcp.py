@@ -614,8 +614,11 @@ class Adapter:
         if not terminal_channel(sid) or mode not in ('tail', 'page'):
             raise ClientError('Use a listed terminal and either tail or page')
         client = self.client(token, device, connection_id)
+        caller = self._control_client(control_id)
+        if sid == 'serial':
+            caller['include_owner'] = 1
         result = read_output(client, sid, offset, limit, mode=mode, wait_seconds=wait_seconds,
-                             **self._control_client(control_id))
+                             **caller)
         if mode == 'tail':
             result.pop('data_b64', None)
         return result
