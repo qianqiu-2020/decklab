@@ -251,7 +251,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
 | `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
 | `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率 |
-| `get_activity` | 查询会话与操作记录 |
+| `get_activity` | 查询会话与操作记录。`session_kind=adb` 或 `ssh` 沿用网页的连接方式筛选 |
 | `close_ssh` | 关闭自己拥有的 SSH 会话 |
 | `list_desktop_sessions` / `open_desktop` / `close_desktop` | 查询并管理管理员绑定的远程桌面连接 |
 | `capture_desktop` | 直接返回 MCP 图片内容及设备、显示器、尺寸、缩放和采集时间 |
@@ -355,12 +355,12 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 未识别连接的写操作必须带上刚读取的 `connection_id`；连接变化后旧请求会失败，不能凭相同 USB 端口继续写入。
 设备范围授权按正式序列号固定；当前连接授权按连接代次固定，不会扩展到替换开发板。
 
-`read_terminal` 默认最多返回 16 KiB，下一次使用返回的 `off`。
+`read_terminal` 默认用 `tail` 返回最新的最多 16 KiB。需要逐段追踪时，用 `mode=page`，从返回的 `off` 继续读取，并沿用原 `connection_id`。`page` 带 `data_b64`，可精确拼接原始字节。`head_off` 表示采集器当时已经读到的位置。
 
 旁观已有会话时，先调用 `list_terminal_sessions`，再用其中的 `sid` 读取输出。确需输入时，主访问客户端为自己生成一个随机的 32 位小写十六进制字符串作为 `control_id`。接管时传当前 `connection_id`，并把 ADB 或 SSH 的 `terminal_state.control_revision` 填入 `observed`。串口使用 `serial_input_owner.id`，空闲时传空字符串。后续读、写、关闭及交还沿用同一个 `control_id`。交还使用接管后返回的版本或串口占用编号。接管应答丢失后，工具读回原会话并核对连接、控制者和版本。返回 `confirmation: observed` 时，使用回读到的版本或编号。若结果仍待核对，先重新读取会话状态。分享令牌沿用原授权范围，可以旁观该范围内的终端。
 
 如果主访问客户端用 `start_task` 新建 SSH 或 ADB 会话，可以在创建时传入 `control_id`、`connection_id` 和 `request_id`，随后直接以同一客户端身份操作原会话。`resize_terminal` 也使用这个身份。调整串口尺寸时请等待空闲的 Linux shell 提示符，并传入该次 `read_terminal` 返回的 `off` 作为 `observed_off`。如果返回 `skipped`，会话尺寸保持原值。
-`gap` 表示已丢失服务缓冲中的历史数据，`truncated_bytes` 表示本次输出超出工具上限，
+`gap` 表示原游标已经落在采集缓冲之外，`truncated_bytes` 表示 `tail` 为保留最新输出而略过的字节数，
 `start_off` 是实际返回数据的开始位置。`read_boot` 默认返回 32 KiB，`more=true` 时继续使用 `off`，
 同一次读取应始终使用相同 `boot_id`。文本按 UTF-8 解码；字节分页边界可能出现替代字符。
 

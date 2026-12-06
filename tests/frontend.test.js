@@ -3648,6 +3648,7 @@ test('earlier history pages and their archive replies cannot replace a later fil
   const oldPage = h.take('/api/activity');
   filter.value = 'adb'; filter.emit('change');
   const newPage = h.take('/api/activity');
+  assert.equal(oldPage.options.signal.aborted, true);
   newPage.resolve({sessions:[{sid:'adb2', title:'new selection', started:2, status:'closed'}]}); await drain();
   oldPage.resolve({sessions:[row]});
   oldFiles.resolve({files:[{name:'ssh-ssh-old-20260921.log'}]}); await drain();
@@ -3669,9 +3670,12 @@ test('same-connection history refresh preserves the day chooser, replacement har
   const h = await sshCredentialFixture();
   const row = {sid:'ssh-days',started:1,status:'closed'};
   h.take('/api/logs').resolve({files:[]});
-  h.take('/api/activity').resolve({sessions:[row]}); await drain();
+  const page = h.take('/api/activity');
+  assert.equal(new URL(page.url, 'https://example.test').searchParams.get('connection_id'), 'connection-A');
+  page.resolve({sessions:[row]}); await drain();
   h.get('d-activity').children[0].children.at(-1).click();
   const archive = h.take('/api/logs');
+  assert.equal(new URL(archive.url, 'https://example.test').searchParams.get('connection_id'), 'connection-A');
   for (const [index, connection] of ['connection-A', 'replacement-A'].entries()) {
     h.intervals.find(interval => interval.delay === 3000).fn();
     h.take('/api/devices').resolve({devices:sshBoards(connection)}); await drain();
@@ -5052,7 +5056,8 @@ test('device diagnostics read the selected connection and discard late responses
   h.take('/api/sessions', scoped).resolve({sessions:[{sid:'serial',kind:'serial'}]});
   h.get('b-device-diagnostics').click();
   h.take('/api/sessions', scoped).resolve({sessions: []});
-  h.take('/api/activity', scoped).resolve({capture_events:[{event:'serial-archive-write-failed', at:1700000000, connection_id:'connection-A', received:4}]});
+  h.take('/api/activity', r => scoped(r) && r.url.includes('capture=1')).resolve({capture_events:[
+    {event:'serial-archive-write-failed', at:1700000000, connection_id:'connection-A', received:4}]});
   await drain();
   assert.match(h.get('diagnostics-body').textContent, /COM5.*本次连接尚未收到数据.*归档写入失败/);
   h.get('diagnostics-refresh').click();
@@ -5072,12 +5077,13 @@ test('diagnostics copy the current report and remove it when scoped access fails
   h.take('/api/devices').resolve({devices:[{key:'A', label:'A', dev:'COM5', serial:'', alive:true, connection_id:'current'}]});
   await drain(); h.select('A');
   const scoped = r => new URL(r.url, 'http://example.test').searchParams.get('connection_id') === 'current';
+  const capture = r => scoped(r) && r.url.includes('capture=1');
   h.take('/api/sessions', scoped).resolve({sessions:[{sid:'serial',kind:'serial'}]});
   h.get('b-device-diagnostics').click();
   assert.equal(h.get('diagnostics-title').textContent, '设备诊断');
   assert.equal(h.get('diagnostics-copy').disabled, true);
   h.take('/api/sessions', scoped).resolve({sessions:[]});
-  h.take('/api/activity', scoped).resolve({});
+  h.take('/api/activity', capture).resolve({});
   await drain();
   const copy = h.get('diagnostics-copy');
   copy.click();
@@ -5085,7 +5091,7 @@ test('diagnostics copy the current report and remove it when scoped access fails
   h.get('diagnostics-refresh').click();
   assert.equal(copy.disabled, true);
   h.take('/api/sessions', scoped).resolve({error:'scope denied'}, 403);
-  h.take('/api/activity', scoped).resolve({});
+  h.take('/api/activity', capture).resolve({});
   await drain();
   assert.equal(h.get('diagnostics-copy'), copy);
   assert.equal(copy.disabled, true);
@@ -5128,7 +5134,7 @@ test('device diagnostics show ADB control and board execution outside serial inp
   h.take('/api/sessions', diagnostic).resolve({sessions:[{sid:'serial',kind:'serial'}]});
   h.get('b-device-diagnostics').click();
   h.take('/api/hardware', diagnostic).resolve({});
-  h.take('/api/activity', diagnostic).resolve({});
+  h.take('/api/activity', r => diagnostic(r) && r.url.includes('capture=1')).resolve({});
   h.take('/api/sessions', diagnostic).resolve({sessions:[{sid:'adb123456',kind:'adb',alive:true,
     terminal_state:{controller:{actor:'web',client_id:h.clientId}}}]});
   await drain();

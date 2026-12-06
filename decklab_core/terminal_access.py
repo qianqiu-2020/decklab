@@ -1,5 +1,7 @@
 """Shared station operations for observing and handing off terminal input."""
 
+import base64
+from dataclasses import dataclass
 import re
 
 
@@ -9,6 +11,28 @@ class InvalidTerminalHandoff(ValueError):
 
 class TerminalHandoffUnconfirmed(Exception):
     """The collector may have applied the handoff. Read the original session."""
+
+
+class InvalidTerminalOutput(ValueError):
+    """The output packet is invalid or belongs to another capture."""
+
+
+@dataclass(frozen=True)
+class TerminalWindow:
+    mode: str
+    limit: int
+
+    def capture(self, buffer, base, offset):
+        """Slice an existing buffer while its capture lock is held."""
+        head = base + len(buffer)
+        start = min(head, max(base, offset))
+        if self.mode == 'tail':
+            first, end = max(start, head - self.limit), head
+        else:
+            first, end = start, min(head, start + self.limit)
+        data = bytes(buffer[first - base:end - base])
+        return data, {'start_off': first, 'off': end, 'head_off': head,
+                      'gap': 0 < offset < base, 'truncated_bytes': first - start, 'more': end < head}
 
 
 def terminal_channel(sid):
@@ -28,6 +52,29 @@ class TerminalAccess:
 
     def sessions(self):
         return self.read('/api/sessions')
+
+    def output(self, key, sid, offset, limit, *, mode='tail', **caller):
+        packet = self.read('/api/session', sid=sid, off=offset, wait=0, window=mode, max_bytes=limit, **caller)
+        try:
+            if packet.get('key') != key or packet.get('sid') != sid:
+                raise ValueError
+            raw = base64.b64decode(packet['data_b64'], validate=True)
+            end = packet['off']
+            if type(end) is not int or end < max(offset, len(raw)):
+                raise ValueError
+            # An older collector returns an unbounded packet. Preserve its cursor
+            # semantics when upgrading the Web or Agent process independently.
+            if 'head_off' not in packet:
+                raw, fields = TerminalWindow(mode, limit).capture(raw, end - len(raw), offset)
+                packet.update(fields, data_b64=base64.b64encode(raw).decode('ascii'))
+            elif (type(packet['head_off']) is not int or end > packet['head_off']
+                  or type(packet['start_off']) is not int or packet['start_off'] != end - len(raw)
+                  or len(raw) > limit):
+                raise ValueError
+        except (KeyError, ValueError, TypeError) as error:
+            raise InvalidTerminalOutput('Terminal output is invalid or its capture cursor changed') from error
+        packet['data'] = raw.decode('utf-8', 'replace')
+        return packet
 
     def serial_owner(self):
         return self.read('/api/input-owner', scope='serial').get('input_owner')

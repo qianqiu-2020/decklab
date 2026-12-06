@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import importlib.util
 import json
 import io
@@ -442,12 +443,17 @@ class BoardToolsTests(unittest.TestCase):
                       'serial': 'fixture-serial', 'alive': True, 'label': 'Fixture', 'busy': False}
         self.tools = BoardTools(Mock(), 'board-fixture', 'generation-1', True)
 
+    def packet(self, sid, end, text, **fields):
+        raw = text.encode()
+        return dict(key=self.board['key'], sid=sid, off=end, head_off=end, start_off=end - len(raw),
+                    data_b64=base64.b64encode(raw).decode(), **fields)
+
     def test_returns_bounded_serial_from_the_authorized_attachment(self):
-        self.tools.fetch = Mock(side_effect=[{'devices': [self.board]}, {'off': 8192}, {'data': 'ready', 'off': 8192}])
+        self.tools.fetch = Mock(side_effect=[{'devices': [self.board]}, self.packet('serial', 8192, 'ready')])
         self.assertEqual(self.tools.call('read_serial'), {'output': 'ready', 'off': 8192})
-        params = {'key': 'board-fixture', 'connection_id': 'generation-1', 'serial': 'fixture-serial', 'wait': '0'}
-        self.tools.fetch.assert_has_calls([call('/api/devices'), call('/api/serial', {**params, 'off': 2 ** 63 - 1}),
-                                          call('/api/serial', {**params, 'off': 4096, 'max_bytes': 4096})])
+        self.assertEqual(self.tools.fetch.call_args_list, [call('/api/devices'), call('/api/session', {
+            'key': 'board-fixture', 'connection_id': 'generation-1', 'serial': 'fixture-serial',
+            'sid': 'serial', 'off': 0, 'wait': 0, 'window': 'tail', 'max_bytes': 4096})])
 
     def test_refuses_a_new_connection_or_unshared_serial(self):
         for share_serial, generation in [(True, 'generation-2'), (False, 'generation-1')]:
@@ -573,13 +579,14 @@ class BoardToolsTests(unittest.TestCase):
         self.tools.terminal_serial = self.board['serial']
         self.tools.command_request = Mock()
         self.tools.fetch = Mock(side_effect=[
-            {'sessions': [{'kind':'adb', 'alive':True, 'sid':'adba1'}]}, {'off':20},
-            {'data':'human output', 'terminal_state': {'controller':{'actor':'web','client_id':'page'}}}])
+            {'sessions': [{'kind':'adb', 'alive':True, 'sid':'adba1'}]},
+            self.packet('adba1', 20, 'human output', terminal_state={'controller':{'actor':'web','client_id':'page'}})])
         result = self.tools.call('read_shared_terminal', {'channel':'adb'})
         self.assertEqual((result['sid'], result['output'], result['controller']['actor']),
                          ('adba1', 'human output', 'web'))
         self.assertEqual(result['terminal_access'], 'observe')
         self.assertEqual(self.tools.fetch.call_args.args[1]['serial'], self.board['serial'])
+        self.assertEqual(self.tools.fetch.call_count, 2)
         self.tools.command_request.assert_not_called()
 
     def test_late_adb_takeover_blocks_an_explicit_ssh_command(self):
@@ -606,10 +613,10 @@ class BoardToolsTests(unittest.TestCase):
         self.tools.command_request = Mock(return_value={'sessions': [
             {**row, 'terminal_state':{'controller':human_controller}}]})
         self.tools.fetch = Mock(side_effect=[{'devices':[self.board]},
-            {'sessions':[row]}, {'off':20}, {'alive':True, 'data':'human output',
-                'terminal_state':{'controller':human_controller}},
-            {'sessions':[row]}, {'off':25}, {'alive':True, 'data':'human output',
-                'terminal_state':{'controller':agent_controller}}])
+            {'sessions':[row]}, self.packet('adba1', 20, 'human output', alive=True,
+                                           terminal_state={'controller':human_controller}),
+            {'sessions':[row]}, self.packet('adba1', 25, 'human output', alive=True,
+                                           terminal_state={'controller':agent_controller})])
         with patch('decklab_core.device_agent.TERMINAL_HANDOFF_WAIT', 0):
             result = self.tools.run_board_command({'command':'uname -a'})
         self.assertEqual((result['outcome'], result['terminal_access']), ('not-issued', 'observe'))
@@ -672,8 +679,8 @@ class BoardToolsTests(unittest.TestCase):
         self.tools.share_serial = True
         owner = {'input_owner':{'actor':'web','client_id':'page-abcdef'}}
         self.tools.fetch = Mock(side_effect=[{'devices':[self.board]},
-            owner, {'sessions':[{'sid':'serial','kind':'serial','alive':True}]}, owner,
-            {'off':20}, {'alive':True, 'data':'human serial output'}])
+            owner, {'sessions':[{'sid':'serial','kind':'serial','alive':True}]},
+            self.packet('serial', 20, 'human serial output', alive=True, **owner)])
         self.tools.command_request = Mock(side_effect=[{'sessions':[]}, AgentError('occupied', 423)])
         result = self.tools.run_board_command({'command':'uname -a', 'channel':'serial'})
         self.assertEqual((result['sid'],result['terminal_access'],result['controller']['client']),

@@ -288,7 +288,7 @@ class SessionBase:
                 self._thread.join(timeout=self.join_timeout)
             self._finish()
 
-    def read(self, off, wait=15.0):
+    def read(self, off, wait=15.0, *, window=None):
         if off <= 0:
             wait = 0
         deadline = time.monotonic() + wait
@@ -297,6 +297,9 @@ class SessionBase:
             while (not self.closed and self.fd is not None and off >= self.base + len(self.buf)
                    and time.monotonic() < deadline):
                 self.cv.wait(1.0)
+            if window is not None:
+                data, offsets = window.capture(self.buf, self.base, off)
+                return offsets, data, self.fd is not None and not self.closed
             start = max(off - self.base, 0) if off > self.base else 0
             return self.base + len(self.buf), bytes(self.buf[start:]), self.fd is not None and not self.closed
 

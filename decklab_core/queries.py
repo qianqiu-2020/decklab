@@ -15,6 +15,7 @@ from .log_archive import read_complete_preview, read_epoch, read_line_context, r
 from .serial_log import SERIAL_ARCHIVE
 from .boot_compare import MAX_BOOT_BYTES, compare_boots
 from .terminal_backend import terminal_payload
+from .terminal_access import TerminalWindow
 from .native_terminal_journal import terminal_journal
 from .tasks import RegistryUnavailable
 
@@ -54,9 +55,12 @@ class SessionQueries:
         try:
             offset = int(params.get('off', '0') or 0)
             revision = int(params.get('terminal_rev', '0'))
-            limit = int(params['max_bytes']) if action == 'serial' and 'max_bytes' in params else None
+            mode = params.get('window', '')
+            limit = int(params['max_bytes']) if 'max_bytes' in params and (action == 'serial' or mode) else None
             if (offset < 0 or revision < 0 or
                     limit is not None and (not 1 <= limit <= 65536 or params.get('screen') == '1')):
+                raise ValueError
+            if mode and (action != 'session' or mode not in ('tail', 'page') or limit is None):
                 raise ValueError
         except ValueError:
             return response(400, {'error': 'bad offset'})
@@ -64,18 +68,24 @@ class SessionQueries:
         stream = device if sid == 'serial' else device.get_session(sid)
         if not stream:
             return response(404, {'error': 'no such session'})
-        if params.get('wait') == '0':
+        window_fields = {}
+        if mode:
+            window_fields, data, alive = stream.read(offset, wait=0, window=TerminalWindow(mode, limit))
+            offset = window_fields['off']
+        elif params.get('wait') == '0':
             offset, data, alive = stream.read(offset, wait=0)
         else:
             offset, data, alive = stream.read(offset, wait=1) if params.get('screen') == '1' else stream.read(offset)
-        more = limit is not None and len(data) > limit
+        more = not mode and limit is not None and len(data) > limit
         if more:
             offset -= len(data) - limit
             data = data[:limit]
         result = {'off': offset, 'alive': alive,
                   'data_b64': base64.b64encode(data).decode('ascii'),
                   'data': data.decode('utf-8', 'replace')}
-        if limit is not None:
+        if mode:
+            result.update(window_fields)
+        elif limit is not None:
             result['more'] = more
         if sid == 'serial':
             result['dev'] = device.dev

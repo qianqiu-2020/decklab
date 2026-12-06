@@ -593,7 +593,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             params['actor'] = self.headers.get('X-DeckLab-Actor') or 'web'
             result = SessionQueries().execute(route.removeprefix('/api/'), params, device)
             if (route == '/api/session' and params.get('sid', 'serial') == 'serial'
-                    and params.get('screen') == '1' and result.status == 200 and self._read_current()):
+                    and (params.get('screen') == '1' or params.get('include_owner') == '1')
+                    and result.status == 200 and self._read_current()):
                 result.payload['input_owner'] = transactions_for(device).ownership()
             return self._json(result.status, result.payload)
 

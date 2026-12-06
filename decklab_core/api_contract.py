@@ -65,6 +65,7 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
         },
         'features': {
             'serial': True, 'ssh': True, 'sse_offsets': True, 'shared_terminal': True,
+            'bounded_terminal_output': True,
             'boot_archives': True, 'boot_compare': True,
             'custom_probe_commands': True, 'unidentified_terminal_access': True,
             'operation_status': True, 'operation_cancel': True, 'durable_tasks': True,

@@ -740,7 +740,7 @@ class Device:
 
         threading.Thread(target=identify_once, daemon=True).start()
 
-    def read(self, off, wait=15.0):
+    def read(self, off, wait=15.0, *, window=None):
         if not self.history_loaded:
             with self.log_lock:
                 if not self.history_loaded:
@@ -754,6 +754,9 @@ class Device:
             while (self.fd is not None and off >= self.base + len(self.buf)
                    and time.monotonic() < deadline):
                 self.cv.wait(1.0)
+            if window is not None:
+                data, offsets = window.capture(self.buf, self.base, off)
+                return offsets, data, self.fd is not None
             start = max(off - self.base, 0) if off > self.base else 0
             return self.base + len(self.buf), bytes(self.buf[start:]), self.fd is not None
 

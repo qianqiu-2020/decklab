@@ -159,14 +159,16 @@ const deckLabTerminalActivity = (function (browser: Window) {
     let total = {sessions:0, events:0};
     let content: ActivityContent;
     let filter: ActivityFilter = '';
-    let sequence = 0, selection = 0, pending = false;
+    let selection = 0, pending = false;
+    let reading: AbortController | undefined;
     function draw() {
       for (const panel of names) render(h(HistoryPanel, {panel, content, filter, page:shown[panel],
         total:total[panel], pending, setFilter, move}), panels[panel]);
     }
     function reset() {
       selection++;
-      sequence++;
+      reading?.abort();
+      reading = undefined;
       pending = false;
       page.sessions = page.events = 0;
       shown = {...page};
@@ -188,21 +190,25 @@ const deckLabTerminalActivity = (function (browser: Window) {
     async function load() {
       const view = options.current();
       if (!view || !options.isCurrent(view)) return;
-      const request = ++sequence;
+      reading?.abort();
+      const request = reading = new AbortController();
       const {key, serial, connectionId} = view;
       const attachment = options.connection(view), selected = selection;
       const current = () => selected === selection && options.isCurrent(view) && view.key === key
         && view.serial === serial && view.connectionId === connectionId && options.connection(view) === attachment;
-      const scope = '?key=' + encodeURIComponent(key) + '&serial=' + encodeURIComponent(serial || '');
+      const query = new URLSearchParams({key, serial:serial || ''});
+      const expected = attachment || connectionId;
+      if (expected) query.set('connection_id', expected);
+      const scope = '?' + query;
       pending = true;
       draw();
       try {
         const response = await fetch('/api/activity' + scope + (filter ? '&session_kind=' + filter : '')
           + '&session_offset=' + page.sessions * activityPageSize + '&event_offset=' + page.events * activityPageSize
-          + '&limit=' + activityPageSize);
+          + '&limit=' + activityPageSize, {signal:request.signal});
         const data: {sessions?: SessionActivity[]; events?: DeviceEvent[]; session_total?: number;
           event_total?: number; error?: string} = await response.json();
-        if (request !== sequence || !current()) return;
+        if (reading !== request || !current()) return;
         if (!Array.isArray(data.sessions) || (data.events != null && !Array.isArray(data.events))) {
           throw new Error(data.error || '返回数据不完整');
         }
@@ -221,11 +227,15 @@ const deckLabTerminalActivity = (function (browser: Window) {
           fail:error => { showTerminalStatus('读取归档失败：' + errorMessage(error)); }
         }};
       } catch (error) {
-        if (request !== sequence || !current()) return;
+        if (reading !== request || !current()) return;
         content = '读取记录失败：' + errorMessage(error);
+      } finally {
+        if (reading === request) {
+          reading = undefined;
+          pending = false;
+          if (current()) draw();
+        }
       }
-      pending = false;
-      draw();
     }
     // Keep the server-rendered panel elements, their tab roles and IDs on older HTML.
     for (const panel of names) panels[panel].textContent = '';

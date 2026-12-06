@@ -240,7 +240,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/capabilities` | Protocol version/features; no board commands |
 | GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection |
 | GET `/api/board-usage-history?key=…&serial=…&range=week` | Read retained resource samples for one known board, including offline boards. Range is `hour` (default), `day` or `week`. Returns Unix-second `start` and `end` bounds and `usage.trend` if data exists. Requires board-level access. |
-| GET `/api/sessions` | `key`, `serial`; serial plus SSH sessions |
+| GET `/api/sessions` | `key`, `serial`; serial, ADB and SSH sessions |
 | GET `/api/session` | `key`, `serial`, `sid` (default `serial`), `off` byte cursor; snapshot or long poll. Pass the device's current `connection_id` to restrict reads to that attachment. |
 | GET `/api/serial` | Serial-only cursor read, same byte semantics |
 | GET `/api/session-events` | Same session and attachment selection. SSE resumes from `Last-Event-ID` or `off`. Keep the original `connection_id` to prevent a resumed read from switching to a new attachment. Active terminal streams have a separate limit from short requests. At the stream limit, the server returns HTTP 503 with `terminal-stream-limit`. The Web client polls the same session and retries the stream. |
@@ -248,6 +248,17 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
 | GET `/api/diagnostics` | Sanitized platform diagnostic summary; unavailable to single-board grants |
+
+`GET /api/session` also supports `window=page` or `window=tail` with `max_bytes`
+between 1 and 65536. These reads return immediately from the current attachment.
+`page` returns consecutive bytes from `off`. Continue with the returned `off`
+while `more` is true. `tail` returns the most recent bytes at or after that
+cursor and reports omitted bytes as `truncated_bytes`. `start_off` identifies
+the first returned byte, `head_off` is the capture head, and `gap` indicates
+that the requested nonzero cursor fell behind the retained buffer. Decode
+`data_b64` for exact bytes, including across UTF-8 boundaries. Window reads use
+the raw stream and cannot be combined with `screen=1`. A serial read with
+`include_owner=1` also returns the current `input_owner`.
 
 `/api/control-slots` lists saved controller IDs with their `origin`, `name`,
 `area` and `credential_saved`. A `discover` request with `origin` and a

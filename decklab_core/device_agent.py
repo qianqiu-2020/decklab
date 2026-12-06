@@ -27,7 +27,7 @@ from .agent_tool_catalog import DESKTOP_INPUTS, tool_catalog
 from .desktop_actions import DesktopInputUnconfirmed, submit_desktop_input
 from .hermes_component import docker_command, docker_runtime_state, image_inputs
 from .station_defaults import model_url
-from .terminal_access import (InvalidTerminalHandoff, TerminalAccess, TerminalHandoffUnconfirmed,
+from .terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess, TerminalHandoffUnconfirmed,
                               terminal_channel)
 
 
@@ -527,19 +527,21 @@ class BoardTools:
                                   'controller': self.terminal_controller(row)} for row in sessions]}
         row = sessions[0]
         serial = row['kind'] == 'serial'
-        owner = (terminal.serial_owner() or {}) if serial else {}
-        query.update(sid=row['sid'], wait=0)
-        head = self.fetch('/api/session', {**query, 'off': 2**63 - 1}).get('off')
-        if type(head) is not int or not 0 <= head < 2**63 - 1:
+        observe = {'include_owner': 1} if serial else {}
+        try:
+            tail = terminal.output(self.key, row['sid'], 0, 4096, **observe)
+        except InvalidTerminalOutput:
             return {'error': '无法确认原终端的输出位置'}
-        tail = self.fetch('/api/session', {**query, 'off': max(0, head - 4096)})
+        owner = {}
+        if serial:
+            owner = (tail['input_owner'] if 'input_owner' in tail else terminal.serial_owner()) or {}
         controller = self.controller_summary(owner) if serial else self.terminal_controller(tail)
         available = (owner.get('scope') != 'board' and controller['actor'] in ('', self.command_actor)
                      if serial else controller['actor'] == self.command_actor)
         can_write = available and self.command_serial == self.terminal_serial and tail.get('alive') is True
         return {'sid': row['sid'], 'channel': row['kind'], 'controller': controller,
                 'terminal_access': 'write' if can_write else 'observe',
-                'output': tail.get('data', '')[-4096:]}
+                'output': tail['data']}
 
     def observe_input_conflict(self, sid, channel, conflict):
         result = {**conflict, 'sid': sid, 'channel': channel, 'outcome': 'not-issued', 'terminal_access': 'observe'}
@@ -825,13 +827,13 @@ class BoardTools:
         board = self.selected_board(devices)
         if board is None:
             return {'error': '选中设备的连接已变化，请重新选择设备'}
-        params = {'key': self.key, 'connection_id': self.connection_id, 'serial': board.get('serial') or '', 'wait': '0'}
-        # Get the current cursor without sending the terminal buffer to the model.
-        head = self.fetch('/api/serial', {**params, 'off': 2 ** 63 - 1}).get('off')
-        if type(head) is not int or not 0 <= head < 2 ** 63 - 1:
-            raise AgentError('无法确定串口日志的当前位置')
-        tail = self.fetch('/api/serial', {**params, 'off': max(0, head - 4096), 'max_bytes': 4096})
-        return {'output': tail.get('data', '')[-4096:], 'off': tail.get('off')}
+        params = {'key': self.key, 'connection_id': self.connection_id, 'serial': board.get('serial') or ''}
+        terminal = TerminalAccess(lambda route, **fields: self.fetch(route, {**params, **fields}))
+        try:
+            tail = terminal.output(self.key, 'serial', 0, 4096)
+        except InvalidTerminalOutput as error:
+            raise AgentError('无法确定串口日志的当前位置') from error
+        return {'output': tail['data'], 'off': tail['off']}
 
 
 class DesktopTurn:

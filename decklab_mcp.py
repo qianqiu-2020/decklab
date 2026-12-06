@@ -25,7 +25,8 @@ from decklab_core.api_contract import BOARD_POWER_ACTIONS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
 from decklab_core.mcp_tools import bounded
 from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
-from decklab_core.terminal_access import InvalidTerminalHandoff, TerminalAccess, TerminalHandoffUnconfirmed
+from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
+                                          TerminalHandoffUnconfirmed, terminal_channel)
 
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
@@ -603,16 +604,19 @@ class Adapter:
             raise ClientError('Terminal handoff outcome unknown; inspect list_terminal_sessions before acting',
                               code='terminal-control-unconfirmed') from error
 
-    def read(self, device, sid='serial', offset=0, limit=16384, token=None, control_id=''):
+    def read(self, device, sid='serial', offset=0, limit=16384, token=None, control_id='', *, mode='tail', connection_id=''):
         bounded(offset, 0, 2 ** 63 - 1, 'offset')
         bounded(limit, 1, 65536, 'limit')
-        client = self.client(token, device)
-        result, data = client.read(sid, offset, **self._control_client(control_id))
-        dropped = max(0, len(data) - limit)
-        data = data[dropped:]
-        result.pop('data_b64', None)
-        result.update(data=data.decode('utf-8', 'replace'), start_off=result['off'] - len(data),
-                      truncated_bytes=dropped)
+        if not terminal_channel(sid) or mode not in ('tail', 'page'):
+            raise ClientError('Use a listed terminal and either tail or page')
+        client = self.client(token, device, connection_id)
+        terminal = TerminalAccess(client.get)
+        try:
+            result = terminal.output(client.key, sid, offset, limit, mode=mode, **self._control_client(control_id))
+        except InvalidTerminalOutput as error:
+            raise ClientError(str(error), code='terminal-output-invalid') from error
+        if mode == 'tail':
+            result.pop('data_b64', None)
         return result
 
     def send(self, device, data, sid='serial', enter=False, connection_id='', token=None, control_id=''):
@@ -1513,12 +1517,13 @@ class Adapter:
                                           payload={'action': action, 'revision': revision,
                                                    'configuration': configuration})
 
-    def activity(self, device, session_offset=0, event_offset=0, limit=20, token=None):
+    def activity(self, device, session_offset=0, event_offset=0, limit=20, token=None, *, session_kind='', connection_id=''):
         bounded(session_offset, 0, 2 ** 31 - 1, 'session_offset')
         bounded(event_offset, 0, 2 ** 31 - 1, 'event_offset')
         bounded(limit, 1, 50, 'limit')
-        return self.client(token, device).get('/api/activity', session_offset=session_offset,
-                                               event_offset=event_offset, limit=limit)
+        filters = {'session_kind': session_kind} if session_kind else {}
+        return self.client(token, device, connection_id).get('/api/activity', session_offset=session_offset,
+                                                              event_offset=event_offset, limit=limit, **filters)
 
     def session_close(self, device, sid, connection_id='', token=None, control_id=''):
         if not re.fullmatch(r'(?:adb|ssh)[0-9a-f]+', sid):
@@ -1845,9 +1850,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_terminal(device: str, ctx: Context, sid: str = 'serial', offset: int = 0,
-                      limit: int = 16384, control_id: str = '') -> dict[str, Any]:
-        """Read captured terminal bytes without probing or sending input. Reuse returned off; inspect gap/truncated_bytes. The station owner may pass its control_id to check if it can write to a shared shell."""
-        return call(ctx, adapter.read, device=device, sid=sid, offset=offset, limit=limit, control_id=control_id)
+                      limit: int = 16384, control_id: str = '', mode: Literal['tail', 'page'] = 'tail',
+                      connection_id: str = '') -> dict[str, Any]:
+        """Read captured terminal output without sending input. Tail returns the latest bytes since offset and reports skipped bytes as truncated_bytes. Page returns the next consecutive bytes, including lossless data_b64. Continue from off while more is true; gap means the requested bytes already left the capture buffer. Pass the original connection_id on every read to prevent crossing attachments. Owners may pass control_id to check shared input control."""
+        return call(ctx, adapter.read, device=device, sid=sid, offset=offset, limit=limit, control_id=control_id,
+                    mode=mode, connection_id=connection_id)
 
     @server.tool(annotations=write, structured_output=True)
     def resize_terminal(device: str, sid: str, connection_id: str, cols: int, rows: int, ctx: Context,
@@ -2038,10 +2045,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_activity(device: str, ctx: Context, session_offset: int = 0, event_offset: int = 0,
-                     limit: int = 20) -> dict[str, Any]:
-        """Read persisted sessions and operation events with independent cursors."""
+                     limit: int = 20, session_kind: Literal['', 'adb', 'ssh'] = '',
+                     connection_id: str = '') -> dict[str, Any]:
+        """Read persisted sessions and operation events with independent cursors. Use session_kind to filter sessions to ADB or SSH, as in Web history. Supply the original connection_id to restrict the lookup to that attachment."""
         return call(ctx, adapter.activity, device=device, session_offset=session_offset,
-                    event_offset=event_offset, limit=limit)
+                    event_offset=event_offset, limit=limit, session_kind=session_kind, connection_id=connection_id)
 
     @server.tool(annotations=write, structured_output=True)
     def close_ssh(device: str, sid: str, ctx: Context, connection_id: str = '',

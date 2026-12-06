@@ -297,6 +297,41 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
+    def test_terminal_pages_preserve_bytes_and_reject_a_replaced_attachment(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            contents = '控制台'.encode() + b'\xff\x00\x1b[0m'
+            with device.cv:
+                device.history_loaded = True
+                device.base = 10
+                device.buf[:] = contents
+            connection = device.connection_id
+
+            def read(**arguments):
+                return rpc(fixture.token, 'tools/call', {'name': 'read_terminal', 'arguments': {
+                    'device': device.key, 'connection_id': connection, 'limit': 4, **arguments}})['result']
+
+            _, web = api_request(fixture.url, '/api/session', fixture.token, query={
+                'key': device.key, 'connection_id': connection, 'off': 1, 'window': 'page', 'max_bytes': 4})
+            first = read(mode='page', offset=1)['structuredContent']
+            self.assertEqual(first, web)
+            self.assertEqual((first['start_off'], first['off'], first['gap'], first['head_off']),
+                             (10, 14, True, 10 + len(contents)))
+            assembled, page = base64.b64decode(first['data_b64']), first
+            while page['more']:
+                previous = page['off']
+                page = read(mode='page', offset=previous)['structuredContent']
+                self.assertEqual((page['start_off'], page['gap']), (previous, False))
+                self.assertGreater(page['off'], previous)
+                assembled += base64.b64decode(page['data_b64'])
+            self.assertEqual(assembled, contents)
+            tail = read()['structuredContent']
+            self.assertEqual(tail['data'].encode(), contents[-4:])
+            self.assertEqual(tail['truncated_bytes'], len(contents) - 4)
+            self.assertNotIn('data_b64', tail)
+            self.assertTrue(read(connection_id='previous-attachment')['isError'])
+            fixture.send.assert_not_called()
+
     def test_flash_history_tool_filters_the_same_records_as_web(self):
         from test_flash_discovery_integration import automatic_flashing
 
@@ -2837,6 +2872,15 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('structuredContent', reply.get('result', {}), reply)
                 return reply['result']['structuredContent']
 
+            for saved in ('adb99', 'ssh99'):
+                fixture.manager.store.open_session(saved, device.serial, 'web', 'Previous session', '')
+            status, history = api_request(fixture.url, '/api/activity', fixture.owner_token, query={
+                'key': device.key, 'serial': device.serial, 'connection_id': device.connection_id,
+                'session_kind': 'adb', 'limit': 20})
+            self.assertEqual(status, 200, history)
+            self.assertEqual([session['sid'] for session in history['sessions']], ['adb99'])
+            self.assertEqual(success('get_activity', **target, session_kind='adb'), history)
+
             for sid, session_type in (('adb123', ADBShell), ('ssh123', TestShell), ('serial', None)):
                 with self.subTest(channel=sid):
                     if session_type:
@@ -2884,6 +2928,11 @@ class InstalledGatewayTests(unittest.TestCase):
                         self.assertIn('shared shell output', peer['data'])
                         self.assertFalse(peer['terminal_writable'])
                         self.assertTrue(success('read_terminal', **read, control_id='a' * 32)['terminal_writable'])
+                        page = success('read_terminal', **read, connection_id=device.connection_id,
+                                       control_id='b' * 32, mode='page', limit=4)
+                        self.assertTrue(page['more'])
+                        self.assertEqual((page['off'], page['head_off']), (4, peer['head_off']))
+                        self.assertFalse(page['terminal_writable'])
                         dimensions = {**target, 'sid': sid, 'cols': 96, 'rows': 32}
                         with mock.patch.object(session, '_resize') as resized:
                             refused = success('resize_terminal', **dimensions, control_id='b' * 32)
