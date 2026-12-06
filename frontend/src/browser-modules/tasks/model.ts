@@ -68,6 +68,7 @@ export interface TaskResult extends TransferRoute {
   serial_receipt?: CommandReceipt;
   ssh_enable_receipt?: CommandReceipt;
   control?: ControlRoute;
+  control_result?: string;
   provider?: string;
   desktop_route?: string;
   serial_artifact_id?: string;
@@ -112,6 +113,7 @@ export interface TaskStart extends ConnectionOptions {
   serial?: string;
   connection_id?: string;
   request_id?: string;
+  wiring_revision?: string;
 }
 export interface RequestResponse {error?: string; ok?: boolean}
 export interface WatchedTask {id?: string; state?: string; error?: string; kind?: string; request_id?: string}

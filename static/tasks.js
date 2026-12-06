@@ -112,7 +112,13 @@
     function start(payload, onUpdate, ctx, recovery) {
       const { kind, request_id: requestId, connection_id: connectionId } = payload;
       var watchContext = ctx || { key: String(payload.key), serial: payload.serial };
-      return request("/api/task-start", payload).catch(async function(error) {
+      function matchesOriginal(task) {
+        return !!task?.id && task.request_id === requestId && task.kind === kind && (!recovery || recovery.matches(task));
+      }
+      return request("/api/task-start", payload).then((data) => {
+        if (recovery?.requireMatchingSubmission && !matchesOriginal(data.task)) throw new Error("任务回执与原请求不匹配。");
+        return data;
+      }).catch(async function(error) {
         const failure = taskError(error);
         if (requestId && (opensTerminal(kind) || recovery) && (!failure.result || failure.status === 408 || (failure.status || 0) >= 500)) {
           const query = new URLSearchParams(recovery?.query);
@@ -120,7 +126,7 @@
           if (!recovery && connectionId) query.set("connection_id", connectionId);
           try {
             const original = await request("/api/task?" + query);
-            if (original.task?.request_id === requestId && original.task.kind === kind && (!recovery || recovery.matches(original.task))) return original;
+            if (matchesOriginal(original.task)) return original;
           } catch {
           }
           failure.submissionUnknown = true;

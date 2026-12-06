@@ -31,6 +31,10 @@ class Element {
 }
 prepareElements(Element);
 const drain = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+function replySubmission(request, task) {
+  const {request_id, kind, serial, connection_id} = request.body;
+  request.reply({task:{request_id, kind, targets:[{serial, connection_id}], ...task}});
+}
 function harness({owner = false} = {}) {
   const nodes = new Map(), requests = [], notices = [], shown = [], receipted = [], bindings = [];
   function find(node, id) {
@@ -88,7 +92,7 @@ function harness({owner = false} = {}) {
   h.select({key: 'C', serial: 'SN-C', connectionId: 'C1'});
   assert.equal(h.get('board-control-dialog').open, false);
   h.get('board-control-status').textContent = 'new board';
-  h.requests[2].reply({task: {id: 'task-B', state: 'completed', result: {control_result: 'acknowledged'}}}); await drain();
+  replySubmission(h.requests[2], {id:'task-B', state:'completed', result:{control_result:'acknowledged'}}); await drain();
   assert.equal(h.get('board-control-status').textContent, 'new board', 'late task receipt cannot update another target');
   assert.deepEqual(h.notices, [], 'late task receipt cannot announce success on another board');
 
@@ -97,9 +101,9 @@ function harness({owner = false} = {}) {
   next.get('b-board-control').click();
   next.get('board-control-enter-download').click();
   assert.match(next.requests[1].body.request_id, /^[a-f0-9]{32}$/);
-  next.requests[1].reply({task: {id: 'download', state: 'running', outcome:'issued', result: {
+  replySubmission(next.requests[1], {id: 'download', state: 'running', outcome:'issued', result: {
     control:{provider:'esphome-board', transport:'home-assistant'},
-  }}}); await drain();
+  }}); await drain();
   assert.equal(next.get('board-control-dialog').open, true, 'wait for the controller receipt');
   assert.equal(next.get('board-control-status').textContent, '实际通路 · Home Assistant（网络） · 正在执行…');
   next.requests[2].reply({task: {id: 'download', state: 'completed', result: {
@@ -112,7 +116,7 @@ function harness({owner = false} = {}) {
   next.get('b-board-control').click();
   next.get('board-control-enter-download').click();
   assert.notEqual(next.requests[3].body.request_id, next.requests[1].body.request_id, 'each new user confirmation is a distinct task');
-  next.requests[3].reply({task: {id: 'failed', state: 'failed', error: 'controller unavailable'}}); await drain();
+  replySubmission(next.requests[3], {id:'failed', state:'failed', error:'controller unavailable'}); await drain();
   next.control.refresh(next.ctx);
   assert.equal(next.get('board-control-dialog').open, true);
   assert.equal(next.get('board-control-status').textContent, 'controller unavailable任务详情');
@@ -125,8 +129,11 @@ function harness({owner = false} = {}) {
   next.get('b-board-control').click();
   next.get('board-control-reset').click();
   next.requests[5].reject(new Error('connection closed')); await drain();
+  const requestId = next.requests[5].body.request_id;
+  assert.equal(next.requests[6].url, '/api/task?key=A&serial=SN-A&connection_id=A1&request_id=' + requestId);
+  next.requests[6].reject(new Error('lookup unavailable')); await drain();
   assert.equal(next.get('board-control-dialog').open, true);
-  assert.equal(next.get('board-control-status').textContent, '提交结果未知，请先在任务中检查记录。');
+  assert.equal(next.get('board-control-status').textContent, '提交结果未知，请先在任务中检查记录。请求编号 ' + requestId);
 
   const slots = harness();
   slots.control.refresh(slots.ctx);
@@ -147,9 +154,9 @@ function harness({owner = false} = {}) {
   }
   assert.equal(slots.requests.length, 4, 'each slot only queries its own capabilities');
   slots.get('board-control-reset').click();
-  slots.requests[4].reply({task:{id:'uart-write', state:'completed', result:{
+  replySubmission(slots.requests[4], {id:'uart-write', state:'completed', result:{
     control_result:'written', control:{provider:'esphome-board', transport:'serial'},
-  }}});
+  }});
   await drain();
   assert.deepEqual(slots.notices, ['USB 串口 · 串口命令已写入，尚未收到控制器确认。']);
 
@@ -216,7 +223,7 @@ function harness({owner = false} = {}) {
   await drain();
   shared.get('b-board-control').click();
   assert.equal(shared.get('board-control-dialog').open, false, 'renaming the same connection preserves an outstanding action');
-  shared.requests[1].reply({task:{id:'finished', state:'completed', result:{control_result:'acknowledged'}}});
+  replySubmission(shared.requests[1], {id:'finished', state:'completed', result:{control_result:'acknowledged'}});
   await drain();
   shared.get('b-board-control').click();
   oldReset.click();

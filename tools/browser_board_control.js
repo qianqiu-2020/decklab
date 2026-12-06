@@ -44,7 +44,7 @@ function fixture() {
       return true;
     }
     if (route === '/api/task') {
-      const id = url.searchParams.get('id');
+      const id = url.searchParams.get('id') || requestIds.get(url.searchParams.get('request_id'));
       if (!tasks.has(id)) return false;
       taskReads.push(Object.fromEntries(url.searchParams));
       resume(data => {
@@ -68,8 +68,9 @@ function fixture() {
         if (existing) return json({ok:true, task:tasks.get(existing)});
         const id = 'board-control-fixture-' + (requestIds.size + 1);
         requestIds.set(body.request_id, id);
-        resume(({drop, truncated, ...result} = {}) => {
-          const task = {id, kind:body.kind, actor:body.actor, targets:[{serial:body.serial, connection_id:body.connection_id}],
+        resume(({drop, truncated, invalidReceipt, ...result} = {}) => {
+          const task = {id, request_id:body.request_id, kind:body.kind, actor:body.actor,
+            targets:[{serial:body.serial, connection_id:body.connection_id}],
             state:'completed', result:{control_result:'acknowledged'}, ...result};
           tasks.set(id, task);
           if (drop) return res.destroy();
@@ -77,7 +78,7 @@ function fixture() {
             res.setHeader('Content-Type', 'application/json');
             return res.end('{"ok":');
           }
-          json({ok:true, task});
+          json({ok:true, task:invalidReceipt ? {...task, targets:[{serial:'wrong-board'}]} : task});
         });
       } else {
         slots.push(body);
@@ -259,12 +260,24 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   await click('board-control-close');
 
   await open();
-  const unknown = await act('reset', second);
-  await unknown.send({truncated:true});
-  await until(status + '?.textContent.includes("提交结果未知")');
+  const lost = await act('reset', second);
+  const lostRequest = mock.starts.at(-1).request_id;
+  await lost.send({truncated:true});
+  await completed();
+  assert.deepEqual(mock.taskReads.at(-1), {key:second.key, serial:second.serial,
+    connection_id:second.connection_id, request_id:lostRequest});
+  assert.equal(mock.starts.length, actions.length + 4, 'a lost response reads its original task once');
+
+  await open();
+  const mismatched = await act('reset', second);
+  const mismatchRequest = mock.starts.at(-1).request_id;
+  const mismatchedLookup = mock.hold('/api/task');
+  await mismatched.send({invalidReceipt:true});
+  await mismatchedLookup.send({targets:[{serial:second.serial, connection_id:'prior-serial-connection'}]});
+  await until(status + '?.textContent.includes(' + JSON.stringify(mismatchRequest) + ')');
+  assert.match(await evaluate(status + '.textContent'), /提交结果未知/);
   await click('board-control-reset');
-  await frames();
-  assert.equal(mock.starts.length, actions.length + 4, 'a lost response never triggers an application retry');
+  assert.equal(mock.starts.length, actions.length + 5, 'a stale task cannot trigger another control action');
   await click('board-control-close');
 
   // Chromium can transparently resend a POST on a reused HTTP connection that

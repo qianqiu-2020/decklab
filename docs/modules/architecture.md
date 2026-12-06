@@ -166,9 +166,9 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 设备信息、性能历史和 USB 诊断的 MCP 工具集中在 `mcp_tools/board_information.py`。设备信息中的「核实 ADB」和远程 MCP `verify_adb_wiring` 共用采集服务的接线核实接口。采集服务根据板号、当前串口连接及 USB 观测保存实际位置。网页和远程 MCP 按原运行与用例读取已保存的最终截图，也可按帧编号或输入前截图的序号取原图。
 
-诊断页由 `frontend/src/diagnostics/report-view.ts` 渲染，`report-model.ts` 定义页面和复制报告使用的数据。工位状态由 `station-report.ts` 分别读取 Web 服务和采集器。远程 MCP 的 `get_station_diagnostics` 读取相同的状态接口，并用 `read_errors` 标记读取失败的一端。诊断控制器跟踪选中的设备和任务，在切换设备后丢弃旧响应。读取任务时段归档前，采集器核对授权和任务的目标板。
+设备和任务诊断位于 `frontend/src/browser-modules/diagnostics/`。诊断控制器读取当前设备或任务，报告模块准备内容，Preact 视图负责显示和复制。工位状态分别读取 Web 服务和采集器。远程 MCP 的 `get_station_diagnostics` 使用相同的状态接口，并用 `read_errors` 标记读取失败的一端。切换设备后，诊断控制器丢弃旧响应。读取任务时段归档前，采集器核对授权和任务的目标板。
 
-电源与启动由 `frontend/src/board-control/view.ts` 渲染。控制器固定选中的连接和接线版本，提交任务后用回执显示实际通路。主访问 MCP 用 `hardware_actions` 和同一个连接编号核对可用动作与配置通路，再用 `start_task` 和 `get_task` 提交和回读。
+电源与启动位于 `frontend/src/browser-modules/board-control/`。控制器固定选中的连接和接线版本，提交任务后用回执显示实际通路。网页和远程 MCP 在应答丢失后按原请求编号查询，并核对任务类型、板卡序列号和连接编号。主访问 MCP 可用 `hardware_actions` 查当前动作与通路，再用 `start_task` 和 `get_task` 提交与回读。
 
 工位的更新弹窗和刷新提示由 `frontend/src/web-update/view.ts` 渲染。更新控制器负责发布渠道查询、安装回执轮询和本机回滚确认。网页和远程 MCP 从控制服务读取同一份更新回执，远程主访问可以独立于发布渠道查看当前版本、进度及可回滚版本。工位配置和升级查询工具集中在 `decklab_core/mcp_tools/station.py`。 [工位 MCP 工具](mcp.md#主访问工具)
 

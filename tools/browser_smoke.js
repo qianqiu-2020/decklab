@@ -208,7 +208,9 @@ const server = http.createServer((req, res) => {
           if (payload.kind === 'hardware-reset') {
             hardwarePosts.push(payload);
             return json({ok:true, task:{id:'hardware-fixture-' + hardwarePosts.length,
-              state:'completed',result:{ok:true,control_result:'acknowledged'}}});
+              request_id:payload.request_id, kind:payload.kind, state:'completed',
+              targets:[{serial:payload.serial,connection_id:payload.connection_id}],
+              result:{ok:true,control_result:'acknowledged'}}});
           }
           if (payload.kind === 'flash') {
             flashSubmissions.push(payload);

@@ -1,3 +1,6 @@
+import type {boardControl as boardControlModule} from '../board-control';
+import type {boardActions as boardActionsModule, diagnostics as diagnosticsModule,
+  identityAssociation as identityAssociationModule, probeSettings as probeSettingsModule} from '../diagnostics';
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {fileTransfer as fileTransferModule} from '../file-transfer';
 import type {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
@@ -33,18 +36,18 @@ import {mountWorkbenchToolbar} from './toolbar';
   };
   interface WorkbenchModules {
     DeckLabArchives: typeof archiveModule;
-    DeckLabBoardActions: typeof deckLabBoardActions;
-    DeckLabBoardControl?: typeof deckLabBoardControl;
+    DeckLabBoardActions: typeof boardActionsModule;
+    DeckLabBoardControl?: typeof boardControlModule;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
     DeckLabBoardTests?: typeof boardTestsUI;
     DeckLabDesktop?: typeof deckLabDesktop;
     DeckLabDevices: typeof deviceDirectoryModule;
-    DeckLabDiagnostics: typeof deckLabDiagnostics;
+    DeckLabDiagnostics: typeof diagnosticsModule;
     DeckLabFileTransfer?: typeof fileTransferModule;
-    DeckLabIdentityAssociation: typeof deckLabIdentityAssociation;
+    DeckLabIdentityAssociation: typeof identityAssociationModule;
     DeckLabImageStore?: typeof imageStoreModule;
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
-    DeckLabProbeSettings: typeof deckLabProbeSettings;
+    DeckLabProbeSettings: typeof probeSettingsModule;
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: typeof deckLabSharing;
     DeckLabTasks: typeof taskModule;

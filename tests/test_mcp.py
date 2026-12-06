@@ -85,7 +85,8 @@ class FakeAPI(BaseHTTPRequestHandler):
                 [1, 20, 40, 60], [2, 21, 41, 61], [3, 22, 42, 62, {'X100': 24}]]}})
         if path.path == '/api/task-start':
             return self.reply(200, {'task': {'id': 'task1', 'state': 'running', 'kind': payload['kind'],
-                'request_id': payload.get('request_id'), 'outcome': 'issued'}})
+                'request_id': payload.get('request_id'), 'outcome': 'issued',
+                'targets': [{'serial': payload.get('serial', ''), 'connection_id': cid}]}})
         if path.path in ('/api/task', '/api/task-cancel'):
             return self.reply(200, {'task': {'id': payload.get('id', 'original-task'),
                 'request_id': payload.get('request_id'),

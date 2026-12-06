@@ -57,7 +57,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 按用户操作组织前端代码。入口连接当前设备、权限和网络请求，功能目录内的组件管理表单与渲染。例如 `board-tests.ts` 管理用例库的设备选择、任务轮询和结果，`board-tests/local-definition.ts` 管理本地用例的定义、表单及草稿。编辑器通过回调保存，核对提交时的设备和连接。用户在等待回执时继续输入，草稿会沿用回执中的新版本。浏览器从现有 `/static/board-tests.js` 加载两部分。构建检查会在子模块遗漏或被重复打包时失败。
 
-设备信息中的链路清单也在 `frontend/src/board-links.ts`。开发时运行 `npm --prefix frontend ci --ignore-scripts` 安装锁定的编译依赖，再运行 `npm --prefix frontend run build` 更新 `static/` 中的同名 JavaScript。提交源码和生成文件，CI 用 `npm --prefix frontend run check` 核对它们。Linux 和 Windows 安装包使用同一份生成资源，工位运行无需 TypeScript 或 npm。设备的探测设置在 `frontend/src/diagnostics/probe-settings.ts` 中实现，随 `static/diagnostics.js` 加载，旧工位沿用原有资源路径。同一脚本中的 `frontend/src/diagnostics/identity-association.ts` 处理串口身份冲突时的人工关联。识别和确认都通过已有任务 API 提交。换板或串口重连会使旧确认失效。
+设备信息中的链路清单也在 `frontend/src/board-links.ts`。开发时运行 `npm --prefix frontend ci --ignore-scripts` 安装锁定的编译依赖，再运行 `npm --prefix frontend run build` 更新 `static/` 中的同名 JavaScript。提交源码和生成文件，CI 用 `npm --prefix frontend run check` 核对它们。Linux 和 Windows 安装包使用同一份生成资源，工位运行无需 TypeScript 或 npm。设备的探测设置在 `frontend/src/browser-modules/diagnostics/probe-settings.ts` 中实现，随 `static/diagnostics.js` 加载，旧工位沿用原有资源路径。同一脚本中的 `frontend/src/browser-modules/diagnostics/identity-association.ts` 处理串口身份冲突时的人工关联。识别和确认都通过已有任务 API 提交。换板或串口重连会使旧确认失效。
 
 实时终端的搜索和输入导航由 `frontend/src/browser-modules/terminal-navigation/navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。`frontend/src/browser-modules/terminal-navigation/workspace.ts` 用 Preact 管理搜索栏、设备列表折叠、放大和返回首页，并统一维护工作台布局。返回时焦点回到设备搜索。调整布局时沿用当前终端，尺寸协商仍由 `terminal-view.ts` 负责。`frontend/src/browser-modules/terminal-view/clipboard.ts` 处理终端粘贴。浏览器允许读取剪贴板时可用工具栏或右键直接粘贴，普通 HTTP 或拒绝授权时可在临时输入框按 Ctrl+V。内容经现有终端输入队列提交。剪贴板读取期间若切换会话或串口重新连接，会丢弃过期结果。结果返回时若焦点在网页输入框，也只保留用户正在编辑的文本。历史日志的日期目录、历史连接和跨启动搜索由 `frontend/src/browser-modules/archives/` 渲染。打开分享链接时先读目标归档行，随后加载日志目录和终端会话列表。`frontend/src/browser-modules/boot-compare/` 渲染启动日志对比。`frontend/src/browser-modules/terminal-sessions/controls.ts` 渲染会话标签，并通过原有 API 处理共享 ADB 和 SSH 的接管、释放、交还及关闭。`frontend/src/browser-modules/terminal-sessions/ssh-connection.ts` 负责 SSH 连接、账号对话框和失败重试。提交、取消或切换设备时清空密码输入。
 
@@ -65,11 +65,11 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 日志目录筛选和捕获连接的文件列表由 `frontend/src/browser-modules/archives/` 管理。筛选词和输入焦点在同一连接刷新时保留。切换历史连接后，等待该连接的目录回执，再显示它的文件和目录位置。打开旧归档行仍使用原日志文件及字节偏移。
 
-设备改名、准备换板和串口重连由 `frontend/src/diagnostics/board-actions.ts` 处理。已识别的离线设备仍可按序列号改名。换板和重连使用请求发起时的连接编号，避免把旧串口的回执显示在新接入的板上。
+设备改名、准备换板和串口重连由 `frontend/src/browser-modules/diagnostics/board-actions.ts` 处理。已识别的离线设备仍可按序列号改名。换板和重连使用请求发起时的连接编号，避免把旧串口的回执显示在新接入的板上。
 
 设备菜单、工作台返回按钮及终端搜索区域从空挂载点生成。设备菜单使用浏览器原生弹出层，分享按钮在菜单挂载后初始化。终端搜索结果只更新搜索区域的状态，保留当前终端画面和输入焦点。
 
-终端的电源与启动操作由 `frontend/src/board-control.ts` 按控制器上报的能力渲染。每次确认生成一个请求编号，浏览器在连接中断后重发同一请求时，工位返回原任务。串口、ADB 和 SSH 会话共用同一连接上的板控任务。切换到其他板卡后，前一块板的迟到回执仍保存在原任务中。
+终端的电源与启动操作由 `frontend/src/browser-modules/board-control/` 按控制器上报的能力渲染。每次确认生成一个请求编号，浏览器在连接中断后重发同一请求时，工位返回原任务。串口、ADB 和 SSH 会话共用同一连接上的板控任务。切换到其他板卡后，前一块板的迟到回执仍保存在原任务中。
 
 工位和设备的网页分享、Agent 授权与撤销由 `frontend/src/share.ts` 渲染。组件沿用工位配置的分享地址和原授权范围。网页分享的有效期使用服务端返回值。浏览器无法写入剪贴板时，可在原菜单中手动复制链接。
 

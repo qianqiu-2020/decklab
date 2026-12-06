@@ -848,7 +848,7 @@ class Adapter:
                 if control_id and task.get('client_id') != caller['client_id']:
                     raise ClientError('Use the original control_id or take over the existing session',
                                       status=409, code='terminal-controller-mismatch')
-                if resolve_flash_target or explicit_ssh:
+                if kind in MCP_POWER_TASKS or explicit_ssh:
                     targets = task.get('targets')
                     if (task.get('kind') != kind or not isinstance(targets, list) or len(targets) != 1
                             or not isinstance(targets[0], dict)

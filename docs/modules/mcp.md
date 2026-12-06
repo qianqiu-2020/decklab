@@ -247,7 +247,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
 | `execute_adb_command` | 通过已核实的 USB ADB 执行板端命令。按原任务编号读取输出、退出码和串口游标 |
 | `start_task` | 提交设备识别、建立终端或板卡控制，包括复位、上电、断电、唤醒和进入下载模式。主访问 MCP 可用 `kind=ssh-connect` 和原连接编号、请求编号提交 SSH 用户及密码。登录成功并核对板卡身份后可保存凭据，回执无密码 |
-| `hardware_actions` | 查询当前授权可用的控制动作、配置的通路、接线版本和已保存的管理控制器观测。传入 `list_devices` 返回的 `connection_id` 核对原设备连接 |
+| `hardware_actions` | 查询可用控制动作、通路、接线版本和控制器观测。用 `list_devices` 返回的 `connection_id` 核对设备连接。带 `request_id` 提交板控任务后，`start_task` 会核对回执中的动作、板卡序列号和连接编号 |
 | `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
 | `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务。`category=flashing` 使用网页刷机记录的筛选，`target_id` 可限定为记录中指定的 USB 目标。`category=file-transfer` 查询文件传输 |
 | `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |

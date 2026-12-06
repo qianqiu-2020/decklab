@@ -249,6 +249,30 @@ class RegistryTests(unittest.TestCase):
                 adapter.identify_control_slot(**args)
             client.task_by_request.assert_not_called()
 
+    def test_power_task_requires_matching_board_and_attachment_in_recovered_receipt(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        request_id = 'reset-fixture-1'
+        target = {'serial': 'FIXTURE-A', 'connection_id': 'live-connection'}
+        task = {'id': 'original-power-task', 'request_id': request_id, 'kind': 'hardware-reset',
+                'state': 'running', 'targets': [target]}
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.token = 'fixture-token'
+            client.serial = target['serial']
+            client.connection_id = target['connection_id']
+            client.submit_task.return_value = {'task': task}
+            args = {'device': 'board-a', 'kind': 'hardware-reset', 'connection_id': 'live-connection',
+                    'request_id': request_id, 'wiring_revision': ''}
+            self.assertEqual(adapter.start_task(**args), {'task': task})
+            client.submit_task.assert_called_once_with('hardware-reset', request_id,
+                connection_id=target['connection_id'], wiring_revision='')
+            for wrong_target in ({**target, 'serial': 'FIXTURE-B'}, {**target, 'connection_id': 'old-connection'}):
+                with self.subTest(target=wrong_target):
+                    client.submit_task.return_value = {'task': {**task, 'targets': [wrong_target]}}
+                    with self.assertRaisesRegex(mcp.SubmissionUnconfirmed, 'reviewed attachment'):
+                        adapter.start_task(**args)
+            client.post.assert_not_called()
+
     def test_fastboot_sequence_uses_one_post_and_checks_the_recovered_attachment_and_revision(self):
         adapter = mcp.Adapter(mcp.Settings())
         target = mcp.FlashTarget(target_id='a' * 24, target_generation='b' * 24)

@@ -6,6 +6,8 @@ const moduleDirectory = 'browser-modules/';
 const moduleEntries = new Map([
   ['app.js', 'workbench/index.ts'],
   ['archives.js', 'archives/index.ts'],
+  ['board-control.js', 'board-control/index.ts'],
+  ['diagnostics.js', 'diagnostics/index.ts'],
   ['board-tests.js', 'board-tests/index.ts'],
   ['boot-compare.js', 'boot-compare/index.ts'],
   ['control-slots.js', 'control-slots/index.ts'],
@@ -28,13 +30,10 @@ const moduleEntries = new Map([
 
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
-  ['board-control.js', ['board-control/model.js', 'board-control/view.js']],
   ['desktop.js', ['desktop/component.js']],
   ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js',
     'desktop-ui/connection.js', 'desktop-ui/settings-model.js', 'desktop-ui/observation.js',
     'desktop-ui/setup-progress.js']],
-  ['diagnostics.js', ['diagnostics/report-model.js', 'diagnostics/report-view.js', 'diagnostics/station-report.js', 'diagnostics/probe-settings.js',
-    'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
   ['share.js', ['share/agent-dialog.js']],
   ['web-update.js', ['web-update/view.js']],
 ]);
