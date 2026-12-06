@@ -124,7 +124,6 @@
   // src/browser-modules/board-control/index.ts
   var { createClient, configuredControlRoute, controlTransportLabel, taskControlTransport } = taskServices;
   var browser = window;
-  var global = browser;
   function scope(view) {
     return view?.connectionId ? JSON.stringify([view.key, view.serial || "", view.connectionId]) : "";
   }
@@ -217,7 +216,7 @@
       const currentView = options.getView();
       if (!view?.connectionId || scope(currentView) !== scope(view) || !owner()) return;
       const details = options.openTaskDetails;
-      global.DeckLabControlSlots.open(
+      options.openSlots(
         view.serial,
         view.serial ? null : { key: view.key, connection_id: view.connectionId },
         details ? (id) => details(null, id) : null,
@@ -232,7 +231,7 @@
       pending.add(view.connectionId);
       draw2(selection);
       const requestId = Array.from(
-        global.crypto.getRandomValues(new Uint8Array(16)),
+        browser.crypto.getRandomValues(new Uint8Array(16)),
         (byte) => byte.toString(16).padStart(2, "0")
       ).join("");
       const query = new URLSearchParams({ key: view.key, serial: view.serial || "", connection_id: view.connectionId });
@@ -297,5 +296,14 @@
     } };
   }
   var boardControl = { create };
-  Object.assign(window, { DeckLabBoardControl: boardControl });
+
+  // src/browser-modules/board-control/browser-compat.ts
+  var browser2 = window;
+  function create2(options) {
+    return boardControl.create({
+      ...options,
+      openSlots: options.openSlots ?? ((...args) => browser2.DeckLabControlSlots?.open(...args))
+    });
+  }
+  Object.assign(window, { DeckLabBoardControl: { create: create2 } });
 })();

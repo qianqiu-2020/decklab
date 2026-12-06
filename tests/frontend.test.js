@@ -5271,6 +5271,7 @@ test('device diagnostics show ADB control and board execution outside serial inp
   await drain(); h.select('A');
   const diagnostic = r => new URL(r.url, 'http://fixture').searchParams.get('connection_id') === 'current';
   h.take('/api/sessions', diagnostic).resolve({sessions:[{sid:'serial',kind:'serial'}]});
+  h.take('/api/hardware', diagnostic).resolve({});
   h.get('b-device-diagnostics').click();
   h.take('/api/hardware', diagnostic).resolve({});
   h.take('/api/activity', r => diagnostic(r) && r.url.includes('capture=1')).resolve({});
@@ -5460,6 +5461,29 @@ test('slot identification recovery releases only the exact reviewed hardware tas
   assert.match(h.get('diagnostics-status').textContent, /原任务结果保持不变/);
   const {body:notOnboarding} = await rescueDetails({...task, flash:undefined}, {confirm:true});
   assert.doesNotMatch(notOnboarding.textContent, /确认停止并释放控制槽位/);
+});
+
+test('the workbench opens the wiring editor for the selected board', async () => {
+  const h = harness({wiring:true});
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  h.take('/api/devices').resolve({devices:[
+    {key:'A', serial:'SN-A', connection_id:'connection-A', alive:true},
+    {key:'B', serial:'SN-B', connection_id:'connection-B', alive:true},
+  ]});
+  await drain();
+  h.select('A');
+  h.take('/api/hardware').resolve({supported:true, actions:['reset']});
+  await drain();
+  h.select('B');
+  h.take('/api/hardware').resolve({supported:true, actions:['reset']});
+  await drain();
+  h.get('board-slot-launcher').children[0].click();
+  h.take('/api/control-slots', request => request.body.action === 'list').resolve({
+    revision:'fixture-revision', connections:[], controllers:[], boards:[], bindings:[],
+  });
+  await drain();
+  assert.match(h.document.body.children.at(-1).textContent, /绑定控制槽位 · SN-B/);
+  assert.ok(!h.requests.some(request => request.url === '/api/task-start'));
 });
 
 test('wiring scopes tokens to the chosen controller and opens the task blocking a slot', async () => {

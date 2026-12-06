@@ -55,11 +55,11 @@ function harness({owner = false} = {}) {
   const sandbox = {window:{crypto:require('node:crypto').webcrypto}, URLSearchParams, document:{createElement:tag => new Element(tag),
     createElementNS:(_, tag) => new Element(tag)}, setTimeout() {}};
   loadPreact(sandbox); sandbox.window.preact = sandbox.preact;
-  sandbox.window.DeckLabControlSlots = {open:(serial, pending) => bindings.push([serial, pending])};
   vm.runInNewContext(source, sandbox);
   let ctx = {key: 'A', serial: 'SN-A', connectionId: 'A1'};
   const control = sandbox.window.DeckLabBoardControl.create({byId: get, getView: () => ctx,
     canBind: () => owner,
+    openSlots: (serial, pending) => bindings.push([serial, pending]),
     notice: (message, view, id) => { notices.push(message); receipted.push([view.key, id]); },
     openTaskDetails: (view, id) => shown.push([view.key, id]),
     fetch: (url, options) => new Promise((resolve, reject) => requests.push({url, reject, body: options && options.body && JSON.parse(options.body),

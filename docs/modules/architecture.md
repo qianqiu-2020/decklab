@@ -190,7 +190,7 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 设备和任务诊断位于 `frontend/src/browser-modules/diagnostics/`。诊断控制器读取当前设备或任务，报告模块准备内容，Preact 视图负责显示和复制。工位状态分别读取 Web 服务和采集器。远程 MCP 的 `get_station_diagnostics` 使用相同的状态接口，并用 `read_errors` 标记读取失败的一端。切换设备后，诊断控制器丢弃旧响应。读取任务时段归档前，采集器核对授权和任务的目标板。
 
-电源与启动位于 `frontend/src/browser-modules/board-control/`。控制器固定选中的连接和接线版本，提交任务后用回执显示实际通路。网页和远程 MCP 在应答丢失后按原请求编号查询，并核对任务类型、板卡序列号和连接编号。主访问 MCP 可用 `hardware_actions` 查当前动作与通路，再用 `start_task` 和 `get_task` 提交与回读。
+电源与启动位于 `frontend/src/browser-modules/board-control/`。工作台导入板控模块，并传入打开工位接线的回调。控制器固定选中的连接和接线版本，提交任务后用回执显示实际通路。网页和远程 MCP 在应答丢失后按原请求编号查询，并核对任务类型、板卡序列号和连接编号。主访问 MCP 可用 `hardware_actions` 查当前动作与通路，再用 `start_task` 和 `get_task` 提交与回读。
 
 工位更新模块位于 `frontend/src/browser-modules/web-update/`。`index.ts` 管理发布渠道查询、回执轮询和本机回滚，`model.ts` 校验发布数据并判断回执归属，`view.ts` 用 Preact 渲染弹窗和刷新提示。网页和远程 MCP 从控制服务读取同一份更新回执，回执时间可区分同一版本的不同安装尝试。远程主访问可以独立于发布渠道查看当前版本、进度及可回滚版本。工位配置和升级查询工具集中在 `decklab_core/mcp_tools/station.py`。 [工位 MCP 工具](mcp.md#主访问工具)
 

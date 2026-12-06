@@ -8,25 +8,25 @@ const {createClient, configuredControlRoute, controlTransportLabel, taskControlT
 
 const browser: Window = window;
 
-interface Options<CurrentView extends View> {
+export type OpenControlSlots = (serial?: string, pending?: {key: string; connection_id: string} | null,
+  details?: ((id: string) => void) | null, targetPort?: string) => void;
+
+export interface BoardControlOptions<CurrentView extends View> {
   byId(id: string): HTMLElement;
   getView(): CurrentView | null;
   fetch: typeof browser.fetch;
   canBind?(): boolean;
+  openSlots: OpenControlSlots;
   portName?(key: string): string | undefined;
   onTask?(): void;
   notice?(message: string, view: CurrentView | null, taskId: string): void;
   openTaskDetails?(view: CurrentView | null, id: string): void;
 }
-const global = browser as Window & {
-  DeckLabControlSlots: {open(serial?: string, pending?: {key: string; connection_id: string} | null,
-    details?: ((id: string) => void) | null, targetPort?: string): void};
-};
 function scope(view: View | null) {
   return view?.connectionId ? JSON.stringify([view.key, view.serial || '', view.connectionId]) : '';
 }
 
-function create<CurrentView extends View>(options: Options<CurrentView>) {
+function create<CurrentView extends View>(options: BoardControlOptions<CurrentView>) {
   const $ = options.byId, client = createClient(options.fetch);
   const dialog = $('board-control-dialog') as HTMLDialogElement;
   const powerLauncher = $('board-power-launcher'), slotLauncher = $('board-slot-launcher');
@@ -102,7 +102,7 @@ function create<CurrentView extends View>(options: Options<CurrentView>) {
     const currentView = options.getView();
     if (!view?.connectionId || scope(currentView) !== scope(view) || !owner()) return;
     const details = options.openTaskDetails;
-    global.DeckLabControlSlots.open(view.serial, view.serial ? null : {key:view.key, connection_id:view.connectionId},
+    options.openSlots(view.serial, view.serial ? null : {key:view.key, connection_id:view.connectionId},
       details ? id => details(null, id) : null, options.portName?.(view.key));
   }
   async function submit(selection: Selection, action: Action) {
@@ -113,7 +113,7 @@ function create<CurrentView extends View>(options: Options<CurrentView>) {
     pending.add(view.connectionId);
     draw(selection);
     // The transport may repeat a POST when its connection drops. Each click has one request ID.
-    const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
+    const requestId = Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
       byte => byte.toString(16).padStart(2, '0')).join('');
     const query = new URLSearchParams({key:view.key, serial:view.serial || '', connection_id:view.connectionId});
     try {
@@ -161,4 +161,3 @@ function create<CurrentView extends View>(options: Options<CurrentView>) {
 }
 
 export const boardControl = {create};
-Object.assign(window, {DeckLabBoardControl: boardControl});

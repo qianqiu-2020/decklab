@@ -1,7 +1,7 @@
 import type {webUpdate as webUpdateModule} from '../web-update';
 import type {Sharing} from '../sharing';
 import type {desktop as desktopModule} from '../desktop';
-import type {boardControl as boardControlModule} from '../board-control';
+import {boardControl as boardControlModule, type OpenControlSlots} from '../board-control';
 import {boardActions, diagnostics as diagnosticsModule, identityAssociation, probeSettings as deviceProbeSettings} from '../diagnostics';
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {fileTransfer as fileTransferModule} from '../file-transfer';
@@ -37,7 +37,6 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
   type TaskUI = ReturnType<typeof createTaskDrawer>;
   interface WorkbenchModules {
-    DeckLabBoardControl?: typeof boardControlModule;
     DeckLabDesktop?: typeof desktopModule;
     DeckLabFileTransfer?: typeof fileTransferModule;
     DeckLabImageStore?: typeof imageStoreModule;
@@ -45,7 +44,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: Sharing;
     DeckLabWebUpdate: typeof webUpdateModule;
-    DeckLabControlSlots?: object;
+    DeckLabControlSlots?: {open: OpenControlSlots};
     DeckLabDeviceAgent?: {selectionChanged(): void};
     DeckLabShareSelection?: () => Board | null;
   }
@@ -90,7 +89,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
       boardRecoveryAuthorized = recovery;
       desktopPreviewAuthorized = preview;
-      boardControl?.refresh(terminalView.current);
+      boardControl.refresh(terminalView.current);
       desktop?.refresh(terminalView.current);
       if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
     }
@@ -347,7 +346,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     canBind: function () { return boardRecoveryAuthorized && !!window.DeckLabControlSlots; },
     bindControl: function (context) {
       const ctx = terminalView.current;
-      if (ctx && ctx.connectionId === context.connection_id) boardControl?.bind(ctx);
+      if (ctx && ctx.connectionId === context.connection_id) boardControl.bind(ctx);
     },
     openImageStore: function (choose, picker) { if (imageStore) imageStore.open(choose, picker); },
     openImageWorkspace: function (artifact, choose, settings) { if (imageWorkspaces) imageWorkspaces.open(artifact, choose, settings); }
@@ -357,13 +356,14 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     return () => { if (current()) UI.showTerminalStatus('', host); };
   });
   window.addEventListener('decklab-wiring-saved', function () {
-    if (boardControl) boardControl.invalidate();
+    boardControl.invalidate();
     flashing.refreshWiring();
   });
-  const boardControl = window.DeckLabBoardControl && window.DeckLabBoardControl.create({
+  const boardControl = boardControlModule.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },
     portName: function (key) { return deviceDirectory.find(key)?.dev; },
     canBind: function () { return boardRecoveryAuthorized; },
+    openSlots: (...args) => window.DeckLabControlSlots?.open(...args),
     notice: function (message, ctx, taskId) { showTaskStatus(ctx, message, taskId); },
     openTaskDetails: function (ctx, id) { diagnostics.task(ctx, id); },
     onTask: function () { taskUI.refresh(); }
@@ -447,7 +447,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     refreshDevices: pollDevices
   });
   function renderInfo(info: Board['info'] | undefined, board?: Board) {
-    if (boardControl) boardControl.refresh(terminalView.current);
+    boardControl.refresh(terminalView.current);
     if (desktop) desktop.refresh(terminalView.current);
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
@@ -465,7 +465,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     directory: deviceDirectory, terminal: terminalView, workspace: workspace,
     sessions: sessionList, archives: archives, boardHeading,
     closeDiagnostics: diagnostics.selectionChanged,
-    closeBoardControls: function () { boardControl?.close(); desktop?.close(); },
+    closeBoardControls: function () { boardControl.close(); desktop?.close(); },
     closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); },
     clearTerminalSearch: terminalSearch.clear, resetSlowPaste: serialInputOwner.resetSlowPaste,
     resetInputTools: function () { serialInputOwner.closeOptions(); terminalClipboard.reset(); },
