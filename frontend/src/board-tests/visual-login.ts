@@ -1,5 +1,5 @@
 namespace DeckLabVisualLogin {
-  interface Account {username: string; password_saved: boolean; allow_mcp: boolean}
+  interface Account {username: string; password_saved: boolean; allow_mcp: boolean; revision?: string}
   interface Target {key: string; serial: string; connection_id: string}
   interface Scope {target: Target; current(): boolean}
   interface Options {
@@ -39,7 +39,7 @@ namespace DeckLabVisualLogin {
       changed();
       const path = '/api/visual-login-account';
       try {
-        const next = change ? await request(path, {...binding.target, ...change})
+        const next = change ? await request(path, {...binding.target, ...change, expected_revision:account?.revision})
           : await request(path + '?' + new URLSearchParams({...binding.target}));
         if (binding.current()) setAccount(next);
       } catch (error) {

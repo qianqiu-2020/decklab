@@ -41,7 +41,8 @@ from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTermina
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
 OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case',
-                         'get_visual_login_account', 'set_visual_login_access', 'remove_visual_login_account',
+                         'get_visual_login_account', 'save_visual_login_account', 'set_visual_login_access',
+                         'remove_visual_login_account',
                          'inspect_flash_disks',
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
@@ -497,7 +498,14 @@ class Adapter:
         path = '/api/visual-login-account'
         if change is None:
             return client.request(path, query=scope)
-        return client.request(path, payload={**scope, **change})
+        try:
+            return client.request(path, payload={**scope, **change})
+        except ClientError as error:
+            if error.status is not None and error.status < 500 and error.status != 408:
+                raise
+            raise ClientError('The graphical login account change could not be confirmed. '
+                              'Read get_visual_login_account before making a new change.',
+                              code='visual-login-change-unconfirmed') from error
 
     def desktop(self, device, action='sessions', sid='', token=None, *, control_id='', connection_id='',
                 system_login=False):
@@ -2341,13 +2349,25 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_visual_login_account(device: str, connection_id: str, ctx: Context) -> dict[str, Any]:
-        """Read the graphical test account name, whether a password is saved, and whether device assistant and MCP may run login cases. The password is never returned."""
+        """Read the graphical test account name, whether a password is saved, whether agents can run login cases, and the current revision. The password is never returned."""
         return owner_call(ctx, adapter.visual_login_account, device=device, connection_id=connection_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def save_visual_login_account(device: str, connection_id: str, username: str, password: str,
+                                  allow_mcp: bool, expected_revision: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Save or rotate a dedicated graphical test credential in DeckLab using the revision from get_visual_login_account. The empty revision means no account is saved. The password is never returned. This updates station configuration and does not create a board user or run a case."""
+        if not password:
+            raise ToolError('Supply the new password for the board test account')
+        if expected_revision and not re.fullmatch(r'[0-9a-f]{64}', expected_revision):
+            raise ToolError('Use revision from get_visual_login_account')
+        return owner_call(ctx, adapter.visual_login_account, device=device, connection_id=connection_id,
+                          change={'action': 'save', 'username': username, 'password': password,
+                                  'allow_mcp': allow_mcp, 'expected_revision': expected_revision})
 
     @server.tool(annotations=write, structured_output=True)
     def set_visual_login_access(device: str, connection_id: str, username: str, allow_mcp: bool,
                                 ctx: Context) -> dict[str, Any]:
-        """Allow or deny device assistant and MCP graphical login cases for the existing dedicated test account. Read get_visual_login_account first and supply its username. Uses the existing station password; enter new passwords in the Web form."""
+        """Allow or deny device assistant and MCP graphical login cases for the existing dedicated test account. Read get_visual_login_account first and supply its username. Uses the existing station password."""
         return owner_call(ctx, adapter.visual_login_account, device=device, connection_id=connection_id,
                           change={'action': 'save', 'username': username, 'password': '', 'allow_mcp': allow_mcp})
 

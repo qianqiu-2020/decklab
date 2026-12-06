@@ -407,8 +407,10 @@ class VisualSuiteTests(unittest.TestCase):
                 account_route = '/api/visual-login-account'
                 account = dict(board, action='save', username='fixture', password=password)
                 status, saved = api_request(f.url, account_route, f.token, account)
-                self.assertEqual((status, saved), (200, {'username': 'fixture', 'password_saved': True,
-                                                         'allow_mcp': False}))
+                self.assertEqual(status, 200)
+                self.assertRegex(saved['revision'], r'^[a-f0-9]{64}$')
+                self.assertEqual({key: value for key, value in saved.items() if key != 'revision'},
+                                 {'username': 'fixture', 'password_saved': True, 'allow_mcp': False})
                 self.assertEqual(api_request(f.url, account_route, token, query=board)[0], 403)
                 self.assertEqual(api_request(f.url, account_route, token, account)[0], 403)
                 self.assertEqual(api_request(f.url, account_route, f.token, query=board)[1], saved)
@@ -420,7 +422,8 @@ class VisualSuiteTests(unittest.TestCase):
                 self.assertEqual(api_request(f.url, path, token, request)[0], 403)
                 self.assertEqual(simulated.inputs, [])
                 status, saved = api_request(f.url, account_route, f.token,
-                                            dict(account, password='', allow_mcp=True))
+                                            dict(account, password='', allow_mcp=True,
+                                                 expected_revision=saved['revision']))
                 self.assertEqual(status, 200)
                 self.assertTrue(saved['allow_mcp'])
                 self.assertEqual(api_request(f.url, path, token, request)[0], 202)
@@ -490,7 +493,7 @@ class VisualSuiteTests(unittest.TestCase):
                     self.assertEqual(response.headers.get_content_type(), 'image/png')
                     self.assertTrue(response.read().startswith(b'\x89PNG\r\n\x1a\n'))
                 self.assertEqual(api_request(f.url, account_route, f.token, dict(board, action='remove'))[1],
-                                 {'username': '', 'password_saved': False, 'allow_mcp': False})
+                                 {'username': '', 'password_saved': False, 'allow_mcp': False, 'revision': ''})
 
 
 class LoginDesktop:

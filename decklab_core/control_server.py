@@ -1050,7 +1050,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
 
     def _visual_login_account(self, write=False):
         from .device_agent import AgentError, BoardTools
-        from .visual_login import load_account, public_account, save_account
+        from .visual_login import account_revision, load_account, public_account, save_account
         from .visual_suites import visual_suites
 
         if not self._private_web_authorized():
@@ -1072,7 +1072,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             serial = board['serial']
             with visual_suites(BASE).lock:
                 account = load_account(BASE, serial)
+                revision = account_revision(BASE, serial)
                 if write:
+                    if 'expected_revision' in data and data['expected_revision'] != revision:
+                        return self._json(409, {'error': '专用测试账号已变化，请重新打开读取',
+                                                'code': 'visual-login-account-changed'})
                     action = data.get('action')
                     if action == 'remove':
                         expected = data.get('expected_username')
@@ -1089,7 +1093,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     else:
                         return self._json(400, {'error': '请选择保存或移除账号'})
                     save_account(BASE, serial, account)
-            return self._json(200, public_account(account))
+                    revision = account_revision(BASE, serial)
+            return self._json(200, dict(public_account(account), revision=revision))
         except AgentError as error:
             return self._json(error.status, {'error': str(error)})
         except (ValueError, UnicodeError):

@@ -1517,6 +1517,7 @@ class InstalledGatewayTests(unittest.TestCase):
                 fixture.control.open_update_installer.assert_not_called()
 
     def test_visual_login_account_management_shares_web_state_without_returning_the_password(self):
+        from decklabctl import Client, ClientError
         from decklab_core.visual_login import load_account
         from test_flash_discovery_integration import automatic_flashing
 
@@ -1532,38 +1533,81 @@ class InstalledGatewayTests(unittest.TestCase):
             device.board.attach(device)
             scope = {'key': key, 'connection_id': device.connection_id}
             arguments = {'device': key, 'connection_id': device.connection_id}
-            web = {'username': 'fixture_user', 'password_saved': True, 'allow_mcp': False}
-            password = 'fixture-only-password'
-            save = dict(scope, action='save', username=web['username'], password=password)
-            self.assertEqual(api_request(fixture.url, path, fixture.token, save), (200, web))
+            password, replacement, final_password = ('fixture-only-password', 'rotation-fixture', 'last-fixture')
             grant, _ = fixture.grants.issue('device', serial)
 
             def tool(name, token=fixture.token, **fields):
                 return rpc(token, 'tools/call', {'name': name, 'arguments': dict(arguments, **fields)})
 
-            read, change, remove = ('get_visual_login_account', 'set_visual_login_access', 'remove_visual_login_account')
+            read, save, change, remove = ('get_visual_login_account', 'save_visual_login_account',
+                                          'set_visual_login_access', 'remove_visual_login_account')
             owner_tools = {row['name']: row for row in rpc(fixture.token, 'tools/list', {})['result']['tools']}
             scoped_tools = {row['name'] for row in rpc(grant, 'tools/list', {})['result']['tools']}
             for name in (read, change, remove):
                 self.assertNotIn('password', owner_tools[name]['inputSchema']['properties'])
                 self.assertNotIn(name, scoped_tools)
+            self.assertIn('password', owner_tools[save]['inputSchema']['required'])
+            self.assertNotIn(save, scoped_tools)
             self.assertIn('error', tool(read, token=grant))
-            self.assertEqual(tool(read)['result']['structuredContent'], web)
+            empty = tool(read)['result']['structuredContent']
+            self.assertEqual(empty, {'username': '', 'password_saved': False, 'allow_mcp': False, 'revision': ''})
+            fields = dict(username='fixture_user', password=password, allow_mcp=False, expected_revision=empty['revision'])
+            self.assertIn('error', tool(save, token=grant, **fields))
+            self.assertEqual(api_request(fixture.url, '/mcp', fixture.token, {
+                'jsonrpc': '2.0', 'method': 'tools/call', 'id': 1,
+                'params': {'name': save, 'arguments': {**arguments, **fields}},
+            })[0], 401)
+            self.assertTrue(tool(save, **dict(fields, connection_id='replaced-connection'))['result']['isError'])
+            self.assertIsNone(load_account(base, serial))
+            result = tool(save, **fields)['result']
+            web = result['structuredContent']
+            self.assertNotIn(password, json.dumps(result))
+            self.assertEqual((web['username'], web['password_saved'], web['allow_mcp']), ('fixture_user', True, False))
+            self.assertRegex(web['revision'], r'^[a-f0-9]{64}$')
+            self.assertEqual(api_request(fixture.url, path, fixture.token, query=scope), (200, web))
+
             self.assertTrue(tool(change, username='other_user', allow_mcp=True)['result']['isError'])
             self.assertTrue(tool(change, username=web['username'], allow_mcp=True,
                                  connection_id='replaced-connection')['result']['isError'])
             result = tool(change, username=web['username'], allow_mcp=True)['result']
             self.assertNotIn(password, json.dumps(result))
-            self.assertEqual(result['structuredContent'], dict(web, allow_mcp=True))
+            enabled = result['structuredContent']
+            self.assertEqual(dict(enabled, revision=web['revision']), dict(web, allow_mcp=True))
+            self.assertNotEqual(enabled['revision'], web['revision'])
             self.assertEqual(api_request(fixture.url, path, fixture.token, query=scope),
-                             (200, result['structuredContent']))
+                             (200, enabled))
             self.assertEqual(load_account(base, serial)['password'], password)
 
-            self.assertEqual(api_request(fixture.url, path, fixture.token, dict(save, username='new_user'))[0], 200)
+            rotate = dict(fields, expected_revision=enabled['revision'], password=replacement, allow_mcp=True)
+            rotated = tool(save, **rotate)['result']
+            self.assertNotIn(replacement, json.dumps(rotated))
+            self.assertTrue(tool(save, **rotate)['result']['isError'])
+            self.assertEqual(api_request(fixture.url, path, fixture.token,
+                                         dict(scope, action='save', **rotate))[0], 409)
+            self.assertEqual(load_account(base, serial)['password'], replacement)
+
+            writes = []
+            request = Client.request
+
+            def lose_reply(client, route, *args, **kwargs):
+                reply = request(client, route, *args, **kwargs)
+                if route == path and kwargs.get('payload'):
+                    writes.append(route)
+                    raise ClientError('reply timed out')
+                return reply
+
+            with mock.patch.object(Client, 'request', lose_reply):
+                unconfirmed = tool(save, **dict(rotate, username='new_user', password=final_password,
+                                               expected_revision=rotated['structuredContent']['revision']))['result']
+            self.assertTrue(unconfirmed['isError'])
+            self.assertIn('visual-login-change-unconfirmed', json.dumps(unconfirmed))
+            self.assertNotIn(final_password, json.dumps(unconfirmed))
+            self.assertEqual(writes, [path])
+            self.assertEqual(load_account(base, serial)['password'], final_password)
             self.assertTrue(tool(remove, username=web['username'])['result']['isError'])
             self.assertEqual(load_account(base, serial)['username'], 'new_user')
             removed = tool(remove, username='new_user')['result']['structuredContent']
-            self.assertEqual(removed, {'username': '', 'password_saved': False, 'allow_mcp': False})
+            self.assertEqual(removed, empty)
             self.assertEqual(api_request(fixture.url, path, fixture.token, query=scope), (200, removed))
 
     def test_device_assistant_endpoint_uses_web_guard_and_saved_credential(self):

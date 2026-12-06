@@ -978,7 +978,7 @@ async function until(check, description) {
     const olderVisual = '00000000000000000000000000000002';
     const loginCase = {id:'SIGN-IN', title:'从 GNOME 登录页进入桌面', session:'login', login_action:'sign-in', assertion:'建立用户会话'};
     const desktopCase = {id:'DESKTOP-SCREEN', title:'读取桌面画面', session:'desktop', assertion:'显示 GNOME 桌面'};
-    let loginAccount = {username:'', password_saved:false, allow_mcp:false};
+    let loginAccount = {username:'', password_saved:false, allow_mcp:false, revision:''};
     let loginRun = null;
     const liveLoginRun = () => ({...loginRun, state:'running', current_case:desktopCase.id,
       login:{desktop_handoff:true}, results:loginRun.results.slice(0,1)});
@@ -1064,7 +1064,9 @@ async function until(check, description) {
           const body = JSON.parse(options.body);
           if (body.username !== 'fixture' || body.password !== 'synthetic-login-password' || !body.connection_id)
             return Promise.resolve(Response.json({error:'账号提交不完整'}, {status:400}));
-          loginAccount = {username:body.username, password_saved:true, allow_mcp:body.allow_mcp};
+          if (body.expected_revision !== loginAccount.revision)
+            return Promise.resolve(Response.json({error:'专用测试账号已变化，请重新打开读取'}, {status:409}));
+          loginAccount = {username:body.username, password_saved:true, allow_mcp:body.allow_mcp, revision:'1'.repeat(64)};
         }
         return Promise.resolve(Response.json(loginAccount));
       }

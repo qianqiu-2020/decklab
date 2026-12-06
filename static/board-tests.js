@@ -1600,7 +1600,7 @@ var DeckLabVisualLogin;
             changed();
             const path = '/api/visual-login-account';
             try {
-                const next = change ? await request(path, { ...binding.target, ...change })
+                const next = change ? await request(path, { ...binding.target, ...change, expected_revision: account?.revision })
                     : await request(path + '?' + new URLSearchParams({ ...binding.target }));
                 if (binding.current())
                     setAccount(next);

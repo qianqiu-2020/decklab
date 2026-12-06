@@ -1081,15 +1081,17 @@ The Web process reads saved result images and completed execution records even w
 the Agent runner is unavailable. The runner remains responsible for confirming live execution state.
 
 `GET /api/visual-login-account?key=…&connection_id=…` returns the configured
-test username, `password_saved`, and `allow_mcp` for the selected board.
+test username, `password_saved`, `allow_mcp` and `revision` for the selected board.
 `POST /api/visual-login-account` takes the same board identity fields.
 Use `action="save"` with `username`, `password` and optional `allow_mcp`.
 An empty password reuses the saved password when the username matches.
 Use `action="remove"` to remove the account. Only the primary access
 credential can manage this configuration. Use HTTPS or the control host's
 loopback interface when supplying a new password.
-Supply `expected_username` when removing a previously read account. The station
-returns HTTP 409 if a different account is now configured.
+Supply `expected_revision` from the last read when saving or removing an account.
+The empty revision identifies an unconfigured account. The station returns HTTP 409
+when the account has changed. Older clients can still use `expected_username` when
+removing a previously read account.
 
 For `stage="login"` the local executor verifies the USB-bound GNOME System
 Login endpoint, uses the saved account and checks actual session and GDM
