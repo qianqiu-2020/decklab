@@ -2356,6 +2356,74 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(recover(reason='different confirmation')['result']['isError'])
                 self.assertEqual(len(posts), 1)
 
+    def test_mcp_skips_readback_of_original_web_flash_and_recovers_lost_reply(self):
+        from test_flash_discovery_integration import FlashDiscoveryHTTPIntegrationTests, automatic_flashing
+
+        web = FlashDiscoveryHTTPIntegrationTests()
+        with self.https_owner_gateway(automatic_flashing()) as (fixture, _, rpc, _):
+            verifying = threading.Event()
+            fixture.executor.supports_skip_verification = True
+
+            def execute(binding, plan, on_event, check, skip_verification, **identity):
+                fixture.executor.started.set()
+                while not fixture.executor.release.wait(.02):
+                    check()
+                on_event({'event': 'progress', 'phase': 'verifying-system', 'done': 1, 'total': 32})
+                verifying.set()
+                deadline = time.monotonic() + 4
+                while not skip_verification():
+                    check()
+                    if time.monotonic() >= deadline:
+                        raise AssertionError('skip was not observed by the original executor')
+                    time.sleep(.01)
+                return {'ok': True, 'write_result': 'completed', 'verify_result': 'skipped', 'boot_result': 'not-requested'}
+
+            fixture.executor.execute = mock.Mock(side_effect=execute)
+            target = web.probe(fixture, web.discover(fixture)[0])['target']
+            scope = web.scope(target)
+            plan = web.plan(fixture, target, web.image(fixture, target))
+            status, response = web.request(fixture, '/api/task-start', {
+                **scope, 'kind': 'flash', 'plan_id': plan['id'], 'binding_revision': 1, 'request_id': 'fixture-original-flash',
+            })
+            self.assertEqual(status, 202, response)
+            task_id = response['task']['id']
+            self.assertTrue(fixture.executor.started.wait(2))
+            grant, _ = fixture.grants.issue('all')
+            args = {'target': scope, 'task_id': task_id, 'confirm_skip': True}
+
+            def skip(token=fixture.token, **changes):
+                return rpc(token, 'tools/call', {'name': 'skip_flash_verification', 'arguments': {**args, **changes}})
+
+            self.assertIn('error', skip(grant))
+            self.assertTrue(skip(confirm_skip=False)['result']['isError'])
+            self.assertTrue(skip()['result']['isError'], 'writing cannot skip readback')
+            fixture.executor.release.set()
+            self.assertTrue(verifying.wait(2))
+            wrong = {**scope, 'target_generation': 'fixture-replaced-attachment'}
+            self.assertTrue(skip(target=wrong)['result']['isError'])
+
+            request, submitted = mcp.Client.request, []
+
+            def lose_response(client, route, *positional, **kwargs):
+                result = request(client, route, *positional, **kwargs)
+                if route == '/api/flash-selection':
+                    submitted.append(kwargs['payload'])
+                    raise mcp.ClientError('fixture gateway timeout', status=408)
+                return result
+
+            with mock.patch.object(mcp.Client, 'request', lose_response):
+                observed = skip()
+                result = observed['result']
+                self.assertIn('structuredContent', result, observed)
+                self.assertEqual(result['structuredContent']['task']['id'], task_id)
+                self.assertTrue(result['structuredContent']['task']['flash']['verify_skip_requested'])
+                self.assertEqual(submitted, [{**scope, 'id': task_id, 'action': 'skip-verification', 'actor': 'web'}])
+
+            final = web.terminal(fixture, task_id)
+            self.assertEqual((final['state'], final['result']['verify_result']), ('completed', 'skipped'))
+            self.assertFalse(final['cancel_requested'])
+            fixture.executor.execute.assert_called_once()
+
     def test_confirm_flash_recovery_recovers_original_usb_receipt_after_lost_reply(self):
         from decklab_core.board_maintenance import maintenance_for
         from decklab_core.flash_runner import FlashRunnerError

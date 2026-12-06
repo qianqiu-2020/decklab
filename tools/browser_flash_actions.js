@@ -70,7 +70,8 @@ function fixture() {
           current.flash.verify_skip_requested=true;
           current.flash.verify_result='skipped';
           current.result={write_result:'completed',verify_result:'skipped',boot_result:'not-requested'};
-          return json({task:current});
+          res.statusCode=504;
+          return json({error:'Fixture response timed out after accepting skip'});
         }
         if(r==='/api/task-cancel') {
           const current=tasks.get(body.id);

@@ -113,6 +113,47 @@ func TestFlashExecuteReadyPlanClaimsAndVerifiesOriginalAttempt(t *testing.T) {
 	}
 }
 
+func TestFlashExecuteSkipRequiresCurrentReadbackAndOriginalUSB(t *testing.T) {
+	db, req, artifact := flashExecuteFixture(t)
+	ctx := t.Context()
+	run := func(action string) error {
+		req.Action = action
+		_, err := flashPrepareJournal(ctx, db, req)
+		return err
+	}
+	if err := run("execute-accept"); err != nil {
+		t.Fatal(err)
+	}
+	req.Details = json.RawMessage(`{"can_skip_verification":true}`)
+	if err := run("execute-details"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE transfer_artifacts SET state='claimed',task_id=? WHERE id=?",
+		req.TaskID, artifact); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("execute-issue"); err != nil {
+		t.Fatal(err)
+	}
+	checkManualRecoveryFailure(t, run("execute-skip"), 409, flashExecuteStale.Detail)
+	req.Progress = json.RawMessage(`{"phase":"verifying-system","done":1,"total":100}`)
+	if err := run("execute-progress"); err != nil {
+		t.Fatal(err)
+	}
+	originalGeneration := req.Generation
+	req.Generation = "different-usb-generation"
+	checkManualRecoveryFailure(t, run("execute-skip"), 409, flashExecuteStale.Detail)
+	req.Generation = originalGeneration
+	if err := run("execute-skip"); err != nil {
+		t.Fatal(err)
+	}
+	read := ReadReceipt(ctx, db, ReceiptQuery{Actor: "web", TaskID: &req.TaskID})
+	if read.Status != 200 || read.Task == nil || read.Task.State != "running" || read.Task.CancelRequested ||
+		!strings.Contains(string(read.Task.Flash), `"verify_skip_requested":true`) {
+		t.Fatalf("skip request was not recorded on the original running task: %+v", read)
+	}
+}
+
 func TestFlashExecuteNeverIssuesStaleAndCancelledPlans(t *testing.T) {
 	for _, change := range []string{"selector", "generation", "plan", "cancel"} {
 		t.Run(change, func(t *testing.T) {

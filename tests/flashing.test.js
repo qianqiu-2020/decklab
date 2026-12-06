@@ -465,6 +465,21 @@ test('readback can be skipped explicitly without cancelling or restarting the or
   assert.equal(writing.get('fl-skip-verify').hidden,true);
 });
 
+test('a lost readback skip response follows the accepted change on the same task', async () => {
+  const h = harness(), target = {target_id:'skip-usb',target_generation:'original-loader'};
+  const running = {id:'skip-task',kind:'flash',state:'running',progress:{phase:'verifying-system'},
+    flash_targets:[{target_id:target.target_id,generation:target.target_generation}],flash:{can_skip_verification:true}};
+  h.api.open(target,running); await drain();
+  h.get('fl-skip-verify').click();
+  h.take('/api/flash-selection').reject(new Error('lost response')); await drain();
+  const lookup = h.take('/api/task?id=skip-task');
+  const query = new URL(lookup.url,'http://test').searchParams;
+  assert.equal(query.get('target_id'), target.target_id);
+  lookup.resolve({task:{...running,flash:{...running.flash,verify_skip_requested:true}}}); await drain();
+  assert.equal(h.get('fl-skip-verify').disabled,true);
+  assert.equal(h.requests.some(r => r.url === '/api/flash-selection' || r.url === '/api/task-cancel'),false);
+});
+
 test('an older poll for the same task cannot undo acknowledged skip verification', async () => {
   const h = harness(), target = {target_id:'skip-usb',target_generation:'original-loader'};
   const verifying = {id:'skip-task',kind:'flash',state:'running',progress:{phase:'verifying-system',done:10,total:32},

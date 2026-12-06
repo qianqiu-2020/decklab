@@ -237,17 +237,32 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
       const {board, sequence, task} = options.view();
       if (!board || !task || !options.maySkip()) return;
       const current = () => matches(board, sequence, task.id);
+      const confirmsSkip = (receipt?: Task): receipt is Task => receipt?.id === task.id
+        && receipt.kind === 'flash' && receipt.flash?.verify_skip_requested === true;
+      const lookup = '/api/task?id=' + encodeURIComponent(task.id) + options.query(board);
+      const unconfirmed = '跳过请求结果未确认；将继续查询原任务。';
       options.busy(true);
       options.paint();
       options.status('正在请求跳过剩余回读校验…');
       try {
-        const {task: receipt} = await options.request<{task?: Task}>('/api/flash-selection',
-          {...options.scope(board), id:task.id, action:'skip-verification'});
+        let receipt: Task | undefined;
+        try {
+          ({task:receipt} = await options.request<{task?: Task}>('/api/flash-selection',
+            {...options.scope(board), id:task.id, action:'skip-verification'}));
+        } catch (error) {
+          const code = statusCode(error);
+          if (hasResponse(error) && code >= 400 && code < 500 && code !== 408) throw error;
+        }
         if (!current()) return;
-        if (receipt?.id !== task.id) throw new Error('跳过请求结果未确认；将继续查询原任务。');
+        if (!confirmsSkip(receipt)) {
+          try { ({task:receipt} = await options.request<{task?: Task}>(lookup)); }
+          catch { throw new Error(unconfirmed); }
+          if (!current()) return;
+          if (!confirmsSkip(receipt)) throw new Error(unconfirmed);
+        }
         observe(receipt, board, sequence);
       } catch (error) {
-        if (current()) options.status(hasResponse(error) ? errorText(error) : '跳过请求结果未确认；将继续查询原任务。', true);
+        if (current()) options.status(errorText(error), true);
       } finally { if (options.current(board, sequence)) { options.busy(false); options.paint(); } }
     }
 

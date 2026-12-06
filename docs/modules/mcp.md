@@ -291,6 +291,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `manage_terminal_input` | 接管终端输入、交还给原操作者或释放，使用网页的同一份控制记录 |
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。响应丢失时按原任务编号查找确认记录 |
 | `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次或已登记板卡确认刷机、内存启动或板卡用例已停止。保存操作者的依据，保留原写入与执行结果。掉线后按原任务查询 |
+| `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
 | `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
@@ -444,6 +445,8 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 已登记并接好控制线的板卡，可以通过主访问 MCP 使用网页刷机工作区的下载模式准备流程。先用 `list_devices` 取得当前连接编号，再用 `hardware_actions` 核对 `enter-download` 和接线版本。调用 `start_task` 时传入 `kind="hardware-enter-download"`、`resolve_flash_target=true`、原连接编号、`wiring_revision` 和稳定的 `request_id`。返回未配置接线时，传空字符串作为接线版本。
 
 通过 `get_task(request_id=…)` 查看执行状态和 USB 核对结果。后续操作使用 `result.flash_target` 中的 `target_id` 和 `target_generation`，再调用 `flash_capabilities` 核对当前连接。只进入下载模式和核对 USB 时，磁盘数据保持原样。
+
+刷机进入支持跳过的回读阶段后，主访问客户端可在操作者明确确认时调用 `skip_flash_verification`。传入原任务编号、当前任务的 USB 目标与代次，以及 `confirm_skip=true`。任务若已切换到临时加载器，使用回执中的 `prepared_target_generation`。旧版固定板卡绑定使用已登记板卡目标。提交应答丢失时按原任务查询。回执中的 `verify_skip_requested` 表示已接受请求，最终的 `verify_result` 表示实际校验结果。
 
 每个工具的 `target` 二选一：已登记设备使用 `{"device":"设备完整 key 或序列号"}`；
 自动发现设备使用下面的对象，值必须来自发现或探测结果，不能根据 USB 端口猜测：

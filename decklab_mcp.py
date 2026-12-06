@@ -56,7 +56,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'import_controller_image', 'list_image_workspace', 'read_image_workspace_text',
                          'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
-                         'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery'}) | STATION_OWNER_TOOLS
+                         'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery',
+                         'skip_flash_verification'}) | STATION_OWNER_TOOLS
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -881,6 +882,12 @@ class Adapter:
 
     @staticmethod
     def _submit_recovery(task_id, read_task, matches, submit):
+        return Adapter._submit_task_update(read_task, matches, submit, ClientError(
+            f'Recovery of task {task_id} could not be confirmed. Read the original task before acting.',
+            code='task-recovery-unconfirmed'))
+
+    @staticmethod
+    def _submit_task_update(read_task, matches, submit, unconfirmed):
         try:
             result = submit()
             if matches(result.get('task') or {}):
@@ -894,8 +901,7 @@ class Adapter:
                 return {'ok': True, 'task': record}
         except ClientError:
             pass
-        raise ClientError(f'Recovery of task {task_id} could not be confirmed. Read the original task before acting.',
-                          code='task-recovery-unconfirmed')
+        raise unconfirmed
 
     def create_file_artifact(self, device, connection_id, name, size, token=None):
         client = self.file_client(device, connection_id, token)
@@ -1138,6 +1144,41 @@ class Adapter:
             return self.client(token).request('/api/flash-events', query=query)
         return self.flash_api(target, '/api/flash-events', query, token=token)
 
+    @staticmethod
+    def _flash_task_generations(task, target_id):
+        binding = next((item for item in task.get('flash_targets', []) if item.get('target_id') == target_id), {})
+        original = binding.get('generation') or binding.get('target_generation')
+        details = task.get('flash') or {}
+        prepared = None
+        if (original and details.get('target_id') == target_id and details.get('target_generation') == original
+                and details.get('prepared_loader_observed') is True):
+            prepared = details.get('prepared_target_generation')
+        return original, prepared
+
+    def skip_flash_verification(self, target, task_id, confirm_skip, token=None):
+        if confirm_skip is not True:
+            raise ClientError('Explicit confirmation is required to stop the remaining readback')
+        client, scope = self.flash_client(target, token)
+        query = {**scope, 'id': task_id}
+
+        def matches(task):
+            if (task.get('id') != task_id or task.get('kind') != 'flash'
+                    or (task.get('flash') or {}).get('verify_skip_requested') is not True):
+                return False
+            if target.target_id:
+                original, prepared = self._flash_task_generations(task, target.target_id)
+                return target.target_generation == (prepared or original)
+            return not task.get('flash_targets')
+
+        with self.writing(client, identity=scope.get('target_id')):
+            return self._submit_task_update(
+                lambda: client.request('/api/task', query=query).get('task') or {},
+                matches,
+                lambda: client.request('/api/flash-selection',
+                    payload={**query, 'action': 'skip-verification', 'actor': client.actor}, exact_payload=True),
+                ClientError(f'Readback skip for task {task_id} could not be confirmed. Read the original task.',
+                            code='flash-skip-unconfirmed'))
+
     def confirm_flash_recovery(self, target, task_id, attempt_id, confirm_stopped, reason, token=None):
         reason = self._recovery_reason(confirm_stopped, reason)
         client, scope = self.flash_client(target, token, writing=True)
@@ -1148,14 +1189,8 @@ class Adapter:
             if not attempt_id or task.get('id') != task_id or details.get('attempt_id') != attempt_id:
                 raise ClientError('Select the original recovery task and attempt', status=409, code='stale')
             if target.target_id:
-                binding = next((item for item in task.get('flash_targets', [])
-                                if item.get('target_id') == target.target_id), {})
-                generation = binding.get('generation') or binding.get('target_generation')
-                prepared = (details.get('target_id') == target.target_id
-                            and details.get('target_generation') == generation
-                            and details.get('prepared_loader_observed') is True
-                            and details.get('prepared_target_generation') == target.target_generation)
-                if not generation or target.target_generation != generation and not prepared:
+                generation, prepared = self._flash_task_generations(task, target.target_id)
+                if not generation or target.target_generation not in (generation, prepared):
                     raise ClientError('USB target generation differs from the original task', status=409, code='stale')
             return task
 
@@ -2168,6 +2203,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_flash_events(task_id: str, ctx: Context, after: int = 0, target: FlashTarget | None = None) -> dict[str, Any]:
         """Read an authorized flash task's events by ID, including after its USB device is unplugged. Continue with next_after and check truncated_before for a gap. An optional target filters by the recorded task attachment."""
         return call(ctx, adapter.flash_events, target=target, task_id=task_id, after=after)
+
+    @server.tool(annotations=write, structured_output=True)
+    def skip_flash_verification(target: FlashTarget, task_id: str, confirm_skip: bool, ctx: Context) -> dict[str, Any]:
+        """Owner only. Stop the remaining readback of the original task when its current phase allows it. Use the task's exact USB target and effective generation, or its registered board for a fixed binding. Set confirm_skip only after the user confirms. Check the final verify_result separately from the accepted skip request."""
+        return owner_call(ctx, adapter.skip_flash_verification, target=target, task_id=task_id, confirm_skip=confirm_skip)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_flash_recovery(target: FlashTarget, task_id: str, attempt_id: str, confirm_stopped: bool,
