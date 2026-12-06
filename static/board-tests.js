@@ -523,9 +523,88 @@
     );
   }
 
+  // src/browser-modules/board-tests/visual-input.ts
+  var { h: h4 } = window.preact;
+  var inputs = [
+    ["click_desktop", "鼠标点击"],
+    ["press_desktop_key", "键盘按键"],
+    ["drag_desktop", "鼠标拖动"],
+    ["scroll_desktop", "滚轮"],
+    ["type_desktop_text", "输入文本"]
+  ];
+  var policies = [
+    ["observe", "仅观察画面"],
+    ["limited", "按类型限次"],
+    ["interact", "允许全部桌面输入"]
+  ];
+  function access(entry) {
+    if (entry.desktop === "observe") return "observe";
+    return entry.input_limits ? "limited" : "interact";
+  }
+  function inputDraft(entry) {
+    return {
+      policy: entry ? access(entry) : "observe",
+      counts: Object.fromEntries(inputs.flatMap(([key]) => {
+        const limit = entry?.input_limits?.[key];
+        return limit === void 0 ? [] : [[key, String(limit)]];
+      }))
+    };
+  }
+  function inputPolicy(draft) {
+    if (draft.policy !== "limited") return { desktop: draft.policy, input_limits: null };
+    const limits = {};
+    for (const [key] of inputs) {
+      const count = draft.counts[key]?.trim();
+      if (!count) continue;
+      const value = Number(count);
+      if (!Number.isInteger(value) || value < 1 || value > 20) throw new Error("每项输入次数须为 1 至 20 的整数。");
+      limits[key] = value;
+    }
+    if (!Object.keys(limits).length) throw new Error("请为至少一项输入设置次数，或选择仅观察画面。");
+    return { desktop: "interact", input_limits: limits };
+  }
+  function InputEditor({ draft, disabled, changePolicy }) {
+    return h4(
+      "fieldset",
+      { class: "visual-input-policy", disabled },
+      h4("legend", null, "桌面权限"),
+      h4("select", {
+        name: "desktop_policy",
+        "aria-label": "桌面权限",
+        value: draft.policy,
+        onChange: (event) => {
+          const selected = policies.find(([key]) => key === event.currentTarget.value);
+          if (selected) changePolicy(selected[0]);
+        }
+      }, policies.map(([key, label]) => h4("option", { key, value: key }, label))),
+      draft.policy === "limited" && h4("p", { class: "visual-input-hint" }, "仅向执行器提供设置了次数的操作。每项 1 至 20 次。"),
+      draft.policy === "limited" && h4("div", { class: "visual-input-counts" }, inputs.map(([key, label]) => h4("label", { class: "ft-field", key }, label, h4("input", {
+        type: "number",
+        name: key,
+        min: 1,
+        max: 20,
+        step: 1,
+        value: draft.counts[key] || "",
+        onInput: (event) => {
+          draft.counts[key] = event.currentTarget.value;
+        }
+      }))))
+    );
+  }
+  function InputSummary({ entry }) {
+    const t = window.DeckLabI18n.translate;
+    const policy = access(entry);
+    const label = policies.find(([key]) => key === policy)?.[1] || "";
+    const counts = policy === "limited" ? inputs.flatMap(([key, name]) => {
+      const limit = entry.input_limits?.[key];
+      return limit ? [t(name) + " × " + limit] : [];
+    }) : [];
+    return h4("p", { id: "board-tests-visual-input-policy" }, [t(label), ...counts].join(" · "));
+  }
+
   // src/browser-modules/board-tests/visual-login.ts
   function create2({ request, selectedScope, changed }) {
-    const { h: h8, createRef: createRef2 } = window.preact;
+    const { h: h9, createRef: createRef2 } = window.preact;
     const password = createRef2();
     let account;
     let username = "", allowMcp = false, open = true, status = "";
@@ -578,7 +657,7 @@
           allow_mcp: fields.has("allow_mcp")
         });
       }
-      return h8(
+      return h9(
         "details",
         {
           id: "board-tests-visual-login",
@@ -588,12 +667,12 @@
             open = event.currentTarget.open;
           }
         },
-        h8("summary", { id: "board-tests-visual-login-summary" }, saved ? "专用登录账号已保存" : "配置专用登录账号"),
-        h8("p", null, "GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。"),
-        h8(
+        h9("summary", { id: "board-tests-visual-login-summary" }, saved ? "专用登录账号已保存" : "配置专用登录账号"),
+        h9("p", null, "GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。"),
+        h9(
           "form",
           { id: "board-tests-visual-login-form", class: "board-tests-form", onSubmit: save },
-          h8("label", { class: "ft-field" }, "测试用户名", h8("input", {
+          h9("label", { class: "ft-field" }, "测试用户名", h9("input", {
             id: "board-tests-visual-login-user",
             name: "username",
             value: username,
@@ -605,7 +684,7 @@
               username = event.currentTarget.value;
             }
           })),
-          h8("label", { class: "ft-field" }, "板端口令", h8("input", {
+          h9("label", { class: "ft-field" }, "板端口令", h9("input", {
             id: "board-tests-visual-login-password",
             name: "password",
             ref: password,
@@ -616,10 +695,10 @@
             required: !saved,
             disabled
           })),
-          h8(
+          h9(
             "label",
             { class: "ft-check" },
-            h8("input", {
+            h9("input", {
               id: "board-tests-visual-login-mcp",
               name: "allow_mcp",
               type: "checkbox",
@@ -631,11 +710,11 @@
             }),
             "允许设备助手和已授权的 MCP 客户端运行此板的登录用例"
           ),
-          h8(
+          h9(
             "div",
             { class: "visual-login-actions" },
-            h8("button", { type: "submit", id: "board-tests-visual-login-save", disabled }, "保存账号"),
-            h8(
+            h9("button", { type: "submit", id: "board-tests-visual-login-save", disabled }, "保存账号"),
+            h9(
               "button",
               {
                 type: "button",
@@ -652,7 +731,7 @@
             )
           )
         ),
-        h8("p", { id: "board-tests-visual-login-status", role: "status" }, status)
+        h9("p", { id: "board-tests-visual-login-status", role: "status" }, status)
       );
     }
     return {
@@ -668,21 +747,21 @@
   }
 
   // src/browser-modules/board-tests/visual-runs.ts
-  var { h: h4, Fragment: Fragment4, Component } = window.preact;
+  var { h: h5, Fragment: Fragment4, Component } = window.preact;
   var verdicts = { PASS: "通过", FAIL: "失败", INCONCLUSIVE: "无结论" };
   function caseScreenshots(runId, caseId, result) {
     const images = (result?.input_observations || []).map((observation, index) => ({ label: "输入前截图 " + (index + 1), before: String(index + 1), frame: observation.frame?.id }));
     const final = result?.screenshot;
     if (final) images.unshift({ label: "最终截图", before: "", frame: final === true ? void 0 : final.id });
-    return images.length ? h4("p", null, images.map(({ label, before, frame }, index) => {
+    return images.length ? h5("p", null, images.map(({ label, before, frame }, index) => {
       const params = new URLSearchParams({ run_id: runId, case_id: caseId, recorded: "1", format: "png" });
       if (frame) params.set("frame_id", frame);
       else if (before) params.set("before", before);
-      return h4(
+      return h5(
         Fragment4,
         { key: before },
         index ? " · " : null,
-        h4("a", { href: "/api/visual-case-replay?" + params, target: "_blank", rel: "noopener" }, label)
+        h5("a", { href: "/api/visual-case-replay?" + params, target: "_blank", rel: "noopener" }, label)
       );
     })) : null;
   }
@@ -731,26 +810,26 @@
       const interrupted = run.state === "interrupted" ? run.current_case || run.stopped_at : void 0;
       const interruptedReplay = run.board?.serial === serial ? interrupted : void 0;
       const rows = new Map(run.results.map((row) => [row.id, row]));
-      return h4(Fragment4, null, run.cases.map((item) => {
+      return h5(Fragment4, null, run.cases.map((item) => {
         const row = rows.get(item.id);
         const state = row ? verdicts[row.verdict] : interrupted === item.id || run.stopped_at === item.id ? "执行中断" : running ? run.current_case === item.id ? "运行中" : "等待执行" : "未执行";
         const { provider, transport } = row?.desktop_connection || {};
         const canReplay = row?.turn_id || row?.screenshot || row?.input_observations?.length || interruptedReplay === item.id;
         const pending = pendingCase === item.id;
-        return h4("li", { key: item.id }, h4(
+        return h5("li", { key: item.id }, h5(
           "details",
           null,
-          h4("summary", null, item.title + " · " + state),
-          h4("p", null, row?.answer || item.requirement || item.assertion),
-          provider && h4("p", null, [
+          h5("summary", null, item.title + " · " + state),
+          h5("p", null, row?.answer || item.requirement || item.assertion),
+          provider && h5("p", null, [
             provider.toUpperCase(),
             transport === "usb" ? "USB" : transport === "network" ? "网络" : ""
           ].filter(Boolean).join(" · ")),
-          canReplay && h4(
+          canReplay && h5(
             Fragment4,
             null,
-            h4("button", { type: "button", "aria-disabled": pending || void 0, onClick: () => this.replay(item.id) }, "查看执行回放"),
-            h4("span", { class: "log-note", role: "status" }, pending ? "正在读取图形回放…" : failedCase === item.id ? problem : "")
+            h5("button", { type: "button", "aria-disabled": pending || void 0, onClick: () => this.replay(item.id) }, "查看执行回放"),
+            h5("span", { class: "log-note", role: "status" }, pending ? "正在读取图形回放…" : failedCase === item.id ? problem : "")
           ),
           caseScreenshots(run.run_id, item.id, row)
         ));
@@ -759,7 +838,7 @@
   };
   var historyDate = new Intl.DateTimeFormat(void 0, { dateStyle: "short", timeStyle: "short" });
   function History({ open, busy, rows, next, status, focusedId, liveId, taskStates, select, loadMore }) {
-    return h4(
+    return h5(
       "section",
       {
         id: "board-tests-visual-history-panel",
@@ -767,24 +846,24 @@
         hidden: !open,
         "aria-busy": busy
       },
-      h4("p", { id: "board-tests-visual-history-status", role: "status" }, status),
-      liveId && focusedId !== liveId && h4("button", {
+      h5("p", { id: "board-tests-visual-history-status", role: "status" }, status),
+      liveId && focusedId !== liveId && h5("button", {
         id: "board-tests-visual-history-live",
         type: "button",
         onClick: () => select(liveId)
       }, "查看本次运行"),
-      h4(
+      h5(
         "ul",
         { id: "board-tests-visual-history-list", class: "board-tests-team-list" },
-        rows.map((run) => h4(
+        rows.map((run) => h5(
           "li",
           { key: run.run_id },
-          h4("button", {
+          h5("button", {
             type: "button",
             "aria-current": focusedId === run.run_id ? "true" : void 0,
             onClick: () => select(run.run_id)
           }, run.title),
-          h4("p", null, [
+          h5("p", null, [
             historyDate.format(run.created * 1e3),
             taskStates[run.state],
             run.completed + " / " + run.total,
@@ -792,7 +871,7 @@
           ].filter(Boolean).join(" · "))
         ))
       ),
-      h4("button", {
+      h5("button", {
         id: "board-tests-visual-history-more",
         type: "button",
         value: next,
@@ -958,7 +1037,7 @@
   }
 
   // src/browser-modules/board-tests/visual-panel.ts
-  var { h: h5, render: mount2, Fragment: Fragment5, createRef } = window.preact;
+  var { h: h6, render: mount2, Fragment: Fragment5, createRef } = window.preact;
   var browser = window;
   var visualDefinitionFields = ["title", "steps", "assertion"];
   var visualStages = [
@@ -1044,10 +1123,10 @@
       if (!usesCamera) visualCamera = false;
       const connected = Boolean(selected?.connectionId);
       const visualBusy = visualRunBusy();
-      mount2(h5(
+      mount2(h6(
         "div",
         { class: "board-tests-form board-tests-visual-controls" },
-        h5("label", { class: "ft-field" }, "阶段", h5(
+        h6("label", { class: "ft-field" }, "阶段", h6(
           "select",
           {
             id: "board-tests-visual-stage",
@@ -1055,9 +1134,9 @@
             disabled: visualBusy,
             onChange: (event) => changeVisualStage(event.currentTarget.value)
           },
-          visualStages.map(([id, title]) => h5("option", { key: id, value: id }, title))
+          visualStages.map(([id, title]) => h6("option", { key: id, value: id }, title))
         )),
-        h5("label", { class: "ft-field" }, "图形用例", h5("select", {
+        h6("label", { class: "ft-field" }, "图形用例", h6("select", {
           id: "board-tests-visual-case",
           value: visualCaseId,
           disabled: visualBusy || combinedVisual(),
@@ -1065,36 +1144,36 @@
             visualCaseId = event.currentTarget.value;
             renderVisualControls();
           }
-        }, visualOptions(cases).map(({ id, title }) => h5("option", { key: id, value: id }, title)))),
-        h5("button", { type: "button", id: "board-tests-visual-run", class: "pri", disabled: !canLaunchVisual(), onClick: launchVisual }, "运行图形用例"),
-        h5(
+        }, visualOptions(cases).map(({ id, title }) => h6("option", { key: id, value: id }, title)))),
+        h6("button", { type: "button", id: "board-tests-visual-run", class: "pri", disabled: !canLaunchVisual(), onClick: launchVisual }, "运行图形用例"),
+        h6(
           "button",
           { type: "button", id: "board-tests-visual-archive", hidden: !visualArchive, onClick: openVisualArchive },
           visualArchive?.live ? "查看实时步骤" : "查看会话归档"
         )
       ), launchHost);
       mount2(
-        h5(
+        h6(
           "div",
           { class: "board-tests-sources", role: "group", "aria-label": "管理图形用例" },
-          h5("button", {
+          h6("button", {
             type: "button",
             id: "board-tests-visual-create",
             disabled: visualSavePending,
             onClick: () => openVisualEditor()
           }, "新建用例"),
-          h5("button", {
+          h6("button", {
             type: "button",
             id: "board-tests-visual-history",
             "aria-expanded": visualHistory.open,
             "aria-controls": "board-tests-visual-history-panel",
             onClick: toggleVisualHistory
           }, "执行记录"),
-          h5("button", { type: "button", id: "board-tests-visual-reload", onClick: () => loadVisual() }, "刷新目录")
+          h6("button", { type: "button", id: "board-tests-visual-reload", onClick: () => loadVisual() }, "刷新目录")
         ),
         visualManagementHost
       );
-      mount2(h5(
+      mount2(h6(
         "details",
         {
           id: "board-tests-visual-definition",
@@ -1104,22 +1183,23 @@
             definitionOpen = event.currentTarget.open;
           }
         },
-        h5("summary", null, "用例详情"),
-        h5("p", { id: "board-tests-visual-steps" }, item?.steps),
-        h5("p", { id: "board-tests-visual-assertion" }, item?.assertion),
-        h5(
+        h6("summary", null, "用例详情"),
+        h6("p", { id: "board-tests-visual-steps" }, item?.steps),
+        h6("p", { id: "board-tests-visual-assertion" }, item?.assertion),
+        item && item.session !== "login" && h6(InputSummary, { entry: item }),
+        h6(
           "button",
           { type: "button", id: "board-tests-visual-edit", disabled: visualSavePending, onClick: () => openVisualEditor(item) },
           item?.custom ? "修改用例" : "复制为自定义用例"
         )
       ), visualDefinitionHost);
-      mount2(h5(
+      mount2(h6(
         Fragment5,
         null,
-        h5(
+        h6(
           "label",
           { id: "board-tests-visual-camera-field", class: "ft-check", hidden: !usesCamera },
-          h5("input", {
+          h6("input", {
             id: "board-tests-visual-camera",
             type: "checkbox",
             checked: visualCamera,
@@ -1130,9 +1210,9 @@
           }),
           "相机已连接且只对准测试卡"
         ),
-        h5(login.Form, { visible: usesLogin(), locked: visualBusy || !connected }),
-        h5("p", { id: "board-tests-visual-status", role: "status" }, visualStatus),
-        h5("button", {
+        h6(login.Form, { visible: usesLogin(), locked: visualBusy || !connected }),
+        h6("p", { id: "board-tests-visual-status", role: "status" }, visualStatus),
+        h6("button", {
           type: "button",
           id: "board-tests-visual-copy-run",
           value: visualCopyId,
@@ -1175,17 +1255,17 @@
             editor.values[name] = event.currentTarget.value;
           }
         };
-        return h5("label", { class: "ft-field" }, label, rows ? h5("textarea", {
+        return h6("label", { class: "ft-field" }, label, rows ? h6("textarea", {
           ...props,
           rows,
           placeholder: name === "description" ? "例如，打开浏览器到哔哩哔哩，播放《三国演义》，确认播放进度前进" : void 0
-        }) : h5("input", props));
+        }) : h6("input", props));
       };
       const submit = (event) => {
         event.preventDefault();
         writeVisualCase(editor, "save");
       };
-      mount2(h5(
+      mount2(h6(
         "form",
         {
           id: "board-tests-visual-editor",
@@ -1194,7 +1274,7 @@
           "aria-busy": disabled
         },
         field("description", "测试描述", 3e3, 2),
-        h5("button", {
+        h6("button", {
           type: "button",
           id: "board-tests-visual-draft",
           disabled,
@@ -1203,18 +1283,22 @@
         field("title", "用例名称", 120),
         field("steps", "执行步骤", 2e3, 4),
         field("assertion", "通过与失败判据", 2e3, 3),
-        h5(
+        h6(InputEditor, { draft: editor.input, disabled, changePolicy: (policy) => {
+          editor.input.policy = policy;
+          renderVisualEditor(editor);
+        } }),
+        h6(
           "div",
           { class: "visual-login-actions" },
-          h5("button", { type: "submit", class: "pri", disabled }, "保存用例"),
-          h5("button", {
+          h6("button", { type: "submit", class: "pri", disabled }, "保存用例"),
+          h6("button", {
             type: "button",
             id: "board-tests-visual-cancel",
             disabled: editor.pending === "save",
             onClick: closeVisualEditor
           }, "取消")
         ),
-        h5("p", { id: "board-tests-visual-editor-status", role: "status" }, editor.status)
+        h6("p", { id: "board-tests-visual-editor-status", role: "status" }, editor.status)
       ), visualEditorHost);
       if (focus) visualEditorHost.querySelector("[name=description]")?.focus();
     }
@@ -1228,6 +1312,7 @@
       visualEditor = {
         original: item?.custom ? item : void 0,
         values: { description: "", title: item?.title || "", steps: item?.steps || "", assertion: item?.assertion || "" },
+        input: inputDraft(item),
         pending: null,
         status: ""
       };
@@ -1242,7 +1327,14 @@
         steps: editor.values.steps.trim(),
         assertion: editor.values.assertion.trim()
       };
-      const request = action === "draft" ? { action, description: editor.values.description.trim(), current: fields } : { action, ...fields, ...original && { case_id: original.id, version: original.version } };
+      let request;
+      try {
+        request = action === "draft" ? { action, description: editor.values.description.trim(), current: fields } : { action, ...fields, ...inputPolicy(editor.input), ...original && { case_id: original.id, version: original.version } };
+      } catch (error) {
+        editor.status = taskError(error).message;
+        renderVisualEditor(editor);
+        return;
+      }
       editor.pending = action;
       editor.status = action === "draft" ? "正在生成草稿…" : "正在保存用例…";
       if (action === "save") {
@@ -1291,7 +1383,7 @@
       void followVisual(visualFocus);
     }
     function paintVisualHistory() {
-      mount2(h5(History, {
+      mount2(h6(History, {
         ...visualHistory,
         focusedId: visualFocus?.id,
         liveId: visualLatest?.id,
@@ -1365,7 +1457,7 @@
       }
       renderVisualControls();
       paintVisualHistory();
-      mount2(run ? h5(VisualResults, {
+      mount2(run ? h6(VisualResults, {
         key: run.run_id,
         ref: resultView,
         run,
@@ -1521,22 +1613,22 @@
   var roundStates = { passed: "通过", failed: "失败", uncertain: "无结果", cancelled: "已停止" };
 
   // src/browser-modules/board-tests/round-evidence-view.ts
-  var { h: h6, Fragment: Fragment6 } = window.preact;
+  var { h: h7, Fragment: Fragment6 } = window.preact;
   function RoundEvidence({ view, states: states2, copy, retry }) {
     const row = view?.row;
     const title = row ? "第 " + row.round + " 轮" + (view.team ? "执行详情" : "串口日志") : "本轮串口日志";
-    return h6(
+    return h7(
       Fragment6,
       null,
-      h6(
+      h7(
         "div",
         { class: "board-tests-log-head" },
-        h6("strong", { id: "board-tests-log-title" }, title),
-        h6(
+        h7("strong", { id: "board-tests-log-title" }, title),
+        h7(
           "div",
           { class: "board-tests-log-actions" },
-          h6("button", { id: "board-tests-copy", type: "button", hidden: !view?.serial || !copy, onClick: copy }, "复制日志"),
-          h6("a", {
+          h7("button", { id: "board-tests-copy", type: "button", hidden: !view?.serial || !copy, onClick: copy }, "复制日志"),
+          h7("a", {
             id: "board-tests-log-download",
             class: "log-download",
             hidden: !view?.download,
@@ -1544,13 +1636,13 @@
           }, view?.download?.label || "下载串口")
         )
       ),
-      h6("p", { id: "board-tests-log-note", role: "status" }, view?.note || ""),
-      h6(
+      h7("p", { id: "board-tests-log-note", role: "status" }, view?.note || ""),
+      h7(
         "div",
         { id: "board-tests-command-results", class: "log-note", "data-i18n-ignore": "" },
-        view?.evidence ? h6(TeamEvidence, { data: view.evidence, states: states2 }) : view?.retry ? h6("button", { type: "button", onClick: retry }, "重新读取本轮") : view?.commands?.join(" · ")
+        view?.evidence ? h7(TeamEvidence, { data: view.evidence, states: states2 }) : view?.retry ? h7("button", { type: "button", onClick: retry }, "重新读取本轮") : view?.commands?.join(" · ")
       ),
-      h6("pre", {
+      h7("pre", {
         id: "board-tests-log",
         "aria-label": "本轮原始串口日志",
         tabIndex: 0,
@@ -1561,10 +1653,10 @@
     );
   }
   function RoundList({ taskId, rows, selected, choose }) {
-    return h6(Fragment6, null, rows.map((row) => h6(
+    return h7(Fragment6, null, rows.map((row) => h7(
       "li",
       { key: taskId + "/" + row.round },
-      h6(
+      h7(
         "button",
         {
           type: "button",
@@ -1573,19 +1665,19 @@
           "aria-pressed": String(row.round === selected),
           onClick: () => choose(row)
         },
-        h6("span", { class: "board-tests-round-label" }, "第 " + row.round + " 轮"),
-        h6("span", { "data-state": row.status }, roundStates[row.status] || row.status)
+        h7("span", { class: "board-tests-round-label" }, "第 " + row.round + " 轮"),
+        h7("span", { "data-state": row.status }, roundStates[row.status] || row.status)
       )
     )));
   }
   function TeamEvidence({ data, states: states2 }) {
     const commands = data.commands || [];
-    const logSection = (key, label2, content, expanded = false, source2) => h6(
+    const logSection = (key, label2, content, expanded = false, source2) => h7(
       "details",
       { key, ...expanded ? { open: true } : {} },
-      h6("summary", null, label2),
-      h6("pre", null, content),
-      source2 && h6("a", { href: source2, target: "_blank", rel: "noopener noreferrer" }, "打开用例库中的脚本来源")
+      h7("summary", null, label2),
+      h7("pre", null, content),
+      source2 && h7("a", { href: source2, target: "_blank", rel: "noopener noreferrer" }, "打开用例库中的脚本来源")
     );
     const phases = {
       network: "网络准备与检查",
@@ -1609,7 +1701,7 @@
       } catch (_) {
       }
     }
-    return h6(
+    return h7(
       Fragment6,
       null,
       commands.length ? logSection("process", "本轮执行过程", commands.map(label).join("\n") + (commands.some((step) => step.phase === "upload") ? "" : "\n上传脚本 · 无匹配回执"), true) : null,
@@ -1637,13 +1729,13 @@
         source
       ),
       logSection("serial", "同期板卡串口日志", data.serial?.data || "该时段未找到串口归档行。"),
-      data.serial?.limited && h6("p", null, "串口归档预览已截断。"),
-      ...(data.warnings || []).map((warning, index) => h6("p", { key: index }, warning))
+      data.serial?.limited && h7("p", null, "串口归档预览已截断。"),
+      ...(data.warnings || []).map((warning, index) => h7("p", { key: index }, warning))
     );
   }
 
   // src/browser-modules/board-tests/round-inspector.ts
-  var { h: h7, render: mount3 } = window.preact;
+  var { h: h8, render: mount3 } = window.preact;
   function createRoundInspector({ byId, fetch, scope, artifactURL, visible, states: states2, copyText, copied }) {
     const roundsHost = byId("board-tests-rounds"), inspectorHost = byId("board-tests-inspector");
     let task = null;
@@ -1654,14 +1746,14 @@
     const active2 = () => task?.state === "running" || task?.state === "queued";
     function paintInspector() {
       const view = inspection;
-      mount3(h7(RoundEvidence, { view, states: states2, copy: copyText && (() => {
+      mount3(h8(RoundEvidence, { view, states: states2, copy: copyText && (() => {
         if (view === inspection && view?.serial && copyText(view.serial.raw, true)) copied();
       }), retry: () => {
         if (view === inspection) void inspectRound(view?.row, true);
       } }), inspectorHost);
     }
     function paintRounds(taskId, rows) {
-      mount3(h7(RoundList, { taskId, rows, selected: round?.round, choose: (row) => {
+      mount3(h8(RoundList, { taskId, rows, selected: round?.round, choose: (row) => {
         void inspectRound(row);
       } }), roundsHost);
     }
@@ -1871,7 +1963,7 @@
   var boardTestsUI = (function(browser2) {
     "use strict";
     const global = browser2;
-    const { h: h8, render: mount4, Fragment: Fragment7 } = global.preact;
+    const { h: h9, render: mount4, Fragment: Fragment7 } = global.preact;
     const names = { "reboot-aging": "软件重启老化（NOR → UFS → Debian）", "rtc-wake": "深度挂起与 RTC 唤醒" };
     const states2 = { queued: "排队", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
     function failure(cause) {
@@ -1888,7 +1980,7 @@
       let source = "local";
       const teamView = () => source === "team";
       function renderLibrary() {
-        mount4(h8(CaseLibrary, {
+        mount4(h9(CaseLibrary, {
           source,
           board: selected,
           select: selectSource,
@@ -2006,7 +2098,7 @@
       }
       function renderTeamCase() {
         const view = teamCase;
-        mount4(h8(Detail, {
+        mount4(h9(Detail, {
           open: !!view,
           data: view?.data,
           status: view?.status,
@@ -2064,7 +2156,7 @@
         if (next === "visual") visual.show();
       }
       function renderTeamBrowser() {
-        mount4(h8(Search, {
+        mount4(h9(Search, {
           group: team.group,
           groups: team.groups || [],
           draft: team.draft,
@@ -2081,7 +2173,7 @@
             loadTeam(1);
           }
         }), teamControlsHost);
-        mount4(h8(Results, { ...team, loadPage: loadTeam, select(id) {
+        mount4(h9(Results, { ...team, loadPage: loadTeam, select(id) {
           team.picked = id;
           renderTeamBrowser();
           showTeamCase(id);
@@ -2178,18 +2270,18 @@
       function renderLocalControls() {
         const item = chosen();
         const description = item ? (item.description || "在当前板卡运行 Shell 脚本，按退出码判定。") + (usable(item) ? "" : " 当前板卡尚未配置此用例。") : "";
-        mount4(h8(
+        mount4(h9(
           Fragment7,
           null,
-          h8(
+          h9(
             "section",
             { class: "board-tests-form", "aria-label": "运行用例" },
-            h8("label", { class: "ft-field" }, "用例", h8(
+            h9("label", { class: "ft-field" }, "用例", h9(
               "select",
               { id: "board-tests-case", value: localCaseId, onChange: changeLocalCase },
-              cases.map((row) => h8("option", { key: row.id, value: row.id }, row.name))
+              cases.map((row) => h9("option", { key: row.id, value: row.id }, row.name))
             )),
-            h8("label", { class: "ft-field" }, "测试量", h8("input", {
+            h9("label", { class: "ft-field" }, "测试量", h9("input", {
               id: "board-tests-count",
               type: "number",
               min: 1,
@@ -2199,7 +2291,7 @@
                 runAmount = event.currentTarget.value;
               }
             })),
-            h8("label", { class: "ft-field" }, "单位", h8(
+            h9("label", { class: "ft-field" }, "单位", h9(
               "select",
               {
                 id: "board-tests-unit",
@@ -2208,54 +2300,54 @@
                   runUnit = event.currentTarget.value;
                 }
               },
-              h8("option", { value: "rounds" }, "轮"),
-              h8("option", { value: "minutes" }, "分钟")
+              h9("option", { value: "rounds" }, "轮"),
+              h9("option", { value: "minutes" }, "分钟")
             )),
-            h8("button", { id: "board-tests-run", class: "pri", type: "button", disabled: blocked(), onClick: launchLocal }, "开始用例"),
-            h8("p", { id: "board-tests-description" }, description)
+            h9("button", { id: "board-tests-run", class: "pri", type: "button", disabled: blocked(), onClick: launchLocal }, "开始用例"),
+            h9("p", { id: "board-tests-description" }, description)
           ),
-          h8(
+          h9(
             "div",
             { class: "board-tests-actions" },
-            h8("button", { id: "board-tests-view-case", type: "button", disabled: !item, onClick: () => definition.show(item) }, "查看用例"),
-            h8("button", { id: "board-tests-new-case", type: "button", disabled: !canCreate, onClick: () => definition.edit() }, "新建 Shell 用例"),
-            h8("button", {
+            h9("button", { id: "board-tests-view-case", type: "button", disabled: !item, onClick: () => definition.show(item) }, "查看用例"),
+            h9("button", { id: "board-tests-new-case", type: "button", disabled: !canCreate, onClick: () => definition.edit() }, "新建 Shell 用例"),
+            h9("button", {
               id: "board-tests-retry-connection",
               type: "button",
               hidden: !canCreate || !!allowedBuiltins.length,
               onClick: () => open()
             }, "重新检测测试连接"),
-            h8("button", {
+            h9("button", {
               id: "board-tests-cancel",
               type: "button",
               hidden: !active2(),
               disabled: pending || !!task?.cancel_requested,
               onClick: cancelLocal
             }, "停止用例"),
-            h8("button", {
+            h9("button", {
               id: "board-tests-lookup",
               type: "button",
               hidden: !requestId,
               disabled: pending || lookingUp,
               onClick: lookupLocal
             }, "查询原任务"),
-            h8("button", {
+            h9("button", {
               id: "board-tests-release",
               type: "button",
               hidden: !task?.flash?.recovery_required,
               disabled: pending,
               onClick: releaseLocal
             }, "确认结束并释放板卡"),
-            h8("p", { id: "board-tests-status", role: "status" }, localStatus)
+            h9("p", { id: "board-tests-status", role: "status" }, localStatus)
           )
         ), localControlsHost);
         localRuns.hidden = !runHistory.size;
-        mount4(h8("label", { class: "ft-field" }, "运行记录", h8(
+        mount4(h9("label", { class: "ft-field" }, "运行记录", h9(
           "select",
           { id: "board-tests-history", value: selectedRun, onChange: changeRun },
-          [...runHistory].map(([id, title]) => h8("option", { key: id, value: id }, title))
+          [...runHistory].map(([id, title]) => h9("option", { key: id, value: id }, title))
         )), localHistoryHost);
-        mount4(h8(
+        mount4(h9(
           "form",
           {
             id: "board-tests-jump",
@@ -2265,13 +2357,13 @@
               void inspector.jump(Number(new FormData(event.currentTarget).get("round")));
             }
           },
-          h8(
+          h9(
             "label",
             { class: "ft-field" },
             "轮次",
-            h8("input", { id: "board-tests-round-number", name: "round", type: "number", min: 1, required: true })
+            h9("input", { id: "board-tests-round-number", name: "round", type: "number", min: 1, required: true })
           ),
-          h8("button", { type: "submit" }, "查看")
+          h9("button", { type: "submit" }, "查看")
         ), localJumpHost);
       }
       function trackRequest(id) {
@@ -2312,23 +2404,23 @@
         const result = task.result || {};
         const total = task.progress?.total;
         const issue = result.first_issue;
-        mount4(h8(
+        mount4(h9(
           Fragment7,
           null,
-          h8(
+          h9(
             "div",
             { class: "board-tests-summary" },
-            h8("strong", null, result.case_name || names[result.case || ""] || "板卡用例"),
-            h8("span", { "data-state": task.state }, states2[task.state] || task.state)
+            h9("strong", null, result.case_name || names[result.case || ""] || "板卡用例"),
+            h9("span", { "data-state": task.state }, states2[task.state] || task.state)
           ),
-          result.source === "titanx" && h8("p", null, "TitanX · " + result.platform_device + " · " + (result.platform_task_id ? "任务 " + result.platform_task_id : result.platform_plan)),
-          result.retry_of && h8("p", null, "复测 TitanX 原计划 " + result.retry_of.plan_id + " · 第 " + result.retry_of.round + " 轮 · 失败记录 " + result.retry_of.record_id),
-          h8("p", null, "通过 " + (result.completed_rounds || 0) + " 轮" + (total ? " / " + total : "") + (result.in_flight ? " · 正在观察第 " + result.in_flight + " 轮" : "") + (result.current_command ? " · 命令 " + result.current_command + " / " + result.total_commands : "")),
-          task.cancel_requested && active2() && h8("p", null, result.current_command ? "等待当前命令的串口结果，随后停止。" : "等待本轮观察结束，随后停止。"),
-          task.flash?.recovery_required && (task.kind === "team-plan" ? h8("p", null, "先在 TitanX 核对原计划及板端操作是否结束，再解除复测限制。") : result.service && h8("p", null, "板卡仍保留给本任务。确认板端服务 " + result.service + " 已结束后释放。")),
-          issue ? h8("p", null, "第 " + issue.round + " 轮 · " + roundStates[issue.status] + " · " + issue.reason) : task.error && h8("p", null, task.error),
-          result.report_artifact_id && h8("a", { href: artifactURL(result.report_artifact_id), class: "log-download" }, "下载全部轮次与原始回读"),
-          result.report_artifact_error && h8("p", null, result.report_artifact_error)
+          result.source === "titanx" && h9("p", null, "TitanX · " + result.platform_device + " · " + (result.platform_task_id ? "任务 " + result.platform_task_id : result.platform_plan)),
+          result.retry_of && h9("p", null, "复测 TitanX 原计划 " + result.retry_of.plan_id + " · 第 " + result.retry_of.round + " 轮 · 失败记录 " + result.retry_of.record_id),
+          h9("p", null, "通过 " + (result.completed_rounds || 0) + " 轮" + (total ? " / " + total : "") + (result.in_flight ? " · 正在观察第 " + result.in_flight + " 轮" : "") + (result.current_command ? " · 命令 " + result.current_command + " / " + result.total_commands : "")),
+          task.cancel_requested && active2() && h9("p", null, result.current_command ? "等待当前命令的串口结果，随后停止。" : "等待本轮观察结束，随后停止。"),
+          task.flash?.recovery_required && (task.kind === "team-plan" ? h9("p", null, "先在 TitanX 核对原计划及板端操作是否结束，再解除复测限制。") : result.service && h9("p", null, "板卡仍保留给本任务。确认板端服务 " + result.service + " 已结束后释放。")),
+          issue ? h9("p", null, "第 " + issue.round + " 轮 · " + roundStates[issue.status] + " · " + issue.reason) : task.error && h9("p", null, task.error),
+          result.report_artifact_id && h9("a", { href: artifactURL(result.report_artifact_id), class: "log-download" }, "下载全部轮次与原始回读"),
+          result.report_artifact_error && h9("p", null, result.report_artifact_error)
         ), box);
         if (selectedRun && selectedRun !== task.id) return;
         inspector.render(task);

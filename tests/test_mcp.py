@@ -298,7 +298,7 @@ class AdapterTests(APICase):
         self.assertEqual(history['samples'], [[2, 21, 41, 61]])
         self.assertEqual((history['total'], history['next_offset']), (3, 2))
         self.assertEqual(history['usage'], {'source':'ssh'})
-        self.adapter.visual_case_runs('board-B', before='10:fixture', token=TOKEN_B)
+        self.adapter.visual_cases.visual_case_runs('board-B', before='10:fixture', token=TOKEN_B)
         self.assertEqual(self.api.calls[-1], (TOKEN_B, '/api/visual-case-run', {'before':'10:fixture', 'serial':'SNB'}))
 
     def test_builtin_stream_retry_only_sends_original_task_scope_and_reviewed_digest(self):

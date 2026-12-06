@@ -348,7 +348,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
 | `run_local_test_case` | 在指定连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号 |
 | `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
-| `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。更新现有自定义用例需要提供其编号和当前版本 |
+| `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。与网页共用桌面权限，可设为仅观察、按输入类型限次或允许全部桌面输入。更新需要用例编号和当前版本 |
 | `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主访问客户端可查看、保存或轮换图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。回执不含口令，板端账号由板端维护 |
 | `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |

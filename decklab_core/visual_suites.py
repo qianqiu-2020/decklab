@@ -225,20 +225,19 @@ class VisualSuites:
         from .web_settings import _atomic
 
         definition = case_definition(payload)
-        if 'input_limits' in payload:
-            try:
-                definition['input_limits'] = checked_input_limits(payload['input_limits'], 'interact')
-            except ValueError as error:
-                raise ChatError('图形输入类型或次数无效', 400) from error
+        if 'desktop' in payload:
+            if payload['desktop'] not in ('observe', 'interact'):
+                raise ChatError('图形用例的桌面权限无效', 400)
+            definition['desktop'] = payload['desktop']
         case_id = payload.get('case_id')
         with self.lock:
             cases = custom_cases(self.base)
             if case_id is None:
                 if len(cases) >= 100:
                     raise ChatError('自定义图形用例已达 100 项上限', 409)
-                case = {'id': 'CASE-' + uuid.uuid4().hex.upper(), 'version': 1, 'session': 'desktop',
+                case = {'id': 'CASE-' + uuid.uuid4().hex.upper(), 'version': 0, 'session': 'desktop',
                         'desktop': 'interact', 'required_inputs': [], 'requirement': '', 'custom': True,
-                        'pixel_check': '', 'fixture': '', 'camera_test_card': False, **definition}
+                        'pixel_check': '', 'fixture': '', 'camera_test_card': False}
                 cases.append(case)
             else:
                 case = next((item for item in cases if item['id'] == case_id), None)
@@ -246,7 +245,13 @@ class VisualSuites:
                     raise ChatError('找不到可修改的自定义图形用例', 404)
                 if case['version'] != payload.get('version'):
                     raise ChatError('用例已修改，请刷新目录后重新编辑', 409)
-                case.update(definition, version=case['version'] + 1)
+            if 'input_limits' in payload or 'desktop' in definition:
+                mode = definition.get('desktop', case['desktop'])
+                try:
+                    definition['input_limits'] = checked_input_limits(payload.get('input_limits'), mode)
+                except ValueError as error:
+                    raise ChatError('图形输入类型或次数无效', 400) from error
+            case.update(definition, version=case['version'] + 1)
             _atomic(self.base / 'visual-custom-cases.json', json.dumps(cases, ensure_ascii=False).encode())
             return case
 

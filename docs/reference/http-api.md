@@ -1032,10 +1032,13 @@ Organizations can keep their existing case IDs when adding `login_action` to the
 The catalogue includes station-managed custom desktop cases. `POST /api/visual-case-definition`
 is private Web access. `action=draft` accepts `description` and optional current
 `title`, `steps` and `assertion` in a `current` object. `action=save` saves the three
-reviewed fields and can set `input_limits` using the same limits as an ad-hoc
-interactive run. A registered interactive case can declare these limits in
-`visual-cases.json`. Its limits must cover any declared `required_inputs`.
-The owner-only Streamable HTTP tool `save_visual_case` accepts the same limits.
+reviewed fields. Set `desktop` to `observe` for screenshot-only execution, or
+`interact` for desktop input. With `interact`, an `input_limits` object grants
+only its listed inputs with 1 to 20 uses each. Explicit `interact` with omitted or
+null `input_limits` grants all desktop inputs. Omit both fields on an edit to
+keep the saved policy. A registered interactive case can declare limits in
+`visual-cases.json` that cover any declared `required_inputs`. The owner-only
+Streamable HTTP tool `save_visual_case` accepts the same policies.
 Include `case_id` and `version` to update a custom case. Custom cases
 run by exact ID and do not alter the bundled release groups.
 `POST /api/visual-case-run` starts a background run under a board occupation.

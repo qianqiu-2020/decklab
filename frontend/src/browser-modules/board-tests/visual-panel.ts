@@ -1,4 +1,5 @@
 import type {BoardCaption} from './library-view';
+import {InputEditor, InputSummary, inputDraft, inputPolicy, type InputDraft} from './visual-input';
 import * as visualLogin from './visual-login';
 import * as visualRuns from './visual-runs';
 import {taskError} from '../tasks/client';
@@ -30,6 +31,7 @@ type VisualEditorAction = 'draft' | 'save';
 interface VisualEditor {
   original?: VisualCase;
   values: VisualDefinition & {description: string};
+  input: InputDraft;
   pending: VisualEditorAction | null;
   status: string;
 }
@@ -161,6 +163,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       h('summary', null, '用例详情'),
       h('p', {id:'board-tests-visual-steps'}, item?.steps),
       h('p', {id:'board-tests-visual-assertion'}, item?.assertion),
+      item && item.session !== 'login' && h(InputSummary, {entry:item}),
       h('button', {type:'button', id:'board-tests-visual-edit', disabled:visualSavePending, onClick:() => openVisualEditor(item)},
         item?.custom ? '修改用例' : '复制为自定义用例')), visualDefinitionHost);
     mount(h(Fragment, null,
@@ -218,6 +221,10 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       field('title', '用例名称', 120),
       field('steps', '执行步骤', 2000, 4),
       field('assertion', '通过与失败判据', 2000, 3),
+      h(InputEditor, {draft:editor.input, disabled, changePolicy:policy => {
+        editor.input.policy = policy;
+        renderVisualEditor(editor);
+      }}),
       h('div', {class:'visual-login-actions'},
         h('button', {type:'submit', class:'pri', disabled}, '保存用例'),
         h('button', {type:'button', id:'board-tests-visual-cancel', disabled:editor.pending === 'save',
@@ -235,6 +242,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     visualEditor = {
       original:item?.custom ? item : undefined,
       values:{description:'', title:item?.title || '', steps:item?.steps || '', assertion:item?.assertion || ''},
+      input:inputDraft(item),
       pending:null, status:'',
     };
     renderVisualEditor(visualEditor, true);
@@ -246,9 +254,16 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const fields = {
       title:editor.values.title.trim(), steps:editor.values.steps.trim(), assertion:editor.values.assertion.trim(),
     };
-    const request = action === 'draft'
-      ? {action, description:editor.values.description.trim(), current:fields}
-      : {action, ...fields, ...(original && {case_id:original.id, version:original.version})};
+    let request: object;
+    try {
+      request = action === 'draft'
+        ? {action, description:editor.values.description.trim(), current:fields}
+        : {action, ...fields, ...inputPolicy(editor.input), ...(original && {case_id:original.id, version:original.version})};
+    } catch (error) {
+      editor.status = taskError(error).message;
+      renderVisualEditor(editor);
+      return;
+    }
     editor.pending = action;
     editor.status = action === 'draft' ? '正在生成草稿…' : '正在保存用例…';
     if (action === 'save') {

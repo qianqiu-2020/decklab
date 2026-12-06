@@ -1313,6 +1313,10 @@
 .desktop-floating .desktop-panel.desktop-dragging #desktop-drag-handle{cursor:grabbing}
 .visual-case-editor{display:grid;gap:10px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:8px}
 .visual-case-editor>button,.visual-case-editor .visual-login-actions{justify-self:start}
+.visual-input-policy{min-inline-size:0;margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+.visual-input-policy select{max-width:100%}
+.visual-input-hint{margin:8px 0;color:var(--ink-2);font-size:.9em}
+.visual-input-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,105px),1fr));gap:8px}
 #board-tests-visual-steps,#board-tests-visual-assertion{white-space:pre-wrap}
 .desktop-floating .desktop-panel:not(:fullscreen) .desktop-screen{min-height:80px}
 .desktop-floating .desktop-panel:not(:fullscreen) #desktop-status{min-width:0}

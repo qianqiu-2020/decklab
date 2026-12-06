@@ -1,14 +1,16 @@
+import type {VisualInputPolicy} from './visual-input';
+
 const {h, Fragment, Component} = window.preact;
 const verdicts: Record<string, string> = {PASS:'通过', FAIL:'失败', INCONCLUSIVE:'无结论'};
 
-export interface VisualCase {
+export interface VisualCase extends VisualInputPolicy {
   id: string;
   title: string;
   steps: string;
   assertion: string;
   requirement?: string;
   custom?: boolean;
-  version?: string;
+  version?: number;
   session?: string;
   camera_test_card?: boolean;
 }

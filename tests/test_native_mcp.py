@@ -89,13 +89,13 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(api.call_args.kwargs['payload']['request_id'], turn)
 
     def test_visual_launch_lookup_rejects_same_id_with_different_inputs(self):
-        adapter = mcp.Adapter(mcp.Settings())
+        access = mcp.Adapter(mcp.Settings()).visual_cases
         run_id, connection = 'a' * 32, 'fixture-connection'
         proof = {'id': 'fixture-lease', 'generation': 1, 'token': 'fixture-proof'}
         original = {'run_id': run_id, 'board': {'serial': 'FIXTURE', 'key': 'fixture', 'connection_id': connection},
                     'revision': 'fixture-revision', 'stage': 'desktop', 'case_id': 'SCREEN', 'camera_test_card': False,
                     'external_lease': {'id': proof['id'], 'generation': proof['generation']}}
-        with mock.patch.object(adapter, 'client') as factory, mock.patch.object(adapter, 'visual_case_run') as read:
+        with mock.patch.object(access, 'client') as factory, mock.patch.object(access, 'visual_case_run') as read:
             client = factory.return_value
             client.serial, client.key, client.token = 'FIXTURE', 'fixture', 'fixture-token'
             client.execution_lease = proof
@@ -106,10 +106,10 @@ class RegistryTests(unittest.TestCase):
                     read.return_value = result
                     args = ('fixture', connection, run_id, original['revision'], 'desktop', 'SCREEN')
                     if result == original:
-                        self.assertEqual(adapter.start_visual_case_run(*args), original)
+                        self.assertEqual(access.start_visual_case_run(*args), original)
                     else:
                         with self.assertRaisesRegex(mcp.ClientError, f'Graphical run {run_id}'):
-                            adapter.start_visual_case_run(*args)
+                            access.start_visual_case_run(*args)
                     read.assert_called_once_with(run_id, token=client.token)
                     client.request.assert_called_once()
                     read.reset_mock()
@@ -157,7 +157,7 @@ class RegistryTests(unittest.TestCase):
         registry = ToolRegistry(adapter)
         arguments = {'title': 'Menu', 'steps': 'Click once', 'assertion': 'Menu visible',
                      'case_id': 'CASE-FIXTURE', 'version': 2, 'input_limits': {'click_desktop': 1}}
-        with mock.patch.object(adapter, 'client') as client:
+        with mock.patch.object(adapter.visual_cases, 'client') as client:
             with self.assertRaises(mcp.ClientError):
                 registry.call('save_visual_case', arguments, 'Bearer fixture-owner', owner=False)
             client.assert_not_called()
@@ -206,7 +206,7 @@ class RegistryTests(unittest.TestCase):
         token = 'Bearer decklab-ag-' + 'a' * 24
         with self.assertRaises(mcp.ClientError):
             registry.call('set_log_alias', {}, token, owner=False)
-        with mock.patch.object(adapter, 'visual_case_replay', return_value={'frame': '1', 'png_base64': 'YWJj'}):
+        with mock.patch.object(adapter.visual_cases, 'visual_case_replay', return_value={'frame': '1', 'png_base64': 'YWJj'}):
             result = registry.call('get_visual_case_replay', {'run_id': 'r', 'case_id': 'c'}, token, owner=False)
             self.assertEqual(result['content'][1], {'type': 'image', 'data': 'YWJj', 'mimeType': 'image/png'})
             self.assertIn('"frame": "1"', result['content'][0]['text'])
@@ -1721,6 +1721,45 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(local['local_install'])
                 self.assertEqual(remote, dict(local, local_install=False))
                 fixture.control.open_update_installer.assert_not_called()
+
+    def test_visual_case_input_policy_is_shared_between_web_and_streamable_http(self):
+        from decklab_core.agent_tool_catalog import tool_catalog
+        from test_visual_suites import write_desktop_catalogue
+
+        definition = '/api/visual-case-definition'
+        catalogue = '/api/visual-case-catalog'
+        fields = {'title': 'Fixture desktop', 'steps': 'Check the menu', 'assertion': 'Menu is visible'}
+        passive_tools = {'capture_desktop', 'report_test_result'}
+        with self.https_owner_gateway() as (fixture, _, rpc, base), \
+                mock.patch('decklab_core.control_server.BASE', base):
+            write_desktop_catalogue(base)
+
+            def save(**values):
+                return rpc(fixture.owner_token, 'tools/call', {
+                    'name': 'save_visual_case', 'arguments': {**fields, **values}})['result']
+
+            status, created = api_request(fixture.url, definition, fixture.owner_token,
+                                          {'action': 'save', **fields, 'desktop': 'observe'})
+            self.assertEqual(status, 200)
+            self.assertEqual(set(tool_catalog(created['desktop'], test=True, input_limits=created['input_limits'])),
+                             passive_tools)
+            case_id = created['id']
+            update = {'case_id': case_id, 'version': created['version']}
+            self.assertTrue(save(**update, desktop='observe', input_limits={'click_desktop': 1})['isError'])
+            result = save(**update, desktop='interact', input_limits={'click_desktop': 2})
+            self.assertFalse(result.get('isError', False), result)
+            limited = result['structuredContent']
+            self.assertEqual(set(tool_catalog(limited['desktop'], test=True, input_limits=limited['input_limits'])),
+                             passive_tools | {'click_desktop'})
+            self.assertTrue(save(**update, desktop='interact')['isError'])
+            renamed = save(case_id=case_id, version=limited['version'], title='Renamed fixture')['structuredContent']
+            self.assertEqual(renamed['input_limits'], {'click_desktop': 2})
+            status, data = api_request(fixture.url, catalogue, fixture.owner_token)
+            self.assertEqual(status, 200)
+            self.assertEqual(next(row for row in data['cases'] if row['id'] == case_id), renamed)
+            result = save(case_id=case_id, version=renamed['version'], desktop='observe')
+            self.assertEqual(result['structuredContent']['desktop'], 'observe')
+            self.assertIsNone(result['structuredContent']['input_limits'])
 
     def test_visual_login_account_management_shares_web_state_without_returning_the_password(self):
         from decklabctl import Client, ClientError
