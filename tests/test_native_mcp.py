@@ -1664,6 +1664,9 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(json.loads(mcp_live[0]['text']), web_live)
             self.assertEqual((web_live['run_state'], web_live['steps'][1]['id']), ('running', 'fixture-click'))
             self.assertTrue(tool('get_visual_case_replay', token=other_board, **replay)['result']['isError'])
+            with mock.patch.object(fixture.control.RequestHandlerClass, 'agent_socket', str(Path(base) / 'stopped.sock')):
+                self.assertEqual(api_request(fixture.url, route, fixture.token, query=replay)[0], 503)
+                self.assertEqual(api_request(fixture.url, route, other_board, query=replay)[0], 404)
             finish.set()
             for _ in range(80):
                 result = success('get_visual_case_run', run_id=run_id)
@@ -1676,7 +1679,14 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(screenshot[1], {'type': 'image', 'mimeType': 'image/png', 'data': png})
             self.assertEqual(json.loads(screenshot[0]['text'])['frame'], frame)
             recorded = {**replay, 'frame_id': result['results'][0]['screenshot']['id'], 'recorded': True}
-            with mock.patch.object(fixture.control.RequestHandlerClass, 'agent_socket', Path(base) / 'stopped.sock'):
+            with mock.patch.object(fixture.control.RequestHandlerClass, 'agent_socket', str(Path(base) / 'stopped.sock')):
+                self.assertEqual(success('get_visual_case_run', run_id=run_id), result)
+                code, web_archive = api_request(fixture.url, route, fixture.token, query=replay)
+                self.assertEqual(code, 200, web_archive)
+                self.assertEqual(web_archive['run_state'], 'completed')
+                self.assertEqual(web_archive['steps'][1], web_live['steps'][1])
+                remote = tool('get_visual_case_replay', **replay)['result']['content']
+                self.assertEqual(json.loads(remote[0]['text']), web_archive)
                 selected = tool('get_visual_case_replay', **recorded)['result']['content']
                 self.assertEqual(selected, screenshot)
                 self.assertTrue(tool('get_visual_case_replay', token=other_board, **recorded)['result']['isError'])
@@ -1684,6 +1694,35 @@ class InstalledGatewayTests(unittest.TestCase):
                 with urlopen(Request(image_url, headers={'Authorization': 'Bearer ' + fixture.token}), timeout=5) as image:
                     self.assertEqual(image.headers.get_content_type(), 'image/png')
                     self.assertEqual(image.read(), base64.b64decode(selected[1]['data']))
+                self.assertEqual(tool('get_visual_case_replay', **replay, recorded=True)['result']['content'], selected)
+
+                legacy = suite._read(run_id, 'web')[1]
+                legacy['results'][0]['screenshot'] = True
+                legacy['results'][0]['input_observations'] = [{'image': 'SCREEN-before-1.png'}]
+                directory = suite.root / run_id
+                (directory / 'SCREEN-before-1.png').write_bytes(base64.b64decode(png))
+                suite._write(directory, legacy)
+                code, archive_with_old_images = api_request(fixture.url, route, fixture.token, query=replay)
+                self.assertEqual(code, 200)
+                self.assertEqual(archive_with_old_images['steps'][1], web_archive['steps'][1])
+                for index in (None, 1):
+                    with self.subTest(before_input=index):
+                        options = {} if index is None else {'before_input': index}
+                        picture = tool('get_visual_case_replay', **replay, recorded=True, **options)['result']['content']
+                        self.assertEqual(picture[1], selected[1])
+                        self.assertEqual(json.loads(picture[0]['text'])['frame'], {})
+                        query = {**replay, 'recorded': '1', 'format': 'png'}
+                        if index is not None:
+                            query['before'] = index
+                        url = fixture.url + route + '?' + urlencode(query)
+                        with urlopen(Request(url, headers={'Authorization': 'Bearer ' + fixture.token}), timeout=5) as image:
+                            self.assertEqual(image.read(), base64.b64decode(picture[1]['data']))
+                        denied = tool('get_visual_case_replay', token=other_board, **replay, recorded=True, **options)
+                        self.assertTrue(denied['result']['isError'])
+                wrong = tool('get_visual_case_replay', **recorded, before_input=1)
+                self.assertTrue(wrong['result']['isError'])
+                self.assertEqual(api_request(fixture.url, route, fixture.token,
+                                             query={**replay, 'recorded': '1', 'before': 2})[0], 404)
             code, current = api_request(fixture.url, '/api/input-owner', grant, query={**scoped, 'scope': 'board'})
             self.assertEqual((code, current['input_owner']['id']), (200, proof['id']))
             code, _ = api_request(fixture.url, '/api/input-release', grant,

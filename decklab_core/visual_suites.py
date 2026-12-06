@@ -54,10 +54,11 @@ def save_before_images(directory, case_id, screens):
 def recorded_images(result):
     frames = {}
     for index, item in enumerate(result.get('input_observations', []), 1):
-        frame = item['frame']
-        frames[frame['id']] = {'frame': frame, 'case_id': result['id'], 'before': str(index)}
-    if 'screenshot' in result:
-        frame = result['screenshot']
+        frame = item.get('frame')
+        if isinstance(frame, dict) and frame.get('id'):
+            frames[frame['id']] = {'frame': frame, 'case_id': result['id'], 'before': str(index)}
+    frame = result.get('screenshot')
+    if isinstance(frame, dict) and frame.get('id'):
         frames[frame['id']] = {'frame': frame, 'case_id': result['id']}
     return frames
 
@@ -266,17 +267,18 @@ class VisualSuites:
             raise ChatError('找不到图形测试运行', 404)
         return directory, data
 
-    def _status(self, run_id, principal):
+    def _status(self, run_id, principal, *, archived=False):
         with self.lock:
             _, result = self._read(run_id, principal)
-            if result['state'] == 'running' and run_id not in self.active:
+            # A separate Web process cannot infer interruption from its own active set.
+            if not archived and result['state'] == 'running' and run_id not in self.active:
                 result['state'] = 'interrupted'
                 result['error'] = '控制服务已重启，请核对原板卡占用'
         result.pop('principal', None)
         return result
 
-    def status(self, run_id, principal):
-        result = self._status(run_id, principal)
+    def status(self, run_id, principal, *, archived=False):
+        result = self._status(run_id, principal, archived=archived)
         result.pop('case_turns', None)
         return result
 
@@ -291,12 +293,7 @@ class VisualSuites:
         if self.root.is_dir():
             for directory in self.root.iterdir():
                 try:
-                    if archived:
-                        # The Web process cannot infer interruption from its own
-                        # in-memory active set when another process owns the run.
-                        _, record = self._read(directory.name, 'web')
-                    else:
-                        record = self.status(directory.name, 'web')
+                    record = self.status(directory.name, 'web', archived=archived)
                 except (ChatError, ValueError, OSError):
                     continue
                 if record['board']['serial'] != serial or cursor and (record['created'], record['run_id']) >= cursor:
@@ -314,7 +311,7 @@ class VisualSuites:
         next_page = f"{rows[19]['created']}:{rows[19]['run_id']}" if len(rows) > 20 else ''
         return {'runs': rows[:20], 'next': next_page}
 
-    def screenshot(self, run_id, case_id, principal, before=None):
+    def _saved_screenshot(self, run_id, case_id, principal, before):
         if not re.fullmatch(r'[A-Z0-9_-]{1,40}', case_id or ''):
             raise ChatError('找不到图形测试截图', 404)
         if before is not None and before not in ('1', '2', '3', '4'):
@@ -324,46 +321,57 @@ class VisualSuites:
             result = next((row for row in data['results'] if row['id'] == case_id), {})
             if before is None:
                 name = case_id + '.png'
-                found = result.get('screenshot')
+                frame = found = result.get('screenshot')
             else:
                 name = f'{case_id}-before-{before}.png'
-                found = any(row['image'] == name for row in result.get('input_observations', []))
+                found = next((row for row in result.get('input_observations', []) if row.get('image') == name), None)
+                frame = found.get('frame') if found else None
             if not found:
                 raise ChatError('找不到图形测试截图', 404)
-            return (directory / name).read_bytes()
+            try:
+                return (directory / name).read_bytes(), frame if isinstance(frame, dict) else {}
+            except FileNotFoundError as error:
+                raise ChatError('找不到图形测试截图', 404) from error
+
+    def screenshot(self, run_id, case_id, principal, before=None):
+        return self._saved_screenshot(run_id, case_id, principal, before)[0]
 
     def archive(self, run_id, *, archived=False):
         try:
-            if archived:
-                # The Web process can read the stored run while the Agent owns execution.
-                _, run = self._read(run_id, 'web')
-            else:
-                run = self.status(run_id, 'web')
+            run = self.status(run_id, 'web', archived=archived)
         except ChatError as error:
             if error.status != 404:
                 raise
             return None, {}
         return run['state'], {row['turn_id']: recorded_images(row) for row in run['results'] if row.get('turn_id')}
 
-    def replay(self, run_id, case_id, serial, frame_id=None, *, raw=False, recorded=False):
-        run = self._status(run_id, 'web')
+    def replay(self, run_id, case_id, serial, frame_id=None, *, raw=False, recorded=False, before=None,
+               archived=False):
+        if before is not None and (not recorded or frame_id is not None):
+            raise ChatError('请选择帧编号或输入前截图序号', 400)
+        run = self._status(run_id, 'web', archived=archived)
         case = next((row for row in run['cases'] if row['id'] == case_id), None)
         if not case or serial is not None and serial != run['board']['serial']:
             raise ChatError('找不到图形测试回放', 404)
+        # Only the separate runner can distinguish a live run from an interrupted one.
+        if archived and run['state'] == 'running' and not recorded:
+            return None
         result = next((row for row in run['results'] if row['id'] == case_id), {})
         archives = recorded_images(result)
 
-        def recorded_frame(evidence):
-            png = self.screenshot(run_id, case_id, 'web', evidence.get('before'))
+        def recorded_frame(index):
+            png, frame = self._saved_screenshot(run_id, case_id, 'web', index)
             if raw:
                 return png
-            return {'run_id': run_id, 'case_id': case_id, 'frame': evidence['frame'],
+            return {'run_id': run_id, 'case_id': case_id, 'frame': frame,
                     'png_base64': b64encode(png).decode('ascii')}
 
         if recorded:
+            if frame_id is None:
+                return recorded_frame(before)
             if frame_id not in archives:
                 raise ChatError('找不到归档截图', 404)
-            return recorded_frame(archives[frame_id])
+            return recorded_frame(archives[frame_id].get('before'))
 
         replay = {'run_id': run_id, 'case_id': case_id, 'case_title': case['title'],
                   'steps_expected': case['steps'], 'assertion': case['assertion'],
@@ -394,7 +402,7 @@ class VisualSuites:
                 png = chats.frame(run_id, turn_id, frame_id)
                 frame = frames[frame_id]
             elif frame_id in archives:
-                return recorded_frame(archives[frame_id])
+                return recorded_frame(archives[frame_id].get('before'))
             else:
                 raise ChatError('找不到回放截图', 404)
             if raw:

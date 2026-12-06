@@ -24,7 +24,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
         return Promise.resolve(Response.json({revision:'fixture-catalogue',cases:[screen]}));
       if (url.pathname === '/api/visual-case-replay') {
         const query = Object.fromEntries(url.searchParams);
-        if (query.frame_id) {
+        if (query.frame_id || query.recorded === '1') {
           fixture.frames.push(query);
           const canvas = document.createElement('canvas');
           Object.assign(canvas,{width:frame.width,height:frame.height});
@@ -62,7 +62,8 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
         fixture.archiveAttempted = true;
         return Promise.resolve(Response.json({error:'模拟读取失败'},{status:503}));
       }
-      return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[screen],results:[result],lease_released:true}));
+      const saved = id === 'archive-one' ? {...result, screenshot:true, input_observations:[{image:'SCREEN-before-1.png'}]} : result;
+      return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[screen],results:[saved],lease_released:true}));
     };
   })()`});
   await rpc('Page.reload');
@@ -107,9 +108,15 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   assert.equal(await evaluate(`visualNode('run').disabled`), true, 'examining an archive cannot enable a second board run');
   assert.ok(await evaluate(`visualNode('history-list').querySelector('[aria-current="true"]') &&
     visualNode('history-live').checkVisibility()`));
-  const screenshots = await evaluate(`[...visualNode('results').querySelectorAll('a')].map(a =>
-    [a.textContent,...new URL(a.href).searchParams.values()])`);
-  assert.deepEqual(screenshots, [['最终截图','archive-one','SCREEN'],['输入前截图 1','archive-one','SCREEN','1']]);
+  const screenshots = await evaluate(`[...visualNode('results').querySelectorAll('a')].map(a => {
+    const url = new URL(a.href);
+    return [a.textContent,url.pathname,Object.fromEntries(url.searchParams)];
+  })`);
+  const archivedPng = {run_id:'archive-one', case_id:'SCREEN', recorded:'1', format:'png'};
+  assert.deepEqual(screenshots, [
+    ['最终截图','/api/visual-case-replay',archivedPng],
+    ['输入前截图 1','/api/visual-case-replay',{...archivedPng,before:'1'}],
+  ]);
   await evaluate(`window.archivedCase = visualNode('results').querySelector('details'); archivedCase.open = true;
     window.readsBefore = visualHistoryFixture.liveReads;`);
   await until(() => evaluate(`visualHistoryFixture.liveReads > readsBefore`), 'latest run remains observed while an archive is displayed');

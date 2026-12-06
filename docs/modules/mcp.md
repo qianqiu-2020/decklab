@@ -277,9 +277,11 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
 
-图形结果中的「最终截图」和「输入前截图」可通过同一个回放接口读取。把
-`result.screenshot.id` 或 `result.input_observations[].frame.id` 作为 `frame_id`，
-给 `get_visual_case_replay` 传 `recorded=true`。返回保存时的原始 PNG，适用范围与该板卡的执行记录相同。
+已结束的图形用例由工位直接读取原执行记录，执行服务离线时也可查看步骤与回执。
+用 `get_visual_case_replay` 传 `recorded=true` 读取最终截图。读取输入前截图时传入
+`before_input`，序号从 1 开始。也可以把 `result.screenshot.id` 或
+`result.input_observations[].frame.id` 作为 `frame_id`。工具返回保存时的原始 PNG，
+适用范围与该板卡的执行记录相同。既有截图缺少帧编号时仍可按最终截图或输入序号读取。
 
 `search_boots` 的 `since` 和 `until` 使用采集器本地时间，格式为 `YYYY-MM-DDTHH:MM[:SS]`。两者留空时正常搜索全部时间，传入 `recent=true` 则搜索最近 24 小时。
 先读取第一页。从返回的 `anchor` 取 `file` 和 `file_off`，分别作为 `anchor_file` 和 `anchor_off` 传回。翻页沿用这个位置、原关键词和时间范围，并使用 `next_offset`。如果首请求选了 `recent=true`，后续请求使用回执 `bounds` 里的固定范围。需要精确总数时沿用同一位置和范围，传入 `count=true`。

@@ -471,13 +471,16 @@ class Adapter:
             payload['input_limits'] = input_limits
         return self.client(token).request('/api/visual-case-definition', payload=payload)
 
-    def visual_case_replay(self, run_id, case_id, frame_id=None, token=None, *, recorded=False):
+    def visual_case_replay(self, run_id, case_id, frame_id=None, token=None, *, recorded=False, before_input=None):
         query = {'run_id': run_id, 'case_id': case_id}
         if frame_id is not None:
             query['frame_id'] = frame_id
+        if before_input is not None:
+            bounded(before_input, 1, 4, 'before_input')
+            if not recorded or frame_id is not None:
+                raise ClientError('Use before_input with recorded=true and omit frame_id')
+            query['before'] = str(before_input)
         if recorded:
-            if not frame_id:
-                raise ClientError('Select a saved result frame ID from this graphical case')
             query['recorded'] = '1'
         return self.client(token).get('/api/visual-case-replay', **query)
 
@@ -1733,10 +1736,14 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=False)
     def get_visual_case_replay(run_id: str, case_id: str, ctx: Context, frame_id: str | None = None,
-                               recorded: bool = False):
-        """Review a running or archived GUI case with the owner credential or a grant for its board. Pass a replay_frame ID to retrieve its original screenshot. Set recorded=true with result.screenshot.id or result.input_observations[].frame.id to read the exact saved result image shown in the Web results. Reads evidence without interacting with the desktop."""
+                               recorded: bool = False, before_input: int | None = None):
+        """Review a running or archived GUI case with the owner credential or a grant for its board.
+
+        Pass a replay_frame ID for the original screenshot. Use recorded=true to read the saved result
+        image, optionally by its frame_id or by before_input (1–4). Omit both for the final image.
+        """
         return image_result(call(ctx, adapter.visual_case_replay, run_id=run_id, case_id=case_id,
-                                 frame_id=frame_id, recorded=recorded))
+                                 frame_id=frame_id, recorded=recorded, before_input=before_input))
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_input_owner(device: str, ctx: Context) -> dict[str, Any]:

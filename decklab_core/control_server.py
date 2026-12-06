@@ -42,8 +42,9 @@ from .fleet_web import fleet_registration, fleet_settings
 from .backend_link import BackendLink
 
 
-VISUAL_CASE_ROUTES = frozenset(('/api/visual-case-catalog', '/api/visual-case-run',
-                               '/api/visual-case-screenshot', '/api/visual-case-replay'))
+VISUAL_CASE_ARCHIVE_READS = frozenset(('/api/visual-case-run', '/api/visual-case-screenshot',
+                                      '/api/visual-case-replay'))
+VISUAL_CASE_ROUTES = VISUAL_CASE_ARCHIVE_READS | {'/api/visual-case-catalog'}
 VISUAL_CASE_DEFINITION = '/api/visual-case-definition'
 AGENT_GET_ROUTES = VISUAL_CASE_ROUTES | {'/api/device-agent', '/api/device-agent/chats', '/api/device-agent/frame'}
 AGENT_POST_ROUTES = frozenset(('/api/device-agent', '/api/device-agent/config', '/api/device-agent/runtime', '/api/device-agent/check',
@@ -737,10 +738,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _agent_route(self, route, *, write=False):
         if route in ('/api/device-agent/chats', '/api/device-agent/frame'):
             return self._device_agent_chats(route)
-        if not write and route == '/api/visual-case-replay':
-            query = dict(parse_qsl(urlparse(self.path).query))
-            if query.get('recorded') == '1':
-                return self._visual_case_runs(route)
+        if not write and route in VISUAL_CASE_ARCHIVE_READS:
+            return self._visual_case_runs(route)
         if self._has_separate_agent_runner():
             return self._agent_execution_proxy(write)
         if route in VISUAL_CASE_ROUTES or route == VISUAL_CASE_DEFINITION:
@@ -903,7 +902,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(403, {'error': '只能查看授权板卡的图形执行记录'})
                 return self._json(200, service.history(serial, history.get('before'),
                                                        archived=self._has_separate_agent_runner()))
-            query = dict(parse_qsl(urlparse(self.path).query))
+            query = dict(parse_qsl(urlparse(self.path).query, keep_blank_values=route == '/api/visual-case-replay'))
             if route == '/api/visual-case-catalog':
                 return self._json(200, catalogue(BASE))
             if route == VISUAL_CASE_DEFINITION:
@@ -920,17 +919,24 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if route == '/api/visual-case-screenshot':
                 image = service.screenshot(query.get('run_id'), query.get('case_id'), principal, query.get('before'))
                 return self._png(image)
+            archived = not write and self._has_separate_agent_runner()
             if route == '/api/visual-case-replay':
                 result = service.replay(query.get('run_id'), query.get('case_id'), None if owner else grant['serial'],
                                         query.get('frame_id'), raw=query.get('format') == 'png',
-                                        recorded=query.get('recorded') == '1')
+                                        recorded=query.get('recorded') == '1', before=query.get('before'),
+                                        archived=archived)
+                if result is None:
+                    return self._agent_execution_proxy(False)
                 return self._png(result) if isinstance(result, bytes) else self._json(200, result)
             if not write:
                 if 'serial' in query:
                     if not owner:
                         return self._json(403, {'error': '需要主访问权限才能查看执行记录'})
                     return self._json(200, service.history(query['serial'], query.get('before')))
-                return self._json(200, service.status(query.get('run_id'), principal))
+                result = service.status(query.get('run_id'), principal, archived=archived)
+                if archived and result['state'] == 'running':
+                    return self._agent_execution_proxy(False)
+                return self._json(200, result)
             if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
                 return self._json(400, {'error': '需要 application/json 请求'})
             payload = self._small_json_body(4096)
