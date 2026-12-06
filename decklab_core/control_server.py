@@ -22,9 +22,10 @@ import sys
 import threading
 import time
 from http.cookies import SimpleCookie
+from functools import partial
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .compat import BEARER_GRANT_PREFIXES, LegacyRequest
+from .compat import BEARER_GRANT_PREFIXES, GRANT_PREFIXES, LegacyRequest
 from .config import AUTH_TOKEN, BASE, SOCKET, STATIC, SETTINGS, LAUNCH_ENVIRONMENT, SHARE_SECONDS, read_ui_language
 from .web_settings import SettingsError
 from .settings_restart import activation_status, configure_control, reexecute
@@ -40,6 +41,7 @@ from .request_json import load_object
 from .mcp_host import MCPHost, local_control_url
 from .fleet_web import fleet_registration, fleet_settings
 from .backend_link import BackendLink
+from .station_queries import collector_grant_headers, read_station_query, scoped_device_directory
 
 
 VISUAL_CASE_ARCHIVE_READS = frozenset(('/api/visual-case-run', '/api/visual-case-screenshot',
@@ -98,6 +100,31 @@ def collector_connection(target, link=None, timeout=30):
         return link.connection(timeout)
     return (http.client.HTTPConnection(*target, timeout=timeout) if isinstance(target, tuple)
             else UnixHTTPConnection(target, timeout=timeout))
+
+
+def control_collector_link(server, remote_link):
+    return getattr(server, 'local_station_link', None) or remote_link
+
+
+def mcp_station_query(server, route, token, owner):
+    config = server.RequestHandlerClass
+    grant = None
+    if owner:
+        authorized = (bool(config.auth_token) and not token.startswith(GRANT_PREFIXES)
+                      and hmac.compare_digest(token.encode('utf-8'), config.auth_token.encode('utf-8')))
+    else:
+        grant = config.grant_store.lookup(token) if config.grant_store else None
+        authorized = grant is not None
+    if not authorized:
+        return api_response(401, {'error': 'A current agent grant or HTTPS owner Bearer is required'})
+
+    link = control_collector_link(server, config.collector_link)
+    return read_station_query(partial(collector_connection, config.collector_socket, link),
+                              route, grant, remote=bool(config.collector_link))
+
+
+def station_mcp_host(server, **options):
+    return MCPHost(local_control_url(server), station_reader=partial(mcp_station_query, server), **options)
 
 
 def deliver_revocation(grant_store, connection_factory, grant):
@@ -1431,8 +1458,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             self._collector_connection, check_platform=action == 'titanx-status', runtime=runtime))
 
     def _collector_connection(self, timeout=30):
-        local_station = getattr(getattr(self, 'server', None), 'local_station_link', None)
-        return collector_connection(self.collector_socket, local_station or self.collector_link, timeout)
+        link = control_collector_link(getattr(self, 'server', None), self.collector_link)
+        return collector_connection(self.collector_socket, link, timeout)
 
     def _close_revoked_sessions(self, grant):
         if grant['backend_confirmed_generation'] >= grant['revocation_generation']:
@@ -1753,10 +1780,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
                                        '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library'):
                 headers['X-DeckLab-Actor'] = agent_actor or 'web'
-            if grant and grant['scope'] == 'connection':
-                headers['X-DeckLab-Connection'] = grant['connection_id']
-            if grant:
-                headers['X-DeckLab-Grant-Generation'] = str(grant['revocation_generation'])
+            headers.update(collector_grant_headers(grant))
             events = self.command == 'GET' and route == '/api/session-events'
             if events and self.headers.get('Last-Event-ID'):
                 headers['Last-Event-ID'] = self.headers['Last-Event-ID']
@@ -1781,26 +1805,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if self.collector_link and response.status == 401:
                 return self._json(503, {'error': '后端节点认证失败，请检查节点间访问密钥', 'code': 'backend-unavailable'})
             if grant and grant['scope'] != 'all' and route == '/api/devices' and response.status == 200:
-                data = response.read(4 * 1024 * 1024 + 1)
-                if len(data) > 4 * 1024 * 1024:
-                    return self._json(413, {'error': 'device list too large'})
-                try:
-                    devices_payload = json.loads(data)
-                except ValueError:
-                    return self._json(502, {'error': 'collector returned invalid device list'})
-                devices_payload.pop('usb_serial_warnings', None)
-                devices_payload['devices'] = [item for item in devices_payload.get('devices', [])
-                    if (item.get('serial') == grant['serial'] if grant['scope'] == 'device' else
-                        item.get('connection_id') == grant['connection_id'] and item.get('alive') is True)]
-                # Connection grants reveal their current attachment, not unrelated host storage/path data.
-                if grant['scope'] == 'connection':
-                    for item in devices_payload['devices']:
-                        if 'capture_events' in item:
-                            item['capture_events'] = [event for event in item['capture_events']
-                                                      if event.get('connection_id') == grant['connection_id']]
-                    devices_payload = {'devices': devices_payload['devices'],
-                                       'server_time': devices_payload.get('server_time')}
-                return self._json(200, devices_payload)
+                directory = scoped_device_directory(response, grant)
+                return self._json(directory.status, directory.payload)
             streaming = events and response.status == 200
             if streaming:
                 if not admit_terminal_stream(self):
@@ -2335,7 +2341,7 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
             else:
                 from .remote_settings import configure_remote_control
                 configure_remote_control(server, SETTINGS)
-            with MCPHost(local_control_url(server), background_start=True) as mcp:
+            with station_mcp_host(server, background_start=True) as mcp:
                 server.mcp_host = mcp
                 signal.signal(signal.SIGTERM,
                     lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())

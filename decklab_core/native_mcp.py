@@ -1,5 +1,6 @@
 """Private channels between the Go MCP gateway and the station's tool adapter."""
 from dataclasses import fields, is_dataclass
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import hmac
@@ -12,6 +13,8 @@ from typing import Any, Literal, Union, get_args, get_origin
 
 from decklab_mcp import (Adapter, ClientError, MCP_INSTRUCTIONS, MCP_OWNER,
                          OWNER_TOOLS, Settings, register_tools)
+from decklabctl import Client
+from .station_queries import STATION_QUERY_ROUTES
 from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
 
 
@@ -138,6 +141,28 @@ def tool_error(message):
     return {'isError': True, 'content': [{'type': 'text', 'text': message}]}
 
 
+class StationQueryClient(Client):
+    def __init__(self, url, timeout, token, *, station_reader):
+        super().__init__(url, timeout, token)
+        self.station_reader = station_reader
+
+    def request(self, route, payload=None, query=None, timeout=None, *, exact_payload=False):
+        if route not in STATION_QUERY_ROUTES or payload is not None or query:
+            return super().request(route, payload, query, timeout, exact_payload=exact_payload)
+        result = self.station_reader(route, self.token, MCP_OWNER.get())
+        if result.status >= 400:
+            raise ClientError(result.payload.get('error') or f'HTTP {result.status}',
+                              status=result.status, code=result.payload.get('code'))
+        if result.payload.get('ok') is False:
+            raise ClientError(result.payload.get('error') or 'Service reported failure', code=result.payload.get('code'))
+        return result.payload
+
+
+def _tool_registry(control_url, station_reader=None):
+    factory = partial(StationQueryClient, station_reader=station_reader) if station_reader else Client
+    return ToolRegistry(Adapter(Settings(url=control_url), client_factory=factory))
+
+
 class BridgeHandler(BaseHTTPRequestHandler):
     """Only the child holding this launch's secret may invoke a registered tool."""
     def do_POST(self):
@@ -176,8 +201,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 class NativeBridge:
     """Loopback compatibility for a Web-only upgrade over an older gateway."""
-    def __init__(self, control_url):
-        self.registry = ToolRegistry(Adapter(Settings(url=control_url)))
+    def __init__(self, control_url, station_reader=None):
+        self.registry = _tool_registry(control_url, station_reader)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), BridgeHandler)
         self.server.secret = secrets.token_urlsafe(32)
         self.server.registry = self.registry
@@ -200,8 +225,8 @@ class PipeToolBridge:
     MAX_REQUEST = 96 << 10
     MAX_RESULT = 32 << 20
 
-    def __init__(self, control_url):
-        self.registry = ToolRegistry(Adapter(Settings(url=control_url)))
+    def __init__(self, control_url, station_reader=None):
+        self.registry = _tool_registry(control_url, station_reader)
         self.slots = threading.BoundedSemaphore(16)
         self.writer = threading.Lock()
         self.closed = threading.Event()

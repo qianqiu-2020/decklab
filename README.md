@@ -43,7 +43,8 @@ flowchart TB
     Remote["External Hermes or another MCP client"] -->|"Streamable HTTP /mcp"| Web
     Web -->|"Forward /mcp over host loopback"| Gateway["Go MCP gateway"]
     Gateway -->|"Tool catalog and calls over process pipes"| Adapter["Tool adapter in the Web process"]
-    Adapter -->|"Call /api/... with the original credential"| Web
+    Adapter -->|"Other calls use the original credential"| Web
+    Adapter -->|"Device directory and capabilities"| Station
     Web -->|"Device APIs"| Station["Station hardware backend"]
     Web -->|"Start the device assistant or a graphical test"| Runner["Host agent execution service"]
     subgraph Container["Per-turn Hermes container"]

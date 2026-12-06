@@ -93,7 +93,7 @@ elif getattr(sys, 'frozen', False) and (len(sys.argv) == 1 or sys.argv[1] != 'ct
         raise SystemExit(windows_station.main(sys.argv[1:]))
 from decklab_core.settings_restart import SettingsActivation, configure_collector, idle_collector, preflight_listener, preflight_storage, reexecute
 from decklab_core.control_server import (ControlHandler, configured_agent_tokens,
-                                         RevocationReconciler, collector_connection)
+                                         RevocationReconciler, collector_connection, station_mcp_host)
 from decklab_core.agent_grants import AgentGrantStore, attach_agent_grants
 from decklab_core.collector_runtime import monitor_registry, station_lock, station_registry
 from decklab_core.handoff import consume as consume_handoff, write as write_handoff
@@ -102,7 +102,7 @@ from decklab_core.httpd import BoundedThreadingTCPServer, WebTCPServer
 from decklab_core.windows_manager import WindowsManager
 from decklab_core.profiles import ProfileBook
 from decklab_core.web_settings import SettingsError
-from decklab_core.mcp_host import MCPHost, local_control_url
+from decklab_core.mcp_host import local_control_url
 from decklab_core.fleet_web import fleet_registration
 
 
@@ -125,7 +125,7 @@ def main():
     profiles = ProfileBook.from_env()
     # Bind the public port first, so a second copy never takes ownership of COM ports.
     with WebTCPServer((args.bind, args.port), ControlHandler) as control, \
-            MCPHost(local_control_url(control)) as mcp, station_lock(BASE) as lock, station_registry(lock) as registry:
+            station_mcp_host(control) as mcp, station_lock(BASE) as lock, station_registry(lock) as registry:
         control.mcp_host = mcp
         os.makedirs(LOG_ROOT, exist_ok=True)
         store, owner = registry

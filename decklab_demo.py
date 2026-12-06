@@ -100,21 +100,20 @@ def main():
                 del os.environ[key]
         from decklab_core import web
         from decklab_core.config import SETTINGS, STATIC
-        from decklab_core.control_server import ControlHandler, RevocationReconciler, collector_connection
+        from decklab_core.control_server import ControlHandler, RevocationReconciler, collector_connection, station_mcp_host
         from decklab_core.collector_lock import CollectorLock
         from decklab_core.collector_runtime import monitor_registry, station_registry
         from decklab_core.demo import DemoManager
         from decklab_core.httpd import BoundedThreadingTCPServer
         from decklab_core.storage import Store
         from decklab_core.agent_grants import AgentGrantStore, attach_agent_grants
-        from decklab_core.mcp_host import MCPHost
         from decklab_core.fleet_web import fleet_registration
 
         handler = ControlHandler
         if args.dev_assets:
             handler = development_handler(ControlHandler, source, args.dev_assets.resolve())
         with BoundedThreadingTCPServer(('127.0.0.1', args.port), handler) as control, \
-                MCPHost('http://127.0.0.1:%d' % control.server_address[1], demo_gateway=gateway) as mcp:
+                station_mcp_host(control, demo_gateway=gateway) as mcp:
             control.mcp_host = mcp
             with BoundedThreadingTCPServer(('127.0.0.1', 0), web.Handler) as collector, ExitStack() as resources:
                 if args.native_registry:

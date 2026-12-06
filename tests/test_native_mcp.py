@@ -1239,12 +1239,14 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(status, 401)
 
     @contextmanager
-    def https_owner_gateway(self, station=None):
+    def https_owner_gateway(self, station=None, *, direct_queries=False):
+        from decklab_core.control_server import station_mcp_host
         from decklab_core.web_tls import https_listener
 
         with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
                 mock.patch.object(MCPHost, '_native_gateway', return_value=Path(BINARY)), \
-                (station if station is not None else protected_connection()) as fixture, MCPHost(fixture.url) as host:
+                (station if station is not None else protected_connection()) as fixture, \
+                (station_mcp_host(fixture.control) if direct_queries else MCPHost(fixture.url)) as host:
             fixture.control.mcp_host = host
             with socket.socket() as free:
                 free.bind(('127.0.0.1', 0))
@@ -1261,6 +1263,51 @@ class InstalledGatewayTests(unittest.TestCase):
                     with urlopen(request, context=trust, timeout=3) as response:
                         return json.load(response)
                 yield fixture, host, rpc, base
+
+    def test_native_station_queries_skip_own_web_proxy_but_use_its_grant_scope(self):
+        from decklab_core.control_server import ControlHandler
+        from decklab_core.device import Device
+
+        with self.https_owner_gateway(direct_queries=True) as (fixture, host, rpc, _):
+            second = Device('other-usb-fixture', 'FAKE-COM8', fixture.manager)
+            second.fd, second.present = 98764, True
+            fixture.manager.devices[second.by_path] = second
+            fixture.device.append(b'local fixture serial output\r\n')
+            handler = fixture.control.RequestHandlerClass
+            expected = {}
+            for name, route in (('list_devices', '/api/devices'), ('get_capabilities', '/api/capabilities')):
+                for token in (fixture.token, fixture.owner_token):
+                    status, result = api_request(fixture.url, route, token)
+                    self.assertEqual(status, 200, result)
+                    expected[name, token] = result
+            self.assertEqual({item['key'] for item in expected['list_devices', fixture.token]['devices']},
+                             {fixture.device.key})
+            self.assertEqual({item['key'] for item in expected['list_devices', fixture.owner_token]['devices']},
+                             {fixture.device.key, second.key})
+            expected['list_devices', fixture.token].pop('server_time')
+            expected['list_devices', fixture.owner_token].pop('server_time')
+
+            def exclude_station_queries(request):
+                if urlsplit(request.path).path in ('/api/devices', '/api/capabilities'):
+                    return request._json(500, {'error': 'unexpected Web round trip'})
+                return ControlHandler._proxy(request)
+
+            with mock.patch.object(handler, '_proxy', exclude_station_queries):
+                for (name, token), api in expected.items():
+                    reply = rpc(token, 'tools/call', {'name': name, 'arguments': {}})['result']
+                    result = reply['structuredContent']
+                    if name == 'list_devices':
+                        result.pop('server_time')
+                    self.assertEqual(result, api)
+                terminal = rpc(fixture.token, 'tools/call', {'name': 'read_terminal',
+                    'arguments': {'device': fixture.device.key}})['result']['structuredContent']
+                self.assertIn('local fixture serial output', terminal['data'])
+                fixture.grant_store.revoke(fixture.grant['id'])
+                # A previously admitted MCP request must recheck its token at dispatch.
+                with self.assertRaisesRegex(mcp.ClientError, '^unauthorized:'):
+                    host._bridge.registry.call('list_devices', {}, 'Bearer ' + fixture.token, owner=False)
+                with self.assertRaisesRegex(mcp.ClientError, '^unauthorized:'):
+                    host._bridge.registry.call('list_devices', {}, 'Bearer fixture-stale-owner', owner=True)
 
     def test_https_owner_and_scoped_tool_visibility(self):
         with self.https_owner_gateway() as (fixture, host, rpc, _):

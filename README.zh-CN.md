@@ -24,7 +24,8 @@ flowchart TB
     Remote["外部 Hermes 或其他 MCP 客户端"] -->|"Streamable HTTP /mcp"| Web
     Web -->|"转发 /mcp · 宿主回环"| Gateway["Go MCP 网关"]
     Gateway -->|"工具目录、工具调用 · 进程管道"| Adapter["Web 进程内的工具适配器"]
-    Adapter -->|"用原凭据调用 /api/..."| Web
+    Adapter -->|"其余操作使用原凭据"| Web
+    Adapter -->|"设备目录、能力查询"| Station
     Web -->|"设备相关 API"| Station["工位硬件后端"]
     Web -->|"启动助手或图形用例"| Runner["宿主 Agent 执行服务"]
     subgraph Container["本轮 Hermes 容器"]

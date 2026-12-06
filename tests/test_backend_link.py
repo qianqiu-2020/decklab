@@ -113,6 +113,9 @@ class SplitNodeTests(unittest.TestCase):
             code, devices = api_request(f.url, '/api/devices', token)
             self.assertEqual(code, 200, devices)
             self.assertEqual(devices['devices'][0]['dev'], 'FAKE-COM4')
+            direct = control_server.mcp_station_query(f.control, '/api/devices', token, False)
+            self.assertEqual(direct.status, 200, direct.payload)
+            self.assertEqual(direct.payload['devices'], devices['devices'])
             code, data = api_request(f.url, '/api/session', token, query={'key': f.device.key, 'sid': 'serial', 'off': 0})
             self.assertEqual(code, 200, data); self.assertIn('backend-only-output', data['data'])
             code, result = api_request(f.url, '/api/session-send', token,
@@ -126,6 +129,7 @@ class SplitNodeTests(unittest.TestCase):
             code, result = api_request(f.url, '/api/agent-revoke', f.token, {'id': issued['grant']['id']})
             self.assertEqual(code, 200, result)
             self.assertEqual(api_request(f.url, '/api/devices', token)[0], 401)
+            self.assertEqual(control_server.mcp_station_query(f.control, '/api/devices', token, False).status, 401)
 
     def test_revocation_retries_after_control_store_reopens_and_https_recovers(self):
         with split_nodes(self.certificate, self.key) as f:

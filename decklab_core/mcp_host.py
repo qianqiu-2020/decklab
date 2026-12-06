@@ -146,8 +146,9 @@ def local_control_url(server):
 
 
 class MCPHost:
-    def __init__(self, control_url, startup_timeout=12, *, background_start=False, demo_gateway=None):
+    def __init__(self, control_url, startup_timeout=12, *, background_start=False, demo_gateway=None, station_reader=None):
         self.control_url = control_url
+        self.station_reader = station_reader
         self.startup_timeout = startup_timeout
         self._demo_gateway = demo_gateway
         self.process = None
@@ -281,11 +282,11 @@ class MCPHost:
                 command = [str(gateway), '--ready-file', str(ready)]
                 tool_pipe = self._tool_pipe_supported(gateway, environment)
                 if tool_pipe:
-                    self._bridge = PipeToolBridge(self.control_url)
+                    self._bridge = PipeToolBridge(self.control_url, self.station_reader)
                     options['stderr'] = subprocess.PIPE
                     command.append('--tool-pipe')
                 else:
-                    self._bridge = NativeBridge(self.control_url)
+                    self._bridge = NativeBridge(self.control_url, self.station_reader)
                     environment.update(self._bridge.environment())
             else:
                 command = self._command(ready)
