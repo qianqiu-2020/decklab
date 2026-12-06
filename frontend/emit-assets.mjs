@@ -8,7 +8,7 @@ const moduleEntries = new Map([
   ['app.js', 'workbench/index.ts'],
   ['archives.js', 'legacy-asset.ts'],
   ['board-control.js', 'board-control/index.ts'],
-  ['diagnostics.js', 'diagnostics/index.ts'],
+  ['diagnostics.js', 'legacy-asset.ts'],
   ['board-tests.js', 'board-tests/index.ts'],
   ['boot-compare.js', 'legacy-asset.ts'],
   ['control-slots.js', 'control-slots/index.ts'],

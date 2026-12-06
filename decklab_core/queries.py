@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 from .results import response
+from .api_contract import TERMINAL_WAIT_MAX_SECONDS
 from .archive_io import open_archive
 from .command_archive import frequent_commands, group_consecutive_commands, reusable_command
 from .config import LOG_ROOT
@@ -64,13 +65,22 @@ class SessionQueries:
                 raise ValueError
         except ValueError:
             return response(400, {'error': 'bad offset'})
+        wait = 0
+        if 'wait_seconds' in params:
+            try:
+                wait = int(params['wait_seconds'])
+                if (not mode or not 0 <= wait <= TERMINAL_WAIT_MAX_SECONDS
+                        or wait and not params.get('connection_id')):
+                    raise ValueError
+            except ValueError:
+                return response(400, {'error': 'Invalid terminal wait or missing connection_id'})
         sid = 'serial' if action == 'serial' else params.get('sid', 'serial')
         stream = device if sid == 'serial' else device.get_session(sid)
         if not stream:
             return response(404, {'error': 'no such session'})
         window_fields = {}
         if mode:
-            window_fields, data, alive = stream.read(offset, wait=0, window=TerminalWindow(mode, limit))
+            window_fields, data, alive = stream.read(offset, wait=wait, window=TerminalWindow(mode, limit))
             offset = window_fields['off']
         elif params.get('wait') == '0':
             offset, data, alive = stream.read(offset, wait=0)

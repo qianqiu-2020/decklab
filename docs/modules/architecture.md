@@ -164,7 +164,7 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 网页性能历史和 MCP 的 `get_board_usage_history` 读取同一个采集接口。MCP 按时间倒序分页，把首次读取的截止时间带到后续请求。翻页期间的新采样留给下次查询。 [板卡历史接口](../reference/http-api.md#discovery-and-captured-output)
 
-后台任务源码位于 `frontend/src/browser-modules/tasks/`。任务列表和命令回执复用同一个请求客户端，读取原任务的结果，并在用户切换设备后丢弃旧响应。命令回执中的「查看本次串口」和 MCP `read_command_serial` 都按原回执的连接编号和起始字节位置调用 `/api/session`。采集器分页返回原始字节和下一位置。原缓冲已经覆盖的输出可通过任务串口归档查询。 [MCP 工具](mcp.md#工具与终端行为)
+后台任务源码位于 `frontend/src/browser-modules/tasks/`。`client.ts` 提交原请求并跟踪回执，`presentation.ts` 从回执生成阶段和通路说明，`recovery.ts` 核对恢复依据。诊断、板控、文件传输、刷机和用例直接导入各自需要的函数。命令回执中的「查看本次串口」和 MCP `read_command_serial` 都按原回执的连接编号和起始字节位置调用 `/api/session`。采集器分页返回原始字节和下一位置。原缓冲已经覆盖的输出可通过任务串口归档查询。 [MCP 工具](mcp.md#工具与终端行为)
 
 工位设置由 `frontend/src/browser-modules/settings/` 提供。字段目录定义工位页面，草稿模块负责合并导入值、保留已保存的密码和生成配置改动，HTTP 客户端负责读取、预览和提交。远程 MCP 的工位设置与设备偏好工具使用相同的接口和版本检查。MCP 导出的脱敏配置可附带设备标签与端口探测偏好，用户可在网页导入、预览并确认保存。浏览器语言和排序由网页处理。 [工位设置工具](mcp.md#主访问工具)
 

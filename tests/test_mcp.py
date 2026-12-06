@@ -173,6 +173,17 @@ class AdapterTests(APICase):
         })
         self.assertEqual(self.api.calls, [(TOKEN_A, '/api/access', {})])
 
+    def test_read_terminal_wait_keeps_original_connection_and_cursor(self):
+        with self.assertRaisesRegex(ClientError, 'original connection_id'):
+            self.adapter.read('raw-A', offset=1, wait_seconds=2)
+        self.assertFalse(self.api.calls)
+        view = self.adapter.read('raw-A', offset=1, mode='page', connection_id='connection-A', wait_seconds=2)
+        self.assertEqual(view['data'], 'usyBox ready\r\n# ')
+        token, route, query = self.api.calls[-1]
+        self.assertEqual((token, route), (TOKEN_A, '/api/session'))
+        self.assertEqual({name: query[name] for name in ('off', 'connection_id', 'wait_seconds', 'window')},
+                         {'off': '1', 'connection_id': 'connection-A', 'wait_seconds': '2', 'window': 'page'})
+
     def test_close_terminal_sessions_preserves_original_attachment_and_each_receipt(self):
         with self.assertRaisesRegex(ClientError, 'ADB or SSH'):
             self.adapter.close_terminal_sessions('raw-A', 'connection-A', ['ssh1', 'serial'])

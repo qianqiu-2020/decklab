@@ -1783,8 +1783,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     if binding and [v for k, v in query if k == 'serial'] != [grant['serial']]:
                         return self._json(403, {'error': '板号与授权范围不符'})
                     capture = route == '/api/activity' and ('capture', '1') in query
+                    terminal_read = route in ('/api/session', '/api/session-events', '/api/sessions')
                     verify_attachment = binding or route == '/api/team-test-cases' or (
-                        capture and grant['scope'] == 'device')
+                        (capture or terminal_read) and grant['scope'] == 'device')
                     strip = ('serial',) if verify_attachment else ('serial', 'connection_id')
                     query = [(name, value) for name, value in query if name not in strip]
                     if grant['scope'] == 'device':
@@ -1823,6 +1824,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             connection = self._collector_connection(timeout)
             connection.request(self.command, target_path, body=body, headers=headers)
             response = connection.getresponse()
+            if grant and route == '/api/session' and self._agent_grant() is None:
+                return self._json(401, {'error': 'Agent 授权已撤销或过期', 'code': 'unauthorized'})
             if self.collector_link and response.status == 401:
                 return self._json(503, {'error': '后端节点认证失败，请检查节点间访问密钥', 'code': 'backend-unavailable'})
             if grant and grant['scope'] != 'all' and route == '/api/devices' and response.status == 200:

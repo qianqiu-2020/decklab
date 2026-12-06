@@ -364,6 +364,19 @@ class QueryTests(unittest.TestCase):
         self.assertEqual((data['data'], data['off'], data['more']), ('abcd', 14, True))
         self.assertEqual(stream.execute('serial', {'off': 10, 'max_bytes': 65537}, self.device).status, 400)
 
+    def test_terminal_wait_is_bounded_and_requires_an_attachment(self):
+        stream = SessionQueries()
+        query = {'off': 5, 'window': 'page', 'max_bytes': 12, 'wait_seconds': 5}
+        self.assertEqual(stream.execute('session', query, self.device).status, 400)
+        query['connection_id'] = 'connection-A'
+        self.assertEqual(stream.execute('session', dict(query, wait_seconds=6), self.device).status, 400)
+        self.device.read.assert_not_called()
+        self.device.read.return_value = ({'off': 8}, b'abc', True)
+        opened = stream.execute('session', query, self.device)
+        self.assertEqual(opened.payload['data'], 'abc')
+        self.assertEqual(self.device.read.call_args.args, (5,))
+        self.assertEqual(self.device.read.call_args.kwargs['wait'], 5)
+
 
 if __name__ == '__main__':
     unittest.main()

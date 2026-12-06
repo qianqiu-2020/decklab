@@ -59,8 +59,9 @@ class TerminalAccess:
     def sessions(self):
         return self.read('/api/sessions')
 
-    def output(self, key, sid, offset, limit, *, mode='tail', **caller):
-        packet = self.read('/api/session', sid=sid, off=offset, wait=0, window=mode, max_bytes=limit, **caller)
+    def output(self, key, sid, offset, limit, *, mode='tail', wait_seconds=0, **caller):
+        wait = {'wait_seconds': wait_seconds} if wait_seconds else {}
+        packet = self.read('/api/session', sid=sid, off=offset, wait=0, window=mode, max_bytes=limit, **wait, **caller)
         try:
             if packet.get('key') != key or packet.get('sid') != sid:
                 raise ValueError

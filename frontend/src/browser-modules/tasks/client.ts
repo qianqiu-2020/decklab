@@ -24,8 +24,8 @@ export function errorMessage(message?: string) {
   }
   return message;
 }
-export function createClient(fetch: typeof window.fetch) {
-  async function request<T>(url: string, payload?: object, options?: RequestInit): Promise<T> {
+export function createRequest(fetch: typeof window.fetch) {
+  return async function request<T>(url: string, payload?: object, options?: RequestInit): Promise<T> {
     const response = await fetch(url, {...options, ...(payload ? {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
     } : {cache: 'no-store'})});
@@ -37,7 +37,11 @@ export function createClient(fetch: typeof window.fetch) {
       throw error;
     }
     return data;
-  }
+  };
+}
+
+export function createClient(fetch: typeof window.fetch) {
+  const request = createRequest(fetch);
   function watchResult<T extends WatchedTask, Result extends object>(task: T & {result?: Result}, ctx: TaskContext,
       onUpdate?: ((task: T) => void) | null, stillWatching?: () => boolean, missingResult?: Result) {
     return new Promise<Result | null>(function (resolve, reject) {

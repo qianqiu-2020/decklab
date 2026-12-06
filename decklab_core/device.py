@@ -752,8 +752,8 @@ class Device:
         deadline = time.monotonic() + wait
         with self.cv:
             while (self.fd is not None and off >= self.base + len(self.buf)
-                   and time.monotonic() < deadline):
-                self.cv.wait(1.0)
+                   and (remaining := deadline - time.monotonic()) > 0):
+                self.cv.wait(min(1.0, remaining))
             if window is not None:
                 data, offsets = window.capture(self.buf, self.base, off)
                 return offsets, data, self.fd is not None

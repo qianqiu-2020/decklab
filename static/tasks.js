@@ -34,8 +34,8 @@
     }
     return message;
   }
-  function createClient(fetch) {
-    async function request(url, payload, options) {
+  function createRequest(fetch) {
+    return async function request(url, payload, options) {
       const response = await fetch(url, { ...options, ...payload ? {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -49,7 +49,10 @@
         throw error;
       }
       return data;
-    }
+    };
+  }
+  function createClient(fetch) {
+    const request = createRequest(fetch);
     function watchResult(task, ctx, onUpdate, stillWatching, missingResult) {
       return new Promise(function(resolve, reject) {
         const id = task?.id || "";
@@ -156,31 +159,6 @@
   }
 
   // src/browser-modules/tasks/recovery.ts
-  async function confirmAttempt(request, original, scope, originalQuery, reason) {
-    const attempt = original.flash?.attempt_id;
-    const matches = (task) => {
-      const details = task?.flash;
-      const proof = details?.recovery_confirmation || task?.result?.recovery_confirmation;
-      return !!task && task.id === original.id && task.kind === original.kind && task.state === original.state && task.outcome === original.outcome && details?.attempt_id === attempt && details?.recovery_required !== true && proof?.reason === reason && proof.actor === "web" && (!proof.attempt_id || proof.attempt_id === attempt) && (proof.process_stopped_confirmed === true || proof.confirmed_stopped === true);
-    };
-    if (!attempt) throw new Error("请选择原恢复任务的执行编号");
-    try {
-      const { task } = await request(
-        "/api/flash-recovery",
-        { ...scope, id: original.id, attempt_id: attempt, reason, confirm_stopped: true }
-      );
-      if (matches(task)) return task;
-    } catch (error) {
-      const status = error instanceof Error && "status" in error ? Number(error.status) : 0;
-      if (status >= 400 && status < 500 && status !== 408) throw error;
-    }
-    try {
-      const { task } = await request(originalQuery);
-      if (matches(task)) return task;
-    } catch {
-    }
-    throw new Error("恢复占用尚未确认释放，请重新查询原任务。");
-  }
   async function confirm(request, original, reason) {
     if (!Number.isFinite(original.updated)) throw new Error("原任务版本不可用，请刷新任务详情");
     const { task } = await request("/api/task-recovery", {
@@ -423,7 +401,7 @@
     return { open };
   }
 
-  // src/browser-modules/tasks/index.ts
+  // src/browser-modules/tasks/presentation.ts
   var stages = {
     "checking-probe-settings": "检查探测设置",
     "acquiring-console": "获取串口输入权限",
@@ -501,7 +479,7 @@
     return lookup(transferNames, task.kind);
   }
   function fileTransferRoute(record) {
-    var labels = { serial: "串口", adb: "USB ADB", ssh: "SSH" };
+    const labels = { serial: "串口", adb: "USB ADB", ssh: "SSH" };
     return [record.channel || record.source_channel, record.destination_channel].map((channel) => lookup(labels, channel)).filter(Boolean).map((label) => window.DeckLabI18n?.translate(label) || label).join(" → ");
   }
   function controlTransportLabel(control) {
@@ -585,6 +563,11 @@
     for (const label of recorded) if (label && !route.includes(label)) route.push(label);
     return route.filter((label, index) => index === 0 || label !== route[index - 1]).map((label) => window.DeckLabI18n?.translate(label) || label).join(" → ");
   }
+  function desktopActionLabel(task) {
+    return task.kind === "desktop-input" && task.result?.action === "clipboard" ? "写入桌面剪贴板" : "";
+  }
+
+  // src/browser-modules/tasks/index.ts
   function adbRecoverable(task, ctx) {
     return !!(task?.kind === "adb-connect" && task.state === "failed" && !!ctx?.serial && task.targets?.some(function(target) {
       return target.serial === ctx.serial && target.connection_id === ctx.connectionId;
@@ -847,9 +830,6 @@
     }, 5e3);
     return { run, refresh };
   }
-  function desktopActionLabel(task) {
-    return task.kind === "desktop-input" && task.result?.action === "clipboard" ? "写入桌面剪贴板" : "";
-  }
   var taskModule = {
     create,
     createClient,
@@ -868,5 +848,5 @@
     stateLabel,
     isActive: active
   };
-  Object.assign(window, { DeckLabTasks: taskModule, DeckLabTaskRecovery: { confirm, confirmAttempt } });
+  Object.assign(window, { DeckLabTasks: taskModule });
 })();

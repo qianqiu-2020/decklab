@@ -1,5 +1,6 @@
 """Protected control/collector integration on fake attachments; never opens a tty."""
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import json
 import tempfile
 import threading
@@ -83,6 +84,48 @@ def protected_connection():
 
 
 class ConnectionAccessTests(unittest.TestCase):
+    def test_terminal_wait_returns_new_bytes_and_honors_revocation_during_read(self):
+        with protected_connection() as fixture, ThreadPoolExecutor(max_workers=1) as executor:
+            device = fixture.device
+            device.record = fixture.manager.store.bind({'serial': 'SN-FIXTURE', 'serial_source': 'device-tree'},
+                device.by_path, device.dev, 'identified-label')
+            device.board.attach(device)
+            fixture.manager.boards[device.serial] = device.board
+            token, grant = fixture.grant_store.issue('device', device.serial)
+            device.append(b'initial archivable bytes\r\n')
+            begin_read = threading.Event()
+            original = device.read
+
+            def read(*args, **kwargs):
+                begin_read.set()
+                return original(*args, **kwargs)
+
+            def wait_for_output():
+                query = {'key': device.key, 'connection_id': device.connection_id,
+                         'off': device.now_off(), 'window': 'page', 'max_bytes': 128, 'wait_seconds': 3}
+                begin_read.clear()
+                pending = executor.submit(api_request, fixture.url, '/api/session', token, query=query)
+                self.assertTrue(begin_read.wait(2))
+                self.assertFalse(pending.done())
+                return pending
+
+            with mock.patch.object(device, 'read', side_effect=read):
+                status, stale = api_request(fixture.url, '/api/session', token, query={
+                    'key': device.key, 'connection_id': 'previous-connection', 'wait': 0})
+                self.assertEqual(status, 404)
+                self.assertNotIn('data', stale)
+                self.assertFalse(begin_read.is_set())
+                pending = wait_for_output()
+                device.append(b'new output\r\n')
+                code, payload = pending.result(timeout=4)
+                self.assertEqual((code, payload['data']), (200, 'new output\r\n'))
+                pending = wait_for_output()
+                fixture.grant_store.revoke(grant['id'])
+                device.append(b'after revocation\r\n')
+                code, payload = pending.result(timeout=4)
+                self.assertEqual((code, payload['code']), (401, 'unauthorized'))
+                self.assertNotIn('data', payload)
+
     def test_only_owner_can_delete_the_checked_shell_case_revision(self):
         route = '/api/board-test-cases'
         with protected_connection() as fixture:

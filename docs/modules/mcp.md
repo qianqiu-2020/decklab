@@ -243,7 +243,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `claim_board` / `renew_board` / `release_board` | 可选的控制机板级执行占用，证明只存在当前 MCP 进程内，不进入工具结果 |
 | `list_devices` | 获取授权范围内设备、当前连接 ID 和身份状态 |
 | `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
-| `read_terminal` | 读取串口、ADB 或 SSH 会话，返回字节游标和截断信息 |
+| `read_terminal` | 旁观串口、ADB 或 SSH 会话，返回字节游标和截断信息。已读到最新位置时，可等下一批输出 |
 | `read_terminal_screen` | 查看同一会话在网页上的当前终端画面与输入占用。携带连接编号，得到终端尺寸及 Base64 编码的终端重放字节。画面不可用时仍可用 `read_terminal` 读取设备输出 |
 | `resize_terminal` | 通过网页使用的同一接口调整终端尺寸，遵守当前会话的输入控制权 |
 | `send_input` | 向当前终端发送原始文本或控制字符，可选追加回车；不要求特定操作系统 |
@@ -386,6 +386,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 设备范围授权按正式序列号固定；当前连接授权按连接代次固定，不会扩展到替换开发板。
 
 `read_terminal` 默认用 `tail` 返回最新的最多 16 KiB。需要逐段追踪时，用 `mode=page`，从返回的 `off` 继续读取，并沿用原 `connection_id`。`page` 带 `data_b64`，可精确拼接原始字节。`head_off` 表示采集器当时已经读到的位置。
+
+采集器在 `get_capabilities` 声明 `bounded_terminal_wait` 时，可设置 `wait_seconds=1` 到 `5`。先按原游标补齐已有输出，再从 `off` 等待新字节。等待期间换板、断开原连接或撤销授权，读取会失败。继续旁观时先核对原连接状态。
 
 从串口、ADB 或 SSH 的命令回执追踪串口时，把 `get_task` 的原任务编号交给 `read_command_serial`。首次调用可省略 `offset`。续读时用返回的 `off` 作为 `offset`，并沿用返回的 `connection_id`。读取范围会随串口后续输出增长。若返回 `gap` 或原连接已被替换，可用 `read_task_serial_log` 查询任务时段内已归档的输出。
 

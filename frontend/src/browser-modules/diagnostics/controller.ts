@@ -3,9 +3,9 @@ import {time, translate, known, errorText, sideError, addTo, type Field, type Se
   type Report, type WindowLog, type View as ReportView} from './report-model';
 import {draw as drawReport} from './report-view';
 import {load as stationReport} from './station-report';
-import {describeTask, type Task, type TaskPresentation} from './task-report';
-
-const browser: Window = window;
+import {createRequest} from '../tasks/client';
+import {confirm} from '../tasks/recovery';
+import {describeTask, type Task} from './task-report';
 
 interface CaptureGap {at: number; from: number; to: number}
 interface DeviceContext {
@@ -110,10 +110,7 @@ function accessDenied(error: unknown): boolean {
 
 export function create(options: DiagnosticsOptions) {
   const dialog = options.byId('diagnostics-dialog') as HTMLDialogElement;
-  const tasks = (browser as Window & {DeckLabTasks: TaskPresentation & {
-    createClient(fetch: typeof window.fetch): {request<T extends object>(url: string, payload: object): Promise<T>};
-  }}).DeckLabTasks;
-  const taskClient = tasks.createClient(options.fetch);
+  const requestTask = createRequest(options.fetch);
   let active: OpenReport | null = null;
   let pollTimer: number | undefined;
 
@@ -222,7 +219,7 @@ export function create(options: DiagnosticsOptions) {
     const url = '/api/task?id=' + encodeURIComponent(id) + (ctx ? '&key=' + encodeURIComponent(ctx.key) : '');
     const response = await request<{task?: Task}>(url);
     if (response.task?.id !== id) throw new Error(translate('任务响应与请求不匹配'));
-    return describeTask(ctx, response.task, tasks, size, options.canRecover);
+    return describeTask(ctx, response.task, size, options.canRecover);
   }
 
   function current(state: OpenReport): boolean {
@@ -252,9 +249,9 @@ export function create(options: DiagnosticsOptions) {
     state.busy = true;
     draw();
     try {
-      const receipt = await window.DeckLabTaskRecovery.confirm<Task>(taskClient.request, recovery, reason);
+      const receipt = await confirm<Task>(requestTask, recovery, reason);
       if (!latest()) return;
-      state.report = {...describeTask(state.context, receipt, tasks, size, options.canRecover), windowLog:view.windowLog};
+      state.report = {...describeTask(state.context, receipt, size, options.canRecover), windowLog:view.windowLog};
       state.status = translate('已人工恢复执行占用；原任务结果保持不变');
     } catch (error) {
       if (latest()) {

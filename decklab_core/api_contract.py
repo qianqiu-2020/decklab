@@ -9,6 +9,7 @@ CONTRACT_NAME = 'decklab-execution'
 CONTRACT_REVISION = 1
 RESERVED_COMMAND_MAX_SECONDS = 7 * 24 * 60 * 60
 ADB_STDIN_MAX_BYTES = 1024 ** 2
+TERMINAL_WAIT_MAX_SECONDS = 5
 FILE_TRANSFER_CHANNELS = ('serial', 'adb', 'ssh')
 BOARD_POWER_ACTIONS = ('power-on', 'power-off', 'reset', 'enter-download', 'wake')
 DESKTOP_STREAM_PROTOCOL = 'decklab-desktop-v1'
@@ -65,7 +66,7 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
         },
         'features': {
             'serial': True, 'ssh': True, 'sse_offsets': True, 'shared_terminal': True,
-            'bounded_terminal_output': True,
+            'bounded_terminal_output': True, 'bounded_terminal_wait': True,
             'boot_archives': True, 'boot_compare': True,
             'custom_probe_commands': True, 'unidentified_terminal_access': True,
             'operation_status': True, 'operation_cancel': True, 'durable_tasks': True,

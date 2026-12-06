@@ -18,7 +18,6 @@ interface Window {
     setDefaultLocale(locale?: string): void;
   };
   DeckLabPageShareOrigin?: () => string;
-  DeckLabTaskRecovery: typeof import('./browser-modules/tasks/recovery');
   DeckLabShellHighlight: {
     render(node: HTMLElement, text: string, query?: string): void;
     terminalRanges(line: TerminalTextLine, columns: number): TerminalColorRange[];

@@ -152,7 +152,7 @@ class StaticCompressionTests(unittest.TestCase):
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
         lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
-        compatibility_scripts = {'static/archives.js', 'static/boot-compare.js', 'static/terminal-navigation.js',
+        compatibility_scripts = {'static/archives.js', 'static/boot-compare.js', 'static/diagnostics.js', 'static/terminal-navigation.js',
                                  'static/desktop-ui.js', 'static/device-card.js',
                                  'static/device-overview.js', 'static/fleet-sharing.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')

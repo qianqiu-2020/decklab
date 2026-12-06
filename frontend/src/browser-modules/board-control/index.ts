@@ -1,5 +1,6 @@
 /* Board power and boot controls. Capabilities and wiring revisions come from the station. */
-import type {taskModule} from '../tasks';
+import {createClient} from '../tasks/client';
+import {configuredControlRoute, controlTransportLabel, taskControlTransport} from '../tasks/presentation';
 import {actions as supportedActions, type Action, type Capability, type FormActions,
   type Hardware, type Selection, type View} from './model';
 import {draw as drawControls, launchers} from './view';
@@ -17,7 +18,6 @@ interface Options<CurrentView extends View> {
   openTaskDetails?(view: CurrentView | null, id: string): void;
 }
 const global = browser as Window & {
-  DeckLabTasks: typeof taskModule;
   DeckLabControlSlots: {open(serial?: string, pending?: {key: string; connection_id: string} | null,
     details?: ((id: string) => void) | null, targetPort?: string): void};
 };
@@ -26,7 +26,7 @@ function scope(view: View | null) {
 }
 
 function create<CurrentView extends View>(options: Options<CurrentView>) {
-  const $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
+  const $ = options.byId, client = createClient(options.fetch);
   const dialog = $('board-control-dialog') as HTMLDialogElement;
   const powerLauncher = $('board-power-launcher'), slotLauncher = $('board-slot-launcher');
   const pending = new Set<string>();
@@ -52,7 +52,7 @@ function create<CurrentView extends View>(options: Options<CurrentView>) {
   }
   function draw(selection: Selection | null) {
     drawControls(dialog, selection, actions, !!options.openTaskDetails,
-      providers => global.DeckLabTasks.configuredControlRoute?.(providers) || '');
+      configuredControlRoute);
   }
   function readHardware(view: View) {
     const query = new URLSearchParams({key:view.key, serial:view.serial || '', connection_id:view.connectionId || ''});
@@ -120,7 +120,7 @@ function create<CurrentView extends View>(options: Options<CurrentView>) {
         kind:'hardware-' + action, actor:'web', request_id:requestId, wiring_revision:capability.wiring?.revision || ''}, task => {
         selection.taskId = task.id;
         if (current(capability)) options.onTask?.();
-        const transport = global.DeckLabTasks.taskControlTransport(task);
+        const transport = taskControlTransport(task);
         if (transport && transport !== selection.transport && present(selection)) {
           selection.transport = transport;
           draw(selection);
@@ -134,7 +134,7 @@ function create<CurrentView extends View>(options: Options<CurrentView>) {
       let message = '操作已完成。';
       if (receipt?.control_result === 'acknowledged') message = '控制请求已确认，请查看终端启动输出。';
       if (receipt?.control_result === 'written') message = '串口命令已写入，尚未收到控制器确认。';
-      const label = global.DeckLabTasks.controlTransportLabel(receipt?.control) || selection.transport;
+      const label = controlTransportLabel(receipt?.control) || selection.transport;
       options.notice?.(label ? label + ' · ' + message : message, options.getView(), selection.taskId);
     } catch (error) {
       if (!present(selection)) return;

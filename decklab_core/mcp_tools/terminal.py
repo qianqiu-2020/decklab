@@ -13,9 +13,10 @@ OWNER_TOOLS = frozenset({'manage_terminal_input'})
 COMMAND_RECEIPTS = {'serial-command': 'serial_receipt', 'adb-command': 'adb_receipt', 'ssh-command': 'ssh_receipt'}
 
 
-def read_output(client, sid, offset, limit, *, mode, **caller):
+def read_output(client, sid, offset, limit, *, mode, wait_seconds=0, **caller):
     try:
-        return TerminalAccess(client.get).output(client.key, sid, offset, limit, mode=mode, **caller)
+        return TerminalAccess(client.get).output(client.key, sid, offset, limit, mode=mode,
+                                                 wait_seconds=wait_seconds, **caller)
     except InvalidTerminalOutput as error:
         raise ClientError(str(error), code='terminal-output-invalid') from error
 
@@ -82,10 +83,17 @@ def register_terminal_tools(server, adapter, Context, read_only, write, call, ow
     @server.tool(annotations=read_only, structured_output=True)
     def read_terminal(device: str, ctx: Context, sid: str = 'serial', offset: int = 0,
                       limit: int = 16384, control_id: str = '', mode: Literal['tail', 'page'] = 'tail',
-                      connection_id: str = '') -> dict[str, Any]:
-        """Read captured terminal output without sending input. Tail returns the latest bytes since offset and reports skipped bytes as truncated_bytes. Page returns the next consecutive bytes, including lossless data_b64. Continue from off while more is true; gap means the requested bytes already left the capture buffer. Pass the original connection_id on every read to prevent crossing attachments. Owners may pass control_id to check shared input control."""
+                      connection_id: str = '', wait_seconds: int = 0) -> dict[str, Any]:
+        """Observe a shared terminal without sending input.
+
+        Tail returns the latest text and reports truncated_bytes. Page returns consecutive bytes
+        as data_b64. Continue at off, using the original connection_id. Drain more=true immediately.
+        Gap means the requested bytes have left the buffer. With a nonzero cursor, wait_seconds
+        (0–5) can wait for new bytes. Check get_capabilities for bounded_terminal_wait. Owners
+        can pass control_id to check input control.
+        """
         return call(ctx, adapter.read, device=device, sid=sid, offset=offset, limit=limit, control_id=control_id,
-                    mode=mode, connection_id=connection_id)
+                    mode=mode, connection_id=connection_id, wait_seconds=wait_seconds)
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_command_serial(device: str, task_id: str, ctx: Context,

@@ -1,5 +1,6 @@
 // Native VNC/RDP sessions remain on the collector. Only display updates and input
 // events cross this viewer; no target credentials or desktop protocol run here.
+import {createRequest} from '../tasks/client';
 import {createComponent} from './component';
 import {createConnection, type Target} from './connection';
 import {mountControls} from './controls';
@@ -38,13 +39,7 @@ interface Options {
   stageCheckDelay?: number;
   seatRetryDelay?: number;
 }
-interface DesktopGlobals extends Window {
-  DeckLabTasks: {createClient(requestFetch: typeof fetch): {
-    request<T extends object>(url: string, payload?: object, options?: RequestInit): Promise<T>;
-  }};
-}
-const browser: Window = window;
-const global = browser as DesktopGlobals & typeof globalThis;
+const global = window as Window & typeof globalThis;
 interface Capabilities {text?: boolean; clipboard?: {read?: boolean; write?: boolean; encoding?: string}}
 type Input = Parameters<SurfaceOptions['send']>[0] |
   {type: 'text' | 'clipboard'; text: string} | {type: 'clipboard-read'};
@@ -92,7 +87,7 @@ function libraries(options: Options): Promise<Libraries> {
 }
 
 function create(options: Options) {
-  const $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
+  const $ = options.byId, request = createRequest(options.fetch);
   let selected = '', version = 0, target: Target | null = null, sid = '', visible = false;
   let previousSession: SessionReference | null = null, replacing: SessionReference | null = null;
   let socket: WebSocket | null = null, surface: Surface | null = null, ready = false, viewOnly = false, inputAllowed = false;
@@ -126,7 +121,7 @@ function create(options: Options) {
   function current(ctx: View | null, generation: number) { return version === generation && selected === attachment(ctx) && selected === attachment(options.getView()); }
   function panelVisible() { return visible && !(global.document && global.document.hidden); }
   const setupProgress = createSetupProgress({
-    request:client.request, visible:panelVisible, interval:options.stageCheckDelay || 5000,
+    request, visible:panelVisible, interval:options.stageCheckDelay || 5000,
     onFinishing() { sessionStage = 'finishing'; loginGuide(sessionStage); },
     onReady() { streamEnded('正在从登录界面切换到桌面…'); },
   });
@@ -147,20 +142,20 @@ function create(options: Options) {
     copyText: function (text) { return !!options.copyText && options.copyText(text, true, $('desktop-panel')); }
   });
   const presentation = mountPresentation($, {
-    request:client.request, getView:options.getView, canPreview:options.canPreview, close:hidePanel,
+    request, getView:options.getView, canPreview:options.canPreview, close:hidePanel,
     updateVisibility,
     inputStatus:inputs.status, onLayout:function (active, observing) { chrome.entry({active:active, observing:observing}); }
   });
   const connectionLabel = transportLabel;
   const desktopMeta = presentation.setMetadata, status = presentation.status, overlay = presentation.overlay;
-  const componentClient = global.DeckLabTasks.createClient((url, init) => global.fetch(url, init));
+  const componentRequest = createRequest((url, init) => global.fetch(url, init));
   const desktopComponent = createComponent({
-    request: componentClient.request, isOwner: options.isOwner,
+    request: componentRequest, isOwner: options.isOwner,
     component: chrome.component, clearComponent: chrome.clearComponent,
     ready: () => overlay(''),
   });
   const configuration = createConnection({
-    editor:chrome.connection, request:client.request,
+    editor:chrome.connection, request,
     getView:() => {
       const view = options.getView();
       return identified(view) ? view : null;

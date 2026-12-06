@@ -1,7 +1,7 @@
 // Owner-only host file inspection. Edited bytes become a new reviewed image.
 import type {FlashImageArtifact as ImageArtifact} from '../flashing/evidence/image-inputs';
 import type {FlashImagePreparationJob as ImagePreparationJob} from '../flashing/evidence/image-preparation';
-import type {taskModule} from '../tasks';
+import {createClient} from '../tasks/client';
 import {DirectoryBrowser, type Directory as HostDirectory} from './controller-sources';
 import {DocumentView, type FileEntry, type Preview} from './document-view';
 import {editImage, importImage, isDefinitiveFailure} from './workspace-requests';
@@ -34,7 +34,6 @@ interface Editor {
 }
 const browser: Window = window;
 const global = browser as Window & {
-  DeckLabTasks: typeof taskModule;
   ace?: {edit(container: HTMLElement, options: object): Editor};
 };
 const {h, render, Fragment} = global.preact;
@@ -51,7 +50,7 @@ function requestKey(prefix: string) {
 }
 function create(options: WorkspaceOptions) {
   const $ = options.byId;
-  const client = global.DeckLabTasks.createClient(options.fetch);
+  const client = createClient(options.fetch);
   const dialog = $('image-workspace-dialog') as HTMLDialogElement;
   // The same asset also runs with markup from an installed Web component.
   dialog.textContent = '';

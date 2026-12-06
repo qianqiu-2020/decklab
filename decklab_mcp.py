@@ -21,7 +21,7 @@ from decklabctl import (
     Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, TaskReceipt, execute, environment_setting,
     validate_request_id,
 )
-from decklab_core.api_contract import BOARD_POWER_ACTIONS
+from decklab_core.api_contract import BOARD_POWER_ACTIONS, TERMINAL_WAIT_MAX_SECONDS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, clipboard_text, submit_desktop_input
 from decklab_core.mcp_tools import bounded
 from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
@@ -572,13 +572,18 @@ class Adapter:
             raise ClientError('Terminal handoff outcome unknown; inspect list_terminal_sessions before acting',
                               code='terminal-control-unconfirmed') from error
 
-    def read(self, device, sid='serial', offset=0, limit=16384, token=None, control_id='', *, mode='tail', connection_id=''):
+    def read(self, device, sid='serial', offset=0, limit=16384, token=None, control_id='', *, mode='tail',
+             connection_id='', wait_seconds=0):
         bounded(offset, 0, 2 ** 63 - 1, 'offset')
         bounded(limit, 1, 65536, 'limit')
+        bounded(wait_seconds, 0, TERMINAL_WAIT_MAX_SECONDS, 'wait_seconds')
+        if wait_seconds and not connection_id:
+            raise ClientError('Use the original connection_id for a terminal wait')
         if not terminal_channel(sid) or mode not in ('tail', 'page'):
             raise ClientError('Use a listed terminal and either tail or page')
         client = self.client(token, device, connection_id)
-        result = read_output(client, sid, offset, limit, mode=mode, **self._control_client(control_id))
+        result = read_output(client, sid, offset, limit, mode=mode, wait_seconds=wait_seconds,
+                             **self._control_client(control_id))
         if mode == 'tail':
             result.pop('data_b64', None)
         return result

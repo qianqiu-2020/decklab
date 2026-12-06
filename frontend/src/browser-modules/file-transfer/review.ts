@@ -1,8 +1,10 @@
+import {active, createClient, stateLabel} from '../tasks/client';
+import {fileTransferName, fileTransferRoute} from '../tasks/presentation';
 import type {TaskContext} from '../tasks/model';
 import {duration, errorMessage, hasTask, labelFor, number, type Endpoint,
   type TransferContext, type TransferReceipt, type TransferResult, type TransferTask} from './model';
 
-export function createReview(taskClient: ReturnType<typeof taskModule.createClient>, taskUI: typeof taskModule) {
+export function createReview(taskClient: ReturnType<typeof createClient>) {
   const {h, render: renderComponent, Fragment} = window.preact;
   const reviewDialog = document.getElementById('ft-review-dialog') as HTMLDialogElement;
   const pageSize = 8, sizeText = window.DeckLabUI.formatBytes;
@@ -22,17 +24,17 @@ export function createReview(taskClient: ReturnType<typeof taskModule.createClie
 
   function timestamp(seconds?: number) { return seconds ? new Date(seconds * 1000).toLocaleString() : ''; }
   function query() { return 'key=' + encodeURIComponent(context.key); }
-  function title(task: TransferTask) { return taskUI.fileTransferName(task) + ' · ' + taskUI.stateLabel(task.state); }
+  function title(task: TransferTask) { return fileTransferName(task) + ' · ' + stateLabel(task.state); }
   function route(task: TransferTask, receipt: TransferReceipt) {
     var source = receipt.source?.channel, destination = receipt.destination?.channel;
-    return taskUI.fileTransferRoute({source_channel: source || destination,
-      destination_channel: source && destination}) || taskUI.fileTransferRoute(task.result || {})
-      || taskUI.fileTransferRoute(task.progress || {});
+    return fileTransferRoute({source_channel: source || destination,
+      destination_channel: source && destination}) || fileTransferRoute(task.result || {})
+      || fileTransferRoute(task.progress || {});
   }
   function EndpointCard({label, value, station, counterLabel, active}: {
     label: string; value: Endpoint | null | undefined; station: boolean; counterLabel: string; active: boolean;
   }) {
-    const link = taskUI.fileTransferRoute({channel: value?.channel});
+    const link = fileTransferRoute({channel: value?.channel});
     const name = value?.device || (value?.serial ? 'SN ' + value.serial : '');
     const outcome = !active && value?.state === 'running' ? 'interrupted' : value?.state;
     const state = labelFor(endpointStates, outcome);
@@ -65,10 +67,10 @@ export function createReview(taskClient: ReturnType<typeof taskModule.createClie
     const board = original && {device: context.key, serial: original.resolved_serial || original.serial, path: result.path};
     const source = receipt.source || (copy ? {device: result.source_device} : upload ? null : board);
     const destination = receipt.destination || (copy ? {device: result.destination_device, path: result.path} : upload ? board : {name: result.name});
-    const active = taskUI.isActive(task);
+    const running = active(task);
     return h('div', {id:'ft-review-endpoints', className:'ft-review-endpoints'},
-      h(EndpointCard, {label:'来源端', value:source, station:upload, counterLabel:'已读取', active}),
-      h(EndpointCard, {label:'目标端', value:destination, station:task.kind === 'file-download', counterLabel:'已接收', active}));
+      h(EndpointCard, {label:'来源端', value:source, station:upload, counterLabel:'已读取', active:running}),
+      h(EndpointCard, {label:'目标端', value:destination, station:task.kind === 'file-download', counterLabel:'已接收', active:running}));
   }
 
   function receiptFields(task: TransferTask, receipt: TransferReceipt) {
@@ -89,7 +91,7 @@ export function createReview(taskClient: ReturnType<typeof taskModule.createClie
       task.kind === 'file-copy' && !receipt.source && field('关联板卡', (task.targets || [])
         .map(target => target.resolved_serial || target.serial).filter(Boolean).join(' · '), true),
       field('任务 ID', task.id, true), field('发起者', task.actor, true), field('提交时间', timestamp(task.created), true),
-      !taskUI.isActive(task) && field('结束时间', timestamp(task.updated), true),
+      !active(task) && field('结束时间', timestamp(task.updated), true),
       receipt.failed_side && failure && field(task.state === 'cancelled' ? '取消位置' : '出错位置',
         (receipt.failed_side === 'source' ? '来源端' : '目标端') + ' · ' + failure),
       number(size) && (size > 0 || task.state === 'completed') && field('文件大小', sizeText(size)),
@@ -125,10 +127,10 @@ export function createReview(taskClient: ReturnType<typeof taskModule.createClie
       + (context.serial ? '&serial=' + encodeURIComponent(context.serial) : '') : undefined;
     return h(Fragment, null,
       h('div', {className:'ft-review-record-head'},
-        h('strong', {id:'ft-review-operation'}, taskUI.fileTransferName(task)),
-        h('span', {className:'ft-review-chip', id:'ft-review-state', 'data-state':task.state}, taskUI.stateLabel(task.state))),
+        h('strong', {id:'ft-review-operation'}, fileTransferName(task)),
+        h('span', {className:'ft-review-chip', id:'ft-review-state', 'data-state':task.state}, stateLabel(task.state))),
       endpoints(task, receipt, result),
-      h('div', {className:'ft-review-progress', id:'ft-review-progress', hidden:!taskUI.isActive(task)},
+      h('div', {className:'ft-review-progress', id:'ft-review-progress', hidden:!active(task)},
         h('span', {id:'ft-review-phase'}, labelFor(phases, progress.phase) || '等待执行'),
         h('span', {id:'ft-review-progress-amount', 'data-i18n-ignore':''}, measured ? sizeText(done) + ' / ' + sizeText(total) : ''),
         h('progress', {id:'ft-review-meter', 'aria-label':'传输进度', max:measured ? total : undefined,
@@ -172,10 +174,10 @@ export function createReview(taskClient: ReturnType<typeof taskModule.createClie
       selected = latest;
       rows = rows.map(row => row.id === latest.id ? latest : row);
       literalNotice = !!latest.error;
-      notice = latest.error || (taskUI.isActive(latest) && latest.cancel_requested ? '已请求取消' : '');
+      notice = latest.error || (active(latest) && latest.cancel_requested ? '已请求取消' : '');
       paint();
     }
-    if (taskUI.isActive(task)) taskClient.watchResult(task, ctx, update, current).catch(error => {
+    if (active(task)) taskClient.watchResult(task, ctx, update, current).catch(error => {
       if (current() && !hasTask(error)) { notice = errorMessage(error); literalNotice = false; paint(); }
     });
     else update(task);
@@ -193,7 +195,7 @@ export function createReview(taskClient: ReturnType<typeof taskModule.createClie
       const data = await taskClient.request<{tasks?: TransferTask[]}>('/api/tasks?category=file-transfer&' + query()
         + '&limit=' + (pageSize + 1) + '&offset=' + (page * pageSize) + filter);
       if (!current()) return;
-      const transfers = (data.tasks || []).filter(taskUI.fileTransferName);
+      const transfers = (data.tasks || []).filter(fileTransferName);
       hasNext = transfers.length > pageSize;
       rows = transfers.slice(0, pageSize);
       if (rows.length) show(rows[0]);
@@ -208,7 +210,7 @@ export function createReview(taskClient: ReturnType<typeof taskModule.createClie
   }
   reviewDialog.addEventListener('close', () => { if (!reviewDialog.open) { ++historyVersion; ++recordVersion; } });
   return function (ctx: TransferContext | null, task?: TransferTask) {
-    if (!ctx?.key || (task && !taskUI.fileTransferName(task))) return;
+    if (!ctx?.key || (task && !fileTransferName(task))) return;
     ++historyVersion; ++recordVersion;
     context = {key:ctx.key, serial:ctx.serial, connectionId:ctx.connectionId || ctx.connection_id};
     history = !task; page = 0; hasNext = false; loading = false;

@@ -1,3 +1,4 @@
+import {desktopActionLabel, phaseLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
 import type {TaskContext} from '../tasks/model';
 import {time, translate, known, addTo, type Field, type Report, type Section} from './report-model';
 
@@ -47,23 +48,15 @@ export interface Task {
   };
 }
 
-export interface TaskPresentation {
-  phaseLabel(phase?: string): string | undefined;
-  taskTransportRoute(task: Task): string;
-  desktopActionLabel(task: Task): string;
-  taskStageTransport(task: Task, phase: string): string;
-}
-
 const taskStates = {queued:'等待执行', running:'执行中', completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断'};
 const outcomes = {'not-issued':'尚未发出', issued:'请求已发出', acknowledged:'执行方已确认', observed:'已观察到结果', verified:'已校验', unknown:'结果未知'};
 
 export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t: Task,
-    tasks: TaskPresentation, size: (value?: number) => string, allowRecovery: () => boolean): Report {
+    size: (value?: number) => string, allowRecovery: () => boolean): Report {
   const {id} = t, p = t.progress || {};
-  const kindLabel = translate(tasks.desktopActionLabel(t) || (t.kind === 'serial-rescue' ? '重新连接串口' : t.kind));
+  const kindLabel = translate(desktopActionLabel(t) || (t.kind === 'serial-rescue' ? '重新连接串口' : t.kind));
   const sections: Section[] = [], section = addTo(sections);
-  const {phaseLabel} = tasks;
-  const route = tasks.taskTransportRoute(t);
+  const route = taskTransportRoute(t);
   section('任务详情', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
     ['发起者', t.actor], ['任务通路', route],
     ['状态', known(taskStates, t.state)], ['执行结果', known(outcomes, t.outcome)],
@@ -120,7 +113,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   }
   if (Array.isArray(p.stages)) section('执行经过', p.stages.map(function (stage) {
     return [translate(phaseLabel(stage.phase) || stage.phase),
-      [time(stage.at_ms / 1000), translate(tasks.taskStageTransport(t, stage.phase)), stage.endpoint].filter(Boolean).join(' · ')];
+      [time(stage.at_ms / 1000), translate(taskStageTransport(t, stage.phase)), stage.endpoint].filter(Boolean).join(' · ')];
   }));
   const summary = [
     kindLabel + ' · ' + id,
@@ -129,7 +122,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     [time(t.created), time(t.updated)].filter(Boolean).join(' → '),
     ...(p.stages || []).map(stage =>
       [time(stage.at_ms / 1000), translate(phaseLabel(stage.phase) || ''),
-        translate(tasks.taskStageTransport(t, stage.phase))].filter(Boolean).join(' · ')),
+        translate(taskStageTransport(t, stage.phase))].filter(Boolean).join(' · ')),
   ].filter(Boolean).join('\n');
   const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
     + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;

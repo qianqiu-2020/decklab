@@ -1,5 +1,6 @@
 import {TransferDialog, type DownloadLink, type TransferDraft, type TransferMode} from './form';
-import type {taskModule} from '../tasks';
+import {createClient} from '../tasks/client';
+import {fileTransferRoute} from '../tasks/presentation';
 import type {TaskContext, TaskResult, TransferRoute} from '../tasks/model';
 import {duration, errorMessage, hasTask, number, type Board, type DeviceScope, type TaskPayload, type TransferTask} from './model';
 import {createReview} from './review';
@@ -10,16 +11,14 @@ interface DragState {id: number; x: number; y: number; left: number; top: number
 interface ActiveTask {id: string; key: string; cancelPending?: boolean}
 type PointerInput = import('preact').TargetedPointerEvent<HTMLElement>;
 
-const browser: Window = window;
-const global = browser as Window & {DeckLabTasks: typeof taskModule};
+const global = window;
 const {h, render: renderComponent} = global.preact;
 var fetch = global.DeckLabUI.fetch;
 var dialog = document.getElementById('file-transfer-dialog') as HTMLDialogElement;
 var board: Board | null = null, devices: Board[] = [], busy = false, cancelled = false;
 var meter: ProgressMeter | null = null, drag: DragState | null = null;
 var activeTask: ActiveTask | null = null, taskStarting = false;
-var taskClient = global.DeckLabTasks.createClient(fetch);
-var taskUI = global.DeckLabTasks;
+const taskClient = createClient(fetch);
 
 function newDraft(destinationKey = ''): TransferDraft {
   return {mode:'upload', channel:'serial', destinationKey, destinationChannel:'serial', source:'', target:'', overwrite:false};
@@ -31,7 +30,7 @@ function status(text: string, link?: DownloadLink) {
   paintTransfer();
 }
 function routeSuffix(record: TransferRoute) {
-  var route = global.DeckLabTasks.fileTransferRoute(record);
+  var route = fileTransferRoute(record);
   return route ? ' · ' + route : '';
 }
 async function checkChannels(mode: TransferMode, channels: string[]) {
@@ -88,7 +87,7 @@ function scope(selected: Board): DeviceScope { return {key: selected.key, serial
 function statusCode(error: unknown) {
   return error instanceof Error ? (error as Error & {status?: number}).status : undefined;
 }
-var openReview = createReview(taskClient, taskUI);
+var openReview = createReview(taskClient);
 
 async function upload(selected: Board, file: File, target: string, overwrite: boolean, channel: string) {
   var artifact: Artifact | null = null, submitted = false;

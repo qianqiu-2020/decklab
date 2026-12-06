@@ -3,6 +3,7 @@ import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createVisualPanel} from './visual-panel';
 import {active as isRunning, createClient} from '../tasks/client';
+import {confirmAttempt} from '../tasks/recovery';
 import {createRoundInspector} from './round-inspector';
 import {createRunMonitor} from './run-monitor';
 import {roundStates, type BoardTask} from './run-model';
@@ -573,7 +574,7 @@ export const boardTestsUI = (function (browser: Window) {
       renderLocalControls();
       try {
         const url = '/api/task?id=' + encodeURIComponent(original.id) + query();
-        await window.DeckLabTaskRecovery.confirmAttempt(client.request, original,
+        await confirmAttempt(client.request, original,
           {key:selected.key, serial:selected.serial}, url, reason.trim());
         if (current(gen) && selectedRun === original.id) await follow(original.id);
       } catch(error) { if(current(gen)) message(failure(error).message); }

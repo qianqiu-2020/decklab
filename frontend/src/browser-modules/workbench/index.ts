@@ -2,8 +2,7 @@ import type {webUpdate as webUpdateModule} from '../web-update';
 import type {Sharing} from '../sharing';
 import type {desktop as desktopModule} from '../desktop';
 import type {boardControl as boardControlModule} from '../board-control';
-import type {boardActions as boardActionsModule, diagnostics as diagnosticsModule,
-  identityAssociation as identityAssociationModule, probeSettings as probeSettingsModule} from '../diagnostics';
+import {boardActions, diagnostics as diagnosticsModule, identityAssociation, probeSettings as deviceProbeSettings} from '../diagnostics';
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {fileTransfer as fileTransferModule} from '../file-transfer';
 import type {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
@@ -34,17 +33,13 @@ import {mountWorkbenchToolbar} from './toolbar';
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
   type TaskUI = ReturnType<typeof taskModule.create>;
   interface WorkbenchModules {
-    DeckLabBoardActions: typeof boardActionsModule;
     DeckLabBoardControl?: typeof boardControlModule;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
     DeckLabDesktop?: typeof desktopModule;
     DeckLabDevices: typeof deviceDirectoryModule;
-    DeckLabDiagnostics: typeof diagnosticsModule;
     DeckLabFileTransfer?: typeof fileTransferModule;
-    DeckLabIdentityAssociation: typeof identityAssociationModule;
     DeckLabImageStore?: typeof imageStoreModule;
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
-    DeckLabProbeSettings: typeof probeSettingsModule;
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: Sharing;
     DeckLabTasks: typeof taskModule;
@@ -65,7 +60,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   function $(id: string): HTMLElement;
   function $(id: string): HTMLElement { return UI.byId(id); }
   const fetch = UI.fetch;
-  const deviceMenu = window.DeckLabBoardActions.mountMenu({
+  const deviceMenu = boardActions.mountMenu({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     toggleInfo: () => workspace.toggleInfo(),
@@ -188,7 +183,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     renderInfo: function (info, board) { identity.check(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
     updateInputOwner: function (view, owner) { if (isCurrent(view)) inputMode.fromInventory(view, owner); },
-    updateBoardHeading: function (view, board) { boardActions.updateBoard(view, board); }, showUsage: function (key) {
+    updateBoardHeading: function (view, board) { boardHeading.updateBoard(view, board); }, showUsage: function (key) {
       select(key); records.open('usage');
     }, updateUsageHistory: updateUsageHistory
   });
@@ -211,7 +206,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       terminalSearch.search(1);
     },
     loadCommands: function () { commandLists.frequent(); },
-    updatePortLabel: function (ctx, label) { boardActions.updatePort(ctx, label); },
+    updatePortLabel: function (ctx, label) { boardHeading.updatePort(ctx, label); },
     copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
     updateInputOwner: inputMode.fromStream
   });
@@ -280,7 +275,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     }
   });
   updateWorkspaceTools = workspace.updateTools;
-  const diagnostics = window.DeckLabDiagnostics.create({
+  const diagnostics = diagnosticsModule.create({
     byId:$, fetch:fetch, getBoard:deviceDirectory.find, isCurrent:isCurrent, formatBytes:fmt, copyText:copyText,
     controllerName:terminalControllerName, canRecover: function () { return boardRecoveryAuthorized; }
   });
@@ -437,13 +432,13 @@ import {mountWorkbenchToolbar} from './toolbar';
     deviceDirectory.renderUsageHistory(board);
   }
   /* ---------- 动作 ---------- */
-  const boardActions = window.DeckLabBoardActions.bind({
+  const boardHeading = boardActions.bind({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
     board: deviceDirectory.find, adopt: adoptKey, select: select, refreshDevices: pollDevices
   });
 
   /* ---------- 识别设备 / 一键开 SSH ---------- */
-  const probeSettings = window.DeckLabProbeSettings.create({
+  const probeSettings = deviceProbeSettings.create({
     current: function () { return terminalView.current; },
     currentConnection: connectionCurrent,
     portLabel: function (key) {
@@ -460,7 +455,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     const visible = window.DeckLabBoardLinks.renderDeviceInfo(box, info || {}, selected?.links, deviceDirectory.describeWiring(selected));
     deviceMenu.setInfoAvailable(visible);
   }
-  const identity = window.DeckLabIdentityAssociation.create({
+  const identity = identityAssociation.create({
     current: function () { return terminalView.current; },
     currentConnection: connectionCurrent, board: deviceDirectory.find,
     run: function (view, proof) { return taskUI.run('identify', view, proof ? {association: proof} : undefined); },
@@ -468,7 +463,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   const boardNavigation = terminalWorkspace.createLifecycle<Board, View, Archive>({
     directory: deviceDirectory, terminal: terminalView, workspace: workspace,
-    sessions: sessionList, archives: archives, boardHeading: boardActions,
+    sessions: sessionList, archives: archives, boardHeading,
     closeDiagnostics: diagnostics.selectionChanged,
     closeBoardControls: function () { boardControl?.close(); desktop?.close(); },
     closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); },

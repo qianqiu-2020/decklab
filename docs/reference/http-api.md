@@ -256,7 +256,10 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/diagnostics` | Sanitized platform diagnostic summary; unavailable to single-board grants |
 
 `GET /api/session` also supports `window=page` or `window=tail` with `max_bytes`
-between 1 and 65536. These reads return immediately from the current attachment.
+between 1 and 65536. Polling returns immediately by default. With the original
+`connection_id` and a positive cursor, `wait_seconds` can wait up to five
+seconds for fresh output at the capture head. The request is denied if the
+connection changes or the grant expires or is revoked while it waits.
 `page` returns consecutive bytes from `off`. Continue with the returned `off`
 while `more` is true. `tail` returns the most recent bytes at or after that
 cursor and reports omitted bytes as `truncated_bytes`. `start_off` identifies

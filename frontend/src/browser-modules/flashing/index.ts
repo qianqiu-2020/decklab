@@ -1,3 +1,5 @@
+import {createClient, errorMessage as taskErrorMessage} from '../tasks/client';
+import {phaseLabel} from '../tasks/presentation';
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {imageWorkspaces} from '../image-workspaces';
 import {flashEvidence} from './evidence';
@@ -44,13 +46,11 @@ function create(options: FlashingOptions) {
   function $(id: string): HTMLElement;
   function $(id: string): HTMLElement { return options.byId(id); }
   const evidenceModules = flashEvidence;
-  const tasks = (window as Window & {DeckLabTasks?: typeof import('../tasks').taskModule}).DeckLabTasks;
-  if (!tasks) throw new Error('Task client is unavailable');
   const setWorkspaceTitle = evidenceModules.mountWorkspaceFrame($, () => {
     closeDownloadConfirmation();
     $('flash-dialog').close();
   });
-  const client = tasks.createClient(options.fetch);
+  const client = createClient(options.fetch);
   const resultClient = {request:client.request, watch:client.watchResult};
   var progressView = evidenceModules.mountProgress($, format, function () { return imageTransfer.cancelUpload(); });
   var notices = evidenceModules.mountFlashNotices($), status = notices.status;
@@ -65,7 +65,7 @@ function create(options: FlashingOptions) {
     canDownload:function () { return !$('fl-download').disabled; },
     draft:function () { return imageInputs.downloadDraft(); },
     ramSource:ramSource, firmwareSource:function (name) { return firmwareInputs.accepts(name); },
-    newRequestId:id, clientId:options.clientId || '', translate:translate, errorMessage:tasks.errorMessage,
+    newRequestId:id, clientId:options.clientId || '', translate:translate, errorMessage:taskErrorMessage,
     busy:function (value) { busy = value; updateControls(); },
     repaint:updateControls, invalidate:invalidatePlan, status:status,
     progress:progressView.setTransfer, notice:progressView.setTransferNotice,
@@ -168,7 +168,7 @@ function create(options: FlashingOptions) {
     clientId:function () { return options.clientId || window.DeckLabUI?.clientId || ''; },
     view:function () { return {pageBoard:pageBoard, board:board, epoch:downloadEpoch,
       open:$('flash-dialog').open, preparing:preparingBoard, task:task}; },
-    hasTarget:hasDownloadTarget, phaseLabel:tasks.phaseLabel,
+    hasTarget:hasDownloadTarget, phaseLabel,
     preparing:function (value) { preparingBoard = value; }, uncertain:function (value) { submissionUnknown = value; },
     status:status, paint:updateControls, remember:downloadTargets.remember,
     select:function (target, capabilities) { return selectTarget(target, true, {target:target, capabilities:capabilities}); }
