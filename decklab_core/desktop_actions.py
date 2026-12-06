@@ -2,6 +2,8 @@
 
 import time
 
+CLIPBOARD_LIMIT = 32768
+
 PUBLIC_INPUT_FIELDS = {
     'click': frozenset(('x', 'y', 'button')),
     'scroll': frozenset(('x', 'y', 'steps')),
@@ -9,6 +11,25 @@ PUBLIC_INPUT_FIELDS = {
     'key': frozenset(('keys',)),
     'text': frozenset(('text',)),
 }
+
+
+def clipboard_text(text, encoding='utf-8'):
+    if not isinstance(text, str) or len(text.encode('utf-8')) > CLIPBOARD_LIMIT:
+        raise ValueError('desktop clipboard text exceeds limit')
+    if encoding == 'latin-1':
+        text.encode('latin-1')
+    return text
+
+
+def clipboard_result(result):
+    if not isinstance(result, dict) or result.get('ok') is not True or type(result.get('available')) is not bool:
+        raise ValueError('invalid desktop clipboard response')
+    output = {'available': result['available']}
+    if output['available']:
+        output['text'] = clipboard_text(result.get('text'))
+    if result.get('encoding') in ('latin-1', 'utf-8', 'unicode'):
+        output['encoding'] = result['encoding']
+    return output
 
 
 class DesktopInputUnconfirmed(Exception):

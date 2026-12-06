@@ -13,7 +13,7 @@ import time
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.parse import quote
 
-from .desktop_actions import PUBLIC_INPUT_FIELDS
+from .desktop_actions import PUBLIC_INPUT_FIELDS, clipboard_result, clipboard_text
 from .profiles import _unique_object
 from .results import response
 from .tasks import TaskError
@@ -215,7 +215,22 @@ class DesktopSessions:
             usb = 'usb_vnc_argv' in config or 'usb_rdp_endpoint' in config
             data.update(provider=config['provider'], transport='usb' if usb else 'helper'
                         if config['provider'] == 'helper' else 'network')
+        clipboard = self._clipboard_capabilities(session)
+        if clipboard:
+            data['clipboard'] = clipboard
         return data
+
+    def _clipboard_capabilities(self, session):
+        owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+        capabilities = getattr(session.get('provider'), 'capabilities', None)
+        if (session.get('reserved') or session['actor'] != 'web' or not callable(capabilities)
+                or owner is not None and not getattr(owner, 'supports_desktop_clipboard', False)):
+            return {}
+        clipboard = capabilities().get('clipboard', {})
+        if not clipboard:
+            return {}
+        return {'read': clipboard.get('read') is True, 'write': clipboard.get('discrete_write') is True,
+                'encoding': clipboard.get('encoding')}
 
     def list(self, device, actor):
         try:
@@ -447,11 +462,84 @@ class DesktopSessions:
                         raise
             session['ownership'] = None
 
-    def input(self, device, payload, actor, client_id, *, reserved=False):
-        session = self.get(device, payload.get('sid'), actor, client_id)
-        serial, connection_id = device.serial, device.connection_id
+    def _observed_frame(self, session, device, frame_id, actor, client_id, max_age=600):
+        observed = session['frames'].get(frame_id)
+        if (session['needs_observation'] or not observed or observed[1:3] != (actor, client_id)
+                or time.monotonic() - observed[3] > max_age):
+            raise TaskError('请先重新截图观察当前桌面', 409)
+        current = session['provider'].screenshot()
+        _, width, height = checked_image(current)
+        if self.mode(session, device, current, width, height) != observed[0]:
+            session['frames'].clear()
+            session['needs_observation'] = True
+            raise TaskError('显示模式已变化，请重新截图', 409)
+        return width, height
+
+    @staticmethod
+    def _clipboard_attachment(session, device, connection_id):
+        if (session['closed'] or not device.present or not device.board or device.board.connection is not device
+                or device.serial != session['serial'] or device.connection_id != connection_id
+                or session['connection_id'] != connection_id):
+            raise TaskError('板卡连接已变化，请重新打开桌面', 409)
+        if session.get('live_channel') is not None:
+            raise TaskError('桌面已有实时会话，请在该会话操作剪贴板', 423)
+
+    def clipboard(self, device, payload, actor, client_id):
         action = payload.get('action')
-        fields = INPUT_FIELDS.get(action)
+        fields = {'key', 'serial', 'connection_id', 'sid', 'frame_id', 'client_id', 'action', 'actor'}
+        if action == 'write':
+            fields |= {'request_id', 'text'}
+        if (action not in ('read', 'write') or set(payload) - fields
+                or any(not isinstance(payload.get(k), str) or not payload[k]
+                       for k in ('serial', 'connection_id', 'sid', 'frame_id'))):
+            raise TaskError('剪贴板需要已确认的板卡、连接和截图')
+        session = self.get(device, payload['sid'], actor, client_id)
+        if (actor != 'web' or not client_id or session['actor'] != actor or session['client_id'] != client_id
+                or session['reserved']):
+            raise TaskError('剪贴板仅限原桌面的主操作者', 403)
+        connection_id = payload['connection_id']
+        with session['lock']:
+            self._clipboard_attachment(session, device, connection_id)
+            owner = getattr(self.manager.tasks, 'registry_owner', None)
+            if owner is not None and not getattr(owner, 'supports_desktop_clipboard', False):
+                raise TaskError('当前工位不支持单次剪贴板操作', 409)
+            provider = session['provider']
+            capabilities = self._clipboard_capabilities(session)
+            if action == 'write':
+                if not capabilities.get('write'):
+                    raise TaskError('当前桌面组件不支持单次剪贴板写入', 409)
+                try:
+                    clipboard_text(payload.get('text'), capabilities.get('encoding'))
+                except ValueError:
+                    raise TaskError('剪贴板文本太长或不适用于当前桌面编码') from None
+            else:
+                if not capabilities.get('read'):
+                    raise TaskError('当前桌面不支持读取文本剪贴板', 409)
+                transactions = transactions_for(device)
+                with transactions.actor_scope(actor, client_id):
+                    with transactions.begin('desktop-input', 15, actor, expected_connection=connection_id,
+                                            require_open=False) as lease:
+                        check_reservation(session['config'], for_input=True)
+                        self._observed_frame(session, device, payload['frame_id'], actor, client_id, max_age=30)
+                        lease.check()
+                        self._clipboard_attachment(session, device, connection_id)
+                        result = clipboard_result(provider.clipboard_read())
+                        lease.check()
+                        self._clipboard_attachment(session, device, connection_id)
+                self.setup.log_activity(device.serial, actor, 'desktop-clipboard-read', '读取桌面文本剪贴板')
+                return response(200, result)
+        # Admission deduplicates the private request before the worker checks
+        # the observation or touches the provider.
+        task_payload = {key: value for key, value in payload.items() if key != 'connection_id'}
+        task_payload['action'] = 'clipboard'
+        return response(202, self.input(device, task_payload, actor, client_id, clipboard_session=session))
+
+    def input(self, device, payload, actor, client_id, *, reserved=False, clipboard_session=None):
+        session = clipboard_session or self.get(device, payload.get('sid'), actor, client_id)
+        serial, connection_id = (session['serial'], session['connection_id']) if clipboard_session is not None \
+            else (device.serial, device.connection_id)
+        action = payload.get('action')
+        fields = {'text'} if clipboard_session is not None else INPUT_FIELDS.get(action)
         if fields is None or set(payload) - (fields | {'action', 'sid', 'frame_id', 'request_id', 'key', 'serial', 'actor', 'client_id'}):
             raise TaskError('invalid desktop input')
         points = [('x', 'y')] if action in ('click', 'scroll', 'drag') else []
@@ -482,7 +570,9 @@ class DesktopSessions:
             raise TaskError('desktop text exceeds 1024 characters')
         # Do not persist typed text (which may be a password) or image bytes in task history.
         identity = dict(serial=serial, sid=session['id'], **{k: payload.get(k) for k in fields | {'action', 'frame_id'}})
-        digest = (self.manager.tasks.store.request_digest(identity) if action == 'secret'
+        if clipboard_session is not None:
+            identity.update(connection_id=session['connection_id'], client_id=client_id)
+        digest = (self.manager.tasks.store.request_digest(identity) if action in ('secret', 'clipboard')
                   else hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest())
         from .flash_store import validate_request
         validate_request(payload.get('request_id'), digest)
@@ -499,18 +589,11 @@ class DesktopSessions:
                     raise TaskError('desktop session closed', 409)
                 if device.connection_id != connection_id or device.serial != serial:
                     raise TaskError('设备连接已变化，请重新截图', 409)
+                if clipboard_session is not None:
+                    self._clipboard_attachment(session, device, connection_id)
                 check_reservation(session['config'], for_input=True)
-                observed = session['frames'].get(payload.get('frame_id'))
-                if (session['needs_observation'] or not observed or observed[1:3] != (actor, client_id)
-                        or time.monotonic() - observed[3] > 600):
-                    raise TaskError('请先重新截图观察当前桌面', 409)
-                current = session['provider'].screenshot()
-                _, width, height = checked_image(current)
-                mode = self.mode(session, device, current, width, height)
-                if mode != observed[0]:
-                    session['frames'].clear()
-                    session['needs_observation'] = True
-                    raise TaskError('显示模式已变化，请重新截图', 409)
+                width, height = self._observed_frame(session, device, payload.get('frame_id'), actor, client_id,
+                                                     max_age=30 if clipboard_session is not None else 600)
                 if any(not (0 <= payload[x] < width and 0 <= payload[y] < height) for x, y in points):
                     raise TaskError('输入坐标超出已观察画面', 409)
                 transactions = transactions_for(device)
@@ -527,10 +610,17 @@ class DesktopSessions:
                         try:
                             reservation_activity(session['config'], 'running')
                             lease.check()
+                            if clipboard_session is not None:
+                                self._clipboard_attachment(session, device, connection_id)
                             context.issued(receipt)
-                            result = session['provider'].input(dict(action=action, **{k: payload[k] for k in fields}))
+                            if clipboard_session is not None:
+                                result = session['provider'].clipboard_write(payload['text'])
+                            else:
+                                result = session['provider'].input(dict(action=action, **{k: payload[k] for k in fields}))
                             context.check()
                             lease.check()
+                            if clipboard_session is not None:
+                                self._clipboard_attachment(session, device, connection_id)
                             if result.get('ok') is not True:
                                 raise ValueError()
                             reservation_activity(session['config'], 'idle')
@@ -547,7 +637,7 @@ class DesktopSessions:
                         session['needs_observation'] = False
                         context.mark_outcome('acknowledged')
                         return {**receipt, 'input_result': 'sent',
-                                'application_result': 'observe-screen'}
+                                'application_result': 'clipboard-only' if clipboard_session is not None else 'observe-screen'}
         # Task lookups apply the caller's board connection scope. Keep the
         # desktop session identifier in the receipt, separate from that scope.
         task = self.manager.tasks.start('desktop-input', actor, client_id,
@@ -646,6 +736,8 @@ class DesktopSessions:
                                    initial_setup=initial_setup, system_login=system_login)
             elif route in ('frame', 'reserved-frame'):
                 result = self.frame(device, payload.get('sid'), actor, client_id)
+            elif route == 'clipboard':
+                return self.clipboard(device, payload, actor, client_id)
             elif route in ('input', 'reserved-input'):
                 return response(202, self.input(device, payload, actor, client_id, reserved=route == 'reserved-input'))
             elif route == 'close':

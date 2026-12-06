@@ -161,6 +161,9 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
             'view_stream_subprotocol': DESKTOP_VIEW_PROTOCOL,
             'stream_providers': ['vnc', 'rdp'], 'server_credentials_only': True,
             'stream_input': ['pointer', 'key', 'wheel', 'text', 'clipboard', 'clipboard-read', 'release_all'],
+            'clipboard': {'endpoint': '/api/desktop/clipboard', 'owner_only': True,
+                          'requires_current_connection': True, 'requires_fresh_frame': True,
+                          'actions': ['read', 'write'], 'write_task_kind': 'desktop-input'},
             'cross_platform_exclusive': False,
         },
         'flashing': {

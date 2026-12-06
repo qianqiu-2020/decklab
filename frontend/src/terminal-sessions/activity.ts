@@ -32,6 +32,7 @@ const deckLabTerminalActivity = (function (browser: Window) {
     ['interrupted','已中断'], ['unknown','结果未知']]);
   const actionNames = new Map([
     ['desktop-adb','远程桌面 · ADB'], ['desktop-connection','远程桌面 · 连接决策'],
+    ['desktop-clipboard-read','远程桌面 · 读取剪贴板'],
     ['identified','识别完成'], ['identify','识别请求'], ['identity-promoted','身份升级'],
     ['identity-corrected','身份更正'], ['identity-confirmed','身份确认'], ['identity-conflict-resolved','解除身份冲突'],
     ['boot-marker-initialized','初始化 /boot 标记'], ['rescue','串口自愈'], ['ssh-enable','启用 SSH'],

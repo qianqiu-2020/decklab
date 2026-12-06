@@ -509,6 +509,12 @@ class FreeRDPDesktop:
                 result['text'] = value
             return result
 
+    def clipboard_write(self, text):
+        validate_live_input({'type': 'clipboard', 'text': text})
+        with self.lock:
+            self._clipboard_write(text)
+            return {'ok': True}
+
     def release_all(self):
         with self.lock:
             self._call('dl_rdp_release_all')

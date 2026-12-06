@@ -79,7 +79,7 @@ type desktopActivity struct {
 
 func recordDesktopActivity(ctx context.Context, db *sql.Conn, a desktopActivity) (bool, error) {
 	if a.Serial == "" || len(a.Serial) > 100 || a.Actor == "" || utf8.RuneCountInString(a.Actor) > 80 ||
-		len(a.Detail) > 2048 || (a.Action != "desktop-connection" && a.Action != "desktop-adb") {
+		len(a.Detail) > 2048 || (a.Action != "desktop-connection" && a.Action != "desktop-adb" && a.Action != "desktop-clipboard-read") {
 		return false, &QueueFailure{400, "invalid desktop activity"}
 	}
 	return recordTaskActivity(ctx, db, a)
@@ -228,7 +228,7 @@ func decodeDesktopResult(raw json.RawMessage, complete bool) (map[string]json.Ra
 		return nil, invalid
 	}
 	switch action {
-	case "click", "scroll", "drag", "key", "text", "secret":
+	case "click", "scroll", "drag", "key", "text", "secret", "clipboard":
 	default:
 		return nil, invalid
 	}
@@ -248,8 +248,12 @@ func decodeDesktopResult(raw json.RawMessage, complete bool) (map[string]json.Ra
 	if fields == 2 && !complete {
 		return result, nil
 	}
+	expectedApplication := "observe-screen"
+	if action == "clipboard" {
+		expectedApplication = "clipboard-only"
+	}
 	if fields != 4 || json.Unmarshal(result["input_result"], &input) != nil || input != "sent" ||
-		json.Unmarshal(result["application_result"], &application) != nil || application != "observe-screen" {
+		json.Unmarshal(result["application_result"], &application) != nil || application != expectedApplication {
 		return nil, invalid
 	}
 	return result, nil

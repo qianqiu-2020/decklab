@@ -2496,6 +2496,116 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.send.assert_not_called()
             fixture.probe.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
+                         'the production registry fixture needs Linux pidfd support')
+    def test_desktop_clipboard_matches_the_session_and_persists_only_the_write_receipt(self):
+        from decklab_core.agent_grants import attach_agent_grants
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.desktop import DesktopBook, DesktopSessions
+        from decklabctl import Client, ClientError
+        from test_desktop import Screen
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def open_registry(base):
+            with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), station_lock(base) as guard, \
+                    station_registry(guard, gateway=Path(BINARY)) as registry:
+                yield registry
+
+        serial = 'CLIPBOARD-FIXTURE'
+        initial, edited = 'clipboard fixture text', 'clipboard fixture replacement'
+        screen = Screen()
+        screen.capabilities = mock.Mock(return_value={
+            'clipboard': {'read': True, 'write': True, 'encoding': 'utf-8', 'discrete_write': True},
+        })
+        screen.clipboard_read = mock.Mock(return_value={
+            'ok': True, 'available': True, 'encoding': 'utf-8', 'text': initial,
+            'private': 'provider-only fixture state',
+        })
+        screen.clipboard_write = mock.Mock(return_value={'ok': True})
+        station = automatic_flashing([(serial, 'graphics')], open_registry=open_registry)
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            attach_agent_grants(fixture.manager, fixture.grants)
+            device = fixture.manager.resolve('graphics')
+            device.present = True
+            device.board.attach(device)
+            fixture.manager.board_registry.attach_connection(serial, device.connection_id)
+            self.assertTrue(fixture.manager.tasks.registry_owner.supports_desktop_clipboard)
+            config = {'provider': 'helper', 'argv': [sys.executable], 'allow_agent': True,
+                      'display': 'fixture monitor', 'display_kind': 'virtual'}
+            fixture.manager.desktop = DesktopSessions(fixture.manager, DesktopBook({'boards': {serial: config}}),
+                                                      provider_factory=lambda _: screen)
+            target = {'device': device.key, 'control_id': 'a' * 32}
+
+            def call(name, arguments, token=fixture.token):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def result(name, arguments):
+                reply = call(name, arguments)
+                self.assertIn('structuredContent', reply['result'], reply)
+                return reply['result']['structuredContent']
+
+            opened = result('open_desktop', target)
+            self.assertEqual(opened['session']['clipboard'], {'read': True, 'write': True, 'encoding': 'utf-8'})
+            frame = call('capture_desktop', dict(target, sid=opened['session']['id']))
+            observed = json.loads(frame['result']['content'][0]['text'])
+            args = dict(target, sid=opened['session']['id'], frame_id=observed['frame']['id'],
+                        connection_id=device.connection_id)
+            grant, _ = fixture.grants.issue('device', serial)
+            scoped = rpc(grant, 'tools/list', {})['result']['tools']
+            for name in ('read_desktop_clipboard', 'write_desktop_clipboard'):
+                self.assertNotIn(name, {tool['name'] for tool in scoped})
+                self.assertIn('error', call(name, args, token=grant))
+            route = '/api/desktop/clipboard'
+            scoped_api_args = {'key': device.key, 'serial': serial, 'connection_id': device.connection_id,
+                               'sid': args['sid'], 'frame_id': args['frame_id'], 'action': 'read'}
+            self.assertEqual(api_request(fixture.url, route, grant, scoped_api_args)[0], 403)
+            self.assertEqual(api_request(fixture.url, route, fixture.token, scoped_api_args,
+                                         headers={'Content-Type': 'text/plain'})[0], 400)
+            self.assertEqual(api_request(fixture.url, route, fixture.token, scoped_api_args,
+                                         headers={'Sec-Fetch-Site': 'cross-site'})[0], 403)
+            for wrong in ({'control_id': 'b' * 32}, {'connection_id': 'old-attachment'}, {'frame_id': 'unobserved'}):
+                denied = call('read_desktop_clipboard', dict(args, **wrong))
+                self.assertTrue(denied['result']['isError'], denied)
+            with mock.patch.dict(fixture.manager.desktop.sessions[args['sid']], live_channel=object()):
+                denied = call('read_desktop_clipboard', args)
+                self.assertIn('HTTP 423', json.dumps(denied))
+            screen.clipboard_read.assert_not_called()
+            read = result('read_desktop_clipboard', args)
+            self.assertEqual(read['text'], initial)
+            self.assertTrue(read['available'])
+            self.assertNotIn('private', read)
+            screen.clipboard_read.assert_called_once()
+
+            write = dict(args, request_id='clipboard-original-request', text=edited)
+            original_request = Client.request
+
+            def drop_reply(client, path, payload=None, **options):
+                response = original_request(client, path, payload=payload, **options)
+                if path == route and payload and payload.get('action') == 'write':
+                    raise ClientError('fixture dropped clipboard acknowledgement')
+                return response
+
+            with mock.patch.object(Client, 'request', drop_reply):
+                receipt = result('write_desktop_clipboard', write)['task']
+            self.assertEqual(receipt['state'], 'completed')
+            self.assertEqual(receipt['outcome'], 'acknowledged')
+            self.assertEqual(receipt['result']['action'], 'clipboard')
+            self.assertEqual(receipt['result']['application_result'], 'clipboard-only')
+            self.assertEqual(receipt['result']['session_id'], args['sid'])
+            self.assertNotIn(edited, json.dumps(receipt))
+            self.assertEqual(result('write_desktop_clipboard', write)['task']['id'], receipt['id'])
+            conflict = call('write_desktop_clipboard', dict(write, text='different clipboard fixture'))
+            self.assertTrue(conflict['result']['isError'], conflict)
+            screen.clipboard_write.assert_called_once_with(edited)
+            self.assertEqual(screen.inputs, [])
+            activity = result('get_activity', {'device': target['device']})
+            audit = json.dumps(activity, ensure_ascii=False)
+            self.assertIn('desktop-clipboard-read', audit)
+            self.assertNotIn(initial, audit)
+            self.assertNotIn(edited, audit)
+            result('close_desktop', dict(target, sid=args['sid']))
+
     def test_mcp_observes_the_existing_web_desktop_without_taking_control(self):
         from test_desktop import png, setup
         from test_flash_discovery_integration import automatic_flashing

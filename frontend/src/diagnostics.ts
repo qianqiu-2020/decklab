@@ -91,6 +91,7 @@ const deckLabDiagnostics = (function (global: Window) {
     flash?: {slot_control?: object; identify_attachment?: object};
     result?: {
       code?: string;
+      action?: string;
       sid?: string;
       channel?: string;
       source_channel?: string;
@@ -160,6 +161,7 @@ const deckLabDiagnostics = (function (global: Window) {
     const tasks = (global as Window & {DeckLabTasks: {
       phaseLabel(phase?: string): string | undefined;
       taskTransportRoute(task: Task): string;
+      desktopActionLabel(task: Task): string;
       taskStageTransport(task: Task, phase: string): string;
       createClient(fetch: typeof window.fetch): {request<T extends object>(url: string, payload: object): Promise<T>};
     }}).DeckLabTasks;
@@ -277,7 +279,7 @@ const deckLabDiagnostics = (function (global: Window) {
 
     function describeTask(ctx: DeviceContext | null, t: Task): Report {
       const {id} = t, p = t.progress || {};
-      const kindLabel = t.kind === 'serial-rescue' ? translate('重新连接串口') : t.kind;
+      const kindLabel = translate(tasks.desktopActionLabel(t) || (t.kind === 'serial-rescue' ? '重新连接串口' : t.kind));
       const sections: Section[] = [], section = addTo(sections);
       const {phaseLabel} = tasks;
       const route = tasks.taskTransportRoute(t);

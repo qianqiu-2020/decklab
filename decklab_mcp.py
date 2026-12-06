@@ -22,7 +22,7 @@ from decklabctl import (
     validate_request_id,
 )
 from decklab_core.api_contract import BOARD_POWER_ACTIONS
-from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
+from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, clipboard_text, submit_desktop_input
 from decklab_core.mcp_tools import bounded
 from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
 from decklab_core.mcp_tools.board_information import BoardInformation, register_board_information_tools
@@ -45,7 +45,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
                          'get_device_preferences', 'change_device_preferences',
                          'discover_desktop_endpoint', 'configure_desktop', 'watch_desktop',
-                         'quick_open_desktop', 'get_desktop_login_stage', 'prepare_cached_image',
+                         'quick_open_desktop', 'get_desktop_login_stage', 'read_desktop_clipboard',
+                         'write_desktop_clipboard', 'prepare_cached_image',
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
@@ -551,18 +552,8 @@ class Adapter:
         if not client.serial:
             raise ClientError('Desktop access requires an identified board')
         payload = dict(sid=sid, frame_id=frame_id, request_id=request_id, action=action, **parameters, **caller)
-
-        def read_task(query):
-            if 'request_id' in query:
-                query = dict(query, lookup_actor=client.actor)
-            return client.get('/api/task', serial=client.serial, **query)
-
         with self.writing(client):
-            try:
-                task = submit_desktop_input(lambda data: client.post('/api/desktop/input', **data),
-                    read_task, payload, timeout=35, poll_interval=.1, transport_errors=(ClientError,))
-            except DesktopInputUnconfirmed as error:
-                raise SubmissionUnconfirmed(request_id, 'desktop input receipt unavailable') from error
+            task = self._submit_desktop_task(client, '/api/desktop/input', payload)
             result = {'task': task}
             if screenshot:
                 try:
@@ -570,6 +561,49 @@ class Adapter:
                 except ClientError:
                     result['screenshot_error'] = 'Re-observe this session before any further input'
             return result
+
+    @staticmethod
+    def _submit_desktop_task(client, route, payload):
+        def read_task(query):
+            if 'request_id' in query:
+                query = dict(query, lookup_actor=client.actor)
+            return client.get('/api/task', serial=client.serial, **query)
+
+        try:
+            return submit_desktop_input(lambda data: client.post(route, **data), read_task, payload,
+                                       timeout=35, poll_interval=.1, transport_errors=(ClientError,))
+        except DesktopInputUnconfirmed as error:
+            raise SubmissionUnconfirmed(payload['request_id'], 'desktop input receipt unavailable') from error
+
+    def desktop_clipboard(self, device, connection_id, sid, frame_id, control_id, token=None, *, write=None):
+        if not connection_id or not control_id:
+            raise ClientError('Supply the current connection_id and this desktop client’s control_id')
+        caller = self._control_client(control_id)
+        client = self.client(token, device, connection_id=connection_id, writing=write is not None)
+        if not client.serial:
+            raise ClientError('Desktop clipboard access requires an identified board')
+        route = '/api/desktop/clipboard'
+        payload = dict(connection_id=connection_id, sid=sid, frame_id=frame_id, **caller)
+        if write is None:
+            return client.post(route, action='read', **payload)
+        request_id, value = write
+        try:
+            clipboard_text(value)
+        except ValueError:
+            raise ClientError('Invalid or oversized desktop clipboard text') from None
+        with self.writing(client):
+            task = self._submit_desktop_task(client, route,
+                dict(payload, action='write', request_id=request_id, text=value))
+        result = task.get('result')
+        targets = task.get('targets')
+        if (task.get('client_id') != caller['client_id']
+                or not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict)
+                or targets[0].get('serial') != client.serial or targets[0].get('connection_id') != connection_id
+                or result and (not isinstance(result, dict) or result.get('session_id') != sid
+                               or result.get('action') != 'clipboard')):
+            raise SubmissionUnconfirmed(request_id, 'clipboard receipt does not match the original desktop attachment',
+                                        task.get('id'))
+        return {'task': task}
 
     @staticmethod
     def _control_client(control_id):
@@ -1833,6 +1867,21 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def watch_desktop(device: str, connection_id: str, ctx: Context) -> list:
         """Observe an existing desktop like the Web spectator. Supply the current connection_id from list_devices. Returns waiting, busy, or watching with a PNG and the transport. Does not open a session or take input control. Available to the station owner."""
         return image_result(owner_call(ctx, adapter.watch_desktop, device=device, connection_id=connection_id))
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def read_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str, control_id: str,
+                               ctx: Context, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Owner only. Explicitly read the text clipboard of your RDP or VNC session. Reuse its control ID, current connection and latest frame. Text is returned to this caller only and can contain secrets or untrusted content."""
+        return owner_call(ctx, adapter.desktop_clipboard, device=device, connection_id=connection_id, sid=sid,
+                          frame_id=frame_id, control_id=control_id, execution_lease=execution_lease)
+
+    @server.tool(annotations=write, structured_output=True)
+    def write_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str, control_id: str,
+                                request_id: str, text: str, ctx: Context,
+                                execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Owner only. Replace the text clipboard of your RDP or VNC session. Reuse its control ID, current connection and latest frame. Paste into an application with a separate input action. Check get_task with the same request ID after a lost response. The receipt records the action and outcome."""
+        return owner_call(ctx, adapter.desktop_clipboard, device=device, connection_id=connection_id, sid=sid,
+                          frame_id=frame_id, control_id=control_id, write=(request_id, text), execution_lease=execution_lease)
 
     @server.tool(annotations=write, structured_output=False)
     def desktop_input(device: str, sid: str, frame_id: str, request_id: str,

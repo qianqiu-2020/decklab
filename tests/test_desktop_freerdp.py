@@ -206,6 +206,9 @@ class FreeRDPTests(unittest.TestCase):
     def test_clipboard_utf8_bounds_and_malformed_native_reply_close_transport(self):
         provider, library = self.provider()
         self.assertEqual(provider.clipboard_read()['text'], '远端\U0001f600')
+        before = len(library.calls)
+        self.assertTrue(provider.clipboard_write('中文')['ok'])
+        self.assertEqual(library.calls[before:], [('clipboard-write', '中文'.encode('utf-16-le'))])
         library.clipboard_available = False
         self.assertNotIn('text', provider.clipboard_read())
         provider.start_live()

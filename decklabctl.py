@@ -131,7 +131,7 @@ class Client:
         url = self.url + route
         if query:
             url += '?' + urlencode(query)
-        data = None if payload is None else json.dumps(payload).encode('utf-8')
+        data = None if payload is None else json.dumps(payload, ensure_ascii=route != '/api/desktop/clipboard').encode('utf-8')
         body_limit = 2 * 1024 ** 2 if route == '/api/artifact-append' else 65536
         if data is not None and len(data) > body_limit:
             raise ClientError('Request exceeds the service limit of %d bytes' % body_limit)

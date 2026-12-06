@@ -359,7 +359,8 @@ const deckLabTasks = (function (browser) {
         }
         function TaskCard({ task, ctx, selected }) {
             const transferName = fileTransferName(task);
-            const title = (transferName || lookup(names, task.kind) || task.kind) + ' · ' + (lookup(states, task.state) || task.state);
+            const title = (transferName || desktopActionLabel(task) || lookup(names, task.kind) || task.kind)
+                + ' · ' + (lookup(states, task.state) || task.state);
             const reported = task.progress || {};
             const result = task.result || {};
             const route = taskTransportRoute(task);
@@ -637,9 +638,12 @@ const deckLabTasks = (function (browser) {
         }
         return { open };
     }
+    function desktopActionLabel(task) {
+        return task.kind === 'desktop-input' && task.result?.action === 'clipboard' ? '写入桌面剪贴板' : '';
+    }
     const taskModule = { create: create, createClient: createClient, createAdb: createAdb, errorMessage: errorMessage,
         phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
-        controlTransportLabel, configuredControlRoute, taskControlTransport, taskStageTransport, taskTransportRoute,
+        controlTransportLabel, configuredControlRoute, taskControlTransport, taskStageTransport, taskTransportRoute, desktopActionLabel,
         fileTransferName: fileTransferName, stateLabel: (state) => lookup(states, state), isActive: active };
     global.DeckLabTasks = taskModule;
     return taskModule;

@@ -16,6 +16,7 @@ from .agent_grants import GrantRevoked
 from .api_contract import DESKTOP_STREAM_PROTOCOL, DESKTOP_VIEW_PROTOCOL, desktop_stream_protocol
 from .board_ownership import BoardInputOwnership, ownership_for
 from .desktop import check_reservation, checked_image, reservation_activity
+from .desktop_actions import clipboard_result, clipboard_text
 from .desktop_providers import validate_live_input
 from .request_json import load_object
 from .tasks import TaskError
@@ -307,8 +308,11 @@ class LiveChannel:
                 raise TaskError('invalid desktop pointer buttons')
             if kind == 'wheel' and (type(event['steps']) is not int or not 1 <= abs(event['steps']) <= 20):
                 raise TaskError('invalid desktop wheel steps')
-        if kind == 'clipboard' and (not isinstance(event['text'], str) or len(event['text'].encode()) > 32768):
-            raise TaskError('desktop clipboard text exceeds limit')
+        if kind == 'clipboard':
+            try:
+                clipboard_text(event['text'], self.provider.capabilities().get('clipboard', {}).get('encoding'))
+            except ValueError:
+                raise TaskError('invalid desktop clipboard text for this provider') from None
         if kind == 'text':
             try:
                 validate_live_input(event)
@@ -358,11 +362,10 @@ class LiveChannel:
                         raise TaskError('desktop input outcome is unknown; do not replay it', 502) from None
             packet = {'type': 'ack', 'seq': seq, 'ok': True}
             if event['type'] == 'clipboard-read':
-                clipboard = {key: result[key] for key in ('available', 'text', 'encoding') if key in result}
-                if ('text' in clipboard and (not isinstance(clipboard['text'], str)
-                        or len(clipboard['text'].encode()) > 32768)):
-                    raise TaskError('desktop clipboard response exceeds limit', 502)
-                self._send(dict(clipboard, type='clipboard'))
+                try:
+                    self._send(dict(clipboard_result(result), type='clipboard'))
+                except ValueError:
+                    raise TaskError('invalid desktop clipboard response', 502) from None
             self._send(packet)
 
     def _packet(self, packet):

@@ -284,6 +284,10 @@ class NativeRegistryOwner:
         return self._runtime in ('desktop', 'station', 'production')
 
     @property
+    def supports_desktop_clipboard(self):
+        return self.supports_desktop and self.ready.get('desktop_clipboard') is True
+
+    @property
     def supports_board(self):
         return self._runtime in ('board', 'station', 'production')
 

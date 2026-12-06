@@ -475,6 +475,14 @@ class VNCDesktop:
             result['text'] = self.clipboard_text
         return result
 
+    def clipboard_write(self, text):
+        if self.frames.closed:
+            raise ConnectionError('VNC connection ended')
+        event = {'type': 'clipboard', 'text': text}
+        validate_live_input(event)
+        self.client.deck_live_input(event)
+        return {'ok': True}
+
     def release_all(self):
         self.client.deck_release_all()
         return {'ok': True, 'release_confirmed': True}
@@ -854,13 +862,7 @@ class RDPDesktop:
             await self._release_all()
             return await self.send({'action': 'text', 'text': request['text']})
         else:
-            await asyncio.wait_for(self.clipboard_ready.wait(), 2)
-            while not self.clipboard_replies.empty():
-                self.clipboard_replies.get_nowait()
-            await self.connection.set_current_clipboard_text(request['text'])
-            if not await asyncio.wait_for(self.clipboard_replies.get(), 2):
-                raise RuntimeError('RDP server rejected clipboard text')
-            self.clipboard_remote_available = True
+            return await self._clipboard_write(request['text'])
         return {'ok': True}
 
     def live_input(self, request):
@@ -881,6 +883,21 @@ class RDPDesktop:
 
     def clipboard_read(self):
         return self.call(self._clipboard_read())
+
+    async def _clipboard_write(self, text):
+        self.check_connected()
+        await asyncio.wait_for(self.clipboard_ready.wait(), 2)
+        while not self.clipboard_replies.empty():
+            self.clipboard_replies.get_nowait()
+        await self.connection.set_current_clipboard_text(text)
+        if not await asyncio.wait_for(self.clipboard_replies.get(), 2):
+            raise RuntimeError('RDP server rejected clipboard text')
+        self.clipboard_remote_available = True
+        return {'ok': True}
+
+    def clipboard_write(self, text):
+        validate_live_input({'type': 'clipboard', 'text': text})
+        return self.call(self._clipboard_write(text))
 
     async def _release_all(self):
         from aardwolf.commons.queuedata.constants import MOUSEBUTTON
@@ -1136,6 +1153,10 @@ class DesktopWorker:
     def clipboard_read(self, timeout=4):
         return self.request({'action': 'clipboard_read'}, timeout=min(timeout, 4))
 
+    def clipboard_write(self, text, timeout=5):
+        validate_live_input({'type': 'clipboard', 'text': text})
+        return self.request({'action': 'clipboard_write', 'text': text}, timeout=min(timeout, 5))
+
     def release_all(self, timeout=4):
         return self.request({'action': 'release_all'}, timeout=min(timeout, 4))
 
@@ -1214,13 +1235,18 @@ def worker_main():
                     provider = FreeRDPDesktop(config)
                 else:
                     provider = RDPDesktop(config)
-                result = {'ok': True, 'capabilities': provider.capabilities()}
+                capabilities = provider.capabilities()
+                if callable(getattr(provider, 'clipboard_write', None)):
+                    capabilities['clipboard']['discrete_write'] = True
+                result = {'ok': True, 'capabilities': capabilities}
                 event_thread = threading.Thread(target=events, name='desktop-worker-events', daemon=True)
                 event_thread.start()
             elif action == 'screenshot':
                 result = dict(provider.screenshot(), ok=True)
             elif action == 'live_input':
                 result = provider.live_input(request['input'])
+            elif action == 'clipboard_write':
+                result = provider.clipboard_write(request['text'])
             elif action in ('start_live', 'stop_live', 'release_all', 'resync_live', 'clipboard_read'):
                 result = getattr(provider, action)()
             else:

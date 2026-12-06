@@ -498,6 +498,8 @@
     '确认 ADB 端口':'Verified ADB port', '核实板卡已换到新 USB 端口':'Verified that the board moved to a new USB port',
     '打开 ADB 终端':'Opening ADB terminal', '终端会话已建立':'Terminal session established',
     '远程桌面 · 连接决策':'Remote desktop · Connection decision',
+    '远程桌面 · 读取剪贴板':'Remote desktop · Read clipboard',
+    '写入桌面剪贴板':'Write desktop clipboard',
     '镜像任务记录':'Image task history', '正在读取镜像任务…':'Reading image tasks…', '尚无镜像任务记录':'No image tasks yet',
     '镜像详情':'Image details', '下载连接':'Download connection', '最近的 HTTP 响应':'Most recent HTTP status',
     '服务器声明大小':'Size declared by server', '请求预留的缓存':'Requested cache reservation',

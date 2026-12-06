@@ -61,6 +61,8 @@ func TestDesktopMutationsRequireDesktopRegistry(t *testing.T) {
 func TestDesktopTransitionRejectsSensitiveResult(t *testing.T) {
 	for _, invalid := range []string{
 		`{"session_id":"desktop-abc","action":"text","text":"private"}`,
+		`{"session_id":"desktop-abc","action":"clipboard","text":"private"}`,
+		`{"session_id":"desktop-abc","action":"clipboard","input_result":"sent","application_result":"observe-screen"}`,
 		`{"session_id":"desktop-abc","action":"key","keys":["unnecessary"]}`,
 		`{"session_id":"desktop-abc","action":"click","password":"private"}`,
 		`{"session_id":"desktop-abc","action":"secret","application_result":{"output":"private"}}`,

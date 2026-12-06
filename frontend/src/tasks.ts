@@ -42,6 +42,7 @@ const deckLabTasks = (function (browser: Window) {
     serial_window?: SerialWindow;
   }
   interface TaskResult extends TransferRoute {
+    action?: string;
     artifact?: {name: string; size: number};
     artifact_id?: string;
     name?: string;
@@ -468,7 +469,8 @@ const deckLabTasks = (function (browser: Window) {
 
     function TaskCard({task, ctx, selected}: TaskCardProps) {
       const transferName = fileTransferName(task);
-      const title = (transferName || lookup(names, task.kind) || task.kind) + ' · ' + (lookup(states, task.state) || task.state);
+      const title = (transferName || desktopActionLabel(task) || lookup(names, task.kind) || task.kind)
+        + ' · ' + (lookup(states, task.state) || task.state);
       const reported = task.progress || {};
       const result = task.result || {};
       const route = taskTransportRoute(task);
@@ -767,9 +769,12 @@ const deckLabTasks = (function (browser: Window) {
     }
     return {open};
   }
+  function desktopActionLabel(task: {kind: string; result?: {action?: string}}) {
+    return task.kind === 'desktop-input' && task.result?.action === 'clipboard' ? '写入桌面剪贴板' : '';
+  }
   const taskModule = { create: create, createClient: createClient, createAdb: createAdb, errorMessage: errorMessage,
     phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
-    controlTransportLabel, configuredControlRoute, taskControlTransport, taskStageTransport, taskTransportRoute,
+    controlTransportLabel, configuredControlRoute, taskControlTransport, taskStageTransport, taskTransportRoute, desktopActionLabel,
     fileTransferName: fileTransferName, stateLabel: (state?: string) => lookup(states, state), isActive: active };
   global.DeckLabTasks = taskModule;
   return taskModule;

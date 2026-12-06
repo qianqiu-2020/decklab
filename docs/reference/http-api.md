@@ -1294,6 +1294,18 @@ system login returns 409. The saved desktop remains available for later use.
 
 The owner can use `action: "secret"` with `{text}` on a certificate-pinned FreeRDP system-login session opened by the same `client_id`. This sends keyboard input without clipboard transfer. Use it only after confirming the target's password prompt. Agent grants and the MCP tool cannot request this action. Neither the typed value nor an unkeyed digest of it is kept in the task record.
 
+`POST /api/desktop/clipboard` requires main access, the same `client_id` that opened the desktop and
+`key`, `serial`, `connection_id`, `sid` and a frame observed within 30 seconds. On
+`action: "read"` it returns whether text is available and the text if present.
+Session metadata includes `clipboard.read`, `clipboard.write` and `clipboard.encoding` when the
+provider supports single-request clipboard access.
+`action: "write"` takes `text` and a stable `request_id` and returns a desktop input task.
+Reusing that ID returns the original task. The task confirms transfer to the clipboard.
+An application paste uses a separate input action. Text stays in the response or request
+and the native session. Task history stores the request's keyed digest and action receipt.
+A continuous desktop attachment handles clipboard operations on its original stream.
+The text limit is 32 KiB, subject to the request envelope and the provider's native encoding.
+
 `POST /api/desktop/close` closes the attachment and releases its input ownership. Human Web access may explicitly set `takeover:true` to disconnect the exact old session after reviewing its board/display; Agent access cannot close another grant's session. Browser JSON POSTs use the common per-page `client_id`; frame GETs pass that ID explicitly.
 
 ### Continuous browser desktop

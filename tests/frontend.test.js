@@ -5313,6 +5313,20 @@ test('task transport uses both board transfer legs and the recorded desktop or t
   assert.equal(route({kind:'ssh-command',outcome:'not-issued',result:{ssh_receipt:{state:'checking'}}}), '');
 });
 
+test('clipboard tasks show the action name and transport in the task list and details', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:[{key:'A',serial:'SN-A',connection_id:'current',alive:true}]});
+  await drain(); h.select('A');
+  const task = {id:'desktop-write', kind:'desktop-input', state:'completed', outcome:'acknowledged',
+    result:{action:'clipboard', desktop_route:'rdp-usb', application_result:'clipboard-only'}};
+  h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  const card = h.get('d-tasks').children[0];
+  assert.match(card.textContent, /写入桌面剪贴板/);
+  card.children[1].children.find(child => child.textContent === '任务详情').click();
+  h.take('/api/task').resolve({task}); await drain();
+  assert.match(h.get('diagnostics-body').textContent, /写入桌面剪贴板.*RDP（USB）/);
+});
+
 test('task details follow the actual serial and SSH stages live and stop on the final receipt', async () => {
   let copied = '';
   const h = harness({execCommand() { copied = h.document.body.children.at(-1).value; return true; }});

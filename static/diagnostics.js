@@ -138,7 +138,7 @@ const deckLabDiagnostics = (function (global) {
         }
         function describeTask(ctx, t) {
             const { id } = t, p = t.progress || {};
-            const kindLabel = t.kind === 'serial-rescue' ? translate('重新连接串口') : t.kind;
+            const kindLabel = translate(tasks.desktopActionLabel(t) || (t.kind === 'serial-rescue' ? '重新连接串口' : t.kind));
             const sections = [], section = addTo(sections);
             const { phaseLabel } = tasks;
             const route = tasks.taskTransportRoute(t);

@@ -349,6 +349,10 @@ class DesktopWorkerTests(unittest.TestCase):
                 self.calls.append('clipboard_read')
                 return {'ok': True, 'available': True, 'text': 'copied text'}
 
+            def clipboard_write(self, text):
+                self.calls.append(('clipboard_write', text))
+                return {'ok': True}
+
             def release_all(self):
                 self.calls.append('release_all')
                 return {'ok': True}
@@ -370,6 +374,7 @@ class DesktopWorkerTests(unittest.TestCase):
             {'action': 'start_live'}, {'action': 'screenshot'},
             {'action': 'live_input', 'input': pointer}, {'action': 'clipboard_read'},
             {'action': 'release_all'}, {'action': 'stop_live'},
+            {'action': 'clipboard_write', 'text': 'private clipboard fixture'},
             {'action': 'click', 'x': 3, 'y': 4, 'button': 'left'},
         ]
         source = ''.join(json.dumps(dict(message, id=index)) + '\n'
@@ -390,19 +395,21 @@ class DesktopWorkerTests(unittest.TestCase):
                     self.assertFalse(thread.is_alive())
         envelopes = [json.loads(line) for line in output.getvalue().splitlines()]
         replies = [value for value in envelopes if value['type'] == 'reply']
-        self.assertEqual([value['id'] for value in replies], list(range(1, 9)))
+        self.assertEqual([value['id'] for value in replies], list(range(1, 10)))
         self.assertTrue(all(value['ok'] for value in replies))
         self.assertTrue(replies[0]['capabilities']['live'])
+        self.assertTrue(replies[0]['capabilities']['clipboard']['discrete_write'])
         self.assertEqual(replies[2]['png_base64'], 'generated-frame')
         self.assertEqual(replies[4]['text'], 'copied text')
         self.assertEqual([value for value in envelopes if value['type'] == 'event'],
             [{'type': 'event', 'event': {'type': 'frame', 'reset': True, 'marker': 'native-update'}}])
         self.assertEqual(instances[0].calls, ['start_live', 'screenshot', ('live_input', pointer),
-            'clipboard_read', 'release_all', 'stop_live', ('input', 'click')])
+            'clipboard_read', 'release_all', 'stop_live', ('clipboard_write', 'private clipboard fixture'), ('input', 'click')])
         self.assertTrue(instances[0].closed)
         self.assertIn('native diagnostic', diagnostics.getvalue())
         self.assertNotIn('native diagnostic', output.getvalue())
         self.assertNotIn('synthetic-secret', output.getvalue())
+        self.assertNotIn('private clipboard fixture', output.getvalue())
 
 
 if __name__ == '__main__':

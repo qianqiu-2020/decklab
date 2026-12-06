@@ -684,7 +684,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             desktop = registry_owner.supports_desktop and route in (
                 '/api/desktop/open', '/api/desktop/input', '/api/desktop/close',
                 '/api/desktop/quick-open', '/api/desktop/login-stage',
-                '/api/desktop/configure', '/api/desktop/discover',
+                '/api/desktop/configure', '/api/desktop/discover', '/api/desktop/clipboard',
                 '/api/desktop/reserved-open', '/api/desktop/reserved-frame',
                 '/api/desktop/reserved-input', '/api/desktop/reserved-close')
             staging = (route in ('/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')

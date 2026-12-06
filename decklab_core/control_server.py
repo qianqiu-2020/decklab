@@ -1591,6 +1591,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '自动连接仅限网页主操作者'})
             if route == '/api/desktop/preview' and not self._private_web_authorized():
                 return self._json(403, {'error': '旁观桌面仅限网页主操作者'})
+            if route == '/api/desktop/clipboard':
+                if agent_actor or not self._private_web_authorized() or self.headers.get('Sec-Fetch-Site') == 'cross-site':
+                    return self._json(403, {'error': '剪贴板仅限桌面主操作者'})
+                if self.command == 'POST' and self.headers.get_content_type() != 'application/json':
+                    return self._json(400, {'error': '需要 application/json 请求'})
             if route == '/api/desktop/configure' and (agent_actor or not self._owner_authorized()):
                 return self._json(403, {'error': '配置桌面连接需要主访问身份'})
             if agent_actor and route == '/api/probe-settings':

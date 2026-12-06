@@ -326,6 +326,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		TerminalAuditParallel bool   `json:"terminal_audit_parallel,omitempty"`
 		AtomicTransferResults bool   `json:"atomic_transfer_results,omitempty"`
 		AtomicTransferLeases  bool   `json:"atomic_transfer_leases,omitempty"`
+		DesktopClipboard      bool   `json:"desktop_clipboard,omitempty"`
 	}
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
@@ -351,10 +352,12 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	switch attach.Runtime {
 	case desktopRuntime:
 		recoverTasks = stationtask.RecoverDesktop
+		ready.DesktopClipboard = true
 	case boardRuntime:
 		recoverTasks = stationtask.RecoverBoard
 	case stationRuntime, productionRuntime:
 		recoverTasks = stationtask.RecoverStation
+		ready.DesktopClipboard = true
 	}
 	if recoverTasks != nil {
 		count, err := recoverTasks(ctx, conn)
