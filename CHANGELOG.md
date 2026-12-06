@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.149] - 2026-12-07
+
+### Changed
+
+- 用例库按需加载，直接使用工作台的图形回放接口。加载失败后可重试，切换板卡后会丢弃旧的打开请求。
+- 移除已由 Preact 接管的终端、设备列表和管理页面渲染逻辑，以及旧版远程 MCP 回环适配层。
+
+### Fixed
+
+- 分配期间工位短时断网时，中心有更长时间等待工位恢复，再回查原申请和任务。
+
 ## [1.19.148] - 2026-12-07
 
 ### Added
@@ -709,7 +720,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.148...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.149...HEAD
+[1.19.149]: https://github.com/qianqiu-2020/decklab/releases/tag/v1.19.149
 [1.19.148]: https://github.com/qianqiu-2020/decklab/releases/tag/v1.19.148
 [1.19.135]: https://github.com/qianqiu-2020/decklab/compare/v1.19.134...v1.19.135
 [1.19.134]: https://github.com/qianqiu-2020/decklab/compare/v1.19.133...v1.19.134
