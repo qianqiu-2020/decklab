@@ -365,7 +365,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 用例库网页和 MCP 共用定义和任务记录。先用 `list_local_test_cases` 查看定义，再从 `list_devices` 取目标设备的 `connection_id`。运行自定义用例需要传 `case_revision`，并且只填写 `rounds` 或 `seconds` 之一。通过 `get_task(request_id=原编号)` 取原任务，跟踪进度、轮次和回执。Shell 用例在指定板卡上以 root 执行。
 
-使用 `download_controller_image` 时保留原 `request_id`。若提交响应丢失，工具会按原下载参数查询任务。若同一镜像已经缓存，新请求编号也会指向原任务。随后可用 `get_task(request_id=原编号)` 查询进度、缓存文件编号和摘要。
+使用 `download_controller_image` 时保留原 `request_id`。若提交响应丢失，工具会按原下载参数查询任务。需要再次核对时，带上原参数并传 `lookup_only=true`，对应网页的「核对原下载任务」。若同一镜像已经缓存，新请求编号也会指向原任务。用 `get_task(request_id=原编号)` 查询进度、缓存文件编号和摘要。
 
 单机默认仍可直接使用；平台或 Agent 需要跨连接执行占用时，先查询能力，再申请板级占用。
 占用只约束当前 collector，不能代替云平台的业务设备申请。到期、撤销或 collector 重启后进入恢复，

@@ -1,3 +1,4 @@
+import type {imageStore as imageStoreModule} from '../../image-store';
 import type {FlashFirmwareArtifact} from './firmware-inputs';
 import type {FlashImagePreparationJob} from './image-preparation';
 import type {FlashWorkspaceFlow} from './workspace';
@@ -11,7 +12,7 @@ export interface FlashImageInputView {
   modeLocked: boolean; allWriteModes: boolean;
 }
 export type FlashImageMode = 'full' | 'partitions';
-export type FlashImageStoreOpen = ReturnType<typeof deckLabImageStore.create>['open'];
+export type FlashImageStoreOpen = ReturnType<typeof imageStoreModule.create>['open'];
 export interface FlashImageArtifact extends FlashFirmwareArtifact {
   size?: number; directory_bytes?: number; sha256?: string; state?: string; serial?: string;
   firmware?: FlashImageArtifact | null; preparation_task?: FlashImagePreparationJob;

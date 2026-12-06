@@ -1,3 +1,4 @@
+import type {imageStore as imageStoreModule} from '../image-store';
 import type {fileTransfer as fileTransferModule} from '../file-transfer';
 import type {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
 import type {navigation as terminalNavigationModule, records as terminalRecordsModule,
@@ -41,7 +42,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabDiagnostics: typeof deckLabDiagnostics;
     DeckLabFileTransfer?: typeof fileTransferModule;
     DeckLabIdentityAssociation: typeof deckLabIdentityAssociation;
-    DeckLabImageStore?: typeof deckLabImageStore;
+    DeckLabImageStore?: typeof imageStoreModule;
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
     DeckLabProbeSettings: typeof deckLabProbeSettings;
     DeckLabSettings?: typeof stationSettings;

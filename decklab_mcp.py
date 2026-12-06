@@ -1353,7 +1353,7 @@ class Adapter:
         query = {'history': '1'} if history else {}
         return self.client(token, device or None).get('/api/image-library', **query)
 
-    def download_controller_image(self, url, request_id, name='', sha256='', token=None):
+    def download_controller_image(self, url, request_id, name='', sha256='', token=None, *, lookup_only=False):
         request_id = validate_request_id(request_id)
         client = self.client(token)
         if client.negotiate('image-download').get('features', {}).get('durable_controller_image_download') is not True:
@@ -1371,6 +1371,9 @@ class Adapter:
                 raise ClientError('Receipt does not belong to the requested controller download')
             return reply
 
+        lookup = {**payload, 'lookup_only': True}
+        if lookup_only:
+            return checked(client.request(route, payload=lookup))
         with self.writing(client, identity='image-download:' + request_id):
             try:
                 return checked(client.request(route, payload=payload))
@@ -1378,7 +1381,7 @@ class Adapter:
                 if error.status is not None and error.status < 500 and error.status != 408:
                     raise
             try:
-                return checked(client.request(route, payload={**payload, 'lookup_only': True}))
+                return checked(client.request(route, payload=lookup))
             except ClientError as error:
                 raise SubmissionUnconfirmed(request_id, error) from error
 
@@ -2153,10 +2156,10 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=staging, structured_output=True)
     def download_controller_image(url: str, request_id: str, ctx: Context,
-                                  name: str = '', sha256: str = '') -> dict[str, Any]:
-        """Download an HTTP(S) image into the same controller library used by the Web store, without selecting a board. Requires the station owner. Use get_task for progress and the original receipt."""
+                                  name: str = '', sha256: str = '', lookup_only: bool = False) -> dict[str, Any]:
+        """Owner only. Download an HTTP(S) image into the Web store's controller library. With lookup_only, return the original task matching the same request ID, URL, name and checksum without submitting a download. Use get_task for progress."""
         return owner_call(ctx, adapter.download_controller_image, url=url, request_id=request_id,
-                          name=name, sha256=sha256)
+                          name=name, sha256=sha256, lookup_only=lookup_only)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_controller_image_sources(ctx: Context, directory: str = '') -> dict[str, Any]:

@@ -3586,15 +3586,24 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIn('error', tool('download_controller_image', token=grant, **intent))
             status, _ = api_request(fixture.url, route, fixture.token, payload={**intent, 'lookup_only': True})
             self.assertEqual(status, 404)
+            missing = tool('download_controller_image', lookup_only=True, **intent)
+            self.assertTrue(missing['result']['isError'])
+            self.assertIn('404', json.dumps(missing))
             self.assertEqual(upstream, [])
             with mock.patch.object(Client, 'request', lose_submission):
                 initial = success('download_controller_image', **intent)
             task_id = initial['task']['id']
             code, stored = api_request(fixture.url, route, fixture.token, payload={**intent, 'lookup_only': True})
             self.assertEqual((code, stored['task']['id']), (200, task_id))
+            with mock.patch.object(Client, 'request', lose_submission):
+                looked_up = success('download_controller_image', lookup_only=True, **intent)
+            self.assertEqual((looked_up['request_id'], looked_up['task']['id']), (intent['request_id'], task_id))
             for changes in ({'name': 'another.itb'}, {'sha256': 'a' * 64}, {'url': intent['url'] + 'a'}):
                 code, _ = api_request(fixture.url, route, fixture.token, payload={**intent, **changes, 'lookup_only': True})
                 self.assertEqual(code, 409)
+                mismatch = tool('download_controller_image', lookup_only=True, **{**intent, **changes})
+                self.assertTrue(mismatch['result']['isError'])
+                self.assertIn('409', json.dumps(mismatch))
             code, _ = api_request(fixture.url, route, grant, payload={**intent, 'lookup_only': True})
             self.assertEqual(code, 403)
             for _ in range(100):

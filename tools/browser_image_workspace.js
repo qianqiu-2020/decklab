@@ -17,8 +17,8 @@ let delayNextWorkspaceRead=false, releaseWorkspaceRead;
 let nativeShortcut=false, nativeControl, releaseNativeCapabilities;
 const nativeLookups=[];
 let cancelCount=0, cancelPhase='running', releaseCancel;
-let directoryImport, directoryStatusQueries=0;
-const importTask=()=>({id:'cancel-fixture-import',kind:'image-import',state:cancelPhase,
+let directoryImport, directoryStatusQueries=0, cancelRequestId;
+const importTask=()=>({id:'cancel-fixture-import',kind:'image-prepare',request_id:cancelRequestId,state:cancelPhase,
   error:cancelPhase==='cancelled'?'模拟镜像导入已取消':'',progress:{phase:'importing-image',done:512,total:1024}});
 const prepared=artifact=>({id:'prepare-'+artifact.id,kind:'image-prepare',state:'completed',result:{artifact,preparation:{payload_metadata:[{partition:'rootfs',content:{size:12000000000,filesystem:{type:'ext4'},version:'Debian GNU/Linux 13（模拟）',version_state:'identified'}}]}}});
 const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url);const url=new URL(req.url,'http://localhost');res.setHeader('Cache-Control','no-store');const json=value=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));};
@@ -42,7 +42,7 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
   return json({task:{id:'shortcut-read',kind:'flash',state:'running',progress:{phase:'reading-system-metadata'},
     flash:{operation:'nor-workspace',write_result:'not-started'}}});
  }
- if(url.pathname==='/api/image-download'){downloads.push(p);const artifact=p.url===osImage.url?osImage:firmware;return json({task:{id:'download-'+artifact.id,kind:'image-download',state:'completed',result:{artifact,preparation_task:prepared(artifact)}}});}
+ if(url.pathname==='/api/image-download'){downloads.push(p);const artifact=p.url===osImage.url?osImage:firmware;return json({request_id:p.request_id,task:{id:'download-'+artifact.id,kind:'image-download',state:'completed',targets:[{serial:'',connection_id:'image-downloads'}],result:{artifact,preparation_task:prepared(artifact)}}});}
  if(url.pathname==='/api/image-prepare')return json({task:prepared(p.id===osImage.id?osImage:p.id===firmware.id?firmware:directory)});
  if(url.pathname==='/api/image-workspace'){
   if(p.action==='directories')return json({ok:true,directory:p.directory,parent:'/data',directories:p.directory==='/data/simulated'?[{name:'manual-directory',path:'/data/simulated/manual-directory'}]:[],archives:p.directory==='/data/simulated'?[{name:controllerArchive.name,path:'/data/simulated/'+controllerArchive.name}]:[]});
@@ -69,8 +69,8 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
   if(p.action==='replace'){edits.push(p);assert.equal(p.replacement_id,'replacement-file');assert.equal(staged.toString(),'replacement payload');return json({task:{id:'replace-directory',request_id:p.request_id,state:'completed',result:{artifact:directory,preparation_task:prepared(directory)}}});}
   if(p.action==='import'){
    assert.match(p.request_id,/^image-import-/);
-   if(p.path==='/data/simulated/cancel-test.tar.gz')return json({task:importTask()});
-   if(p.path==='/data/simulated/'+controllerArchive.name)return json({task:{id:'import-archive',state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
+   if(p.path==='/data/simulated/cancel-test.tar.gz'){cancelRequestId=p.request_id;return json({task:importTask()});}
+   if(p.path==='/data/simulated/'+controllerArchive.name)return json({task:{id:'import-archive',kind:'image-prepare',request_id:p.request_id,state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
    assert.equal(p.path,'/data/simulated/manual-directory');assert.equal(directoryImport,undefined);
    directoryImport={path:p.path,request_id:p.request_id};
    res.statusCode=502;return json({error:'模拟网关丢失已提交的回执'});
@@ -83,7 +83,7 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
   }
   if(p.action==='import-archive'){
    assert.equal(p.path,'/data/simulated/'+controllerArchive.name);
-   return json({task:{id:'import-ram-archive',state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
+   return json({task:{id:'import-ram-archive',kind:'image-prepare',request_id:p.request_id,state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
   }
  }
  if(url.pathname==='/api/task-cancel'){

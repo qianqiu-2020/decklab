@@ -37,9 +37,20 @@ module.exports = async function imageStoreNavigation({evaluate, until}) {
       if (url.pathname === '/api/image-download' && fixture.testDownload) {
         const request = JSON.parse(init.body);
         fixture.downloadRequests.push(request);
-        if (!request.lookup_only) return Promise.reject(new TypeError('fixture lost submission response'));
         const task = {id:'fixture-recovered-download', kind:'image-download', state:'completed',
+          targets:[{serial:'',connection_id:'image-downloads'}],
           result:{artifact:{id:'fixture-ready-image', name:request.name}}};
+        if (fixture.delayedLookup && request.name.includes('GNOME')) {
+          if (!request.lookup_only) {
+            const wrong = {...task, targets:[{serial:'other-board',connection_id:'image-downloads'}]};
+            return Promise.resolve(Response.json({task:wrong, request_id:request.request_id}));
+          }
+          if (!fixture.originalAvailable) {
+            return Promise.resolve(Response.json({error:'fixture lookup unavailable'},{status:503}));
+          }
+        } else if (!fixture.delayedLookup && !request.lookup_only) {
+          return Promise.reject(new TypeError('fixture lost submission response'));
+        }
         return Promise.resolve(Response.json({task, request_id:request.request_id}));
       }
       if (url.pathname === '/api/image-library') {
@@ -124,9 +135,32 @@ module.exports = async function imageStoreNavigation({evaluate, until}) {
       return submit && lookup && !duplicate && !submit.lookup_only && lookup.lookup_only
         && submit.request_id === lookup.request_id && submit.url === lookup.url && submit.name === lookup.name;
     }));
+    await inPage(() => {
+      imageNavigationFixture.delayedLookup = true;
+      imageNavigationFixture.downloadRequests = [];
+    });
+    await chooseTab('#is-channel','版本');
+    await act('#is-search','','input');
+    await shown('#is-list','Debian-LXQt-K3-v2.0');
+    await click('#is-list .is-row:first-child button');
+    await shown('#is-status','提交结果待核对');
+    const firstButton = '#is-list .is-row:first-child button';
+    await shown(firstButton,'核对原下载任务');
+    await click('#is-list .is-row:nth-child(2) button');
+    await shown('#is-status','镜像已缓存在控制机');
+    await inPage(() => {imageNavigationFixture.originalAvailable = true;});
+    await click(firstButton);
+    await shown(firstButton,'已缓存');
+    assert.ok(await inPage(() => {
+      const [submit, lookup, other, repeatLookup, duplicate] = imageNavigationFixture.downloadRequests;
+      return submit && lookup && other && repeatLookup && !duplicate
+        && !submit.lookup_only && !other.lookup_only && submit.url !== other.url
+        && lookup.lookup_only && repeatLookup.lookup_only && submit.request_id === repeatLookup.request_id
+        && submit.request_id === lookup.request_id && submit.url === repeatLookup.url && submit.name === repeatLookup.name;
+    }));
     return {catalogControls:true, preservedSearchFocus:true, failuresAndSourceSwitch:true, staleCatalogSuppressed:true,
       persistedCacheFilters:true, historyReopenIgnoresStaleData:true, browsingOnly:true,
-      downloadRecoveredWithoutResubmitting:true};
+      downloadRecoveredWithoutResubmitting:true, mismatchedReceiptRetriedByReadOnlyLookup:true};
   } finally {
     await evaluate('window.fetch = imageNavigationFixture.original');
   }
