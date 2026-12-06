@@ -2,7 +2,7 @@
 const deckLabSettings = (function (browser: Window) {
   'use strict';
 
-  type NodeTarget = 'web' | 'backend';
+  type NodeTarget = deckLabSettingsClient.NodeTarget;
   type Redacted = deckLabSettingsPack.Redacted;
   type SettingValue = deckLabSettingsPack.SettingValue;
   type JSONObject = deckLabSettingsPack.JSONObject;
@@ -11,19 +11,9 @@ const deckLabSettings = (function (browser: Window) {
   type SettingsPack = deckLabSettingsPack.SettingsPack;
   interface ProfileDefaults { [os: string]: Partial<Record<LoginField, SettingValue>> }
   type LoginField = 'console_user' | 'console_password' | 'ssh_user' | 'ssh_password';
-  interface Field {name: string; secret?: boolean; choices?: string[]}
-  interface SettingsSnapshot {
-    configuration: Configuration;
-    fields: Field[];
-    revision: string;
-    active_revision: string;
-    activation?: {state?: string; error?: string};
-    restart_available?: boolean;
-    document_names?: string[];
-    remote_backend?: boolean;
-    k3_usb_speed_supported?: boolean;
-  }
-  interface PreferencesSnapshot {revision: string; configuration: JSONObject}
+  type Field = deckLabSettingsClient.Field;
+  type SettingsSnapshot = deckLabSettingsClient.SettingsSnapshot;
+  type PreferencesSnapshot = deckLabSettingsClient.PreferencesSnapshot;
   type SettingPart = readonly [name: string, fields: readonly string[], collapsed?: boolean, documents?: readonly string[]];
   type SettingGroup = readonly [id: string, title: string, sections: readonly SettingPart[]];
   interface DraftField {
@@ -49,6 +39,7 @@ const deckLabSettings = (function (browser: Window) {
   interface FleetPage {open(): void; hasDraft(): boolean; dispose(): void}
   interface View {
     target: NodeTarget;
+    api: ReturnType<typeof deckLabSettingsClient.create>;
     dialog: HTMLDialogElement;
     snapshot: SettingsSnapshot;
     fields: Map<string, Field>;
@@ -369,22 +360,6 @@ const deckLabSettings = (function (browser: Window) {
 
   function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
-  async function request<T>(path: string, fallback: string, payload?: object): Promise<T> {
-    const response = await UI.fetch(path, payload ? {method:'POST',
-      headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)} : undefined);
-    const result: T & {error?: string} = await response.json();
-    if (!response.ok) throw new Error(result.error || fallback);
-    return result;
-  }
-
-  function settings<T>(target: NodeTarget, payload?: object): Promise<T> {
-    return request('/api/settings' + (target === 'backend' ? '?target=backend' : ''), '配置请求失败', payload);
-  }
-
-  function preferences<T>(payload?: object): Promise<T> {
-    return request('/api/device-preferences', '设备偏好请求失败', payload);
-  }
-
   function descriptions(changes: string[]) {
     return changes.map(name => labels[name] || docs[name.replace(/^document:/, '')] || name);
   }
@@ -421,8 +396,7 @@ const deckLabSettings = (function (browser: Window) {
   async function previewSettings(view: View) {
     const config = configuration(view);
     message(view, '正在校验配置…');
-    const result = await settings<{changes: string[]}>(view.target, {action:'preview',
-      revision:view.snapshot.revision, configuration:config});
+    const result = await view.api.preview(view.target, view.snapshot.revision, config);
     const changes = descriptions(result.changes);
     if (view.pendingBrowser && view.includeBrowser) changes.push('本浏览器的语言与排序');
     message(view, '将保存：' + (changes.join('、') || '没有变化') + '。');
@@ -434,8 +408,7 @@ const deckLabSettings = (function (browser: Window) {
     let warning = '';
     const changedHost = Object.keys(config.environment).length || Object.keys(config.documents).length;
     if (changedHost) {
-      const result = await settings<{revision: string}>(view.target, {action:'save',
-        revision:view.snapshot.revision, configuration:config});
+      const result = await view.api.save(view.target, view.snapshot.revision, config);
       if (view !== session) return;
       view.snapshot.revision = result.revision;
       // Preserve the successful revision if fetching the updated snapshot fails.
@@ -455,7 +428,7 @@ const deckLabSettings = (function (browser: Window) {
     view.pendingBrowser = null;
     if (changedHost) {
       try {
-        const fresh = await settings<SettingsSnapshot>(view.target);
+        const fresh = await view.api.read(view.target);
         if (view !== session) return;
         view.snapshot = fresh;
       } catch (_) { warning += ' 无法重新读取配置，请关闭后重新打开。'; }
@@ -467,7 +440,7 @@ const deckLabSettings = (function (browser: Window) {
   }
 
   async function activateSettings(view: View) {
-    await settings(view.target, {action:'activate', revision:view.snapshot.revision});
+    await view.api.activate(view.target, view.snapshot.revision);
     if (view !== session) return;
     view.snapshot.activation = {state:'applying'};
     message(view, view.target === 'backend' ? '后端正在重启。请稍后重新连接设备。'
@@ -477,7 +450,7 @@ const deckLabSettings = (function (browser: Window) {
   async function previewPreferences(view: View) {
     if (!view.devicePreferences) return;
     const config: JSONObject = JSON.parse(view.preferenceDraft);
-    const result = await preferences<{changes: string[]}>({action:'preview', revision:view.devicePreferences.revision, configuration:config});
+    const result = await view.api.previewDevicePreferences(view.devicePreferences.revision, config);
     if (view !== session) return;
     view.preferencePreview = JSON.stringify(config);
     view.preferenceStatus = '设备偏好校验通过：' + (result.changes.join('、') || '无变化') + '；保存后即时生效，不执行探测或硬件命令。';
@@ -488,8 +461,9 @@ const deckLabSettings = (function (browser: Window) {
     const config: JSONObject = JSON.parse(view.preferenceDraft);
     if (JSON.stringify(config) !== view.preferencePreview) throw new Error('设备偏好已变化，请重新预览');
     view.preferencePreview = '';
-    await preferences({action:'save', revision:view.devicePreferences.revision, configuration:config});
-    const fresh = await preferences<PreferencesSnapshot>();
+    const {api} = view;
+    await api.saveDevicePreferences(view.devicePreferences.revision, config);
+    const fresh = await api.devicePreferences();
     if (view !== session) return;
     view.devicePreferences = fresh;
     view.preferenceDraft = documentText(fresh.configuration);
@@ -498,11 +472,12 @@ const deckLabSettings = (function (browser: Window) {
 
   async function download(view: View, includeSecrets: boolean) {
     const includeBrowser = view.includeBrowser, includePreferences = view.includePreferences;
-    const result = await settings<{configuration: Configuration}>(view.target, {action:'export', include_secrets:includeSecrets});
+    const {api} = view;
+    const result = await api.exportConfiguration(view.target, includeSecrets);
     if (view !== session) return;
     const pack: SettingsPack = {format:'decklab-settings', version:1, configuration:result.configuration};
     if (includeBrowser) pack.browser = browserPreferences();
-    if (includePreferences) pack.preferences = (await preferences<PreferencesSnapshot>()).configuration;
+    if (includePreferences) pack.preferences = (await api.devicePreferences()).configuration;
     if (view !== session) return;
     deckLabSettingsPack.download(pack, includeSecrets ? 'decklab-private-backup.json' : 'decklab-settings.json');
     message(view, includeSecrets ? '完整备份含密码和令牌，请私密保存。'
@@ -522,15 +497,15 @@ const deckLabSettings = (function (browser: Window) {
       }
     }
     const proposed = pack.browser == null ? null : deckLabSettingsPack.validateBrowser(pack.browser);
-    const reviewed = await settings<{changes: string[]}>(view.target, {action:'preview',
-      revision:snapshot.revision, configuration:config});
+    const {api} = view;
+    const reviewed = await api.preview(view.target, snapshot.revision, config);
     if (view !== session) return;
     let preferenceError = '';
     if (pack.preferences != null) {
       view.preferenceDraft = documentText(pack.preferences); view.preferencePreview = '';
       try {
         if (!view.devicePreferences) throw new Error('采集器尚未就绪，请稍后重新打开配置');
-        await preferences({action:'preview', revision:view.devicePreferences.revision, configuration:pack.preferences});
+        await api.previewDevicePreferences(view.devicePreferences.revision, pack.preferences);
       } catch (error) { preferenceError = errorText(error); }
       if (view !== session) return;
       view.preferenceStatus = preferenceError ? preferenceError + '；设备偏好尚未保存，请编辑后重新预览。'
@@ -801,7 +776,8 @@ const deckLabSettings = (function (browser: Window) {
     view.dialog.remove();
   }
 
-  function createView(target: NodeTarget, snapshot: SettingsSnapshot, devicePreferences: PreferencesSnapshot | null): View {
+  function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnapshot,
+    devicePreferences: PreferencesSnapshot | null): View {
     const dialog = document.createElement('dialog');
     dialog.className = 'settings-dialog';
     dialog.setAttribute('aria-labelledby', 'settings-title');
@@ -823,7 +799,7 @@ const deckLabSettings = (function (browser: Window) {
     if (target === 'web') titles.push(['fleet','资源共享']);
     titles.push(['transfer','导入与导出']);
     const error = ['failed', 'unknown', 'interrupted'].includes(snapshot.activation?.state || '');
-    const view: View = {dialog, target, snapshot, fields:available, nextLoginId:0, titles,
+    const view: View = {dialog, target, api, snapshot, fields:available, nextLoginId:0, titles,
       groups:visibleGroups, page:titles[0][0], draft:{fields:new Map(), documents:{}, login:null},
       devicePreferences, preferenceDraft:documentText(devicePreferences?.configuration), preferencePreview:'',
       preferenceStatus:devicePreferences ? '' : '采集器未就绪，设备偏好暂不可用。',
@@ -848,11 +824,11 @@ const deckLabSettings = (function (browser: Window) {
     opening = true;
     if (previous) { previous.busy = true; message(previous, '正在读取配置…'); }
     try {
-      const [snapshot, devicePreferences] = await Promise.all([settings<SettingsSnapshot>(target),
-        preferences<PreferencesSnapshot>().catch(() => null)]);
+      const api = deckLabSettingsClient.create(UI.fetch.bind(UI));
+      const [snapshot, devicePreferences] = await Promise.all([api.read(target), api.devicePreferences().catch(() => null)]);
       if (epoch !== generation) return;
       if (target === 'web') remoteBackend = snapshot.remote_backend === true;
-      const view = createView(target, snapshot, devicePreferences);
+      const view = createView(target, api, snapshot, devicePreferences);
       session = view;
       if (previous) dispose(previous);
       document.body.appendChild(view.dialog);

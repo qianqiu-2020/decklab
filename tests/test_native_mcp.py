@@ -2265,6 +2265,31 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(original['configuration']['environment']['AUTH_TOKEN'], {'$redacted': True})
                 self.assertTrue(original['restart_available'])
 
+                export_name = 'export_station_settings'
+                for token, expected in ((fixture.owner_token, True), (fixture.token, False)):
+                    advertised = rpc(token, 'tools/list', {})['result']['tools']
+                    entry = next((entry for entry in advertised if entry['name'] == export_name), None)
+                    self.assertEqual(entry is not None, expected)
+                    if entry:
+                        self.assertNotIn('include_secrets', entry['inputSchema']['properties'])
+                rejected(export_name, token=fixture.token)
+                rejected(export_name, target='backend')
+                status, exported = api_request(fixture.url, route, fixture.owner_token,
+                                               payload={'action': 'export', 'include_secrets': False})
+                self.assertEqual(status, 200, exported)
+                pack = {'format': 'decklab-settings', 'version': 1, 'configuration': exported['configuration']}
+                self.assertEqual(success(export_name), pack)
+                status, preferences = api_request(fixture.url, '/api/device-preferences', fixture.owner_token)
+                self.assertEqual(status, 200, preferences)
+                with_preferences = success(export_name, include_preferences=True)
+                self.assertEqual(with_preferences, {**pack, 'preferences': preferences['configuration']})
+                self.assertNotIn(fixture.owner_token, json.dumps(with_preferences))
+                self.assertEqual(success('preview_station_settings', revision=original['revision'],
+                                         configuration=pack['configuration'])['changes'], [])
+                self.assertEqual(success('change_device_preferences', action='preview',
+                                         revision=preferences['revision'],
+                                         configuration=with_preferences['preferences'])['changes'], [])
+
                 patch = {'revision': original['revision'], 'configuration': {'version': 1, 'environment': {
                     'LOG_RETENTION_DAYS': '14', 'AUTH_TOKEN': {'$redacted': True}}}}
                 rejected('get_station_settings', token=fixture.token)

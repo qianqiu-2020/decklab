@@ -29,7 +29,7 @@ const companionModules = new Map([
   ]],
   ['diagnostics.js', ['diagnostics/report-model.js', 'diagnostics/report-view.js', 'diagnostics/station-report.js', 'diagnostics/probe-settings.js',
     'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
-  ['settings.js', ['settings/transfer.js']],
+  ['settings.js', ['settings/client.js', 'settings/transfer.js']],
   ['titanx-setup.js', ['titanx-setup/station.js']],
   ['share.js', ['share/agent-dialog.js']],
   ['control-slots.js', ['control-slots/model.js', 'control-slots/view.js']],

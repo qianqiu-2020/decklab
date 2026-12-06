@@ -6,6 +6,7 @@ from decklabctl import ClientError
 
 OWNER_TOOLS = frozenset({
     'get_station_settings', 'preview_station_settings', 'save_station_settings', 'activate_station_settings',
+    'export_station_settings', 'get_device_preferences', 'change_device_preferences',
     'check_station_update', 'get_station_update_status', 'get_desktop_component', 'get_station_diagnostics',
 })
 
@@ -22,6 +23,25 @@ class StationAccess:
         if configuration is not None:
             payload['configuration'] = configuration
         return self.client(token).request('/api/settings', query={'target': target}, payload=payload)
+
+    def device_preferences(self, token=None):
+        return self.client(token).request('/api/device-preferences')
+
+    def change_device_preferences(self, action, revision, configuration, token=None):
+        if action not in ('preview', 'save'):
+            raise ClientError('Choose preview or save for device preferences')
+        return self.client(token).request('/api/device-preferences',
+                                          payload={'action': action, 'revision': revision,
+                                                   'configuration': configuration})
+
+    def export_station_settings(self, target, include_preferences=False, token=None):
+        client = self.client(token)
+        settings = client.request('/api/settings', query={'target': target},
+                                  payload={'action': 'export', 'include_secrets': False})
+        pack = {'format': 'decklab-settings', 'version': 1, 'configuration': settings['configuration']}
+        if include_preferences:
+            pack['preferences'] = client.request('/api/device-preferences')['configuration']
+        return pack
 
     def check_station_update(self, token=None):
         update = self.client(token).request('/api/update-check')
@@ -85,6 +105,13 @@ def register_station_tools(server, access, Context, read_only, write, owner_call
         return owner_call(ctx, access.station_settings, target=target)
 
     @server.tool(annotations=read_only, structured_output=True)
+    def export_station_settings(ctx: Context, target: Literal['web', 'backend'] = 'web',
+                                include_preferences: bool = False) -> dict[str, Any]:
+        """Owner only. Export a redacted configuration pack that Web can import. Optionally include the collector's board labels and port probe preferences. Review custom commands before sharing. Web also offers local browser preferences and a private backup."""
+        return owner_call(ctx, access.export_station_settings, target=target,
+                          include_preferences=include_preferences)
+
+    @server.tool(annotations=read_only, structured_output=True)
     def preview_station_settings(revision: str, configuration: dict[str, Any], ctx: Context,
                                  target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
         """Owner only. Validate a patch with version=1 and environment and/or documents from get_station_settings. Returns changed fields without saving. Omitted and redacted values are preserved."""
@@ -103,6 +130,18 @@ def register_station_tools(server, access, Context, read_only, write, owner_call
                                   target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
         """Owner only. Apply a saved revision when restart_available is true. This can restart services and change access. If the response is lost, inspect active_revision and activation before retrying."""
         return owner_call(ctx, access.change_station_settings, target=target, action='activate', revision=revision)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_device_preferences(ctx: Context) -> dict[str, Any]:
+        """Read station board labels and pending UART port preferences with their configuration revision and connection proofs."""
+        return owner_call(ctx, access.device_preferences)
+
+    @server.tool(annotations=write, structured_output=True)
+    def change_device_preferences(action: Literal['preview', 'save'], revision: str,
+                                  configuration: dict[str, Any], ctx: Context) -> dict[str, Any]:
+        """Preview or save a patch from get_device_preferences. Provide version=1, boards keyed by serial and ports keyed by attachment. The revision also covers the observed connections. Omitted entries are preserved."""
+        return owner_call(ctx, access.change_device_preferences, action=action,
+                          revision=revision, configuration=configuration)
 
     @server.tool(annotations=read_only, structured_output=True)
     def check_station_update(ctx: Context) -> dict[str, Any]:

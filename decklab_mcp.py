@@ -43,7 +43,6 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
                          'delete_fastboot_sequence', 'run_fastboot_sequence', 'read_board_eeprom', 'save_board_eeprom',
                          'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
-                         'get_device_preferences', 'change_device_preferences',
                          'discover_desktop_endpoint', 'configure_desktop', 'watch_desktop',
                          'quick_open_desktop', 'get_desktop_login_stage', 'read_desktop_clipboard',
                          'write_desktop_clipboard', 'prepare_cached_image',
@@ -1493,9 +1492,6 @@ class Adapter:
             except ClientError as error:
                 raise SubmissionUnconfirmed(request_id, error) from error
 
-    def device_preferences(self, token=None):
-        return self.client(token).request('/api/device-preferences')
-
     def titanx_station(self, token=None):
         state = self.client(token).request('/api/settings', payload={'action': 'titanx-status'})
         if isinstance(state.get('component'), dict):
@@ -1570,13 +1566,6 @@ class Adapter:
         if device:
             link['path'] += '#device=' + quote(client.serial or client.key, safe='')
         return link
-
-    def change_device_preferences(self, action, revision, configuration, token=None):
-        if action not in ('preview', 'save'):
-            raise ClientError('Choose preview or save for device preferences')
-        return self.client(token).request('/api/device-preferences',
-                                          payload={'action': action, 'revision': revision,
-                                                   'configuration': configuration})
 
     def activity(self, device, session_offset=0, event_offset=0, limit=20, token=None, *, session_kind='', connection_id=''):
         bounded(session_offset, 0, 2 ** 31 - 1, 'session_offset')
@@ -2373,18 +2362,6 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Owner only. After the operator confirms the interruption, request USB serial reconnect on the current Linux attachment. Read the task with get_task using the original request ID. If the submission is unconfirmed, read it before any further action."""
         return owner_call(ctx, adapter.reconnect_serial, device=device, connection_id=connection_id,
                           request_id=request_id, confirmed=confirmed)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_device_preferences(ctx: Context) -> dict[str, Any]:
-        """Read station board labels and pending UART port preferences with their configuration revision and connection proofs."""
-        return owner_call(ctx, adapter.device_preferences)
-
-    @server.tool(annotations=write, structured_output=True)
-    def change_device_preferences(action: Literal['preview', 'save'], revision: str,
-                                  configuration: dict[str, Any], ctx: Context) -> dict[str, Any]:
-        """Preview or save a patch from get_device_preferences. Provide version=1, boards keyed by serial and ports keyed by attachment. The revision also covers the observed connections. Omitted entries are preserved."""
-        return owner_call(ctx, adapter.change_device_preferences, action=action,
-                          revision=revision, configuration=configuration)
 
     register_station_tools(server, adapter.station, Context, read_only, write, owner_call)
 

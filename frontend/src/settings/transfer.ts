@@ -61,17 +61,18 @@ namespace deckLabSettingsPack {
 
   export function TransferPage({includeBrowser, includePreferences, preferencesAvailable, setIncludeBrowser,
       setIncludePreferences, importPack, exportPack}: TransferProps) {
-    const {h, Fragment} = window.preact;
+    const {h, Fragment, createRef} = window.preact;
+    const input = createRef<HTMLInputElement>();
     function promptImport() {
-      const input = document.getElementById('settings-import-file') as HTMLInputElement;
-      input.value = '';
-      input.click();
+      if (!input.current) return;
+      input.current.value = '';
+      input.current.click();
     }
     return h(Fragment, null,
       h('h3', null, '导入与导出'),
       h('section', {className:'settings-group'},
         h('h4', null, '导入'), h('p', null, '载入后可检查改动，再保存到当前节点。'),
-        h('input', {id:'settings-import-file', type:'file', accept:'.json,application/json', hidden:true,
+        h('input', {id:'settings-import-file', ref:input, type:'file', accept:'.json,application/json', hidden:true,
           onChange:event => {
             const file = event.currentTarget.files?.[0];
             if (file) importPack(file);
