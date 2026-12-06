@@ -42,7 +42,7 @@ def install(path):
     print(result, flush=True)
     return result
 def installed_version():
-    return command('dpkg-query', '-W', '-f=${Version}', 'decklab').strip()
+    return command('dpkg-query', '-W', '-f=${Version}', package_name).strip()
 
 def agent_ready():
     unit = 'decklab-agent-runner.service'
@@ -148,6 +148,7 @@ def check_image_workspace():
 subprocess.run(['apt-get', 'update', '-qq'], check=True)
 previous = pathlib.Path('/tmp/decklab-previous.deb').is_file()
 initial = '/tmp/decklab-previous.deb' if previous else '/tmp/decklab.deb'
+package_name = command('dpkg-deb', '-f', '/tmp/decklab.deb', 'Package').strip()
 # The VM harness uses ip to disconnect Internet routing after installing the test package.
 subprocess.run(['apt-get', 'install', '-y', initial, 'iproute2'], check=True)
 if previous:
@@ -240,7 +241,7 @@ assert 'collector kept running (collector code unchanged)' in reinstall
 assert ready() == second
 credentials('check')
 print('PASS: real systemd startup, unchanged/changed collector decisions and conffile/data preservation', flush=True)
-subprocess.run(['dpkg', '--purge', 'decklab'], check=True)
+subprocess.run(['dpkg', '--purge', package_name], check=True)
 for unit in ('decklab.service', 'decklab-collector.service'):
     assert subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode != 0
 assert marker.is_file() and (base / 'registry.sqlite3').is_file()
@@ -256,7 +257,7 @@ assert stat.S_IMODE(registry.stat().st_mode) == 0o600
 credentials('check')
 assert marker.read_text() == 'preserve runtime across service upgrades'
 assert stat.S_IMODE(marker.stat().st_mode) == 0o660
-subprocess.run(['dpkg', '--purge', 'decklab'], check=True)
+subprocess.run(['dpkg', '--purge', package_name], check=True)
 for unit in ('decklab.service', 'decklab-collector.service'):
     assert subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode != 0
 assert stat.S_IMODE(registry.stat().st_mode) == 0o600
