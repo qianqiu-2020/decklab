@@ -1181,7 +1181,8 @@ class Adapter:
             read_system=True, include_versions=include_versions), post=True, token=token, owner=True)
 
     def preview_flash(self, target, artifact_id, mode, binding_revision, selections=None,
-                      verify='required', target_storage='', token=None, reset_after=False, skip_ec=False):
+                      verify='required', target_storage='', token=None, reset_after=False, skip_ec=False,
+                      request_id='', firmware_artifact_id='', firmware_table='', loader_source=''):
         parameters = dict(artifact_id=artifact_id, mode=mode,
             binding_revision=binding_revision, selections=selections or [], verify=verify,
             target_storage=target_storage)
@@ -1189,11 +1190,37 @@ class Adapter:
             parameters['reset_after'] = True
         if skip_ec:
             parameters['skip_ec'] = True
-        return self.flash_api(target, '/api/flash-plan', parameters, post=True, token=token)
+        if request_id:
+            parameters['request_id'] = validate_request_id(request_id)
+        parameters.update({key: value for key, value in (
+            ('firmware_artifact_id', firmware_artifact_id), ('firmware_table', firmware_table),
+            ('loader_source', loader_source),
+        ) if value})
+        try:
+            reply = self.flash_api(target, '/api/flash-plan', parameters, post=True, token=token)
+        except ClientError as error:
+            if not request_id or error.status is not None and error.status < 500 and error.status != 408:
+                raise
+            raise SubmissionUnconfirmed(request_id, error) from error
+        if request_id:
+            try:
+                TaskReceipt.from_response(reply, request_id)
+                task = reply['task']
+                if (task.get('kind') != 'flash-preview' or target.target_id and task.get('flash_targets') != [
+                        {'target_id': target.target_id, 'generation': target.target_generation}]):
+                    raise ClientError('The preview receipt does not match the submitted USB attachment')
+            except ClientError as error:
+                raise SubmissionUnconfirmed(request_id, error) from error
+        return reply
 
-    def start_flash(self, target, plan_id, binding_revision, request_id, token=None):
-        return self.flash_api(target, '/api/task-start', dict(kind='flash', plan_id=plan_id,
-            binding_revision=binding_revision, request_id=request_id), post=True, token=token)
+    def start_flash(self, target, plan_id, binding_revision, request_id, token=None, *,
+                    temporary_snapshot=False, retain_backup=False):
+        parameters = dict(kind='flash', plan_id=plan_id, binding_revision=binding_revision, request_id=request_id)
+        if temporary_snapshot:
+            parameters['temporary_snapshot'] = True
+        if retain_backup:
+            parameters['retain_backup'] = True
+        return self.flash_api(target, '/api/task-start', parameters, post=True, token=token)
 
     def boot_ram(self, target, artifact_id, binding_revision, request_id, token=None):
         if not target.target_id:
@@ -1221,7 +1248,8 @@ class Adapter:
 
     def select_flash(self, target, task_id, layout_digest, selections=None,
                      plan_id='', request_id='', preview=True, token=None,
-                     artifact_id='', target_storage='', source_plan_id='', verify='if-supported', reset_after=False, skip_ec=False):
+                     artifact_id='', target_storage='', source_plan_id='', verify='if-supported', reset_after=False,
+                     skip_ec=False, mode='partitions', firmware_artifact_id='', firmware_table='', retain_backup=False):
         parameters = dict(id=task_id, layout_digest=layout_digest)
         if preview:
             parameters.update(preview=True, selections=selections or [])
@@ -1232,13 +1260,21 @@ class Adapter:
             if reset_after:
                 parameters['reset_after'] = True
             if artifact_id:
-                parameters.update(artifact_id=artifact_id, mode='partitions', verify=verify)
+                parameters.update(artifact_id=artifact_id, mode=mode, verify=verify)
+                if firmware_artifact_id:
+                    parameters['firmware_artifact_id'] = firmware_artifact_id
+                if firmware_table:
+                    parameters['firmware_table'] = firmware_table
                 if target_storage:
                     parameters['target_storage'] = target_storage
                 if source_plan_id:
                     parameters['plan_id'] = source_plan_id
+            elif mode != 'partitions' or firmware_artifact_id or firmware_table:
+                raise ClientError('Choose the workspace image artifact before adding firmware or changing write mode')
         else:
             parameters.update(plan_id=plan_id, request_id=request_id)
+            if retain_backup:
+                parameters['retain_backup'] = True
         return self.flash_api(target, '/api/flash-selection', parameters, post=True, token=token)
 
     def boot_priority(self, target, task_id, expected, value, request_id, token=None):
@@ -2034,18 +2070,24 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def preview_flash(target: FlashTarget, artifact_id: str, mode: Literal['full', 'partitions'],
                       binding_revision: int, ctx: Context, selections: list[dict[str, str]] | None = None,
                       verify: Literal['required', 'if-supported', 'none'] = 'required', target_storage: str = '',
-                      execution_lease: dict[str, Any] | None = None, reset_after: bool = False, skip_ec: bool = False) -> dict[str, Any]:
-        """Preview concrete full-image or selected-partition writes; no storage writes. selections entries contain storage, partition and optional artifact_id (defaults to artifact_id). Full mode uses no selections, optional target_storage. Review erase/write_layout/verification and user authorization before start_flash. skip_ec omits the optional embedded controller update. reset_after explicitly requests one Fastboot reset after successful writes and selected verification; it does not prove OS boot. If a task awaits selection, use preview_flash_selection instead."""
+                      execution_lease: dict[str, Any] | None = None, reset_after: bool = False, skip_ec: bool = False,
+                      request_id: str = '', firmware_artifact_id: str = '', firmware_table: str = '',
+                      loader_source: Literal['', 'builtin', 'image'] = '') -> dict[str, Any]:
+        """Preview full-image or selected-partition writes without writing board storage. Go stations require the owner credential, the exact USB target and a stable request_id. Read the original task by request_id and review result.plan after it completes. Full mode accepts a companion firmware_artifact_id or a firmware_table from the same OS archive. A BootROM preview can use builtin or image loader_source from flash_capabilities. If the task records a verified prepared loader, use its prepared_target_generation when confirming the plan. Partition selections contain storage, partition and optional artifact_id. Review erase, write_layout and verification before asking the user to authorize start_flash. skip_ec omits the optional embedded controller update. reset_after requests a reset after successful writes and verification."""
         return call(ctx, adapter.preview_flash, target=target, artifact_id=artifact_id, mode=mode,
                     binding_revision=binding_revision, selections=selections, verify=verify,
-                    target_storage=target_storage, execution_lease=execution_lease, reset_after=reset_after, skip_ec=skip_ec)
+                    target_storage=target_storage, execution_lease=execution_lease, reset_after=reset_after, skip_ec=skip_ec,
+                    request_id=request_id, firmware_artifact_id=firmware_artifact_id, firmware_table=firmware_table,
+                    loader_source=loader_source)
 
     @server.tool(annotations=write, structured_output=True)
     def start_flash(target: FlashTarget, plan_id: str, binding_revision: int, request_id: str,
-                    ctx: Context, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Start the exact reviewed preview plan asynchronously. Writes board storage; user must authorize its concrete scope. Reuse request_id for uncertain submissions; poll get_task and check verification, not just task creation. An awaiting-selection task still needs preview/confirm_flash_selection."""
+                    ctx: Context, execution_lease: dict[str, Any] | None = None,
+                    temporary_snapshot: bool = False, retain_backup: bool = False) -> dict[str, Any]:
+        """Start the exact reviewed preview plan asynchronously. Writes board storage; user must authorize its concrete scope. When the plan supports a NOR snapshot, temporary_snapshot stages one and retain_backup keeps the confirmed snapshot. After a lost response, query the original request_id before taking another action. Check verification after the task finishes. For a task awaiting selection, use preview_flash_selection and confirm_flash_selection."""
         return call(ctx, adapter.start_flash, target=target, plan_id=plan_id,
-                    binding_revision=binding_revision, request_id=request_id, execution_lease=execution_lease)
+                    binding_revision=binding_revision, request_id=request_id, execution_lease=execution_lease,
+                    temporary_snapshot=temporary_snapshot, retain_backup=retain_backup)
 
     @server.tool(annotations=write, structured_output=True)
     def boot_ram(target: FlashTarget, artifact_id: str, binding_revision: int, request_id: str,
@@ -2083,20 +2125,26 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                                 selections: list[dict[str, str]], ctx: Context,
                                 execution_lease: dict[str, Any] | None = None,
                                 artifact_id: str = '', target_storage: str = '', source_plan_id: str = '',
-                                verify: Literal['required', 'if-supported', 'none'] = 'if-supported', reset_after: bool = False, skip_ec: bool = False) -> dict[str, Any]:
-        """Preview replacements under an existing awaiting-selection task. Use its original flash_targets and layout_digest; each selection has storage, partition, artifact_id. A package can supply several partitions. In a read_device_storage workspace, pass artifact_id with empty selections to inspect the package target catalogue and actual OS layout; optional target_storage is an explicit nvme/scsi/mmc/usb:N disk. Then select desired candidate partitions, or all candidates for a package update, and pass source_plan_id to reuse the sealed catalogue. Unreferenced firmware materials are not write targets; existing GPT is preserved. skip_ec omits the optional embedded controller update. reset_after explicitly requests a reset only after successful writes and selected verification. Returns a preview; does not flash."""
+                                verify: Literal['required', 'if-supported', 'none'] = 'if-supported',
+                                reset_after: bool = False, skip_ec: bool = False,
+                                mode: Literal['full', 'partitions'] = 'partitions',
+                                firmware_artifact_id: str = '', firmware_table: str = '') -> dict[str, Any]:
+        """Preview writes under an existing awaiting-selection task. Use its flash_targets and layout_digest. In a storage workspace, pass artifact_id and empty selections to inspect the source catalogue. Full mode previews the whole package and accepts a companion firmware_artifact_id or firmware_table. Partitions mode preserves the partition table and uses storage, partition and artifact_id for each selection. Use source_plan_id to reuse a catalogue with unchanged source options. This tool previews; confirm separately after reviewing the write scope."""
         return call(ctx, adapter.select_flash, target=target, task_id=task_id,
                     layout_digest=layout_digest, selections=selections, execution_lease=execution_lease,
-                    artifact_id=artifact_id, target_storage=target_storage, source_plan_id=source_plan_id, verify=verify, reset_after=reset_after, skip_ec=skip_ec)
+                    artifact_id=artifact_id, target_storage=target_storage, source_plan_id=source_plan_id,
+                    verify=verify, reset_after=reset_after, skip_ec=skip_ec, mode=mode,
+                    firmware_artifact_id=firmware_artifact_id, firmware_table=firmware_table)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_flash_selection(target: FlashTarget, task_id: str, layout_digest: str, plan_id: str,
                                 request_id: str, ctx: Context,
-                                execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Confirm the exact reviewed partition-selection plan and resume writing in the same task. Requires user authorization of that scope. Reuse request_id after lost responses; poll get_task for readback verification. Never automatically retry unknown writes."""
+                                execution_lease: dict[str, Any] | None = None,
+                                retain_backup: bool = False) -> dict[str, Any]:
+        """Confirm the exact reviewed selection plan and resume writing in the same task. Requires user authorization of that scope. Set retain_backup to keep the workspace's confirmed NOR snapshot. Query the original task after a lost response, then check readback verification when it finishes."""
         return call(ctx, adapter.select_flash, target=target, task_id=task_id,
                     layout_digest=layout_digest, plan_id=plan_id, request_id=request_id, preview=False,
-                    execution_lease=execution_lease)
+                    execution_lease=execution_lease, retain_backup=retain_backup)
 
     @server.tool(annotations=write, structured_output=True)
     def set_boot_priority(target: FlashTarget, task_id: str, expected: Literal['-', 'SSD', 'UFS', 'MMC', 'USB'],

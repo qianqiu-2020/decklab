@@ -29,6 +29,41 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
+    def test_mcp_flash_options_follow_the_web_preview_and_confirmation_requests(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        registry = ToolRegistry(adapter)
+        token = 'Bearer fixture-owner'
+        target = {'target_id': 'a' * 24, 'target_generation': 'b' * 24}
+        receipt = {'task': {'id': 'preview', 'kind': 'flash-preview', 'state': 'running',
+                            'request_id': 'preview-with-loader',
+                            'flash_targets': [{'target_id': target['target_id'], 'generation': target['target_generation']}]}}
+        with mock.patch.object(adapter, 'flash_api', return_value=receipt) as api:
+            registry.call('preview_flash', {'target': target, 'artifact_id': 'c' * 24, 'mode': 'full',
+                          'binding_revision': 1, 'loader_source': 'image',
+                          'request_id': 'preview-with-loader'}, token, owner=True)
+            self.assertEqual(api.call_args.args[1], '/api/flash-plan')
+            self.assertEqual(api.call_args.args[2]['loader_source'], 'image')
+            receipt['task']['flash_targets'][0]['generation'] = 'f' * 24
+            with self.assertRaisesRegex(mcp.ClientError, 'does not match the submitted USB attachment'):
+                adapter.preview_flash(mcp.FlashTarget(**target), 'c' * 24, 'full', 1,
+                                      request_id='preview-with-loader')
+
+            workspace = {'target': target, 'task_id': 'd' * 24, 'layout_digest': 'e' * 64}
+            registry.call('preview_flash_selection', dict(workspace, selections=[], mode='full',
+                          artifact_id='c' * 24, firmware_artifact_id='f' * 24), token, owner=True)
+            payload = api.call_args.args[2]
+            self.assertEqual(api.call_args.args[1], '/api/flash-selection')
+            self.assertEqual(payload['mode'], 'full')
+            self.assertEqual(payload['firmware_artifact_id'], 'f' * 24)
+            registry.call('confirm_flash_selection', dict(workspace, plan_id='1' * 24,
+                          request_id='confirm-workspace', retain_backup=True), token, owner=True)
+            self.assertTrue(api.call_args.args[2]['retain_backup'])
+
+            registry.call('start_flash', {'target': target, 'plan_id': '2' * 24, 'binding_revision': 1,
+                          'request_id': 'confirm-ordinary', 'temporary_snapshot': True}, token, owner=True)
+            self.assertEqual(api.call_args.args[1], '/api/task-start')
+            self.assertTrue(api.call_args.args[2]['temporary_snapshot'])
+
     def test_titanx_initialization_with_lost_response_is_not_retried(self):
         from decklab_core.mcp_tools.titanx import TitanXAccess
 
@@ -3935,6 +3970,112 @@ class InstalledGatewayTests(unittest.TestCase):
             revised_root = service.locate(revised_image)[2]
             self.assertEqual((revised_root / default).read_bytes(), replacement)
             self.assertEqual((root / default).read_bytes(), original)
+
+    def test_ordinary_flash_previews_use_the_same_go_task_and_firmware_choices_as_web(self):
+        from decklabctl import Client, ClientError
+        from decklab_core.flash_runner import LocalFlashExecutor
+        from test_flash_bundle import BundleHTTPTests
+        from test_native_flash_calibration import NativeFlashCalibrationTests, SCOPE
+
+        station = NativeFlashCalibrationTests().station()
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            BundleHTTPTests().setup(fixture)
+            workspace_root = fixture.manager.artifacts.root.parent / 'flashing'
+            fixture.executor.image_workspace = LocalFlashExecutor(workspace_root).image_workspace
+            execute_fixture = fixture.executor.execute
+
+            def execute(binding, plan, on_event, check, **identity):
+                def record(value):
+                    event = dict(value)
+                    event['event'] = event.pop('type')
+                    on_event(event)
+                return execute_fixture(binding, plan, record, check, **identity)
+
+            fixture.executor.execute = execute
+            target = {key: SCOPE[key] for key in ('target_id', 'target_generation')}
+            fixture.executor.candidates[0]['modes'] = ['full', 'partitions']
+            status, probed = api_request(fixture.url, '/api/flash-target', fixture.token, payload=target)
+            self.assertEqual(status, 200, probed)
+            target['target_generation'] = probed['target']['target_generation']
+
+            def artifact(name, data):
+                artifacts = fixture.manager.artifacts
+                row = artifacts.create('upload', name, len(data), 'web')
+                artifacts.append(row['id'], 0, data)
+                return artifacts.seal(row['id'])['id']
+
+            image = artifact('Debian-13-GNOME-K3.tar.gz', b'system')
+            firmware = artifact('Debian-13-Firmware-K3.tar.gz', b'firmware')
+
+            def tool(name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def terminal(request_id):
+                for _ in range(100):
+                    task = success('get_task', request_id=request_id)['task']
+                    if task['state'] not in ('queued', 'running'):
+                        self.assertEqual(task['state'], 'completed', task)
+                        return task
+                    time.sleep(.025)
+                self.fail('the original preview did not finish')
+
+            capabilities = success('flash_capabilities', target=target)
+            self.assertTrue(capabilities['supported'], capabilities)
+            fields = {'artifact_id': image, 'mode': 'full', 'verify': 'none', 'target_storage': 'scsi:0',
+                      'binding_revision': capabilities['binding_revision']}
+            paired = {**fields, 'firmware_artifact_id': firmware, 'request_id': 'web-preview-paired-firmware'}
+            grant, _ = fixture.grants.issue('all')
+            rejected = tool('preview_flash', token=grant, target=target, **paired)
+            self.assertTrue(rejected.get('error') or rejected.get('result', {}).get('isError'), rejected)
+            self.assertEqual(fixture.executor.plans, [])
+
+            status, web = api_request(fixture.url, '/api/flash-plan', fixture.token,
+                                      payload={**target, **paired, 'selections': [],
+                                               'serial': SCOPE['serial'], 'reset_after': False})
+            self.assertEqual(status, 202, web)
+            task = terminal(paired['request_id'])
+            self.assertEqual(task['id'], web['task']['id'])
+            self.assertEqual(task['result']['plan']['firmware_artifact_id'], firmware)
+            self.assertEqual([item['id'] for item in task['result']['plan']['components']], [firmware, image])
+
+            embedded = {**fields, 'firmware_table': 'partition_4M.json', 'request_id': 'mcp-preview-embedded-nor'}
+            original_request = Client.request
+            submissions = []
+
+            def lose_response(client, route, payload=None, *args, **kwargs):
+                reply = original_request(client, route, payload, *args, **kwargs)
+                if route == '/api/flash-plan' and payload and payload.get('request_id') == embedded['request_id']:
+                    submissions.append(reply['task']['id'])
+                    raise ClientError('fixture lost preview response')
+                return reply
+
+            with mock.patch.object(Client, 'request', new=lose_response):
+                reply = tool('preview_flash', target=target, **embedded)
+            self.assertTrue(reply.get('error') or reply.get('result', {}).get('isError'), reply)
+            self.assertIn(embedded['request_id'], json.dumps(reply))
+            task = terminal(embedded['request_id'])
+            self.assertEqual(submissions, [task['id']])
+            self.assertEqual(success('preview_flash', target=target, **embedded)['task']['id'], task['id'])
+            self.assertEqual(task['result']['plan']['firmware_table'], embedded['firmware_table'])
+            status, web = api_request(fixture.url, '/api/task', fixture.token,
+                                      query={'request_id': embedded['request_id']})
+            self.assertEqual(status, 200, web)
+            self.assertEqual(web['task']['result']['plan'], task['result']['plan'])
+            self.assertEqual(len(fixture.executor.plans), 4)
+            self.assertEqual(fixture.executor.executions, [])
+
+            plan = task['result']['plan']
+            write = success('start_flash', target=target, plan_id=plan['id'],
+                            binding_revision=plan['binding_revision'], request_id='mcp-confirm-reviewed-preview')
+            completed = terminal('mcp-confirm-reviewed-preview')
+            self.assertEqual(completed['id'], write['task']['id'])
+            self.assertEqual([item[0]['artifact']['id'] for item in fixture.executor.executions], [image, image])
+            self.assertEqual(completed['result']['verify_result'], 'verified')
 
     def test_fastboot_sequence_round_trips_between_web_and_mcp_with_one_executor_call(self):
         from decklab_core.flash_runner import LocalFlashExecutor, flash_features

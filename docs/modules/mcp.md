@@ -495,9 +495,16 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 3. 需要换分区表时，从 `list_downloaded_images` 的镜像准备回执查看 `result.preparation.catalogue`。需要生成准备回执时，调用 `prepare_cached_image` 并查询原任务。用 `select_image_partition_table` 指定目标镜像、来源镜像、分区表名称和要替换的默认表。从任务结果取得新镜像 ID 后再预览，原镜像仍可选。
 4. `preview_flash` 指定 `mode="full"` 可一次预览整包，不用逐项勾选；
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
-   多分区可来自同一个包，也可显式使用独立文件；预览不会写板上存储。
+   整包可用 `firmware_artifact_id` 选择独立固件包，也可用 `firmware_table` 选择系统镜像包内的 NOR 分区表。
+   在 Go 工位使用主访问凭据、USB 目标和新的 `request_id` 提交。通过 `get_task(request_id=…)`
+   查看原任务，完成后读 `result.plan`。若提交应答丢失，同样按原请求编号查询。
+   在启动只读存储工作区后，也可用 `preview_flash_selection` 提供镜像编号、整包模式及上述固件选择。
+   预览期间可以向 RAM 加载临时固件，板上存储保持原样。
 5. 检查返回的写入范围、`write_layout`、擦除范围和校验要求，取得用户对具体范围的授权，
-   再用该 `plan.id`、绑定版本和唯一 `request_id` 调用 `start_flash`。
+   再用该 `plan.id`、绑定版本和唯一 `request_id` 调用 `start_flash`。若工位报告
+   `bootrom_preview_supported`，可从 `loader_sources` 选择 `loader_source`。任务核实了新加载器后，
+   确认时使用 `flash.prepared_target_generation`。有备份能力的计划可按需传入
+   `temporary_snapshot` 或 `retain_backup`，通过回执确认实际生成的备份。
 6. 用 `get_task(task_id)` 跟踪任务，无串口设备时省略 `device`。
    `get_flash_events` 从 `after=0` 开始，后续用 `next_after`；`truncated_before` 提示事件缓存空档。
    成功提交不代表刷写成功，还需检查终态及 `flash.write_result`、`flash.verify_result`。
