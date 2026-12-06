@@ -5,6 +5,7 @@ const frontendRoot = fileURLToPath(new URL('./', import.meta.url));
 const moduleDirectory = 'browser-modules/';
 const moduleEntries = new Map([
   ['app.js', 'workbench/index.ts'],
+  ['board-tests.js', 'board-tests/index.ts'],
   ['boot-compare.js', 'boot-compare/index.ts'],
   ['control-slots.js', 'control-slots/index.ts'],
   ['device-agent.js', 'device-agent/index.ts'],
@@ -17,8 +18,6 @@ const moduleEntries = new Map([
 const companionModules = new Map([
   ['archives.js', ['archives/preview-view.js', 'archives/boot-search-view.js', 'archives/boot-search.js']],
   ['board-control.js', ['board-control/model.js', 'board-control/view.js']],
-  ['board-tests.js', ['board-tests/local-definition.js', 'board-tests/team-catalogue.js',
-    'board-tests/visual-runs.js', 'board-tests/visual-login.js']],
   ['device-card.js', ['device-card/order.js']],
   ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
   ['file-transfer.js', ['file-transfer/view.js']],

@@ -1,8 +1,14 @@
+import {CaseLibrary, type BoardCaption, type LibrarySource} from './library-view';
+import * as localDefinition from './local-definition';
+import * as teamCatalogue from './team-catalogue';
+import * as visualLogin from './visual-login';
+import * as visualRuns from './visual-runs';
+
 // Board test controls observe durable collector-side tasks.
-const deckLabBoardTests = (function (browser: Window) {
+export const boardTestsUI = (function (browser: Window) {
   'use strict';
 
-  interface BoardSelection {key: string; serial: string; label?: string; connectionId?: string}
+  interface BoardSelection extends BoardCaption {connectionId?: string}
   interface UIOptions {
     byId(id: string): HTMLElement;
     fetch: typeof fetch;
@@ -11,8 +17,8 @@ const deckLabBoardTests = (function (browser: Window) {
     openAdbReceipt?(task: BoardTask): void;
   }
   interface RequestClient {request<T extends object>(endpoint: string, body?: object): Promise<T>}
-  type CaseCommand = DeckLabLocalCaseDefinition.Command;
-  type LocalCase = DeckLabLocalCaseDefinition.Case;
+  type CaseCommand = localDefinition.Command;
+  type LocalCase = localDefinition.Case;
   interface Round {
     round: number;
     status: string;
@@ -26,7 +32,7 @@ const deckLabBoardTests = (function (browser: Window) {
     failed_expected?: string;
     command_results?: {index: number; status: string; expected_matched?: boolean}[];
   }
-  type RetryTarget = DeckLabTeamCatalogue.RetryReference;
+  type RetryTarget = teamCatalogue.RetryReference;
   interface BoardResult {
     case?: string;
     case_name?: string;
@@ -63,9 +69,9 @@ const deckLabBoardTests = (function (browser: Window) {
     test_cases_reason?: string;
     test_case_connection?: {usb_port: string; uart: string};
   }
-  type ReceiptKind = DeckLabTeamCatalogue.ReceiptKind;
-  type TeamEntry = DeckLabTeamCatalogue.Entry;
-  type TeamDetails = DeckLabTeamCatalogue.Details;
+  type ReceiptKind = teamCatalogue.ReceiptKind;
+  type TeamEntry = teamCatalogue.Entry;
+  type TeamDetails = teamCatalogue.Details;
   interface TeamCases {configured?: boolean; page: number; total: number; page_size: number; cases: TeamEntry[]; members?: TeamEntry[]}
   interface TeamBrowserView {
     group: string; groups: TeamEntry[] | null; draft: string; query: string;
@@ -74,7 +80,7 @@ const deckLabBoardTests = (function (browser: Window) {
   interface TeamCaseView {
     request: number; generation: number; retry?: RetryTarget; data?: TeamDetails; status: string;
   }
-  interface TeamCommand extends DeckLabTeamCatalogue.Receipt {
+  interface TeamCommand extends teamCatalogue.Receipt {
     scope?: string;
     phase?: string;
     kind: ReceiptKind;
@@ -108,7 +114,7 @@ const deckLabBoardTests = (function (browser: Window) {
     serial?: {raw: string; preview: string};
     retry?: boolean;
   }
-  type VisualCase = DeckLabVisualRuns.VisualCase;
+  type VisualCase = visualRuns.VisualCase;
   interface VisualCatalog {cases: VisualCase[]; revision: string}
   const visualDefinitionFields = ['title', 'steps', 'assertion'] as const;
   type VisualDefinition = Pick<VisualCase, typeof visualDefinitionFields[number]>;
@@ -126,8 +132,8 @@ const deckLabBoardTests = (function (browser: Window) {
     ['post-setup', '登录与桌面整组'],
   ] as const;
   type VisualStage = typeof visualStages[number][0];
-  type VisualRun = DeckLabVisualRuns.VisualRun;
-  type VisualHistory = DeckLabVisualRuns.VisualHistory;
+  type VisualRun = visualRuns.VisualRun;
+  type VisualHistory = visualRuns.VisualHistory;
   interface VisualHistoryView {
     open: boolean; busy: boolean; rows: VisualHistory[]; next: string; status: string;
   }
@@ -142,19 +148,6 @@ const deckLabBoardTests = (function (browser: Window) {
     problem?: string;
   }
   interface OptionEntry {id: string | number; title: string}
-  const librarySources = [
-    {id:'local', label:'本地用例'},
-    {id:'team', label:'TitanX 团队用例'},
-    {id:'visual', label:'图形用例'},
-  ] as const;
-  type LibrarySource = typeof librarySources[number]['id'];
-  interface LibraryProps {
-    source: LibrarySource;
-    board: BoardSelection | undefined;
-    select(source: LibrarySource): void;
-    openTitanX(): void;
-    close(): void;
-  }
   type ButtonClick = import('preact').TargetedMouseEvent<HTMLButtonElement>;
   type ControlEvent<T extends HTMLElement> = import('preact').TargetedEvent<T>;
   type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
@@ -181,64 +174,6 @@ const deckLabBoardTests = (function (browser: Window) {
     // Keep the existing select and native change behavior while updating its options.
     mount(h(Fragment, null, entries.map(entry => h('option', {key: entry.id, value: entry.id}, entry.title))), host);
   }
-  function LocalCasePanel({hidden}: {hidden: boolean}) {
-    return h('div', {id:'board-tests-local', hidden},
-      h('div', {id:'board-tests-local-controls'}),
-      h('section', {id:'board-tests-definition', class:'board-tests-definition', hidden:true,
-        'aria-labelledby':'board-tests-definition-title'}),
-      h('section', {id:'board-tests-runs', class:'board-tests-runs', hidden:true, 'aria-label':'运行记录'},
-        h('div', {id:'board-tests-local-history'}),
-        h('div', {id:'board-tests-result'}),
-        h('div', {class:'board-tests-detail'},
-          h('div', {class:'board-tests-rounds'},
-            h('div', {id:'board-tests-local-jump'}),
-            h('ul', {id:'board-tests-rounds', 'aria-label':'轮次结果'})),
-          h('section', {id:'board-tests-inspector', class:'board-tests-inspector',
-            'aria-labelledby':'board-tests-log-title'}))));
-  }
-
-  function TeamCasePanel({hidden}: {hidden: boolean}) {
-    return h('section', {id:'board-tests-team', hidden},
-      h('div', {id:'board-tests-team-controls'}),
-      h('div', {class:'team-browser'},
-        h('section', {class:'team-results', 'aria-label':'用例列表'}, h('div', {id:'board-tests-team-results'})),
-        h('section', {class:'team-inspector', 'aria-label':'用例详情'}, h('div', {id:'board-tests-team-case'}))));
-  }
-
-  function VisualCasePanel({hidden}: {hidden: boolean}) {
-    return h('section', {id:'board-tests-visual', hidden},
-      h('div', {id:'board-tests-visual-launch'}),
-      h('div', {id:'board-tests-visual-management'}),
-      h('div', {id:'board-tests-visual-details'}),
-      h('div', {id:'board-tests-visual-editor-host'}),
-      h('div', {id:'board-tests-visual-history-host'}),
-      h('div', {id:'board-tests-visual-feedback'}),
-      h('ul', {id:'board-tests-visual-results', class:'board-tests-team-list'}));
-  }
-
-  function CaseLibrary({source, board, select, openTitanX, close}: LibraryProps) {
-    const icon = (name: string) => h('svg', {class:'icon', 'aria-hidden':'true'},
-      h('use', {href:'/static/icons.svg#i-' + name}));
-    // Keep every panel mounted so its nested rendering roots survive tab changes.
-    return h(Fragment, null,
-      h('header', {class:'board-tests-head'},
-        h('div', null, h('h2', {id:'board-tests-title'}, '用例库'),
-          h('small', {id:'board-tests-board', 'data-i18n-ignore':''}, board && (board.label || board.key) + ' · SN ' + board.serial)),
-        h('button', {id:'board-tests-close', type:'button', class:'icon-button', 'aria-label':'关闭', title:'关闭',
-          onClick:close}, icon('close'))),
-      h('div', {class:'board-tests-body'},
-        h('div', {class:'case-toolbar'},
-          h('div', {class:'board-tests-sources is-tabs', role:'group', 'aria-label':'用例来源'},
-            librarySources.map(({id, label}) => h('button', {key:id, id:'board-tests-' + id + '-tab',
-              type:'button', 'aria-pressed':source === id, 'aria-controls':'board-tests-' + id,
-              onClick:() => select(id)}, label))),
-          h('button', {id:'titanx-setup-open', type:'button', hidden:source !== 'team', onClick:openTitanX},
-            icon('settings'), '工位接入')),
-        h(LocalCasePanel, {hidden:source !== 'local'}),
-        h(TeamCasePanel, {hidden:source !== 'team'}),
-        h(VisualCasePanel, {hidden:source !== 'visual'})));
-  }
-
   interface Elements {
     (id: 'b-board-tests'): HTMLButtonElement;
     (id: 'board-tests-dialog'): HTMLDialogElement;
@@ -277,7 +212,7 @@ const deckLabBoardTests = (function (browser: Window) {
       return dialog.open && view?.serial === selected.serial && view.key === selected.key
         && (view.connectionId || '') === (selected.connectionId || '');
     }
-    const definition = DeckLabLocalCaseDefinition.create($('board-tests-definition'), {
+    const definition = localDefinition.create($('board-tests-definition'), {
       editScope: () => canCreate && editorBoardCurrent() ? sequence : null,
       save: async payload => (await catalog.request<{case: LocalCase}>('/api/board-test-cases', payload)).case,
       saved: (item, previousRevision, select) => {
@@ -345,7 +280,7 @@ const deckLabBoardTests = (function (browser: Window) {
     }
     function renderTeamCase() {
       const view = teamCase;
-      mount(h(DeckLabTeamCatalogue.Detail, {
+      mount(h(teamCatalogue.Detail, {
         open:!!view, data:view?.data, status:view?.status, target:selected?.label || selected?.key || selected?.serial || '',
         retry:!!view?.retry, blocked:taskSubmissionBlocked(), taskStates:states,
         bind:() => global.DeckLabTitanX.openBoard(selected),
@@ -382,7 +317,7 @@ const deckLabBoardTests = (function (browser: Window) {
     const visualDefinitionHost = $('board-tests-visual-details');
     const loginHost = $('board-tests-visual-feedback');
     const visualHistoryHost = $('board-tests-visual-history-host');
-    const visualResults = $('board-tests-visual-results'), resultView = createRef<DeckLabVisualRuns.VisualResults>();
+    const visualResults = $('board-tests-visual-results'), resultView = createRef<visualRuns.VisualResults>();
     const teamControlsHost = $('board-tests-team-controls');
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
@@ -395,7 +330,7 @@ const deckLabBoardTests = (function (browser: Window) {
     let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
     let visualEditor: VisualEditor | null = null, visualSavePending = false;
     let historyRequest = 0, catalogRequest = 0;
-    const login = DeckLabVisualLogin.create({
+    const login = visualLogin.create({
       request:(path, body) => client.request(path, body),
       selectedScope() {
         if (!usesLogin() || !selected?.connectionId) return undefined;
@@ -640,7 +575,7 @@ const deckLabBoardTests = (function (browser: Window) {
       void followVisual(visualFocus);
     }
     function paintVisualHistory() {
-      mount(h(DeckLabVisualRuns.History, {
+      mount(h(visualRuns.History, {
         ...visualHistory, focusedId:visualFocus?.id, liveId:visualLatest?.id,
         taskStates:states, select:pickVisualRun, loadMore:loadVisualHistory,
       }), visualHistoryHost);
@@ -697,7 +632,7 @@ const deckLabBoardTests = (function (browser: Window) {
       }
       renderVisualControls();
       paintVisualHistory();
-      mount(run ? h(DeckLabVisualRuns.VisualResults, {
+      mount(run ? h(visualRuns.VisualResults, {
         key:run.run_id, ref:resultView, run, serial:selected.serial, replayScope:visualReplayScope,
         async openReplay(runId, caseId, active, signal) {
           const agent = global.DeckLabDeviceAgent;
@@ -784,13 +719,13 @@ const deckLabBoardTests = (function (browser: Window) {
       if (observation.busy) await followVisual(observation);
     }
     function renderTeamBrowser() {
-      mount(h(DeckLabTeamCatalogue.Search, {
+      mount(h(teamCatalogue.Search, {
         group:team.group, groups:team.groups || [], draft:team.draft,
         changeGroup(group) { team.group = group; loadTeam(1); },
         changeDraft(draft) { team.draft = draft; },
         search(draft) { team.draft = draft; team.query = draft.trim(); loadTeam(1); },
       }), teamControlsHost);
-      mount(h(DeckLabTeamCatalogue.Results, {...team, loadPage:loadTeam, select(id) {
+      mount(h(teamCatalogue.Results, {...team, loadPage:loadTeam, select(id) {
         team.picked = id;
         renderTeamBrowser();
         showTeamCase(id);

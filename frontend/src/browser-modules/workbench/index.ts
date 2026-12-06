@@ -1,3 +1,4 @@
+import type {boardTestsUI} from '../board-tests';
 import type {terminalSessions as sessionModules} from '../terminal-sessions';
 import type {stationSettings} from '../settings';
 import {createWorkbenchFlashEntry} from './flashing';
@@ -25,7 +26,7 @@ import {createWorkbenchFlashEntry} from './flashing';
     DeckLabBoardActions: typeof deckLabBoardActions;
     DeckLabBoardControl?: typeof deckLabBoardControl;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
-    DeckLabBoardTests?: typeof deckLabBoardTests;
+    DeckLabBoardTests?: typeof boardTestsUI;
     DeckLabDesktop?: typeof deckLabDesktop;
     DeckLabDevices: typeof deckLabDevices;
     DeckLabDiagnostics: typeof deckLabDiagnostics;
