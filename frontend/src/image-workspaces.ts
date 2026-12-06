@@ -3,8 +3,9 @@ const deckLabImageWorkspaces = (function (browser: Window) {
   'use strict';
   type FileEntry = deckLabImageDocument.FileEntry
   type HostDirectory = deckLabImageSources.Directory;
-  type ImageArtifact = FlashImageArtifact;
-  interface WorkspaceTask extends FlashImagePreparationJob {id: string; request_id?: string}
+  type ImageArtifact = import('./browser-modules/flashing/evidence/image-inputs').FlashImageArtifact;
+  type ImagePreparationJob = import('./browser-modules/flashing/evidence/image-preparation').FlashImagePreparationJob;
+  interface WorkspaceTask extends ImagePreparationJob {id: string; request_id?: string}
   interface WorkspaceResult {artifact?: ImageArtifact; task?: WorkspaceTask; preparation_task?: WorkspaceTask}
   interface EditableWorkspace {directory: string; revision: string; files?: FileEntry[]; editable: boolean}
   type WorkspaceChange = {action: 'fork'} | {action: 'save'; path: string; text: string}

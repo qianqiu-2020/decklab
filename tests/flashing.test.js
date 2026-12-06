@@ -1705,6 +1705,21 @@ test('event cursors resume without replay and untrusted event text remains text'
   assert.match(h.take('/api/flash-events').url, /after=2/);
 });
 
+test('switching boards aborts the old live flash event request', async () => {
+  const h = harness();
+  const current = {id: 'previous-board-task', kind: 'flash', state: 'running', flash: {}};
+  h.api.open(board, current);
+  h.take('/api/flash-capabilities').resolve(capabilities);
+  await drain();
+  const oldEvents = h.take('/api/flash-events?id=previous-board-task');
+  h.api.open({key: 'another-board', serial: 'ANOTHER'}, null, false);
+  assert.equal(oldEvents.options.signal.aborted, true);
+  oldEvents.resolve({events:[{cursor:1, event:'command', command:'stale output'}], next_after:1});
+  await drain();
+  assert.doesNotMatch(h.get('fl-events').textContent, /stale output/);
+  assert.equal(h.requests.some(entry => entry.url.startsWith('/api/task-start')), false);
+});
+
 test('slow event pages keep their cursor when task polling reaches the terminal state', async () => {
   const h = harness();
   const current = {id:'slow-events', kind:'flash', state:'running', progress:{phase:'writing'}, flash:{}};
@@ -4807,6 +4822,7 @@ test('flash history pagination drops late old command replies', async () => {
   oldRow.open = true; oldRow.emit('toggle');
   const oldEvents = h.take('/api/flash-events?id=old-0');
   h.get('fl-history-next').click();
+  assert.equal(oldEvents.options.signal.aborted, true);
   h.take('/api/tasks?category=flashing&limit=11&offset=10').resolve({tasks:[{...task, id:'second-page'}]});
   await drain();
   oldEvents.resolve({error:'late old error'}, 500);

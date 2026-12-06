@@ -532,6 +532,22 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertFalse(last['has_more'])
             self.assertTrue(events(offline, scoped)['isError'])
 
+            flash.initialize_details(ram, {'operation': 'ram-boot'})
+            flash.append_event(ram, {'event': 'command', 'command': 'fixture RAM boot', 'status': 'OKAY'})
+            status, ram_page = api_request(fixture.url, '/api/flash-events', fixture.token, query={'id': ram, 'after': 0})
+            self.assertEqual(status, 200, ram_page)
+            self.assertEqual(events(ram)['structuredContent'], ram_page)
+            self.assertEqual([(row['command'], row['status']) for row in ram_page['events']],
+                             [('fixture RAM boot', 'OKAY')])
+
+            stream = store.create('flash', 'web', '', [{'serial': 'FIXTURE-BOARD', 'connection_id': 'original-uart'}])
+            flash.initialize_details(stream, {'operation': 'stream'})
+            flash.append_event(stream, {'event': 'progress', 'phase': 'streaming-image', 'done': 2048, 'total': 4096})
+            status, stream_page = api_request(fixture.url, '/api/flash-events', fixture.token, query={'id': stream})
+            self.assertEqual(status, 200, stream_page)
+            self.assertEqual(events(stream)['structuredContent'], stream_page)
+            self.assertEqual([(row['done'], row['total']) for row in stream_page['events']], [(2048, 4096)])
+
             own, wrong = (store.create('flash', grant['actor'], '', [{'serial': serial, 'connection_id': 'previous'}])
                           for serial in ('FIXTURE-BOARD', 'FIXTURE-OTHER'))
             for task_id in (own, wrong):

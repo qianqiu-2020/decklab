@@ -378,7 +378,7 @@ let chrome, ws;
     flashRecords.push(task);
     await evaluate(`document.querySelector('[data-key="riscv-118"]').click();
       document.querySelector('#b-flash').click();`);
-    for (let n=0; n<40 && await evaluate("document.getElementById('fl-recovery-field').hidden"); n++) await delay(50);
+    for (let n=0; n<40 && !await evaluate("document.getElementById('fl-recovery-field')?.hidden === false"); n++) await delay(50);
     assert.deepEqual(await evaluate(`[
       document.getElementById('fl-recovery-field').hidden,
       document.getElementById('fl-release').disabled,

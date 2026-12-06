@@ -1,8 +1,10 @@
+import type {flashing} from '../flashing';
+
 // The directory and terminal load the flash workspace only when opened.
-export function createWorkbenchFlashEntry(browser: Window, options: Parameters<typeof deckLabFlashing.create>[0],
+export function createWorkbenchFlashEntry(browser: Window, options: Parameters<typeof flashing.create>[0],
     notify: (message: string) => () => void) {
-  type Controller = ReturnType<typeof deckLabFlashing.create>;
-  const station = browser as Window & {DeckLabFlashing?: typeof deckLabFlashing};
+  type Controller = ReturnType<typeof flashing.create>;
+  const station = browser as Window & {DeckLabFlashing?: typeof flashing};
   let controller: Controller | undefined;
   let loading: Promise<void> | undefined;
   let latestOpen = 0;
