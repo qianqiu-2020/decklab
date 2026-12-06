@@ -543,6 +543,7 @@ test('TitanX shows only the selected board in the case library and every slot in
   const sandbox = {
     document:{getElementById:id => id === 'titanx-setup' ? dialog : byId(id), createElement:tag => new Element(tag),
       createElementNS:(_, tag) => new Element(tag)},
+    AbortController,
     setTimeout:(fn, delay) => { timers.set(++nextTimer, {fn, delay}); return nextTimer; },
     clearTimeout:id => timers.delete(id),
     DeckLabUI:{fetch:async (url, options) => {

@@ -29,6 +29,18 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
+    def test_titanx_initialization_with_lost_response_is_not_retried(self):
+        from decklab_core.mcp_tools.titanx import TitanXAccess
+
+        factory = mock.Mock()
+        request = factory.return_value.request
+        request.side_effect = mcp.ClientError('connection interrupted')
+        with self.assertRaisesRegex(mcp.ClientError, 'Read get_titanx_station') as error:
+            TitanXAccess(factory).initialize({'api_token': 'fixture-secret'}, token='fixture-owner')
+        self.assertEqual(error.exception.code, 'titanx-change-unconfirmed')
+        self.assertNotIn('fixture-secret', str(error.exception))
+        request.assert_called_once()
+
     def test_unconfirmed_device_assistant_reply_points_to_the_original_turn(self):
         adapter = mcp.Adapter(mcp.Settings())
         chat, turn = 'a' * 32, 'b' * 32
@@ -1444,8 +1456,20 @@ class InstalledGatewayTests(unittest.TestCase):
 
             self.assertEqual(success('get_titanx_station'), web(action='titanx-status')[1])
             self.assertTrue(tool('list_titanx_labs')['result']['isError'])
+            self.assertTrue(tool('list_titanx_labs', api_url=config['api_url'])['result']['isError'])
+            credentials = {key: config[key] for key in ('api_url', 'api_token')}
+            self.assertIn('error', tool('list_titanx_labs', token=fixture.token, **credentials))
+            self.assertIn('error', tool('initialize_titanx_station', token=fixture.token, **config))
             read_upstream.assert_not_called()
-            self.assertEqual(web(action='titanx-initialize', configuration=config)[0], 200)
+            self.assertEqual(success('list_titanx_labs', **credentials), web(action='titanx-labs', **credentials)[1])
+            bad_config = dict(config, slots={'1': 'UNKNOWN-BOARD'})
+            self.assertTrue(tool('initialize_titanx_station', **bad_config)['result']['isError'])
+            self.assertFalse(file.exists())
+            initialized = success('initialize_titanx_station', **config)
+            self.assertEqual(initialized['slots'], config['slots'])
+            self.assertNotIn(config['password'], json.dumps(initialized))
+            self.assertNotIn(config['api_token'], json.dumps(initialized))
+            self.assertTrue(tool('initialize_titanx_station', **dict(config, first_com=12))['result']['isError'])
             original = success('get_titanx_station')
             self.assertEqual(original, web(action='titanx-status')[1])
             self.assertEqual(success('list_titanx_labs'), {'labs': labs})
@@ -1476,7 +1500,11 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIs(saved['connection']['accept_dispatch'], True)
             self.assertEqual(setup.worker.read_config()['api_token'], config['api_token'])
             self.assertEqual(setup.worker.read_config()['password'], config['password'])
-            self.assertEqual(success('retry_titanx_registration', revision=saved['revision'])['slots'], after_add['slots'])
+            new_password = 'fixture-replacement-password'
+            rotated = success('configure_titanx_station', revision=saved['revision'], password=new_password)
+            self.assertNotIn(new_password, json.dumps(rotated))
+            self.assertEqual(setup.worker.read_config()['password'], new_password)
+            self.assertEqual(success('retry_titanx_registration', revision=rotated['revision'])['slots'], after_add['slots'])
             fixture.probe.assert_not_called()
 
             fixture.control.open_update_installer = mock.Mock()

@@ -34,6 +34,7 @@ from decklab_core.mcp_tools.device_agent_model import DeviceAgentModelAccess, re
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.mcp_tools.terminal import OWNER_TOOLS as TERMINAL_OWNER_TOOLS, register_terminal_tools
+from decklab_core.mcp_tools.titanx import OWNER_TOOLS as TITANX_OWNER_TOOLS, TitanXAccess, register_titanx_tools
 from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
                                           TerminalHandoffUnconfirmed, adb_recovery_request_id, terminal_channel)
 
@@ -51,9 +52,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
-                         'get_probe_settings', 'set_probe_settings', 'get_titanx_station', 'list_titanx_labs',
-                         'add_titanx_board', 'set_titanx_board_participation', 'configure_titanx_station',
-                         'retry_titanx_registration', 'list_device_agent_chats', 'read_device_agent_chat',
+                         'get_probe_settings', 'set_probe_settings', 'list_device_agent_chats', 'read_device_agent_chat',
                          'get_device_agent_frame',
                          'send_device_agent_message', 'read_device_agent_turn', 'rename_device',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
@@ -63,7 +62,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case
                          'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery',
                          'skip_flash_verification'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
                                                        | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS
-                                                       | TERMINAL_OWNER_TOOLS)
+                                                       | TERMINAL_OWNER_TOOLS | TITANX_OWNER_TOOLS)
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -1524,37 +1523,6 @@ class Adapter:
             except ClientError as error:
                 raise SubmissionUnconfirmed(request_id, error) from error
 
-    def titanx_station(self, token=None):
-        state = self.client(token).request('/api/settings', payload={'action': 'titanx-status'})
-        if isinstance(state.get('component'), dict):
-            state['component']['local_install'] = False
-        return state
-
-    def titanx_labs(self, token=None):
-        return self.client(token).request('/api/settings', payload={'action': 'titanx-labs', 'use_saved': True})
-
-    def change_titanx_station(self, action, revision, token=None, **fields):
-        if not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision):
-            raise ClientError('Use the station revision returned by get_titanx_station')
-        client = self.client(token)
-        try:
-            return client.request('/api/settings', payload={'action': action, 'revision': revision, **fields})
-        except ClientError as error:
-            if error.status is not None and error.status < 500 and error.status != 408:
-                raise
-            raise ClientError('TitanX change could not be confirmed. Read get_titanx_station and inspect the '
-                              'requested change before submitting again.', code='titanx-change-unconfirmed') from error
-
-    def configure_titanx_station(self, revision, project=None, accept_dispatch=None,
-                                 broker=None, username=None, token=None):
-        changes = {name: value for name, value in (
-            ('project', project), ('accept_dispatch', accept_dispatch), ('broker', broker), ('username', username)
-        ) if value is not None}
-        if not changes:
-            raise ClientError('Supply at least one station setting to change')
-        return self.change_titanx_station('titanx-maintain', revision, token=token,
-                                          operation='connection', connection=changes)
-
     def probe_settings(self, device, connection_id, mode=None, command='', token=None):
         if not connection_id:
             raise ClientError('Use the current connection_id from list_devices')
@@ -2229,43 +2197,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     register_station_tools(server, adapter.station, Context, read_only, write, owner_call)
 
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_titanx_station(ctx: Context) -> dict[str, Any]:
-        """Read the TitanX setup state shown in Web, including the configuration revision, enrollment, board assignments and next available slot. Use local Web to install the component and enter credentials for first setup."""
-        return owner_call(ctx, adapter.titanx_station)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def list_titanx_labs(ctx: Context) -> dict[str, Any]:
-        """List the labs accessible with the workstation's saved TitanX connection. Never returns the platform token."""
-        return owner_call(ctx, adapter.titanx_labs)
-
-    @server.tool(annotations=write, structured_output=True)
-    def add_titanx_board(revision: str, node_id: str, lab_id: int, serial: str, project: str, slot: int,
-                         com: int, ctx: Context) -> dict[str, Any]:
-        """Save a confirmed board, slot and COM assignment to the current TitanX station revision. Use get_titanx_station to check the available board and slot first, then monitor registration. Busy stations reject changes."""
-        return owner_call(ctx, adapter.change_titanx_station, action='titanx-add-board', revision=revision,
-                          node_id=node_id, lab_id=lab_id, serial=serial, project=project, slot=slot, com=com)
-
-    @server.tool(annotations=write, structured_output=True)
-    def set_titanx_board_participation(revision: str, slot: int, serial: str, operation: Literal['pause', 'resume'],
-                                       ctx: Context) -> dict[str, Any]:
-        """Pause or resume the selected TitanX board on its original slot. Use the current station revision, slot and serial. Preserves the board assignment and its history."""
-        return owner_call(ctx, adapter.change_titanx_station, action='titanx-maintain', revision=revision,
-                          operation=operation, slot=slot, serial=serial)
-
-    @server.tool(annotations=write, structured_output=True)
-    def configure_titanx_station(revision: str, ctx: Context, project: str | None = None,
-                                 accept_dispatch: bool | None = None, broker: str | None = None,
-                                 username: str | None = None) -> dict[str, Any]:
-        """Save non-secret connection settings at the supplied TitanX revision. Omitted fields are preserved. Enter new tokens or passwords in the Web settings."""
-        return owner_call(ctx, adapter.configure_titanx_station, revision=revision, project=project,
-                          accept_dispatch=accept_dispatch, broker=broker, username=username)
-
-    @server.tool(annotations=write, structured_output=True)
-    def retry_titanx_registration(revision: str, ctx: Context) -> dict[str, Any]:
-        """Request the same registration reconciliation as Web. Permission-rejected registrations are checked against the original node or slot. Unconfirmed writes are resolved by readback."""
-        return owner_call(ctx, adapter.change_titanx_station, action='titanx-maintain',
-                          revision=revision, operation='retry')
+    register_titanx_tools(server, TitanXAccess(adapter.client), Context, read_only, write, owner_call)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_probe_settings(device: str, connection_id: str, ctx: Context) -> dict[str, Any]:

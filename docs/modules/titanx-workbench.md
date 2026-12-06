@@ -25,13 +25,13 @@
 
 ## 远程维护工位
 
-主访问 MCP 先用 `get_titanx_station` 读取工位、槽位、空闲检查所需的配置版本和待确认登记。添加、暂停或恢复板卡时，使用刚读到的版本、板号和槽位。操作提交后再次读取状态，区分已保存分配、执行器已应用和 TitanX 已登记。响应中断时也用原板号和槽位回查。 [MCP 工具](mcp.md#主访问工具)
+主访问 MCP 先用 `get_titanx_station` 查看候选板卡或现有配置。首次接入时，用 `list_titanx_labs` 核对平台账号能访问的实验室，再用 `initialize_titanx_station` 提交确认过的节点、槽位、起始 COM 和连接配置。已经接入的工位添加、暂停或恢复板卡时，使用刚读到的配置版本、板号和槽位。操作提交后再次读取状态，区分已保存分配、执行器已应用和 TitanX 已登记。响应中断时也用原板号和槽位回查。 [MCP 工具](mcp.md#主访问工具)
 
 ## 跟着一块板读代码
 
 设一台控制机的节点 ID 是 `bench-01`，第二块板的序列号是 `SAMPLE-BOARD-B`，起始 COM 是 1。按下面三个动作读代码，可以把界面里的同一块板一路追到测试结果。
 
-1. **在 DeckLab 添加板卡。** 网页提交序列号、项目和预览的槽位、COM。服务端回查本机板号、实验室已有记录和占用状态，保存分配。工位准备程序给这个序列号签发设备级授权，自动生成 `backend: decklab` 的 Edge 配置。Edge 从 DeckLab 查询这块板的在线状态和已核实的 USB 路径。仅串口可用时可经 UART 上传并执行脚本。ADB 命令需要可用的 ADB 连接。此时 `bench-01:2` 指向这块板，RemoteUART 地址是服务器 100、COM 2。从 `frontend/src/titanx-setup.ts` 的 `AddBoard` 提交回调开始，依次看 `decklab_core/titanx_setup.py` 的 `add_board` 和 `decklab_core/titanx_workbench.py` 的 `prepare`。
+1. **在 DeckLab 添加板卡。** 网页提交序列号、项目和预览的槽位、COM。服务端回查本机板号、实验室已有记录和占用状态，保存分配。工位准备程序给这个序列号签发设备级授权，自动生成 `backend: decklab` 的 Edge 配置。Edge 从 DeckLab 查询这块板的在线状态和已核实的 USB 路径。仅串口可用时可经 UART 上传并执行脚本。ADB 命令需要可用的 ADB 连接。此时 `bench-01:2` 指向这块板，RemoteUART 地址是服务器 100、COM 2。从 `frontend/src/browser-modules/titanx-setup/` 的 `AddBoard` 提交回调开始，依次看 `decklab_core/titanx_setup.py` 的 `add_board` 和 `decklab_core/titanx_workbench.py` 的 `prepare`。
 2. **在 TitanX 看到板卡。** 工位上的 Edge 连接 MQTT 消息服务器，上报节点、槽位和设备状态。每轮发现共用一份 ADB 设备列表，同一 USB 调试连接在本轮只读一次身份，每块板仍使用自己的授权。下发 ADB 命令时，重新读取板号、当前连接和 USB 绑定。与此同时，DeckLab 登记服务用平台令牌，通过 HTTPS 查询 TitanX 的待建档设备，对齐槽位、COM 和板号或 USB 接线，再调用 `/deviceBoard/add`。一个常见现象是能看到心跳，但建档返回 403。此时要查平台账号的新增板卡权限。在 `decklab_core/titanx_enroll.py` 的 `enroll` 中，从 `reports` 跟到 `create_once` 就能看到这些检查。
 3. **从 DeckLab 运行一个团队用例。** DeckLab 找到当前板的 TitanX 档案，通过 `/taskInfo/saveOrUpdate` 创建固定目标的计划，再调用 `/taskInfo/start`。TitanX 中心侧通过 device-manager 把作业操作发给 Edge。Edge 按槽位找到板号和设备授权，向 DeckLab 提交受管 SSH、ADB 或串口命令。DeckLab 保存板端输出和退出码，Edge 回传执行结果，DeckLab 再向 TitanX 查询每轮测试记录。在 `decklab_core/team_run.py` 读 `start` 和 `verified_records`，在 `decklab_core/adb_tasks.py` 读 `BoardCommand`。
 

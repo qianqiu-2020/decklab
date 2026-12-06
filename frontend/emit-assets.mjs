@@ -5,6 +5,7 @@ const frontendRoot = fileURLToPath(new URL('./', import.meta.url));
 const moduleDirectory = 'browser-modules/';
 const moduleEntries = new Map([
   ['boot-compare.js', 'boot-compare/index.ts'],
+  ['titanx-setup.js', 'titanx-setup/index.ts'],
 ]);
 
 // Keep related controllers on the asset paths supported by existing station Web servers.
@@ -39,7 +40,6 @@ const companionModules = new Map([
   ['diagnostics.js', ['diagnostics/report-model.js', 'diagnostics/report-view.js', 'diagnostics/station-report.js', 'diagnostics/probe-settings.js',
     'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
   ['settings.js', ['settings/client.js', 'settings/transfer.js']],
-  ['titanx-setup.js', ['titanx-setup/station.js']],
   ['share.js', ['share/agent-dialog.js']],
   ['control-slots.js', ['control-slots/model.js', 'control-slots/view.js']],
   ['tasks.js', ['tasks/recovery.js']],

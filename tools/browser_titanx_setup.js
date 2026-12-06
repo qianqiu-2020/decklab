@@ -59,14 +59,14 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
         case 'titanx-status':
           if (fixture.holdStatus) {
             fixture.holdStatus = false;
-            return new Promise(resolve => fixture.pending.push({kind:'status',resolve}));
+            return new Promise(resolve => fixture.pending.push({kind:'status',resolve,signal:options.signal}));
           }
           if (fixture.phase === 'unauthorized') return reply({error:'只有主访问凭证可以管理系统配置'},403);
           if (fixture.phase.endsWith('-component')) return reply({component:{version:${JSON.stringify(version)},local_install:fixture.phase === 'local-component'}});
           if (fixture.phase === 'unconfigured') return reply({configured:false,node_id:station.node_id,boards:candidates});
           return reply(station);
         case 'titanx-labs':
-          if (body.api_token === 'fixture-old') return new Promise(resolve => fixture.pending.push({kind:'labs',resolve}));
+          if (body.api_token === 'fixture-old') return new Promise(resolve => fixture.pending.push({kind:'labs',resolve,signal:options.signal}));
           return reply({labs:[{id:12,name:'Fixture lab'}]});
         case 'titanx-initialize':
           fixture.phase = 'configured';
@@ -131,6 +131,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
     await click('#titanx-labs');
     await until(() => evaluate(`titanxSetupFixture.pending.some(request => request.kind === 'labs')`), 'delay the first laboratory list');
     await fill(input('api_token'), 'fixture-new');
+    assert.equal(await evaluate('titanxSetupFixture.pending[0].signal.aborted'), true);
     await click('#titanx-labs');
     await until(() => evaluate(`document.querySelector('${input('lab_id')}').value === '12'`), 'use the latest token’s laboratory');
     await evaluate(`titanxSetupFixture.pending.shift().resolve(Response.json({labs:[{id:99,name:'Outdated lab'}]}));`);
@@ -203,6 +204,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
     await openFromSettings();
     await until(() => evaluate(`titanxSetupFixture.pending.some(request => request.kind === 'status')`), 'delay the former dialog’s state read');
     await click('#titanx-close');
+    await until(() => evaluate('titanxSetupFixture.pending[0].signal.aborted'), 'closing cancels the previous state request');
     await evaluate(`titanxSetupFixture.phase = 'unauthorized'`);
     await openFromSettings();
     await waitText(message,'只有主访问凭证可以管理系统配置','unauthorized status hides setup and install controls');
