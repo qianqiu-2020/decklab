@@ -742,10 +742,15 @@ class DesktopSessions:
                 return response(202, self.input(device, payload, actor, client_id, reserved=route == 'reserved-input'))
             elif route == 'close':
                 session = self.get(device, payload.get('sid'), actor, client_id)
-                if actor == 'web' and (session['actor'] != actor or session['client_id'] != client_id) \
-                        and payload.get('takeover') is not True:
+                expected = payload.get('connection_id')
+                if expected and device.connection_id != expected:
+                    raise TaskError('板卡接线已变化，请重新核对原桌面会话', 409)
+                other_controller = actor == 'web' and (session['actor'] != actor or session['client_id'] != client_id)
+                if other_controller and payload.get('takeover') is not True:
                     raise TaskError('其他页面或 Agent 的桌面连接需要人工明确断开', 403)
                 self.close_session(session)
+                if other_controller:
+                    self.setup.log_activity(session['serial'], actor, 'desktop-disconnect-previous', session['id'])
                 result = {'ok': True}
             else:
                 raise TaskError('unknown desktop route', 404)

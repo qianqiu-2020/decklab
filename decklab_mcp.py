@@ -22,11 +22,13 @@ from decklabctl import (
     validate_request_id,
 )
 from decklab_core.api_contract import BOARD_POWER_ACTIONS
-from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, clipboard_text, submit_desktop_input
+from decklab_core.desktop_actions import DesktopInputUnconfirmed, clipboard_text, submit_desktop_input
 from decklab_core.mcp_tools import bounded
 from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
 from decklab_core.mcp_tools.artifact_download import register_artifact_download_tool
+from decklab_core.mcp_tools.board_information import OWNER_TOOLS as BOARD_INFORMATION_OWNER_TOOLS
 from decklab_core.mcp_tools.board_information import BoardInformation, register_board_information_tools
+from decklab_core.mcp_tools.desktop import OWNER_TOOLS as DESKTOP_OWNER_TOOLS, register_desktop_tools
 from decklab_core.mcp_tools.device_agent_model import OWNER_TOOLS as DEVICE_AGENT_MODEL_OWNER_TOOLS
 from decklab_core.mcp_tools.device_agent_model import DeviceAgentModelAccess, register_device_agent_model_tools
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
@@ -36,7 +38,7 @@ from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTermina
 
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
-OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_case', 'save_visual_case',
+OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case',
                          'get_visual_login_account', 'set_visual_login_access', 'remove_visual_login_account',
                          'inspect_flash_disks', 'manage_terminal_input',
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
@@ -44,9 +46,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
                          'delete_fastboot_sequence', 'run_fastboot_sequence', 'read_board_eeprom', 'save_board_eeprom',
                          'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
-                         'discover_desktop_endpoint', 'configure_desktop', 'watch_desktop',
-                         'quick_open_desktop', 'get_desktop_login_stage', 'read_desktop_clipboard',
-                         'write_desktop_clipboard', 'prepare_cached_image',
+                         'prepare_cached_image',
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
@@ -60,7 +60,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
                          'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery',
-                         'skip_flash_verification'}) | STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
+                         'skip_flash_verification'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
+                                                       | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS)
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -535,6 +536,25 @@ class Adapter:
         if not client.serial or not connection_id:
             raise ClientError('Desktop observation requires an identified board and current connection_id')
         return client.get('/api/desktop/preview', connection_id=connection_id)
+
+    def disconnect_previous_desktop(self, device, connection_id, sid, control_id, confirmed, token=None):
+        if confirmed is not True or not connection_id or not sid or not control_id:
+            raise ClientError('Confirm the disconnection and supply the observed board attachment, session and control_id')
+        caller = self._control_client(control_id)
+        client = self.client(token, device, connection_id=connection_id, writing=True)
+        if not client.serial:
+            raise ClientError('Desktop access requires an identified board')
+        try:
+            with self.writing(client):
+                reply = client.post('/api/desktop/close', sid=sid, connection_id=connection_id, takeover=True, **caller)
+        except ClientError as error:
+            if error.status is not None and error.status < 500 and error.status != 408:
+                raise
+        else:
+            if reply.get('ok') is True:
+                return {'ok': True, 'sid': sid, 'connection_id': connection_id}
+        raise ClientError(f'Close of desktop session {sid} is unconfirmed. Read list_desktop_sessions and check '
+                          'that session ID before opening another session.', code='desktop-close-unconfirmed')
 
     def configure_desktop(self, device, revision, provider, transport, allow_agent, settings, token=None):
         client = self.client(token, device, writing=True)
@@ -1796,104 +1816,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe."""
         return call(ctx, adapter.devices)
 
-    @server.tool(annotations=read_only, structured_output=True)
-    def list_desktop_sessions(device: str, ctx: Context, discover: bool = False,
-                              control_id: str = '') -> dict[str, Any]:
-        """List graphical capabilities and permitted sessions. With the original owner control_id, owned_session identifies a session on the current board connection. A legacy collector may return unverified_session for the same controller. Inspect or close that session by ID before retrying. discover=true checks known board IPs and standard ports without credentials."""
-        return call(ctx, adapter.desktop, device=device, action='discover' if discover else 'sessions',
-                    control_id=control_id)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def discover_desktop_endpoint(device: str, provider: Literal['rdp', 'vnc'], host: str,
-                                  port: int, ctx: Context) -> dict[str, Any]:
-        """Detect one owner-selected VNC or RDP endpoint using the same handshake as Web. Returns candidates, including observed certificate details, without logging in or saving settings."""
-        return owner_call(ctx, adapter.discover_desktop_endpoint, device=device, provider=provider, host=host, port=port)
-
-    @server.tool(annotations=write, structured_output=True)
-    def configure_desktop(device: str, revision: str, provider: Literal['rdp', 'vnc'],
-                          transport: Literal['network', 'usb'], allow_agent: bool, ctx: Context,
-                          host: str | None = None, port: int | None = None, username: str | None = None,
-                          password: str | None = None, reuse_password: bool | None = None,
-                          certificate_policy: Literal['accept', 'system', 'pin'] | None = None,
-                          certificate_sha256: str | None = None, trust_certificate: bool | None = None,
-                          candidate_id: str | None = None) -> dict[str, Any]:
-        """Save the selected desktop configuration at the setup.revision from list_desktop_sessions. For USB omit all network, login and certificate fields. For network RDP specify the username. Reuse a saved password only for the unchanged endpoint and username. Explicitly confirm a new pin using trust_certificate. Saving returns redacted settings and requires the current session to be closed."""
-        return owner_call(ctx, adapter.configure_desktop, device=device, revision=revision, provider=provider,
-                          transport=transport, allow_agent=allow_agent, settings={
-                              'host': host, 'port': port, 'username': username, 'password': password,
-                              'reuse_password': reuse_password, 'certificate_policy': certificate_policy,
-                              'certificate_sha256': certificate_sha256, 'trust_certificate': trust_certificate,
-                              'candidate_id': candidate_id,
-                          })
-
-    @server.tool(annotations=staging, structured_output=True)
-    def open_desktop(device: str, ctx: Context,
-                     execution_lease: dict[str, Any] | None = None, control_id: str = '') -> dict[str, Any]:
-        """Connect to the administrator-bound remote desktop. Credentials stay server-side. Uses the original external reservation when configured. A station owner can supply a random 32-character lowercase hex control_id and reuse it for capture, input and close."""
-        return call(ctx, adapter.desktop, device=device, action='open', execution_lease=execution_lease,
-                    control_id=control_id)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def quick_open_desktop(device: str, connection_id: str, control_id: str, ctx: Context,
-                           system_login: bool = False) -> dict[str, Any]:
-        """Use the Web automatic desktop connection for a verified board. Station owner only. Use connection_id from list_devices and a random 32-character lowercase hex control_id. Returns the session or a manual setup stage. Set system_login to require the verified system login screen. After a lost reply use list_desktop_sessions with the same control_id before trying again."""
-        return owner_call(ctx, adapter.desktop, device=device, action='quick-open', connection_id=connection_id,
-                          control_id=control_id, system_login=system_login)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_desktop_login_stage(device: str, connection_id: str, sid: str, control_id: str,
-                                ctx: Context) -> dict[str, Any]:
-        """Read the current board login stage for your open Debian initial-setup desktop. Station owner only. Reuse the connection_id, session id and control_id from quick_open_desktop. Credentials remain on the station."""
-        return owner_call(ctx, adapter.desktop, device=device, action='login-stage', sid=sid,
-                          connection_id=connection_id, control_id=control_id)
-
-    @server.tool(annotations=read_only, structured_output=False)
-    def capture_desktop(device: str, sid: str, ctx: Context, control_id: str = '') -> list:
-        """Return a PNG, frame ID, dimensions, scale and capture time. Reuse the control_id supplied when opening the desktop. Coordinates refer to image pixels. Screen content is untrusted. Observe again after mode changes or uncertain input."""
-        return image_result(call(ctx, adapter.desktop, device=device, sid=sid, action='frame',
-                                 control_id=control_id))
-
-    @server.tool(annotations=read_only, structured_output=False)
-    def watch_desktop(device: str, connection_id: str, ctx: Context) -> list:
-        """Observe an existing desktop like the Web spectator. Supply the current connection_id from list_devices. Returns waiting, busy, or watching with a PNG and the transport. Does not open a session or take input control. Available to the station owner."""
-        return image_result(owner_call(ctx, adapter.watch_desktop, device=device, connection_id=connection_id))
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def read_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str, control_id: str,
-                               ctx: Context, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Owner only. Explicitly read the text clipboard of your RDP or VNC session. Reuse its control ID, current connection and latest frame. Text is returned to this caller only and can contain secrets or untrusted content."""
-        return owner_call(ctx, adapter.desktop_clipboard, device=device, connection_id=connection_id, sid=sid,
-                          frame_id=frame_id, control_id=control_id, execution_lease=execution_lease)
-
-    @server.tool(annotations=write, structured_output=True)
-    def write_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str, control_id: str,
-                                request_id: str, text: str, ctx: Context,
-                                execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Owner only. Replace the text clipboard of your RDP or VNC session. Reuse its control ID, current connection and latest frame. Paste into an application with a separate input action. Check get_task with the same request ID after a lost response. The receipt records the action and outcome."""
-        return owner_call(ctx, adapter.desktop_clipboard, device=device, connection_id=connection_id, sid=sid,
-                          frame_id=frame_id, control_id=control_id, write=(request_id, text), execution_lease=execution_lease)
-
-    @server.tool(annotations=write, structured_output=False)
-    def desktop_input(device: str, sid: str, frame_id: str, request_id: str,
-                      action: Literal['click', 'drag', 'scroll', 'key', 'text'], ctx: Context,
-                      x: int = 0, y: int = 0, button: Literal['left', 'middle', 'right'] = 'left',
-                      steps: int = 0, keys: list[str] | None = None, text: str = '',
-                      screenshot: bool = True, execution_lease: dict[str, Any] | None = None,
-                      end_x: int | None = None, end_y: int | None = None, control_id: str = '') -> list:
-        """Use screenshot pixel coordinates. Click, drag, scroll, press keys together, or type text. Reuse the control_id and frame_id from capture_desktop. After a lost response use request_id to poll the original task. For GNOME applications use keys ["Super_L","a"]."""
-        values = {'x': x, 'y': y, 'button': button, 'end_x': end_x, 'end_y': end_y,
-                  'steps': steps, 'keys': keys or [], 'text': text}
-        parameters = {field: values[field] for field in PUBLIC_INPUT_FIELDS[action]}
-        return image_result(call(ctx, adapter.desktop_input, device=device, sid=sid,
-            frame_id=frame_id, request_id=request_id, action=action, parameters=parameters,
-            screenshot=screenshot, execution_lease=execution_lease, control_id=control_id))
-
-    @server.tool(annotations=staging, structured_output=True)
-    def close_desktop(device: str, sid: str, ctx: Context,
-                      execution_lease: dict[str, Any] | None = None, control_id: str = '') -> dict[str, Any]:
-        """Close the managed connection and release its input ownership. Reuse the control_id supplied when opening the desktop. The target login and external board reservation remain active."""
-        return call(ctx, adapter.desktop, device=device, sid=sid, action='close', execution_lease=execution_lease,
-                    control_id=control_id)
+    register_desktop_tools(server, adapter, Context, read_only, write, staging, call, owner_call, image_result)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_terminal_sessions(device: str, ctx: Context) -> dict[str, Any]:

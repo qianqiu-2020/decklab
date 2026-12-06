@@ -85,7 +85,7 @@ function fixture(configuration = {}) {
     }
     inputs() { return this.sent.filter(x => x.type === 'input'); }
   }
-  let view = {key: 'board-a', serial: 'SERIAL-A'}, reads = 0, writes = 0, copied = '';
+  let view = {key: 'board-a', serial: 'SERIAL-A', connectionId:configuration.connectionId}, reads = 0, writes = 0, copied = '';
   let configured = !configuration.setup || !!configuration.saved, connection = configuration.saved || {};
   const fetch = async (url, options) => {
     const body = options && options.body && JSON.parse(options.body); calls.push({url, body});
@@ -93,7 +93,7 @@ function fixture(configuration = {}) {
       await configuration.readSettings(options.signal);
     const serial = body && body.serial || new URL(url, 'http://decklab.test').searchParams.get('serial');
     let data = {ok: true};
-    if (url.startsWith('/api/desktop/sessions')) data = {supported: configured, sessions: [],
+    if (url.startsWith('/api/desktop/sessions')) data = {supported: configured, sessions: configuration.previous ? [configuration.previous] : [],
       ...(configuration.setup ? {setup:{revision:'revision-1',quick_connect:!!configuration.quick,connection,hosts:['10.0.0.2'],suggested_user:'user'}} : {})};
     else if (url === '/api/desktop/discover') data = configuration.discovery ? await configuration.discovery() : {candidates:[
       {id:'rdp-service',provider:'rdp',host:'10.0.0.2',port:3389,certificate_sha256:'a'.repeat(64)},
@@ -104,6 +104,10 @@ function fixture(configuration = {}) {
     }
     else if (url === '/api/desktop/close' && configuration.closeFailure)
       return {ok:false,status:configuration.closeFailure,json:async()=>({error:'desktop session not found'})};
+    else if (url === '/api/desktop/close' && body.takeover && configuration.closePrevious) {
+      data = await configuration.closePrevious();
+      if (data.ok) configuration.previous = null;
+    }
     else if (url === '/api/desktop/login-stage') {
       data = {login_stage:configuration.readStage ? await configuration.readStage(options.signal) : configuration.liveStage || 'initial'};
     }
@@ -116,6 +120,7 @@ function fixture(configuration = {}) {
     }
     else if (url === '/api/desktop/quick-open') data = {session:{id:'session-'+serial, serial, login_stage:configuration.stage || 'initial'}};
     else if (url === '/api/desktop/open') {
+      if (configuration.previous) return {ok:false,status:409,json:async()=>({error:'another client owns the desktop'})};
       if (configuration.connectionFailure && connection.certificate_policy !== 'accept') return {ok:false,status:502,json:async()=>configuration.connectionFailure};
       data = {session: {id: 'session-' + serial, serial}};
     }
@@ -575,5 +580,21 @@ function fixture(configuration = {}) {
   failedClose.$('desktop-connection').fire('submit');await tick();await tick();
   assert.equal(failedClose.calls.filter(x=>x.url==='/api/desktop/configure').length,0,'save waits for a confirmed close');
   failedClose.desktop.close();
+  for (const outcome of ['closed', 'unconfirmed', 'switched']) {
+    let finish;
+    const previous = fixture({connectionId:'link-a', previous:{id:'original-session'},
+      closePrevious:() => new Promise(resolve => { finish = resolve; })});
+    previous.desktop.refresh({key:'board-a', serial:'SERIAL-A', connectionId:'link-a'});
+    previous.$('b-desktop').fire('click'); await tick(); await tick();
+    assert.equal(previous.$('desktop-replace').hidden, false);
+    previous.$('desktop-replace').fire('click'); previous.$('desktop-replace').fire('click'); await tick();
+    const closes = previous.calls.filter(call => call.url === '/api/desktop/close');
+    assert.deepEqual(closes.map(({body}) => body), [{key:'board-a', serial:'SERIAL-A',
+      client_id:previous.window.DeckLabUI.clientId, sid:'original-session', takeover:true, connection_id:'link-a'}]);
+    if (outcome === 'switched') previous.switchBoard();
+    finish({ok:outcome !== 'unconfirmed'}); await tick(); await tick();
+    assert.equal(previous.calls.filter(call => call.url === '/api/desktop/open').length, outcome === 'closed' ? 2 : 1);
+    previous.desktop.close();
+  }
   console.log('Desktop UI: native incremental stream, noVNC rendering/input, ordered drag/keys, release, clipboard, fullscreen and stale isolation passed');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => { for (const close of cleanup) close(); });

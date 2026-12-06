@@ -63,7 +63,8 @@ window.fetch = async (url, options) => {
   }
   if (url === '/api/components/desktop/install') return {ok:true,json:async()=>({state:'installed'})};
   const setup = () => ({revision:'fixture-revision',connection:fixture.connection,quick_connect:fixture.quick,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
-  let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured, sessions: [],setup:setup()} :
+  let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured,
+    sessions:fixture.previousSession ? [fixture.previousSession] : [], setup:setup()} :
     desktopOpen ? {session: {id:fixture.sessionId, serial:fixture.board.serial}} : {ok: true};
   if (url.startsWith('/api/desktop/sessions?') && fixture.holdSettings) {
     await new Promise(finish => (fixture.settingsReads ||= []).push({url, finish, signal:options.signal}));
@@ -330,10 +331,24 @@ let chrome, ws;
     await delay(100);
     assert.equal(await evaluate("fixture.posts.filter(post => post.url === '/api/desktop/configure').length"), 0,
       'stale release cannot write settings for the latest attachment');
+    await evaluate(`fixture.holdClose=true; fixture.closes=[];
+      fixture.previousSession={id:'fixture-previous-session'}; fixture.openError='desktop-busy';
+      $('b-desktop').click();`);
+    await until(`!$('desktop-replace').hidden`, 'earlier desktop session can be replaced');
+    await evaluate(`window.confirm=()=>true; $('desktop-replace').click(); $('desktop-replace').click();`);
+    await until('fixture.closes.length === 1', 'only one confirmed close of the previous session');
+    assert.deepEqual(await evaluate(`fixture.posts.filter(post => post.url === '/api/desktop/close').at(-1).body`),
+      {key:'fixture',serial:'FIXTURE-SN',client_id:'fixture-page',sid:'fixture-previous-session',
+        takeover:true,connection_id:'fixture-new-link'});
+    const opens = await evaluate(`fixture.posts.filter(post => post.url === '/api/desktop/quick-open').length`);
+    await evaluate('fixture.openError=null; fixture.previousSession=null; fixture.closes[0]();');
+    await until(`fixture.posts.filter(post => post.url === '/api/desktop/quick-open').length === ${opens + 1}`,
+      'desktop reopens only after the original close is confirmed');
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, oneCapabilityRead:true,
       preservesSessionScope:true, cancelledSettingsIgnored:true, oneQuickOpen:true, reopenedDiscovery:true,
-      staleDiscoveryIgnored:true, duplicateSaveBlocked:true, staleReleaseCannotConfigure:true}));
+      staleDiscoveryIgnored:true, duplicateSaveBlocked:true, staleReleaseCannotConfigure:true,
+      previousSessionClosedBeforeOpen:true}));
     return;
   }
   if (process.argv.includes('--input-only')) {

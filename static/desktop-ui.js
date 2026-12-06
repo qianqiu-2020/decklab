@@ -993,6 +993,18 @@ var DeckLabDesktopConnection;
             return '/api/desktop/sessions?' + new URLSearchParams({ key, serial, sid: options.sessionId(), client_id });
         };
         const syncBusy = () => editor.busy(isOpening(), !!discovering, !!saving);
+        async function closeSession(view, sid, mode = 'owned') {
+            const confirmation = mode === 'previous' ? { takeover: true, connection_id: view.connectionId } : {};
+            try {
+                const result = await request('/api/desktop/close', { ...scope(view), sid, ...confirmation });
+                if (result.ok !== true)
+                    throw new Error('未确认原桌面会话已断开，请重新读取连接状态。');
+            }
+            catch (error) {
+                if (mode === 'previous' || failure(error).status !== 404)
+                    throw error;
+            }
+        }
         function load(data) {
             availability = data;
             if (data.setup)
@@ -1111,13 +1123,7 @@ var DeckLabDesktopConnection;
             editor.message('正在保存连接设置…');
             try {
                 if (closing) {
-                    try {
-                        await request('/api/desktop/close', { ...scope(view), sid: closing });
-                    }
-                    catch (caught) {
-                        if (failure(caught).status !== 404)
-                            throw caught;
-                    }
+                    await closeSession(view, closing);
                     if (!active())
                         return;
                     options.sessionClosed(closing);
@@ -1190,7 +1196,7 @@ var DeckLabDesktopConnection;
             }
         }
         return { openSettings, openRoute, openSession, read, show, discover, save, dismiss, reset,
-            cancelRead, hideForm, closeOperations, isOpening, setup,
+            cancelRead, hideForm, closeOperations, closeSession, isOpening, setup,
             invalidate: () => { availability = null; },
             reconnectWithoutPin() {
                 const saved = setup();

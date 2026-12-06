@@ -27,7 +27,8 @@ const deckLabDesktop = (function (browser) {
     const { createSurface, integer } = global.DeckLabDesktopSurface;
     function create(options) {
         const $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
-        let selected = '', version = 0, target = null, sid = '', visible = false, previousSession = null;
+        let selected = '', version = 0, target = null, sid = '', visible = false;
+        let previousSession = null, replacing = null;
         let socket = null, surface = null, ready = false, viewOnly = false, inputAllowed = false;
         let frame = null;
         let queue = [], inflight = null, sequence = 0;
@@ -772,9 +773,7 @@ const deckLabDesktop = (function (browser) {
             const ctx = target, generation = version, closing = sid;
             reconnecting = true;
             detach();
-            client.request('/api/desktop/close', { key: ctx.key, serial: ctx.serial, sid: closing, client_id: options.clientId || '' })
-                .catch(function (error) { if (failure(error).status !== 404)
-                throw error; })
+            configuration.closeSession(ctx, closing)
                 .then(function () {
                 if (!current(ctx, generation) || sid !== closing)
                     return;
@@ -835,31 +834,28 @@ const deckLabDesktop = (function (browser) {
                 overlay('桌面连接已断开');
                 status('点击“重新连接画面”可重新连接');
             }
-            client.request('/api/desktop/close', { key: ctx.key, serial: ctx.serial, sid: closing, client_id: options.clientId || '' }).then(closed, function (error) {
-                // The server already dropped a session whose remote desktop ended; keeping its id would block reconnects and settings.
-                if (failure(error).status === 404) {
-                    closed();
-                    return;
-                }
+            configuration.closeSession(ctx, closing).then(closed, function (error) {
                 if (current(ctx, generation))
                     stop(failure(error).message);
             });
         }
         function replaceSession() {
-            if (!target || !previousSession)
+            if (!target || !previousSession || replacing === previousSession)
                 return;
             const ctx = target, previous = previousSession, generation = version;
             if (!global.confirm(translate('断开此设备的原桌面连接并重新连接？') + '\n' + ctx.serial))
                 return;
-            client.request('/api/desktop/close', { key: ctx.key, serial: ctx.serial, sid: previous.id,
-                takeover: true, client_id: options.clientId || '' }).then(function () {
+            replacing = previous;
+            configuration.closeSession(ctx, previous.id, 'previous').then(function () {
                 if (!current(ctx, generation))
                     return;
                 sid = '';
                 hidePanel();
                 open();
             }).catch(function (error) { if (current(ctx, generation))
-                status(failure(error).message); });
+                status(failure(error).message); })
+                .finally(function () { if (replacing === previous)
+                replacing = null; });
         }
         function toggleFullscreen() {
             const panel = $('desktop-panel'), document = global.document;

@@ -1,9 +1,13 @@
 """Web device information and USB diagnostics exposed to remote callers."""
 from typing import Any, Literal
 
-from decklabctl import ClientError
+from decklabctl import ClientError, SubmissionUnconfirmed
+from decklab_core.storage import IdentityError, validate_conflict_reason
+from decklab_core.tasks import TASK_ID
 
 from . import bounded
+
+OWNER_TOOLS = frozenset({'get_usb_diagnostics', 'confirm_device_archive_association'})
 
 
 class BoardInformation:
@@ -50,6 +54,35 @@ class BoardInformation:
         route = '/api/usb-topology' if view == 'topology' else '/api/usb-throughput'
         return self.client(token).request(route)
 
+    def confirm_archive_association(self, device, connection_id, task_id, serial, request_id, confirmed, reason,
+                                    token=None):
+        if confirmed is not True or not connection_id or not serial or not TASK_ID.fullmatch(task_id):
+            raise ClientError('Confirm the archive identity and supply the original identify task and connection')
+        try:
+            reason = validate_conflict_reason(reason)
+        except IdentityError as error:
+            raise ClientError(str(error)) from error
+        client = self.client(token, device, connection_id=connection_id, writing=True)
+        if client.serial:
+            raise ClientError('Archive association requires a pending serial connection')
+        task = client.get('/api/task', id=task_id)['task']
+        result = task.get('result') or {}
+        offer = result.get('identity_confirmation') or {}
+        if (task.get('id') != task_id or task.get('kind') != 'identify' or task.get('actor') != 'web'
+                or task.get('state') != 'failed' or result.get('code') != 'identity-confirmation-required'
+                or offer.get('connection_id') != connection_id or offer.get('serial') != serial or not offer.get('nonce')):
+            raise ClientError('The original identify task does not offer this archive on this connection',
+                              status=409, code='stale-identity-offer')
+        submitted = client.submit_task('identify', request_id, connection_id=connection_id,
+                                       association={'nonce': offer['nonce'], 'serial': serial, 'reason': reason})
+        receipt = submitted['task']
+        targets = receipt.get('targets')
+        if (receipt.get('kind') != 'identify' or receipt.get('actor') != 'web' or not isinstance(targets, list)
+                or len(targets) != 1 or not isinstance(targets[0], dict) or targets[0].get('connection_id') != connection_id):
+            raise SubmissionUnconfirmed(request_id, 'the returned task does not match the reviewed attachment',
+                                        receipt.get('id'))
+        return submitted
+
 
 def register_board_information_tools(server, access, Context, read_only, write, call, owner_call):
     @server.tool(annotations=read_only, structured_output=True)
@@ -77,3 +110,10 @@ def register_board_information_tools(server, access, Context, read_only, write, 
     def get_usb_diagnostics(view: Literal['topology', 'throughput'], ctx: Context) -> dict[str, Any]:
         """Owner only. Read the collector's physical wiring and USB buses, or sample one second of USB traffic. Join rates by path and enumeration instance. Topology may verify already available ADB bindings."""
         return owner_call(ctx, access.usb_diagnostics, view=view)
+
+    @server.tool(annotations=write, structured_output=True)
+    def confirm_device_archive_association(device: str, connection_id: str, task_id: str, serial: str,
+                                           request_id: str, confirmed: bool, reason: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. After a human verifies that the physical board owns the historical archive and duplicate boards have distinct serials, confirm the association offered by a failed identify task. Pass the pending device key and original connection, that task's ID, the reviewed archive serial, and the operator's reason. Supply a new request_id, then use get_task with that ID for the result. The collector rechecks the serial and any live conflict before associating logs."""
+        return owner_call(ctx, access.confirm_archive_association, device=device, connection_id=connection_id,
+                          task_id=task_id, serial=serial, request_id=request_id, confirmed=confirmed, reason=reason)

@@ -301,6 +301,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | --- | --- |
 | `set_log_alias` | 给日志文件或单次启动设置或清除别名 |
 | `manage_terminal_input` | 接管终端输入、交还给原操作者或释放，使用网页的同一份控制记录 |
+| `disconnect_previous_desktop` | 操作者确认后，按 `list_desktop_sessions` 返回的会话编号断开原桌面连接，使用 `list_devices` 返回的当前板卡连接和自己的 `control_id`。确认断开后，用同一个 `control_id` 打开桌面。回执丢失时先回查原会话 |
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。响应丢失时按原任务编号查找确认记录 |
 | `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次或已登记板卡确认刷机、内存启动或板卡用例已停止。保存操作者的依据，保留原写入与执行结果。掉线后按原任务查询 |
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
@@ -309,6 +310,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
 | `get_station_diagnostics` | 查看网页版本、后端通路和监听状态，以及脱敏后的采集时长、日志状态、磁盘占用和设备在线情况。工位局部失联时，`read_errors` 提供失败的部分及 HTTP 状态，仍可读取其余状态 |
 | `rename_device` | 修改设备或待识别串口的显示名称。使用设备列表中的连接编号，保留日志历史 |
+| `confirm_device_archive_association` | 先用 `get_task` 查看失败的识别任务给出的归档建议。操作者核实实物、原归档和重复板后，提供原任务编号、待识别连接、归档板号和核实原因。采集器重新读取板载编号，保存结果到新的识别任务 |
 | `prepare_device_replacement` | 操作者确认目标后解除原板的串口、刷机 USB 和控制槽位绑定，保留原板的历史 |
 | `reconnect_serial` | 在支持后台重连任务的 Linux 工位，对指定连接申请 USB 软重连。用 `get_task` 和原请求编号查询回执 |
 | `get_device_preferences` / `change_device_preferences` | 查询、预览和保存板卡标签及端口探测偏好。使用同一份包含连接状态的版本号，适合提交少量变更 |

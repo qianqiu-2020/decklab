@@ -1260,6 +1260,46 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
 
+    def test_mcp_confirms_the_archive_offer_from_a_web_identify_task(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device, token = fixture.device, fixture.owner_token
+            connection, serial = device.connection_id, 'ARCHIVE-FIXTURE'
+            offer = {'nonce': 'one-use-fixture', 'serial': serial, 'connection_id': connection}
+            fixture.probe.side_effect = [
+                {'ok': False, 'error': 'archive needs review', 'code': 'identity-confirmation-required',
+                 'identity_confirmation': offer}, {'ok': True, 'serial': serial, 'identified': True},
+            ]
+            code, started = api_request(fixture.url, '/api/task-start', token, payload={
+                'key': device.key, 'connection_id': connection, 'kind': 'identify', 'request_id': 'web-identify-fixture'})
+            self.assertEqual(code, 202, started)
+            original = started['task']['id']
+
+            def result(name, args, credential=token):
+                return rpc(credential, 'tools/call', {'name': name, 'arguments': args})
+
+            def wait_for_task(**subject):
+                for _ in range(80):
+                    task = result('get_task', subject)['result']['structuredContent']['task']
+                    if task['state'] not in ('running', 'queued'):
+                        return task
+                    time.sleep(.025)
+                self.fail('Identify task did not settle')
+
+            self.assertEqual(wait_for_task(task_id=original)['result']['identity_confirmation'], offer)
+            args = {'device': device.key, 'connection_id': connection, 'task_id': original, 'serial': serial,
+                    'request_id': 'confirm-archive-fixture', 'confirmed': True, 'reason': 'Operator checked the board label'}
+            name = 'confirm_device_archive_association'
+            self.assertIn('error', result(name, args, fixture.token))
+            for ignored in ({'confirmed': False}, {'serial': 'ANOTHER-ARCHIVE'}, {'connection_id': 'different-uart'}):
+                self.assertTrue(result(name, dict(args, **ignored))['result']['isError'])
+            fixture.probe.assert_called_once()
+            confirmed = result(name, args)['result']['structuredContent']['task']
+            self.assertNotEqual(confirmed['id'], original)
+            self.assertEqual(wait_for_task(request_id=args['request_id'])['result']['serial'], serial)
+            self.assertEqual(fixture.probe.call_args.kwargs['association'], {
+                'nonce': offer['nonce'], 'serial': serial, 'reason': args['reason']})
+            self.assertEqual(fixture.probe.call_count, 2)
+
     def test_titanx_tools_share_web_assignments_revision_and_saved_credentials(self):
         from decklab_core import titanx_setup as setup, updates
         from decklab_core.web_settings import WebSettings
@@ -2790,6 +2830,70 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(success('quick_open_desktop', identity)['manual'])
                 denied('quick_open_desktop', {**identity, 'system_login': True})
                 quick.assert_called_with(device, None, actor='web', system_login=True)
+
+    def test_mcp_can_disconnect_the_exact_web_desktop_after_confirmation(self):
+        from decklabctl import Client, ClientError
+        from test_desktop import setup
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def station():
+            with automatic_flashing([('GRAPHICS-SN', 'graphics')]) as fixture:
+                setup(fixture)
+                fixture.device = fixture.manager.resolve('graphics')
+                fixture.device.present = True
+                fixture.device.board.attach(fixture.device)
+                yield fixture
+
+        with self.https_owner_gateway(station()) as (fixture, _, rpc, _):
+            device = fixture.device
+            desktop = fixture.manager.desktop
+            browser = {'key': device.key, 'serial': device.serial, 'client_id': 'browser-fixture'}
+            status, opened = api_request(fixture.url, '/api/desktop/open', fixture.token, payload=browser)
+            self.assertEqual(status, 200, opened)
+            sid = opened['session']['id']
+            args = {'device': device.key, 'connection_id': device.connection_id, 'sid': sid,
+                    'control_id': 'c' * 32, 'confirmed': True}
+            grant, _ = fixture.grants.issue('device', serial=device.serial)
+            name = 'disconnect_previous_desktop'
+
+            def call(token=fixture.token, **changes):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': dict(args, **changes)})
+
+            tools = rpc(grant, 'tools/list', {})['result']['tools']
+            self.assertNotIn(name, {entry['name'] for entry in tools})
+            self.assertIn('error', call(grant))
+            for extra in ({'confirmed': False}, {'connection_id': 'replacement'}, {'sid': 'desktop-different'}):
+                self.assertTrue(call(**extra)['result']['isError'])
+                self.assertIn(sid, desktop.sessions)
+
+            original_request = Client.request
+
+            def drop_reply(client, path, payload=None, **kwargs):
+                reply = original_request(client, path, payload=payload, **kwargs)
+                if path == '/api/desktop/close' and payload and payload.get('takeover'):
+                    raise ClientError('fixture dropped desktop acknowledgement')
+                return reply
+
+            with mock.patch.object(Client, 'request', drop_reply):
+                unknown = call()['result']
+            self.assertTrue(unknown['isError'], unknown)
+            self.assertIn('desktop-close-unconfirmed', unknown['content'][0]['text'])
+            self.assertIn(sid, unknown['content'][0]['text'])
+            self.assertNotIn(sid, desktop.sessions)
+
+            status, opened = api_request(fixture.url, '/api/desktop/open', fixture.token, payload=browser)
+            self.assertEqual(status, 200, opened)
+            current_sid = opened['session']['id']
+            self.assertTrue(call()['result']['isError'])
+            self.assertIn(current_sid, desktop.sessions)
+            receipt = call(sid=current_sid)['result']['structuredContent']
+            self.assertEqual(receipt, {'ok': True, 'sid': current_sid, 'connection_id': device.connection_id})
+            self.assertEqual(desktop.sessions, {})
+            activity = rpc(fixture.token, 'tools/call', {'name': 'get_activity', 'arguments': {'device': device.key}})
+            events = activity['result']['structuredContent']['events']
+            self.assertEqual({event['detail'] for event in events if event['action'] == 'desktop-disconnect-previous'},
+                             {sid, current_sid})
 
     def test_confirm_task_recovery_owner_uses_original_receipt_after_lost_response(self):
         from decklab_core.board_maintenance import maintenance_for
