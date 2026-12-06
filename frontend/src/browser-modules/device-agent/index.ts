@@ -2,11 +2,10 @@ import * as trace from './turn-trace';
 import {createReplay} from './replay';
 import {createDeviceAgentModelSettings} from './model-settings';
 
-(function (browser: Window) {
-  'use strict';
+export interface AgentBoard {key: string; serial?: string; connection_id?: string; label?: string; hostname?: string}
 
+export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | null) {
   type AgentSource = 'web' | 'diagnostics' | 'visual';
-  interface AgentBoard {key: string; serial?: string; connection_id?: string; label?: string; hostname?: string}
   interface AgentChat {
     id: string; board: string; title: string; target?: string; source: AgentSource; state: string; updated?: number;
   }
@@ -58,7 +57,6 @@ import {createDeviceAgentModelSettings} from './model-settings';
     render(text: string): string;
   }
   interface AgentGlobals {
-    DeckLabShareSelection?: () => AgentBoard | null;
     markdownit?: (options: {html: boolean; linkify: boolean; breaks: boolean}) => Markdown;
   }
   type PanelAccess = 'checking' | 'allowed' | 'restricted';
@@ -79,7 +77,6 @@ import {createDeviceAgentModelSettings} from './model-settings';
   let form: HTMLFormElement, settings: HTMLDetailsElement, history: HTMLElement, log: HTMLElement;
   const composer = createRef<Composer>();
   const replay = $('device-agent-replay');
-  const selected = () => global.DeckLabShareSelection ? global.DeckLabShareSelection() : null;
   const states: Record<string, string> = {running: '运行中', failed: '失败', interrupted: '结果待核对'};
   const sources = {web: '设备助手对话', diagnostics: '外部诊断', visual: '图形用例执行'};
   const executors = {web: '设备助手', diagnostics: '外部诊断', visual: '图形用例执行器'};
@@ -688,7 +685,7 @@ import {createDeviceAgentModelSettings} from './model-settings';
     if (available && !board_commands) void model.load(false);
   }
 
-  Object.assign(global, {DeckLabDeviceAgent: {
+  const deviceAgent = {
     selectionChanged: refreshComposer,
     openArchive(id: string, live?: VisualRunScope) {
       if (panelAccess !== 'restricted') pendingArchive = {id, live};
@@ -706,7 +703,7 @@ import {createDeviceAgentModelSettings} from './model-settings';
       }
       if (!openReplay(active, {state: data.run_state}, steps, frames, null, query)) throw new Error('这项用例尚无可回放画面');
     }
-  }});
+  };
   pane.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented) {
       if (panelAccess === 'allowed' && panelMode === 'directory') showHistory(false);
@@ -792,4 +789,5 @@ import {createDeviceAgentModelSettings} from './model-settings';
   history = $('device-agent-history');
   log = $('device-agent-log');
   void model.load(true);
-})(window);
+  return deviceAgent;
+}

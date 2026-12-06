@@ -33,7 +33,6 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
         resolve(Response.json({alias}));
       }
     };
-    window.DeckLabPageShareOrigin = () => location.origin;
     if (navigator.clipboard) Object.defineProperty(navigator.clipboard, 'writeText', {
       configurable:true, value:() => Promise.reject(new DOMException('Fixture clipboard is unavailable','NotAllowedError')),
     });
@@ -45,6 +44,11 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
     window.fetch = (resource, init) => {
       const url = new URL(resource, location.href);
       const query = Object.fromEntries(url.searchParams);
+      if (url.pathname === '/api/access') return original(resource, init).then(async response => {
+        const access = await response.json();
+        fixture.access = true;
+        return Response.json({...access, public_origin:location.origin});
+      });
       if (url.pathname === '/api/logs') {
         return Promise.resolve(Response.json({key:query.key,current_serial_log:currentFile,
           boots:[{id:'fixture-boot',number:3,started:'2026-09-21 08:00:00',
@@ -78,6 +82,10 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
       return Promise.resolve(Response.json({...originalPage,next:{file:historicalFile,off:8000}}));
     };
   }, currentFile, historicalFile);
+  await until(() => evaluate(`(() => {
+    if (!archivePreviewFixture.access) document.dispatchEvent(new Event('visibilitychange'));
+    return !!archivePreviewFixture.access;
+  })()`), 'archive preview receives the station share address');
 
   try {
     await click('#grid > .dev[data-key=' + JSON.stringify(boardKey) + ']');

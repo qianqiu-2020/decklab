@@ -35,6 +35,13 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
       board:{key:'demo-k3', serial:'DEMO-002', connection_id:'original-connection', label:'Pico-ITX'}};
     window.fetch = (input, options) => {
       const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
+      if (url.pathname === '/api/devices') return original(input, options).then(async response => {
+        const reply = await response.json();
+        const device = reply.devices.find(device => device.key === fixture.board.key);
+        if (device) Object.assign(device, fixture.board);
+        fixture.reportedConnection = device?.connection_id;
+        return Response.json(reply);
+      });
       if (url.pathname === '/api/device-agent' && options?.method === 'POST') {
         const payload = JSON.parse(options.body), turn = {id:payload.request_id, started:Date.now(), state:'running',
           message:payload.message, answer:'**流式回复**', events:[{step:'run',phase:'tool-start',tool:'call_model'}]};
@@ -63,8 +70,11 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   })()`});
   await rpc('Page.reload');
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'assistant is available');
-  await evaluate(`DeckLabShareSelection=()=>composerFixture.board;
-    document.querySelector('#b-device-agent').click(); document.querySelector('#device-agent-new').click();`);
+  const selectBoard = () => click('#grid .dev[data-key="demo-k3"]');
+  await until(() => evaluate('!!document.querySelector(\'#grid .dev[data-key="demo-k3"]\')'), 'assistant board is visible');
+  await selectBoard();
+  await click('#b-device-agent');
+  await click('#device-agent-new');
   assert.equal(await evaluate(`document.querySelectorAll('${field}').length`), 1);
   assert.deepEqual(await context(), [[false,true],[false,true],[false,'interact'],[false,true]]);
 
@@ -95,8 +105,9 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   await until(() => evaluate(`!document.querySelector('${send}').disabled &&
     document.querySelector('${log}').textContent.includes('回复结束')`), 'draft survives last turn completion');
 
-  // A reconnect can occur before a device selection event reaches the composer.
+  // A refreshed connection must not inherit permissions from an earlier approval.
   await evaluate("composerFixture.board.connection_id = 'new-connection'");
+  await until(() => evaluate('composerFixture.reportedConnection === "new-connection"'), 'collector reports the reattachment');
   await click(send);
   await until(() => evaluate('composerFixture.posts.length === 2'), 'send with a new connection ID');
   assert.deepEqual(await payload(1), ['new-connection','忙时准备下一条',false,false,'none',false,false,true]);
@@ -108,9 +119,11 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   await evaluate("sessionStorage.setItem('composer-legacy','1')");
   await rpc('Page.reload');
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'legacy assistant is available');
-  await evaluate(`DeckLabShareSelection=()=>composerFixture.board;
-    document.querySelector('#b-device-agent').click(); document.querySelector('#device-agent-new').click();
-    document.querySelector('${detail}').open = true;`);
+  await until(() => evaluate('!!document.querySelector(\'#grid .dev[data-key="demo-k3"]\')'), 'legacy assistant board is visible');
+  await selectBoard();
+  await click('#b-device-agent');
+  await click('#device-agent-new');
+  await evaluate(`document.querySelector('${detail}').open = true`);
   assert.deepEqual(await context(), [[false,true],[true,false],[false,'interact'],[false,false]]);
   assert.ok(await evaluate(`document.querySelector('${input('command-upgrade')}').checkVisibility()`));
   await click(input('cases')); await draft('旧执行器图形用例');

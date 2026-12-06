@@ -24,8 +24,7 @@ module.exports = async function archiveCatalog({evaluate, rpc, until}) {
   await evaluate(`(() => {
     const original = window.fetch;
     const fixture = window.archiveCatalogFixture = {original, catalog:{}, pending:[]};
-    // Keep link generation local. Verify the visible fallback without writing the desktop clipboard.
-    window.DeckLabPageShareOrigin = () => location.origin;
+    // Verify the visible fallback without writing the desktop clipboard.
     if (navigator.clipboard) Object.defineProperty(navigator.clipboard, 'writeText', {
       configurable:true, value:() => Promise.reject(new DOMException('Fixture exercises the visible fallback', 'NotAllowedError')),
     });
@@ -37,6 +36,11 @@ module.exports = async function archiveCatalog({evaluate, rpc, until}) {
       const delayed = url.pathname === '/api/logs' && key === fixture.delayBoard;
       if (delayed) fixture.delayBoard = '';
       const response = await original(input, options);
+      if (url.pathname === '/api/access' && response.ok) {
+        const access = await response.json();
+        fixture.access = true;
+        return Response.json({...access, public_origin:location.origin});
+      }
       if (!response.ok || !['demo-k1','demo-k3'].includes(key)) return response;
       if (url.pathname === '/api/boot-search' && url.searchParams.get('q') === ${JSON.stringify(searchTerm)} && !url.searchParams.has('count')) {
         const results = await response.clone().json();
@@ -55,6 +59,10 @@ module.exports = async function archiveCatalog({evaluate, rpc, until}) {
       return Response.json(data);
     };
   })()`);
+  await until(() => evaluate(`(() => {
+    if (!archiveCatalogFixture.access) document.dispatchEvent(new Event('visibilitychange'));
+    return !!archiveCatalogFixture.access;
+  })()`), 'archive catalog receives the station share address');
 
   try {
     await select('demo-k3');

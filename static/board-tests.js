@@ -887,7 +887,6 @@
   // src/browser-modules/board-tests/visual-panel.ts
   var { taskError } = taskServices;
   var { h: h6, render: mount2, Fragment: Fragment5, createRef } = window.preact;
-  var browser = window;
   var visualDefinitionFields = ["title", "steps", "assertion"];
   var visualStages = [
     ["desktop", "已登录桌面"],
@@ -895,7 +894,7 @@
     ["login", "登录与锁屏"],
     ["post-setup", "登录与桌面整组"]
   ];
-  function createVisualPanel({ byId: $, dialog, getView, requestJSON, copyText, states }) {
+  function createVisualPanel({ byId: $, dialog, getView, requestJSON, copyText, states, replayAgent }) {
     let selected;
     let sequence = 0, navigationRevision = 0, shown = false;
     const visualView = () => shown;
@@ -947,7 +946,7 @@
       if (!visualArchive || getView()?.serial !== selected.serial) return;
       const { id, live } = visualArchive;
       dialog.close();
-      browser.DeckLabDeviceAgent?.openArchive(id, live ? { serial: selected.serial, target: selected.label || selected.key } : void 0);
+      replayAgent?.openArchive(id, live ? { serial: selected.serial, target: selected.label || selected.key } : void 0);
     }
     function copyVisualRun() {
       visualCopyLabel = copyText && copyText(visualCopyId, true, dialog) ? "已复制运行编号" : visualCopyId;
@@ -1313,9 +1312,8 @@
         serial: selected.serial,
         replayScope: visualReplayScope,
         async openReplay(runId2, caseId, active, signal) {
-          const agent = browser.DeckLabDeviceAgent;
-          if (!agent) throw new Error("图形回放未加载。");
-          await agent.openCaseReplay(runId2, caseId, active, signal);
+          if (!replayAgent) throw new Error("图形回放未加载。");
+          await replayAgent.openCaseReplay(runId2, caseId, active, signal);
         }
       }) : null, visualResults);
     }
@@ -1811,9 +1809,9 @@
 
   // src/browser-modules/board-tests/index.ts
   var { isActive: isRunning, createClient, confirmAttempt } = taskServices;
-  var boardTestsUI = (function(browser2) {
+  var boardTestsUI = (function(browser) {
     "use strict";
-    const global = browser2;
+    const global = browser;
     const { h: h9, render: mount4, Fragment: Fragment7 } = global.preact;
     const names = { "reboot-aging": "软件重启老化（NOR → UFS → Debian）", "rtc-wake": "深度挂起与 RTC 唤醒" };
     const states = { queued: "排队", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
@@ -1822,10 +1820,10 @@
       const status = "status" in cause && typeof cause.status === "number" ? cause.status : 0;
       return { message: cause.message, status, result: "result" in cause && Boolean(cause.result) };
     }
-    function create3({ byId, fetch, getView, copyText, openCommandReceipt }) {
+    function create3({ byId, fetch, getView, copyText, openCommandReceipt, replayAgent = global.DeckLabDeviceAgent }) {
       const $ = byId;
       const client = createClient(fetch);
-      const catalog = createClient((url, options) => browser2.fetch(url, options));
+      const catalog = createClient((url, options) => browser.fetch(url, options));
       const dialog = $("board-tests-dialog");
       let selected;
       let source = "local";
@@ -1995,7 +1993,7 @@
         visible: () => dialog.open && getView()?.key === selected?.key && getView()?.serial === selected?.serial,
         copied: () => message("已复制串口日志")
       });
-      const visual = createVisualPanel({ byId: $, dialog, getView, copyText, requestJSON: client.request, states });
+      const visual = createVisualPanel({ byId: $, dialog, getView, copyText, requestJSON: client.request, states, replayAgent });
       function selectSource(next) {
         source = next;
         if (next !== "visual") visual.hide();

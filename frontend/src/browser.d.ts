@@ -18,7 +18,6 @@ interface Window {
     setLocale(locale: string): void;
     setDefaultLocale(locale?: string): void;
   };
-  DeckLabPageShareOrigin?: () => string;
   DeckLabShellHighlight: {
     render(node: HTMLElement, text: string, query?: string): void;
     terminalRanges(line: TerminalTextLine, columns: number): TerminalColorRange[];

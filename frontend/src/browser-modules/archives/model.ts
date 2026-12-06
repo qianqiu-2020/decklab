@@ -26,6 +26,7 @@ export interface PreviewOptions {
   byId(id: string): HTMLElement;
   formatBytes(bytes: number): string;
   fetch: typeof fetch;
+  shareOrigin(): string;
   isCurrent(ctx: ArchiveContext | null): ctx is ArchiveContext;
 }
 

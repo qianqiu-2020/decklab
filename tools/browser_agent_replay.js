@@ -224,6 +224,7 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     await click('#device-agent-close');
     await click('#grid [data-key="demo-k3"]');
     await click('#b-board-tests');
+    await until(() => evaluate('!!document.querySelector("#board-tests-visual-tab")'), 'lazy visual case library opens');
     await click('#board-tests-visual-tab');
     await click('#board-tests-visual-history');
     await shown('#board-tests-visual-history-list','Previous visual run');
@@ -275,6 +276,7 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
 
     await click('#device-agent-close');
     await click('#b-board-tests');
+    await until(() => evaluate('!!document.querySelector("#board-tests-visual-tab")'), 'visual case library reopens');
     await click('#board-tests-visual-tab');
     await click('#board-tests-visual-history');
     await shown('#board-tests-visual-history-list','Interrupted visual run');

@@ -293,8 +293,10 @@ function harness(options = {}) {
       }
     }
   }
+  let standaloneAgent = false;
   const document = {
-    getElementById: get, createElement: tag => new Element(tag),
+    getElementById: id => id === 'device-agent' && !standaloneAgent ? null : get(id),
+    createElement: tag => new Element(tag),
     createTextNode: textContent => ({textContent,nodeType:3}),
     createElementNS: (_, tag) => new Element(tag), querySelectorAll: () => [],
     documentElement: new Element('html'), head: new Element('head'), body: new Element('body'), events: {}, activeElement: null,
@@ -316,7 +318,6 @@ function harness(options = {}) {
     localStorage: options.storage ? {getItem:key=>options.storage.get(key) ?? null,
       setItem:(key,value)=>options.storage.set(key,String(value))} : undefined,
     console, location: { origin:'http://example.test', hash: options.hash || '', reload: options.reload },
-    DeckLabPageShareOrigin: () => 'https://station.example.test',
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     setTimeout: (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
@@ -373,6 +374,7 @@ function harness(options = {}) {
   }
   if (options.transfer) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'file-transfer.js'), 'utf8'), sandbox);
   if (options.agent) {
+    standaloneAgent = true;
     get('device-agent').hidden = get('device-agent-history').hidden = get('device-agent-restricted').hidden = true;
     if (options.agent !== 'plaintext') {
       vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'markdown-it', 'markdown-it.min.js'), 'utf8'), sandbox);
@@ -2828,6 +2830,7 @@ test('a log link opens the intended board archive before secondary requests or l
   const h = harness({hash:'#device=SN-B&log='+file+'&at=57',execCommand: command => {
     copyAttempts.push(command); return false;
   }});
+  h.take('/api/access').resolve({public_origin:'https://station.example.test'});
   h.take('/api/devices').resolve({devices:[
     {key:'A',label:'A',serial:'SN-A',alive:true},
     {key:'B',label:'B',serial:'SN-B',alive:true},
@@ -2965,6 +2968,7 @@ test('dragging a paged archive previews each available position before release',
 test('fully loaded boot keeps cross-day links and navigates without another API request', async () => {
   const day1 = 'serial-20260921.log', day2 = 'serial-20260922.log';
   const h = harness({hash:'#device=SN-B&log='+day2+'&at=5&boot=boot-abc',execCommand:()=>false});
+  h.take('/api/access').resolve({public_origin:'https://station.example.test'});
   h.take('/api/devices').resolve({devices:[{key:'B',label:'B',serial:'SN-B',alive:true}]});
   await drain();
   const request = h.take('/api/boot-log');
@@ -3069,6 +3073,7 @@ test('the frequent command panel loads the archive-inclusive view without execut
 
 test('current daily archive follows appended rows and shares the original archive offset', async () => {
   const h = harness();
+  h.take('/api/access').resolve({public_origin:'https://station.example.test'});
   h.take('/api/devices').resolve({devices:['A','B'].map(key => ({key,label:key,serial:'SN-'+key,alive:true}))});
   await drain();
   h.select('A');

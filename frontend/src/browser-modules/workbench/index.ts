@@ -1,5 +1,6 @@
 import {webUpdate as webUpdateModule} from '../web-update';
-import type {Sharing} from '../sharing';
+import {mountSharing} from '../sharing';
+import {mountDeviceAgent} from '../device-agent';
 import {desktop as desktopModule} from '../desktop';
 import {boardControl as boardControlModule} from '../board-control';
 import {createControlSlots} from '../control-slots';
@@ -37,13 +38,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   type Archive = ReturnType<ReturnType<typeof sessionModules.createArchiveTabs>['make']>;
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
   type TaskUI = ReturnType<typeof createTaskDrawer>;
-  interface WorkbenchModules {
-    DeckLabSharing?: Sharing;
-    DeckLabDeviceAgent?: {selectionChanged(): void};
-    DeckLabShareSelection?: () => Board | null;
-  }
-
-  const window = browser as Window & WorkbenchModules;
+  const window = browser;
   const UI = window.DeckLabUI;
   const {formatBytes:fmt, age:ago, copyText} = UI;
   type TextInput = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter';
@@ -76,6 +71,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false;
   const access = stationAccess(fetch, result => {
+    sharing.updateAccess(result);
     webUpdate.observeAccess(result);
     const recovery = result.board_recovery_authorized === true;
     const preview = result.desktop_preview_enabled === true;
@@ -233,8 +229,12 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
       }
     }
   });
+  const selectedBoard = () => deviceDirectory.find(deviceDirectory.selected) || null;
+  const sharing = mountSharing($('agent-share-dialog') as HTMLDialogElement, selectedBoard);
+  const deviceAgent = browser.document.getElementById('device-agent') ? mountDeviceAgent(browser, selectedBoard) : undefined;
   const archives = createArchives({
     byId: $, formatBytes: fmt, fetch: fetch, isCurrent: isCurrent,
+    shareOrigin: sharing.origin,
     getView: function () { return terminalView.current; },
     logsVisible: function () { return records.visible('logs'); },
     openLogs: function () { records.open('logs'); },
@@ -315,6 +315,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     canRecover: function () { return boardRecoveryAuthorized; }
   });
   const boardTests = createUseCaseLibraryEntry(window, {
+    replayAgent: deviceAgent,
     openCommandReceipt: function (task) { commandReceipt.open(task); },
     byId:$, fetch:fetch, copyText:copyText, getView:function () {
       const ctx = terminalView.current;
@@ -368,10 +369,6 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
     prepareSetup:function () { ssh.close(); selectSetupSerial(); },getView:function () { return terminalView.current; }});
-  window.DeckLabShareSelection = function () {
-    return deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0] || null;
-  };
-
   const terminalClipboard = terminalViewModule.mountClipboard({
     byId:$, current:function () { return terminalView.current; },
     connection:function (key) { return deviceDirectory.find(key)?.connection_id; }, copyText:copyText,
@@ -476,9 +473,12 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     },
     renderInfo: function (board) { renderInfo(board?.info, board); },
     renderTabs: renderTabs, updateUsage: updateUsageHistory,
-    notifyShare: function () { window.DeckLabSharing?.selectionChanged(); },
-    notifyAgent: function () { window.DeckLabDeviceAgent?.selectionChanged(); }
+    notifyShare: sharing.selectionChanged,
+    notifyAgent: function () { deviceAgent?.selectionChanged(); }
   });
+
+  // Older browser clients can still invoke the replay API directly.
+  Object.assign(browser, {DeckLabDeviceAgent: deviceAgent});
 
   const openShortcuts = deviceDirectoryModule.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();

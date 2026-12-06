@@ -25,6 +25,7 @@ class Element {
     this.document = document;
     this.children = [];
     this.attributes = {};
+    this.dataset = {};
     this.events = {};
     this.style = {};
     this.id = this.value = '';

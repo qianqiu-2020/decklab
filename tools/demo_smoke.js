@@ -542,6 +542,11 @@ async function until(check, description) {
   await evaluate('document.querySelector("#b-agent-share").click()');
   assert.equal(await evaluate('document.querySelector("#agent-share-scope").value'), 'device');
   if (await evaluate('fetch("/api/access").then(response => response.json()).then(access => access.mcp_enabled)')) {
+    const selectedSerial = await evaluate(`(async () => {
+      const selected = document.querySelector('#grid .dev.sel').dataset.key;
+      const {devices} = await (await fetch('/api/devices')).json();
+      return devices.find(device => device.key === selected).serial;
+    })()`);
     await evaluate('document.querySelector("#agent-share-create").click()');
     await until(() => evaluate('!document.querySelector("#agent-share-copy").hidden && !!document.querySelector("#agent-share-grants button")'), 'issued grant');
     const remote = await evaluate(`(async () => {
@@ -579,7 +584,7 @@ async function until(check, description) {
     })()`);
     assert.deepEqual(remote, {type: 'http', path: '/mcp', status: 200, hasList: true,
       scope: 'device', matchesWeb: true, hasTopology: false,
-      boardIds: [await evaluate('window.DeckLabShareSelection().serial')]});
+      boardIds: [selectedSerial]});
     await evaluate('document.querySelector("#agent-share-grants button").click()');
     await until(() => evaluate('document.querySelector("#agent-share-text").hidden && !document.querySelector("#agent-share-create").disabled'), 'revoked grant cleared');
     assert.equal(await evaluate('checkRevokedGrant()'), 401, 'revoked HTTP MCP grants cannot list tools');
@@ -1340,7 +1345,7 @@ async function until(check, description) {
   assert.equal(await evaluate(`document.querySelector('#device-agent-replay-decision').textContent`), '查看操作后的桌面');
   await evaluate(`document.querySelector('#device-agent-replay button[type=submit]').click()`);
   assert.equal(await evaluate(`document.querySelector('#device-agent-replay').open`), false);
-  await evaluate(`DeckLabShareSelection=()=>({key:'demo-k3',serial:'DEMO-SN',connection_id:'fixture'});
+  await evaluate(`document.querySelector('#grid .dev[data-key="demo-k3"]').click();
     document.querySelector('#device-agent-new').click();
     const composer=document.querySelector('#device-agent-message');composer.value='有哪些设备在线？';
     composer.dispatchEvent(new Event('input'));`);

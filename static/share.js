@@ -465,8 +465,13 @@
     dialog2.addEventListener("close", () => {
       if (!dialog2.open) dismiss();
     });
-    return { open: openAgent, update: () => {
-      if (view) paint(view);
+    return { open: openAgent, accessChanged() {
+      if (!view) return;
+      if (access().agent_share_enabled) paint(view);
+      else {
+        dismiss();
+        if (dialog2.open) dialog2.close();
+      }
     } };
   }
 
@@ -640,35 +645,46 @@
         }
       }
     }
-    return { paint: paintPageShare, selectionChanged };
+    return { paint: paintPageShare, selectionChanged, accessChanged() {
+      if (!canPageShare()) {
+        pendingPage = null;
+        feedback.site = { text: "" };
+        feedback.device = { text: "" };
+      }
+      paintPageShare();
+    } };
   }
 
   // src/browser-modules/sharing/index.ts
-  function mount(dialog2) {
-    const browser = window;
-    const selected = () => browser.DeckLabShareSelection?.();
+  function mountSharing(dialog2, selected) {
+    dialog2.dataset.sharingMounted = "true";
     let access = {};
     let loaded = false;
     const readAccess = () => access;
     const agent = createAgentGrantDialog(dialog2, readAccess, selected);
     const page = createPageSharing(readAccess, () => loaded, selected, agent.open);
-    browser.DeckLabPageShareOrigin = () => shareOrigin(access);
-    async function loadAccess() {
-      try {
-        access = await reply(await browser.fetch("/api/access", { cache: "no-store" }), "读取授权失败");
-        loaded = true;
-        browser.DeckLabI18n?.setDefaultLocale?.(access.default_language);
-        agent.update();
-      } catch (_) {
-        access = {};
-        loaded = false;
-      }
-      page.paint();
-    }
     page.paint();
-    void loadAccess();
-    return { selectionChanged: page.selectionChanged };
+    return {
+      selectionChanged: page.selectionChanged,
+      origin: () => shareOrigin(access),
+      updateAccess(snapshot) {
+        if (!loaded || access.default_language !== snapshot.default_language)
+          window.DeckLabI18n?.setDefaultLocale?.(snapshot.default_language);
+        access = snapshot;
+        loaded = true;
+        agent.accessChanged();
+        page.accessChanged();
+      }
+    };
   }
-  var dialog = window.document.getElementById("agent-share-dialog");
-  if (dialog) Object.assign(window, { DeckLabSharing: mount(dialog) });
+
+  // src/browser-modules/sharing/browser-compat.ts
+  var browser = window;
+  var dialog = document.getElementById("agent-share-dialog");
+  if (dialog && !dialog.dataset.sharingMounted) {
+    const sharing = mountSharing(dialog, () => browser.DeckLabShareSelection?.());
+    Object.assign(browser, { DeckLabSharing: sharing, DeckLabPageShareOrigin: sharing.origin });
+    void browser.fetch("/api/access", { cache: "no-store" }).then((res) => reply(res, "读取授权失败")).then(sharing.updateAccess).catch(() => {
+    });
+  }
 })();

@@ -193,5 +193,12 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
   }
 
   dialog.addEventListener('close', () => { if (!dialog.open) dismiss(); });
-  return {open:openAgent, update:() => { if (view) paint(view); }};
+  return {open:openAgent, accessChanged() {
+    if (!view) return;
+    if (access().agent_share_enabled) paint(view);
+    else {
+      dismiss();
+      if (dialog.open) dialog.close();
+    }
+  }};
 }

@@ -343,7 +343,7 @@ export function mountPreview(options: PreviewOptions) {
     const view = lineView;
     if (!view || !view.selected || !isCurrent(view.ctx)) return;
     const selection = view.selected, selected = selection.line;
-    var origin = typeof window.DeckLabPageShareOrigin === 'function' ? window.DeckLabPageShareOrigin() : '';
+    const origin = options.shareOrigin();
     if (!origin) { showTerminalStatus('未发现局域网地址，无法生成同事可访问的链接'); return; }
     var url = new URL('/', origin), params = new URLSearchParams({log:selected.file, at:String(selected.off)});
     var connection = view.url.searchParams.get('archive_connection'), boot = view.url.searchParams.get('id');

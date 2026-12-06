@@ -594,9 +594,8 @@
   }
 
   // src/browser-modules/device-agent/index.ts
-  (function(browser) {
-    "use strict";
-    const global = browser;
+  function mountDeviceAgent(browser2, selected) {
+    const global = browser2;
     const { fetch } = global.DeckLabUI;
     const $ = global.DeckLabUI.byId;
     const { h, render, Fragment, Component, createRef } = global.preact;
@@ -604,7 +603,6 @@
     let form, settings, history, log;
     const composer = createRef();
     const replay = $("device-agent-replay");
-    const selected = () => global.DeckLabShareSelection ? global.DeckLabShareSelection() : null;
     const states = { running: "运行中", failed: "失败", interrupted: "结果待核对" };
     const sources = { web: "设备助手对话", diagnostics: "外部诊断", visual: "图形用例执行" };
     const executors = { web: "设备助手", diagnostics: "外部诊断", visual: "图形用例执行器" };
@@ -1362,7 +1360,7 @@
       if (!available && !configured) $("device-agent-url").focus();
       if (available && !board_commands) void model.load(false);
     }
-    Object.assign(global, { DeckLabDeviceAgent: {
+    const deviceAgent = {
       selectionChanged: refreshComposer,
       openArchive(id, live) {
         if (panelAccess !== "restricted") pendingArchive = { id, live };
@@ -1380,7 +1378,7 @@
         }
         if (!openReplay(active, { state: data.run_state }, steps, frames, null, query)) throw new Error("这项用例尚无可回放画面");
       }
-    } });
+    };
     pane.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         if (panelAccess === "allowed" && panelMode === "directory") showHistory(false);
@@ -1485,5 +1483,10 @@
     history = $("device-agent-history");
     log = $("device-agent-log");
     void model.load(true);
-  })(window);
+    return deviceAgent;
+  }
+
+  // src/browser-modules/device-agent/browser-compat.ts
+  var browser = window;
+  browser.DeckLabDeviceAgent ?? (browser.DeckLabDeviceAgent = mountDeviceAgent(browser, () => browser.DeckLabShareSelection?.() ?? null));
 })();

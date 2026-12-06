@@ -136,5 +136,12 @@ export function createPageSharing(access: () => Access, accessLoaded: () => bool
     }
   }
 
-  return {paint:paintPageShare, selectionChanged};
+  return {paint:paintPageShare, selectionChanged, accessChanged() {
+    if (!canPageShare()) {
+      pendingPage = null;
+      feedback.site = {text:''};
+      feedback.device = {text:''};
+    }
+    paintPageShare();
+  }};
 }

@@ -1,7 +1,7 @@
 import {CaseLibrary, type BoardCaption, type LibrarySource} from './library-view';
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
-import {createVisualPanel} from './visual-panel';
+import {createVisualPanel, type ReplayAgent} from './visual-panel';
 import {taskServices} from '../tasks/browser';
 import {createRoundInspector} from './round-inspector';
 import {createRunMonitor} from './run-monitor';
@@ -18,6 +18,7 @@ export const boardTestsUI = (function (browser: Window) {
     byId(id: string): HTMLElement;
     fetch: typeof fetch;
     getView(): BoardSelection | null;
+    replayAgent?: ReplayAgent;
     copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
     openCommandReceipt?(task: BoardTask): void;
   }
@@ -46,6 +47,7 @@ export const boardTestsUI = (function (browser: Window) {
   type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
   const global = browser as Window & {
     DeckLabBoardTests: {create: typeof create};
+    DeckLabDeviceAgent?: ReplayAgent;
     DeckLabTitanX: {openBoard(board: BoardSelection): void};
   };
   const {h, render: mount, Fragment} = global.preact;
@@ -61,7 +63,7 @@ export const boardTestsUI = (function (browser: Window) {
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
-  function create({byId,fetch,getView,copyText,openCommandReceipt}: UIOptions) {
+  function create({byId,fetch,getView,copyText,openCommandReceipt,replayAgent = global.DeckLabDeviceAgent}: UIOptions) {
     const $ = byId as Elements;
     const client = createClient(fetch);
     // Catalogue writes don't carry a terminal client ID.
@@ -208,7 +210,7 @@ export const boardTestsUI = (function (browser: Window) {
     const inspector = createRoundInspector({byId:$, fetch, scope, artifactURL, states, copyText,
       visible:() => dialog.open && getView()?.key === selected?.key && getView()?.serial === selected?.serial,
       copied:() => message('已复制串口日志')});
-    const visual = createVisualPanel({byId:$, dialog, getView, copyText, requestJSON:client.request, states});
+    const visual = createVisualPanel({byId:$, dialog, getView, copyText, requestJSON:client.request, states, replayAgent});
 
     function selectSource(next: LibrarySource) {
       source = next;

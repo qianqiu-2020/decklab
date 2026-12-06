@@ -16,14 +16,14 @@ interface VisualPanelOptions {
   requestJSON<T extends object>(path: string, body?: object, options?: RequestInit): Promise<T>;
   copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
   states: Record<string, string>;
+  replayAgent?: ReplayAgent;
 }
-interface ReplayAgent {
+export interface ReplayAgent {
   openCaseReplay(id: string, caseId: string, active: () => boolean, signal: AbortSignal): Promise<void>;
   openArchive(id: string, live?: {serial: string; target: string}): void;
 }
 
 const {h, render:mount, Fragment, createRef} = window.preact;
-const browser = window as Window & {DeckLabDeviceAgent?: ReplayAgent};
 
 type VisualCase = visualRuns.VisualCase;
 interface VisualCatalog {cases: VisualCase[]; revision: string}
@@ -60,7 +60,7 @@ interface VisualObservation {
   problem?: string;
 }
 
-export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyText, states}: VisualPanelOptions) {
+export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyText, states, replayAgent}: VisualPanelOptions) {
   let selected: VisualBoard;
   let sequence = 0, navigationRevision = 0, shown = false;
   const visualView = () => shown;
@@ -114,7 +114,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (!visualArchive || getView()?.serial !== selected.serial) return;
     const {id, live} = visualArchive;
     dialog.close();
-    browser.DeckLabDeviceAgent?.openArchive(id, live ? {serial:selected.serial, target:selected.label || selected.key} : undefined);
+    replayAgent?.openArchive(id, live ? {serial:selected.serial, target:selected.label || selected.key} : undefined);
   }
   function copyVisualRun() {
     visualCopyLabel = copyText && copyText(visualCopyId, true, dialog) ? '已复制运行编号' : visualCopyId;
@@ -382,9 +382,8 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     mount(run ? h(visualRuns.VisualResults, {
       key:run.run_id, ref:resultView, run, serial:selected.serial, replayScope:visualReplayScope,
       async openReplay(runId, caseId, active, signal) {
-        const agent = browser.DeckLabDeviceAgent;
-        if (!agent) throw new Error('图形回放未加载。');
-        await agent.openCaseReplay(runId, caseId, active, signal);
+        if (!replayAgent) throw new Error('图形回放未加载。');
+        await replayAgent.openCaseReplay(runId, caseId, active, signal);
       },
     }) : null, visualResults);
   }

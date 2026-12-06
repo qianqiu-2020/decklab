@@ -1,6 +1,7 @@
 import type {Access as UpdateAccess} from '../web-update/model';
+import type {Access as SharingAccess} from '../sharing/model';
 
-export interface StationAccess extends UpdateAccess {
+export interface StationAccess extends UpdateAccess, SharingAccess {
   board_recovery_authorized?: boolean;
   desktop_preview_enabled?: boolean;
   usb_topology_enabled?: boolean;

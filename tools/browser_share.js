@@ -56,8 +56,9 @@ function installFixture() {
     const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
     if (url.pathname === '/api/access') {
       const access = await (await original(input, options)).json();
+      const sharing = mode !== 'denied' && !fixture.denySharing;
       return reply({...access, default_language:'zh-CN', open_access:mode === 'open',
-        share_enabled:mode !== 'denied', agent_share_enabled:mode !== 'denied', mcp_enabled:true,
+        share_enabled:sharing, agent_share_enabled:sharing, mcp_enabled:true,
         mcp_url:mode === 'foreign-mcp' ? '//other.example.test/mcp' : '/mcp',
         dedicated_https:true, public_origin:station, local_origin:local, lan_hosts:[], share_host_allowed:false});
     }
@@ -127,7 +128,7 @@ module.exports = async function checkShare({evaluate, rpc, until}) {
   };
   const board = async key => {
     await click(`#grid > .dev[data-key="${key}"]`);
-    await wait(`DeckLabShareSelection()?.key === ${JSON.stringify(key)} && !${by('#detail')}.hidden`, 'selected share board');
+    await wait(`${by(`#grid > .dev.sel[data-key="${key}"]`)} && !${by('#detail')}.hidden`, 'selected share board');
   };
   const reload = async mode => {
     const stamp = await evaluate(`sessionStorage.setItem('decklab-browser-share-mode', ${JSON.stringify(mode)}); performance.timeOrigin`);
@@ -143,6 +144,13 @@ module.exports = async function checkShare({evaluate, rpc, until}) {
   const grantList = by('#agent-share-grants');
   const close = () => click('#agent-share-close');
   const paint = () => evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const refreshSharing = async enabled => {
+    await evaluate(`shareFixture.denySharing = ${!enabled}`);
+    await wait(`(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      return ${by('#b-agent-share-all')}.disabled === ${!enabled};
+    })()`, enabled ? 'sharing permission returns' : 'sharing permission is removed');
+  };
   const {identifier} = await rpc('Page.addScriptToEvaluateOnNewDocument', {source:`(${installFixture})()`});
 
   try {
@@ -246,13 +254,16 @@ module.exports = async function checkShare({evaluate, rpc, until}) {
       shareFixture.issued[1].connection_id === shareFixture.connection && !('serial' in shareFixture.issued[1])`,
     'anonymous grant is pinned to its exact live attachment');
     await evaluate(`shareFixture.closedConfig = ${output}; shareFixture.closedCopy = ${by('#agent-share-copy')};`);
-    await close();
+    await refreshSharing(false);
+    await check(`!${by('#agent-share-dialog')}.open && ${by('#b-share')}.hidden && !(${fallback})`,
+      'losing sharing access retires both share views');
     await check(`!shareFixture.closedConfig.isConnected && !shareFixture.closedConfig.value`, 'closing erases the detached config field');
     await check(`(() => {
       const count = shareFixture.clipboardAttempts;
       shareFixture.closedCopy.click();
       return count === shareFixture.clipboardAttempts;
     })()`, 'the detached dialog action cannot copy a former grant');
+    await refreshSharing(true);
 
     await menu('platform-menu', '#b-agent-share-all');
     await wait(`${by('#agent-share-scope')}.value === 'all' && ${status('#agent-share-hint', '全部设备')}`, 'platform Agent entry defaults to all devices');
