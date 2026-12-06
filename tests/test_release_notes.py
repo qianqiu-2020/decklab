@@ -24,6 +24,14 @@ class ReleaseNotesTests(unittest.TestCase):
         unreleased, *headings = re.findall(r'^## (.+)$', text, re.MULTILINE)
         self.assertEqual(unreleased, '[Unreleased]')
         self.assertIn('\n[Unreleased]: ', text)
+        candidate = headings[0] == f'[{__version__}]'
+        if candidate:
+            # A versioned candidate can be built before the actual release date is known.
+            # The release workflow still refuses to extract its public release notes.
+            self.assertIn(f'\n[{__version__}]: ', text)
+            with self.assertRaisesRegex(ValueError, 'exactly one section'):
+                extract(text, __version__)
+            headings = headings[1:]
         versions, dates = [], []
         for heading in headings:
             match = RELEASE_HEADING.fullmatch(heading)
@@ -35,5 +43,6 @@ class ReleaseNotesTests(unittest.TestCase):
             body = extract(text, version)
             self.assertRegex(body, r'^### (Added|Changed|Deprecated|Removed|Fixed|Security)\n')
             self.assertIn('- ', body)
-        self.assertEqual(versions[0], __version__)
+        if not candidate:
+            self.assertEqual(versions[0], __version__)
         self.assertEqual(dates, sorted(dates, reverse=True))
