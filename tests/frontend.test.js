@@ -113,6 +113,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id === 'b-settings' || id === 'settings-activation-details' || id === 'settings-node-target') {
+      const field = findId(id === 'b-settings' ? elements.get('workbench-actions') : document.body, id);
+      if (field) return field;
+    }
     if (id.startsWith('device-') || id.startsWith('count-')) {
       const control = findId(elements.get('device-filters'), id) || findId(elements.get('device-overview'), id);
       if (control) return control;
@@ -343,7 +347,6 @@ function harness(options = {}) {
     return options.prompt ? options.prompt(text, value) : '新编号';
   };
   vm.runInNewContext(script, sandbox, { filename: 'index.html' });
-  if (options.onActivation) sandbox.DeckLabSettings = {setActivationDetails: options.onActivation};
   const flashCalls = []; let taskOptions;
   if (options.flashCapture) {
     const createTasks = sandbox.DeckLabTasks.create;
@@ -5153,10 +5156,20 @@ test('runtime diagnostics are on demand and separate the web and collector statu
 });
 
 test('settings activation diagnostics read the requested node without showing configuration values', async () => {
-  let openDetails;
-  const h = harness({onActivation: open => { openDetails = open; }});
+  const h = harness();
   assert.equal(h.requests.some(r => r.url.startsWith('/api/settings')), false);
-  openDetails('backend');
+  const config = {environment:{}, documents:{}};
+  h.get('b-settings').click();
+  h.take('/api/settings').resolve({remote_backend:true, fields:[], configuration:config});
+  h.take('/api/device-preferences').resolve({}, 403);
+  await drain();
+  const node = h.get('settings-node-target');
+  node.value = 'backend';
+  node.emit('change');
+  h.take('/api/settings', r => r.url === '/api/settings?target=backend').resolve({fields:[], configuration:config});
+  h.take('/api/device-preferences').resolve({}, 403);
+  await drain();
+  h.get('settings-activation-details').click();
   h.take('/api/settings', r => r.url === '/api/settings?target=backend').resolve({
     revision:'saved', active_revision:'active', configuration:{environment:{STATIC:'/fixture/private'}},
     activation:{state:'unknown', mode:'backend', revision:'saved', phase:'waiting-collector-revision',

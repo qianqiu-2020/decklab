@@ -6,17 +6,15 @@ import {WiringDialog} from './view';
 
 const {createClient} = taskServices;
 
-/* Owner-only wiring editor. A draft belongs to a single scan and controller origin. */
-(function (browser: Window) {
+/* A draft belongs to a single scan and controller origin. */
+export function createControlSlots(browser: Window, onSaved: () => void) {
   interface PendingDevice {key: string; connection_id: string}
   interface Task {
     id: string;
     state: string;
     progress?: {phase?: string};
   }
-  const global = browser as Window & {
-    DeckLabControlSlots: {open: typeof open};
-  };
+  const global = browser;
   const {h, render} = global.preact;
   const api = <T>(data: object) => requestWiring<T>(global.DeckLabUI.fetch.bind(global.DeckLabUI), data);
   let active: HTMLDialogElement | null = null;
@@ -26,7 +24,7 @@ const {createClient} = taskServices;
   }
 
   async function open(serial?: string | null, unrecognized?: PendingDevice | null,
-    openTaskDetails?: (id: string) => void, targetPort?: string) {
+    openTaskDetails?: ((id: string) => void) | null, targetPort?: string) {
     if (active) return;
     const dialog = document.createElement('dialog');
     active = dialog;
@@ -200,7 +198,7 @@ const {createClient} = taskServices;
       draw();
       try {
         await api({action:'save', revision:state.inventory.revision, scan:state.scanId, changes:Object.fromEntries(changes)});
-        global.dispatchEvent(new Event('decklab-wiring-saved'));
+        onSaved();
         if (present()) dialog.close();
       } catch (error) {
         if (present()) state.status = errorText(error);
@@ -230,7 +228,7 @@ const {createClient} = taskServices;
       draw();
       try {
         await api(payload);
-        global.dispatchEvent(new Event('decklab-wiring-saved'));
+        onSaved();
         if (present()) dialog.close();
       } catch (error) {
         if (present()) state.status = errorText(error);
@@ -257,7 +255,7 @@ const {createClient} = taskServices;
         controller.label = 'ESPHome #' + number;
         clearScan();
         state.status = '已保存控制板编号';
-        global.dispatchEvent(new Event('decklab-wiring-saved'));
+        onSaved();
       } catch (error) {
         if (present()) state.status = errorText(error);
       } finally {
@@ -324,7 +322,7 @@ const {createClient} = taskServices;
         draw();
         if (open && !state.scanId) void autoScan();
       },
-      details: openTaskDetails,
+      details: openTaskDetails ?? undefined,
     };
     function draw() {
       render(h(WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort}), dialog);
@@ -365,5 +363,5 @@ const {createClient} = taskServices;
       }
     }
   }
-  global.DeckLabControlSlots = {open};
-})(window);
+  return {open};
+}

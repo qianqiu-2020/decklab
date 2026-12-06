@@ -9,6 +9,7 @@ import type {BrowserPreferences, JSONObject, SettingsPack} from './transfer';
 
 interface View extends DraftState {
   target: NodeTarget;
+  actions: SettingsActions;
   api: ReturnType<typeof createSettingsClient>;
   dialog: HTMLDialogElement;
   page: string;
@@ -28,9 +29,12 @@ interface View extends DraftState {
 }
 type Input<T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement> = import('preact').TargetedEvent<T>;
 type UIAction = () => void | Promise<void>;
+export interface SettingsActions {
+  openWiring: UIAction;
+  showActivation?: (target: NodeTarget) => void;
+}
 const browser: Window = window;
 const global = browser as Window & {
-  DeckLabControlSlots: {open(): Promise<void>};
   DeckLabTitanX?: {open(): Promise<void>};
 };
 const UI = global.DeckLabUI, document = global.document;
@@ -39,7 +43,6 @@ let session: View | null = null;
 let generation = 0;
 let opening = false;
 let remoteBackend = false;
-let activationDetails: ((target: NodeTarget) => void) | undefined;
 
 function hostDraft(view: View) {
   return fieldChanges(view).length || documentChanges(view).length || loginChanged(view)
@@ -272,12 +275,12 @@ function SettingsHeader({view}: {view: View}) {
   return h('header', {className:'settings-header'},
     h('div', null, h('h2', {id:'settings-title'}, '系统配置'), h('small', null, scope + ' · 对所有使用者生效')),
     h('div', {className:'settings-actions'},
-      remoteBackend ? h('select', {'aria-label':'配置所属节点', value:view.target, disabled:view.busy,
+      remoteBackend ? h('select', {id:'settings-node-target', 'aria-label':'配置所属节点', value:view.target, disabled:view.busy,
         onChange:(event: Input<HTMLSelectElement>) => {
           const node = event.currentTarget;
           const next = node.value === 'backend' ? 'backend' : 'web';
           node.value = view.target;
-          if (next !== view.target && mayLeave(view)) void openSettings(next);
+          if (next !== view.target && mayLeave(view)) void openSettings(next, view.actions);
         }}, h('option', {value:'web'}, 'Web 节点'), h('option', {value:'backend'}, '板卡后端')) : null,
       h('button', {type:'button', onClick:() => { if (mayLeave(view)) view.dialog.close(); }}, '关闭')));
 }
@@ -291,7 +294,7 @@ function SettingsLayout({view}: {view: View}) {
     h('div', {className:'settings-body', inert:view.busy}, view.titles.map(([id]) => {
       const group = view.groups.find(([name]) => name === id);
       const content = group ? h(HostPage, {view, group, onChange:() => changed(view),
-            onOpenWiring:() => run(view, () => global.DeckLabControlSlots.open()),
+            onOpenWiring:() => run(view, view.actions.openWiring),
             onOpenTitanX:!remoteBackend && global.DeckLabTitanX
               ? () => run(view, () => global.DeckLabTitanX?.open()) : undefined}) : id === 'devices' ? h(PreferencesPage, {view})
         : id === 'transfer' ? h(packFiles.TransferPage, {
@@ -316,8 +319,8 @@ function SettingsFooter({view}: {view: View}) {
     h('strong', {className:'settings-save-state', role:'status'}, saved),
     h('p', {className:'settings-status', role:'status', 'data-error':String(view.error)}, view.status),
     h('div', {className:'settings-actions'},
-      activationDetails ? h('button', {id:'settings-activation-details', type:'button',
-        onClick:() => activationDetails?.(view.target)}, '应用详情') : null,
+      view.actions.showActivation ? h('button', {id:'settings-activation-details', type:'button',
+        onClick:() => view.actions.showActivation?.(view.target)}, '应用详情') : null,
       h('button', {type:'button', disabled:busy || !dirty,
         onClick:() => whileReady(view, () => previewSettings(view))}, '查看改动'),
       h('button', {type:'button', className:'pri', disabled:busy || !dirty,
@@ -338,7 +341,7 @@ function dispose(view: View) {
 }
 
 function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnapshot,
-  devicePreferences: PreferencesSnapshot | null): View {
+  devicePreferences: PreferencesSnapshot | null, actions: SettingsActions): View {
   const dialog = document.createElement('dialog');
   dialog.className = 'settings-dialog';
   dialog.setAttribute('aria-labelledby', 'settings-title');
@@ -360,7 +363,7 @@ function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnap
   if (target === 'web') titles.push(['fleet','资源共享']);
   titles.push(['transfer','导入与导出']);
   const error = ['failed', 'unknown', 'interrupted'].includes(snapshot.activation?.state || '');
-  const view: View = {dialog, target, api, snapshot, fields:available, nextLoginId:0, titles,
+  const view: View = {dialog, target, actions, api, snapshot, fields:available, nextLoginId:0, titles,
     groups:visibleGroups, page:titles[0][0], draft:{fields:new Map(), documents:{}, login:null},
     fleet:createRef<FleetSharing>(), fleetVisited:false,
     devicePreferences, preferenceDraft:documentText(devicePreferences?.configuration), preferencePreview:'',
@@ -379,7 +382,7 @@ function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnap
   return view;
 }
 
-async function openSettings(target: NodeTarget) {
+async function openSettings(target: NodeTarget, actions: SettingsActions) {
   if (opening || session?.busy) return;
   const previous = session;
   const epoch = ++generation;
@@ -390,7 +393,7 @@ async function openSettings(target: NodeTarget) {
     const [snapshot, devicePreferences] = await Promise.all([api.read(target), api.devicePreferences().catch(() => null)]);
     if (epoch !== generation) return;
     if (target === 'web') remoteBackend = snapshot.remote_backend === true;
-    const view = createView(target, api, snapshot, devicePreferences);
+    const view = createView(target, api, snapshot, devicePreferences, actions);
     session = view;
     if (previous) dispose(previous);
     document.body.appendChild(view.dialog);
@@ -408,16 +411,4 @@ async function openSettings(target: NodeTarget) {
   }
 }
 
-const openWorkbenchSettings = () => openSettings('web');
-const trigger = document && UI?.byId('b-settings') as HTMLButtonElement | null;
-trigger?.addEventListener('click', async () => {
-  trigger.disabled = true;
-  try { await openWorkbenchSettings(); }
-  finally { trigger.disabled = false; }
-});
-const stationSettings = {open:openWorkbenchSettings,
-  validateBrowser:(raw: unknown) => packFiles.validateBrowser(raw), setActivationDetails(open: (target: NodeTarget) => void) {
-  activationDetails = open;
-}};
-Object.assign(global, {DeckLabSettings:stationSettings});
-export {stationSettings};
+export const openWorkbenchSettings = (actions: SettingsActions) => openSettings('web', actions);

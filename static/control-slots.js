@@ -470,7 +470,7 @@
 
   // src/browser-modules/control-slots/index.ts
   var { createClient } = taskServices;
-  (function(browser) {
+  function createControlSlots(browser, onSaved) {
     const global = browser;
     const { h: h2, render } = global.preact;
     const api = (data) => requestWiring(global.DeckLabUI.fetch.bind(global.DeckLabUI), data);
@@ -664,7 +664,7 @@
         draw();
         try {
           await api({ action: "save", revision: state.inventory.revision, scan: state.scanId, changes: Object.fromEntries(changes) });
-          global.dispatchEvent(new Event("decklab-wiring-saved"));
+          onSaved();
           if (present()) dialog.close();
         } catch (error) {
           if (present()) state.status = errorText(error);
@@ -700,7 +700,7 @@
         draw();
         try {
           await api(payload);
-          global.dispatchEvent(new Event("decklab-wiring-saved"));
+          onSaved();
           if (present()) dialog.close();
         } catch (error) {
           if (present()) state.status = errorText(error);
@@ -730,7 +730,7 @@
           controller.label = "ESPHome #" + number2;
           clearScan();
           state.status = "已保存控制板编号";
-          global.dispatchEvent(new Event("decklab-wiring-saved"));
+          onSaved();
         } catch (error) {
           if (present()) state.status = errorText(error);
         } finally {
@@ -817,7 +817,7 @@
           draw();
           if (open2 && !state.scanId) void autoScan();
         },
-        details: openTaskDetails
+        details: openTaskDetails ?? void 0
       };
       function draw() {
         render(h2(WiringDialog, { title, state, actions, unrecognized: !!unrecognized, targetPort }), dialog);
@@ -855,6 +855,11 @@
         }
       }
     }
-    global.DeckLabControlSlots = { open };
-  })(window);
+    return { open };
+  }
+
+  // src/browser-modules/control-slots/browser-compat.ts
+  Object.assign(window, {
+    DeckLabControlSlots: createControlSlots(window, () => window.dispatchEvent(new Event("decklab-wiring-saved")))
+  });
 })();

@@ -1,7 +1,8 @@
 import {webUpdate as webUpdateModule} from '../web-update';
 import type {Sharing} from '../sharing';
 import type {desktop as desktopModule} from '../desktop';
-import {boardControl as boardControlModule, type OpenControlSlots} from '../board-control';
+import {boardControl as boardControlModule} from '../board-control';
+import {createControlSlots} from '../control-slots';
 import {boardActions, diagnostics as diagnosticsModule, identityAssociation, probeSettings as deviceProbeSettings} from '../diagnostics';
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {fileTransfer as fileTransferModule} from '../file-transfer';
@@ -15,7 +16,7 @@ import {renderDeviceInfo} from '../board-links/device-info';
 import {bindUsbTopology} from '../board-links/usb-topology';
 import {terminalSessions as sessionModules} from '../terminal-sessions';
 import {terminalViewModule} from '../terminal-view';
-import type {stationSettings} from '../settings';
+import {openWorkbenchSettings} from '../settings';
 import {createUseCaseLibraryEntry} from './board-tests';
 import {createWorkbenchFlashEntry} from './flashing';
 import {stationAccess} from './station-access';
@@ -41,9 +42,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     DeckLabFileTransfer?: typeof fileTransferModule;
     DeckLabImageStore?: typeof imageStoreModule;
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
-    DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: Sharing;
-    DeckLabControlSlots?: {open: OpenControlSlots};
     DeckLabDeviceAgent?: {selectionChanged(): void};
     DeckLabShareSelection?: () => Board | null;
   }
@@ -277,7 +276,6 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     controllerName:terminalControllerName, canRecover: function () { return boardRecoveryAuthorized; }
   });
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
-  window.DeckLabSettings?.setActivationDetails(diagnostics.activation);
   const taskUI: TaskUI = createTaskDrawer({
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
@@ -342,7 +340,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   }
   const flashing = createWorkbenchFlashEntry(window, {
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
-    canBind: function () { return boardRecoveryAuthorized && !!window.DeckLabControlSlots; },
+    canBind: function () { return boardRecoveryAuthorized; },
     bindControl: function (context) {
       const ctx = terminalView.current;
       if (ctx && ctx.connectionId === context.connection_id) boardControl.bind(ctx);
@@ -354,7 +352,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     const current = UI.showTerminalStatus(message, host);
     return () => { if (current()) UI.showTerminalStatus('', host); };
   });
-  window.addEventListener('decklab-wiring-saved', function () {
+  const controlSlots = createControlSlots(window, () => {
     boardControl.invalidate();
     flashing.refreshWiring();
   });
@@ -362,7 +360,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },
     portName: function (key) { return deviceDirectory.find(key)?.dev; },
     canBind: function () { return boardRecoveryAuthorized; },
-    openSlots: (...args) => window.DeckLabControlSlots?.open(...args),
+    openSlots: controlSlots.open,
     notice: function (message, ctx, taskId) { showTaskStatus(ctx, message, taskId); },
     openTaskDetails: function (ctx, id) { diagnostics.task(ctx, id); },
     onTask: function () { taskUI.refresh(); }
@@ -490,7 +488,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   mountWorkbenchToolbar({
     openImages: () => imageStore?.open(),
     openShortcuts,
-    openSettings: () => window.DeckLabSettings?.open?.()
+    openSettings: () => openWorkbenchSettings({openWiring: controlSlots.open, showActivation: diagnostics.activation})
   });
   pollDevices();
   setInterval(function () {

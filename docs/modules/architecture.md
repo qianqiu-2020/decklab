@@ -178,6 +178,8 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 工位接线由 `frontend/src/browser-modules/control-slots/` 提供。Preact 显示串口与 Home Assistant 槽位，控制器保留当前接线草稿、扫描编号和配置版本。网页与工位 MCP 都可发现新控制器、核对槽位并保存接线。Home Assistant 令牌随经确认的接线提交，只保存在工位。 [工位接线](hardware-control.md)
 
+工作台创建一份接线控制器，系统配置和板卡电源入口都使用它。接线保存成功后由工作台刷新板控状态和刷机接线提示。打开系统配置时，工作台同时传入接线和应用详情入口。切换 Web 节点与采集节点时沿用这组入口。
+
 调度中心网页位于 `frontend/src/browser-modules/fleet-dashboard/`。Preact 视图接收项目和分配状态，控制器把操作提交给中心，旁观模块独立管理原终端会话和已确认的读取位置。中心网页的 HTTP API 与 Streamable HTTP MCP 使用同一套项目权限和操作记录。从 MCP 打开的终端可在网页按原操作回执旁观、关闭，并释放同一笔分配。 [中心调度](fleet.md)
 
 工位的资源共享设置由 `frontend/src/browser-modules/settings/fleet-sharing/` 提供，作为系统配置的 Preact 子组件加载。此页可见时读取工位的共享版本和中心确认状态。网页和工位 MCP 使用同一份配置版本，若其他客户端更新时网页有未保存的草稿，页面会保留草稿，待用户确认刷新后再开放保存。安装包保留旧版更新器要求的 `fleet-sharing.js` 兼容文件。 [工位注册和共享](fleet.md#注册和使用)

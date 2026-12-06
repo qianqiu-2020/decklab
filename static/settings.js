@@ -1024,7 +1024,6 @@
   var generation = 0;
   var opening = false;
   var remoteBackend = false;
-  var activationDetails;
   function hostDraft(view) {
     return fieldChanges(view).length || documentChanges(view).length || loginChanged(view) || !!view.pendingBrowser && view.includeBrowser;
   }
@@ -1272,6 +1271,7 @@
         "div",
         { className: "settings-actions" },
         remoteBackend ? h4("select", {
+          id: "settings-node-target",
           "aria-label": "配置所属节点",
           value: view.target,
           disabled: view.busy,
@@ -1279,7 +1279,7 @@
             const node = event.currentTarget;
             const next = node.value === "backend" ? "backend" : "web";
             node.value = view.target;
-            if (next !== view.target && mayLeave(view)) void openSettings(next);
+            if (next !== view.target && mayLeave(view)) void openSettings(next, view.actions);
           }
         }, h4("option", { value: "web" }, "Web 节点"), h4("option", { value: "backend" }, "板卡后端")) : null,
         h4("button", { type: "button", onClick: () => {
@@ -1312,7 +1312,7 @@
           view,
           group,
           onChange: () => changed(view),
-          onOpenWiring: () => run(view, () => global.DeckLabControlSlots.open()),
+          onOpenWiring: () => run(view, view.actions.openWiring),
           onOpenTitanX: !remoteBackend && global.DeckLabTitanX ? () => run(view, () => global.DeckLabTitanX?.open()) : void 0
         }) : id === "devices" ? h4(PreferencesPage, { view }) : id === "transfer" ? h4(TransferPage, {
           includeBrowser: view.includeBrowser,
@@ -1352,10 +1352,10 @@
       h4(
         "div",
         { className: "settings-actions" },
-        activationDetails ? h4("button", {
+        view.actions.showActivation ? h4("button", {
           id: "settings-activation-details",
           type: "button",
-          onClick: () => activationDetails?.(view.target)
+          onClick: () => view.actions.showActivation?.(view.target)
         }, "应用详情") : null,
         h4("button", {
           type: "button",
@@ -1390,7 +1390,7 @@
     render(null, view.dialog);
     view.dialog.remove();
   }
-  function createView(target, api, snapshot, devicePreferences) {
+  function createView(target, api, snapshot, devicePreferences, actions2) {
     const dialog = document2.createElement("dialog");
     dialog.className = "settings-dialog";
     dialog.setAttribute("aria-labelledby", "settings-title");
@@ -1415,6 +1415,7 @@
     const view = {
       dialog,
       target,
+      actions: actions2,
       api,
       snapshot,
       fields: available,
@@ -1449,7 +1450,7 @@
     });
     return view;
   }
-  async function openSettings(target) {
+  async function openSettings(target, actions2) {
     if (opening || session?.busy) return;
     const previous = session;
     const epoch = ++generation;
@@ -1463,7 +1464,7 @@
       const [snapshot, devicePreferences] = await Promise.all([api.read(target), api.devicePreferences().catch(() => null)]);
       if (epoch !== generation) return;
       if (target === "web") remoteBackend = snapshot.remote_backend === true;
-      const view = createView(target, api, snapshot, devicePreferences);
+      const view = createView(target, api, snapshot, devicePreferences, actions2);
       session = view;
       if (previous) dispose(previous);
       document2.body.appendChild(view.dialog);
@@ -1480,22 +1481,22 @@
       opening = false;
     }
   }
-  var openWorkbenchSettings = () => openSettings("web");
-  var trigger = document2 && UI?.byId("b-settings");
+  var openWorkbenchSettings = (actions2) => openSettings("web", actions2);
+
+  // src/browser-modules/settings/browser-compat.ts
+  var browser2 = window;
+  var actions = { openWiring: () => browser2.DeckLabControlSlots?.open() };
+  var open = () => openWorkbenchSettings(actions);
+  var trigger = document.getElementById("b-settings");
   trigger?.addEventListener("click", async () => {
     trigger.disabled = true;
     try {
-      await openWorkbenchSettings();
+      await open();
     } finally {
       trigger.disabled = false;
     }
   });
-  var stationSettings = {
-    open: openWorkbenchSettings,
-    validateBrowser: (raw) => validateBrowser(raw),
-    setActivationDetails(open) {
-      activationDetails = open;
-    }
-  };
-  Object.assign(global, { DeckLabSettings: stationSettings });
+  Object.assign(window, { DeckLabSettings: { open, validateBrowser, setActivationDetails(show) {
+    actions.showActivation = show;
+  } } });
 })();
