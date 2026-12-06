@@ -339,6 +339,8 @@ jobs:
         run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-fast-source-browser node tools/browser_smoke.js --fast-source-only
       - name: Flash preparation, progress and recorded result in Chromium
         run: node tools/demo_smoke.js --flash-progress-only dist/flash-progress-browser
+      - name: Resume graphical progress and ignore stale history and replay reads
+        run: node tools/demo_smoke.js --visual-history-only
       - name: Real browser against the simulated host
         run: node tools/demo_smoke.js
       - name: Replay images, original input markers and adjacent-frame caching

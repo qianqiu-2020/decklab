@@ -525,8 +525,8 @@
 
   // src/browser-modules/board-tests/visual-login.ts
   function create2({ request, selectedScope, changed }) {
-    const { h: h5, createRef } = window.preact;
-    const password = createRef();
+    const { h: h6, createRef: createRef2 } = window.preact;
+    const password = createRef2();
     let account;
     let username = "", allowMcp = false, open = true, status = "";
     let pending = false;
@@ -578,7 +578,7 @@
           allow_mcp: fields.has("allow_mcp")
         });
       }
-      return h5(
+      return h6(
         "details",
         {
           id: "board-tests-visual-login",
@@ -588,12 +588,12 @@
             open = event.currentTarget.open;
           }
         },
-        h5("summary", { id: "board-tests-visual-login-summary" }, saved ? "专用登录账号已保存" : "配置专用登录账号"),
-        h5("p", null, "GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。"),
-        h5(
+        h6("summary", { id: "board-tests-visual-login-summary" }, saved ? "专用登录账号已保存" : "配置专用登录账号"),
+        h6("p", null, "GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。"),
+        h6(
           "form",
           { id: "board-tests-visual-login-form", class: "board-tests-form", onSubmit: save },
-          h5("label", { class: "ft-field" }, "测试用户名", h5("input", {
+          h6("label", { class: "ft-field" }, "测试用户名", h6("input", {
             id: "board-tests-visual-login-user",
             name: "username",
             value: username,
@@ -605,7 +605,7 @@
               username = event.currentTarget.value;
             }
           })),
-          h5("label", { class: "ft-field" }, "板端口令", h5("input", {
+          h6("label", { class: "ft-field" }, "板端口令", h6("input", {
             id: "board-tests-visual-login-password",
             name: "password",
             ref: password,
@@ -616,10 +616,10 @@
             required: !saved,
             disabled
           })),
-          h5(
+          h6(
             "label",
             { class: "ft-check" },
-            h5("input", {
+            h6("input", {
               id: "board-tests-visual-login-mcp",
               name: "allow_mcp",
               type: "checkbox",
@@ -631,11 +631,11 @@
             }),
             "允许设备助手和已授权的 MCP 客户端运行此板的登录用例"
           ),
-          h5(
+          h6(
             "div",
             { class: "visual-login-actions" },
-            h5("button", { type: "submit", id: "board-tests-visual-login-save", disabled }, "保存账号"),
-            h5(
+            h6("button", { type: "submit", id: "board-tests-visual-login-save", disabled }, "保存账号"),
+            h6(
               "button",
               {
                 type: "button",
@@ -652,7 +652,7 @@
             )
           )
         ),
-        h5("p", { id: "board-tests-visual-login-status", role: "status" }, status)
+        h6("p", { id: "board-tests-visual-login-status", role: "status" }, status)
       );
     }
     return {
@@ -712,13 +712,13 @@
       this.abortRequest();
       const request = this.request = { caseId, controller: new AbortController() };
       const signal = request.controller.signal;
-      const active = () => this.request === request && !signal.aborted && inScope();
+      const active2 = () => this.request === request && !signal.aborted && inScope();
       this.setState({ pendingCase: caseId, failedCase: "", problem: "" });
       let problem = "";
       try {
-        await this.props.openReplay(runId, caseId, active, signal);
+        await this.props.openReplay(runId, caseId, active2, signal);
       } catch (error) {
-        if (active()) problem = error instanceof Error ? error.message : String(error);
+        if (active2()) problem = error instanceof Error ? error.message : String(error);
       } finally {
         if (this.request === request) {
           this.request = null;
@@ -803,40 +803,743 @@
     );
   }
 
+  // src/browser-modules/tasks/client.ts
+  function taskError(error) {
+    if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+      return error;
+    }
+    return new Error(String(error));
+  }
+  function lookup(labels, name) {
+    return name && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : "";
+  }
+  function opensTerminal(kind) {
+    return kind === "adb-connect" || kind === "ssh-connect";
+  }
+  var states = {
+    queued: "等待执行",
+    running: "执行中",
+    completed: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+    interrupted: "已中断"
+  };
+  function stateLabel(state) {
+    return lookup(states, state);
+  }
+  function active(task) {
+    return task.state === "queued" || task.state === "running";
+  }
+  function errorMessage(message) {
+    if (message === "artifact quota exceeded") {
+      return "控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。";
+    }
+    return message;
+  }
+  function createClient(fetch) {
+    async function request(url, payload, options) {
+      const response = await fetch(url, { ...options, ...payload ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      } : { cache: "no-store" } });
+      const data = await response.json();
+      if (data.error || data.ok === false || response.ok === false) {
+        const error = new Error(errorMessage(data.error) || "任务请求失败");
+        error.status = response.status;
+        error.result = data;
+        throw error;
+      }
+      return data;
+    }
+    function watchResult(task, ctx, onUpdate, stillWatching, missingResult) {
+      return new Promise(function(resolve, reject) {
+        const id = task?.id || "";
+        function dismissed() {
+          if (!stillWatching || stillWatching()) return false;
+          resolve(null);
+          return true;
+        }
+        function inspect(current) {
+          if (!id || !current || current.id !== id || !current.state || !stateLabel(current.state)) {
+            const error = new Error("任务响应与请求不匹配");
+            error.permanent = true;
+            throw error;
+          }
+          if (onUpdate) {
+            try {
+              onUpdate(current);
+            } catch (error) {
+              const failure2 = taskError(error);
+              failure2.permanent = true;
+              throw failure2;
+            }
+          }
+          if (active(current)) return false;
+          if (current.state === "completed") resolve(current.result || missingResult || null);
+          else {
+            var failure = new Error(errorMessage(current.error) || stateLabel(current.state) || "任务失败");
+            failure.result = current.result;
+            failure.taskId = id;
+            failure.task = current;
+            failure.permanent = true;
+            reject(failure);
+          }
+          return true;
+        }
+        function monitor() {
+          if (dismissed()) return;
+          request("/api/task?id=" + encodeURIComponent(id) + "&key=" + encodeURIComponent(ctx.key) + (ctx.serial ? "&serial=" + encodeURIComponent(ctx.serial) : "") + (ctx.targetId ? "&target_id=" + encodeURIComponent(ctx.targetId) : "")).then(function(data) {
+            if (!dismissed() && !inspect(data.task)) setTimeout(monitor, 1e3);
+          }).catch(function(error) {
+            if (dismissed()) return;
+            const failure = taskError(error);
+            if (failure.permanent || [401, 403, 404].includes(failure.status || 0)) {
+              reject(failure);
+              return;
+            }
+            setTimeout(monitor, 2e3);
+          });
+        }
+        try {
+          if (!dismissed() && !inspect(task)) monitor();
+        } catch (error) {
+          reject(error);
+        }
+      });
+    }
+    function watch(task, ctx, onUpdate, stillWatching) {
+      return watchResult(task, ctx, onUpdate, stillWatching, { ok: true });
+    }
+    function start(payload, onUpdate, ctx, recovery) {
+      const { kind, request_id: requestId, connection_id: connectionId } = payload;
+      var watchContext = ctx || { key: String(payload.key), serial: payload.serial };
+      function matchesOriginal(task) {
+        return !!task?.id && task.request_id === requestId && task.kind === kind && (!recovery || recovery.matches(task));
+      }
+      return request("/api/task-start", payload).then((data) => {
+        if (recovery?.requireMatchingSubmission && !matchesOriginal(data.task)) throw new Error("任务回执与原请求不匹配。");
+        return data;
+      }).catch(async function(error) {
+        const failure = taskError(error);
+        if (requestId && (opensTerminal(kind) || recovery) && (!failure.result || failure.status === 408 || (failure.status || 0) >= 500)) {
+          const query = new URLSearchParams(recovery?.query);
+          query.set("request_id", requestId);
+          if (!recovery && connectionId) query.set("connection_id", connectionId);
+          try {
+            const original = await request("/api/task?" + query);
+            if (matchesOriginal(original.task)) return original;
+          } catch {
+          }
+          failure.submissionUnknown = true;
+        }
+        if (!failure.result) failure.submissionUnknown = true;
+        throw failure;
+      }).then(function(data) {
+        return watchResult(data.task, watchContext, onUpdate, void 0, { ok: true });
+      });
+    }
+    function readSerialPage(board, connectionId, offset) {
+      const query = new URLSearchParams({
+        sid: "serial",
+        window: "page",
+        off: String(offset),
+        wait: "0",
+        max_bytes: "65536",
+        connection_id: connectionId,
+        key: board.key,
+        serial: board.serial
+      });
+      return request(
+        "/api/session?" + query
+      );
+    }
+    return { request, watch, watchResult, start, readSerialPage };
+  }
+
+  // src/browser-modules/board-tests/visual-panel.ts
+  var { h: h5, render: mount2, Fragment: Fragment5, createRef } = window.preact;
+  var browser = window;
+  var visualDefinitionFields = ["title", "steps", "assertion"];
+  var visualStages = [
+    ["desktop", "已登录桌面"],
+    ["setup", "首次设置"],
+    ["login", "登录与锁屏"],
+    ["post-setup", "登录与桌面整组"]
+  ];
+  function createVisualPanel({ byId: $, dialog, getView, requestJSON, copyText, states: states2 }) {
+    let selected;
+    let sequence = 0, navigationRevision = 0, shown = false;
+    const visualView = () => shown;
+    const current = (gen) => dialog.open && gen === sequence;
+    const scope = () => ({ key: selected.key, serial: selected.serial, connection_id: selected.connectionId || "" });
+    let visualCatalog = null;
+    let visualArchive = null;
+    let visualFocus = null, visualLatest = null;
+    const visualHistory = { open: false, busy: false, rows: [], next: "", status: "" };
+    const visualRunBusy = () => !!(visualLatest?.busy || visualFocus?.busy || visualFocus?.reading);
+    const launchHost = $("board-tests-visual-launch");
+    const visualManagementHost = $("board-tests-visual-management");
+    const visualEditorHost = $("board-tests-visual-editor-host");
+    const visualDefinitionHost = $("board-tests-visual-details");
+    const loginHost = $("board-tests-visual-feedback");
+    const visualHistoryHost = $("board-tests-visual-history-host");
+    const visualResults = $("board-tests-visual-results"), resultView = createRef();
+    let visualStage = "desktop", visualCaseId = "", visualCamera = false;
+    let visualStatus = "", visualCopyId = "", visualCopyLabel = "复制运行编号", definitionOpen = false;
+    let visualEditor = null, visualSavePending = false;
+    let historyRequest = 0, catalogRequest = 0;
+    const login = create2({
+      request: (path, body) => requestJSON(path, body),
+      selectedScope() {
+        if (!usesLogin() || !selected?.connectionId) return void 0;
+        const generation = sequence;
+        return { target: scope(), current: () => current(generation) };
+      },
+      changed: renderVisualControls
+    });
+    const combinedVisual = () => visualStage === "post-setup";
+    const usesLogin = () => visualStage === "login" || combinedVisual();
+    function visualSelection() {
+      const cases = visualCatalog?.cases || [];
+      if (!combinedVisual()) return cases.filter((item) => item.session === visualStage);
+      const login2 = cases.filter((item) => item.session === "login");
+      const desktop = cases.filter((item) => item.session === "desktop" && !item.custom);
+      return login2.length && desktop.length ? [...login2, ...desktop] : [];
+    }
+    function visualOptions(cases) {
+      const combined = combinedVisual();
+      const entries = combined ? [] : cases.map(({ id, title }) => ({ id, title }));
+      if (combined || cases.some((item) => !item.custom) || !cases.length) {
+        entries.unshift({ id: "", title: combined ? "全部登录与桌面用例" : "本阶段全部内置用例" });
+      }
+      return entries;
+    }
+    function openVisualArchive() {
+      if (!visualArchive || getView()?.serial !== selected.serial) return;
+      const { id, live } = visualArchive;
+      dialog.close();
+      browser.DeckLabDeviceAgent?.openArchive(id, live ? { serial: selected.serial, target: selected.label || selected.key } : void 0);
+    }
+    function copyVisualRun() {
+      visualCopyLabel = copyText && copyText(visualCopyId, true, dialog) ? "已复制运行编号" : visualCopyId;
+      renderVisualControls();
+    }
+    function changeVisualStage(stage) {
+      const option = visualStages.find(([id]) => id === stage);
+      if (!option) return;
+      visualStage = option[0];
+      populateVisual();
+      if (usesLogin()) void login.load();
+      else login.clearPassword();
+    }
+    function canLaunchVisual() {
+      const cases = visualSelection();
+      return !!(!visualRunBusy() && selected?.connectionId && (cases.some((entry) => entry.id === visualCaseId) || cases.some((entry) => !entry.custom)) && (!usesLogin() || login.ready()));
+    }
+    function renderVisualControls() {
+      const cases = visualSelection();
+      const item = cases.find((entry) => entry.id === visualCaseId);
+      const usesCamera = cases.some((row) => row.camera_test_card && (!visualCaseId || row.id === visualCaseId));
+      if (!usesCamera) visualCamera = false;
+      const connected = Boolean(selected?.connectionId);
+      const visualBusy = visualRunBusy();
+      mount2(h5(
+        "div",
+        { class: "board-tests-form board-tests-visual-controls" },
+        h5("label", { class: "ft-field" }, "阶段", h5(
+          "select",
+          {
+            id: "board-tests-visual-stage",
+            value: visualStage,
+            disabled: visualBusy,
+            onChange: (event) => changeVisualStage(event.currentTarget.value)
+          },
+          visualStages.map(([id, title]) => h5("option", { key: id, value: id }, title))
+        )),
+        h5("label", { class: "ft-field" }, "图形用例", h5("select", {
+          id: "board-tests-visual-case",
+          value: visualCaseId,
+          disabled: visualBusy || combinedVisual(),
+          onChange: (event) => {
+            visualCaseId = event.currentTarget.value;
+            renderVisualControls();
+          }
+        }, visualOptions(cases).map(({ id, title }) => h5("option", { key: id, value: id }, title)))),
+        h5("button", { type: "button", id: "board-tests-visual-run", class: "pri", disabled: !canLaunchVisual(), onClick: launchVisual }, "运行图形用例"),
+        h5(
+          "button",
+          { type: "button", id: "board-tests-visual-archive", hidden: !visualArchive, onClick: openVisualArchive },
+          visualArchive?.live ? "查看实时步骤" : "查看会话归档"
+        )
+      ), launchHost);
+      mount2(
+        h5(
+          "div",
+          { class: "board-tests-sources", role: "group", "aria-label": "管理图形用例" },
+          h5("button", {
+            type: "button",
+            id: "board-tests-visual-create",
+            disabled: visualSavePending,
+            onClick: () => openVisualEditor()
+          }, "新建用例"),
+          h5("button", {
+            type: "button",
+            id: "board-tests-visual-history",
+            "aria-expanded": visualHistory.open,
+            "aria-controls": "board-tests-visual-history-panel",
+            onClick: toggleVisualHistory
+          }, "执行记录"),
+          h5("button", { type: "button", id: "board-tests-visual-reload", onClick: () => loadVisual() }, "刷新目录")
+        ),
+        visualManagementHost
+      );
+      mount2(h5(
+        "details",
+        {
+          id: "board-tests-visual-definition",
+          hidden: !item,
+          open: definitionOpen,
+          onToggle: (event) => {
+            definitionOpen = event.currentTarget.open;
+          }
+        },
+        h5("summary", null, "用例详情"),
+        h5("p", { id: "board-tests-visual-steps" }, item?.steps),
+        h5("p", { id: "board-tests-visual-assertion" }, item?.assertion),
+        h5(
+          "button",
+          { type: "button", id: "board-tests-visual-edit", disabled: visualSavePending, onClick: () => openVisualEditor(item) },
+          item?.custom ? "修改用例" : "复制为自定义用例"
+        )
+      ), visualDefinitionHost);
+      mount2(h5(
+        Fragment5,
+        null,
+        h5(
+          "label",
+          { id: "board-tests-visual-camera-field", class: "ft-check", hidden: !usesCamera },
+          h5("input", {
+            id: "board-tests-visual-camera",
+            type: "checkbox",
+            checked: visualCamera,
+            disabled: visualBusy,
+            onChange: (event) => {
+              visualCamera = event.currentTarget.checked;
+            }
+          }),
+          "相机已连接且只对准测试卡"
+        ),
+        h5(login.Form, { visible: usesLogin(), locked: visualBusy || !connected }),
+        h5("p", { id: "board-tests-visual-status", role: "status" }, visualStatus),
+        h5("button", {
+          type: "button",
+          id: "board-tests-visual-copy-run",
+          value: visualCopyId,
+          hidden: !visualCopyId,
+          onClick: copyVisualRun
+        }, visualCopyLabel)
+      ), loginHost);
+    }
+    function populateVisual(preferred = visualCaseId) {
+      const cases = visualSelection();
+      visualCaseId = !combinedVisual() && cases.some((item) => item.id === preferred) ? preferred : visualOptions(cases)[0]?.id ?? "";
+      renderVisualControls();
+    }
+    async function loadVisual(preferred) {
+      const gen = sequence, request = ++catalogRequest;
+      try {
+        const data = await requestJSON("/api/visual-case-catalog");
+        if (!current(gen) || !visualView() || request !== catalogRequest) return;
+        visualCatalog = data;
+        if (!visualFocus) visualStatus = data.cases.length ? "" : "工位尚未载入图形用例目录";
+        populateVisual(preferred);
+        if (usesLogin()) await login.load();
+      } catch (error) {
+        if (current(gen) && visualView() && request === catalogRequest) {
+          visualStatus = taskError(error).message;
+          renderVisualControls();
+        }
+      }
+    }
+    function renderVisualEditor(editor, focus = false) {
+      const disabled = Boolean(editor.pending);
+      const field = (name, label, maxLength, rows) => {
+        const props = {
+          name,
+          maxLength,
+          disabled,
+          required: name !== "description",
+          value: editor.values[name],
+          onInput: (event) => {
+            editor.values[name] = event.currentTarget.value;
+          }
+        };
+        return h5("label", { class: "ft-field" }, label, rows ? h5("textarea", {
+          ...props,
+          rows,
+          placeholder: name === "description" ? "例如，打开浏览器到哔哩哔哩，播放《三国演义》，确认播放进度前进" : void 0
+        }) : h5("input", props));
+      };
+      const submit = (event) => {
+        event.preventDefault();
+        writeVisualCase(editor, "save");
+      };
+      mount2(h5(
+        "form",
+        {
+          id: "board-tests-visual-editor",
+          class: "visual-case-editor",
+          onSubmit: submit,
+          "aria-busy": disabled
+        },
+        field("description", "测试描述", 3e3, 2),
+        h5("button", {
+          type: "button",
+          id: "board-tests-visual-draft",
+          disabled,
+          onClick: () => writeVisualCase(editor, "draft")
+        }, "生成或优化草稿"),
+        field("title", "用例名称", 120),
+        field("steps", "执行步骤", 2e3, 4),
+        field("assertion", "通过与失败判据", 2e3, 3),
+        h5(
+          "div",
+          { class: "visual-login-actions" },
+          h5("button", { type: "submit", class: "pri", disabled }, "保存用例"),
+          h5("button", {
+            type: "button",
+            id: "board-tests-visual-cancel",
+            disabled: editor.pending === "save",
+            onClick: closeVisualEditor
+          }, "取消")
+        ),
+        h5("p", { id: "board-tests-visual-editor-status", role: "status" }, editor.status)
+      ), visualEditorHost);
+      if (focus) visualEditorHost.querySelector("[name=description]")?.focus();
+    }
+    function closeVisualEditor() {
+      visualEditor = null;
+      mount2(null, visualEditorHost);
+    }
+    function openVisualEditor(item) {
+      if (visualSavePending) return;
+      closeVisualEditor();
+      visualEditor = {
+        original: item?.custom ? item : void 0,
+        values: { description: "", title: item?.title || "", steps: item?.steps || "", assertion: item?.assertion || "" },
+        pending: null,
+        status: ""
+      };
+      renderVisualEditor(visualEditor, true);
+    }
+    async function writeVisualCase(editor, action) {
+      if (editor !== visualEditor || editor.pending || visualSavePending) return;
+      const gen = sequence, original = editor.original;
+      const active2 = () => current(gen) && visualView() && editor === visualEditor;
+      const fields = {
+        title: editor.values.title.trim(),
+        steps: editor.values.steps.trim(),
+        assertion: editor.values.assertion.trim()
+      };
+      const request = action === "draft" ? { action, description: editor.values.description.trim(), current: fields } : { action, ...fields, ...original && { case_id: original.id, version: original.version } };
+      editor.pending = action;
+      editor.status = action === "draft" ? "正在生成草稿…" : "正在保存用例…";
+      if (action === "save") {
+        visualSavePending = true;
+        renderVisualControls();
+      }
+      renderVisualEditor(editor);
+      try {
+        const entry = await requestJSON("/api/visual-case-definition", request);
+        if (!active2()) {
+          if (action === "save" && dialog.open && visualView()) await loadVisual();
+          return;
+        }
+        if (action === "draft") {
+          for (const name of visualDefinitionFields) editor.values[name] = entry[name];
+          editor.status = "草稿已填入，请核对后保存。";
+        } else {
+          closeVisualEditor();
+          if (!visualRunBusy()) visualStage = "desktop";
+          await loadVisual(visualRunBusy() ? void 0 : entry.id);
+          if (current(gen) && visualView() && !visualRunBusy() && visualCaseId === entry.id) {
+            definitionOpen = true;
+            renderVisualControls();
+          }
+        }
+      } catch (error) {
+        if (active2()) editor.status = taskError(error).message;
+      } finally {
+        editor.pending = null;
+        if (action === "save") {
+          visualSavePending = false;
+          renderVisualControls();
+        }
+        if (active2()) renderVisualEditor(editor);
+      }
+    }
+    function pickVisualRun(id) {
+      if (visualFocus?.id === id) {
+        void followVisual(visualFocus);
+        return;
+      }
+      resultView.current?.cancelReplay();
+      if (visualFocus !== visualLatest) stopRunRead(visualFocus);
+      visualFocus = visualLatest?.id === id ? visualLatest : { id, busy: false };
+      paintVisual();
+      void followVisual(visualFocus);
+    }
+    function paintVisualHistory() {
+      mount2(h5(History, {
+        ...visualHistory,
+        focusedId: visualFocus?.id,
+        liveId: visualLatest?.id,
+        taskStates: states2,
+        select: pickVisualRun,
+        loadMore: loadVisualHistory
+      }), visualHistoryHost);
+    }
+    async function loadVisualHistory(before = "") {
+      const gen = sequence, request = ++historyRequest;
+      if (!before) {
+        visualHistory.rows = [];
+        visualHistory.next = "";
+      }
+      visualHistory.busy = true;
+      visualHistory.status = "正在读取执行记录…";
+      paintVisualHistory();
+      const active2 = () => current(gen) && visualView() && visualHistory.open && request === historyRequest;
+      try {
+        const data = await requestJSON("/api/visual-case-run?" + new URLSearchParams({ serial: selected.serial, before }));
+        if (!active2()) return;
+        const seen = new Map(visualHistory.rows.map((run) => [run.run_id, run]));
+        for (const run of data.runs) seen.set(run.run_id, run);
+        visualHistory.rows = [...seen.values()];
+        visualHistory.status = visualHistory.rows.length ? "" : "这块板还没有图形用例执行记录。";
+        visualHistory.next = data.next === before ? "" : data.next;
+      } catch (error) {
+        if (active2()) visualHistory.status = taskError(error).message;
+      } finally {
+        if (active2()) {
+          visualHistory.busy = false;
+          paintVisualHistory();
+        }
+      }
+    }
+    function visualReplayScope(runId) {
+      const gen = sequence, navigation = navigationRevision;
+      return () => current(gen) && navigation === navigationRevision && visualView() && runId === visualFocus?.id && getView()?.serial === selected.serial;
+    }
+    function stopRunRead(observation) {
+      if (!observation) return;
+      window.clearTimeout(observation.timer);
+      observation.reading?.abort();
+      observation.reading = void 0;
+    }
+    function stopVisualReads() {
+      resultView.current?.cancelReplay();
+      stopRunRead(visualFocus);
+      if (visualLatest !== visualFocus) stopRunRead(visualLatest);
+    }
+    function paintVisual() {
+      const run = visualFocus?.data;
+      const running = run?.state === "running" || run?.state === "queued";
+      const interruptedCase = run?.state === "interrupted" ? run.current_case || run.stopped_at : void 0;
+      const interruptedReplay = interruptedCase && run?.board?.serial === selected.serial ? interruptedCase : void 0;
+      visualArchive = run && (running || interruptedReplay || run.results.some((row) => row.turn_id)) ? { id: run.run_id, live: running } : null;
+      const runId = run?.run_id || "";
+      if (visualCopyId !== runId) visualCopyLabel = "复制运行编号";
+      visualCopyId = runId;
+      if (visualFocus) {
+        const stage = running && run.stage === "post-setup" ? run.login?.desktop_handoff ? "桌面用例" : "登录与锁屏" : "";
+        visualStatus = visualFocus.problem || (run ? [
+          states2[run.state],
+          stage,
+          running && run.media?.state === "preparing" ? "正在准备媒体样例" : "",
+          run.results.length + " / " + run.cases.length,
+          run.error,
+          run.release_identity?.error,
+          run.lease_released === false ? "请核对原板卡占用" : ""
+        ].filter(Boolean).join(" · ") : "正在读取执行记录…");
+      }
+      renderVisualControls();
+      paintVisualHistory();
+      mount2(run ? h5(VisualResults, {
+        key: run.run_id,
+        ref: resultView,
+        run,
+        serial: selected.serial,
+        replayScope: visualReplayScope,
+        async openReplay(runId2, caseId, active2, signal) {
+          const agent = browser.DeckLabDeviceAgent;
+          if (!agent) throw new Error("图形回放未加载。");
+          await agent.openCaseReplay(runId2, caseId, active2, signal);
+        }
+      }) : null, visualResults);
+    }
+    function watching(observation, gen) {
+      return current(gen) && visualView() && (observation === visualFocus || observation === visualLatest);
+    }
+    function updateVisualRun(observation, run) {
+      if (run.run_id !== observation.id || run.board && run.board.serial !== selected.serial) {
+        throw new Error("任务响应与请求不匹配");
+      }
+      observation.data = run;
+      observation.problem = "";
+      observation.uncertain = false;
+      observation.busy = run.state === "running" || run.state === "queued";
+    }
+    async function followVisual(observation) {
+      const gen = sequence;
+      if (!watching(observation, gen) || observation.starting || observation.reading) return;
+      window.clearTimeout(observation.timer);
+      const reading = observation.reading = new AbortController();
+      const active2 = () => observation.reading === reading && watching(observation, gen);
+      paintVisual();
+      let delay = 1500;
+      try {
+        const query = new URLSearchParams({ run_id: observation.id });
+        const run = await requestJSON("/api/visual-case-run?" + query, void 0, { signal: reading.signal });
+        if (active2()) updateVisualRun(observation, run);
+      } catch (error) {
+        if (active2()) {
+          const result = taskError(error);
+          observation.problem = result.message;
+          if ([401, 403, 404].includes(result.status ?? 0)) {
+            if (!observation.uncertain && !observation.data) observation.busy = false;
+            delay = 0;
+          } else delay = 2e3;
+        }
+      } finally {
+        if (active2()) {
+          observation.reading = void 0;
+          paintVisual();
+          if (observation.busy && delay) observation.timer = window.setTimeout(() => followVisual(observation), delay);
+        }
+      }
+    }
+    function toggleVisualHistory() {
+      visualHistory.open = !visualHistory.open;
+      if (visualHistory.open) loadVisualHistory();
+      else {
+        historyRequest++;
+        visualHistory.busy = false;
+        paintVisualHistory();
+      }
+      renderVisualControls();
+    }
+    async function launchVisual() {
+      if (!canLaunchVisual() || !visualCatalog) return;
+      const gen = sequence;
+      const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join("");
+      const request = {
+        ...scope(),
+        run_id: id,
+        revision: visualCatalog.revision,
+        stage: visualStage,
+        case_id: visualCaseId || null,
+        camera_test_card: visualCamera
+      };
+      stopVisualReads();
+      const observation = { id, busy: true, starting: true };
+      visualLatest = visualFocus = observation;
+      paintVisual();
+      try {
+        window.sessionStorage.setItem("decklab-visual-run:" + selected.serial, id);
+      } catch (_) {
+      }
+      try {
+        const run = await requestJSON("/api/visual-case-run", request);
+        if (current(gen) && visualLatest === observation) updateVisualRun(observation, run);
+      } catch (cause) {
+        if (!current(gen) || visualLatest !== observation) return;
+        const error = taskError(cause);
+        observation.problem = error.message;
+        const status = error.status ?? 0;
+        if (status >= 400 && status < 500) {
+          observation.busy = false;
+          if (status === 409 && visualView()) loadVisual();
+          return;
+        }
+        observation.uncertain = true;
+      } finally {
+        observation.starting = false;
+        if (watching(observation, gen)) paintVisual();
+      }
+      if (observation.busy) await followVisual(observation);
+    }
+    function reset(board) {
+      sequence++;
+      selected = board;
+      shown = false;
+      stopVisualReads();
+      visualFocus = visualLatest = null;
+      visualArchive = null;
+      visualCatalog = null;
+      Object.assign(visualHistory, { open: false, busy: false, rows: [], next: "", status: "" });
+      paintVisualHistory();
+      closeVisualEditor();
+      visualCopyId = "";
+      visualCopyLabel = "复制运行编号";
+      visualStatus = "";
+      login.reset();
+      visualCamera = false;
+      renderVisualControls();
+      mount2(null, visualResults);
+      try {
+        const id = window.sessionStorage.getItem("decklab-visual-run:" + selected.serial);
+        if (id) visualLatest = visualFocus = { id, busy: true };
+      } catch (_) {
+      }
+    }
+    function show() {
+      shown = true;
+      void loadVisual();
+      if (visualHistory.open) void loadVisualHistory();
+      if (visualFocus) void followVisual(visualFocus);
+      if (visualLatest && visualLatest !== visualFocus && visualLatest.busy) void followVisual(visualLatest);
+    }
+    function hide() {
+      shown = false;
+      navigationRevision++;
+      stopVisualReads();
+      historyRequest++;
+      catalogRequest++;
+      visualHistory.busy = false;
+      login.clearPassword();
+      closeVisualEditor();
+    }
+    function close() {
+      sequence++;
+      hide();
+    }
+    return { reset, show, hide, close };
+  }
+
   // src/browser-modules/board-tests/index.ts
-  var boardTestsUI = (function(browser) {
+  var boardTestsUI = (function(browser2) {
     "use strict";
-    const visualDefinitionFields = ["title", "steps", "assertion"];
-    const visualStages = [
-      ["desktop", "已登录桌面"],
-      ["setup", "首次设置"],
-      ["login", "登录与锁屏"],
-      ["post-setup", "登录与桌面整组"]
-    ];
-    const global = browser;
-    const { h: h5, render: mount2, Fragment: Fragment5, createRef } = global.preact;
+    const global = browser2;
+    const { h: h6, render: mount3, Fragment: Fragment6 } = global.preact;
     const names = { "reboot-aging": "软件重启老化（NOR → UFS → Debian）", "rtc-wake": "深度挂起与 RTC 唤醒" };
-    const states = { queued: "排队", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
+    const states2 = { queued: "排队", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
     const roundStates = { passed: "通过", failed: "失败", uncertain: "无结果", cancelled: "已停止" };
     function failure(cause) {
       if (!(cause instanceof Error)) return { message: String(cause), status: 0, result: false };
       const status = "status" in cause && typeof cause.status === "number" ? cause.status : 0;
       return { message: cause.message, status, result: "result" in cause && Boolean(cause.result) };
     }
-    function options(host, entries) {
-      mount2(h5(Fragment5, null, entries.map((entry) => h5("option", { key: entry.id, value: entry.id }, entry.title))), host);
-    }
     function create3({ byId, fetch, getView, copyText, openCommandReceipt }) {
       const $ = byId;
-      const client = global.DeckLabTasks.createClient(fetch);
-      const catalog = global.DeckLabTasks.createClient((url, options2) => browser.fetch(url, options2));
+      const client = createClient(fetch);
+      const catalog = createClient((url, options) => browser2.fetch(url, options));
       const dialog = $("board-tests-dialog");
       let selected;
-      let source = "local", navigationRevision = 0;
+      let source = "local";
       const teamView = () => source === "team";
-      const visualView = () => source === "visual";
       function renderLibrary() {
-        mount2(h5(CaseLibrary, {
+        mount3(h6(CaseLibrary, {
           source,
           board: selected,
           select: selectSource,
@@ -874,7 +1577,7 @@
         },
         changed: render
       });
-      const active = () => !!task && ["queued", "running"].includes(task.state);
+      const active2 = () => !!task && ["queued", "running"].includes(task.state);
       let teamRequest = 0, detailRequest = 0;
       const team = {
         group: "",
@@ -944,14 +1647,14 @@
       }
       function renderTeamCase() {
         const view = teamCase;
-        mount2(h5(Detail, {
+        mount3(h6(Detail, {
           open: !!view,
           data: view?.data,
           status: view?.status,
           target: selected?.label || selected?.key || selected?.serial || "",
           retry: !!view?.retry,
           blocked: taskSubmissionBlocked(),
-          taskStates: states,
+          taskStates: states2,
           bind: () => global.DeckLabTitanX.openBoard(selected),
           run(rounds) {
             if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
@@ -973,18 +1676,6 @@
         }
         if (current(view.generation) && view === teamCase) renderTeamCase();
       }
-      let visualCatalog = null;
-      let visualArchive = null;
-      let visualFocus = null, visualLatest = null;
-      const visualHistory = { open: false, busy: false, rows: [], next: "", status: "" };
-      const visualRunBusy = () => !!(visualLatest?.busy || visualFocus?.busy || visualFocus?.reading);
-      const launchHost = $("board-tests-visual-launch");
-      const visualManagementHost = $("board-tests-visual-management");
-      const visualEditorHost = $("board-tests-visual-editor-host");
-      const visualDefinitionHost = $("board-tests-visual-details");
-      const loginHost = $("board-tests-visual-feedback");
-      const visualHistoryHost = $("board-tests-visual-history-host");
-      const visualResults = $("board-tests-visual-results"), resultView = createRef();
       const teamControlsHost = $("board-tests-team-controls");
       const teamResultsHost = $("board-tests-team-results");
       const teamCaseHost = $("board-tests-team-case");
@@ -993,506 +1684,19 @@
       const localHistoryHost = $("board-tests-local-history");
       const localJumpHost = $("board-tests-local-jump");
       const inspectorHost = $("board-tests-inspector");
-      let visualStage = "desktop", visualCaseId = "", visualCamera = false;
-      let visualStatus = "", visualCopyId = "", visualCopyLabel = "复制运行编号", definitionOpen = false;
-      let visualEditor = null, visualSavePending = false;
-      let historyRequest = 0, catalogRequest = 0;
-      const login = create2({
-        request: (path, body) => client.request(path, body),
-        selectedScope() {
-          if (!usesLogin() || !selected?.connectionId) return void 0;
-          const generation = sequence;
-          return { target: scope(), current: () => current(generation) };
-        },
-        changed: renderVisualControls
-      });
+      const visual = createVisualPanel({ byId: $, dialog, getView, copyText, requestJSON: client.request, states: states2 });
       function selectSource(next) {
-        if (source !== next) navigationRevision++;
         source = next;
-        const visual = visualView();
-        if (!visual) {
-          stopVisualReads();
-          historyRequest++;
-          visualHistory.busy = false;
-          login.clearPassword();
-          closeVisualEditor();
-        }
+        if (next !== "visual") visual.hide();
         renderLibrary();
         detailRequest++;
         teamCase = null;
         if (teamView()) loadTeam(team.page);
         else teamRequest++;
-        if (visual) {
-          loadVisual();
-          if (visualHistory.open) loadVisualHistory();
-        }
-      }
-      const combinedVisual = () => visualStage === "post-setup";
-      const usesLogin = () => visualStage === "login" || combinedVisual();
-      function visualSelection() {
-        const cases2 = visualCatalog?.cases || [];
-        if (!combinedVisual()) return cases2.filter((item) => item.session === visualStage);
-        const login2 = cases2.filter((item) => item.session === "login");
-        const desktop = cases2.filter((item) => item.session === "desktop" && !item.custom);
-        return login2.length && desktop.length ? [...login2, ...desktop] : [];
-      }
-      function visualOptions(cases2) {
-        const combined = combinedVisual();
-        const entries = combined ? [] : cases2.map(({ id, title }) => ({ id, title }));
-        if (combined || cases2.some((item) => !item.custom) || !cases2.length) {
-          entries.unshift({ id: "", title: combined ? "全部登录与桌面用例" : "本阶段全部内置用例" });
-        }
-        return entries;
-      }
-      function openVisualArchive() {
-        if (!visualArchive || getView()?.serial !== selected.serial) return;
-        const { id, live } = visualArchive;
-        dialog.close();
-        global.DeckLabDeviceAgent?.openArchive(id, live ? { serial: selected.serial, target: selected.label || selected.key } : void 0);
-      }
-      function copyVisualRun() {
-        visualCopyLabel = copyText && copyText(visualCopyId, true, dialog) ? "已复制运行编号" : visualCopyId;
-        renderVisualControls();
-      }
-      function changeVisualStage(stage) {
-        const option = visualStages.find(([id]) => id === stage);
-        if (!option) return;
-        visualStage = option[0];
-        populateVisual();
-        if (usesLogin()) void login.load();
-        else login.clearPassword();
-      }
-      function canLaunchVisual() {
-        const cases2 = visualSelection();
-        return !!(!visualRunBusy() && selected?.connectionId && (cases2.some((entry) => entry.id === visualCaseId) || cases2.some((entry) => !entry.custom)) && (!usesLogin() || login.ready()));
-      }
-      function renderVisualControls() {
-        const cases2 = visualSelection();
-        const item = cases2.find((entry) => entry.id === visualCaseId);
-        const usesCamera = cases2.some((row) => row.camera_test_card && (!visualCaseId || row.id === visualCaseId));
-        if (!usesCamera) visualCamera = false;
-        const connected = Boolean(selected?.connectionId);
-        const visualBusy = visualRunBusy();
-        mount2(h5(
-          "div",
-          { class: "board-tests-form board-tests-visual-controls" },
-          h5("label", { class: "ft-field" }, "阶段", h5(
-            "select",
-            {
-              id: "board-tests-visual-stage",
-              value: visualStage,
-              disabled: visualBusy,
-              onChange: (event) => changeVisualStage(event.currentTarget.value)
-            },
-            visualStages.map(([id, title]) => h5("option", { key: id, value: id }, title))
-          )),
-          h5("label", { class: "ft-field" }, "图形用例", h5("select", {
-            id: "board-tests-visual-case",
-            value: visualCaseId,
-            disabled: visualBusy || combinedVisual(),
-            onChange: (event) => {
-              visualCaseId = event.currentTarget.value;
-              renderVisualControls();
-            }
-          }, visualOptions(cases2).map(({ id, title }) => h5("option", { key: id, value: id }, title)))),
-          h5("button", { type: "button", id: "board-tests-visual-run", class: "pri", disabled: !canLaunchVisual(), onClick: launchVisual }, "运行图形用例"),
-          h5(
-            "button",
-            { type: "button", id: "board-tests-visual-archive", hidden: !visualArchive, onClick: openVisualArchive },
-            visualArchive?.live ? "查看实时步骤" : "查看会话归档"
-          )
-        ), launchHost);
-        mount2(
-          h5(
-            "div",
-            { class: "board-tests-sources", role: "group", "aria-label": "管理图形用例" },
-            h5("button", {
-              type: "button",
-              id: "board-tests-visual-create",
-              disabled: visualSavePending,
-              onClick: () => openVisualEditor()
-            }, "新建用例"),
-            h5("button", {
-              type: "button",
-              id: "board-tests-visual-history",
-              "aria-expanded": visualHistory.open,
-              "aria-controls": "board-tests-visual-history-panel",
-              onClick: toggleVisualHistory
-            }, "执行记录"),
-            h5("button", { type: "button", id: "board-tests-visual-reload", onClick: () => loadVisual(void 0, false) }, "刷新目录")
-          ),
-          visualManagementHost
-        );
-        mount2(h5(
-          "details",
-          {
-            id: "board-tests-visual-definition",
-            hidden: !item,
-            open: definitionOpen,
-            onToggle: (event) => {
-              definitionOpen = event.currentTarget.open;
-            }
-          },
-          h5("summary", null, "用例详情"),
-          h5("p", { id: "board-tests-visual-steps" }, item?.steps),
-          h5("p", { id: "board-tests-visual-assertion" }, item?.assertion),
-          h5(
-            "button",
-            { type: "button", id: "board-tests-visual-edit", disabled: visualSavePending, onClick: () => openVisualEditor(item) },
-            item?.custom ? "修改用例" : "复制为自定义用例"
-          )
-        ), visualDefinitionHost);
-        mount2(h5(
-          Fragment5,
-          null,
-          h5(
-            "label",
-            { id: "board-tests-visual-camera-field", class: "ft-check", hidden: !usesCamera },
-            h5("input", {
-              id: "board-tests-visual-camera",
-              type: "checkbox",
-              checked: visualCamera,
-              disabled: visualBusy,
-              onChange: (event) => {
-                visualCamera = event.currentTarget.checked;
-              }
-            }),
-            "相机已连接且只对准测试卡"
-          ),
-          h5(login.Form, { visible: usesLogin(), locked: visualBusy || !connected }),
-          h5("p", { id: "board-tests-visual-status", role: "status" }, visualStatus),
-          h5("button", {
-            type: "button",
-            id: "board-tests-visual-copy-run",
-            value: visualCopyId,
-            hidden: !visualCopyId,
-            onClick: copyVisualRun
-          }, visualCopyLabel)
-        ), loginHost);
-      }
-      function populateVisual(preferred = visualCaseId) {
-        const cases2 = visualSelection();
-        visualCaseId = !combinedVisual() && cases2.some((item) => item.id === preferred) ? preferred : visualOptions(cases2)[0]?.id ?? "";
-        renderVisualControls();
-      }
-      async function loadVisual(preferred, refreshRun = true) {
-        const gen = sequence, request = ++catalogRequest;
-        try {
-          const data = await client.request("/api/visual-case-catalog");
-          if (!current(gen) || !visualView() || request !== catalogRequest) return;
-          visualCatalog = data;
-          if (!visualFocus) visualStatus = data.cases.length ? "" : "工位尚未载入图形用例目录";
-          populateVisual(preferred);
-          if (usesLogin()) await login.load();
-          if (refreshRun) {
-            if (visualFocus) void followVisual(visualFocus);
-            if (visualLatest && visualLatest !== visualFocus && visualLatest.busy) void followVisual(visualLatest);
-          }
-        } catch (error) {
-          if (current(gen) && visualView() && request === catalogRequest) {
-            visualStatus = failure(error).message;
-            renderVisualControls();
-          }
-        }
-      }
-      function renderVisualEditor(editor, focus = false) {
-        const disabled = Boolean(editor.pending);
-        const field = (name, label, maxLength, rows) => {
-          const props = {
-            name,
-            maxLength,
-            disabled,
-            required: name !== "description",
-            value: editor.values[name],
-            onInput: (event) => {
-              editor.values[name] = event.currentTarget.value;
-            }
-          };
-          return h5("label", { class: "ft-field" }, label, rows ? h5("textarea", {
-            ...props,
-            rows,
-            placeholder: name === "description" ? "例如，打开浏览器到哔哩哔哩，播放《三国演义》，确认播放进度前进" : void 0
-          }) : h5("input", props));
-        };
-        const submit = (event) => {
-          event.preventDefault();
-          writeVisualCase(editor, "save");
-        };
-        mount2(h5(
-          "form",
-          {
-            id: "board-tests-visual-editor",
-            class: "visual-case-editor",
-            onSubmit: submit,
-            "aria-busy": disabled
-          },
-          field("description", "测试描述", 3e3, 2),
-          h5("button", {
-            type: "button",
-            id: "board-tests-visual-draft",
-            disabled,
-            onClick: () => writeVisualCase(editor, "draft")
-          }, "生成或优化草稿"),
-          field("title", "用例名称", 120),
-          field("steps", "执行步骤", 2e3, 4),
-          field("assertion", "通过与失败判据", 2e3, 3),
-          h5(
-            "div",
-            { class: "visual-login-actions" },
-            h5("button", { type: "submit", class: "pri", disabled }, "保存用例"),
-            h5("button", {
-              type: "button",
-              id: "board-tests-visual-cancel",
-              disabled: editor.pending === "save",
-              onClick: closeVisualEditor
-            }, "取消")
-          ),
-          h5("p", { id: "board-tests-visual-editor-status", role: "status" }, editor.status)
-        ), visualEditorHost);
-        if (focus) visualEditorHost.querySelector("[name=description]")?.focus();
-      }
-      function closeVisualEditor() {
-        visualEditor = null;
-        mount2(null, visualEditorHost);
-      }
-      function openVisualEditor(item) {
-        if (visualSavePending) return;
-        closeVisualEditor();
-        visualEditor = {
-          original: item?.custom ? item : void 0,
-          values: { description: "", title: item?.title || "", steps: item?.steps || "", assertion: item?.assertion || "" },
-          pending: null,
-          status: ""
-        };
-        renderVisualEditor(visualEditor, true);
-      }
-      async function writeVisualCase(editor, action) {
-        if (editor !== visualEditor || editor.pending || visualSavePending) return;
-        const gen = sequence, original = editor.original;
-        const active2 = () => current(gen) && visualView() && editor === visualEditor;
-        const fields = {
-          title: editor.values.title.trim(),
-          steps: editor.values.steps.trim(),
-          assertion: editor.values.assertion.trim()
-        };
-        const request = action === "draft" ? { action, description: editor.values.description.trim(), current: fields } : { action, ...fields, ...original && { case_id: original.id, version: original.version } };
-        editor.pending = action;
-        editor.status = action === "draft" ? "正在生成草稿…" : "正在保存用例…";
-        if (action === "save") {
-          visualSavePending = true;
-          renderVisualControls();
-        }
-        renderVisualEditor(editor);
-        try {
-          const entry = await client.request("/api/visual-case-definition", request);
-          if (!active2()) {
-            if (action === "save" && dialog.open && visualView()) await loadVisual(void 0, false);
-            return;
-          }
-          if (action === "draft") {
-            for (const name of visualDefinitionFields) editor.values[name] = entry[name];
-            editor.status = "草稿已填入，请核对后保存。";
-          } else {
-            closeVisualEditor();
-            if (!visualRunBusy()) visualStage = "desktop";
-            await loadVisual(visualRunBusy() ? void 0 : entry.id, false);
-            if (current(gen) && visualView() && !visualRunBusy() && visualCaseId === entry.id) {
-              definitionOpen = true;
-              renderVisualControls();
-            }
-          }
-        } catch (error) {
-          if (active2()) editor.status = failure(error).message;
-        } finally {
-          editor.pending = null;
-          if (action === "save") {
-            visualSavePending = false;
-            renderVisualControls();
-          }
-          if (active2()) renderVisualEditor(editor);
-        }
-      }
-      function pickVisualRun(id) {
-        if (visualFocus?.id === id) {
-          void followVisual(visualFocus);
-          return;
-        }
-        resultView.current?.cancelReplay();
-        if (visualFocus && visualFocus !== visualLatest) window.clearTimeout(visualFocus.timer);
-        visualFocus = visualLatest?.id === id ? visualLatest : { id, busy: false };
-        paintVisual();
-        void followVisual(visualFocus);
-      }
-      function paintVisualHistory() {
-        mount2(h5(History, {
-          ...visualHistory,
-          focusedId: visualFocus?.id,
-          liveId: visualLatest?.id,
-          taskStates: states,
-          select: pickVisualRun,
-          loadMore: loadVisualHistory
-        }), visualHistoryHost);
-      }
-      async function loadVisualHistory(before = "") {
-        const gen = sequence, request = ++historyRequest;
-        if (!before) {
-          visualHistory.rows = [];
-          visualHistory.next = "";
-        }
-        visualHistory.busy = true;
-        visualHistory.status = "正在读取执行记录…";
-        paintVisualHistory();
-        const active2 = () => current(gen) && visualView() && visualHistory.open && request === historyRequest;
-        try {
-          const data = await client.request("/api/visual-case-run?" + new URLSearchParams({ serial: selected.serial, before }));
-          if (!active2()) return;
-          const seen = new Map(visualHistory.rows.map((run) => [run.run_id, run]));
-          for (const run of data.runs) seen.set(run.run_id, run);
-          visualHistory.rows = [...seen.values()];
-          visualHistory.status = visualHistory.rows.length ? "" : "这块板还没有图形用例执行记录。";
-          visualHistory.next = data.next === before ? "" : data.next;
-        } catch (error) {
-          if (active2()) visualHistory.status = failure(error).message;
-        } finally {
-          if (active2()) {
-            visualHistory.busy = false;
-            paintVisualHistory();
-          }
-        }
-      }
-      function visualReplayScope(runId) {
-        const gen = sequence, navigation = navigationRevision;
-        return () => current(gen) && navigation === navigationRevision && visualView() && runId === visualFocus?.id && getView()?.serial === selected.serial;
-      }
-      function stopVisualReads() {
-        resultView.current?.cancelReplay();
-        window.clearTimeout(visualFocus?.timer);
-        window.clearTimeout(visualLatest?.timer);
-      }
-      function paintVisual() {
-        const run = visualFocus?.data;
-        const running = run?.state === "running" || run?.state === "queued";
-        const interruptedCase = run?.state === "interrupted" ? run.current_case || run.stopped_at : void 0;
-        const interruptedReplay = interruptedCase && run?.board?.serial === selected.serial ? interruptedCase : void 0;
-        visualArchive = run && (running || interruptedReplay || run.results.some((row) => row.turn_id)) ? { id: run.run_id, live: running } : null;
-        const runId = run?.run_id || "";
-        if (visualCopyId !== runId) visualCopyLabel = "复制运行编号";
-        visualCopyId = runId;
-        if (visualFocus) {
-          const stage = running && run.stage === "post-setup" ? run.login?.desktop_handoff ? "桌面用例" : "登录与锁屏" : "";
-          visualStatus = visualFocus.problem || (run ? [
-            states[run.state],
-            stage,
-            running && run.media?.state === "preparing" ? "正在准备媒体样例" : "",
-            run.results.length + " / " + run.cases.length,
-            run.error,
-            run.release_identity?.error,
-            run.lease_released === false ? "请核对原板卡占用" : ""
-          ].filter(Boolean).join(" · ") : "正在读取执行记录…");
-        }
-        renderVisualControls();
-        paintVisualHistory();
-        mount2(run ? h5(VisualResults, {
-          key: run.run_id,
-          ref: resultView,
-          run,
-          serial: selected.serial,
-          replayScope: visualReplayScope,
-          async openReplay(runId2, caseId, active2, signal) {
-            const agent = global.DeckLabDeviceAgent;
-            if (!agent) throw new Error("图形回放未加载。");
-            await agent.openCaseReplay(runId2, caseId, active2, signal);
-          }
-        }) : null, visualResults);
-      }
-      function watching(observation, gen) {
-        return current(gen) && visualView() && (observation === visualFocus || observation === visualLatest);
-      }
-      function updateVisualRun(observation, run) {
-        if (run.run_id !== observation.id) throw new Error("任务响应与请求不匹配");
-        observation.data = run;
-        observation.problem = "";
-        observation.uncertain = false;
-        observation.busy = run.state === "running" || run.state === "queued";
-      }
-      async function followVisual(observation) {
-        const gen = sequence;
-        if (!watching(observation, gen) || observation.starting || observation.reading) return;
-        window.clearTimeout(observation.timer);
-        observation.reading = true;
-        paintVisual();
-        let delay = 1500;
-        try {
-          const run = await client.request("/api/visual-case-run?" + new URLSearchParams({ run_id: observation.id }));
-          if (watching(observation, gen)) updateVisualRun(observation, run);
-        } catch (error) {
-          if (watching(observation, gen)) {
-            const result = failure(error);
-            observation.problem = result.message;
-            if ([401, 403, 404].includes(result.status)) {
-              if (!observation.uncertain && !observation.data) observation.busy = false;
-              delay = 0;
-            } else delay = 2e3;
-          }
-        } finally {
-          observation.reading = false;
-          if (watching(observation, gen)) {
-            paintVisual();
-            if (observation.busy && delay) observation.timer = global.setTimeout(() => followVisual(observation), delay);
-          }
-        }
-      }
-      function toggleVisualHistory() {
-        visualHistory.open = !visualHistory.open;
-        if (visualHistory.open) loadVisualHistory();
-        else {
-          historyRequest++;
-          visualHistory.busy = false;
-          paintVisualHistory();
-        }
-        renderVisualControls();
-      }
-      async function launchVisual() {
-        if (!canLaunchVisual() || !visualCatalog) return;
-        const gen = sequence;
-        const id = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join("");
-        const request = {
-          ...scope(),
-          run_id: id,
-          revision: visualCatalog.revision,
-          stage: visualStage,
-          case_id: visualCaseId || null,
-          camera_test_card: visualCamera
-        };
-        stopVisualReads();
-        const observation = { id, busy: true, starting: true };
-        visualLatest = visualFocus = observation;
-        paintVisual();
-        try {
-          global.sessionStorage.setItem("decklab-visual-run:" + selected.serial, id);
-        } catch (_) {
-        }
-        try {
-          const run = await client.request("/api/visual-case-run", request);
-          if (current(gen) && visualLatest === observation) updateVisualRun(observation, run);
-        } catch (cause) {
-          if (!current(gen) || visualLatest !== observation) return;
-          const error = failure(cause);
-          observation.problem = error.message;
-          if (error.status >= 400 && error.status < 500) {
-            observation.busy = false;
-            if (error.status === 409 && visualView()) loadVisual(void 0, false);
-            return;
-          }
-          observation.uncertain = true;
-        } finally {
-          observation.starting = false;
-          if (watching(observation, gen)) paintVisual();
-        }
-        if (observation.busy) await followVisual(observation);
+        if (next === "visual") visual.show();
       }
       function renderTeamBrowser() {
-        mount2(h5(Search, {
+        mount3(h6(Search, {
           group: team.group,
           groups: team.groups || [],
           draft: team.draft,
@@ -1509,7 +1713,7 @@
             loadTeam(1);
           }
         }), teamControlsHost);
-        mount2(h5(Results, { ...team, loadPage: loadTeam, select(id) {
+        mount3(h6(Results, { ...team, loadPage: loadTeam, select(id) {
           team.picked = id;
           renderTeamBrowser();
           showTeamCase(id);
@@ -1583,7 +1787,7 @@
         render();
       }
       function taskSubmissionBlocked() {
-        return !selected || pending || active() || !!requestId || !!runningId || !!task?.flash?.recovery_required;
+        return !selected || pending || active2() || !!requestId || !!runningId || !!task?.flash?.recovery_required;
       }
       function blocked() {
         return taskSubmissionBlocked() || !usable(chosen()) || definition.editing;
@@ -1597,7 +1801,7 @@
         selectedRun = event.currentTarget.value;
         if (selectedRun !== task?.id) {
           round = null;
-          mount2(null, $("board-tests-rounds"));
+          mount3(null, $("board-tests-rounds"));
           resetInspector({ note: "正在读取选中的运行记录…" });
         }
         void follow(selectedRun);
@@ -1605,18 +1809,18 @@
       function renderLocalControls() {
         const item = chosen();
         const description = item ? (item.description || "在当前板卡运行 Shell 脚本，按退出码判定。") + (usable(item) ? "" : " 当前板卡尚未配置此用例。") : "";
-        mount2(h5(
-          Fragment5,
+        mount3(h6(
+          Fragment6,
           null,
-          h5(
+          h6(
             "section",
             { class: "board-tests-form", "aria-label": "运行用例" },
-            h5("label", { class: "ft-field" }, "用例", h5(
+            h6("label", { class: "ft-field" }, "用例", h6(
               "select",
               { id: "board-tests-case", value: localCaseId, onChange: changeLocalCase },
-              cases.map((row) => h5("option", { key: row.id, value: row.id }, row.name))
+              cases.map((row) => h6("option", { key: row.id, value: row.id }, row.name))
             )),
-            h5("label", { class: "ft-field" }, "测试量", h5("input", {
+            h6("label", { class: "ft-field" }, "测试量", h6("input", {
               id: "board-tests-count",
               type: "number",
               min: 1,
@@ -1626,7 +1830,7 @@
                 runAmount = event.currentTarget.value;
               }
             })),
-            h5("label", { class: "ft-field" }, "单位", h5(
+            h6("label", { class: "ft-field" }, "单位", h6(
               "select",
               {
                 id: "board-tests-unit",
@@ -1635,67 +1839,67 @@
                   runUnit = event.currentTarget.value;
                 }
               },
-              h5("option", { value: "rounds" }, "轮"),
-              h5("option", { value: "minutes" }, "分钟")
+              h6("option", { value: "rounds" }, "轮"),
+              h6("option", { value: "minutes" }, "分钟")
             )),
-            h5("button", { id: "board-tests-run", class: "pri", type: "button", disabled: blocked(), onClick: launchLocal }, "开始用例"),
-            h5("p", { id: "board-tests-description" }, description)
+            h6("button", { id: "board-tests-run", class: "pri", type: "button", disabled: blocked(), onClick: launchLocal }, "开始用例"),
+            h6("p", { id: "board-tests-description" }, description)
           ),
-          h5(
+          h6(
             "div",
             { class: "board-tests-actions" },
-            h5("button", { id: "board-tests-view-case", type: "button", disabled: !item, onClick: () => definition.show(item) }, "查看用例"),
-            h5("button", { id: "board-tests-new-case", type: "button", disabled: !canCreate, onClick: () => definition.edit() }, "新建 Shell 用例"),
-            h5("button", {
+            h6("button", { id: "board-tests-view-case", type: "button", disabled: !item, onClick: () => definition.show(item) }, "查看用例"),
+            h6("button", { id: "board-tests-new-case", type: "button", disabled: !canCreate, onClick: () => definition.edit() }, "新建 Shell 用例"),
+            h6("button", {
               id: "board-tests-retry-connection",
               type: "button",
               hidden: !canCreate || !!allowedBuiltins.length,
               onClick: () => open()
             }, "重新检测测试连接"),
-            h5("button", {
+            h6("button", {
               id: "board-tests-cancel",
               type: "button",
-              hidden: !active(),
+              hidden: !active2(),
               disabled: pending || !!task?.cancel_requested,
               onClick: cancelLocal
             }, "停止用例"),
-            h5("button", {
+            h6("button", {
               id: "board-tests-lookup",
               type: "button",
               hidden: !requestId,
               disabled: pending || lookingUp,
               onClick: lookupLocal
             }, "查询原任务"),
-            h5("button", {
+            h6("button", {
               id: "board-tests-release",
               type: "button",
               hidden: !task?.flash?.recovery_required,
               disabled: pending,
               onClick: releaseLocal
             }, "确认结束并释放板卡"),
-            h5("p", { id: "board-tests-status", role: "status" }, localStatus)
+            h6("p", { id: "board-tests-status", role: "status" }, localStatus)
           )
         ), localControlsHost);
         localRuns.hidden = !runHistory.size;
-        mount2(h5("label", { class: "ft-field" }, "运行记录", h5(
+        mount3(h6("label", { class: "ft-field" }, "运行记录", h6(
           "select",
           { id: "board-tests-history", value: selectedRun, onChange: changeRun },
-          [...runHistory].map(([id, title]) => h5("option", { key: id, value: id }, title))
+          [...runHistory].map(([id, title]) => h6("option", { key: id, value: id }, title))
         )), localHistoryHost);
-        mount2(h5(
+        mount3(h6(
           "form",
           {
             id: "board-tests-jump",
             hidden: !task?.result?.report_artifact_id || (task.result.completed_rounds || 0) <= 20,
             onSubmit: jumpToRound
           },
-          h5(
+          h6(
             "label",
             { class: "ft-field" },
             "轮次",
-            h5("input", { id: "board-tests-round-number", name: "round", type: "number", min: 1, required: true })
+            h6("input", { id: "board-tests-round-number", name: "round", type: "number", min: 1, required: true })
           ),
-          h5("button", { type: "submit" }, "查看")
+          h6("button", { type: "submit" }, "查看")
         ), localJumpHost);
       }
       function trackRequest(id) {
@@ -1713,22 +1917,22 @@
       const runHistory = /* @__PURE__ */ new Map();
       function rememberRun(run) {
         const time = run.created ? new Date(run.created * 1e3).toLocaleString(document.documentElement.lang || void 0) + " · " : "";
-        runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ""] || "板卡用例") + " · " + states[run.state]);
+        runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ""] || "板卡用例") + " · " + states2[run.state]);
       }
       function paintInspector() {
         const view = inspection, row = view?.row;
         const title = row ? "第 " + row.round + " 轮" + (view.team ? "执行详情" : "串口日志") : "本轮串口日志";
-        mount2(h5(
-          Fragment5,
+        mount3(h6(
+          Fragment6,
           null,
-          h5(
+          h6(
             "div",
             { class: "board-tests-log-head" },
-            h5("strong", { id: "board-tests-log-title" }, title),
-            h5(
+            h6("strong", { id: "board-tests-log-title" }, title),
+            h6(
               "div",
               { class: "board-tests-log-actions" },
-              h5("button", {
+              h6("button", {
                 id: "board-tests-copy",
                 type: "button",
                 hidden: !view?.serial || !copyText,
@@ -1736,7 +1940,7 @@
                   if (view === inspection && view?.serial && copyText?.(view.serial.raw, true)) message("已复制串口日志");
                 }
               }, "复制日志"),
-              h5("a", {
+              h6("a", {
                 id: "board-tests-log-download",
                 class: "log-download",
                 hidden: !view?.download,
@@ -1744,15 +1948,15 @@
               }, view?.download?.label || "下载串口")
             )
           ),
-          h5("p", { id: "board-tests-log-note", role: "status" }, view?.note || ""),
-          h5(
+          h6("p", { id: "board-tests-log-note", role: "status" }, view?.note || ""),
+          h6(
             "div",
             { id: "board-tests-command-results", class: "log-note", "data-i18n-ignore": "" },
-            view?.evidence ? h5(TeamEvidence, { data: view.evidence }) : view?.retry ? h5("button", { type: "button", onClick: () => {
+            view?.evidence ? h6(TeamEvidence, { data: view.evidence }) : view?.retry ? h6("button", { type: "button", onClick: () => {
               if (view === inspection) inspectRound(row, true);
             } }, "重新读取本轮") : view?.commands?.join(" · ")
           ),
-          h5("pre", {
+          h6("pre", {
             id: "board-tests-log",
             "aria-label": "本轮原始串口日志",
             tabIndex: 0,
@@ -1774,10 +1978,10 @@
         return issue ? [issue, ...rows.filter((row) => row.round !== issue.round)] : rows;
       }
       function paintRounds(taskId, rows) {
-        mount2(h5(Fragment5, null, rows.map((row) => h5(
+        mount3(h6(Fragment6, null, rows.map((row) => h6(
           "li",
           { key: taskId + "/" + row.round },
-          h5(
+          h6(
             "button",
             {
               type: "button",
@@ -1786,19 +1990,19 @@
               "aria-pressed": String(row.round === round?.round),
               onClick: () => inspectRound(row)
             },
-            h5("span", { class: "board-tests-round-label" }, "第 " + row.round + " 轮"),
-            h5("span", { "data-state": row.status }, roundStates[row.status] || row.status)
+            h6("span", { class: "board-tests-round-label" }, "第 " + row.round + " 轮"),
+            h6("span", { "data-state": row.status }, roundStates[row.status] || row.status)
           )
         ))), $("board-tests-rounds"));
       }
       function TeamEvidence({ data }) {
         const commands = data.commands || [];
-        const logSection = (key, label2, content, expanded = false, source3) => h5(
+        const logSection = (key, label2, content, expanded = false, source3) => h6(
           "details",
           { key, ...expanded ? { open: true } : {} },
-          h5("summary", null, label2),
-          h5("pre", null, content),
-          source3 && h5("a", { href: source3, target: "_blank", rel: "noopener noreferrer" }, "打开用例库中的脚本来源")
+          h6("summary", null, label2),
+          h6("pre", null, content),
+          source3 && h6("a", { href: source3, target: "_blank", rel: "noopener noreferrer" }, "打开用例库中的脚本来源")
         );
         const phases = {
           network: "网络准备与检查",
@@ -1812,7 +2016,7 @@
         };
         const channelNames = { "serial-command": "UART 串口", "ssh-command": "SSH", "adb-command": "ADB" };
         const identityChannels = { uart: "UART 串口", adb: "ADB" };
-        const label = (step) => (step.scope === "reservation" ? "同次占用 · " : step.round ? "" : "作业共用 · ") + (phases[step.phase || ""] || "板端命令") + " · " + (channelNames[step.kind] || "通道未知") + " · " + (Number.isInteger(step.exit_code) ? "退出码 " + step.exit_code : states[step.state] || step.state);
+        const label = (step) => (step.scope === "reservation" ? "同次占用 · " : step.round ? "" : "作业共用 · ") + (phases[step.phase || ""] || "板端命令") + " · " + (channelNames[step.kind] || "通道未知") + " · " + (Number.isInteger(step.exit_code) ? "退出码 " + step.exit_code : states2[step.state] || step.state);
         const script = data.script || {};
         let source2;
         if (data.script_url) {
@@ -1822,8 +2026,8 @@
           } catch (_) {
           }
         }
-        return h5(
-          Fragment5,
+        return h6(
+          Fragment6,
           null,
           commands.length ? logSection("process", "本轮执行过程", commands.map(label).join("\n") + (commands.some((step) => step.phase === "upload") ? "" : "\n上传脚本 · 无匹配回执"), true) : null,
           ...commands.map((step) => logSection(step.id, label(step), [
@@ -1850,8 +2054,8 @@
             source2
           ),
           logSection("serial", "同期板卡串口日志", data.serial?.data || "该时段未找到串口归档行。"),
-          data.serial?.limited && h5("p", null, "串口归档预览已截断。"),
-          ...(data.warnings || []).map((warning, index) => h5("p", { key: index }, warning))
+          data.serial?.limited && h6("p", null, "串口归档预览已截断。"),
+          ...(data.warnings || []).map((warning, index) => h6("p", { key: index }, warning))
         );
       }
       function currentInspection(view, request, gen) {
@@ -1887,12 +2091,12 @@
         const result = task?.result || {};
         const archive = result.serial_artifact_id;
         const id = row?.serial_artifact_id || (row?.serial_size ? archive : "");
-        const signature = [task?.id, row?.round, id, active()].join("/");
+        const signature = [task?.id, row?.round, id, active2()].join("/");
         if (!retry && inspection?.signature === signature) return;
         const view = { row: row || void 0, signature, note: "" };
         if (task) paintRounds(task.id, recentRounds(result));
         if (!row || !task) {
-          view.note = active() ? "等待首轮结果" : "暂无可查看的轮次";
+          view.note = active2() ? "等待首轮结果" : "暂无可查看的轮次";
           resetInspector(view);
           return;
         }
@@ -1908,7 +2112,7 @@
           return inspectTeamRound(view, row, taskId, summary);
         }
         if (!id) {
-          const missing = row.serial_artifact_error || result.serial_artifact_error || (active() && row.serial_size ? "本次任务结束后可查看串口归档。" : "这轮没有保存串口日志。");
+          const missing = row.serial_artifact_error || result.serial_artifact_error || (active2() && row.serial_size ? "本次任务结束后可查看串口归档。" : "这轮没有保存串口日志。");
           view.note = [summary, missing].filter(Boolean).join(" · ");
           resetInspector(view);
           return;
@@ -1917,14 +2121,14 @@
         view.note = "正在读取本轮串口…";
         resetInspector(view);
         const request = logRequest = new AbortController(), gen = sequence;
-        const options2 = { signal: request.signal };
+        const options = { signal: request.signal };
         if (!row.serial_artifact_id) {
           const offset = row.serial_offset ?? 0;
-          options2.headers = { Range: "bytes=" + offset + "-" + (offset + (row.serial_size ?? 0) - 1) };
+          options.headers = { Range: "bytes=" + offset + "-" + (offset + (row.serial_size ?? 0) - 1) };
         }
         try {
-          const response = await fetch(view.download.url, options2);
-          if (!response.ok || options2.headers && response.status !== 206) throw new Error("串口日志暂不可用或已过期。");
+          const response = await fetch(view.download.url, options);
+          if (!response.ok || options.headers && response.status !== 206) throw new Error("串口日志暂不可用或已过期。");
           const raw = await response.text();
           if (!currentInspection(view, request, gen)) return;
           const prefix = "DECKLAB-CASE " + taskId + " " + row.round + " ";
@@ -1973,29 +2177,29 @@
         if (teamView() && teamCase) renderTeamCase();
         const box = $("board-tests-result");
         if (!task) {
-          mount2(null, box);
+          mount3(null, box);
           return;
         }
         const result = task.result || {};
         const total = task.progress?.total;
         const issue = result.first_issue;
-        mount2(h5(
-          Fragment5,
+        mount3(h6(
+          Fragment6,
           null,
-          h5(
+          h6(
             "div",
             { class: "board-tests-summary" },
-            h5("strong", null, result.case_name || names[result.case || ""] || "板卡用例"),
-            h5("span", { "data-state": task.state }, states[task.state] || task.state)
+            h6("strong", null, result.case_name || names[result.case || ""] || "板卡用例"),
+            h6("span", { "data-state": task.state }, states2[task.state] || task.state)
           ),
-          result.source === "titanx" && h5("p", null, "TitanX · " + result.platform_device + " · " + (result.platform_task_id ? "任务 " + result.platform_task_id : result.platform_plan)),
-          result.retry_of && h5("p", null, "复测 TitanX 原计划 " + result.retry_of.plan_id + " · 第 " + result.retry_of.round + " 轮 · 失败记录 " + result.retry_of.record_id),
-          h5("p", null, "通过 " + (result.completed_rounds || 0) + " 轮" + (total ? " / " + total : "") + (result.in_flight ? " · 正在观察第 " + result.in_flight + " 轮" : "") + (result.current_command ? " · 命令 " + result.current_command + " / " + result.total_commands : "")),
-          task.cancel_requested && active() && h5("p", null, result.current_command ? "等待当前命令的串口结果，随后停止。" : "等待本轮观察结束，随后停止。"),
-          task.flash?.recovery_required && (task.kind === "team-plan" ? h5("p", null, "先在 TitanX 核对原计划及板端操作是否结束，再解除复测限制。") : result.service && h5("p", null, "板卡仍保留给本任务。确认板端服务 " + result.service + " 已结束后释放。")),
-          issue ? h5("p", null, "第 " + issue.round + " 轮 · " + roundStates[issue.status] + " · " + issue.reason) : task.error && h5("p", null, task.error),
-          result.report_artifact_id && h5("a", { href: artifactURL(result.report_artifact_id), class: "log-download" }, "下载全部轮次与原始回读"),
-          result.report_artifact_error && h5("p", null, result.report_artifact_error)
+          result.source === "titanx" && h6("p", null, "TitanX · " + result.platform_device + " · " + (result.platform_task_id ? "任务 " + result.platform_task_id : result.platform_plan)),
+          result.retry_of && h6("p", null, "复测 TitanX 原计划 " + result.retry_of.plan_id + " · 第 " + result.retry_of.round + " 轮 · 失败记录 " + result.retry_of.record_id),
+          h6("p", null, "通过 " + (result.completed_rounds || 0) + " 轮" + (total ? " / " + total : "") + (result.in_flight ? " · 正在观察第 " + result.in_flight + " 轮" : "") + (result.current_command ? " · 命令 " + result.current_command + " / " + result.total_commands : "")),
+          task.cancel_requested && active2() && h6("p", null, result.current_command ? "等待当前命令的串口结果，随后停止。" : "等待本轮观察结束，随后停止。"),
+          task.flash?.recovery_required && (task.kind === "team-plan" ? h6("p", null, "先在 TitanX 核对原计划及板端操作是否结束，再解除复测限制。") : result.service && h6("p", null, "板卡仍保留给本任务。确认板端服务 " + result.service + " 已结束后释放。")),
+          issue ? h6("p", null, "第 " + issue.round + " 轮 · " + roundStates[issue.status] + " · " + issue.reason) : task.error && h6("p", null, task.error),
+          result.report_artifact_id && h6("a", { href: artifactURL(result.report_artifact_id), class: "log-download" }, "下载全部轮次与原始回读"),
+          result.report_artifact_error && h6("p", null, result.report_artifact_error)
         ), box);
         if (selectedRun && selectedRun !== task.id) return;
         const rows = recentRounds(result);
@@ -2015,13 +2219,13 @@
           }
           task = result.task;
           rememberRun(task);
-          if (active()) runningId = task.id;
+          if (active2()) runningId = task.id;
           else if (runningId === task.id) runningId = null;
           selectedRun = task.id;
           if (byRequest && requestId === id) trackRequest(null);
           localStatus = "";
           render();
-          if (active()) timer = global.setTimeout(() => follow(result.task.id), 1e3);
+          if (active2()) timer = global.setTimeout(() => follow(result.task.id), 1e3);
         } catch (error) {
           if (!current(gen) || request !== followSequence) return;
           const problem = failure(error);
@@ -2035,25 +2239,7 @@
         if (!board?.serial) return;
         selected = board;
         const gen = ++sequence;
-        stopVisualReads();
-        visualFocus = visualLatest = null;
-        visualArchive = null;
-        visualCatalog = null;
-        Object.assign(visualHistory, { open: false, busy: false, rows: [], next: "", status: "" });
-        paintVisualHistory();
-        closeVisualEditor();
-        visualCopyId = "";
-        visualCopyLabel = "复制运行编号";
-        visualStatus = "";
-        login.reset();
-        visualCamera = false;
-        renderVisualControls();
-        mount2(null, visualResults);
-        try {
-          const id = global.sessionStorage.getItem("decklab-visual-run:" + selected.serial);
-          if (id) visualLatest = visualFocus = { id, busy: true };
-        } catch (_) {
-        }
+        visual.reset(board);
         const retry = existing ? null : linkedRetry(selected.serial);
         team.groups = null;
         selectSource(retry ? "team" : "local");
@@ -2075,7 +2261,7 @@
         } catch (_) {
         }
         runHistory.clear();
-        mount2(null, $("board-tests-rounds"));
+        mount3(null, $("board-tests-rounds"));
         if (!dialog.open) dialog.showModal();
         if (retry) showTeamCase(null, retry);
         message("正在读取用例…");
@@ -2114,9 +2300,7 @@
         if (!dialog.open) {
           sequence++;
           window.clearTimeout(timer);
-          stopVisualReads();
-          login.clearPassword();
-          closeVisualEditor();
+          visual.close();
           resetInspector();
         }
       });
@@ -2210,7 +2394,7 @@
         }
       }
       async function cancelLocal() {
-        if (!task || !active() || pending) return;
+        if (!task || !active2() || pending) return;
         const gen = sequence, id = task.id;
         pending = true;
         render();

@@ -21,7 +21,8 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     window.fetch = (input, options) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href);
       if (url.pathname === '/api/visual-case-catalog')
-        return Promise.resolve(Response.json({revision:'fixture-catalogue',cases:[screen]}));
+        return Promise.resolve(fixture.catalogueOffline ? Response.json({error:'目录暂不可用'},{status:503})
+          : Response.json({revision:'fixture-catalogue',cases:[screen]}));
       if (url.pathname === '/api/visual-case-replay') {
         const query = Object.fromEntries(url.searchParams);
         if (query.frame_id || query.recorded === '1') {
@@ -57,7 +58,16 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
         return Promise.resolve(Response.json({runs:[],next:''}));
       }
       const id = url.searchParams.get('run_id');
-      if (id === liveID) { fixture.liveReads++; return Promise.resolve(Response.json(observed())); }
+      if (id === liveID) {
+        fixture.liveReads++;
+        if (fixture.holdNextRead) {
+          fixture.holdNextRead = false;
+          fixture.obsoleteSignal = options?.signal;
+          return new Promise(resolve => fixture.finishObsoleteRead = () => resolve(Response.json({...observed(),
+            state:'completed', results:[{id:screen.id,answer:'不应显示的过期进度',verdict:'PASS'}]})));
+        }
+        return Promise.resolve(Response.json(observed()));
+      }
       if (id === 'archive-one' && !fixture.archiveAttempted) {
         fixture.archiveAttempted = true;
         return Promise.resolve(Response.json({error:'模拟读取失败'},{status:503}));
@@ -100,6 +110,18 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   assert.equal(starts.length, 1);
   assert.deepEqual(starts[0].slice(0,-1), [boardKey,serial,connection,'fixture-catalogue','desktop']);
   const liveID = starts[0].at(-1);
+
+  await evaluate('visualHistoryFixture.holdNextRead = true');
+  await until(() => evaluate('!!visualHistoryFixture.finishObsoleteRead'), 'hold one live progress read');
+  await evaluate(`window.readsBefore = visualHistoryFixture.liveReads;
+    document.getElementById('board-tests-local-tab').click();
+    visualHistoryFixture.catalogueOffline = true; visualNode('tab').click();`);
+  await until(() => evaluate('visualHistoryFixture.liveReads > readsBefore'), 'resume the same run while its catalogue is unavailable');
+  assert.equal(await evaluate('visualHistoryFixture.obsoleteSignal?.aborted'), true);
+  await evaluate('visualHistoryFixture.finishObsoleteRead(); new Promise(requestAnimationFrame)');
+  assert.ok(await evaluate(`visualNode('run').disabled && visualNode('results').textContent.includes('运行中') &&
+    !visualNode('results').textContent.includes('不应显示的过期进度')`));
+  await evaluate('visualHistoryFixture.catalogueOffline = false');
 
   await evaluate(`visualNode('history-list').querySelector('button').click();`);
   await until(() => evaluate(`visualNode('status').textContent.includes('模拟读取失败')`), 'failed history receipt');
@@ -177,6 +199,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   assert.deepEqual(queriedSerials,[serial]);
   return {archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
     blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true,
-    return_to_latest:true, keyboard_source_navigation:true, stale_replay_rejected:true, replay_request_deduplication:true,
+    return_to_latest:true, keyboard_source_navigation:true, stale_run_progress_rejected:true,
+    resume_with_catalogue_offline:true, stale_replay_rejected:true, replay_request_deduplication:true,
     replay_failure_is_scoped_and_retryable:true};
 };
