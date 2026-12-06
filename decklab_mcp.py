@@ -51,7 +51,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'retry_titanx_registration', 'list_device_agent_chats', 'read_device_agent_chat',
                          'get_device_agent_frame', 'get_device_agent_runtime', 'retry_device_agent_runtime',
                          'check_device_agent_model',
-                         'send_device_agent_message', 'read_device_agent_turn', 'get_station_diagnostics', 'rename_device',
+                         'send_device_agent_message', 'read_device_agent_turn', 'rename_device',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_image_workspace', 'read_image_workspace_text',
                          'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
@@ -1358,9 +1358,6 @@ class Adapter:
         route = '/api/usb-topology' if view == 'topology' else '/api/usb-throughput'
         return self.client(token).request(route)
 
-    def station_diagnostics(self, token=None):
-        return self.client(token).request('/api/diagnostics')
-
     def rename_device(self, device, connection_id, label, token=None):
         if not connection_id:
             raise ClientError('Use the connection_id returned by list_devices')
@@ -2266,11 +2263,6 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_usb_diagnostics(view: Literal['topology', 'throughput'], ctx: Context) -> dict[str, Any]:
         """Owner only. Read the collector's physical wiring and USB buses, or sample one second of USB traffic. Join rates by path and enumeration instance. Topology may verify already available ADB bindings."""
         return owner_call(ctx, adapter.usb_diagnostics, view=view)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_station_diagnostics(ctx: Context) -> dict[str, Any]:
-        """Owner only. Read the sanitized station report with collector uptime, logging, disk usage and board status. Contains no board logs or login credentials."""
-        return owner_call(ctx, adapter.station_diagnostics)
 
     @server.tool(annotations=staging, structured_output=True)
     def rename_device(device: str, connection_id: str, label: str, ctx: Context) -> dict[str, Any]:

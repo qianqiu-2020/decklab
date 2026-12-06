@@ -1615,11 +1615,21 @@ class InstalledGatewayTests(unittest.TestCase):
             for name in ('get_station_diagnostics', 'rename_device', 'prepare_device_replacement', 'reconnect_serial'):
                 self.assertIn('error', tool(name, token=fixture.token))
 
+            fixture.control.https_status = {
+                'state': 'failed', 'port': 8444, 'phase': 'certificate', 'error': 'private certificate detail',
+            }
             report = payload(tool('get_station_diagnostics'))
             status, web_report = api_request(fixture.url, '/api/diagnostics', fixture.owner_token)
             self.assertEqual(status, 200, web_report)
             for name in ('version', 'boards', 'retention'):
                 self.assertEqual(report[name], web_report[name])
+            status, web_health = api_request(fixture.url, '/healthz', fixture.owner_token)
+            self.assertEqual(status, 200, web_health)
+            self.assertEqual(report['web'], {
+                'version': web_health['version'], 'backend_transport': web_health['backend_transport'],
+                'listeners': {'http_port': web_health['listeners']['http_port'],
+                              'https': {'state': 'failed', 'port': 8444, 'phase': 'certificate'}},
+            })
             self.assertNotIn(device.key, json.dumps(report))
 
             stale = tool('rename_device', **dict(target, connection_id='stale-connection'), label='wrong')

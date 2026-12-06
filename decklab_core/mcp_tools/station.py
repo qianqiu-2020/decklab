@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 OWNER_TOOLS = frozenset({
     'get_station_settings', 'preview_station_settings', 'save_station_settings', 'activate_station_settings',
-    'check_station_update', 'get_station_update_status', 'get_desktop_component',
+    'check_station_update', 'get_station_update_status', 'get_desktop_component', 'get_station_diagnostics',
 })
 
 
@@ -34,6 +34,21 @@ class StationAccess:
 
     def desktop_component(self, token=None):
         return self.client(token).request('/api/components/desktop', query={'status': 1})
+
+    def diagnostics(self, token=None):
+        client = self.client(token)
+        report = client.request('/api/diagnostics')
+        health = client.request('/healthz')
+        listeners = health.get('listeners') or {}
+        https = listeners.get('https') or {}
+        return {**report, 'web': {
+            'version': health.get('version'),
+            'backend_transport': health.get('backend_transport'),
+            'listeners': {
+                'http_port': listeners.get('http_port'),
+                'https': {key: https[key] for key in ('state', 'port', 'certificate', 'phase') if key in https},
+            },
+        }}
 
 
 def register_station_tools(server, access, Context, read_only, write, owner_call):
@@ -77,3 +92,8 @@ def register_station_tools(server, access, Context, read_only, write, owner_call
     def get_desktop_component(ctx: Context) -> dict[str, Any]:
         """Check whether the same-version desktop component needs to be installed on this workstation. Start installation in the station's local Web page."""
         return owner_call(ctx, access.desktop_component)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_station_diagnostics(ctx: Context) -> dict[str, Any]:
+        """Owner only. Read Web version, listener and backend connection status, plus the sanitized collector report with uptime, logging, disk usage and board status."""
+        return owner_call(ctx, access.diagnostics)
