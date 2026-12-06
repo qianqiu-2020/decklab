@@ -28,7 +28,6 @@ function create(options: Options) {
   const host = $('d-term'), sizeNotice = $('d-size-status');
   let view: View | null = null;
   let stopReading: (() => void) | undefined;
-  let composer: ReturnType<typeof mountComposer> | undefined;
   const client = createSessionClient(fetch);
   const {send, flushInput} = createTerminalInput({
     current: () => view,
@@ -53,32 +52,16 @@ function create(options: Options) {
     },
   });
 
-  function mountInput(host: HTMLElement) {
-    composer = mountComposer(host, text => {
-      if (view) send(text, view);
-    });
-  }
-  function attachLegacyComposer() {
-    const controls = ['d-in', 'b-send', 'b-cr', 'b-ctrlc'].map(id => $(id));
-    if (!controls[0]?.parentNode) return;
-    const slot = document.createElement('span');
-    slot.id = 'terminal-composer';
-    slot.style.display = 'contents';
-    // Install on the first opened session, after the installed shell has bound
-    // its original controls. Their obsolete send handlers leave with those nodes.
-    controls[0].parentNode.insertBefore(slot, controls[0]);
-    controls.forEach(control => control.remove());
-    mountInput(slot);
-  }
-  const inputHost = $('terminal-composer');
-  if (inputHost) mountInput(inputHost);
+  const composer = mountComposer($('terminal-composer'), text => {
+    if (view) send(text, view);
+  });
 
   function setComposerReadonly(ctx: View) {
-    if (isCurrent(ctx)) composer?.setReadonly(ctx.readonly);
+    if (isCurrent(ctx)) composer.setReadonly(ctx.readonly);
   }
   function stageCommand(ctx: View, command: string, replace = false) {
     if (!isCurrent(ctx) || ctx.readonly) return 'readonly';
-    return composer?.stage(command, replace) ?? 'readonly';
+    return composer.stage(command, replace);
   }
   function setInputMode(ctx: View) {
     setComposerReadonly(ctx);
@@ -104,7 +87,7 @@ function create(options: Options) {
     var old = view;
     view = null; loopGen++;
     if (!old) return;
-    composer?.clear();
+    composer.clear();
     old.removeScrolling?.();
     stopReading?.();
     stopReading = undefined;
@@ -170,7 +153,6 @@ function create(options: Options) {
                 lastSel: '', searchQuery: '', searchMatch: -1,
                 renderQueue: [], renderBusy: false, renderEpoch: 0, geometryGen: 0, serialRows: 24, serialMode: 'text', bootScanTail: '', phaseScanTail: '', linuxConsole: false };
     view = ctx;
-    if (!composer) attachLegacyComposer();
     resetProgress(ctx);
     setInputMode(ctx);
     if (!options.displayControls) $('b-serial-size').hidden = sid !== 'serial';

@@ -225,7 +225,6 @@
     const { h, render: mount, Fragment, Component, createContext } = window.preact;
     const translate = window.DeckLabI18n?.translate || ((value) => value);
     const dialog = byId("usb-topology-dialog");
-    dialog.textContent = "";
     let data = null;
     let topologyRequest = null, sampleRequest = null;
     let showBus = false, onlyManaged = false, session = 0, status = "", throughputStatus = "";

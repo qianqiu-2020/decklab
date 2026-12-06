@@ -2644,16 +2644,7 @@
     const translate = (text) => browser.DeckLabI18n?.translate(text) ?? text;
     function mountImageDelete2({ byId: $, format, begin, status }) {
       const field = $("fl-delete-field"), tools = $("fl-image-tools");
-      let trigger = $("fl-image-delete-trigger");
-      if (!trigger) {
-        const existing = $("fl-delete");
-        trigger = document.createElement("span");
-        trigger.id = "fl-image-delete-trigger";
-        trigger.style.display = "contents";
-        existing.parentNode?.insertBefore(trigger, existing);
-        existing.remove();
-      }
-      field.textContent = "";
+      const trigger = $("fl-image-delete-trigger");
       const inFlight = /* @__PURE__ */ new Set();
       let view = { board: null, sequence: 0, visible: false, locked: true };
       let confirmation = null;
@@ -3007,11 +2998,8 @@
     }
     function mountImagePreparation2(presentation) {
       const root = presentation.byId("fl-image-preparation");
-      const catalogue = presentation.byId("fl-image-information-details");
-      const summary = document.createElement("div"), recovery = document.createElement("div");
-      for (const child of Array.from(root.children)) if (child !== catalogue) child.remove();
-      root.insertBefore(summary, catalogue.parentNode === root ? catalogue : null);
-      root.appendChild(recovery);
+      const summary = presentation.byId("fl-image-preparation-summary");
+      const recovery = presentation.byId("fl-image-preparation-recovery");
       let current = null;
       const pending = /* @__PURE__ */ new Set();
       function paint() {
@@ -7809,12 +7797,14 @@
           h2(
             "section",
             { id: "fl-image-preparation", hidden: true, "aria-live": "polite" },
+            h2("div", { id: "fl-image-preparation-summary" }),
             h2(
               "details",
               { id: "fl-image-information-details", class: "fl-details", hidden: true },
               h2("summary", null, "镜像布局"),
               h2("div", { id: "fl-image-information" })
-            )
+            ),
+            h2("div", { id: "fl-image-preparation-recovery" })
           ),
           h2("div", { id: "fl-package-contents", "aria-live": "polite" })
         )
@@ -8082,7 +8072,6 @@
       };
     }
     function mountRecovery2(root, release) {
-      root.textContent = "";
       let binding = null;
       let locked = false;
       let reason = "";

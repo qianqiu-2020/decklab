@@ -476,25 +476,13 @@
   }
 
   // src/browser-modules/sharing/page-controller.ts
-  function shareSlot(id, ...legacyIds) {
-    const current = document.getElementById(id);
-    if (current) return current;
-    const old = legacyIds.map((name) => document.getElementById(name));
-    const slot = document.createElement("span");
-    slot.id = id;
-    slot.style.display = "contents";
-    old[0].parentNode?.insertBefore(slot, old[0]);
-    old.forEach((button) => button.remove());
-    return slot;
-  }
   function createPageSharing(access, accessLoaded, selected, openAgent) {
     const { h: h2, render, Fragment: Fragment2 } = window.preact;
-    const { document: document2 } = window;
-    const siteStatus = document2.getElementById("share-status");
-    const deviceStatus = document2.getElementById("device-share-status");
-    const platformActions = shareSlot("web-share-platform-controls", "b-share", "b-agent-share-all");
-    const deviceAction = shareSlot("web-share-device-control", "b-device-share");
-    const agentAction = shareSlot("web-share-agent-control", "b-agent-share");
+    const { byId } = window.DeckLabUI;
+    const siteStatus = byId("share-status"), deviceStatus = byId("device-share-status");
+    const platformActions = byId("web-share-platform-controls");
+    const deviceAction = byId("web-share-device-control");
+    const agentAction = byId("web-share-agent-control");
     let pendingPage = null;
     let deviceSelection = selectedIdentity();
     const feedback = { site: { text: "" }, device: { text: "" } };

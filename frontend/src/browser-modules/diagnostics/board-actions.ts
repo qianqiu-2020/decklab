@@ -70,19 +70,6 @@ function actionKey(action: Action, view: View) {
 const icon = (name: string) => h('svg', {className:'icon', 'aria-hidden':'true'},
   h('use', {href:'/static/icons.svg#i-' + name}));
 
-function mountSlot(id: string, ...legacyIds: [string, ...string[]]) {
-  const existing = byId(id);
-  if (existing) return existing;
-  // Adopt the original controls in previously installed Web shells.
-  const legacy = legacyIds.map(byId);
-  const host = document.createElement('span');
-  host.id = id;
-  host.style.display = 'contents';
-  legacy[0].parentNode?.insertBefore(host, legacy[0]);
-  legacy.forEach(node => node.remove());
-  return host;
-}
-
 function DeviceMenu({options, infoAvailable, infoExpanded}: {
   options: DeviceMenuOptions; infoAvailable: boolean; infoExpanded: boolean;
 }) {
@@ -131,9 +118,9 @@ function mountMenu(options: DeviceMenuOptions) {
 
 function bind(options: Options) {
   const hint = byId('d-hint');
-  const identityHost = mountSlot('terminal-board-identity', 'd-name', 'd-dev', 'd-key');
-  const switchHost = mountSlot('terminal-board-switch', 'b-switch');
-  const reconnectHost = mountSlot('terminal-board-reconnect', 'b-rescue');
+  const identityHost = byId('terminal-board-identity');
+  const switchHost = byId('terminal-board-switch');
+  const reconnectHost = byId('terminal-board-reconnect');
   const pending = new Set<string>();
   let heading: Heading | null = null;
   const matchesHeading = (view: View) => heading?.key === view.key && heading.serial === view.serial

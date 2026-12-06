@@ -42,8 +42,6 @@ export function mountBootSearch<Context extends Scope>(bootPanel: HTMLElement, o
   const bootPageSize = 20;
   let bootSearch: BootSearchState<Context> | null = null;
   const bootDraft = {since:'', until:'', page:'1'};
-  // Replace markup from older installed Web components when mounting.
-  bootPanel.textContent = '';
 
   function clearBootSearch() {
     bootSearch?.controller.abort();

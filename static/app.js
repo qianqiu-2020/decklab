@@ -182,8 +182,6 @@
     const { byId: $7, fetch: fetch6, copyText } = window.DeckLabUI;
     const dialog = $7("update-dialog");
     const refreshNotice = $7("web-refresh-notice"), trigger = $7("decklab-version");
-    dialog.textContent = "";
-    refreshNotice.textContent = "";
     let offer = { status: "" }, installStatus = "", hidePackage = false, hideWeb = false;
     let rollback, checkingRollback;
     let checking, starting = false, installing = null;
@@ -888,25 +886,13 @@
   }
 
   // src/browser-modules/sharing/page-controller.ts
-  function shareSlot(id, ...legacyIds) {
-    const current = document.getElementById(id);
-    if (current) return current;
-    const old = legacyIds.map((name) => document.getElementById(name));
-    const slot = document.createElement("span");
-    slot.id = id;
-    slot.style.display = "contents";
-    old[0].parentNode?.insertBefore(slot, old[0]);
-    old.forEach((button) => button.remove());
-    return slot;
-  }
   function createPageSharing(access, accessLoaded, selected, openAgent) {
     const { h: h37, render: render26, Fragment: Fragment35 } = window.preact;
-    const { document: document3 } = window;
-    const siteStatus = document3.getElementById("share-status");
-    const deviceStatus = document3.getElementById("device-share-status");
-    const platformActions = shareSlot("web-share-platform-controls", "b-share", "b-agent-share-all");
-    const deviceAction = shareSlot("web-share-device-control", "b-device-share");
-    const agentAction = shareSlot("web-share-agent-control", "b-agent-share");
+    const { byId: byId3 } = window.DeckLabUI;
+    const siteStatus = byId3("share-status"), deviceStatus = byId3("device-share-status");
+    const platformActions = byId3("web-share-platform-controls");
+    const deviceAction = byId3("web-share-device-control");
+    const agentAction = byId3("web-share-agent-control");
     let pendingPage = null;
     let deviceSelection = selectedIdentity();
     const feedback = { site: { text: "" }, device: { text: "" } };
@@ -1913,7 +1899,7 @@
     const { fetch: fetch6 } = global8.DeckLabUI;
     const $7 = global8.DeckLabUI.byId;
     const { h: h37, render: render26, Fragment: Fragment35, Component: Component4, createRef: createRef5 } = global8.preact;
-    const pane = $7("device-agent"), entry = agentEntry();
+    const pane = $7("device-agent"), entry = $7("device-agent-entry");
     let form, settings, history, log;
     const composer = createRef5();
     const replay = $7("device-agent-replay");
@@ -1956,17 +1942,6 @@
     let liveVisual = null;
     let chatEpoch = 0, chatRead = null, earlierRead = null;
     let earlierError = "";
-    function agentEntry() {
-      const host = $7("device-agent-entry");
-      if (host) return host;
-      const button = $7("b-device-agent");
-      const slot = document.createElement("span");
-      slot.id = "device-agent-entry";
-      slot.style.display = "contents";
-      button.before(slot);
-      button.remove();
-      return slot;
-    }
     function chatVisible() {
       return panelOpen && panelAccess === "allowed" && panelMode === "conversation";
     }
@@ -1977,7 +1952,6 @@
       chatRead = earlierRead = null;
       earlierError = "";
     }
-    pane.textContent = replay.textContent = "";
     const openReplay = createReplay(replay, fetch6, global8.preact);
     function identity() {
       return Array.from(global8.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -7069,17 +7043,6 @@
     { className: "icon", "aria-hidden": "true" },
     h10("use", { href: "/static/icons.svg#i-" + name })
   );
-  function mountSlot(id, ...legacyIds) {
-    const existing = byId(id);
-    if (existing) return existing;
-    const legacy = legacyIds.map(byId);
-    const host = document.createElement("span");
-    host.id = id;
-    host.style.display = "contents";
-    legacy[0].parentNode?.insertBefore(host, legacy[0]);
-    legacy.forEach((node) => node.remove());
-    return host;
-  }
   function DeviceMenu({ options: options2, infoAvailable, infoExpanded }) {
     return h10(
       Fragment9,
@@ -7151,9 +7114,9 @@
   }
   function bind(options2) {
     const hint = byId("d-hint");
-    const identityHost = mountSlot("terminal-board-identity", "d-name", "d-dev", "d-key");
-    const switchHost = mountSlot("terminal-board-switch", "b-switch");
-    const reconnectHost = mountSlot("terminal-board-reconnect", "b-rescue");
+    const identityHost = byId("terminal-board-identity");
+    const switchHost = byId("terminal-board-switch");
+    const reconnectHost = byId("terminal-board-reconnect");
     const pending = /* @__PURE__ */ new Set();
     let heading = null;
     const matchesHeading = (view) => heading?.key === view.key && heading.serial === view.serial && heading.connectionId === view.connectionId;
@@ -7997,7 +7960,6 @@
     dialog.addEventListener("close", () => {
       if (!dialog.open && active2) clear();
     });
-    dialog.textContent = "";
     draw4();
     return {
       system: () => open("运行状态", null, () => load(request, window.location.origin, options2.formatBytes)),
@@ -8083,7 +8045,6 @@
     const { showTerminalStatus: showTerminalStatus8 } = ui;
     let active2 = null;
     let request = null;
-    dialog.textContent = "";
     function clearPrompt() {
       active2 = null;
       render8(null, dialog);
@@ -8968,7 +8929,6 @@
   function create7(options2) {
     const $7 = options2.byId;
     const dialog = $7("image-store-dialog");
-    dialog.textContent = "";
     const client = createClient(options2.fetch);
     let source = "public", path = "", generation2 = 0, entries = [];
     let choose = null;
@@ -11344,7 +11304,6 @@
     const bootPageSize = 20;
     let bootSearch = null;
     const bootDraft = { since: "", until: "", page: "1" };
-    bootPanel.textContent = "";
     function clearBootSearch() {
       bootSearch?.controller.abort();
       bootSearch = null;
@@ -11658,21 +11617,9 @@
     const { showTerminalStatus: showTerminalStatus8 } = window.DeckLabUI;
     const preview = $7("d-archive"), previewContent = $7("archive-content"), positionHost = $7("archive-position");
     preview.textContent = positionHost.textContent = "";
-    const previewToolbar = previewSlot("archive-preview-tools", "archive-live-follow", "archive-copy-line");
-    const previewLink = previewSlot("archive-preview-link", "archive-copy-fallback");
+    const previewToolbar = $7("archive-preview-tools"), previewLink = $7("archive-preview-link");
     const positionSteps = 1e4;
     let lineView = null, pageId = 0;
-    function previewSlot(id, ...legacyIds) {
-      const existing = $7(id);
-      if (existing) return existing;
-      const legacy = legacyIds.map($7);
-      const host = document.createElement("span");
-      host.id = id;
-      host.style.display = "contents";
-      legacy[0].before(host);
-      legacy.forEach((control) => control.remove());
-      return host;
-    }
     function paintPreviewTools() {
       const view = lineView;
       render26(
@@ -15945,7 +15892,6 @@
     const { h: h37, render: mount3, Fragment: Fragment35, Component: Component4, createContext } = window.preact;
     const translate10 = window.DeckLabI18n?.translate || ((value2) => value2);
     const dialog = byId3("usb-topology-dialog");
-    dialog.textContent = "";
     let data = null;
     let topologyRequest = null, sampleRequest = null;
     let showBus = false, onlyManaged = false, session2 = 0, status2 = "", throughputStatus = "";
@@ -17384,17 +17330,6 @@
     }
     return { render: renderMode, fromInventory, fromReceipt, fromStream };
   }
-  function toolbarSlot(id, legacyNodes) {
-    const existing = window.DeckLabUI.byId(id);
-    if (existing) return existing;
-    const legacy = legacyNodes();
-    const slot = window.document.createElement("span");
-    slot.id = id;
-    slot.style.display = "contents";
-    legacy[0].before(slot);
-    legacy.forEach((control) => control.remove());
-    return slot;
-  }
   function KeyboardControl({ active: active2, readonly, change }) {
     return h28(
       "label",
@@ -17490,8 +17425,7 @@
   }
   function create14(options2) {
     const { byId: $7, fetch: fetch6, showTerminalStatus: notice } = window.DeckLabUI;
-    const keyboard = toolbarSlot("terminal-keyboard-control", () => [$7("d-kbd").parentElement]);
-    const actions3 = toolbarSlot("terminal-input-actions", () => ["b-paste", "b-input-owner", "input-options-trigger", "input-options-menu"].map($7));
+    const keyboard = $7("terminal-keyboard-control"), actions3 = $7("terminal-input-actions");
     const storageKey2 = "decklab-terminal-right-paste";
     let keyboardEnabled = true, rightPaste = true, slowPaste = false;
     let shown = null;
@@ -19075,7 +19009,6 @@
     const host = $7("d-term"), sizeNotice = $7("d-size-status");
     let view = null;
     let stopReading;
-    let composer;
     const client = createSessionClient(fetch6);
     const { send, flushInput } = createTerminalInput({
       current: () => view,
@@ -19100,29 +19033,15 @@
         }
       }
     });
-    function mountInput(host2) {
-      composer = mountComposer(host2, (text) => {
-        if (view) send(text, view);
-      });
-    }
-    function attachLegacyComposer() {
-      const controls = ["d-in", "b-send", "b-cr", "b-ctrlc"].map((id) => $7(id));
-      if (!controls[0]?.parentNode) return;
-      const slot = document.createElement("span");
-      slot.id = "terminal-composer";
-      slot.style.display = "contents";
-      controls[0].parentNode.insertBefore(slot, controls[0]);
-      controls.forEach((control) => control.remove());
-      mountInput(slot);
-    }
-    const inputHost = $7("terminal-composer");
-    if (inputHost) mountInput(inputHost);
+    const composer = mountComposer($7("terminal-composer"), (text) => {
+      if (view) send(text, view);
+    });
     function setComposerReadonly(ctx) {
-      if (isCurrent(ctx)) composer?.setReadonly(ctx.readonly);
+      if (isCurrent(ctx)) composer.setReadonly(ctx.readonly);
     }
     function stageCommand(ctx, command, replace = false) {
       if (!isCurrent(ctx) || ctx.readonly) return "readonly";
-      return composer?.stage(command, replace) ?? "readonly";
+      return composer.stage(command, replace);
     }
     function setInputMode(ctx) {
       setComposerReadonly(ctx);
@@ -19145,7 +19064,7 @@
       view = null;
       loopGen++;
       if (!old) return;
-      composer?.clear();
+      composer.clear();
       old.removeScrolling?.();
       stopReading?.();
       stopReading = void 0;
@@ -19234,7 +19153,6 @@
         linuxConsole: false
       };
       view = ctx;
-      if (!composer) attachLegacyComposer();
       resetProgress(ctx);
       setInputMode(ctx);
       if (!options2.displayControls) $7("b-serial-size").hidden = sid !== "serial";
@@ -22430,7 +22348,6 @@
     const { h: h37, render: paint, Fragment: Fragment35 } = window.preact;
     var $7 = options2.byId, client = createClient(options2.fetch), request = client.request;
     const host = $7("record-panel-tasks");
-    host.textContent = "";
     const pageSize3 = 10;
     var names = {
       "desktop-input": "桌面输入",

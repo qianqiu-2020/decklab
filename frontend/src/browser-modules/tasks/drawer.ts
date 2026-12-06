@@ -23,8 +23,6 @@ export function createTaskDrawer(options: TaskUIOptions) {
   const {h, render: paint, Fragment} = window.preact;
   var $ = options.byId, client = createClient(options.fetch), request = client.request;
   const host = $('record-panel-tasks');
-  // Adopt the original task panel in previously installed pages.
-  host.textContent = '';
   const pageSize = 10;
   var names = { 'desktop-input': '桌面输入', identify: '识别设备', 'serial-rescue': '重新连接串口',
                 'ssh-enable': '启用 SSH', 'ssh-connect': '建立 SSH',

@@ -64,8 +64,6 @@ function create(options: Options) {
   const {showTerminalStatus} = ui;
   let active: Prompt | null = null;
   let request: IdentifyRequest | null = null;
-  // Older installed shells include the same dialog fields as static HTML.
-  dialog.textContent = '';
 
   function clearPrompt() {
     active = null;

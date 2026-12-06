@@ -361,8 +361,6 @@ export function create(options: DiagnosticsOptions) {
   dialog.addEventListener('close', () => {
     if (!dialog.open && active) clear();
   });
-  // Previous Web shells contain the same dialog with static controls.
-  dialog.textContent = '';
   draw();
   return {
     system: () => open('运行状态', null, () => stationReport(request, window.location.origin, options.formatBytes)),

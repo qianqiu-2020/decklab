@@ -91,18 +91,6 @@ function createMode(options: InputModeOptions) {
   return {render:renderMode, fromInventory, fromReceipt, fromStream};
 }
 
-function toolbarSlot(id: string, legacyNodes: () => HTMLElement[]) {
-  const existing = window.DeckLabUI.byId(id);
-  if (existing) return existing;
-  const legacy = legacyNodes();
-  const slot = window.document.createElement('span');
-  slot.id = id;
-  slot.style.display = 'contents';
-  legacy[0].before(slot);
-  legacy.forEach(control => control.remove());
-  return slot;
-}
-
 type CheckboxChange = import('preact').TargetedEvent<HTMLInputElement>;
 function KeyboardControl({active, readonly, change}: {
   active: boolean; readonly: boolean; change(value: boolean): void;
@@ -147,9 +135,7 @@ function InputActions({serial, readonly, rightPaste, slowPaste, lease, paste,
 
 function create(options: Options) {
   const {byId: $, fetch, showTerminalStatus: notice} = window.DeckLabUI;
-  const keyboard = toolbarSlot('terminal-keyboard-control', () => [$('d-kbd').parentElement!]);
-  const actions = toolbarSlot('terminal-input-actions', () =>
-    ['b-paste', 'b-input-owner', 'input-options-trigger', 'input-options-menu'].map($));
+  const keyboard = $('terminal-keyboard-control'), actions = $('terminal-input-actions');
   const storageKey = 'decklab-terminal-right-paste';
   let keyboardEnabled = true, rightPaste = true, slowPaste = false;
   let shown: View | null = null;

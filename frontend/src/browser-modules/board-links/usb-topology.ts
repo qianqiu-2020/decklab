@@ -74,8 +74,6 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
   const {h, render: mount, Fragment, Component, createContext} = window.preact;
   const translate = window.DeckLabI18n?.translate || ((value: string) => value);
   const dialog = byId('usb-topology-dialog') as HTMLDialogElement;
-  // Older installed pages contain their original controls and tree hosts.
-  dialog.textContent = '';
   let data: UsbReply | null = null;
   let topologyRequest: AbortController | null = null, sampleRequest: AbortController | null = null;
   let showBus = false, onlyManaged = false, session = 0, status = '', throughputStatus = '';

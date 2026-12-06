@@ -792,7 +792,6 @@
   function create(options2) {
     const $ = options2.byId;
     const dialog = $("image-store-dialog");
-    dialog.textContent = "";
     const client = createClient(options2.fetch);
     let source = "public", path = "", generation = 0, entries = [];
     let choose = null;

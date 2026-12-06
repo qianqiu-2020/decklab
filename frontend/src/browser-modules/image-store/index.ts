@@ -27,8 +27,6 @@ function errorMessage(error: unknown) {
 function create(options: Options) {
   const $ = options.byId;
   const dialog = $('image-store-dialog') as HTMLDialogElement;
-  // Previously installed pages supply the former inline controls.
-  dialog.textContent = '';
   const client = createClient(options.fetch);
   let source: Source = 'public', path = '', generation = 0, entries: StoreImage[] = [];
   let choose: ((item: StoreImage) => void) | null = null;

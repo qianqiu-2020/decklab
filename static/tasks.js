@@ -605,7 +605,6 @@
     const { h, render: paint, Fragment } = window.preact;
     var $ = options.byId, client = createClient(options.fetch), request = client.request;
     const host = $("record-panel-tasks");
-    host.textContent = "";
     const pageSize = 10;
     var names = {
       "desktop-input": "桌面输入",

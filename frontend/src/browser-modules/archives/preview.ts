@@ -52,22 +52,9 @@ export function mountPreview(options: PreviewOptions) {
   const preview = $('d-archive'), previewContent = $('archive-content'), positionHost = $('archive-position');
   // Keep the viewport node used by the terminal font and scroll adapters.
   preview.textContent = positionHost.textContent = '';
-  const previewToolbar = previewSlot('archive-preview-tools', 'archive-live-follow', 'archive-copy-line');
-  const previewLink = previewSlot('archive-preview-link', 'archive-copy-fallback');
+  const previewToolbar = $('archive-preview-tools'), previewLink = $('archive-preview-link');
   const positionSteps = 10000;
   let lineView: PreviewState | null = null, pageId = 0;
-
-  function previewSlot(id: string, ...legacyIds: string[]) {
-    const existing = $(id);
-    if (existing) return existing;
-    const legacy = legacyIds.map($);
-    const host = document.createElement('span');
-    host.id = id;
-    host.style.display = 'contents';
-    legacy[0].before(host);
-    legacy.forEach(control => control.remove());
-    return host;
-  }
 
   function paintPreviewTools() {
     const view = lineView;

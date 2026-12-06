@@ -27,17 +27,7 @@ export const {mountImageDelete} = (function (browser: Window) {
 
   function mountImageDelete({byId: $, format, begin, status}: Options) {
     const field = $('fl-delete-field'), tools = $('fl-image-tools');
-    let trigger = $('fl-image-delete-trigger');
-    if (!trigger) {
-      const existing = $('fl-delete');
-      trigger = document.createElement('span');
-      trigger.id = 'fl-image-delete-trigger';
-      trigger.style.display = 'contents';
-      existing.parentNode?.insertBefore(trigger, existing);
-      existing.remove();
-    }
-    // Already-installed Web shells can still contain the original confirmation.
-    field.textContent = '';
+    const trigger = $('fl-image-delete-trigger');
     const inFlight = new Set<string>();
     let view: View = {board:null, sequence:0, visible:false, locked:true};
     let confirmation: View | null = null;

@@ -2,27 +2,14 @@ import {shareOrigin} from './address';
 import type {Access, Scope, SelectedBoard, ShareLink} from './model';
 import {copyShareText, errorText, reply} from './transport';
 
-function shareSlot(id: string, ...legacyIds: [string, ...string[]]) {
-  const current = document.getElementById(id);
-  if (current) return current;
-  const old = legacyIds.map(name => document.getElementById(name)!);
-  const slot = document.createElement('span');
-  slot.id = id;
-  slot.style.display = 'contents';
-  old[0].parentNode?.insertBefore(slot, old[0]);
-  old.forEach(button => button.remove());
-  return slot;
-}
-
 export function createPageSharing(access: () => Access, accessLoaded: () => boolean, selected: SelectedBoard,
     openAgent: (scope: Scope) => void) {
   const {h, render, Fragment} = window.preact;
-  const {document} = window;
-  const siteStatus = document.getElementById('share-status') as HTMLElement;
-  const deviceStatus = document.getElementById('device-share-status') as HTMLElement;
-  const platformActions = shareSlot('web-share-platform-controls', 'b-share', 'b-agent-share-all');
-  const deviceAction = shareSlot('web-share-device-control', 'b-device-share');
-  const agentAction = shareSlot('web-share-agent-control', 'b-agent-share');
+  const {byId} = window.DeckLabUI;
+  const siteStatus = byId('share-status'), deviceStatus = byId('device-share-status');
+  const platformActions = byId('web-share-platform-controls');
+  const deviceAction = byId('web-share-device-control');
+  const agentAction = byId('web-share-agent-control');
   type PageScope = 'site' | 'device';
   interface PageRequest {source: PageScope; board: string; target?: string}
   type PageFeedback = {text: string; url?: string};

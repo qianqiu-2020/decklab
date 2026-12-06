@@ -49,7 +49,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
   const {fetch} = global.DeckLabUI;
   const $ = global.DeckLabUI.byId as AgentElement;
   const {h, render, Fragment, Component, createRef} = global.preact;
-  const pane = $('device-agent'), entry = agentEntry();
+  const pane = $('device-agent'), entry = $('device-agent-entry');
   let form: HTMLFormElement, settings: HTMLDetailsElement, history: HTMLElement, log: HTMLElement;
   const composer = createRef<Composer>();
   const replay = $('device-agent-replay');
@@ -96,18 +96,6 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
   let chatEpoch = 0, chatRead: AbortController | null = null, earlierRead: AbortController | null = null;
   let earlierError = '';
 
-  function agentEntry() {
-    const host = $('device-agent-entry');
-    if (host) return host;
-    const button = $('b-device-agent');
-    const slot = document.createElement('span');
-    slot.id = 'device-agent-entry';
-    slot.style.display = 'contents';
-    button.before(slot);
-    button.remove();
-    return slot;
-  }
-
   function chatVisible() {
     return panelOpen && panelAccess === 'allowed' && panelMode === 'conversation';
   }
@@ -120,8 +108,6 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     earlierError = '';
   }
 
-  // Installed Web shells may still contain the original controls in these roots.
-  pane.textContent = replay.textContent = '';
   const openReplay = createReplay(replay, fetch, global.preact);
 
   function identity() {

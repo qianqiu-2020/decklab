@@ -176,8 +176,6 @@
     const { byId: $, fetch, copyText } = window.DeckLabUI;
     const dialog = $("update-dialog");
     const refreshNotice = $("web-refresh-notice"), trigger = $("decklab-version");
-    dialog.textContent = "";
-    refreshNotice.textContent = "";
     let offer = { status: "" }, installStatus = "", hidePackage = false, hideWeb = false;
     let rollback, checkingRollback;
     let checking, starting = false, installing = null;

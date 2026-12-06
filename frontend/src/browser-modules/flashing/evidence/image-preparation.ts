@@ -194,12 +194,8 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
 
   function mountImagePreparation(presentation: Presentation) {
     const root = presentation.byId('fl-image-preparation');
-    const catalogue = presentation.byId('fl-image-information-details');
-    const summary = document.createElement('div'), recovery = document.createElement('div');
-    // Preserve the catalogue root when replacing older installed form markup.
-    for (const child of Array.from(root.children)) if (child !== catalogue) child.remove();
-    root.insertBefore(summary, catalogue.parentNode === root ? catalogue : null);
-    root.appendChild(recovery);
+    const summary = presentation.byId('fl-image-preparation-summary');
+    const recovery = presentation.byId('fl-image-preparation-recovery');
     let current: View | null = null;
     const pending = new Set<string>();
 

@@ -988,7 +988,6 @@
     const host = $("d-term"), sizeNotice = $("d-size-status");
     let view = null;
     let stopReading;
-    let composer;
     const client = createSessionClient(fetch);
     const { send, flushInput } = createTerminalInput({
       current: () => view,
@@ -1013,29 +1012,15 @@
         }
       }
     });
-    function mountInput(host2) {
-      composer = mountComposer(host2, (text) => {
-        if (view) send(text, view);
-      });
-    }
-    function attachLegacyComposer() {
-      const controls = ["d-in", "b-send", "b-cr", "b-ctrlc"].map((id) => $(id));
-      if (!controls[0]?.parentNode) return;
-      const slot = document.createElement("span");
-      slot.id = "terminal-composer";
-      slot.style.display = "contents";
-      controls[0].parentNode.insertBefore(slot, controls[0]);
-      controls.forEach((control) => control.remove());
-      mountInput(slot);
-    }
-    const inputHost = $("terminal-composer");
-    if (inputHost) mountInput(inputHost);
+    const composer = mountComposer($("terminal-composer"), (text) => {
+      if (view) send(text, view);
+    });
     function setComposerReadonly(ctx) {
-      if (isCurrent(ctx)) composer?.setReadonly(ctx.readonly);
+      if (isCurrent(ctx)) composer.setReadonly(ctx.readonly);
     }
     function stageCommand(ctx, command, replace = false) {
       if (!isCurrent(ctx) || ctx.readonly) return "readonly";
-      return composer?.stage(command, replace) ?? "readonly";
+      return composer.stage(command, replace);
     }
     function setInputMode(ctx) {
       setComposerReadonly(ctx);
@@ -1058,7 +1043,7 @@
       view = null;
       loopGen++;
       if (!old) return;
-      composer?.clear();
+      composer.clear();
       old.removeScrolling?.();
       stopReading?.();
       stopReading = void 0;
@@ -1147,7 +1132,6 @@
         linuxConsole: false
       };
       view = ctx;
-      if (!composer) attachLegacyComposer();
       resetProgress(ctx);
       setInputMode(ctx);
       if (!options.displayControls) $("b-serial-size").hidden = sid !== "serial";

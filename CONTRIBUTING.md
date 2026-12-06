@@ -96,8 +96,9 @@ installation and rollback, and compares systemd process and invocation IDs for
 the collector and Agent. Physical serial and in-flight task continuity are
 verified on the workstation separately.
 
-To exercise an older release, pass its checksum-verified Debian package as
-`--upgrade-from` and the candidate as `--package`. The guest downloads the
+To verify an upgrade from the supported baseline (1.19.148 or later), pass its
+checksum-verified Debian package as `--upgrade-from` and the candidate as
+`--package`. The guest downloads the
 candidate's additional dependencies before disconnecting. Pass a second
 candidate from the other channel as `--wrong-edition` to verify rejection and
 preservation of the predecessor before the same-channel package upgrade.

@@ -12,9 +12,6 @@ function create(refreshAccess: () => void) {
   const {byId: $, fetch, copyText} = window.DeckLabUI;
   const dialog = $('update-dialog') as HTMLDialogElement;
   const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version');
-  // Previously installed HTML can still contain the static dialog and notice.
-  dialog.textContent = '';
-  refreshNotice.textContent = '';
   let offer: Offer = {status:''}, installStatus = '', hidePackage = false, hideWeb = false;
   let rollback: RollbackCandidate | undefined, checkingRollback: AbortController | undefined;
   let checking: AbortController | undefined, starting = false, installing: Install | null = null;

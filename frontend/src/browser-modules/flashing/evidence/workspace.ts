@@ -149,8 +149,10 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
         h('div', {id:'fl-firmware-field', class:'ft-field', hidden:true}),
         h('p', {id:'fl-chip-warning', role:'status', hidden:true}),
         h('section', {id:'fl-image-preparation', hidden:true, 'aria-live':'polite'},
+          h('div', {id:'fl-image-preparation-summary'}),
           h('details', {id:'fl-image-information-details', class:'fl-details', hidden:true},
-            h('summary', null, '镜像布局'), h('div', {id:'fl-image-information'}))),
+            h('summary', null, '镜像布局'), h('div', {id:'fl-image-information'})),
+          h('div', {id:'fl-image-preparation-recovery'})),
         h('div', {id:'fl-package-contents', 'aria-live':'polite'})));
   }
 
@@ -326,8 +328,6 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
   }
 
   function mountRecovery(root: HTMLElement, release: (binding: RecoveryBinding, reason: string) => void) {
-    // The older installed pages include the original form inside this fieldset.
-    root.textContent = '';
     let binding: RecoveryBinding | null = null;
     let locked = false;
     let reason = '';

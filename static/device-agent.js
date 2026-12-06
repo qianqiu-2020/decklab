@@ -830,7 +830,7 @@
     const { fetch } = global.DeckLabUI;
     const $ = global.DeckLabUI.byId;
     const { h: h3, render, Fragment: Fragment3, Component: Component2, createRef: createRef2 } = global.preact;
-    const pane = $("device-agent"), entry = agentEntry();
+    const pane = $("device-agent"), entry = $("device-agent-entry");
     let form, settings, history, log;
     const composer = createRef2();
     const replay = $("device-agent-replay");
@@ -873,17 +873,6 @@
     let liveVisual = null;
     let chatEpoch = 0, chatRead = null, earlierRead = null;
     let earlierError = "";
-    function agentEntry() {
-      const host = $("device-agent-entry");
-      if (host) return host;
-      const button = $("b-device-agent");
-      const slot = document.createElement("span");
-      slot.id = "device-agent-entry";
-      slot.style.display = "contents";
-      button.before(slot);
-      button.remove();
-      return slot;
-    }
     function chatVisible() {
       return panelOpen && panelAccess === "allowed" && panelMode === "conversation";
     }
@@ -894,7 +883,6 @@
       chatRead = earlierRead = null;
       earlierError = "";
     }
-    pane.textContent = replay.textContent = "";
     const openReplay = createReplay(replay, fetch, global.preact);
     function identity() {
       return Array.from(global.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
