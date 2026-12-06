@@ -3227,6 +3227,67 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(response.read(), base64.b64decode(content[1]['data']))
             self.assertEqual(content[1], {'type': 'image', 'mimeType': 'image/png', 'data': png})
 
+    def test_graphical_chat_turn_includes_suite_state_and_original_frames(self):
+        from decklab_core.device_agent_chats import chat_store
+        from decklab_core.visual_suites import visual_suites
+
+        with self.https_owner_gateway() as (fixture, _, rpc, base), \
+                mock.patch('decklab_core.control_server.BASE', base), \
+                mock.patch.object(fixture.control.RequestHandlerClass, 'agent_socket', Path(base) / 'stopped.sock'):
+            run_id, first, second = '4' * 32, '5' * 32, '6' * 32
+            before = {'id': 'before-input', 'width': 1, 'height': 1}
+            final = {'id': 'final-frame', 'width': 1, 'height': 1}
+            png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'
+                   '/x8AAwMCAO+aWZ0AAAAASUVORK5CYII=')
+            chats, suite = chat_store(base), visual_suites(base)
+            chats.begin(run_id, first, 'visual', 'Fixture target', 'FIXTURE', 'Open the settings window')
+            chats.event(first, {'tool': 'click_desktop', 'phase': 'tool-end', 'ok': True,
+                                'id': 'click-receipt', 'frame_id': before['id'], 'input': {'x': 0, 'y': 0}})
+            chats.finish(first, {'answer': 'Settings opened', 'verdict': 'PASS'}, 200)
+            chats.begin(run_id, second, 'visual', 'Fixture target', 'FIXTURE', 'Check another screen')
+            chats.partial_answer(second, 'Looking at the screen')
+            directory = suite.root / run_id
+            directory.mkdir(parents=True)
+            (directory / 'SCREEN-before-1.png').write_bytes(base64.b64decode(png))
+            run = {'state': 'running', 'results': [{'id': 'SCREEN', 'turn_id': first, 'screenshot': final,
+                   'input_observations': [{'image': 'SCREEN-before-1.png', 'frame': before}]}]}
+            suite._write(directory, run)
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def turn(turn_id):
+                arguments = {'chat_id': run_id, 'turn_id': turn_id}
+                status, web = api_request(fixture.url, '/api/device-agent/chats', fixture.owner_token, query=arguments)
+                self.assertEqual(status, 200, web)
+                self.assertEqual(tool('read_device_agent_turn', **arguments)['result']['structuredContent'], web)
+                return web
+
+            live = turn(second)
+            self.assertEqual(live['visual_run_state'], 'running')
+            self.assertEqual(live['turn']['state'], 'running')
+            suite._write(directory, {**run, 'state': 'interrupted'})
+            interrupted = turn(second)
+            self.assertEqual(interrupted['visual_run_state'], 'interrupted')
+            self.assertEqual(interrupted['turn']['state'], 'interrupted')
+            self.assertEqual(interrupted['turn']['answer'], 'Looking at the screen')
+
+            finished = turn(first)['turn']
+            self.assertEqual(finished['state'], 'completed')
+            self.assertEqual(finished['verdict'], 'PASS')
+            self.assertEqual(finished['recorded_frames'], {before['id']: before, final['id']: final})
+            step = finished['events'][0]
+            self.assertEqual((step['id'], step['frame_id'], step['input']),
+                             ('click-receipt', before['id'], {'x': 0, 'y': 0}))
+            chat = tool('read_device_agent_chat', chat_id=run_id)['result']['structuredContent']
+            self.assertEqual({row['id']: row for row in chat['turns']},
+                             {first: finished, second: interrupted['turn']})
+            self.assertEqual(chat['visual_run_state'], 'interrupted')
+            original = tool('get_device_agent_frame', chat_id=run_id, turn_id=first,
+                            frame_id=before['id'])['result']['content'][1]
+            self.assertEqual(original['data'], png)
+            self.assertIn('error', tool('read_device_agent_turn', token=fixture.token, chat_id=run_id, turn_id=first))
+
     def test_fleet_owner_tools_share_web_state_and_center_allocations(self):
         from http.client import HTTPConnection
         from decklab_core.fleet_node import FleetNode

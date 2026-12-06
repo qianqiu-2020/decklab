@@ -1835,7 +1835,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_device_agent_turn(chat_id: str, turn_id: str, ctx: Context) -> dict[str, Any]:
-        """Read one device assistant turn, including live answer text and tool steps, by its chat ID and turn ID. The original request ID is the turn ID."""
+        """Read a device assistant turn by chat and turn ID. Returns live answer text and tool steps, plus the saved suite state and original frame references for graphical runs. Use get_device_agent_frame to read a PNG. The original request ID is the turn ID."""
         return owner_call(ctx, adapter.device_agent_turn, chat_id=chat_id, turn_id=turn_id)
 
     register_device_agent_model_tools(server, adapter.device_agent_model, Context, write, staging, owner_call)

@@ -63,21 +63,6 @@ def _visual_account_revision(path):
     return hashlib.sha256(repr(identity).encode('ascii')).hexdigest()
 
 
-def _visual_chat_archive(service, run_id, archived):
-    from .device_agent_chats import ChatError
-    from .visual_suites import recorded_images
-
-    if not archived:
-        return service.archive(run_id)
-    try:
-        _, run = service._read(run_id, 'web')
-    except ChatError as error:
-        if error.status != 404:
-            raise
-        return None, {}
-    return run['state'], {row['turn_id']: recorded_images(row) for row in run['results'] if row.get('turn_id')}
-
-
 def configured_agent_tokens(path, primary_token):
     if not path:
         return {}
@@ -884,7 +869,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     if error.status != 404 or not chat_id or not turn_id or not frame_id:
                         raise
                     service = visual_suites(BASE)
-                    _, frames = _visual_chat_archive(service, chat_id, archived)
+                    _, frames = service.archive(chat_id, archived=archived)
                     evidence = frames.get(turn_id, {}).get(frame_id)
                     if not evidence:
                         raise
@@ -894,20 +879,26 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                             'png_base64': base64.b64encode(image).decode('ascii')})
                 return self._png(image)
             before = query.get('before', '')
-            if 'turn_id' in query:
-                chat_id, turn_id = query.get('chat_id'), query['turn_id']
-                return self._json(200, {'chat_id': chat_id, 'turn': chats.turn(chat_id, turn_id)})
-            if 'chat_id' not in query:
+            if 'chat_id' not in query and 'turn_id' not in query:
                 return self._json(200, chats.list(before, query.get('q', ''), query.get('source', '')))
-            chat_id = query['chat_id']
+            chat_id = query.get('chat_id')
             # Read the suite first so its terminal state cannot arrive ahead of the final archived turn.
-            run_state, saved = _visual_chat_archive(visual_suites(BASE), chat_id, archived)
-            data = chats.detail(chat_id, before)
-            if run_state and data['chat']['source'] == 'visual':
+            run_state, saved = visual_suites(BASE).archive(chat_id, archived=archived)
+            if 'turn_id' in query:
+                source, turn = chats.turn_with_source(chat_id, query['turn_id'])
+                data = {'chat_id': chat_id, 'turn': turn}
+                turns = [turn]
+            else:
+                data = chats.detail(chat_id, before)
+                source, turns = data['chat']['source'], data['turns']
+            if run_state and source == 'visual':
                 data['visual_run_state'] = run_state
-                for turn in data['turns']:
-                    if turn['id'] in saved:
-                        turn['recorded_frames'] = {key: row['frame'] for key, row in saved[turn['id']].items()}
+                for turn in turns:
+                    frames = saved.get(turn['id'])
+                    if frames is not None:
+                        turn['recorded_frames'] = {key: row['frame'] for key, row in frames.items()}
+                    if run_state == 'interrupted' and turn['state'] == 'running':
+                        turn['state'] = 'interrupted'
             return self._json(200, data)
         except ChatError as error:
             return self._json(error.status, {'error': str(error)})

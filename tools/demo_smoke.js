@@ -1101,6 +1101,14 @@ async function until(check, description) {
       if (url.pathname === '/api/device-agent/chats') {
         const chat = url.searchParams.get('chat_id'), search = url.searchParams.get('q') || '';
         const source = url.searchParams.get('source');
+        const turnId = url.searchParams.get('turn_id');
+        if (chat && turnId) {
+          const turn = sessions[chat]?.turns.find(item => item.id === turnId);
+          if (!turn) return Promise.resolve(Response.json({error:'消息不存在'}, {status:404}));
+          window.demoAssistantTurnRead = {chat, turnId};
+          return Promise.resolve(Response.json({chat_id:chat,
+            turn:turn.state === 'running' ? {...turn, answer:'正在读取工位状态。'} : turn}));
+        }
         if (chat) return Promise.resolve(sessions[chat] ? Response.json(sessions[chat]) :
           Response.json({error:'会话不存在'}, {status:404}));
         const chats = Object.values(sessions).filter(row => (!source || source === row.chat.source) &&
@@ -1335,6 +1343,10 @@ async function until(check, description) {
   await until(() => evaluate('document.querySelector("#device-agent-log").textContent.includes("正在执行")'),
     'live assistant tool status');
   assert.ok(await evaluate('document.querySelector("#device-agent-log").textContent.includes("请求模型")'));
+  await until(() => evaluate('document.querySelector("#device-agent-log").textContent.includes("正在读取工位状态。")'),
+    'live answer from single assistant turn');
+  assert.ok(await evaluate('demoAssistantTurnRead.chat === lastAssistantRequest.chat_id && ' +
+    'demoAssistantTurnRead.turnId === lastAssistantRequest.request_id'));
   await until(() => evaluate('document.querySelector("#device-agent-log").textContent.includes("工位在线")'),
     'assistant result');
   await rpc('Page.reload');

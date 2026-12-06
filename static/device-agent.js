@@ -1138,14 +1138,39 @@
     }
     function refreshLater() {
       clearTimeout(pollTimer);
-      if (chatVisible() && active && running()) pollTimer = setTimeout(() => loadChat(active), pending.has(active) ? 450 : 850);
+      if (chatVisible() && active && running()) {
+        pollTimer = setTimeout(() => loadChat(active, "watch"), pending.has(active) ? 450 : 850);
+      }
     }
-    async function loadChat(id, force = false) {
+    async function loadChat(id, mode = "refresh") {
       if (!id || !chatVisible()) return;
       chatRead?.abort();
       const request = chatRead = new AbortController();
       const current = () => chatVisible() && active === id && chatRead === request && !request.signal.aborted;
       try {
+        const snapshot = conversation;
+        if (mode === "watch" && snapshot?.chat.id === id && snapshot.chat.source === "web") {
+          const turn = snapshot.turns[snapshot.turns.length - 1];
+          if (turn?.state === "running") {
+            const query = new URLSearchParams({ chat_id: id, turn_id: turn.id });
+            try {
+              const update = await api(
+                "/api/device-agent/chats?" + query,
+                void 0,
+                request.signal
+              );
+              if (!current()) return;
+              if (update.chat_id === id && update.turn?.id === turn.id && update.turn.state === "running") {
+                conversation = { ...snapshot, turns: [...snapshot.turns.slice(0, -1), update.turn] };
+                renderChat();
+                return;
+              }
+            } catch (error) {
+              if (!current()) return;
+              if (error instanceof AgentRequestError && [401, 403].includes(error.status)) throw error;
+            }
+          }
+        }
         const data = await api("/api/device-agent/chats?chat_id=" + encodeURIComponent(id), void 0, request.signal);
         if (!current()) return;
         if (liveVisual) {
@@ -1155,7 +1180,7 @@
         if (!conversation && data.chat.source !== "web") settings.open = false;
         conversation = data;
         if (!olderTurns.length) previous = data.previous;
-        renderChat(force);
+        renderChat(mode === "open");
       } catch (error) {
         if (!current()) return;
         let problem = error;
@@ -1378,7 +1403,7 @@
       showHistory(false, false);
       if (id) {
         showChatNotice("正在读取聊天记录…");
-        void loadChat(id, true);
+        void loadChat(id, "open");
       } else renderChat(true);
     }
     function open(show) {

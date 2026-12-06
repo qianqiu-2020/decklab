@@ -903,7 +903,11 @@ PNG data. Older steps and captures beyond the limit may lack replay frames.
 With `format=json` the same route returns the original PNG as `png_base64` and
 the chat, turn and frame identifiers. Web reads the archive directly when the
 Agent runs as a separate process. Graphical run state in the archive comes
-from the saved run record.
+from the saved run record. Both conversation and single-turn responses include
+`visual_run_state` for a graphical suite, and each turn includes
+`recorded_frames` when the suite saved captures for it. When an interrupted
+suite left an unfinished turn, the response reports the turn as interrupted
+and preserves its partial answer and execution receipts.
 Each model exchange also records its duration and completion or failure. A
 failed exchange reports the transport failure or upstream HTTP status with
 fixed guidance. Upstream error bodies and credentials are excluded.

@@ -339,9 +339,9 @@ class VisualSuites:
             except FileNotFoundError as error:
                 raise ChatError('找不到图形测试截图', 404) from error
 
-    def archive(self, run_id):
+    def archive(self, run_id, *, archived=False):
         try:
-            run = self.status(run_id, 'web')
+            run = self.status(run_id, 'web', archived=archived)
         except ChatError as error:
             if error.status != 404:
                 raise

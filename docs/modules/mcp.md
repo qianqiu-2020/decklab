@@ -349,7 +349,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_device_agent_runtime` / `retry_device_agent_runtime` | 查看网页模型设置中的运行状态和当前配置版本，或按已保存的配置重新准备运行环境 |
 | `configure_device_agent_model_endpoint` | 使用当前地址和配置版本保存模型设置。首次设置、更换服务或轮换密钥时提交新密钥。沿用密钥时只能修改同一个 HTTPS 服务的路径。响应中无密钥 |
 | `check_device_agent_model` | 用内置样图检查已保存模型的读图和工具调用能力，与网页「检查图形模型」结果一致 |
-| `send_device_agent_message` / `read_device_agent_turn` | 在网页设备助手的同一会话中发消息，按原消息编号读取流式文字、工具步骤和最终回执 |
+| `send_device_agent_message` / `read_device_agent_turn` | 在网页设备助手的同一会话中发消息，按原消息编号读取流式文字、工具步骤和最终回执。读取图形用例时也返回归档的运行状态和截图编号，可用 `get_device_agent_frame` 读取原图 |
 | `get_fleet_station` / `enroll_fleet_station` | 查询工位注册与同步状态，使用一次性码登记到中心 |
 | `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对中心确认的版本 |
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本 |

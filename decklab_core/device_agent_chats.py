@@ -161,12 +161,18 @@ class Chats:
         return row['png']
 
     def turn(self, chat_id, turn_id):
+        _, turn = self.turn_with_source(chat_id, turn_id)
+        return turn
+
+    def turn_with_source(self, chat_id, turn_id):
         with self.connect() as db:
-            row = db.execute('SELECT * FROM turns WHERE chat_id=? AND id=?',
-                             (checked_id(chat_id), checked_id(turn_id))).fetchone()
+            row = db.execute("""
+                SELECT t.*, c.source FROM turns t JOIN chats c ON c.id=t.chat_id
+                WHERE c.id=? AND t.id=?
+                """, (checked_id(chat_id), checked_id(turn_id))).fetchone()
         if row is None:
             raise ChatError('找不到执行步骤', 404)
-        return self.public_turn(row, now_ms())
+        return row['source'], self.public_turn(row, now_ms())
 
     def visual_turn(self, chat_id, turn_id, serial, actor):
         """Read one archived visual turn with the original device grant."""
