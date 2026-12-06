@@ -248,8 +248,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 else:
                     result = catalog((q.get('source') or ['public'])[0], (q.get('path') or [''])[0],
                                      (q.get('refresh') or [''])[0] == '1')
-                    if actor == 'web':
-                        mark_downloads(self.manager, result)
+                    mark_downloads(self.manager, result, actor, (q.get('serial') or [''])[0])
                 return self._json(200, result)
             except (TaskError, OSError, ValueError) as error:
                 return self._json(getattr(error, 'status', 503), {'error': str(error) if isinstance(error, TaskError) else '镜像商店暂不可用'})

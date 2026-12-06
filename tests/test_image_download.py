@@ -130,6 +130,42 @@ class ImageDownloadTests(unittest.TestCase):
             self.assertEqual(self.start(manager, url, 'use-another-request')['id'], original['id'])
             self.assertNotEqual(self.start(manager, url, 'new-after-deletion')['id'], original['id'])
 
+    def test_catalog_download_state_uses_original_actor_and_board(self):
+        from decklab_core.image_catalog import mark_downloads
+
+        with fixture() as (manager, url):
+            url += '/opensbi.itb'
+            actor = 'shared-agent/example'
+            board = SimpleNamespace(serial='SN-EXAMPLE')
+            release = threading.Event()
+            waiting = threading.Event()
+
+            def gated_fetch(*args, **kwargs):
+                waiting.set()
+                if not release.wait(5):
+                    raise AssertionError('download was not released')
+                return fetch_image(*args, **kwargs)
+
+            def state(requester, serial):
+                entry = {'url': url, 'name': 'opensbi.itb'}
+                mark_downloads(manager, {'entries': [entry]}, requester, serial)
+                return entry.get('download_state')
+
+            with mock.patch('decklab_core.image_download.fetch_image', side_effect=gated_fetch):
+                try:
+                    submission = ImageDownloads(manager).start(
+                        {'url': url, 'request_id': 'agent-catalog-download'}, board, actor=actor)
+                    self.assertEqual(submission.status, 202, submission.payload)
+                    self.assertTrue(waiting.wait(2))
+                    self.assertEqual(state(actor, board.serial), 'downloading')
+                    self.assertIsNone(state(actor, 'SN-OTHER'))
+                    self.assertIsNone(state('shared-agent/other', board.serial))
+                    self.assertIsNone(state('web', board.serial))
+                finally:
+                    release.set()
+                self.assertEqual(wait_task(manager, submission.payload['task'])['state'], 'completed')
+            self.assertEqual(state(actor, board.serial), 'cached')
+
     def test_second_request_attaches_to_active_download(self):
         with fixture() as (manager, url):
             release = threading.Event()

@@ -403,6 +403,43 @@ class MCPFlashTests(unittest.TestCase):
             adapter.delete_artifact(artifact['id'])
             self.assertEqual(adapter.image_library()['artifacts'], [])
 
+    def test_image_tools_report_cache_for_the_selected_board_and_grant(self):
+        from types import SimpleNamespace
+
+        from decklab_core.image_download import ImageDownloads
+        from decklab_core.native_mcp import ToolRegistry
+
+        with usb.automatic_flashing([('BOARD-A', 'first'), ('BOARD-B', 'second')]) as fixture, \
+                downloads.fixture() as (_, source):
+            adapter, token = self.adapter(fixture)
+            _, other_token = self.adapter(fixture)
+            actor = fixture.grants.lookup(token)['actor']
+            url, name = source + '/opensbi.itb', 'opensbi.itb'
+            submission = ImageDownloads(fixture.manager).start(
+                {'url': url, 'name': name, 'request_id': 'catalog-board-cache'},
+                SimpleNamespace(serial='BOARD-A'), actor=actor)
+            self.assertEqual(submission.status, 202, submission.payload)
+            task = self.terminal(fixture, submission.payload['task']['id'])
+            self.assertEqual(task['state'], 'completed', task)
+            registry = ToolRegistry(adapter)
+
+            def tool(name, device, credential=token, **fields):
+                return registry.call(name, {'device': device, **fields}, 'Bearer ' + credential,
+                                     owner=False)['structuredContent']
+
+            def page(*_):
+                return {'entries': [{'name': name, 'url': url}]}
+
+            with mock.patch('decklab_core.image_catalog.catalog', side_effect=page):
+                self.assertEqual(tool('list_images', 'BOARD-A')['entries'][0]['download_state'], 'cached')
+                self.assertNotIn('download_state', tool('list_images', 'BOARD-B')['entries'][0])
+                self.assertNotIn('download_state', tool('list_images', 'BOARD-A', other_token)['entries'][0])
+            self.assertEqual(tool('list_downloaded_images', 'BOARD-A')['artifacts'][0]['id'],
+                             task['result']['artifact']['id'])
+            self.assertEqual(tool('list_downloaded_images', 'BOARD-B')['artifacts'], [])
+            self.assertEqual(tool('list_downloaded_images', 'BOARD-A', history=True)['tasks'][0]['id'], task['id'])
+            self.assertEqual(tool('list_downloaded_images', 'BOARD-B', history=True)['tasks'], [])
+
     def test_target_and_chunk_validation_do_not_send_requests(self):
         adapter = Adapter(Settings('http://127.0.0.1:1'))
         for target in (FlashTarget(), FlashTarget('board', 'a' * 24, 'generation'),

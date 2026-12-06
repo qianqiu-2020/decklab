@@ -278,9 +278,13 @@ def library(manager, actor='web', serial=None, *, history=False):
     return {'artifacts': artifacts, 'tasks': [manager.tasks.store.get(i) for i in active]}
 
 
-def mark_downloads(manager, result):
-    files = [(item, download_keys(item['url'], item['name'])) for item in result['entries'] if item.get('url')]
-    matches = download_matches(manager, 'web', [key for _, keys in files for key in keys])
+def mark_downloads(manager, result, actor='web', serial=''):
+    # The browser uses the station cache. Grants use their own actor and the
+    # same target serial that the download request records in its digest.
+    serial = '' if actor == 'web' else serial
+    files = [(item, download_keys(item['url'], item['name'], serial=serial))
+             for item in result['entries'] if item.get('url')]
+    matches = download_matches(manager, actor, [key for _, keys in files for key in keys])
     for item, keys in files:
         match = preferred_download(matches, keys)
         if match:

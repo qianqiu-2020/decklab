@@ -1426,12 +1426,18 @@ class Adapter:
         return result
 
     def images(self, source='public', path='', refresh=False, device='', token=None):
-        return self.client(token, device or None).get('/api/image-catalog', source=source, path=path,
-                                                     refresh='1' if refresh else '0')
+        client = self.client(token, device or None)
+        query = {'source': source, 'path': path, 'refresh': '1' if refresh else '0'}
+        if client.serial:
+            query['serial'] = client.serial
+        return client.get('/api/image-catalog', **query)
 
     def image_library(self, device='', token=None, *, history=False):
+        client = self.client(token, device or None)
         query = {'history': '1'} if history else {}
-        return self.client(token, device or None).get('/api/image-library', **query)
+        if client.serial:
+            query['serial'] = client.serial
+        return client.get('/api/image-library', **query)
 
     def download_controller_image(self, url, request_id, name='', sha256='', token=None, *, lookup_only=False):
         request_id = validate_request_id(request_id)
@@ -2126,12 +2132,12 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=read_only, structured_output=True)
     def list_images(ctx: Context, source: Literal['public', 'internal'] = 'public', path: str = '',
                     refresh: bool = False, device: str = '') -> dict[str, Any]:
-        """Browse the configured public/internal K1/K3 image store. Use returned child paths/URLs; downloads run on the control machine. Internal access depends on its network/TLS configuration."""
+        """Browse the configured K1/K3 image sources. Use child paths or URLs from the result. Entries report cached or active downloads visible to your credential. Pass device to look up downloads for that board. Internal source access depends on the control machine's network and TLS configuration."""
         return call(ctx, adapter.images, source=source, path=path, refresh=refresh, device=device)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_downloaded_images(ctx: Context, device: str = '', history: bool = False) -> dict[str, Any]:
-        """List ready images and active imports visible to the caller, or recent download and preparation task receipts with history=true."""
+        """List ready images and active imports visible to the caller, or recent task receipts with history=true. An Agent grant may select a board with device. The station owner sees the shared controller cache."""
         return call(ctx, adapter.image_library, device=device, history=history)
 
     @server.tool(annotations=staging, structured_output=True)

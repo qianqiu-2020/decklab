@@ -204,6 +204,8 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 可选桌面组件的下载信息和安装进度由 `frontend/src/browser-modules/desktop/component.ts` 管理。远程 MCP 可以从同一接口获取同版组件的下载地址和 SHA-256，并查看工位更新回执。安装从采集器所在工位发起。
 
+镜像商店的 `index.ts` 管理目录导航、筛选和后台任务，`view.ts` 用一个 Preact 组件渲染对话框、镜像列表、下载进度和任务历史。网页和远程 MCP 的 `list_images` 共用镜像目录及下载状态查询。控制机按调用身份和原下载目标匹配缓存，Agent 授权只显示本令牌创建的下载状态。 [镜像商店](image-store.md)
+
 用例库位于 `frontend/src/browser-modules/board-tests/`。设备工具栏打开用例库或从后台任务查看轮次时，工作台按需加载同一份用例库脚本，并在加载后核对点击时的板卡连接。用例库通过 TypeScript 导入本地用例定义、TitanX 目录、图形登录和运行记录。Preact 切换页签时保留各面板已挂载的内容，运行中的观察和回放跟随原任务编号。
 
 查看本地或 TitanX 的历史运行时，`run-monitor.ts` 继续读取原运行的状态。运行和恢复占用都结束后，页面自动恢复开始按钮，保留当前选中的历史记录。页面与 `get_task` 共用采集器的原任务状态。

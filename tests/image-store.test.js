@@ -32,15 +32,38 @@ function setup(request, storage=new Map()){
   }
   const ids = new Proxy({'image-store-dialog':dialog}, {get:(target, id) => target[id] || find(dialog,id)});
   let consent=false;const watches=[],opened=[];
+  const polling = new Map();
   const window={crypto:{randomUUID:()=> 'fixture-request'}, confirm:()=>consent,
-    localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
-    DeckLabTasks:{createClient:()=>({request,watch:(task,ctx,update)=>new Promise((resolve,reject)=>watches.push({task,update,resolve,reject}))})}};
+    localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}};
+  async function fetch(url, options) {
+    let data;
+    if (url.startsWith('/api/task?')) {
+      const id = new URL(url,'http://fixture').searchParams.get('id');
+      if (!polling.has(id)) {
+        const respond = task => polling.get(id)({task:{id, ...task}});
+        watches.push({
+          update:task => respond({state:'running', ...task}),
+          resolve:result => respond({state:'completed', result}),
+        });
+      }
+      data = await new Promise(resolve => polling.set(id, resolve));
+    } else {
+      const payload = options.body ? JSON.parse(options.body) : undefined;
+      data = await request(url, payload);
+      if (url === '/api/image-download' && data.task) {
+        data = {...data, request_id:payload.request_id, task:{
+          kind:'image-download', targets:[{serial:'', connection_id:'image-downloads'}], ...data.task,
+        }};
+      }
+    }
+    return {ok:true, status:200, json:async () => data};
+  }
   const document={createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
-  const sandbox={window,document};
+  const sandbox={window,document,setTimeout:setImmediate};
   loadPreact(sandbox);
   window.preact=sandbox.preact;
   vm.runInNewContext(fs.readFileSync('static/image-store.js','utf8'),sandbox);
-  const store=window.DeckLabImageStore.create({byId:id=>ids[id],formatBytes:n=>n+' bytes',openTaskDetails:id=>opened.push(id)});
+  const store=window.DeckLabImageStore.create({byId:id=>ids[id],fetch,formatBytes:n=>n+' bytes',openTaskDetails:id=>opened.push(id)});
   function buttons(node=ids['is-list']){return (node.children||[]).flatMap(n=>[n,...buttons(n)]).filter(n=>n.events?.click);}
   return {ids,store,buttons,watches,opened,consent:value=>{consent=value;},source:async value=>{ids['is-source'].value=value;ids['is-source'].fire('change');await flush();}};
 }
@@ -52,7 +75,7 @@ function setup(request, storage=new Map()){
   history.store.open();await flush();
   assert.equal(history.ids['is-task-history'].open,false);
   assert.ok(!historyRequests.some(url=>url.endsWith('history=1')));
-  history.ids['is-task-history'].open=true;await history.ids['is-task-history'].fire('toggle');
+  history.ids['is-task-history'].open=true;history.ids['is-task-history'].fire('toggle');await flush();
   assert.match(history.ids['is-task-list'].textContent,/firmware\.itb.*失败/);
   history.buttons(history.ids['is-task-list'])[0].fire();
   assert.deepEqual(history.opened,['failed-download']);
@@ -90,7 +113,7 @@ function setup(request, storage=new Map()){
   download.store.open();await flush();let button=download.buttons().find(n=>n.textContent==='下载到控制机');button.fire();button.fire();await flush();
   assert.equal(calls.filter(c=>c.url==='/api/image-download').length,1);assert.equal(download.watches.length,1);
   const cancel=download.buttons(download.ids['is-downloads']).find(n=>n.textContent==='取消下载');
-  download.watches[0].update({progress:{done:20,total:40}});
+  download.watches[0].update({progress:{done:20,total:40}});await flush();
   assert.equal(download.buttons(download.ids['is-downloads']).find(n=>n.textContent==='取消下载'),cancel);
   assert.match(download.ids['is-downloads'].textContent,/20 bytes \/ 40 bytes/);
   download.ids['is-close'].fire();cancel.fire();await flush();
@@ -103,9 +126,10 @@ function setup(request, storage=new Map()){
     return Promise.reject(new Error('lost response'));
   });
   unknown.store.open();await flush();button=unknown.buttons().find(n=>n.textContent==='下载到控制机');button.fire();await flush();button.fire();await flush();
-  assert.equal(attempts.length,2);
+  assert.equal(attempts.length,3);
   assert.equal(attempts[0].lookup_only,undefined);
   assert.deepEqual({...attempts[1]}, {...attempts[0],lookup_only:true});
+  assert.deepEqual(attempts[2], attempts[1]);
   assert.match(unknown.ids['is-status'].textContent,/提交结果待核对.*fixture-request/);
   let deleted=0,selected=0;
   const local=setup(url=>{if(url==='/api/artifact-delete'){deleted++;return Promise.resolve({ok:true});}return Promise.resolve({artifacts:[{id:'cache',name:'local.itb',size:1}],tasks:[]});});

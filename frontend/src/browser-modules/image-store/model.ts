@@ -91,3 +91,73 @@ export function packageFile(item: StoreImage) { return /\.(tar(?:\.(?:gz|xz|bz2|
 export function isSource(value: unknown): value is Source {
   return value === 'local' || value === 'public' || value === 'internal';
 }
+
+function debianReleaseKey(image: StoreImage) {
+  const info = details(image);
+  const chip = image.name.match(/(?:^|[-_])(k[13])(?=[-_.]|$)/i);
+  const major = image.name.match(/debian[-_](\d+)/i);
+  return chip && major ? [info.os, major[1], chip[1].toLowerCase(), info.release.toLowerCase()].join('|') : '';
+}
+
+function buildTimeOfDay(image: StoreImage) {
+  const time = image.name.match(/(?:^|[-_])20\d{6}([01]\d|2[0-3])([0-5]\d)([0-5]\d)?(?=[-_.]|$)/);
+  return time ? Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3] || 0) : NaN;
+}
+
+export function debianCompanion(image: StoreImage, catalog: readonly StoreImage[]) {
+  const firmwareName = /[-_]firmware[-_.]/i;
+  if (osId(image.name) !== 'debian' || firmwareName.test(image.name)) return null;
+  const info = details(image), key = debianReleaseKey(image);
+  if (!key || (!info.date && !info.release)) return null;
+
+  const matching = catalog.filter(candidate => candidate.url && candidate.kind === 'package' &&
+    firmwareName.test(candidate.name) && supported(candidate) && debianReleaseKey(candidate) === key &&
+    (info.release || details(candidate).date === info.date));
+  const candidates = [...new Map(matching.map(candidate => [candidate.url, candidate])).values()];
+  if (candidates.length < 2) return candidates[0] || null;
+  if (!info.release || !info.date) return null;
+
+  // A cross-date fallback needs a unique match. For multiple builds on the same
+  // day, use the closest preceding firmware within the build batch.
+  const buildTime = buildTimeOfDay(image);
+  const ranked = candidates.filter(candidate => details(candidate).date === info.date)
+    .map(candidate => ({candidate, gap:buildTime - buildTimeOfDay(candidate)}))
+    .filter(match => match.gap >= 0 && match.gap <= 3600)
+    .sort((a, b) => a.gap - b.gap);
+  const [nearest, next] = ranked;
+  return nearest && (!next || nearest.gap < next.gap) ? nearest.candidate : null;
+}
+
+type ImageDetails = ReturnType<typeof details>;
+type LibraryFilters = NonNullable<SavedView['library']>;
+
+function facetValues(info: ImageDetails): Record<LibraryField, string> {
+  return {chip:info.chip, os:osNames[info.os] || '其他系统', variant:info.variant};
+}
+
+const allFacets = {chip:'全部芯片', os:'全部系统', variant:'全部变体'};
+const fields: LibraryField[] = ['chip', 'os', 'variant'];
+
+export function libraryChoices(catalog: readonly Record<LibraryField, string>[]) {
+  function choices(field: LibraryField) {
+    const values = [...new Set(catalog.map(item => item[field]))].sort();
+    return [{id:'', name:allFacets[field]}, ...values.map(name => ({id:name, name}))];
+  }
+  return {chip:choices('chip'), os:choices('os'), variant:choices('variant')};
+}
+
+export function filterLibrary(catalog: readonly StoreImage[], search: string, saved: LibraryFilters) {
+  const entries = catalog.map(image => {
+    const info = details(image);
+    const text = [image.name, info.release, info.date, info.chip, osNames[info.os] || '', info.variant].join(' ');
+    return {image, text, values:facetValues(info)};
+  });
+  const choices = libraryChoices(entries.map(entry => entry.values));
+  const filters = {...saved};
+  for (const field of fields) {
+    if (filters[field] && !choices[field].some(choice => choice.id === filters[field])) delete filters[field];
+  }
+  const images = entries.filter(({text, values}) => text.toLowerCase().includes(search) &&
+    fields.every(field => !filters[field] || filters[field] === values[field])).map(entry => entry.image);
+  return {images, filters, choices};
+}
