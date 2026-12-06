@@ -17,48 +17,48 @@
     "split-unavailable": "分离工位的网页更新功能尚未就绪。请确认网页和 Agent 进程都已启动，再检查更新。",
     ready: "工位支持独立网页更新，当前发布渠道暂无匹配组件。"
   };
-  function matches(receipt, install2) {
-    return receipt?.version === install2.version && (receipt.component || "package") === install2.component;
+  function matches(receipt, install3) {
+    return receipt?.version === install3.version && (receipt.component || "package") === install3.component;
   }
-  function failedAttempt(failure3, install2) {
-    if (!failure3 || !matches(failure3, install2)) return false;
-    const earlier = install2.earlierFailure;
-    if (!earlier || !matches(earlier, install2)) return true;
+  function failedAttempt(failure3, install3) {
+    if (!failure3 || !matches(failure3, install3)) return false;
+    const earlier = install3.earlierFailure;
+    if (!earlier || !matches(earlier, install3)) return true;
     if (typeof failure3.updated === "number" && typeof earlier.updated === "number") {
       return failure3.updated > earlier.updated;
     }
-    return !install2.unconfirmed || failure3.exit_code !== earlier.exit_code || failure3.error !== earlier.error;
+    return !install3.unconfirmed || failure3.exit_code !== earlier.exit_code || failure3.error !== earlier.error;
   }
   function releaseNotes(text) {
     const markdown = window.markdownit?.({ html: false, linkify: false }).disable(["link", "autolink", "image"]);
     return markdown ? { html: markdown.render(text) } : { text };
   }
-  function checkedOffer(update) {
-    if (!update.latest || !targetVersion.test(update.latest) || !update.current || !targetVersion.test(update.current)) {
+  function checkedOffer(update2) {
+    if (!update2.latest || !targetVersion.test(update2.latest) || !update2.current || !targetVersion.test(update2.current)) {
       throw new Error("检查更新失败");
     }
-    const translate10 = (value) => window.DeckLabI18n?.translate(value) || value;
-    const release = update.channel === "nexus" ? "Nexus 内部版" : "GitHub 正式版";
-    const offer = { status: translate10("当前版本") + " v" + update.current + " · " + translate10(release) + " v" + update.latest };
-    if (typeof update.notes === "string" && update.notes.trim()) {
-      offer.notes = releaseNotes(update.notes);
+    const translate10 = (value2) => window.DeckLabI18n?.translate(value2) || value2;
+    const release = update2.channel === "nexus" ? "Nexus 内部版" : "GitHub 正式版";
+    const offer = { status: translate10("当前版本") + " v" + update2.current + " · " + translate10(release) + " v" + update2.latest };
+    if (typeof update2.notes === "string" && update2.notes.trim()) {
+      offer.notes = releaseNotes(update2.notes);
     }
-    const platform = update.platform === "windows" || update.platform === "linux";
-    const candidate = update.web_component;
+    const platform = update2.platform === "windows" || update2.platform === "linux";
+    const candidate = update2.web_component;
     if (platform && candidate?.can_install === true && typeof candidate.version === "string" && targetVersion.test(candidate.version) && Number.isSafeInteger(candidate.size) && candidate.size > 0) {
       offer.web = candidate;
     }
-    if (update.platform === "windows" && !offer.web && update.web_update_status) {
-      const detail2 = windowsWebUpdateMessages[update.web_update_status];
+    if (update2.platform === "windows" && !offer.web && update2.web_update_status) {
+      const detail2 = windowsWebUpdateMessages[update2.web_update_status];
       if (typeof detail2 === "string") offer.webStatus = detail2;
     }
-    const url = update.package?.url;
-    if (!update.available) {
+    const url = update2.package?.url;
+    if (!update2.available) {
       if (!offer.web) offer.status += " · " + translate10("暂无更新");
     } else if (!platform || typeof url !== "string" || !secureUrl.test(url)) {
       if (!offer.web) offer.status += " · " + translate10("当前平台暂无可校验的安装包");
     } else {
-      offer.pkg = { version: update.latest, url, windows: update.platform === "windows", local: update.local_install === true };
+      offer.pkg = { version: update2.latest, url, windows: update2.platform === "windows", local: update2.local_install === true };
     }
     return offer;
   }
@@ -273,10 +273,10 @@
       draw4();
       try {
         const response = await fetch6("/api/update-check", { cache: "no-store", signal: request.signal });
-        const update = await response.json();
+        const update2 = await response.json();
         if (checking !== request || !dialog.open) return;
-        if (!response.ok) throw new Error(update.error || "检查更新失败");
-        offer = checkedOffer(update);
+        if (!response.ok) throw new Error(update2.error || "检查更新失败");
+        offer = checkedOffer(update2);
         void formatPendingNotes(offer);
       } catch (error) {
         if (checking === request && dialog.open) offer = { status: message(error) };
@@ -713,14 +713,14 @@
           dismiss();
           dialog.close();
         },
-        setScope: (value) => {
-          current.scope = value;
+        setScope: (value2) => {
+          current.scope = value2;
           current.issued = null;
           announce(current, "");
         },
-        setMode: (value) => chooseAddress(current, value),
-        setAddress: (value) => {
-          current.address = value;
+        setMode: (value2) => chooseAddress(current, value2),
+        setAddress: (value2) => {
+          current.address = value2;
           paint(current);
         },
         setEndpointField: (node) => {
@@ -831,12 +831,12 @@
     }
     async function copyAgent(current, config) {
       const endpoint2 = connection(access(), current).endpoint;
-      const value = config ? configText(current, endpoint2) : endpoint2;
-      if (!visible(current) || !value) return;
+      const value2 = config ? configText(current, endpoint2) : endpoint2;
+      if (!visible(current) || !value2) return;
       const field = config ? current.configField : current.endpointField;
-      const active2 = () => visible(current) && (config ? current.configField : current.endpointField)?.value === value;
+      const active2 = () => visible(current) && (config ? current.configField : current.endpointField)?.value === value2;
       try {
-        await copyShareText(value, active2, field);
+        await copyShareText(value2, active2, field);
         if (active2()) announce(current, config ? "接入配置已复制" : "MCP 地址已复制");
       } catch (_) {
         if (!active2()) return;
@@ -1130,8 +1130,8 @@
     if (event.outcome === "not-issued") return "未执行";
     return event.outcome === "unknown" ? "回执待核对" : "未完成";
   }
-  function pixel(value) {
-    return typeof value === "number" && Number.isInteger(value);
+  function pixel(value2) {
+    return typeof value2 === "number" && Number.isInteger(value2);
   }
   function stepFacts(event) {
     const facts = [], input = event.input;
@@ -1492,7 +1492,7 @@
   }
 
   // src/browser-modules/device-agent/model-settings.ts
-  function Settings({ action, configured, available, preparing, status, url, editUrl, save, check, retry }) {
+  function Settings({ action, configured, available, preparing, status: status2, url, editUrl, save, check, retry }) {
     const { h: h34, Fragment: Fragment32 } = window.preact;
     const busy = action !== null;
     function submit2(event) {
@@ -1534,7 +1534,7 @@
           disabled: action === "config",
           placeholder: configured ? "已保存，留空沿用" : ""
         }),
-        h34("p", { id: "device-agent-runtime", className: "log-note", role: "status" }, status),
+        h34("p", { id: "device-agent-runtime", className: "log-note", role: "status" }, status2),
         h34(
           "div",
           { className: "device-agent-controls" },
@@ -1564,7 +1564,7 @@
       "image-unavailable": "Hermes 镜像准备失败。请核对镜像来源，或导入同版离线镜像后重新准备环境。",
       preparing: "正在准备 Hermes 容器，首次启用需要下载镜像…"
     };
-    let runtime = {}, draft = "", status = "";
+    let runtime = {}, draft = "", status2 = "";
     let action = null, generation2 = 0, preparing;
     const message4 = (error) => error instanceof Error ? error.message : String(error);
     function paint() {
@@ -1573,21 +1573,21 @@
         available: runtime.available === true,
         configured: runtime.configured === true,
         preparing: runtime.runtime === "preparing",
-        status,
+        status: status2,
         url: draft,
         editUrl: (url) => {
           draft = url;
         },
         save,
-        check: () => update("check"),
-        retry: () => update("runtime")
+        check: () => update2("check"),
+        retry: () => update2("runtime")
       }), options.host());
     }
     function show(data, fill2, notice) {
       runtime = data;
       clearTimeout(preparing);
       if (fill2) draft = data.url || "";
-      status = notice || runtimeLabels[data.runtime || ""] || "";
+      status2 = notice || runtimeLabels[data.runtime || ""] || "";
       paint();
       options.onRuntime();
       if (runtime.runtime === "preparing") preparing = window.setTimeout(() => load3(false), 1500);
@@ -1597,7 +1597,7 @@
       ++generation2;
       action = null;
       runtime = {};
-      draft = status = "";
+      draft = status2 = "";
       render26(null, options.host());
     }
     function denied(error) {
@@ -1622,23 +1622,23 @@
       const expected = runtime.model_url_guard && runtime.url ? { expected_url: runtime.url } : {};
       const requestId = runtime.config_revision ? options.requestId() : void 0;
       const revision = requestId ? { expected_revision: runtime.config_revision, request_id: requestId } : {};
-      return update("config", { url, key, ...expected, ...revision }, requestId);
+      return update2("config", { url, key, ...expected, ...revision }, requestId);
     }
     function saved(data) {
       show(data, true);
       if (data.available) options.host().open = false;
     }
-    async function update(next, payload = {}, requestId) {
+    async function update2(next, payload = {}, requestId) {
       if (action || !options.isAllowed() || next === "check" && !runtime.available || next === "runtime" && (!runtime.configured || runtime.available || runtime.runtime === "preparing")) return;
       action = next;
       const request = ++generation2;
       clearTimeout(preparing);
-      if (next === "check") status = "正在用样图检查已保存的模型…";
+      if (next === "check") status2 = "正在用样图检查已保存的模型…";
       paint();
       try {
         if (next === "check") {
           const result = await options.api(route2 + "/check", payload);
-          if (request === generation2) status = result.answer;
+          if (request === generation2) status2 = result.answer;
         } else {
           const data = await options.api(route2 + "/" + next, payload);
           if (request !== generation2) return;
@@ -1649,14 +1649,14 @@
         if (request !== generation2 || denied(error)) return;
         const code = options.statusOf(error);
         const uncertain = requestId && (code === void 0 || code === 408 || code >= 500);
-        status = uncertain ? "模型配置保存结果待核对，请重新读取当前设置。" : message4(error);
+        status2 = uncertain ? "模型配置保存结果待核对，请重新读取当前设置。" : message4(error);
         if (next === "config" && (code === 409 || uncertain)) {
           try {
             const observed = await options.api(route2);
             if (request === generation2) {
               if (uncertain && observed.config_revision === requestId) saved(observed);
               else {
-                const notice = window.DeckLabI18n?.translate(status) ?? status;
+                const notice = window.DeckLabI18n?.translate(status2) ?? status2;
                 show(observed, false, [notice, observed.url].filter(Boolean).join(" · "));
               }
             }
@@ -1677,8 +1677,8 @@
   }
 
   // src/browser-modules/device-agent/index.ts
-  function mountDeviceAgent(browser7, selected) {
-    const global8 = browser7;
+  function mountDeviceAgent(browser6, selected) {
+    const global8 = browser6;
     const { fetch: fetch6 } = global8.DeckLabUI;
     const $7 = global8.DeckLabUI.byId;
     const { h: h34, render: render26, Fragment: Fragment32, Component: Component3, createRef: createRef4 } = global8.preact;
@@ -1694,7 +1694,7 @@
     function makeMarkdown() {
       const markdown2 = global8.markdownit?.({ html: false, linkify: false, breaks: true });
       if (!markdown2) return;
-      markdown2.validateLink = (value) => /^https?:\/\//i.test(value);
+      markdown2.validateLink = (value2) => /^https?:\/\//i.test(value2);
       markdown2.renderer.rules.image = (tokens, index) => markdown2.utils.escapeHtml(tokens[index].content);
       markdown2.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
         tokens[index].attrSet("target", "_blank");
@@ -1768,9 +1768,9 @@
       }
     }
     class AgentRequestError extends Error {
-      constructor(message4, status) {
+      constructor(message4, status2) {
         super(message4);
-        this.status = status;
+        this.status = status2;
       }
     }
     function errorMessage8(error) {
@@ -1789,8 +1789,8 @@
       }
       return body;
     }
-    function timestamp(value) {
-      return value ? new Date(value).toLocaleString(
+    function timestamp(value2) {
+      return value2 ? new Date(value2).toLocaleString(
         document.documentElement.lang || void 0,
         { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }
       ) : "";
@@ -2189,16 +2189,16 @@
         const visual = liveVisual;
         if (visual?.waiting && error instanceof AgentRequestError && error.status === 404) {
           try {
-            const status = await api(
+            const status2 = await api(
               "/api/visual-case-run?" + new URLSearchParams({ run_id: id }),
               void 0,
               request.signal
             );
             if (!current()) return;
-            if (status.run_id !== id || status.board?.serial !== visual.serial) {
+            if (status2.run_id !== id || status2.board?.serial !== visual.serial) {
               throw new Error("执行记录与图形运行不匹配");
             }
-            if (status.state === "running" || status.state === "queued") {
+            if (status2.state === "running" || status2.state === "queued") {
               showChatNotice("正在等待本次运行的第一条执行步骤…");
             } else {
               visual.waiting = false;
@@ -2315,7 +2315,7 @@
         else void read2();
       }
       render({ selected: selected2, onSelect }, { search, source, chats, next, loading, error }) {
-        const status = loading ? "正在读取会话…" : chats.length ? "" : search.trim() || source ? "没有匹配的会话" : "还没有会话";
+        const status2 = loading ? "正在读取会话…" : chats.length ? "" : search.trim() || source ? "没有匹配的会话" : "还没有会话";
         return h34(
           Fragment32,
           null,
@@ -2361,7 +2361,7 @@
           h34(
             "p",
             { id: "device-agent-list-status", className: "log-note", role: "status" },
-            error ? h34("span", { "data-i18n-ignore": "" }, error) : status
+            error ? h34("span", { "data-i18n-ignore": "" }, error) : status2
           ),
           h34("button", { id: "device-agent-more-chats", type: "button", hidden: !next, disabled: loading, onClick: () => {
             if (!this.request && next) this.readPage(next);
@@ -3008,8 +3008,8 @@
   function translate(text) {
     return window.DeckLabI18n?.translate(text) ?? text;
   }
-  function option([value, label2]) {
-    return h3("option", { key: value, value }, label2);
+  function option([value2, label2]) {
+    return h3("option", { key: value2, value: value2 }, label2);
   }
   function DesktopEntry({ state, actions: actions3 }) {
     return h3(
@@ -3052,7 +3052,7 @@
           { className: "desktop-scale-label" },
           "缩放 ",
           h3("select", { id: "desktop-scale", "aria-label": "桌面缩放", value: state.scale, onChange: (event) => {
-            const entry = scales.find(([value]) => value === event.currentTarget.value);
+            const entry = scales.find(([value2]) => value2 === event.currentTarget.value);
             if (entry) onScale(entry[0]);
           } }, scales.map(option))
         ),
@@ -3221,7 +3221,7 @@
           null,
           "连接方式",
           h3("select", { id: "desktop-protocol", value: draft.protocol, onChange: (event) => {
-            const entry = protocols.find(([value]) => value === event.currentTarget.value);
+            const entry = protocols.find(([value2]) => value2 === event.currentTarget.value);
             if (entry) change("protocol", entry[0]);
           } }, protocols.map(option))
         ),
@@ -3288,7 +3288,7 @@
           null,
           "证书策略",
           h3("select", { id: "desktop-certificate-policy", value: draft.policy, onChange: (event) => {
-            const entry = policies.find(([value]) => value === event.currentTarget.value);
+            const entry = policies.find(([value2]) => value2 === event.currentTarget.value);
             if (entry) change("policy", entry[0]);
           } }, policies.map(option))
         ),
@@ -3382,10 +3382,10 @@
       suggested = draft.protocol === "rdp" && Number(draft.port) === 3389;
       draft.username = suggested ? "rdp" : "";
     }
-    function change(field, value) {
+    function change(field, value2) {
       const draft = state.draft;
       const previous = credentialTarget(draft);
-      draft[field] = value;
+      draft[field] = value2;
       edits++;
       if (field === "protocol" || field === "host" || field === "port") {
         draft.candidate = "";
@@ -3532,10 +3532,10 @@
     function drawControls() {
       render2(h3(DesktopControls, { state: controlState, actions: actions3, onScale: setScale }), controls);
     }
-    function setScale(value) {
-      controlState.scale = value;
+    function setScale(value2) {
+      controlState.scale = value2;
       drawControls();
-      actions3.scale(value);
+      actions3.scale(value2);
     }
     function drawGuide() {
       guide.hidden = !guideText;
@@ -3588,8 +3588,8 @@
         drawComponent();
       },
       canReconnectWithoutPin: () => !!error?.canReconnectWithoutPin,
-      error(value) {
-        error = value;
+      error(value2) {
+        error = value2;
         errorRoot.open = false;
         drawError();
       }
@@ -3670,9 +3670,9 @@
         draw4();
       } catch (error) {
         if (!stillCurrent()) return;
-        const status = error instanceof Error && "status" in error ? Number(error.status) : 0;
+        const status2 = error instanceof Error && "status" in error ? Number(error.status) : 0;
         state = {
-          src: [401, 403, 404, 409].includes(status) ? void 0 : state.src,
+          src: [401, 403, 404, 409].includes(status2) ? void 0 : state.src,
           note: error instanceof Error ? error.message : String(error),
           raw: true
         };
@@ -3728,13 +3728,13 @@
   }
   function mountPanel(panel) {
     let previous;
-    function update(state) {
+    function update2(state) {
       if (previous?.observing === state.observing && previous.screen === state.screen && previous.input === state.input) return;
       render3(h4(DesktopPanelLayout, state), panel);
       previous = state;
     }
-    update({ observing: false, screen: true, input: true });
-    return update;
+    update2({ observing: false, screen: true, input: true });
+    return update2;
   }
   function transportLabel(session2) {
     if (session2?.transport !== "usb" && session2?.transport !== "network") return "";
@@ -3788,7 +3788,7 @@
     const windowActions = byId3("desktop-window-actions"), preview = byId3("desktop-preview"), screen = byId3("desktop-screen");
     let live = false, floating = false, liveScreen = true, inputTools = true;
     let position = null, drag = null;
-    let metadata = [], status = "点击画面后控制桌面", overlay = "连接后显示远程桌面";
+    let metadata = [], status2 = "点击画面后控制桌面", overlay = "连接后显示远程桌面";
     let canvas = null, canvasGeneration = 0;
     let readOnly = false;
     const bindCanvas = (next) => {
@@ -3850,7 +3850,7 @@
     function redraw() {
       drawHeading();
       observation.draw();
-      options.inputStatus(status);
+      options.inputStatus(status2);
       drawScreen();
       layout();
     }
@@ -3899,15 +3899,15 @@
       stopObservation,
       renewCanvas,
       status(text) {
-        status = text;
-        options.inputStatus(status);
+        status2 = text;
+        options.inputStatus(status2);
       },
       overlay(text) {
         overlay = text || "";
         drawScreen();
       },
-      setReadOnly(value) {
-        readOnly = value;
+      setReadOnly(value2) {
+        readOnly = value2;
         drawScreen();
       },
       live(active2) {
@@ -3943,12 +3943,12 @@
     ["Escape", "Esc"]
   ];
   function Toolbar({ state, tools, commands }) {
-    const status = h5("span", { id: "desktop-status", role: "status", "aria-live": "polite" }, translate3(state.status));
-    if (state.viewOnly) return status;
+    const status2 = h5("span", { id: "desktop-status", role: "status", "aria-live": "polite" }, translate3(state.status));
+    if (state.viewOnly) return status2;
     return h5(
       Fragment4,
       null,
-      status,
+      status2,
       h5("span", { id: "desktop-system-key-hint", hidden: !state.hint }, translate3(state.hint)),
       h5("button", {
         id: "desktop-super",
@@ -3983,7 +3983,7 @@
               state.chord = event.currentTarget.value;
             }
           },
-          keys.map(([value, label2]) => h5("option", { key: value, value }, label2))
+          keys.map(([value2, label2]) => h5("option", { key: value2, value: value2 }, label2))
         ),
         h5("button", { id: "desktop-key", type: "button", onClick: () => tools.combination(state.chord.split(" ")) }, translate3("发送组合键"))
       )),
@@ -4055,7 +4055,7 @@
       drawToolbar();
       drawClipboard();
     }
-    function status(text) {
+    function status2(text) {
       if (state.status !== text) {
         state.status = text;
         drawToolbar();
@@ -4092,7 +4092,7 @@
       try {
         if (window.navigator.clipboard?.writeText) {
           await window.navigator.clipboard.writeText(text);
-          if (current() && original === generation2) status("文本已复制到本机剪贴板");
+          if (current() && original === generation2) status2("文本已复制到本机剪贴板");
           return;
         }
       } catch (_) {
@@ -4100,10 +4100,10 @@
       if (!current() || original !== generation2) return;
       if (tools.copyText(text)) {
         tools.focus();
-        status("文本已复制到本机剪贴板");
+        status2("文本已复制到本机剪贴板");
       } else {
         reveal(true);
-        status("请按 Ctrl+C 复制远端文本");
+        status2("请按 Ctrl+C 复制远端文本");
       }
     }
     async function paste() {
@@ -4122,7 +4122,7 @@
         if (!current() || !state.open || !state.canPaste) return;
         if (!text) {
           byId3("desktop-paste-text").focus();
-          status("请在文本框粘贴，再点「粘贴到远端」");
+          status2("请在文本框粘贴，再点「粘贴到远端」");
           return;
         }
       }
@@ -4153,7 +4153,7 @@
     return {
       draw: draw4,
       close,
-      status,
+      status: status2,
       canCopyDrag: () => state.dragCopy && state.canRead,
       useF8: () => state.useF8,
       hint(show, insecure) {
@@ -4163,10 +4163,10 @@
           drawToolbar();
         }
       },
-      capabilities(value, viewOnly) {
+      capabilities(value2, viewOnly) {
         state.viewOnly = viewOnly;
-        state.canRead = !viewOnly && !!value.clipboard?.read;
-        state.canPaste = !viewOnly && !!(value.clipboard?.write || value.text);
+        state.canRead = !viewOnly && !!value2.clipboard?.read;
+        state.canPaste = !viewOnly && !!(value2.clipboard?.write || value2.text);
         draw4();
       },
       remote(text, copyLocal, requested) {
@@ -4237,8 +4237,8 @@
     KeyV: 118
   };
   var buttonMasks = [1, 2, 4];
-  function integer(value, low, high) {
-    return typeof value === "number" && Number.isInteger(value) && value >= low && value <= high;
+  function integer(value2, low, high) {
+    return typeof value2 === "number" && Number.isInteger(value2) && value2 >= low && value2 <= high;
   }
   function createSurface(options) {
     const { canvas, viewport } = options;
@@ -4534,16 +4534,16 @@
           return !disposed;
         });
       },
-      setWritable: function(value, localOnly = false) {
-        if (!value && writable) {
+      setWritable: function(value2, localOnly = false) {
+        if (!value2 && writable) {
           if (localOnly) writable = false;
           release("input-disabled");
         }
-        writable = !!value;
+        writable = !!value2;
         if (writable && window.document && window.document.activeElement === canvas) grab();
       },
-      scale: function(value) {
-        scale = value;
+      scale: function(value2) {
+        scale = value2;
         layout();
       },
       resize: layout,
@@ -4629,8 +4629,8 @@
       replace: replaceSession,
       disconnect,
       fullscreen: toggleFullscreen,
-      scale: function(value) {
-        if (surface) surface.scale(value);
+      scale: function(value2) {
+        if (surface) surface.scale(value2);
       },
       moveWizard: function() {
         toolbarIntent({ codes: ["MetaLeft", "ShiftLeft", "ArrowRight"] });
@@ -4642,7 +4642,7 @@
         open(true);
       },
       copyError: function(text) {
-        if (options.copyText && options.copyText(text, true)) status("错误详情已复制");
+        if (options.copyText && options.copyText(text, true)) status2("错误详情已复制");
       },
       reconnectWithoutPin: function() {
         if (chrome.canReconnectWithoutPin()) configuration2.reconnectWithoutPin();
@@ -4731,7 +4731,7 @@
       }
     });
     const connectionLabel = transportLabel;
-    const desktopMeta = presentation.setMetadata, status = presentation.status, overlay = presentation.overlay;
+    const desktopMeta = presentation.setMetadata, status2 = presentation.status, overlay = presentation.overlay;
     const componentRequest = createRequest((url, init) => global.fetch(url, init));
     const desktopComponent = createComponent({
       request: componentRequest,
@@ -4767,7 +4767,7 @@
       showScreen: function() {
         presentation.screen(true);
       },
-      status
+      status: status2
     });
     function loginGuide(stage = "", canMove = true) {
       const guides = {
@@ -4797,7 +4797,7 @@
         "desktop-authentication-failed": "远程桌面拒绝了入口凭据，请在连接设置中更新账号和密码。"
       };
       overlay(summaries[result.code || ""] || error.message);
-      status("");
+      status2("");
     }
     function fullscreenLabel() {
       chrome.controls({ fullscreen: !!(global.document && global.document.fullscreenElement === $7("desktop-panel")) });
@@ -4857,7 +4857,7 @@
     function stop(message4) {
       detach();
       overlay(message4 || "画面连接已断开");
-      status(message4 || "连接已断开，点击“重新连接画面”后重新观察。");
+      status2(message4 || "连接已断开，点击“重新连接画面”后重新观察。");
     }
     function pump() {
       if (inflight || !ready2 || !socket || socket.readyState !== 1 || !queue.length) return;
@@ -4906,9 +4906,9 @@
         return true;
       }
       if (!panelVisible() || !ready2 || !inputAllowed || !frame || !socket || socket.readyState !== 1) return false;
-      if (event.type === "clipboard-read") status("正在读取远端剪贴板…");
-      else if (event.type === "clipboard" || event.type === "text") status("正在操作…");
-      else if (event.type === "wheel" || event.type === "key" && event.down || event.type === "pointer" && event.buttons && !motion) status("已连接 · 点击画面后控制桌面");
+      if (event.type === "clipboard-read") status2("正在读取远端剪贴板…");
+      else if (event.type === "clipboard" || event.type === "text") status2("正在操作…");
+      else if (event.type === "wheel" || event.type === "key" && event.down || event.type === "pointer" && event.buttons && !motion) status2("已连接 · 点击画面后控制桌面");
       const next = { event, frame_id: frame.id, motion, copyLocal, clipboardGeneration };
       const tail = queue[queue.length - 1];
       if (motion && event.type === "pointer" && tail && "event" in tail && tail.motion && tail.event.type === "pointer" && tail.event.buttons === event.buttons && tail.frame_id === next.frame_id) queue[queue.length - 1] = next;
@@ -4935,19 +4935,19 @@
       for (const character of text) {
         const point = character.codePointAt(0) ?? 0;
         if (point === 0 || point >= 55296 && point <= 57343) {
-          status("剪贴板文本包含无效字符，请重新复制");
+          status2("剪贴板文本包含无效字符，请重新复制");
           return;
         }
         length += point <= 127 ? 1 : point <= 2047 ? 2 : point <= 65535 ? 3 : 4;
         if (length > 32768) {
-          status("剪贴板文本超过 32 KiB，请缩短后再发送");
+          status2("剪贴板文本超过 32 KiB，请缩短后再发送");
           return;
         }
         count++;
       }
       if (!clipboard.write || /^latin[-_]?1$/i.test(clipboard.encoding || "") && /[^\u0000-\u00ff]/.test(text)) {
         if (capabilities.text && count <= 1024) enqueue({ type: "text", text });
-        else status("此桌面无法粘贴该文本");
+        else status2("此桌面无法粘贴该文本");
         return;
       }
       if (enqueue({ type: "clipboard", text }) && surface) surface.combination(codes, true);
@@ -4959,7 +4959,7 @@
         return;
       }
       if (!pendingIntent) pendingIntent = { version, socket, intent };
-      status("正在等待桌面画面…");
+      status2("正在等待桌面画面…");
     }
     function showPanel() {
       if (ready2) desktopMeta(scope2(options.getView()), sessionConnection, sessionDimensions);
@@ -5042,7 +5042,7 @@
       if (!hasObserved) {
         hasObserved = true;
         handoverAttempts = 0;
-        status(viewOnly ? "已连接 · 只读" : "已连接 · 点击画面后控制桌面");
+        status2(viewOnly ? "已连接 · 只读" : "已连接 · 点击画面后控制桌面");
         if (!viewOnly && target && wizardStage()) {
           const ctx = target, generation2 = version, connection2 = socket;
           setupProgress.watch({
@@ -5132,7 +5132,7 @@
         capabilities = message4.capabilities || {};
         inputs.capabilities(capabilities, viewOnly);
         ready2 = true;
-        status("正在等待桌面画面…");
+        status2("正在等待桌面画面…");
       } else if (message4.type === "frame") receiveFrame(message4, ctx, generation2, connection2);
       else if (message4.type === "observed" || message4.type === "heartbeat" || message4.type === "bound") {
         if (message4.ok !== true) throw new Error("桌面连接状态未确认，请重新观察");
@@ -5146,16 +5146,16 @@
         const acknowledged = inflight;
         inflight = null;
         if ("release" in acknowledged) releaseBarrier = "awaiting-frame";
-        if ("event" in acknowledged && acknowledged.event.type === "clipboard") status("文本已发送到远端剪贴板");
-        if ("event" in acknowledged && acknowledged.event.type === "text") status("文本已发送到当前应用");
+        if ("event" in acknowledged && acknowledged.event.type === "clipboard") status2("文本已发送到远端剪贴板");
+        if ("event" in acknowledged && acknowledged.event.type === "text") status2("文本已发送到当前应用");
         pump();
       } else if (message4.type === "clipboard") {
         if (!panelVisible() || !inflight || !("event" in inflight) || inflight.event.type !== "clipboard-read") return;
         if (message4.available !== false && typeof message4.text !== "string") throw new Error("远端剪贴板响应无效");
         const text = message4.available === false ? "" : message4.text ?? "";
         if (inputs.remote(text, !!inflight.copyLocal, inflight.clipboardGeneration)) {
-          if (message4.available === false) status("暂无可读的远端文本剪贴板");
-          else if (!inflight.copyLocal || !text) status("已读取远端剪贴板");
+          if (message4.available === false) status2("暂无可读的远端文本剪贴板");
+          else if (!inflight.copyLocal || !text) status2("已读取远端剪贴板");
         }
       } else if (message4.type === "error") {
         if (message4.code === "desktop-stream-stopped") streamEnded(message4.error);
@@ -5174,7 +5174,7 @@
       capabilities = {};
       hasObserved = false;
       overlay("正在连接桌面画面…");
-      status("正在连接…");
+      status2("正在连接…");
       return libraries(options).then(function(lib) {
         if (!current(ctx, generation2)) return;
         const canvas = presentation.renewCanvas();
@@ -5183,9 +5183,9 @@
           viewport: $7("desktop-screen"),
           Display: lib.Display,
           Keyboard: lib.Keyboard,
-          onKeyLockUnavailable: function(value) {
+          onKeyLockUnavailable: function(value2) {
             const insecure = global.isSecureContext === false;
-            inputs.hint(value || insecure && global.document.fullscreenElement === $7("desktop-panel"), insecure);
+            inputs.hint(value2 || insecure && global.document.fullscreenElement === $7("desktop-panel"), insecure);
           },
           useF8: inputs.useF8,
           copyDragEnabled: inputs.canCopyDrag,
@@ -5260,7 +5260,7 @@
           open(force, manual);
         }, function(message4) {
           overlay(message4);
-          status(message4);
+          status2(message4);
         });
         return;
       }
@@ -5294,7 +5294,7 @@
         return;
       }
       overlay("正在连接远程桌面…");
-      status("正在连接…");
+      status2("正在连接…");
       chrome.error(null);
       loginGuide("");
       configuration2.openSession(ctx, generation2, route2, {
@@ -5381,7 +5381,7 @@
         if (current(ctx, generation2) && panelVisible() && !socket) reconnect();
       }, (options.seatRetryDelay || 1800) * ++handoverAttempts);
       overlay("正在从登录界面切换到桌面…");
-      status("");
+      status2("");
       return true;
     }
     function streamEnded(message4) {
@@ -5413,7 +5413,7 @@
         if (!current(ctx, generation2)) return;
         sid = "";
         overlay("桌面连接已断开");
-        status("点击“重新连接画面”可重新连接");
+        status2("点击“重新连接画面”可重新连接");
       }
       configuration2.closeSession(ctx, closing).then(closed, function(error) {
         if (current(ctx, generation2)) stop(failure2(error).message);
@@ -5430,7 +5430,7 @@
         hidePanel();
         open();
       }).catch(function(error) {
-        if (current(ctx, generation2)) status(failure2(error).message);
+        if (current(ctx, generation2)) status2(failure2(error).message);
       }).finally(function() {
         if (replacing === previous) replacing = null;
       });
@@ -5438,7 +5438,7 @@
     function toggleFullscreen() {
       const panel = $7("desktop-panel"), document3 = global.document;
       if (!panel.requestFullscreen || !document3) {
-        status("当前浏览器不支持全屏");
+        status2("当前浏览器不支持全屏");
         return;
       }
       const change = document3.fullscreenElement === panel ? document3.exitFullscreen() : panel.requestFullscreen();
@@ -5448,7 +5448,7 @@
           surface.systemKeys();
         }
       }).catch(function() {
-        status("浏览器未允许全屏，可继续在当前页面操作。");
+        status2("浏览器未允许全屏，可继续在当前页面操作。");
       });
     }
     if (global.document) {
@@ -5499,25 +5499,25 @@
     { class: "icon", "aria-hidden": "true" },
     h6("use", { href: "/static/icons.svg#i-" + name })
   );
-  function BmcObservation({ status }) {
-    if (status.reachable === void 0) return h6("p", { id: "board-control-management" }, "等待 BMC 观测");
-    const controller = !status.reachable ? "未确认 BMC 可达" : status.identity_verified ? "BMC 可达，管理记录已匹配" : "BMC 可达，未能匹配管理记录";
-    const availability = status.availability === "online" ? "管理代理在线" : status.availability === "offline" ? "管理代理离线" : "管理代理状态未知";
+  function BmcObservation({ status: status2 }) {
+    if (status2.reachable === void 0) return h6("p", { id: "board-control-management" }, "等待 BMC 观测");
+    const controller = !status2.reachable ? "未确认 BMC 可达" : status2.identity_verified ? "BMC 可达，管理记录已匹配" : "BMC 可达，未能匹配管理记录";
+    const availability = status2.availability === "online" ? "管理代理在线" : status2.availability === "offline" ? "管理代理离线" : "管理代理状态未知";
     return h6(
       "p",
       { id: "board-control-management" },
       h6("span", null, controller),
       " · ",
       h6("span", null, availability),
-      status.checked_at ? h6(
+      status2.checked_at ? h6(
         "span",
         { "data-i18n-ignore": "" },
-        " · " + new Date(status.checked_at * 1e3).toLocaleString()
+        " · " + new Date(status2.checked_at * 1e3).toLocaleString()
       ) : null
     );
   }
   function ControlForm({ selection, actions: actions3, showDetails, routeLabel }) {
-    const { capability, view, phase, status } = selection;
+    const { capability, view, phase, status: status2 } = selection;
     const wiring = capability.wiring;
     return h6(
       Fragment5,
@@ -5569,7 +5569,7 @@
         "p",
         { id: "board-control-status", role: "status" },
         selection.transport ? h6("span", { id: "board-control-used-route" }, "实际通路 · " + selection.transport + " · ") : null,
-        status,
+        status2,
         phase === "failed" && selection.taskId && showDetails ? h6("button", {
           type: "button",
           onClick: () => actions3.details(selection)
@@ -5872,7 +5872,7 @@
           onChange: (event) => actions3.origin(event.currentTarget.value)
         })
       ),
-      h7("datalist", { id: "wiring-origins" }, origins.map((value) => h7("option", { key: value, value }, value))),
+      h7("datalist", { id: "wiring-origins" }, origins.map((value2) => h7("option", { key: value2, value: value2 }, value2))),
       h7(
         "label",
         { className: "ft-field" },
@@ -6018,8 +6018,8 @@
                 value: draft.slot === null ? "" : String(draft.slot),
                 disabled: !controller,
                 onChange: (event) => {
-                  const value = event.currentTarget.value;
-                  actions3.local({ slot: value === "" ? null : Number(value) });
+                  const value2 = event.currentTarget.value;
+                  actions3.local({ slot: value2 === "" ? null : Number(value2) });
                 }
               },
               h7("option", { value: "" }, "请选择槽位"),
@@ -6241,8 +6241,8 @@
 
   // src/browser-modules/control-slots/index.ts
   var { createClient: createClient2 } = taskServices;
-  function createControlSlots(browser7, onSaved) {
-    const global8 = browser7;
+  function createControlSlots(browser6, onSaved) {
+    const global8 = browser6;
     const { h: h34, render: render26 } = global8.preact;
     const api = (data) => requestWiring(global8.DeckLabUI.fetch.bind(global8.DeckLabUI), data);
     let active2 = null;
@@ -6370,8 +6370,8 @@
           try {
             started = await api({ ...selection, revision: inventory2.revision, request_id: requestId, ...unrecognized });
           } catch (error) {
-            const status = error?.status;
-            if (status && status < 500) throw error;
+            const status2 = error?.status;
+            if (status2 && status2 < 500) throw error;
             started = await client.request("/api/task?request_id=" + encodeURIComponent(requestId)).catch(() => {
               throw new Error("控制回执未收到，请查看原任务和板卡状态。");
             });
@@ -6514,9 +6514,9 @@
       }
       const actions3 = {
         close: () => dialog.close(),
-        origin: (value) => {
-          if (state.origin === value.trim()) return;
-          state.origin = value.trim();
+        origin: (value2) => {
+          if (state.origin === value2.trim()) return;
+          state.origin = value2.trim();
           state.token = "";
           state.controller = "";
           state.controllers = (state.inventory?.controllers || []).filter((item) => item.origin === state.origin);
@@ -6524,26 +6524,26 @@
           state.status = "";
           draw4();
         },
-        token: (value) => {
-          state.token = value;
+        token: (value2) => {
+          state.token = value2;
           clearScan();
           state.status = "";
           draw4();
         },
         scan,
-        controller: (value) => {
-          if (state.controller === value) return;
+        controller: (value2) => {
+          if (state.controller === value2) return;
           if (state.controller) state.token = "";
-          state.controller = value;
+          state.controller = value2;
           clearScan();
           state.status = "";
           draw4();
-          if (value && (state.token || state.controllers.some((item) => item.id === value && item.credential_saved))) {
+          if (value2 && (state.token || state.controllers.some((item) => item.id === value2 && item.credential_saved))) {
             void scan("discover");
           }
         },
-        filter: (value) => {
-          state.query = value.trim().toLowerCase();
+        filter: (value2) => {
+          state.query = value2.trim().toLowerCase();
           draw4();
         },
         pending: (row, selected, allowed) => {
@@ -6838,7 +6838,7 @@
       }
       return { view, key, serial, connectionId, lock, matches: matches2 };
     }
-    async function post(route2, payload) {
+    async function post2(route2, payload) {
       const response = await fetch(route2, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       return response.json();
     }
@@ -6852,7 +6852,7 @@
       pending.add(lock);
       paint();
       try {
-        const result = await post("/api/label", { key, serial, connection_id: connectionId, label: label2 });
+        const result = await post2("/api/label", { key, serial, connection_id: connectionId, label: label2 });
         if (!target.matches()) return;
         if (!result.ok) {
           showTerminalStatus(" 改名失败：" + (result.error || ""));
@@ -6886,7 +6886,7 @@
       paint();
       const waiting2 = showTerminalStatus(" 正在解除串口和刷机关联…");
       try {
-        const result = await post("/api/switch-mode", { key, serial, connection_id: connectionId, actor: "web" });
+        const result = await post2("/api/switch-mode", { key, serial, connection_id: connectionId, actor: "web" });
         if (!options.isCurrent(view)) return;
         if (!result.ok || !result.device_key) {
           if (target.matches()) showTerminalStatus(" 进入换板模式失败：" + (result.error || ""));
@@ -6927,7 +6927,7 @@
       const waiting2 = showTerminalStatus(" 正在重新连接串口（USB 软拔插）…");
       const requestId = Array.from(
         window.crypto.getRandomValues(new Uint8Array(16)),
-        (value) => value.toString(16).padStart(2, "0")
+        (value2) => value2.toString(16).padStart(2, "0")
       ).join("");
       try {
         let reply2;
@@ -6985,12 +6985,12 @@
   var boardActions = { bind, mountMenu };
 
   // src/browser-modules/diagnostics/report-model.ts
-  var translate5 = (value) => window.DeckLabI18n?.translate(value) ?? value;
-  function time(value) {
-    return value != null && value > 0 ? new Date(value * 1e3).toLocaleString() : "";
+  var translate5 = (value2) => window.DeckLabI18n?.translate(value2) ?? value2;
+  function time(value2) {
+    return value2 != null && value2 > 0 ? new Date(value2 * 1e3).toLocaleString() : "";
   }
-  function known(labels4, value) {
-    return value !== void 0 && Object.prototype.hasOwnProperty.call(labels4, value) ? translate5(labels4[value]) : value;
+  function known(labels4, value2) {
+    return value2 !== void 0 && Object.prototype.hasOwnProperty.call(labels4, value2) ? translate5(labels4[value2]) : value2;
   }
   function errorText2(error) {
     return error instanceof Error ? error.message : String(error);
@@ -7000,7 +7000,7 @@
   }
   function addTo(sections) {
     return (title, rows) => {
-      const fields = rows.filter(([, value]) => value !== "" && value != null);
+      const fields = rows.filter(([, value2]) => value2 !== "" && value2 != null);
       if (fields.length) sections.push({ title, fields });
     };
   }
@@ -7011,11 +7011,11 @@
     return h9(Fragment8, null, h9("h3", null, title), h9(
       "dl",
       null,
-      fields.map(([label2, value], index) => h9(
+      fields.map(([label2, value2], index) => h9(
         Fragment8,
         { key: index },
         h9("dt", null, label2),
-        h9("dd", { "data-i18n-ignore": "" }, String(value))
+        h9("dd", { "data-i18n-ignore": "" }, String(value2))
       ))
     ));
   }
@@ -7116,7 +7116,7 @@
     const storage = collector.storage || {};
     const listeners = web.listeners || {}, https = listeners.https || {};
     const sections = [], section = addTo(sections);
-    const size = (value) => value != null && Number.isFinite(value) ? formatBytes(value) : "";
+    const size = (value2) => value2 != null && Number.isFinite(value2) ? formatBytes(value2) : "";
     section("网页服务", [
       ["当前版本", web.version],
       ["访问地址", origin],
@@ -7301,8 +7301,8 @@
       if (!response.ok) throw Object.assign(new Error("HTTP " + response.status), { status: response.status });
       return response.json();
     }
-    function size(value) {
-      return value != null && Number.isFinite(value) ? options.formatBytes(value) : "";
+    function size(value2) {
+      return value2 != null && Number.isFinite(value2) ? options.formatBytes(value2) : "";
     }
     async function activation(target) {
       const snapshot = await request("/api/settings" + (target === "backend" ? "?target=backend" : ""));
@@ -7561,7 +7561,7 @@
       if (!current(state) || state.busy || !state.report?.sections.length) return;
       const lines = state.report.sections.flatMap((section) => [
         translate5(section.title),
-        ...section.fields.map(([label2, value]) => translate5(label2 || "") + " " + String(value))
+        ...section.fields.map(([label2, value2]) => translate5(label2 || "") + " " + String(value2))
       ]);
       options.copyText([translate5(state.label), translate5(state.status), ...lines].join("\n"));
     }
@@ -7743,14 +7743,14 @@
         closePrompt();
         void identify(prompt.view, proof);
       },
-      verify(prompt, value) {
+      verify(prompt, value2) {
         if (!current(prompt)) return;
-        prompt.verified = value;
+        prompt.verified = value2;
         draw4(prompt);
       },
-      explain(prompt, value) {
+      explain(prompt, value2) {
         if (!current(prompt)) return;
-        prompt.reason = value;
+        prompt.reason = value2;
         draw4(prompt);
       }
     };
@@ -7960,15 +7960,15 @@
         if (active2 === state) close();
       },
       save,
-      mode(state, value) {
+      mode(state, value2) {
         if (!current(state) || !state.settings || state.saving) return;
-        if (value !== "linux" && value !== "custom" && value !== "manual") return;
-        state.mode = value;
+        if (value2 !== "linux" && value2 !== "custom" && value2 !== "manual") return;
+        state.mode = value2;
         draw4(state);
       },
-      command(state, value) {
+      command(state, value2) {
         if (!current(state) || !state.settings || state.mode !== "custom" || state.saving) return;
-        state.custom = value;
+        state.custom = value2;
         draw4(state);
       }
     };
@@ -7990,8 +7990,8 @@
 
   // src/browser-modules/image-store/model.ts
   var osNames2 = { bianbu: "Bianbu", debian: "Debian", ubuntu: "Ubuntu", buildroot: "Buildroot", openharmony: "OpenHarmony" };
-  function osId(value) {
-    var match = String(value).toLowerCase().match(/(?:^|[\/_-])(bianbu|debian|ubuntu|buildroot|openharmony)/);
+  function osId(value2) {
+    var match = String(value2).toLowerCase().match(/(?:^|[\/_-])(bianbu|debian|ubuntu|buildroot|openharmony)/);
     return match ? match[1] : "other";
   }
   function details(item) {
@@ -8037,8 +8037,8 @@
   function packageFile(item) {
     return /\.(tar(?:\.(?:gz|xz|bz2|zst))?|tgz|zip|7z|directory)$/i.test(item.name || "");
   }
-  function isSource(value) {
-    return value === "local" || value === "public" || value === "internal";
+  function isSource(value2) {
+    return value2 === "local" || value2 === "public" || value2 === "internal";
   }
 
   // src/browser-modules/image-store/catalog.ts
@@ -8374,28 +8374,28 @@
     }
     function companion(item) {
       if (picker.fileOnly || picker.firmwareOnly || picker.ramBoot || osId(item.name) !== "debian" || /[-_]firmware[-_.]/i.test(item.name)) return null;
-      function identity(value) {
-        var info2 = details(value), chip = value.name.match(/(?:^|[-_])(k[13])(?=[-_.]|$)/i);
-        var major = value.name.match(/debian[-_](\d+)/i);
+      function identity(value2) {
+        var info2 = details(value2), chip = value2.name.match(/(?:^|[-_])(k[13])(?=[-_.]|$)/i);
+        var major = value2.name.match(/debian[-_](\d+)/i);
         return chip && major ? [info2.os, major[1], chip[1].toLowerCase(), info2.release.toLowerCase()].join("|") : "";
       }
       var info = details(item), key = identity(item);
       if (!key || !info.date && !info.release) return null;
-      var candidates = entries.concat(pairingRows).filter(function(value) {
-        return value.url && value.kind === "package" && /[-_]firmware[-_.]/i.test(value.name || "") && supported(value) && identity(value) === key && (info.release || details(value).date === info.date);
+      var candidates = entries.concat(pairingRows).filter(function(value2) {
+        return value2.url && value2.kind === "package" && /[-_]firmware[-_.]/i.test(value2.name || "") && supported(value2) && identity(value2) === key && (info.release || details(value2).date === info.date);
       });
-      candidates = Array.from(new Map(candidates.map(function(value) {
-        return [value.url, value];
+      candidates = Array.from(new Map(candidates.map(function(value2) {
+        return [value2.url, value2];
       })).values());
       if (candidates.length < 2) return candidates[0] || null;
       if (!info.release || !info.date) return null;
-      function seconds(value) {
-        var time2 = value.name.match(/(?:^|[-_])20\d{6}([01]\d|2[0-3])([0-5]\d)([0-5]\d)?(?=[-_.]|$)/);
+      function seconds(value2) {
+        var time2 = value2.name.match(/(?:^|[-_])20\d{6}([01]\d|2[0-3])([0-5]\d)([0-5]\d)?(?=[-_.]|$)/);
         return time2 ? Number(time2[1]) * 3600 + Number(time2[2]) * 60 + Number(time2[3] || 0) : NaN;
       }
       var builtAt = seconds(item);
-      var ranked = candidates.filter(function(value) {
-        return details(value).date === info.date;
+      var ranked = candidates.filter(function(value2) {
+        return details(value2).date === info.date;
       }).map(function(row) {
         return { row, gap: builtAt - seconds(row) };
       }).filter(function(match) {
@@ -8410,12 +8410,12 @@
       return supported(item) && (!picker.streamURL || item.kind === "package" && (firmwareItem(item) ? picker.streamFirmware === true && packageFile(item) && picker.streamURL(item.url || "") : picker.streamURL(item.url || "")));
     }
     function tabs(values, current, action) {
-      return values.map((value) => h13("button", {
+      return values.map((value2) => h13("button", {
         type: "button",
-        key: value.id,
-        "aria-pressed": String(value.id === current),
-        onClick: () => action(value.id)
-      }, value.name));
+        key: value2.id,
+        "aria-pressed": String(value2.id === current),
+        onClick: () => action(value2.id)
+      }, value2.name));
     }
     function choiceOptions(groups2, markLatest = false) {
       return groups2.map((group, index) => h13(
@@ -8491,8 +8491,8 @@
               void load3();
             } }, h13("option", { value: "k3" }, "K3"), h13("option", { value: "k1" }, "K1"))
           )),
-          h13("div", { id: "is-os", class: "is-tabs", "aria-label": "操作系统" }, tabs(osChoices, operatingSystem, (value) => {
-            operatingSystem = value;
+          h13("div", { id: "is-os", class: "is-tabs", "aria-label": "操作系统" }, tabs(osChoices, operatingSystem, (value2) => {
+            operatingSystem = value2;
             version = "";
             variant = "";
             folderChoices = /* @__PURE__ */ Object.create(null);
@@ -8501,8 +8501,8 @@
           h13(
             "div",
             { class: "is-release-toolbar" },
-            h13("div", { id: "is-channel", class: "is-tabs", "aria-label": "发布类型" }, tabs(channels, channel, (value) => {
-              channel = value === "daily" ? "daily" : "version";
+            h13("div", { id: "is-channel", class: "is-tabs", "aria-label": "发布类型" }, tabs(channels, channel, (value2) => {
+              channel = value2 === "daily" ? "daily" : "version";
               version = "";
               folderChoices = /* @__PURE__ */ Object.create(null);
               void load3();
@@ -8532,8 +8532,8 @@
           h13(
             "div",
             { id: "is-variants", class: "is-tabs is-variants", "aria-label": "镜像变体", hidden: variantChoices.length < 3 },
-            tabs(variantChoices, variant, (value) => {
-              variant = value;
+            tabs(variantChoices, variant, (value2) => {
+              variant = value2;
               draw4();
             })
           )
@@ -8644,16 +8644,16 @@
       var classified = rows.map(function(item) {
         return { item, info: details(item) };
       });
-      libraryFacets.forEach(function([field, label2, value]) {
+      libraryFacets.forEach(function([field, label2, value2]) {
         var choices = Array.from(new Set(classified.map(function(entry) {
-          return value(entry.info);
+          return value2(entry.info);
         }))).sort();
         if (libraryFilters[field] && !choices.includes(libraryFilters[field])) delete libraryFilters[field];
         libraryChoices[field] = [{ id: "", name: label2 }, ...choices.map((name) => ({ id: name, name }))];
       });
       return classified.filter(function({ item, info }) {
-        return libraryFacets.every(function([field, , value]) {
-          return !libraryFilters[field] || libraryFilters[field] === value(info);
+        return libraryFacets.every(function([field, , value2]) {
+          return !libraryFilters[field] || libraryFilters[field] === value2(info);
         }) && (item.name + " " + info.release + " " + info.date + " " + info.chip + " " + (osNames2[info.os] || "") + " " + info.variant).toLowerCase().includes(filter);
       }).map(function(entry) {
         return entry.item;
@@ -8663,8 +8663,8 @@
     function button(label2, action, props = {}) {
       return h13("button", { type: "button", onClick: action, ...props }, label2);
     }
-    function status(value) {
-      notice = value;
+    function status2(value2) {
+      notice = value2;
       paintStore();
     }
     function selected(item) {
@@ -8675,7 +8675,7 @@
         close();
         return true;
       } catch (error) {
-        status(errorMessage(error));
+        status2(errorMessage(error));
         return false;
       }
     }
@@ -8702,11 +8702,11 @@
       try {
         await client.request("/api/artifact-delete", { id: item.id, actor: "web" });
         if (source === "local" && dialog.open) {
-          status("镜像已从控制机缓存删除。");
+          status2("镜像已从控制机缓存删除。");
           loadLibrary();
         }
       } catch (error) {
-        if (source === "local" && dialog.open) status(errorMessage(error));
+        if (source === "local" && dialog.open) status2(errorMessage(error));
       } finally {
         removals.delete(item.id);
         if (source === "local" && dialog.open) draw4();
@@ -8760,9 +8760,9 @@
           h13("span", { "data-i18n-ignore": "" }, "同时选择 " + firmware.name)
         );
         const selection = firmware && includeFirmware ? [item, firmware] : [item];
-        const allCached = selection.every((value) => downloadState(value) === "cached");
-        const waiting2 = !allCached && selection.every((value) => ["cached", "downloading"].includes(downloadState(value)));
-        const pending = selection.some((value) => pendingDownloads.has(value.url || ""));
+        const allCached = selection.every((value2) => downloadState(value2) === "cached");
+        const waiting2 = !allCached && selection.every((value2) => ["cached", "downloading"].includes(downloadState(value2)));
+        const pending = selection.some((value2) => pendingDownloads.has(value2.url || ""));
         const label2 = pending ? "核对原下载任务" : allCached ? choose ? "使用缓存" : "已缓存" : waiting2 ? choose ? "等待下载并使用" : "正在下载" : choose ? "下载并使用" : "下载到控制机";
         action = button(label2, () => startDownload(item, includeFirmware ? firmware : null), {
           disabled: !url || jobs.has(url) || !pending && !choose && (allCached || waiting2)
@@ -8808,18 +8808,18 @@
         ))
       );
     }
-    function applyCatalog(update) {
-      guided = update.guided ?? guided;
-      path = update.path ?? path;
-      operatingSystem = update.operatingSystem ?? operatingSystem;
-      osChoices = update.osChoices ?? osChoices;
-      channel = update.channel ?? channel;
-      channels = update.channels ?? channels;
-      version = update.version ?? version;
-      versions = update.versions ?? versions;
-      levels = update.levels ?? levels;
-      pairingRows = update.pairingRows ?? pairingRows;
-      entries = update.entries ?? entries;
+    function applyCatalog(update2) {
+      guided = update2.guided ?? guided;
+      path = update2.path ?? path;
+      operatingSystem = update2.operatingSystem ?? operatingSystem;
+      osChoices = update2.osChoices ?? osChoices;
+      channel = update2.channel ?? channel;
+      channels = update2.channels ?? channels;
+      version = update2.version ?? version;
+      versions = update2.versions ?? versions;
+      levels = update2.levels ?? levels;
+      pairingRows = update2.pairingRows ?? pairingRows;
+      entries = update2.entries ?? entries;
     }
     async function load3(force = false) {
       const seq = ++generation2, current = source;
@@ -8836,7 +8836,7 @@
       loading = true;
       entries = [];
       pairingRows = [];
-      status(current === "local" ? "正在读取控制机缓存…" : "正在读取镜像目录…");
+      status2(current === "local" ? "正在读取控制机缓存…" : "正在读取镜像目录…");
       render10(null, $7("is-list"));
       if (current === "local") {
         await loadLibrary(seq);
@@ -8862,25 +8862,25 @@
             catalogItem,
             force,
             isCurrent: () => seq === generation2 && current === source,
-            publish(update) {
-              applyCatalog(update);
+            publish(update2) {
+              applyCatalog(update2);
               paintStore();
             }
           });
           if (!result || seq !== generation2) return;
           applyCatalog(result);
           draw4();
-          status("");
+          status2("");
         } else {
           entries = data.entries;
           draw4();
-          status("");
+          status2("");
         }
       } catch (error) {
         if (seq === generation2) {
           entries = [];
           render10(null, $7("is-list"));
-          status(errorMessage(error));
+          status2(errorMessage(error));
         }
       } finally {
         if (seq === generation2) {
@@ -8891,16 +8891,16 @@
     }
     async function loadLibrary(seq = ++generation2) {
       loading = true;
-      status("正在读取控制机缓存…");
+      status2("正在读取控制机缓存…");
       try {
         const data = await client.request("/api/image-library");
         if (seq !== generation2 || source !== "local") return;
         entries = data.artifacts;
         draw4();
-        status("");
+        status2("");
         (data.tasks || []).forEach((task) => follow(task));
       } catch (error) {
-        if (seq === generation2) status(errorMessage(error));
+        if (seq === generation2) status2(errorMessage(error));
       } finally {
         if (seq === generation2) {
           loading = false;
@@ -8928,7 +8928,7 @@
       try {
         await client.request("/api/task-cancel", { id: row.id, actor: "web" });
       } catch (error) {
-        status(errorMessage(error));
+        status2(errorMessage(error));
         row.cancelPending = false;
         drawDownloads();
       }
@@ -8978,19 +8978,19 @@
     async function startDownload(item, firmware) {
       if (!item.url || jobs.has(item.url)) return;
       const target = choose ? { choose, session: ++selectionSession } : null;
-      function download3(value) {
-        const url = value.url;
+      function download3(value2) {
+        const url = value2.url;
         if (!url) return;
         const existing = jobs.get(url);
         if (existing) return existing;
         const pending = pendingDownloads.get(url);
         const id = () => global2.crypto?.randomUUID ? global2.crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
-        const intent = pending || { url, name: value.name, request_id: id(), actor: "web" };
+        const intent = pending || { url, name: value2.name, request_id: id(), actor: "web" };
         const request = pending ? lookupDownload(client, intent) : submit(client, intent);
         const job = request.then((task) => {
           pendingDownloads.delete(url);
           if (task.state === "completed") return task.result;
-          return follow(task, value.name);
+          return follow(task, value2.name);
         }).then((result) => {
           downloaded.set(url, result?.artifact ? "cached" : "uncached");
           return result;
@@ -9006,12 +9006,12 @@
       }
       try {
         const selection = firmware ? [item, firmware] : [item];
-        const checks = selection.filter((value) => pendingDownloads.has(value.url || ""));
+        const checks = selection.filter((value2) => pendingDownloads.has(value2.url || ""));
         const jobsToWait = (checks.length ? checks : selection).map(download3);
         draw4();
         const results = await Promise.all(jobsToWait);
         if (checks.length && checks.length !== selection.length) {
-          if (dialog.open && results.every((result) => result?.artifact)) status("已核对原下载任务。");
+          if (dialog.open && results.every((result) => result?.artifact)) status2("已核对原下载任务。");
           return;
         }
         const [system, companionResult] = results;
@@ -9020,9 +9020,9 @@
           const artifact = { ...system.artifact, preparation_task: system.preparation_task };
           if (companionResult?.artifact) artifact.firmware = { ...companionResult.artifact, preparation_task: companionResult.preparation_task };
           selected(artifact);
-        } else if (dialog.open) status("镜像已缓存在控制机。");
+        } else if (dialog.open) status2("镜像已缓存在控制机。");
       } catch (error) {
-        status(errorMessage(error));
+        status2(errorMessage(error));
         if (source !== "local" && dialog.open) draw4();
       }
     }
@@ -9093,8 +9093,8 @@
         h34(
           "select",
           { id: "ft-mode", value: mode, disabled: busy, onChange: (event) => {
-            const value = event.currentTarget.value;
-            if (value === "upload" || value === "download" || value === "copy") updateDraft({ mode: value });
+            const value2 = event.currentTarget.value;
+            if (value2 === "upload" || value2 === "download" || value2 === "copy") updateDraft({ mode: value2 });
           } },
           h34("option", { value: "upload" }, "本地上传到板子"),
           h34("option", { value: "download" }, "从板子下载到本地"),
@@ -9255,8 +9255,8 @@
   }
 
   // src/browser-modules/file-transfer/model.ts
-  function number2(value) {
-    return typeof value === "number" && Number.isFinite(value) && value >= 0;
+  function number2(value2) {
+    return typeof value2 === "number" && Number.isFinite(value2) && value2 >= 0;
   }
   function errorMessage2(error) {
     return error instanceof Error ? error.message : String(error);
@@ -9322,22 +9322,22 @@
         destination_channel: source && destination
       }) || fileTransferRoute(task.result || {}) || fileTransferRoute(task.progress || {});
     }
-    function EndpointCard({ label: label2, value, station, counterLabel, active: active2 }) {
-      const link = fileTransferRoute({ channel: value?.channel });
-      const name = value?.device || (value?.serial ? "SN " + value.serial : "");
-      const outcome = !active2 && value?.state === "running" ? "interrupted" : value?.state;
+    function EndpointCard({ label: label2, value: value2, station, counterLabel, active: active2 }) {
+      const link = fileTransferRoute({ channel: value2?.channel });
+      const name = value2?.device || (value2?.serial ? "SN " + value2.serial : "");
+      const outcome = !active2 && value2?.state === "running" ? "interrupted" : value2?.state;
       const state = labelFor(endpointStates, outcome);
-      const bytesRead = value?.bytes;
-      const attempted = value?.attempted_bytes;
-      const verified = value?.verified_bytes;
-      const showCounts = number2(bytesRead) && (bytesRead > 0 || number2(attempted) && attempted > 0 || value?.state === "complete");
+      const bytesRead = value2?.bytes;
+      const attempted = value2?.attempted_bytes;
+      const verified = value2?.verified_bytes;
+      const showCounts = number2(bytesRead) && (bytesRead > 0 || number2(attempted) && attempted > 0 || value2?.state === "complete");
       return h34(
         "div",
         { className: "ft-review-endpoint" },
         h34("div", { className: "ft-review-endpoint-head" }, h34("span", null, label2), link && h34("small", null, link)),
         station ? h34("strong", null, "控制机") : name ? h34("strong", { "data-i18n-ignore": "" }, name) : h34("strong", null, active2 ? "等待端点信息" : "旧记录未保存端点"),
-        value?.device && value.serial && h34("small", { "data-i18n-ignore": "" }, "SN " + value.serial),
-        (value?.path || value?.name) && h34("code", { "data-i18n-ignore": "" }, value.path || value.name),
+        value2?.device && value2.serial && h34("small", { "data-i18n-ignore": "" }, "SN " + value2.serial),
+        (value2?.path || value2?.name) && h34("code", { "data-i18n-ignore": "" }, value2.path || value2.name),
         state && h34("small", null, state),
         showCounts && h34(
           "dl",
@@ -9387,12 +9387,12 @@
         ["源读取速率", rates.source_kib_s],
         ["目标写入速率", rates.destination_kib_s]
       ];
-      function field(label2, value, literal2 = false) {
-        return value ? h34(
+      function field(label2, value2, literal2 = false) {
+        return value2 ? h34(
           "div",
           { key: label2 },
           h34("dt", null, label2),
-          h34("dd", { "data-i18n-ignore": literal2 ? "" : void 0 }, value)
+          h34("dd", { "data-i18n-ignore": literal2 ? "" : void 0 }, value2)
         ) : null;
       }
       return h34(
@@ -9411,7 +9411,7 @@
         ),
         number2(size) && (size > 0 || task.state === "completed") && field("文件大小", sizeText(size)),
         hash && /^[a-f\d]{64}$/i.test(hash) && field("SHA-256", hash, true),
-        samples.map(([label2, value]) => number2(value) && value > 0 && field(label2, sizeText(Math.round(value * 1024)) + "/s")),
+        samples.map(([label2, value2]) => number2(value2) && value2 > 0 && field(label2, sizeText(Math.round(value2 * 1024)) + "/s")),
         number2(rates.total_s) && field("传输耗时", duration(rates.total_s))
       );
     }
@@ -9547,7 +9547,7 @@
       const version = ++recordVersion;
       const ctx = { key: context.key, serial: task.kind === "file-copy" ? "" : context.serial };
       const current = () => version === recordVersion && reviewDialog.open;
-      function update(latest) {
+      function update2(latest) {
         if (!current()) return;
         selected = latest;
         rows = rows.map((row) => row.id === latest.id ? latest : row);
@@ -9555,14 +9555,14 @@
         notice = latest.error || (active(latest) && latest.cancel_requested ? "已请求取消" : "");
         paint();
       }
-      if (active(task)) taskClient.watchResult(task, ctx, update, current).catch((error) => {
+      if (active(task)) taskClient.watchResult(task, ctx, update2, current).catch((error) => {
         if (current() && !hasTask(error)) {
           notice = errorMessage2(error);
           literalNotice = false;
           paint();
         }
       });
-      else update(task);
+      else update2(task);
     }
     async function load3(requestedPage) {
       const version = ++historyVersion;
@@ -9626,8 +9626,8 @@
 
   // src/browser-modules/file-transfer/index.ts
   var { createClient: createClient5, fileTransferRoute: fileTransferRoute2 } = taskServices;
-  function createFileTransfer(browser7, options) {
-    const { h: h34, render: renderComponent } = browser7.preact;
+  function createFileTransfer(browser6, options) {
+    const { h: h34, render: renderComponent } = browser6.preact;
     const { dialog, formatBytes, reviewDialog } = options;
     let board = null, devices = [], busy = false, cancelled = false;
     let meter = null, drag = null;
@@ -9638,7 +9638,7 @@
     }
     let formVersion = 0, draft = newDraft();
     let percent2 = 0, feedback = "", downloadLink;
-    function status(text, link) {
+    function status2(text, link) {
       feedback = text;
       downloadLink = link;
       paintTransfer();
@@ -9655,8 +9655,8 @@
         throw new Error("当前采集器不支持所选传输通路。");
       checkCancelled();
     }
-    function rateText(value) {
-      return formatBytes(Math.round(value)) + "/s";
+    function rateText(value2) {
+      return formatBytes(Math.round(value2)) + "/s";
     }
     function basename(path) {
       return path.split("/").filter(Boolean).pop() || "board-file";
@@ -9691,7 +9691,7 @@
       var first = progressMeter.samples[0], elapsed = (now - first.time) / 1e3;
       var rate = elapsed > 0.05 ? (offset - first.offset) / elapsed : 0;
       var remaining = rate > 0 ? (size - offset) / rate : Infinity;
-      status(formatBytes(offset) + " / " + formatBytes(size) + " · " + (rate > 0 ? rateText(rate) : "速率计算中") + " · 预计剩余 " + duration(remaining) + (detail2 ? " · " + detail2 : ""));
+      status2(formatBytes(offset) + " / " + formatBytes(size) + " · " + (rate > 0 ? rateText(rate) : "速率计算中") + " · 预计剩余 " + duration(remaining) + (detail2 ? " · " + detail2 : ""));
       progressMeter.shown = now;
     }
     function checkCancelled() {
@@ -9707,7 +9707,7 @@
     async function upload(selected, file, target, overwrite, channel) {
       var artifact = null, submitted = false;
       try {
-        status("正在暂存文件，请保持页面打开直到任务提交。");
+        status2("正在暂存文件，请保持页面打开直到任务提交。");
         artifact = (await taskClient.request("/api/artifact-create", Object.assign(
           scope2(selected),
           { name: file.name, size: file.size }
@@ -9748,7 +9748,7 @@
           { key: selected.key, serial: selected.serial || "" }
         );
         percent2 = 100;
-        status("上传完成 · 平均 " + rateText(completedRate(done)) + routeSuffix(done) + " · " + done.path + " · SHA-256 " + done.sha256);
+        status2("上传完成 · 平均 " + rateText(completedRate(done)) + routeSuffix(done) + " · " + done.path + " · SHA-256 " + done.sha256);
       } finally {
         if (artifact && !submitted) await taskClient.request(
           "/api/artifact-delete",
@@ -9770,7 +9770,7 @@
       );
       if (!done.artifact_id) throw new Error("任务回执未提供下载文件，请查看传输记录。");
       percent2 = 100;
-      status("下载已校验 · " + formatBytes(done.size ?? 0) + " · 平均 " + rateText(completedRate(done)) + routeSuffix(done) + " · SHA-256 " + done.sha256 + " · ", {
+      status2("下载已校验 · " + formatBytes(done.size ?? 0) + " · 平均 " + rateText(completedRate(done)) + routeSuffix(done) + " · SHA-256 " + done.sha256 + " · ", {
         name: done.name || basename(source),
         href: "/api/artifact-download?id=" + encodeURIComponent(done.artifact_id) + "&key=" + encodeURIComponent(selected.key) + (selected.serial ? "&serial=" + encodeURIComponent(selected.serial) : "")
       });
@@ -9780,17 +9780,17 @@
       if (!entry || entry.cancelPending) return;
       entry.cancelPending = true;
       taskClient.request("/api/task-cancel", { id: entry.id, key: entry.key, actor: "web" }).then(function() {
-        if (activeTask === entry) status("已请求取消；请在后台任务中确认最终结果。");
+        if (activeTask === entry) status2("已请求取消；请在后台任务中确认最终结果。");
       }).catch(function(error) {
-        if (activeTask === entry) status("取消请求失败：" + errorMessage2(error) + "；可在后台任务中重试。");
+        if (activeTask === entry) status2("取消请求失败：" + errorMessage2(error) + "；可在后台任务中重试。");
       }).finally(function() {
         entry.cancelPending = false;
       });
     }
     async function runTask(payload, ctx) {
       const requestId = Array.from(
-        browser7.crypto.getRandomValues(new Uint8Array(16)),
-        (value) => value.toString(16).padStart(2, "0")
+        browser6.crypto.getRandomValues(new Uint8Array(16)),
+        (value2) => value2.toString(16).padStart(2, "0")
       ).join("");
       const targets = [{ connectionId: payload.connection_id, serial: payload.serial }];
       if (payload.kind === "file-copy") targets.push({ connectionId: payload.to_connection_id, serial: payload.to_serial });
@@ -9800,7 +9800,7 @@
       taskStarting = true;
       activeTask = null;
       beginProgress();
-      status("正在提交后台传输；提交后关闭面板或刷新页面不会取消。");
+      status2("正在提交后台传输；提交后关闭面板或刷新页面不会取消。");
       try {
         return await taskClient.start({ ...payload, request_id: requestId }, function(task) {
           var first = !activeTask;
@@ -9811,13 +9811,13 @@
           var route2 = routeSuffix(p) || routeSuffix(payload);
           if (p.phase === "checking" || task.state === "queued") {
             percent2 = void 0;
-            status("正在准备板端传输 · 任务 " + task.id + route2);
+            status2("正在准备板端传输 · 任务 " + task.id + route2);
           } else if (p.phase === "verifying") {
             percent2 = 100;
-            status("正在校验文件 · 任务 " + task.id + route2);
+            status2("正在校验文件 · 任务 " + task.id + route2);
           } else if (p.total !== void 0) {
             progress(p.done || 0, p.total, "任务 " + task.id + route2);
-          } else status("后台传输 " + task.id + route2 + " · 可关闭面板，在任务列表中查看。");
+          } else status2("后台传输 " + task.id + route2 + " · 可关闭面板，在任务列表中查看。");
         }, ctx, { query, matches: matches2 }) || {};
       } catch (error) {
         const code = statusCode(error);
@@ -9845,7 +9845,7 @@
       }, { key: selected.key });
       percent2 = 100;
       var rates = done.rate_diagnostics || {};
-      status("板间复制完成 · 平均 " + rateText((rates.effective_kib_s || 0) * 1024) + " · 源读取 " + rateText((rates.source_kib_s || 0) * 1024) + " · 目标写入 " + rateText((rates.destination_kib_s || 0) * 1024) + routeSuffix(done) + " · " + destination.key + ":" + target + " · SHA-256 " + done.sha256);
+      status2("板间复制完成 · 平均 " + rateText((rates.effective_kib_s || 0) * 1024) + " · 源读取 " + rateText((rates.source_kib_s || 0) * 1024) + " · 目标写入 " + rateText((rates.destination_kib_s || 0) * 1024) + routeSuffix(done) + " · " + destination.key + ":" + target + " · SHA-256 " + done.sha256);
     }
     function updateDraft(change) {
       draft = { ...draft, ...change };
@@ -9883,7 +9883,7 @@
       devices = available.filter((item) => item.alive && item.key !== selected.key && item.connection_id).map((item) => ({ ...item }));
       draft = newDraft(devices[0]?.key);
       percent2 = 0;
-      status("选择文件或填写绝对路径后开始。");
+      status2("选择文件或填写绝对路径后开始。");
       dialog.show();
     }
     function beginDrag(event) {
@@ -9907,27 +9907,27 @@
     function moveDrag(event) {
       if (!drag || drag.id !== event.pointerId) return;
       var rect = dialog.getBoundingClientRect();
-      var left = Math.max(0, Math.min(browser7.innerWidth - rect.width, drag.left + event.clientX - drag.x));
-      var top = Math.max(0, Math.min(browser7.innerHeight - rect.height, drag.top + event.clientY - drag.y));
+      var left = Math.max(0, Math.min(browser6.innerWidth - rect.width, drag.left + event.clientX - drag.x));
+      var top = Math.max(0, Math.min(browser6.innerHeight - rect.height, drag.top + event.clientY - drag.y));
       dialog.style.left = left + "px";
       dialog.style.top = top + "px";
     }
     function endDrag(event) {
       if (drag && drag.id === event.pointerId) drag = null;
     }
-    browser7.addEventListener("resize", function() {
+    browser6.addEventListener("resize", function() {
       if (!dialog.open || !dialog.style.left) return;
       var rect = dialog.getBoundingClientRect();
-      dialog.style.left = Math.max(0, Math.min(rect.left, browser7.innerWidth - rect.width)) + "px";
-      dialog.style.top = Math.max(0, Math.min(rect.top, browser7.innerHeight - rect.height)) + "px";
+      dialog.style.left = Math.max(0, Math.min(rect.left, browser6.innerWidth - rect.width)) + "px";
+      dialog.style.top = Math.max(0, Math.min(rect.top, browser6.innerHeight - rect.height)) + "px";
     });
     function cancel() {
       if (!busy) return;
       cancelled = true;
       if (activeTask || taskStarting) {
-        status("正在请求取消后台传输…");
+        status2("正在请求取消后台传输…");
         cancelTask();
-      } else status("正在取消，等待当前分块结束…");
+      } else status2("正在取消，等待当前分块结束…");
     }
     async function startTransfer() {
       if (busy || !board) return;
@@ -9945,13 +9945,13 @@
       const source = sourcePath.trim(), target = targetPath.trim();
       const destination = devices.find((device) => device.key === destinationKey);
       if (selectedMode === "upload" && !file || selectedMode !== "upload" && !source.startsWith("/") || selectedMode !== "download" && !target.startsWith("/") || selectedMode === "copy" && !destination) {
-        status("请选择本地文件、在线目标板，并填写板端绝对路径。");
+        status2("请选择本地文件、在线目标板，并填写板端绝对路径。");
         return;
       }
       busy = true;
       cancelled = false;
       percent2 = 0;
-      status("正在准备传输…");
+      status2("正在准备传输…");
       try {
         if (channel !== "serial" || selectedMode === "copy" && destinationChannel !== "serial")
           await checkChannels(selectedMode, selectedMode === "copy" ? [channel, destinationChannel] : [channel]);
@@ -9959,7 +9959,7 @@
         else if (selectedMode === "download") await download3(selected, source, channel);
         else if (selectedMode === "copy" && destination) await copy(selected, source, destination, target, overwrite, channel, destinationChannel);
       } catch (error) {
-        status("传输未完成：" + errorMessage2(error));
+        status2("传输未完成：" + errorMessage2(error));
       } finally {
         busy = false;
         cancelled = false;
@@ -10171,8 +10171,8 @@
   function isDefinitiveFailure(error) {
     if (!(error instanceof Error)) return false;
     if ("permanent" in error && error.permanent === true) return true;
-    const status = "status" in error ? error.status : void 0;
-    return typeof status === "number" && status >= 400 && status < 500 && status !== 408;
+    const status2 = "status" in error ? error.status : void 0;
+    return typeof status2 === "number" && status2 >= 400 && status2 < 500 && status2 !== 408;
   }
   async function importImage(client, endpoint2, request) {
     try {
@@ -10234,8 +10234,8 @@
     let activeTask = null;
     let pendingEdit = null, pendingImport = null;
     let codeEditor = null, editorLoad = null;
-    function status(value) {
-      feedback = value;
+    function status2(value2) {
+      feedback = value2;
       controls();
     }
     function WorkspaceDialog() {
@@ -10388,17 +10388,17 @@
     }
     async function browse() {
       if (busy || !dialog.open) return;
-      const seq = generation2, visit = ++browseRevision, value = directoryInput.value.trim();
-      const current = () => seq === generation2 && visit === browseRevision && dialog.open && directoryInput.value.trim() === value;
-      status("正在读取目录…");
+      const seq = generation2, visit = ++browseRevision, value2 = directoryInput.value.trim();
+      const current = () => seq === generation2 && visit === browseRevision && dialog.open && directoryInput.value.trim() === value2;
+      status2("正在读取目录…");
       try {
-        const result = await client.request(endpoint, { action: "directories", directory: value });
+        const result = await client.request(endpoint, { action: "directories", directory: value2 });
         if (!current()) return;
         directoryInput.value = result.directory;
         directory = result;
-        status("");
+        status2("");
       } catch (error) {
-        if (current()) status(message2(error));
+        if (current()) status2(message2(error));
       }
     }
     async function load3() {
@@ -10413,9 +10413,9 @@
         directoryInput.value = result.directory;
         resetPreview();
         files = result.files || [];
-        status(result.editable ? "修改后请重新读取此目录，生成新的镜像预览。" : "覆盖文件会创建可编辑副本，保留原镜像缓存。");
+        status2(result.editable ? "修改后请重新读取此目录，生成新的镜像预览。" : "覆盖文件会创建可编辑副本，保留原镜像缓存。");
       } catch (error) {
-        if (seq === generation2) status(message2(error));
+        if (seq === generation2) status2(message2(error));
       } finally {
         if (seq === generation2) {
           busy = false;
@@ -10455,7 +10455,7 @@
       } catch (error) {
         if (current()) {
           filePreview = { file, mode: "failed" };
-          status(message2(error));
+          status2(message2(error));
         }
       } finally {
         if (current()) {
@@ -10467,12 +10467,12 @@
     async function use(result, keepOpen = false, waiting2 = "正在准备镜像目录…") {
       if (result.task) {
         activeTask = result.task;
-        status(waiting2);
+        status2(waiting2);
         try {
           result = await client.watchResult(result.task, { key: "" }, (task) => {
             activeTask = task;
             const { phase, done = 0, total } = task.progress || {};
-            status((phase && (phases[phase] || phase) || waiting2) + (total ? " · " + options.formatBytes(done) + " / " + options.formatBytes(total) : ""));
+            status2((phase && (phases[phase] || phase) || waiting2) + (total ? " · " + options.formatBytes(done) + " / " + options.formatBytes(total) : ""));
           }) || {};
         } finally {
           activeTask = null;
@@ -10505,7 +10505,7 @@
         pendingEdit = null;
       } catch (error) {
         if (isDefinitiveFailure(error)) pendingEdit = null;
-        status(message2(error));
+        status2(message2(error));
       } finally {
         busy = false;
         controls();
@@ -10514,7 +10514,7 @@
     async function importPath(path) {
       if (busy) return;
       if (!path) {
-        status("请选择镜像包或输入控制机路径。");
+        status2("请选择镜像包或输入控制机路径。");
         return;
       }
       const data = { action: archiveOnly ? "import-archive" : "import", path };
@@ -10523,7 +10523,7 @@
       ++generation2;
       busy = true;
       controls();
-      status("正在导入镜像…");
+      status2("正在导入镜像…");
       try {
         const request = { ...data, request_id: pendingImport.id };
         const result = await importImage(client, endpoint, request);
@@ -10531,7 +10531,7 @@
         pendingImport = null;
       } catch (error) {
         if (isDefinitiveFailure(error)) pendingImport = null;
-        status(message2(error));
+        status2(message2(error));
       } finally {
         busy = false;
         controls();
@@ -10553,13 +10553,13 @@
           for (const byte of bytes) raw += String.fromCharCode(byte);
           await client.request("/api/artifact-append", { id: staged.id, offset, data_b64: btoa(raw) });
           offset += bytes.length;
-          status("上传替换文件 · " + options.formatBytes(offset) + " / " + options.formatBytes(file.size));
+          status2("上传替换文件 · " + options.formatBytes(offset) + " / " + options.formatBytes(file.size));
         }
         await client.request("/api/artifact-seal", { id: staged.id });
         busy = false;
         await edit({ action: "replace", path: member, replacement_id: staged.id });
       } catch (error) {
-        status(message2(error));
+        status2(message2(error));
       } finally {
         busy = false;
         fileInput.value = "";
@@ -10576,7 +10576,7 @@
       } catch (error) {
         if (seq === generation2 && activeTask?.id === task.id) {
           cancellingTask = "";
-          status(message2(error));
+          status2(message2(error));
         }
       }
     }
@@ -10598,7 +10598,7 @@
       resetPreview();
       location.open = !artifact;
       directoryInput.value = "";
-      status("");
+      status2("");
       dialog.showModal();
       if (artifact) load3();
       else browse();
@@ -10643,23 +10643,23 @@
       offset += prompt[0].length;
       var command = true;
       for (var word of source.slice(offset).matchAll(shellWords)) {
-        var value = word[0], at = offset + word.index, kind = "";
-        if (/^[|;&<>]/.test(value)) {
+        var value2 = word[0], at = offset + word.index, kind = "";
+        if (/^[|;&<>]/.test(value2)) {
           kind = "operator";
-          if (/^[|;&]/.test(value)) command = true;
-        } else if (value.startsWith("#")) {
+          if (/^[|;&]/.test(value2)) command = true;
+        } else if (value2.startsWith("#")) {
           kind = "comment";
-        } else if (/^['"\x60]/.test(value)) {
+        } else if (/^['"\x60]/.test(value2)) {
           kind = "string";
-        } else if (/^\$|^[A-Za-z_]\w*=/.test(value)) {
+        } else if (/^\$|^[A-Za-z_]\w*=/.test(value2)) {
           kind = "variable";
-        } else if (/^--?[\w?]/.test(value)) {
+        } else if (/^--?[\w?]/.test(value2)) {
           kind = "flag";
         } else if (command) {
           kind = "command";
-          command = ["sudo", "env", "command", "exec"].includes(value);
+          command = ["sudo", "env", "command", "exec"].includes(value2);
         }
-        if (kind) add(at, value.length, kind);
+        if (kind) add(at, value2.length, kind);
       }
       return tokens;
     }
@@ -10693,13 +10693,13 @@
         var hit = hits[hitIndex];
         var selected = hit && hit.index <= start;
         var next = hit ? Math.min(end, selected ? hit.index + hit[0].length : hit.index) : end;
-        var value = text.slice(start, next);
+        var value2 = text.slice(start, next);
         if (selected || kind) {
           var span = document.createElement(selected ? "mark" : "span");
           span.className = selected ? "shell-search-hit" : "shell-token shell-token-" + kind;
-          span.textContent = value;
+          span.textContent = value2;
           node.appendChild(span);
-        } else node.appendChild(document.createTextNode(value));
+        } else node.appendChild(document.createTextNode(value2));
         start = next;
       }
     }
@@ -10979,8 +10979,8 @@
         },
         previousPage: () => loadBootSearchPage(Math.max(0, offset - bootPageSize)),
         nextPage: () => loadBootSearchPage(offset + bootPageSize),
-        jump: (value) => {
-          const page2 = Number(value), target = (page2 - 1) * bootPageSize;
+        jump: (value2) => {
+          const page2 = Number(value2), target = (page2 - 1) * bootPageSize;
           if (search?.query && Number.isSafeInteger(page2) && Number.isSafeInteger(target) && target >= 0) {
             loadBootSearchPage(target);
           }
@@ -11388,8 +11388,8 @@
         url.searchParams.delete("before");
       }
       if (seeking || openingTail) view.controller?.abort();
-      Object.entries(cursor || {}).forEach(function([key, value]) {
-        url.searchParams.set(key, String(value));
+      Object.entries(cursor || {}).forEach(function([key, value2]) {
+        url.searchParams.set(key, String(value2));
       });
       var controller = new AbortController();
       view.controller = controller;
@@ -11689,8 +11689,8 @@
       render13(edit ? h16(ArchiveAliasEditor, {
         edit,
         pending: pendingAliases.has(aliasKey(edit)),
-        change: (value) => {
-          edit.value = value;
+        change: (value2) => {
+          edit.value = value2;
         },
         save: () => {
           void saveAlias(edit);
@@ -12035,25 +12035,25 @@
     function changed3(event) {
       return event.currentTarget.value;
     }
-    function BootPicker({ side, value, devices, selectDevice, selectBoot }) {
+    function BootPicker({ side, value: value2, devices, selectDevice, selectBoot }) {
       return h34(
         "div",
         null,
         h34("h3", null, side === "left" ? "基准启动" : "目标启动"),
         h34("label", null, "设备", h34("select", {
           id: "bc-" + side + "-device",
-          value: value.device,
+          value: value2.device,
           onChange: (event) => {
             selectDevice(changed3(event));
           }
         }, devices.map((board) => h34("option", { key: board.key, value: board.key }, (board.label || board.key) + " · " + board.serial)))),
         h34("label", null, "启动次数", h34("select", {
           id: "bc-" + side + "-boot",
-          value: value.boot,
+          value: value2.boot,
           onChange: (event) => {
             selectBoot(changed3(event));
           }
-        }, value.options.map((boot) => h34("option", { key: boot.id, value: boot.id }, "第 " + boot.number + " 次 · " + (boot.started || "时间未知") + " · " + (boot.marker || "启动")))))
+        }, value2.options.map((boot) => h34("option", { key: boot.id, value: boot.id }, "第 " + boot.number + " 次 · " + (boot.started || "时间未知") + " · " + (boot.marker || "启动")))))
       );
     }
     function DiffCell({ row, side }) {
@@ -12068,14 +12068,14 @@
         }, part.text)) : row[side] || "")
       );
     }
-    function Comparison({ value }) {
+    function Comparison({ value: value2 }) {
       return h34(
         "div",
-        { id: "bc-results", className: "bc-results", hidden: !value },
-        h34("div", { id: "bc-summary", className: "bc-summary" }, value && "新增 " + value.counts.added + " 行 · 缺少 " + value.counts.removed + " 行 · 变化 " + value.counts.changed + " 行" + (value.truncated ? " · 差异过多，仅显示前 1500 行" : "")),
-        h34("div", { id: "bc-clues", className: "bc-clues" }, value ? [
+        { id: "bc-results", className: "bc-results", hidden: !value2 },
+        h34("div", { id: "bc-summary", className: "bc-summary" }, value2 && "新增 " + value2.counts.added + " 行 · 缺少 " + value2.counts.removed + " 行 · 变化 " + value2.counts.changed + " 行" + (value2.truncated ? " · 差异过多，仅显示前 1500 行" : "")),
+        h34("div", { id: "bc-clues", className: "bc-clues" }, value2 ? [
           h34("strong", { key: "heading" }, "目标启动新增的异常线索"),
-          value.clues.length ? value.clues.map((clue, index) => h34(
+          value2.clues.length ? value2.clues.map((clue, index) => h34(
             "div",
             { key: index },
             h34("span", null, "第 " + clue.line + " 行  "),
@@ -12083,10 +12083,10 @@
           )) : h34("p", { key: "empty" }, "未发现新增的错误或超时关键词；请查看下方差异。")
         ] : null),
         h34("div", { className: "bc-diff-head" }, h34("span", null, "基准日志"), h34("span", null, "目标日志")),
-        h34("div", { id: "bc-diff", className: "bc-diff" }, value ? value.rows.length ? value.rows.map((row, index) => h34("div", { className: "bc-row bc-" + row.type, key: index }, h34(DiffCell, { row, side: "left" }), h34(DiffCell, { row, side: "right" }))) : h34("p", null, "归一化时间戳后，两次启动的日志内容一致。") : null)
+        h34("div", { id: "bc-diff", className: "bc-diff" }, value2 ? value2.rows.length ? value2.rows.map((row, index) => h34("div", { className: "bc-row bc-" + row.type, key: index }, h34(DiffCell, { row, side: "left" }), h34(DiffCell, { row, side: "right" }))) : h34("p", null, "归一化时间戳后，两次启动的日志内容一致。") : null)
       );
     }
-    return ({ devices, picks, status, comparing, result, selectDevice, selectBoot, compare, close }) => h34(
+    return ({ devices, picks, status: status2, comparing, result, selectDevice, selectBoot, compare, close }) => h34(
       Fragment32,
       null,
       h34(
@@ -12111,7 +12111,7 @@
       h34(
         "div",
         { className: "bc-actions" },
-        h34("span", { id: "bc-status", role: "status" }, status),
+        h34("span", { id: "bc-status", role: "status" }, status2),
         h34("button", { id: "bc-run", className: "pri", type: "button", disabled: comparing, onClick: compare }, "比较差异")
       ),
       h34(Comparison, { value: result })
@@ -12129,13 +12129,13 @@
     let picks = { left: picker(), right: picker() };
     const bootRequests = {};
     let compareRequest;
-    let status = ready2, comparing = false, result;
+    let status2 = ready2, comparing = false, result;
     let mounted = false;
     function paint() {
       render26(h34(Dialog, {
         devices,
         picks,
-        status,
+        status: status2,
         comparing,
         result,
         selectDevice,
@@ -12157,7 +12157,7 @@
       compareRequest = void 0;
       comparing = false;
       result = void 0;
-      status = ready2;
+      status2 = ready2;
     }
     function invalidateRequests() {
       for (const side of sides) {
@@ -12177,10 +12177,10 @@
         const { boots = [] } = await request("/api/logs", { key: device.key, serial: device.serial }, "读取归档失败", pending.signal);
         if (!current()) return;
         picks[side] = { device: device.key, options: boots, boot: boots[side === "left" && boots.length > 1 ? 1 : 0]?.id || "" };
-        if (!comparing) status = boots.length ? ready2 : "该设备暂无可识别的启动记录。";
+        if (!comparing) status2 = boots.length ? ready2 : "该设备暂无可识别的启动记录。";
       } catch (error) {
         if (!current()) return;
-        status = error instanceof Error ? error.message : "读取归档失败";
+        status2 = error instanceof Error ? error.message : "读取归档失败";
       }
       delete bootRequests[side];
       paint();
@@ -12202,12 +12202,12 @@
       const right = devices.find((board) => board.key === picks.right.device);
       const leftId = picks.left.boot, rightId = picks.right.boot;
       if (!left || !right || !leftId || !rightId) {
-        status = "请先选择两次启动。";
+        status2 = "请先选择两次启动。";
         paint();
         return;
       }
       if (left.serial === right.serial && leftId === rightId) {
-        status = "请选择不同的启动记录。";
+        status2 = "请选择不同的启动记录。";
         paint();
         return;
       }
@@ -12215,7 +12215,7 @@
       compareRequest = pending;
       const current = () => host.open && compareRequest === pending;
       comparing = true;
-      status = "正在比较…";
+      status2 = "正在比较…";
       result = void 0;
       paint();
       try {
@@ -12230,10 +12230,10 @@
         if (!current()) return;
         if (!compared.counts || !Array.isArray(compared.clues) || !Array.isArray(compared.rows)) throw new Error("比较失败");
         result = compared;
-        status = "对比完成。只显示变化处及前后两行。";
+        status2 = "对比完成。只显示变化处及前后两行。";
       } catch (error) {
         if (!current()) return;
-        status = error instanceof Error ? error.message : "比较失败";
+        status2 = error instanceof Error ? error.message : "比较失败";
       }
       compareRequest = void 0;
       comparing = false;
@@ -12344,12 +12344,12 @@
   var pageSize = 30;
   function HistorySection({ page, open, move }) {
     const { h: h34, Fragment: Fragment32 } = window.preact;
-    const { status, entries, offset, total } = page;
+    const { status: status2, entries, offset, total } = page;
     return h34(
       Fragment32,
       null,
       h34("h3", { id: "command-history-heading" }, "归档中的命令"),
-      h34("p", { id: "command-history-status", className: "log-note", role: "status" }, status),
+      h34("p", { id: "command-history-status", className: "log-note", role: "status" }, status2),
       h34("div", { id: "d-command-history", className: "command-nav-list" }, h34(ArchivedCommands, { entries, onOpen: open })),
       h34(
         "div",
@@ -12604,9 +12604,9 @@
         if (!isCurrent(view)) return;
         const sequence = ++historySequence, scope2 = commandScope(view);
         const active2 = () => sequence === historySequence && options.navigationVisible() ? current(scope2) : null;
-        function draw4(status, entries = [], total = 0) {
+        function draw4(status2, entries = [], total = 0) {
           window.preact.render(window.preact.h(HistorySection, {
-            page: { status, entries, total, offset },
+            page: { status: status2, entries, total, offset },
             open: (entry) => {
               const selected = active2();
               if (selected) actions3.openArchive(selected, entry);
@@ -13041,7 +13041,7 @@
     legacy.remove();
     return slot2;
   }
-  function SearchControls({ draft, status, search, searchBoots, setDraft, clearSearch }) {
+  function SearchControls({ draft, status: status2, search, searchBoots, setDraft, clearSearch }) {
     function handleKey(event) {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Enter") {
@@ -13105,47 +13105,47 @@
           }, "↓")
         )
       ),
-      h18("span", { id: "terminal-search-status", role: "status" }, status)
+      h18("span", { id: "terminal-search-status", role: "status" }, status2)
     );
   }
   function mountSearch(options) {
     const field = () => $2("terminal-search");
     const host = $2("terminal-search-area");
-    let draft = "", status = "";
+    let draft = "", status2 = "";
     const query = () => draft.trim();
     function paint() {
       render15(h18(SearchControls, {
         draft,
-        status,
+        status: status2,
         search,
         searchBoots: () => options.searchBoots(query()),
         setDraft,
         clearSearch: clear
       }), host);
     }
-    function setDraft(value) {
-      if (value === draft) return;
-      draft = value;
+    function setDraft(value2) {
+      if (value2 === draft) return;
+      draft = value2;
       options.resetMatch();
-      status = "";
+      status2 = "";
       paint();
     }
     function search(direction, includeArchiveOnMiss = false) {
       const phrase = query();
       const result = options.searchPreview(phrase, direction) ?? options.searchTerminal(draft, direction);
       if (includeArchiveOnMiss && phrase && !result?.found) {
-        status = "当前未匹配，正在搜索全部启动日志…";
+        status2 = "当前未匹配，正在搜索全部启动日志…";
         paint();
         options.searchAll(phrase);
       } else if (result) {
-        status = result.status;
+        status2 = result.status;
         paint();
       }
     }
     function clear(focus) {
       draft = "";
       options.resetMatch();
-      status = "";
+      status2 = "";
       paint();
       if (focus) options.focusTerminal();
     }
@@ -13285,8 +13285,8 @@
         layout.expanded = !layout.expanded;
         paintLayout();
         setTimeout(options.resize, 0);
-      }, setFont: (value) => {
-        options.setFontSize(value);
+      }, setFont: (value2) => {
+        options.setFontSize(value2);
         paintTools();
       } }), tools);
       const menu = $2("terminal-view-menu");
@@ -13424,8 +13424,8 @@
   function usageValue(point, key) {
     return typeof key === "string" ? point[4]?.[key] : point[key];
   }
-  function defined(value) {
-    return typeof value === "number" && Number.isFinite(value);
+  function defined(value2) {
+    return typeof value2 === "number" && Number.isFinite(value2);
   }
   function capacity(metric) {
     if (!metric || !defined(metric.total_kib) || metric.total_kib <= 0) return "—";
@@ -13440,8 +13440,8 @@
   }
   function usageMetrics(usage, translate10) {
     function formatCores(used, total) {
-      const value = defined(used) ? used.toLocaleString(void 0, { minimumFractionDigits: 1, maximumFractionDigits: 2 }) : "—";
-      return value + " / " + total + " " + translate10("核");
+      const value2 = defined(used) ? used.toLocaleString(void 0, { minimumFractionDigits: 1, maximumFractionDigits: 2 }) : "—";
+      return value2 + " / " + total + " " + translate10("核");
     }
     const cores = usage.cpu_cores, groups2 = cores?.models || [];
     const metrics = groups2.map((group) => {
@@ -13472,27 +13472,27 @@
     const observation = d.management_observation;
     const availability = observation?.reachable && observation.identity_verified ? observation.availability : "unknown";
     const managementNote = observation && (observation.reachable ? observation.identity_verified ? "BMC 可达，管理记录已匹配" : "BMC 可达，未能匹配管理记录" : "未确认 BMC 可达");
-    var status, tone;
+    var status2, tone;
     if (props.healthFailed) {
-      status = "探测异常";
+      status2 = "探测异常";
       tone = "dead";
     } else if (props.flashOnly) {
-      status = "USB 下载模式";
+      status2 = "USB 下载模式";
       tone = "flash";
     } else if (d.controller) {
-      status = "板卡控制器";
+      status2 = "板卡控制器";
       tone = d.alive ? "live" : "dead";
     } else if (d.management && !d.alive) {
-      status = d.management.reachable ? "BMC 在线" : "BMC 离线";
+      status2 = d.management.reachable ? "BMC 在线" : "BMC 离线";
       tone = d.management.reachable ? "live" : "dead";
     } else if (observation && !d.alive) {
-      status = managementStatuses[availability] || managementStatuses.unknown;
+      status2 = managementStatuses[availability] || managementStatuses.unknown;
       tone = availability === "online" ? "live" : "dead";
     } else if (d.state === "pending") {
-      status = "USB 临时身份";
+      status2 = "USB 临时身份";
       tone = "pending";
     } else {
-      status = d.alive ? "在线" : "历史设备";
+      status2 = d.alive ? "在线" : "历史设备";
       tone = d.alive ? "live" : "dead";
     }
     var connection2 = d.dev || "上次连接 " + (d.last_dev || "—");
@@ -13507,7 +13507,7 @@
     return {
       name: props.name,
       pending: props.pending,
-      status: translate10(status),
+      status: translate10(status2),
       tone,
       connection: connection2,
       hostname: d.hostname !== d.label ? d.hostname : "",
@@ -13618,9 +13618,9 @@
       context.beginPath();
       const dots = [];
       let last = 0;
-      points.forEach(([at, value], index) => {
+      points.forEach(([at, value2], index) => {
         const x = 3 + (canvas.width - 6) * Math.min(1, (at - start) / 3600);
-        const y = 3 + (canvas.height - 6) * (high - value) / (high - low);
+        const y = 3 + (canvas.height - 6) * (high - value2) / (high - low);
         const gap = at - last > 105;
         if (gap) context.moveTo(x, y);
         else context.lineTo(x, y);
@@ -13649,9 +13649,9 @@
   function usageTrend(trend, key, end, label2) {
     const start = end - 3600, points = [];
     for (const point of trend) {
-      const value = usageValue(point, key);
-      if (point[0] >= start && point[0] <= end + 5 && typeof value === "number" && Number.isFinite(value)) {
-        points.push([point[0], value]);
+      const value2 = usageValue(point, key);
+      if (point[0] >= start && point[0] <= end + 5 && typeof value2 === "number" && Number.isFinite(value2)) {
+        points.push([point[0], value2]);
       }
     }
     if (!points.length) return null;
@@ -13786,8 +13786,8 @@
 
   // src/browser-modules/device-directory/overview.ts
   var { h: h19, render: render16, Fragment: Fragment17 } = window.preact;
-  function translate6(value) {
-    return window.DeckLabI18n?.translate(value) ?? value;
+  function translate6(value2) {
+    return window.DeckLabI18n?.translate(value2) ?? value2;
   }
   var states2 = [
     ["online", "count-online", "在线设备"],
@@ -13802,17 +13802,17 @@
     ["offline", "历史 / 离线"]
   ];
   var sortOptions = [["status", "状态优先"], ["manual", "手动排序"]];
-  function StationConnection({ status }) {
+  function StationConnection({ status: status2 }) {
     let text;
-    if (status.kind === "connected") {
-      const time2 = new Date(status.checkedAt).toLocaleTimeString(window.DeckLabI18n?.locale ?? "zh-CN");
-      const storage = status.storage === "low" ? "日志磁盘空间不足" : status.storage === "unavailable" ? "日志磁盘状态不可用" : "";
-      text = translate6("已连接 · ") + status.devices + translate6(" 台设备 · ") + time2;
+    if (status2.kind === "connected") {
+      const time2 = new Date(status2.checkedAt).toLocaleTimeString(window.DeckLabI18n?.locale ?? "zh-CN");
+      const storage = status2.storage === "low" ? "日志磁盘空间不足" : status2.storage === "unavailable" ? "日志磁盘状态不可用" : "";
+      text = translate6("已连接 · ") + status2.devices + translate6(" 台设备 · ") + time2;
       if (storage) text += " · " + translate6(storage);
     } else {
-      text = translate6(status.kind === "unreachable" ? "服务不可达" : "连接中…");
+      text = translate6(status2.kind === "unreachable" ? "服务不可达" : "连接中…");
     }
-    const warning = status.kind === "unreachable" || status.kind === "connected" && !!status.storage;
+    const warning = status2.kind === "unreachable" || status2.kind === "connected" && !!status2.storage;
     return h19(
       Fragment17,
       null,
@@ -13824,30 +13824,30 @@
     if (!host) return (_status) => {
     };
     host.textContent = "";
-    let status = { kind: "connecting" };
-    const draw4 = () => render16(h19(StationConnection, { status }), host);
+    let status2 = { kind: "connecting" };
+    const draw4 = () => render16(h19(StationConnection, { status: status2 }), host);
     window.addEventListener?.("decklab-language-change", draw4);
     draw4();
     return (next) => {
-      status = next;
+      status2 = next;
       draw4();
     };
   }
   function StatusCounts({ counts, filter, onChange }) {
-    return states2.map(([status, id, label2]) => h19("button", {
-      key: status,
+    return states2.map(([status2, id, label2]) => h19("button", {
+      key: status2,
       type: "button",
-      "data-filter": status,
-      "aria-pressed": filter === status,
-      onClick: () => onChange({ filter: filter === status ? "all" : status })
-    }, h19("strong", { id }, counts[status]), h19("span", null, label2)));
+      "data-filter": status2,
+      "aria-pressed": filter === status2,
+      onClick: () => onChange({ filter: filter === status2 ? "all" : status2 })
+    }, h19("strong", { id }, counts[status2]), h19("span", null, label2)));
   }
-  function Select({ id, label: label2, value, choices, onSelect }) {
+  function Select({ id, label: label2, value: value2, choices, onSelect }) {
     return h19(
       "select",
-      { id, "aria-label": label2, value, onChange: (event) => {
-        const value2 = event.currentTarget.value;
-        const choice = choices.find(([key]) => key === value2);
+      { id, "aria-label": label2, value: value2, onChange: (event) => {
+        const value3 = event.currentTarget.value;
+        const choice = choices.find(([key]) => key === value3);
         if (choice) onSelect(choice[0]);
       } },
       choices.map(([key, text]) => h19("option", { key, value: key }, text))
@@ -13870,14 +13870,14 @@
         label: "设备状态",
         value: filter,
         choices: filterOptions,
-        onSelect: (value) => onChange({ filter: value })
+        onSelect: (value2) => onChange({ filter: value2 })
       }),
       h19(Select, {
         id: "device-sort",
         label: "设备排序",
         value: sort,
         choices: sortOptions,
-        onSelect: (value) => onChange({ sort: value })
+        onSelect: (value2) => onChange({ sort: value2 })
       }),
       h19("button", {
         id: "device-clear-filters",
@@ -13894,7 +13894,7 @@
     const overview = byId3("device-overview"), filters = byId3("device-filters");
     const focusSearch = () => byId3("device-search").focus();
     let previous = {};
-    return function update(view) {
+    return function update2(view) {
       if (previous.online !== view.online || previous.offline !== view.offline || previous.pending !== view.pending || previous.filter !== view.filter) {
         render16(h19(StatusCounts, { counts: view, filter: view.filter, onChange }), overview);
       }
@@ -13907,8 +13907,8 @@
 
   // src/browser-modules/device-directory/usage-history.ts
   var { h: h20, render: render17, Fragment: Fragment18 } = window.preact;
-  function translate7(value) {
-    return window.DeckLabI18n?.translate(value) ?? value;
+  function translate7(value2) {
+    return window.DeckLabI18n?.translate(value2) ?? value2;
   }
   var timeRanges = [["hour", "近 1 小时"], ["day", "近 24 小时"], ["week", "近 7 天"]];
   var pageSize2 = 12;
@@ -13992,8 +13992,8 @@
     const metric = data.metrics.find((entry) => entry[2] === key);
     if (!metric) return;
     const samples = data.trend.flatMap((point) => {
-      const value = usageValue(point, key);
-      return defined(value) ? [{ time: point[0], value }] : [];
+      const value2 = usageValue(point, key);
+      return defined(value2) ? [{ time: point[0], value: value2 }] : [];
     });
     current = {
       metric,
@@ -14004,8 +14004,8 @@
     data.histories.set(key, current);
     return current;
   }
-  function percent(value) {
-    return defined(value) ? value.toLocaleString(void 0, { maximumFractionDigits: 2 }) + "%" : "—";
+  function percent(value2) {
+    return defined(value2) ? value2.toLocaleString(void 0, { maximumFractionDigits: 2 }) + "%" : "—";
   }
   function timeLabel(time2, period) {
     const date = new Date(time2 * 1e3);
@@ -14056,7 +14056,7 @@
       h20(
         "div",
         { class: "usage-chart-frame" },
-        h20("div", { class: "usage-history-y" }, ["100%", "50%", "0%"].map((value) => h20("span", { key: value }, value))),
+        h20("div", { class: "usage-history-y" }, ["100%", "50%", "0%"].map((value2) => h20("span", { key: value2 }, value2))),
         h20("canvas", {
           class: "usage-history-chart",
           width: 520,
@@ -14124,7 +14124,7 @@
   }
   function UsageHistoryPanel(props) {
     const { data, period, state } = props;
-    const status = state === "loading" ? h20("p", { class: "empty-output", role: "status" }, "正在读取性能历史…") : state === "failed" ? h20(
+    const status2 = state === "loading" ? h20("p", { class: "empty-output", role: "status" }, "正在读取性能历史…") : state === "failed" ? h20(
       Fragment18,
       null,
       h20("p", { class: "empty-output" }, "读取性能历史失败。"),
@@ -14149,7 +14149,7 @@
         }, timeRanges.map(([key, label2]) => h20("option", { key, value: key }, label2))),
         h20("small", null, "保留最近 7 天")
       ),
-      status || (data && history ? h20(
+      status2 || (data && history ? h20(
         Fragment18,
         null,
         h20("div", { class: "usage-sample-count" }, data.trend.length + " 个采样点"),
@@ -14191,11 +14191,11 @@
         data,
         selectedMetric,
         selection,
-        changePeriod(value) {
-          if (value === period) return;
-          period = value;
+        changePeriod(value2) {
+          if (value2 === period) return;
+          period = value2;
           selection = { ...selection, sampleTime: void 0, offset: 0 };
-          update(board);
+          update2(board);
         },
         changeMetric(key) {
           selectedMetric = key;
@@ -14215,11 +14215,11 @@
         },
         retry() {
           fingerprint = "";
-          update(board);
+          update2(board);
         }
       }), host);
     }
-    function update(next) {
+    function update2(next) {
       if (next?.key !== board?.key || (next?.serial || "") !== (board?.serial || "")) {
         period = "hour";
         selectedMetric = void 0;
@@ -14263,7 +14263,7 @@
         draw4();
       });
     }
-    return update;
+    return update2;
   }
 
   // src/browser-modules/device-directory/order.ts
@@ -14600,8 +14600,8 @@
       deviceOrder = deviceOrder.map((item) => present.has(item) ? reordered[cursor++] : item);
       setManual(true);
     }
-    function setManual(value) {
-      manual = value;
+    function setManual(value2) {
+      manual = value2;
       saveOrder();
     }
     function sort(devices, priority) {
@@ -14646,18 +14646,18 @@
   function conflicts({ prev, next, number: number3 }) {
     return !!prev && prev === next || numberMatches(prev, number3) || numberMatches(next, number3);
   }
-  function validShortcut(value) {
-    if (value === "") return true;
-    if (typeof value !== "string") return false;
-    const parts = value.split("+"), key = parts.pop() || "";
+  function validShortcut(value2) {
+    if (value2 === "") return true;
+    if (typeof value2 !== "string") return false;
+    const parts = value2.split("+"), key = parts.pop() || "";
     return parts.length > 0 && keyPattern.test(key) && parts.join("+") === modifiers.filter((mod) => parts.includes(mod)).join("+");
   }
   function load2() {
     try {
       const raw = global5.localStorage.getItem(storageKey);
-      const value = raw && JSON.parse(raw);
-      if (value && validShortcut(value.prev) && validShortcut(value.next) && typeof value.number === "string" && numbers.some(([prefix]) => prefix === value.number)) {
-        const parsed = { prev: value.prev, next: value.next, number: value.number };
+      const value2 = raw && JSON.parse(raw);
+      if (value2 && validShortcut(value2.prev) && validShortcut(value2.next) && typeof value2.number === "string" && numbers.some(([prefix]) => prefix === value2.number)) {
+        const parsed = { prev: value2.prev, next: value2.next, number: value2.number };
         if (!conflicts(parsed)) return parsed;
       }
     } catch (_) {
@@ -14857,7 +14857,7 @@
   // src/browser-modules/device-directory/index.ts
   function create12(options) {
     const { byId: $7, fetch: fetch6, age: ago } = options;
-    const translate10 = window.DeckLabI18n?.translate ?? ((value) => value);
+    const translate10 = window.DeckLabI18n?.translate ?? ((value2) => value2);
     const warningPanel = $7("serial-warning");
     if (warningPanel) warningPanel.textContent = "";
     let selKey = null;
@@ -15302,9 +15302,9 @@
     return [root, ...parts[2].split(".").map((port, depth) => translate10(depth ? "集线器端口" : "主机端口") + " " + port)].join(" › ");
   }
   function usbRate(translate10, speed, title, override) {
-    const value = speed ?? 0;
-    const [tier, label2] = value >= 1e3 ? ["super", "超高速"] : value >= 480 ? ["high", "高速"] : value >= 12 ? ["full", "全速"] : value > 0 ? ["low", "低速"] : ["unknown", "速率未知"];
-    const rate = override || (value >= 1e3 ? value / 1e3 + " Gb/s" : value > 0 ? value + " Mb/s" : "");
+    const value2 = speed ?? 0;
+    const [tier, label2] = value2 >= 1e3 ? ["super", "超高速"] : value2 >= 480 ? ["high", "高速"] : value2 >= 12 ? ["full", "全速"] : value2 > 0 ? ["low", "低速"] : ["unknown", "速率未知"];
+    const rate = override || (value2 >= 1e3 ? value2 / 1e3 + " Gb/s" : value2 > 0 ? value2 + " Mb/s" : "");
     return { tier, text: [translate10(label2), rate].filter(Boolean).join(" "), title: title ? translate10(title) : void 0 };
   }
 
@@ -15360,7 +15360,7 @@
       const label2 = typeof link.label === "string" ? link.label.trim() : "";
       const legacyLabel = lookup(legacyLabels, kind);
       const name = label2 || legacyLabel || kind;
-      const details2 = Array.isArray(link.capabilities) ? link.capabilities.filter((value) => typeof value === "string").map((value) => lookup(actions2, value) || value) : [];
+      const details2 = Array.isArray(link.capabilities) ? link.capabilities.filter((value2) => typeof value2 === "string").map((value2) => lookup(actions2, value2) || value2) : [];
       const routes = kind === "control" ? controlDetails(link, labelRoute) : [];
       rows.push(h34(
         Fragment32,
@@ -15420,7 +15420,7 @@
         ].filter(Boolean).join(" · ");
         tags.push(h34("span", { key: kind, className: "dev-wiring-tag" + (known2 ? " verified" : ""), title: text }, text));
       }
-      const status = row.state === "last_verified" ? kind === "adb" ? "已记录位置 · 当前 ADB 未核实" : "已记录位置 · 当前下载模式未核实" : state;
+      const status2 = row.state === "last_verified" ? kind === "adb" ? "已记录位置 · 当前 ADB 未核实" : "已记录位置 · 当前下载模式未核实" : state;
       const path = describeUsbPath(translate10, row.path);
       const rate = path && (row.speed_mbps ?? 0) > 0 ? usbRate(translate10, row.speed_mbps, "当前协商速率") : null;
       content.push(h34(
@@ -15430,7 +15430,7 @@
         h34(
           "dd",
           null,
-          h34("strong", null, [status, row.device, current && row.mode && row.mode !== "unknown" && row.mode].filter(Boolean).join(" · ")),
+          h34("strong", null, [status2, row.device, current && row.mode && row.mode !== "unknown" && row.mode].filter(Boolean).join(" · ")),
           path ? h34("span", { className: "dev-wiring-path" }, path) : current ? h34("span", null, "上位机 USB 位置不可用") : null,
           rate ? h34("small", { className: "usb-topology-link-speed", "data-speed-tier": rate.tier, "data-i18n-ignore": "", title: rate.title }, rate.text) : null,
           row.attachment ? h34("code", null, row.attachment) : null
@@ -15473,7 +15473,7 @@
     render26(visible ? [
       wiring ? h34("div", { key: wiring.id, className: "device-info-wiring" }, h34(WiringDetails, wiring)) : null,
       linkDetails,
-      ...rows.filter(([, value]) => value).map(([label2, value, high]) => h34(
+      ...rows.filter(([, value2]) => value2).map(([label2, value2, high]) => h34(
         "div",
         { key: label2 },
         h34("span", { className: "k" }, label2),
@@ -15481,7 +15481,7 @@
           className: high ? "v hi" : "v",
           style: label2 === "最近探测输出" ? { whiteSpace: "pre-wrap" } : void 0,
           "data-i18n-ignore": ["身份来源", "身份状态", "识别时间"].includes(label2) ? void 0 : ""
-        }, value)
+        }, value2)
       ))
     ] : null, host);
     return visible;
@@ -15490,12 +15490,12 @@
   // src/browser-modules/board-links/usb-topology.ts
   function bindUsbTopology(byId3, fetch6, openDevice) {
     const { h: h34, render: mount3, Fragment: Fragment32, Component: Component3, createContext } = window.preact;
-    const translate10 = window.DeckLabI18n?.translate || ((value) => value);
+    const translate10 = window.DeckLabI18n?.translate || ((value2) => value2);
     const dialog = byId3("usb-topology-dialog");
     dialog.textContent = "";
     let data = null;
     let topologyRequest = null, sampleRequest = null;
-    let showBus = false, onlyManaged = false, session2 = 0, status = "", throughputStatus = "";
+    let showBus = false, onlyManaged = false, session2 = 0, status2 = "", throughputStatus = "";
     let measuring = false, measurement = 0, timer;
     let layout = { session: session2 };
     let rates = null;
@@ -15620,7 +15620,7 @@
             showBus,
             managed: onlyManaged,
             measuring,
-            status,
+            status: status2,
             throughputStatus
           }, actions: controls, layout })
         )
@@ -15628,12 +15628,12 @@
     }
     function bytesPerSecond(bytes) {
       const units = ["B/s", "KB/s", "MB/s", "GB/s"];
-      let value = bytes, index = 0;
-      while (value >= 1e3 && index < units.length - 1) {
-        value /= 1e3;
+      let value2 = bytes, index = 0;
+      while (value2 >= 1e3 && index < units.length - 1) {
+        value2 /= 1e3;
         index++;
       }
-      return value.toLocaleString(void 0, { maximumFractionDigits: 1 }) + " " + units[index];
+      return value2.toLocaleString(void 0, { maximumFractionDigits: 1 }) + " " + units[index];
     }
     function Throughput({ path, instance }) {
       return h34(LiveRates.Consumer, { children: (samples) => {
@@ -16055,7 +16055,7 @@
     async function load3() {
       if (!dialog.open || topologyRequest) return;
       const reading = topologyRequest = new AbortController();
-      status = "正在读取控制机 USB 拓扑…";
+      status2 = "正在读取控制机 USB 拓扑…";
       draw4();
       try {
         const response = await fetch6("/api/usb-topology", { cache: "no-store", signal: reading.signal });
@@ -16063,12 +16063,12 @@
         if (reading.signal.aborted || !dialog.open) return;
         if (!response.ok) throw new Error("error" in result && result.error || "读取 USB 拓扑失败。");
         data = result;
-        status = result.available ? "" : result.reason || "";
+        status2 = result.available ? "" : result.reason || "";
         if (!result.available) stopThroughput();
         paint();
       } catch (error) {
         if (reading.signal.aborted || !dialog.open) return;
-        status = error instanceof Error && error.message || "读取 USB 拓扑失败。";
+        status2 = error instanceof Error && error.message || "读取 USB 拓扑失败。";
         stopThroughput();
         data = null;
         paint();
@@ -16103,14 +16103,14 @@
       void sampleThroughput(++measurement);
     }
     const controls = {
-      showBus(value) {
-        if (showBus !== value) {
-          showBus = value;
+      showBus(value2) {
+        if (showBus !== value2) {
+          showBus = value2;
           paint();
         }
       },
-      filter(value) {
-        onlyManaged = value;
+      filter(value2) {
+        onlyManaged = value2;
         paint();
       },
       close: closeDialog,
@@ -16260,8 +16260,8 @@
       const prefix = kind + "-" + entry.sid + "-";
       const label2 = kind.toUpperCase() + " 记录 · " + (entry.actor || entry.sid);
       const target = entry.title === "USB ADB" ? entry.ip || entry.sid : entry.title || entry.ip || entry.sid;
-      const status = activityStates.get(entry.status || "") || entry.status || "";
-      const result = status + (Number.isInteger(entry.exit_code) ? " · 退出码 " + entry.exit_code : "");
+      const status2 = activityStates.get(entry.status || "") || entry.status || "";
+      const result = status2 + (Number.isInteger(entry.exit_code) ? " · 退出码 " + entry.exit_code : "");
       return h22(
         "div",
         { className: "activity-row" },
@@ -16597,7 +16597,7 @@
     return controller?.actor === "web" && controller.client_id === window.DeckLabUI.clientId;
   }
   function controllerName(controller) {
-    const translate10 = window.DeckLabI18n?.translate || ((value) => value);
+    const translate10 = window.DeckLabI18n?.translate || ((value2) => value2);
     if (!controller) return translate10("空闲");
     const actor = controller.actor || "";
     if (actor === "web") {
@@ -16669,7 +16669,7 @@
       if (controller !== void 0) return owns(controller);
       return !session2.actor || session2.actor === "web" || takenOver.has(session2.sid);
     }
-    async function post(route2, payload) {
+    async function post2(route2, payload) {
       const response = await fetch3(route2, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const receipt = await response.json();
       return { receipt, status: response.status };
@@ -16687,11 +16687,11 @@
           return;
         }
         try {
-          const { receipt, status } = await post(
+          const { receipt, status: status2 } = await post2(
             "/api/session-close",
             { key: view.key, serial: view.serial, connection_id: view.connectionId, sid: session2.sid }
           );
-          if (!receipt.ok && status !== 404) throw new Error(actionError(receipt));
+          if (!receipt.ok && status2 !== 404) throw new Error(actionError(receipt));
           closed.add(session2.sid);
         } catch (error) {
           failures.push(errorMessage6(error));
@@ -16810,7 +16810,7 @@
       const identity = beginControl(view);
       if (!identity) return;
       try {
-        const { receipt } = await post("/api/session-takeover", {
+        const { receipt } = await post2("/api/session-takeover", {
           key: view.key,
           serial: view.serial,
           connection_id: view.connectionId,
@@ -16848,7 +16848,7 @@
       if (!identity) return;
       view.inputQueue = [];
       try {
-        const { receipt } = await post("/api/session-release", {
+        const { receipt } = await post2("/api/session-release", {
           key: view.key,
           serial: view.serial,
           connection_id: view.connectionId,
@@ -17047,7 +17047,7 @@
       rightPaste = window.localStorage.getItem(storageKey2) !== "0";
     } catch (_) {
     }
-    const post = (route2, payload) => fetch6("/api/" + route2, {
+    const post2 = (route2, payload) => fetch6("/api/" + route2, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -17060,10 +17060,10 @@
     function closeOptions() {
       $7("input-options-menu")?.hidePopover?.();
     }
-    function changeRightPaste(value) {
-      rightPaste = value;
+    function changeRightPaste(value2) {
+      rightPaste = value2;
       try {
-        window.localStorage.setItem(storageKey2, value ? "1" : "0");
+        window.localStorage.setItem(storageKey2, value2 ? "1" : "0");
       } catch (_) {
       }
     }
@@ -17075,8 +17075,8 @@
       const label2 = board ? "恢复执行占用" : !owner ? "占用输入" : !own ? "接管输入" : owner.return_controller ? "交还原操作者" : "释放输入";
       const title = board ? translate9(allowed ? "板级执行占用；核实原操作已停止后才能人工恢复" : "需要主访问身份恢复执行占用；输出仍可查看") : owner ? translate9("串口输入由 " + options.controllerName(owner) + " 占用；输出仍可共享查看") : translate9("可选占用串口输入，其他人仍可查看输出");
       const readonly = shown?.readonly ?? true;
-      render21(h25(KeyboardControl, { active: keyboardEnabled, readonly, change: (value) => {
-        keyboardEnabled = value;
+      render21(h25(KeyboardControl, { active: keyboardEnabled, readonly, change: (value2) => {
+        keyboardEnabled = value2;
       } }), keyboard);
       render21(h25(InputActions, {
         serial: shown?.sid === "serial",
@@ -17086,8 +17086,8 @@
         lease: { label: translate9(label2), title, disabled: !!shown?.ownerPending || board && !allowed, unlock: board || own },
         paste: () => requestPaste?.(),
         changeRightPaste,
-        changeSlowPaste: (value) => {
-          slowPaste = value;
+        changeSlowPaste: (value2) => {
+          slowPaste = value2;
         },
         changeOwner: () => {
           void changeOwner();
@@ -17129,7 +17129,7 @@
         notice("未填写停止核查说明，执行占用仍保留");
         return;
       }
-      const reply2 = await post("input-release", {
+      const reply2 = await post2("input-release", {
         key: view.key,
         serial,
         actor: "web",
@@ -17165,7 +17165,7 @@
         }
         const release = options.owns(owner);
         const target = { key: view.key, serial, actor: "web", connection_id: connectionId || void 0 };
-        const response = await post(release ? "input-release" : "input-claim", release ? { ...target, id: owner?.id } : { ...target, takeover: !!owner, expected_owner: owner?.id });
+        const response = await post2(release ? "input-release" : "input-claim", release ? { ...target, id: owner?.id } : { ...target, takeover: !!owner, expected_owner: owner?.id });
         const receipt = await response.json();
         if (!current()) return;
         if (!response.ok || !receipt.ok) {
@@ -17631,13 +17631,13 @@
   var browser4 = window;
   function mountClipboard(options) {
     const $7 = options.byId, doc = document;
-    const terminal = $7("d-term"), status = $7("d-clipboard-status");
+    const terminal = $7("d-term"), status2 = $7("d-clipboard-status");
     const { h: h34, render: render26, Fragment: Fragment32 } = browser4.preact;
     let pending = 0, timer, editor2;
     function notice(message4) {
       clearTimeout(timer);
-      render26(message4 ? h34(Fragment32, null, message4) : null, status);
-      if (message4) timer = window.setTimeout(() => render26(null, status), 2600);
+      render26(message4 ? h34(Fragment32, null, message4) : null, status2);
+      if (message4) timer = window.setTimeout(() => render26(null, status2), 2600);
     }
     function dismiss() {
       if (!editor2) return;
@@ -17924,15 +17924,15 @@
       archive.style?.setProperty?.("--terminal-font-size", preferredFontSize + "px");
     }
     updateArchiveFontSize();
-    function setFontSize(value) {
-      var auto = value === "auto";
-      var size = auto ? DEFAULT_TERMINAL_FONT_SIZE : Number(value);
+    function setFontSize(value2) {
+      var auto = value2 === "auto";
+      var size = auto ? DEFAULT_TERMINAL_FONT_SIZE : Number(value2);
       if (!fontSizes.includes(size) || autoFontSize === auto && preferredFontSize === size) return false;
       autoFontSize = auto;
       preferredFontSize = size;
       updateArchiveFontSize();
       try {
-        window.localStorage.setItem(fontPreferenceKey, String(value));
+        window.localStorage.setItem(fontPreferenceKey, String(value2));
       } catch (_) {
       }
       return true;
@@ -18115,7 +18115,7 @@
 
   // src/browser-modules/terminal-view/output-stream.ts
   function startTerminalOutput(target, options) {
-    const { browser: browser7, fetch: fetch6, clientId } = options;
+    const { browser: browser6, fetch: fetch6, clientId } = options;
     let active2 = true;
     let stream;
     let pending;
@@ -18150,11 +18150,11 @@
     }
     function openStream() {
       if (!isCurrent()) return;
-      if (typeof browser7.EventSource !== "function") {
+      if (typeof browser6.EventSource !== "function") {
         void poll();
         return;
       }
-      const source = new browser7.EventSource(url("/api/session-events"));
+      const source = new browser6.EventSource(url("/api/session-events"));
       let received = false;
       stream = source;
       function fallback() {
@@ -18189,7 +18189,7 @@
         if (packet.alive === false) {
           closeStream();
           retryStreamAt = performance.now();
-          timer = browser7.setTimeout(poll, 500);
+          timer = browser6.setTimeout(poll, 500);
         }
       };
       source.onerror = fallback;
@@ -18226,7 +18226,7 @@
         failureNotice = options.showStatus(" 读取失败：" + (error instanceof Error ? error.message : String(error)));
       } finally {
         pending = void 0;
-        if (isCurrent()) timer = browser7.setTimeout(retryStream ? openStream : poll, delay);
+        if (isCurrent()) timer = browser6.setTimeout(retryStream ? openStream : poll, delay);
       }
     }
     openStream();
@@ -18234,7 +18234,7 @@
       active2 = false;
       pending?.abort();
       closeStream();
-      browser7.clearTimeout(timer);
+      browser6.clearTimeout(timer);
     };
   }
 
@@ -18370,7 +18370,7 @@
 
   // src/browser-modules/terminal-view/session-client.ts
   function createSessionClient(fetch6) {
-    function post(view, route2, fields) {
+    function post2(view, route2, fields) {
       return fetch6(route2, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -18384,10 +18384,10 @@
       });
     }
     async function send(view, data) {
-      return (await post(view, "/api/session-send", { data })).json();
+      return (await post2(view, "/api/session-send", { data })).json();
     }
     async function resize(view, options) {
-      return (await post(view, "/api/session-resize", options)).json();
+      return (await post2(view, "/api/session-resize", options)).json();
     }
     return { send, resize };
   }
@@ -18913,8 +18913,8 @@
       scheduleSerialSize(ctx);
       options.scheduleCommandNav(ctx);
     }
-    function setFontSize(value) {
-      if (!layout.setFontSize(value)) return;
+    function setFontSize(value2) {
+      if (!layout.setFontSize(value2)) return;
       resizeTerm();
       if (view) syncSerialPresentation(view);
     }
@@ -19386,12 +19386,12 @@
     return scaled % scale === 0n ? String(scaled / scale) : null;
   }
   var maskedValue = { $redacted: true };
-  function redacted(value) {
-    return !!value && typeof value === "object" && value.$redacted === true;
+  function redacted(value2) {
+    return !!value2 && typeof value2 === "object" && value2.$redacted === true;
   }
-  function settingChoice(name, value) {
-    if (name === "AUTO_CONFIGURE_SSH") return value === "true" ? "1" : value === "false" ? "0" : value;
-    return value;
+  function settingChoice(name, value2) {
+    if (name === "AUTO_CONFIGURE_SSH") return value2 === "true" ? "1" : value2 === "false" ? "0" : value2;
+    return value2;
   }
   function fieldValue(field, input, saved) {
     if (sizeFields.has(field.name)) {
@@ -19399,8 +19399,8 @@
     }
     return field.secret && !input.value && !input.clear && (input.masked || redacted(saved)) ? maskedValue : input.value;
   }
-  function documentText(value) {
-    return value ? JSON.stringify(value, null, 2) : "";
+  function documentText(value2) {
+    return value2 ? JSON.stringify(value2, null, 2) : "";
   }
   function loginDefaults(documents) {
     return documents.profiles?.login_defaults || {};
@@ -19409,9 +19409,9 @@
     const values = { console_user: "", console_password: "", ssh_user: "", ssh_password: "" };
     const masked = {};
     for (const key of Object.keys(values)) {
-      const value = entry[key];
-      if (redacted(value)) masked[key] = true;
-      else values[key] = value || "";
+      const value2 = entry[key];
+      if (redacted(value2)) masked[key] = true;
+      else values[key] = value2 || "";
     }
     return { id, os, values, masked, fixed: !!os };
   }
@@ -19474,12 +19474,12 @@
   function fill(view, config) {
     const fields = /* @__PURE__ */ new Map();
     for (const [name] of view.fields) {
-      const value = config.environment[name];
-      const originalBytes = sizeFields.has(name) && typeof value === "string" ? value : void 0;
+      const value2 = config.environment[name];
+      const originalBytes = sizeFields.has(name) && typeof value2 === "string" ? value2 : void 0;
       const formattedBytes = originalBytes === void 0 ? void 0 : displaySize(originalBytes);
       fields.set(name, {
-        value: formattedBytes ?? (typeof value === "string" ? settingChoice(name, value) : ""),
-        masked: redacted(value),
+        value: formattedBytes ?? (typeof value2 === "string" ? settingChoice(name, value2) : ""),
+        masked: redacted(value2),
         originalBytes,
         formattedBytes
       });
@@ -19500,15 +19500,15 @@
     const saved = view.snapshot.configuration;
     const result = { version: 1, environment: {}, documents: {} };
     for (const [name, field] of fieldChanges(view)) {
-      const value = fieldValue(field, view.draft.fields.get(name), saved.environment[name]);
-      if (value === null)
+      const value2 = fieldValue(field, view.draft.fields.get(name), saved.environment[name]);
+      if (value2 === null)
         throw new Error(labels3[name] + " · 请输入可换算为整数字节的容量，例如 1.5 GiB。");
-      if (value !== void 0) result.environment[name] = value;
+      if (value2 !== void 0) result.environment[name] = value2;
     }
     for (const key of documentChanges(view)) {
-      const value = view.draft.documents[key];
+      const value2 = view.draft.documents[key];
       try {
-        result.documents[key] = value.trim() ? JSON.parse(value) : {};
+        result.documents[key] = value2.trim() ? JSON.parse(value2) : {};
       } catch (_) {
         throw new Error("JSON 格式错误：" + docs[key]);
       }
@@ -19517,7 +19517,7 @@
       const defaults2 = /* @__PURE__ */ Object.create(null);
       for (const [os, entry] of loginValues(view.draft.login)) {
         const values = Object.entries(entry);
-        if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(os) || Object.prototype.hasOwnProperty.call(defaults2, os) || !values.length || values.some(([key, value]) => key.endsWith("_user") && !value)) {
+        if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(os) || Object.prototype.hasOwnProperty.call(defaults2, os) || !values.length || values.some(([key, value2]) => key.endsWith("_user") && !value2)) {
           throw new Error("请填写唯一的系统 ID，并至少填写一个登录账号。");
         }
         defaults2[os] = entry;
@@ -19875,14 +19875,14 @@
     if (field.choices) {
       const choiceLabels = name === "FLASH_K3_USB_SPEED" ? { auto: "USB 3.0 优先（默认）", usb2: "仅 USB 2.0" } : labelsByChoice;
       const toggle = ["MCP_ENABLED", "TRUST_LOOPBACK", "AUTO_CONFIGURE_SSH", "LOG_RETENTION_KEEP_MARKED"].includes(name);
-      const choices = [...new Set(field.choices.map((value) => settingChoice(name, value)))];
+      const choices = [...new Set(field.choices.map((value2) => settingChoice(name, value2)))];
       control = h31(
         "select",
         { ...common, onChange: edit, disabled: name === "AUTO_CONFIGURE_SSH" && !!deviceProbe && deviceProbe.value !== "linux" },
-        choices.map((value) => h31(
+        choices.map((value2) => h31(
           "option",
-          { key: value, value, disabled: name === "FLASH_K3_USB_SPEED" && value === "usb2" && !forceUSB },
-          /^\d+$/.test(value) && !toggle ? value : choiceLabels[value] || value
+          { key: value2, value: value2, disabled: name === "FLASH_K3_USB_SPEED" && value2 === "usb2" && !forceUSB },
+          /^\d+$/.test(value2) && !toggle ? value2 : choiceLabels[value2] || value2
         ))
       );
     } else if (name === "PROBE_COMMAND") {
@@ -20025,7 +20025,7 @@
         null,
         h31("h4", { className: "settings-os-login-heading" }, "按系统配置账号"),
         h31("p", null, "选择或填写 /etc/os-release 中的 ID。账号留空时沿用该通道的默认规则。"),
-        h31("datalist", { id: "settings-login-os-ids" }, ["debian", "bianbu", "buildroot", "ubuntu"].map((value) => h31("option", { key: value, value }))),
+        h31("datalist", { id: "settings-login-os-ids" }, ["debian", "bianbu", "buildroot", "ubuntu"].map((value2) => h31("option", { key: value2, value: value2 }))),
         h31("div", null, entries.map((row) => h31(LoginEntry, { key: row.id, view, row, onChange }))),
         h31("button", { type: "button", onClick: () => {
           const row = loginRow(++view.nextLoginId, "", {});
@@ -20121,13 +20121,13 @@
   // src/browser-modules/settings/transfer.ts
   function validateBrowser(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some((key) => key !== "language" && key !== "deviceOrder")) throw new Error("浏览器偏好格式无效");
-    const value = raw;
-    if (value.language != null && !["en", "zh-CN"].includes(value.language)) throw new Error("语言无效");
-    const order = value.deviceOrder;
+    const value2 = raw;
+    if (value2.language != null && !["en", "zh-CN"].includes(value2.language)) throw new Error("语言无效");
+    const order = value2.deviceOrder;
     if (order != null && (order.version !== 1 || !Array.isArray(order.ids) || order.ids.length > 4096 || order.ids.some((id) => typeof id !== "string" || id.length > 2048 || !/^(board|port|connection|key):/.test(id)))) {
       throw new Error("设备排序格式无效");
     }
-    return value;
+    return value2;
   }
   async function read(file) {
     if (!file || file.size > 16 * 1024 * 1024) throw new Error("配置包须小于 16 MiB");
@@ -20220,8 +20220,7 @@
   }
 
   // src/browser-modules/settings/index.ts
-  var browser6 = window;
-  var global7 = browser6;
+  var global7 = window;
   var UI = global7.DeckLabUI;
   var document2 = global7.document;
   var { h: h32, render: render24, Fragment: Fragment30, createRef: createRef3 } = global7.preact;
@@ -20296,8 +20295,8 @@
       if (view !== session) return;
       view.snapshot.revision = result.revision;
       const env = view.snapshot.configuration.environment;
-      for (const [name, value] of Object.entries(config.environment)) {
-        env[name] = view.fields.get(name)?.secret && value ? maskedValue : value;
+      for (const [name, value2] of Object.entries(config.environment)) {
+        env[name] = view.fields.get(name)?.secret && value2 ? maskedValue : value2;
       }
     }
     if (pending && include) {
@@ -20513,22 +20512,23 @@
       ),
       h32("div", { className: "settings-body", inert: view.busy }, view.titles.map(([id]) => {
         const group = view.groups.find(([name]) => name === id);
+        const openTitanX = view.actions.openTitanX;
         const content = group ? h32(HostPage, {
           view,
           group,
           onChange: () => changed2(view),
           onOpenWiring: () => run(view, view.actions.openWiring),
-          onOpenTitanX: !remoteBackend && global7.DeckLabTitanX ? () => run(view, () => global7.DeckLabTitanX?.open()) : void 0
+          onOpenTitanX: !remoteBackend && openTitanX ? () => run(view, openTitanX) : void 0
         }) : id === "devices" ? h32(PreferencesPage, { view }) : id === "transfer" ? h32(TransferPage, {
           includeBrowser: view.includeBrowser,
           includePreferences: view.includePreferences,
           preferencesAvailable: !!view.devicePreferences,
-          setIncludeBrowser: (value) => {
-            view.includeBrowser = value;
+          setIncludeBrowser: (value2) => {
+            view.includeBrowser = value2;
             changed2(view);
           },
-          setIncludePreferences: (value) => {
-            view.includePreferences = value;
+          setIncludePreferences: (value2) => {
+            view.includePreferences = value2;
             draw3(view);
           },
           importPack: (file) => whileReady(view, () => importFile(view, file)),
@@ -20688,6 +20688,795 @@
   }
   var openWorkbenchSettings = (actions3) => openSettings("web", actions3);
 
+  // src/browser-modules/titanx-setup/station.ts
+  async function post(fetcher, path, values, signal) {
+    const response = await fetcher(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+      signal
+    });
+    const data = await response.json();
+    if (!response.ok || data.error) throw new Error(data.error || "工位请求失败");
+    return data;
+  }
+  function status(fetcher, signal) {
+    return post(fetcher, "/api/settings", { action: "titanx-status" }, signal);
+  }
+  function labs(fetcher, api_url, api_token, signal) {
+    return post(fetcher, "/api/settings", { action: "titanx-labs", api_url, api_token }, signal);
+  }
+  function initialize(fetcher, configuration2) {
+    return post(fetcher, "/api/settings", { action: "titanx-initialize", configuration: configuration2 });
+  }
+  function update(fetcher, revision, change) {
+    const { action, ...fields } = change;
+    return post(fetcher, "/api/settings", { ...fields, revision, action: "titanx-" + action });
+  }
+  function install2(fetcher, version) {
+    return post(fetcher, "/api/components/titanx/install", { version });
+  }
+
+  // src/browser-modules/titanx-setup/form.ts
+  function value(values, name) {
+    const selected = values.get(name);
+    return typeof selected === "string" ? selected : "";
+  }
+  function validCom(first, count) {
+    return Number.isInteger(first) && first >= 1 && first + count - 1 <= 65535;
+  }
+  function initialConfiguration(data, boards, picks, firstCom, lab) {
+    const slots = {}, projects = {};
+    boards.filter((board) => picks.has(board.serial)).forEach((board, index) => {
+      slots[index + 1] = board.serial;
+      const project = value(data, "project:" + board.serial).trim();
+      if (project) projects[index + 1] = project;
+    });
+    const configuration2 = {
+      slots,
+      projects,
+      first_com: firstCom,
+      lab_id: lab,
+      accept_dispatch: data.has("accept_dispatch")
+    };
+    for (const name of ["api_url", "api_token", "node_id", "broker", "username", "password", "project"]) {
+      const raw = value(data, name);
+      const setting = name === "api_token" || name === "password" ? raw : raw.trim();
+      if (setting) configuration2[name] = setting;
+    }
+    return configuration2;
+  }
+  function connectionChanges(values, connection2) {
+    const changes = {};
+    for (const name of ["broker", "api_url", "lab_id", "username", "project", "accept_dispatch"]) {
+      const setting = name === "accept_dispatch" ? values.has(name) : name === "lab_id" ? Number(value(values, name)) : value(values, name).trim();
+      if (setting !== (connection2[name] ?? (name === "accept_dispatch" ? false : ""))) changes[name] = setting;
+    }
+    for (const name of ["password", "api_token"]) {
+      const secret = value(values, name);
+      if (secret) changes[name] = secret;
+    }
+    if (values.has("clear_mqtt")) {
+      changes.username = "";
+      changes.password = "";
+    }
+    return changes;
+  }
+
+  // src/browser-modules/titanx-setup/view.ts
+  function availableBoards(view, station) {
+    return (station.available_boards || []).filter((candidate) => !view.board || candidate.serial === view.board.serial);
+  }
+  function componentInstalling(component) {
+    return component.state === "downloading" || component.state === "installing";
+  }
+  function createSetupView({ h: h34, Fragment: Fragment32 }, actions3) {
+    const workerStates = { active: "运行中", activating: "启动中", inactive: "未启动", failed: "启动失败" };
+    const platformStates = { online: "在线", offline: "离线" };
+    const boardStates2 = { idle: "空闲", offline: "离线", busy: "运行中", flashing: "刷机中", error: "错误" };
+    function icon5(name) {
+      return h34("svg", { className: "icon", "aria-hidden": "true" }, h34("use", { href: "/static/icons.svg#i-" + name }));
+    }
+    function field(label2, props) {
+      return h34("label", { className: "ft-field" }, label2, h34("input", props));
+    }
+    function MqttCredentials({ connection: connection2 }) {
+      const maintenance = !!connection2;
+      return h34(
+        "details",
+        { id: maintenance ? "titanx-maintain-mqtt-auth" : "titanx-mqtt-auth" },
+        h34("summary", null, "MQTT 认证（仅在消息服务器要求登录时填写）"),
+        h34("p", { className: "log-note" }, maintenance ? "沿用当前连接时无需填写。更换需要登录的消息服务器时，请填写新服务器的工位凭据。" : "允许匿名连接时留空。需要登录时，请向实验室管理员索取该工位的 MQTT 用户名和密码。"),
+        h34(
+          "div",
+          { className: "settings-grid" },
+          field("MQTT 用户名", { name: "username", autoComplete: "off", defaultValue: connection2?.username || "" }),
+          field("MQTT 密码", {
+            name: "password",
+            type: "password",
+            autoComplete: "new-password",
+            placeholder: maintenance ? "留空保留现有值" : void 0
+          })
+        ),
+        maintenance && h34("label", null, h34("input", { name: "clear_mqtt", type: "checkbox" }), " 清除已保存的 MQTT 用户名和密码")
+      );
+    }
+    function candidateLabel(candidate) {
+      return candidate.label + (candidate.label === candidate.serial ? "" : " · " + candidate.serial) + (candidate.online ? "（在线）" : "（离线）");
+    }
+    function InitializeForm({ view, status: status2 }) {
+      const count = view.picks.size, all = count > 0 && count === status2.boards.length;
+      const firstCom = Number(view.firstCom);
+      let line = 0;
+      const rows = status2.boards.map((candidate) => {
+        const chosen = view.picks.has(candidate.serial);
+        const slot2 = chosen ? ++line : 0;
+        const com = firstCom + slot2 - 1;
+        return h34(
+          "div",
+          { key: candidate.serial, className: "tx-pick-board" },
+          h34("label", null, h34("input", { type: "checkbox", checked: chosen, onChange: (event) => {
+            const picks = new Set(view.picks);
+            if (event.currentTarget.checked) picks.add(candidate.serial);
+            else picks.delete(candidate.serial);
+            actions3.updateDraft(view, { picks });
+          } }), " " + candidateLabel(candidate)),
+          h34("span", null, chosen ? validCom(firstCom, slot2) ? "槽位 " + slot2 + " · COM " + com : "请调整起始 COM" : ""),
+          field("", {
+            name: "project:" + candidate.serial,
+            defaultValue: candidate.project || "",
+            disabled: !chosen,
+            placeholder: "沿用默认项目",
+            maxLength: 80,
+            "aria-label": candidate.serial + " 的项目类型"
+          })
+        );
+      });
+      return h34(
+        "form",
+        { id: "titanx-form", inert: view.saving, onSubmit: (event) => {
+          actions3.initialize(view, status2, event);
+        } },
+        h34(
+          "section",
+          { className: "tx-section" },
+          h34("h3", null, "目标实验室"),
+          h34(
+            "div",
+            { className: "settings-grid" },
+            field("TitanX 平台地址", {
+              name: "api_url",
+              type: "url",
+              placeholder: "https://titanx.example.test",
+              required: true,
+              onInput: () => actions3.resetLabs(view)
+            }),
+            field("平台访问令牌", {
+              name: "api_token",
+              type: "password",
+              autoComplete: "new-password",
+              required: true,
+              onInput: () => actions3.resetLabs(view)
+            })
+          ),
+          h34(
+            "div",
+            { className: "tx-labs" },
+            h34(
+              "label",
+              { className: "ft-field" },
+              "实验室",
+              h34(
+                "select",
+                { name: "lab_id", required: true, value: view.pickedLab, onChange: (event) => {
+                  actions3.updateDraft(view, { pickedLab: event.currentTarget.value });
+                } },
+                h34("option", { value: "" }, view.labs ? "选择实验室" : "请先读取实验室"),
+                view.labs?.map((lab) => h34("option", { key: lab.id, value: String(lab.id) }, lab.name))
+              )
+            ),
+            h34("button", { type: "button", id: "titanx-labs", disabled: view.listingLabs, onClick: (event) => {
+              actions3.listLabs(view, event);
+            } }, "读取实验室")
+          )
+        ),
+        h34(
+          "section",
+          { className: "tx-section" },
+          h34("h3", null, "工位连接"),
+          h34(
+            "div",
+            { className: "settings-grid" },
+            field("TitanX 节点 ID（可沿用已有节点）", { name: "node_id", maxLength: 80, required: true, defaultValue: status2.node_id }),
+            field("MQTT 地址", { name: "broker", placeholder: "ssl://mqtt.example.test:8883", required: true })
+          ),
+          h34(MqttCredentials, { connection: void 0 })
+        ),
+        h34(
+          "section",
+          { className: "tx-section" },
+          h34("h3", null, "登记板卡"),
+          h34(
+            "div",
+            { className: "settings-grid" },
+            field("默认项目类型", { name: "project", placeholder: "如 K1", maxLength: 80, required: true }),
+            field("起始 COM（服务器 100）", {
+              name: "first_com",
+              type: "number",
+              min: 1,
+              max: 65535,
+              required: true,
+              value: view.firstCom,
+              onInput: (event) => {
+                actions3.updateDraft(view, { firstCom: event.currentTarget.value });
+              }
+            })
+          ),
+          h34(
+            "label",
+            { className: "tx-select-all" },
+            h34("input", { type: "checkbox", id: "titanx-all", checked: all, ref: (node) => {
+              if (node) node.indeterminate = count > 0 && !all;
+            }, onChange: (event) => {
+              actions3.updateDraft(view, { picks: new Set(event.currentTarget.checked ? status2.boards.map((item) => item.serial) : []) });
+            } }),
+            " 全选已确认板卡"
+          ),
+          h34("div", { id: "titanx-boards" }, rows),
+          h34("p", { className: "log-note" }, "所有勾选的板卡登记到同一实验室。离线板保留槽位，待上线并核对身份后建档。"),
+          h34("label", null, h34("input", { name: "accept_dispatch", type: "checkbox" }), " 允许 TitanX 自动调度新登记的板卡")
+        ),
+        h34("div", { className: "tx-submit" }, h34("button", {
+          type: "submit",
+          className: "pri",
+          id: "titanx-submit",
+          disabled: !count || !view.pickedLab || !validCom(firstCom, count)
+        }, "初始化并登记"))
+      );
+    }
+    function Registration2({ view, station, slot: slot2, serial }) {
+      const label2 = view.board?.label || view.board?.key || serial;
+      const registered = station.registered?.includes(serial);
+      const pending = station.enrollment?.slot === slot2 ? station.enrollment.state : null;
+      const text = registered ? "已登记" : pending === "permission-denied" ? "登记权限不足" : pending === "awaiting-readback" ? "登记结果待确认" : !station.registered || station.platform_error ? "待回查" : station.reported_slots?.includes(slot2) ? "已上报，待建档" : station.reported_slots ? "等待 TitanX 上报" : "待登记";
+      const paused = (station.paused_slots || []).includes(slot2), applied = station.applied_slots?.[slot2] === serial;
+      const remote = station.board_states?.[serial] || "";
+      const activity = paused ? applied ? "正在暂停" : "已暂停" : applied ? boardStates2[remote] || remote : "等待执行器应用";
+      return h34(
+        "li",
+        null,
+        h34(
+          "div",
+          { className: "tx-identity" },
+          h34("strong", { "data-i18n-ignore": "" }, label2),
+          label2 !== serial && h34("small", { "data-i18n-ignore": "" }, serial)
+        ),
+        h34("span", { className: "tx-mapping" }, "槽位 " + slot2 + " · COM " + (station.first_com + Number(slot2) - 1)),
+        h34(
+          "div",
+          { className: "tx-states" },
+          h34("span", { "data-state": registered ? "active" : "pending" }, text),
+          station.revision && activity && h34("small", null, activity)
+        ),
+        station.revision && h34("button", { type: "button", onClick: () => {
+          actions3.setParticipation(view, station, slot2, serial, paused);
+        } }, paused ? "恢复接入" : "暂停接入")
+      );
+    }
+    function AddBoard({ view, station }) {
+      const choices = availableBoards(view, station);
+      const next = station.next_slot || 0, minimum = station.first_com + next - 1;
+      const selected = choices.find((item) => item.serial === view.addSerial);
+      const com = Number(view.addCom), slot2 = com - station.first_com + 1;
+      const valid = !!selected && !!next && slot2 >= next && validCom(com, 1);
+      const hidden = view.loading || !choices.length || !next;
+      return h34(
+        "details",
+        {
+          id: "titanx-add-panel",
+          className: "tx-section",
+          hidden,
+          ref: (node) => {
+            if (node && view.board && !hidden && view.openedAddFor !== view.formId) {
+              view.openedAddFor = view.formId;
+              node.open = true;
+            }
+          }
+        },
+        h34("summary", null, "添加板卡"),
+        h34(
+          "form",
+          { key: view.formId, id: "titanx-add-form", hidden, onSubmit: (event) => {
+            event.preventDefault();
+            if (!valid || hidden) return;
+            const project = value(new FormData(event.currentTarget), "project").trim();
+            actions3.apply(view, station, {
+              action: "add-board",
+              node_id: station.node_id,
+              lab_id: station.lab_id,
+              serial: selected.serial,
+              project,
+              slot: slot2,
+              com
+            }, "板卡配置已保存。执行器重新连接后自动登记，离线板将在上线后登记。");
+          } },
+          h34(
+            "div",
+            { className: "settings-grid" },
+            h34(
+              "label",
+              { className: "ft-field" },
+              "板卡",
+              h34("select", { id: "titanx-add-serial", required: true, value: view.addSerial, onChange: (event) => {
+                actions3.updateDraft(view, { addSerial: event.currentTarget.value });
+              } }, h34("option", { value: "" }, "选择要接入的板卡"), choices.map((item) => h34("option", { key: item.serial, value: item.serial }, candidateLabel(item))))
+            ),
+            h34(
+              "label",
+              { className: "ft-field" },
+              "项目类型",
+              h34("input", {
+                key: view.addSerial,
+                name: "project",
+                id: "titanx-add-project",
+                maxLength: 80,
+                required: true,
+                defaultValue: selected ? selected.project || station.default_project || "" : ""
+              })
+            )
+          ),
+          h34(
+            "details",
+            null,
+            h34("summary", null, "自定义 COM"),
+            field("服务器 100 的 COM", {
+              id: "titanx-add-com",
+              type: "number",
+              min: minimum,
+              max: 65535,
+              required: true,
+              value: view.addCom,
+              onInput: (event) => {
+                actions3.updateDraft(view, { addCom: event.currentTarget.value });
+              }
+            })
+          ),
+          h34("p", { id: "titanx-add-preview" }, valid ? "槽位 " + slot2 + " · COM " + com + " · 服务器 100" : ""),
+          h34("p", { className: "log-note" }, "添加时会重新连接工位执行器。请在工位空闲时操作。"),
+          h34("button", { className: "pri", type: "submit", id: "titanx-add-submit", disabled: !valid }, "接入当前实验室")
+        )
+      );
+    }
+    function Maintenance({ view, station }) {
+      const connection2 = station.connection || {};
+      return h34(
+        "section",
+        { className: "tx-section", id: "titanx-maintenance", hidden: view.tab !== "connection" },
+        h34("h3", null, "连接设置"),
+        h34(
+          "form",
+          { key: view.formId, id: "titanx-connection", onSubmit: (event) => actions3.changeConnection(view, station, event) },
+          h34(
+            "div",
+            { className: "settings-grid" },
+            field("平台 HTTPS 地址", { name: "api_url", type: "url", required: true, readOnly: !!connection2.api_url, defaultValue: connection2.api_url || "" }),
+            field("实验室编号", {
+              name: "lab_id",
+              type: "number",
+              min: 1,
+              required: true,
+              readOnly: !!connection2.lab_id,
+              defaultValue: connection2.lab_id || ""
+            }),
+            field("平台访问令牌", { name: "api_token", type: "password", autoComplete: "new-password", placeholder: "留空保留现有值" }),
+            field("MQTT 地址", { name: "broker", required: true, defaultValue: connection2.broker || "" }),
+            field("默认项目类型", { name: "project", maxLength: 80, required: true, defaultValue: connection2.project || "" })
+          ),
+          h34(MqttCredentials, { connection: connection2 }),
+          h34(
+            "label",
+            null,
+            h34("input", { name: "accept_dispatch", type: "checkbox", defaultChecked: !!connection2.accept_dispatch }),
+            " 允许 TitanX 自动调度新登记的板卡"
+          ),
+          h34(
+            "div",
+            { className: "board-tests-actions" },
+            h34("button", { type: "submit", className: "pri" }, "保存连接配置"),
+            h34("button", { type: "button", id: "titanx-retry", onClick: () => {
+              actions3.apply(view, station, { action: "maintain", operation: "retry" }, "已请求重新连接并核对登记。");
+            } }, "重新连接并核对登记")
+          )
+        )
+      );
+    }
+    function Readback({ view, station }) {
+      const slots = Object.entries(station.slots);
+      const visible = view.board ? slots.filter(([, serial]) => serial === view.board?.serial) : slots;
+      const scoped = view.board ? "当前板卡 · " + (view.board.label || view.board.key || view.board.serial || "") + (visible.length ? "" : " · 尚未分配 TitanX 槽位和 COM") : "本工位已配置板卡数 · " + slots.length;
+      const worker = station.worker_state || "", platform = (station.platform_state || "").toLowerCase();
+      function showTab(tab) {
+        actions3.updateDraft(view, { tab });
+      }
+      return h34(
+        "section",
+        { id: "titanx-readback", inert: view.saving },
+        h34(
+          "div",
+          { className: "is-tabs tx-tabs", role: "group", "aria-label": "TitanX 工位设置" },
+          h34("button", {
+            type: "button",
+            id: "titanx-boards-tab",
+            "aria-pressed": view.tab === "boards",
+            "aria-controls": "titanx-board-panel",
+            onClick: () => showTab("boards")
+          }, "板卡接入"),
+          h34("button", {
+            type: "button",
+            id: "titanx-connection-tab",
+            "aria-pressed": view.tab === "connection",
+            "aria-controls": "titanx-maintenance",
+            onClick: () => showTab("connection")
+          }, "连接设置")
+        ),
+        h34(
+          "div",
+          { id: "titanx-board-panel", hidden: view.tab !== "boards" },
+          h34(
+            "section",
+            { className: "tx-section" },
+            h34(
+              "div",
+              { className: "tx-heading" },
+              h34("h3", null, "工位概况"),
+              h34("button", { id: "titanx-refresh", type: "button", onClick: () => {
+                actions3.refresh(view);
+              } }, icon5("refresh"), "刷新状态")
+            ),
+            h34(
+              "dl",
+              { id: "titanx-summary", className: "tx-facts" },
+              h34("div", null, h34("dt", null, "实验室"), h34(
+                "dd",
+                { id: "titanx-lab-name", "data-i18n-ignore": "" },
+                station.lab_name || (station.lab_id ? "实验室 " + station.lab_id : "—")
+              )),
+              h34("div", null, h34("dt", null, "节点 ID"), h34("dd", { id: "titanx-node-name", className: "mono", "data-i18n-ignore": "" }, station.node_id)),
+              h34("div", null, h34("dt", null, "本机执行器"), h34(
+                "dd",
+                { id: "titanx-worker-state", "data-state": worker },
+                workerStates[worker] || "状态未知"
+              )),
+              h34("div", null, h34("dt", null, "TitanX 节点"), h34(
+                "dd",
+                { id: "titanx-platform-state", "data-state": platform },
+                platformStates[platform] || station.platform_state || "待回查"
+              ))
+            )
+          ),
+          h34(
+            "section",
+            { className: "tx-section" },
+            h34("div", { className: "tx-heading" }, h34("h3", null, "已配置板卡"), h34("span", { id: "titanx-scope" }, scoped)),
+            h34(
+              "ul",
+              { id: "titanx-registered", className: "tx-board-list" },
+              visible.map(([slot2, serial]) => h34(Registration2, { key: slot2, view, station, slot: slot2, serial }))
+            )
+          ),
+          h34(AddBoard, { view, station })
+        ),
+        h34(Maintenance, { view, station })
+      );
+    }
+    function SetupDialog({ view }) {
+      const status2 = view.status;
+      const component = status2 && "component" in status2 ? status2.component : null;
+      const station = status2 && "configured" in status2 ? status2 : null;
+      return h34(
+        Fragment32,
+        null,
+        h34(
+          "header",
+          { className: "board-tests-head" },
+          h34("h2", { id: "titanx-title" }, icon5("plug-connected"), "TitanX 工位接入"),
+          h34("button", {
+            type: "button",
+            id: "titanx-close",
+            className: "icon-button",
+            "aria-label": "关闭",
+            title: "关闭",
+            onClick: () => {
+              actions3.close(view);
+            }
+          }, icon5("close"))
+        ),
+        h34(
+          "div",
+          { className: "board-tests-body" },
+          station?.configured === false ? h34(InitializeForm, { view, status: station }) : h34("form", { id: "titanx-form", hidden: true }),
+          station?.configured ? h34(Readback, { view, station }) : h34("section", { id: "titanx-readback", hidden: true })
+        ),
+        h34(
+          "footer",
+          { className: "tx-feedback" },
+          h34("p", { role: "status", id: "titanx-message", className: "settings-status", "data-error": String(view.error) }, view.message),
+          h34("button", {
+            type: "button",
+            id: "titanx-component-install",
+            className: "pri",
+            hidden: !component?.local_install || componentInstalling(component) || view.loading,
+            disabled: view.installing,
+            onClick: () => {
+              if (component) actions3.install(view, component);
+            }
+          }, "安装 TitanX 组件"),
+          h34("button", {
+            type: "button",
+            id: "titanx-reload",
+            hidden: !view.reload,
+            onClick: () => {
+              actions3.refresh(view);
+            }
+          }, "重新读取工位")
+        )
+      );
+    }
+    return SetupDialog;
+  }
+
+  // src/browser-modules/titanx-setup/controller.ts
+  function mountTitanXSetup(dialog, browser6) {
+    const { fetch: clientFetch } = browser6.DeckLabUI;
+    const { h: h34, render: render26 } = browser6.preact;
+    if (dialog.firstChild) dialog.textContent = "";
+    let current = null;
+    let statusRequest;
+    let labRequest;
+    function live(view) {
+      return current === view && dialog.open;
+    }
+    function show(view, text, error = false) {
+      view.message = text;
+      view.error = error;
+      paint(view);
+    }
+    function errorText4(error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    function display(view, status2) {
+      view.status = status2;
+      view.formId++;
+      if ("component" in status2) {
+        const component = status2.component;
+        if (componentInstalling(component)) {
+          view.poll = browser6.setTimeout(() => {
+            if (live(view)) void load3(view);
+          }, 3e3);
+          show(view, "正在下载安装 TitanX 组件…");
+        } else if (component.state === "failed") {
+          show(view, component.error || "TitanX 组件安装失败，请重试。", true);
+        } else {
+          show(view, component.local_install ? "安装同版本的 TitanX 组件后即可接入。" : "请在控制机本机打开 DeckLab 安装 TitanX 组件。");
+        }
+        return;
+      }
+      if (!status2.configured) {
+        view.picks = new Set(status2.boards.filter((item) => !view.board || item.serial === view.board.serial).map((item) => item.serial));
+        show(view, status2.boards.length ? "" : "请先接入板卡并在 DeckLab 确认硬件身份。");
+        return;
+      }
+      const choices = availableBoards(view, status2);
+      view.addSerial = view.board || choices.length === 1 ? choices[0]?.serial || "" : "";
+      view.addCom = status2.next_slot ? String(status2.first_com + status2.next_slot - 1) : "";
+      const target = status2.enrollment?.slot ? "槽位 " + status2.enrollment.slot : "工位";
+      const messages = {
+        "permission-denied": target + "登记被 TitanX 拒绝。更新有登记权限的平台凭证后，可在连接设置中重试。",
+        "awaiting-readback": target + "有一笔登记待确认，执行器会继续回查原档案。",
+        "different-target": "待确认的登记和当前工位配置不符，请核对原实验室、槽位和 COM。",
+        "unreadable": "无法读取本机的待确认登记，请检查工位服务。"
+      };
+      const notice = status2.platform_error || messages[status2.enrollment?.state || ""] || "";
+      show(view, notice, !!notice);
+    }
+    async function load3(view) {
+      browser6.clearTimeout(view.poll);
+      statusRequest?.abort();
+      labRequest?.abort();
+      view.listingLabs = false;
+      const request = statusRequest = new AbortController();
+      const id = ++view.loadId;
+      view.loading = true;
+      view.reload = false;
+      show(view, "正在读取工位…");
+      try {
+        const status2 = await status(clientFetch, request.signal);
+        if (!live(view) || id !== view.loadId) return false;
+        view.loading = false;
+        display(view, status2);
+      } catch (error) {
+        if (!live(view) || id !== view.loadId) return false;
+        view.loading = false;
+        view.reload = true;
+        show(view, errorText4(error), true);
+      } finally {
+        if (statusRequest === request) statusRequest = void 0;
+      }
+      return true;
+    }
+    async function install3(view, component) {
+      if (!live(view) || !component.local_install || componentInstalling(component) || view.loading || view.installing) return;
+      const id = view.loadId;
+      view.installing = true;
+      paint(view);
+      try {
+        await install2(browser6.fetch.bind(browser6), component.version);
+        if (live(view) && id === view.loadId) await load3(view);
+      } catch (error) {
+        if (live(view) && id === view.loadId) show(view, errorText4(error), true);
+      } finally {
+        view.installing = false;
+        paint(view);
+      }
+    }
+    function resetLabs(view) {
+      labRequest?.abort();
+      labRequest = void 0;
+      view.listingLabs = false;
+      view.labs = null;
+      view.pickedLab = "";
+      paint(view);
+    }
+    async function listLabs(view, event) {
+      const form = event.currentTarget.form;
+      if (!form || !live(view) || view.listingLabs) return;
+      const data = new FormData(form);
+      const request = labRequest = new AbortController(), generation2 = view.loadId;
+      const valid = () => live(view) && generation2 === view.loadId && labRequest === request && !request.signal.aborted;
+      view.listingLabs = true;
+      show(view, "正在读取实验室…");
+      try {
+        const { labs: labs2 } = await labs(clientFetch, value(data, "api_url").trim(), value(data, "api_token"), request.signal);
+        if (!valid()) return;
+        view.labs = labs2;
+        view.pickedLab = labs2.length === 1 ? String(labs2[0].id) : "";
+        show(view, labs2.length ? "" : "该账号没有可访问的实验室。");
+      } catch (error) {
+        if (valid()) show(view, errorText4(error), true);
+      } finally {
+        if (valid()) {
+          view.listingLabs = false;
+          paint(view);
+        }
+        if (labRequest === request) labRequest = void 0;
+      }
+    }
+    async function initialize2(view, initial, event) {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      const firstCom = Number(value(data, "first_com")), lab = Number(value(data, "lab_id"));
+      if (!live(view) || view.status !== initial || view.saving || !view.picks.size || !lab || !validCom(firstCom, view.picks.size)) return;
+      const configuration2 = initialConfiguration(data, initial.boards, view.picks, firstCom, lab);
+      const generation2 = view.loadId;
+      view.saving = true;
+      show(view, "正在初始化工位…");
+      try {
+        const status2 = await initialize(clientFetch, configuration2);
+        if (live(view) && generation2 === view.loadId) {
+          display(view, status2);
+          show(view, "已保存。执行器启动后会逐板登记，可刷新查看结果。");
+        }
+      } catch (error) {
+        if (live(view) && generation2 === view.loadId) show(view, errorText4(error), true);
+      } finally {
+        view.saving = false;
+        paint(view);
+      }
+    }
+    async function apply(view, station, change, success) {
+      if (!live(view) || view.status !== station || view.saving) return;
+      const generation2 = view.loadId;
+      view.saving = true;
+      show(view, "正在核对工位并应用配置…");
+      try {
+        await update(clientFetch, station.revision, change);
+        if (live(view) && generation2 === view.loadId && await load3(view) && live(view)) {
+          show(view, [success, view.message].filter(Boolean).join(" "), view.error);
+        }
+      } catch (error) {
+        if (live(view) && generation2 === view.loadId) show(view, errorText4(error), true);
+      } finally {
+        view.saving = false;
+        paint(view);
+      }
+    }
+    function changeConnection(view, station, event) {
+      event.preventDefault();
+      const changes = connectionChanges(new FormData(event.currentTarget), station.connection || {});
+      if (!Object.keys(changes).length) {
+        show(view, "连接配置没有改动。");
+        return;
+      }
+      void apply(view, station, { action: "maintain", operation: "connection", connection: changes }, "连接配置已保存。");
+    }
+    const SetupDialog = createSetupView(browser6.preact, {
+      updateDraft(view, draft) {
+        if (!live(view) || view.saving) return;
+        Object.assign(view, draft);
+        paint(view);
+      },
+      listLabs,
+      resetLabs,
+      initialize: initialize2,
+      apply,
+      changeConnection,
+      install: install3,
+      refresh: load3,
+      openAddPanel(view, panel) {
+        if (view.board && view.openedAddFor !== view.formId) {
+          view.openedAddFor = view.formId;
+          panel.open = true;
+        }
+      },
+      setParticipation(view, station, slot2, serial, paused) {
+        if (!live(view) || view.status !== station || view.saving) return;
+        if (!paused && !browser6.confirm("暂停 " + serial + " 的 TitanX 接入？档案和测试历史将保留。")) return;
+        void apply(
+          view,
+          station,
+          { action: "maintain", operation: paused ? "resume" : "pause", slot: slot2, serial },
+          paused ? "已请求按原槽位和 COM 恢复接入。" : "已保存暂停设置，档案和历史已保留。"
+        );
+      },
+      close(view) {
+        if (!view.saving) dialog.close();
+      }
+    });
+    function paint(view) {
+      if (current === view) render26(h34(SetupDialog, { view }), dialog);
+    }
+    function open(board = null) {
+      if (dialog.open) return;
+      if (current) browser6.clearTimeout(current.poll);
+      const view = {
+        board,
+        status: null,
+        tab: "boards",
+        loadId: 0,
+        formId: 0,
+        message: "",
+        error: false,
+        loading: false,
+        reload: false,
+        saving: false,
+        installing: false,
+        listingLabs: false,
+        labs: null,
+        pickedLab: "",
+        firstCom: "1",
+        picks: /* @__PURE__ */ new Set(),
+        addSerial: "",
+        addCom: ""
+      };
+      current = view;
+      paint(view);
+      dialog.showModal();
+      void load3(view);
+    }
+    dialog.addEventListener("cancel", (event) => {
+      if (current?.saving) event.preventDefault();
+    });
+    dialog.addEventListener("close", () => {
+      if (dialog.open || !current) return;
+      browser6.clearTimeout(current.poll);
+      statusRequest?.abort();
+      labRequest?.abort();
+      current = null;
+      render26(null, dialog);
+    });
+    return { open };
+  }
+
   // src/browser-modules/workbench/load-script.ts
   function loadScript(document3, path, registered) {
     if (registered()) return Promise.resolve();
@@ -20708,8 +21497,8 @@
   }
 
   // src/browser-modules/workbench/board-tests.ts
-  function createUseCaseLibraryEntry(browser7, options, notify) {
-    const station = browser7;
+  function createUseCaseLibraryEntry(browser6, options, notify) {
+    const station = browser6;
     let controller;
     let loading;
     let latestOpen = 0;
@@ -20723,7 +21512,7 @@
       };
       if (!station.DeckLabBoardTests) {
         const clear = notify("正在加载用例库…");
-        loading ?? (loading = loadScript(browser7.document, "/static/board-tests.js", () => !!station.DeckLabBoardTests).finally(() => {
+        loading ?? (loading = loadScript(browser6.document, "/static/board-tests.js", () => !!station.DeckLabBoardTests).finally(() => {
           loading = void 0;
         }));
         try {
@@ -20747,14 +21536,14 @@
   }
 
   // src/browser-modules/workbench/flashing.ts
-  function createWorkbenchFlashEntry(browser7, options, notify) {
-    const station = browser7;
+  function createWorkbenchFlashEntry(browser6, options, notify) {
+    const station = browser6;
     let controller;
     let loading;
     let latestOpen = 0;
     const hasEvidence = () => !!station.DeckLabFlashing?.includesEvidence || !!station.DeckLabFlashEvidence;
     function load3() {
-      loading ?? (loading = loadScript(browser7.document, "/static/flashing.js", () => !!station.DeckLabFlashing).then(() => loadScript(browser7.document, "/static/flash-evidence.js", hasEvidence)).finally(() => {
+      loading ?? (loading = loadScript(browser6.document, "/static/flashing.js", () => !!station.DeckLabFlashing).then(() => loadScript(browser6.document, "/static/flash-evidence.js", hasEvidence)).finally(() => {
         loading = void 0;
       }));
       return loading;
@@ -20917,9 +21706,9 @@
 
   // src/browser-modules/workbench/index.ts
   var { adbRecoverable, createCommandReceipt, create: createTaskDrawer } = taskServices;
-  (function(browser7) {
+  (function(browser6) {
     "use strict";
-    const window2 = browser7;
+    const window2 = browser6;
     const UI2 = window2.DeckLabUI;
     const { formatBytes: fmt, age: ago, copyText } = UI2;
     function $7(id) {
@@ -21276,7 +22065,7 @@
     });
     const selectedBoard = () => deviceDirectory2.find(deviceDirectory2.selected) || null;
     const sharing = mountSharing($7("agent-share-dialog"), selectedBoard);
-    const deviceAgent = browser7.document.getElementById("device-agent") ? mountDeviceAgent(browser7, selectedBoard) : void 0;
+    const deviceAgent = browser6.document.getElementById("device-agent") ? mountDeviceAgent(browser6, selectedBoard) : void 0;
     const archives = createArchives({
       byId: $7,
       formatBytes: fmt,
@@ -21426,7 +22215,10 @@
         return boardRecoveryAuthorized;
       }
     });
+    const titanxDialog = browser6.document.getElementById("titanx-setup");
+    const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser6) : void 0;
     const boardTests = createUseCaseLibraryEntry(window2, {
+      openTitanX: titanx?.open,
       replayAgent: deviceAgent,
       openCommandReceipt: function(task) {
         commandReceipt.open(task);
@@ -21698,14 +22490,18 @@
         deviceAgent?.selectionChanged();
       }
     });
-    Object.assign(browser7, { DeckLabDeviceAgent: deviceAgent });
+    Object.assign(browser6, { DeckLabDeviceAgent: deviceAgent });
     const openShortcuts = deviceDirectory.bindShortcuts($7, function(direction, position) {
       if (deviceDirectory2.jump(direction, position)) boardNavigation.focusTerminal();
     });
     mountWorkbenchToolbar({
       openImages: () => imageStore2.open(),
       openShortcuts,
-      openSettings: () => openWorkbenchSettings({ openWiring: controlSlots.open, showActivation: diagnostics2.activation })
+      openSettings: () => openWorkbenchSettings({
+        openWiring: controlSlots.open,
+        openTitanX: titanx?.open,
+        showActivation: diagnostics2.activation
+      })
     });
     pollDevices();
     setInterval(function() {

@@ -1,4 +1,7 @@
 import {mountTitanXSetup} from './controller';
 
 const dialog = document.getElementById('titanx-setup') as HTMLDialogElement | null;
-if (dialog) mountTitanXSetup(dialog, window);
+if (dialog) {
+  const setup = mountTitanXSetup(dialog, window);
+  Object.assign(window, {DeckLabTitanX:{open:() => setup.open(), openBoard:setup.open}});
+}

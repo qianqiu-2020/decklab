@@ -19,6 +19,7 @@ class TitanXAccess:
         state = self.client(token).request('/api/settings', payload={'action': 'titanx-status'})
         if isinstance(state.get('component'), dict):
             state['component']['local_install'] = False
+            state['component'].pop('error', None)
         return state
 
     def labs(self, api_url=None, api_token=None, token=None):
@@ -62,7 +63,7 @@ class TitanXAccess:
 def register_titanx_tools(server, access, Context, read_only, write, owner_call):
     @server.tool(annotations=read_only, structured_output=True)
     def get_titanx_station(ctx: Context) -> dict[str, Any]:
-        """Read the TitanX setup state shown in Web, including candidate boards before setup, or the configuration revision, enrollment, board assignments and next slot. Install the optional component from local Web if needed."""
+        """Read the TitanX setup state shown in Web. If the component is missing, observe its installation state, time and failure exit code. Otherwise inspect board candidates, configuration revision, enrollment and slots. Start component installation from local Web."""
         return owner_call(ctx, access.status)
 
     @server.tool(annotations=read_only, structured_output=True)

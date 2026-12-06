@@ -337,7 +337,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
 | `get_station_update_status` | 查看安装包版本、当前 Web 版本、升级或回滚进度、回执时间、失败退出码和可回滚版本。发布渠道离线时仍可查询。工位升级、网页回滚、桌面和 TitanX 组件安装通过工位本机网页发起 |
 | `get_desktop_component` | 查询工位是否需要安装同版桌面组件。设 `include_package=true` 可读取网页提供的下载信息和 SHA-256。安装后用 `get_station_update_status` 查回执 |
-| `get_titanx_station` / `list_titanx_labs` | 查看组件、候选板卡、登记进度、槽位和配置版本。首次接入可指定 TitanX HTTPS 地址与平台令牌查询实验室，已接入时可沿用工位凭据 |
+| `get_titanx_station` / `list_titanx_labs` | 查看组件安装状态与失败退出码、候选板卡、登记进度、槽位和配置版本。与网页读取同一份安装回执。首次接入可指定 TitanX HTTPS 地址与平台令牌查询实验室，已接入时可沿用工位凭据 |
 | `initialize_titanx_station` | 用选定的实验室、节点、槽位和起始 COM 初始化已安装 TitanX 组件的工位。沿用网页的身份和分配检查。提交后用 `get_titanx_station` 核对保存和登记状态 |
 | `add_titanx_board` / `set_titanx_board_participation` | 按已核对的槽位、COM 和板号添加、暂停或恢复板卡，沿用工位与 TitanX 的空闲检查 |
 | `configure_titanx_station` / `retry_titanx_registration` | 按当前版本更新项目类型、调度选项和连接设置，也可更新平台令牌或消息服务器密码。重试登记会先核对原记录 |

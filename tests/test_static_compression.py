@@ -152,7 +152,7 @@ class StaticCompressionTests(unittest.TestCase):
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
         initial_scripts = {'static/app.js', 'static/i18n.js', 'static/serial-progress.js',
-                           'static/tasks.js', 'static/titanx-setup.js', 'static/ui-common.js',
+                           'static/tasks.js', 'static/ui-common.js',
                            'vendor/preact/preact.umd.js'}
         lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')

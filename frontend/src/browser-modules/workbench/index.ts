@@ -18,6 +18,7 @@ import {bindUsbTopology} from '../board-links/usb-topology';
 import {terminalSessions as sessionModules} from '../terminal-sessions';
 import {terminalViewModule} from '../terminal-view';
 import {openWorkbenchSettings} from '../settings';
+import {mountTitanXSetup} from '../titanx-setup/controller';
 import {createUseCaseLibraryEntry} from './board-tests';
 import {createWorkbenchFlashEntry} from './flashing';
 import {stationAccess} from './station-access';
@@ -314,7 +315,10 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     openLogs: function () { records.open('logs'); },
     canRecover: function () { return boardRecoveryAuthorized; }
   });
+  const titanxDialog = browser.document.getElementById('titanx-setup') as HTMLDialogElement | null;
+  const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser) : undefined;
   const boardTests = createUseCaseLibraryEntry(window, {
+    openTitanX: titanx?.open,
     replayAgent: deviceAgent,
     openCommandReceipt: function (task) { commandReceipt.open(task); },
     byId:$, fetch:fetch, copyText:copyText, getView:function () {
@@ -486,7 +490,8 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   mountWorkbenchToolbar({
     openImages: () => imageStore.open(),
     openShortcuts,
-    openSettings: () => openWorkbenchSettings({openWiring: controlSlots.open, showActivation: diagnostics.activation})
+    openSettings: () => openWorkbenchSettings({openWiring: controlSlots.open, openTitanX: titanx?.open,
+      showActivation: diagnostics.activation})
   });
   pollDevices();
   setInterval(function () {

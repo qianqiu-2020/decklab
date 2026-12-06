@@ -1456,13 +1456,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if self.collector_link or not titanx_setup.available(runtime):
             if action == 'titanx-status' and self._titanx_component_pending():
                 local = self._local_package_install_available()
-                updater = getattr(self.server, 'linux_update_status', None)
-                status = updater() if local and updater is not None else {}
                 component = {'version': __version__, 'local_install': local}
-                if status.get('component') == 'titanx' and status.get('version') == __version__:
-                    component['state'] = status.get('state')
-                    if status.get('state') == 'failed':
-                        component['error'] = status.get('error')
+                receipts = self._update_receipts(include_error=local)
+                for name in ('update_install_status', 'update_install_failure'):
+                    receipt = receipts.get(name, {})
+                    if receipt.get('component') == 'titanx' and receipt.get('version') == __version__:
+                        component['state'] = receipt.get('state', 'failed')
+                        component.update({key: receipt[key] for key in ('updated', 'exit_code', 'error') if key in receipt})
+                        break
                 return self._json(200, {'component': component})
             raise SettingsError('此入口需要在单机 DeckLab 上安装含 TitanX 组件的工位包', 409)
         if action == 'titanx-labs':

@@ -21,6 +21,7 @@ export const boardTestsUI = (function (browser: Window) {
     replayAgent?: ReplayAgent;
     copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
     openCommandReceipt?(task: BoardTask): void;
+    openTitanX?(board: BoardSelection): void;
   }
   type CaseCommand = localDefinition.Command;
   type LocalCase = localDefinition.Case;
@@ -48,7 +49,7 @@ export const boardTestsUI = (function (browser: Window) {
   const global = browser as Window & {
     DeckLabBoardTests: {create: typeof create};
     DeckLabDeviceAgent?: ReplayAgent;
-    DeckLabTitanX: {openBoard(board: BoardSelection): void};
+    DeckLabTitanX?: {openBoard(board: BoardSelection): void};
   };
   const {h, render: mount, Fragment} = global.preact;
   const names: Record<string, string> = {'reboot-aging':'软件重启老化（NOR → UFS → Debian）','rtc-wake':'深度挂起与 RTC 唤醒'};
@@ -63,7 +64,8 @@ export const boardTestsUI = (function (browser: Window) {
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
-  function create({byId,fetch,getView,copyText,openCommandReceipt,replayAgent = global.DeckLabDeviceAgent}: UIOptions) {
+  function create({byId,fetch,getView,copyText,openCommandReceipt,openTitanX = global.DeckLabTitanX?.openBoard,
+                   replayAgent = global.DeckLabDeviceAgent}: UIOptions) {
     const $ = byId as Elements;
     const client = createClient(fetch);
     // Catalogue writes don't carry a terminal client ID.
@@ -73,10 +75,11 @@ export const boardTestsUI = (function (browser: Window) {
     let selected: BoardSelection;
     let source: LibrarySource = 'local';
     const teamView = () => source === 'team';
+    const setupTitanX = () => { if (teamView() && editorBoardCurrent()) openTitanX?.(selected); };
 
     function renderLibrary() {
       mount(h(CaseLibrary, {source, board:selected, select:selectSource,
-        openTitanX:() => { if (dialog.open && teamView()) global.DeckLabTitanX.openBoard(selected); },
+        openTitanX:setupTitanX,
         close:() => dialog.close()}), dialog);
     }
     renderLibrary();
@@ -177,7 +180,7 @@ export const boardTestsUI = (function (browser: Window) {
       mount(h(teamCatalogue.Detail, {
         open:!!view, data:view?.data, status:view?.status, target:selected?.label || selected?.key || selected?.serial || '',
         retry:!!view?.retry, blocked:taskSubmissionBlocked(), taskStates:states,
-        bind:() => global.DeckLabTitanX.openBoard(selected),
+        bind:setupTitanX,
         run(rounds) {
           if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
         },

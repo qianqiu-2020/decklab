@@ -787,10 +787,13 @@
       current = null;
       render(null, dialog2);
     });
-    Object.assign(browser, { DeckLabTitanX: { open: () => open(), openBoard: open } });
+    return { open };
   }
 
   // src/browser-modules/titanx-setup/index.ts
   var dialog = document.getElementById("titanx-setup");
-  if (dialog) mountTitanXSetup(dialog, window);
+  if (dialog) {
+    const setup = mountTitanXSetup(dialog, window);
+    Object.assign(window, { DeckLabTitanX: { open: () => setup.open(), openBoard: setup.open } });
+  }
 })();

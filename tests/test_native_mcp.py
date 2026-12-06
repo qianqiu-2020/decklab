@@ -1758,12 +1758,26 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.probe.assert_not_called()
 
             fixture.control.open_update_installer = mock.Mock()
+            receipt = fixture.control.update_install_status = mock.Mock(return_value={
+                'component': 'titanx', 'version': updates.__version__, 'state': 'installing', 'updated': 100,
+            })
             with mock.patch.object(setup, 'available', return_value=False), mock.patch.object(
                     fixture.control.RequestHandlerClass, '_titanx_component_pending', return_value=True):
                 local = web(action='titanx-status')[1]['component']
                 remote = success('get_titanx_station')['component']
                 self.assertTrue(local['local_install'])
+                self.assertEqual((local['state'], local['updated']), ('installing', 100))
                 self.assertEqual(remote, dict(local, local_install=False))
+                receipt.return_value.update(state='failed', updated=200, exit_code=1, error='local installer detail')
+                local = web(action='titanx-status')[1]['component']
+                remote = success('get_titanx_station')['component']
+                self.assertEqual(local.pop('error'), 'local installer detail')
+                self.assertEqual(remote, dict(local, local_install=False))
+                self.assertEqual((remote['state'], remote['exit_code'], remote['updated']), ('failed', 1, 200))
+                with mock.patch.object(fixture.control.RequestHandlerClass, '_local_package_install_available', return_value=False):
+                    self.assertEqual(web(action='titanx-status')[1]['component'], remote)
+                receipt.return_value.update(component='desktop')
+                self.assertNotIn('state', success('get_titanx_station')['component'])
                 fixture.control.open_update_installer.assert_not_called()
 
     def test_board_usage_pages_share_one_web_range_while_new_samples_arrive(self):

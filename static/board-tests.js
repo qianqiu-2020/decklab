@@ -1820,7 +1820,15 @@
       const status = "status" in cause && typeof cause.status === "number" ? cause.status : 0;
       return { message: cause.message, status, result: "result" in cause && Boolean(cause.result) };
     }
-    function create3({ byId, fetch, getView, copyText, openCommandReceipt, replayAgent = global.DeckLabDeviceAgent }) {
+    function create3({
+      byId,
+      fetch,
+      getView,
+      copyText,
+      openCommandReceipt,
+      openTitanX = global.DeckLabTitanX?.openBoard,
+      replayAgent = global.DeckLabDeviceAgent
+    }) {
       const $ = byId;
       const client = createClient(fetch);
       const catalog = createClient((url, options) => browser.fetch(url, options));
@@ -1828,14 +1836,15 @@
       let selected;
       let source = "local";
       const teamView = () => source === "team";
+      const setupTitanX = () => {
+        if (teamView() && editorBoardCurrent()) openTitanX?.(selected);
+      };
       function renderLibrary() {
         mount4(h9(CaseLibrary, {
           source,
           board: selected,
           select: selectSource,
-          openTitanX: () => {
-            if (dialog.open && teamView()) global.DeckLabTitanX.openBoard(selected);
-          },
+          openTitanX: setupTitanX,
           close: () => dialog.close()
         }), dialog);
       }
@@ -1955,7 +1964,7 @@
           retry: !!view?.retry,
           blocked: taskSubmissionBlocked(),
           taskStates: states,
-          bind: () => global.DeckLabTitanX.openBoard(selected),
+          bind: setupTitanX,
           run(rounds) {
             if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
           },

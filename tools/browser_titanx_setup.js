@@ -25,6 +25,8 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
   const platform = 'https://titanx.example.test';
   const broker = 'ssl://mqtt.example.test:8883';
 
+  assert.equal(await evaluate(`typeof window.DeckLabTitanX === 'undefined' &&
+    !performance.getEntriesByType('resource').some(entry => new URL(entry.name).pathname === '/static/titanx-setup.js')`), true);
   await evaluate(`(() => {
     const original = window.fetch;
     const fixture = window.titanxSetupFixture = {original, phase:'remote-component', requests:[], installs:[], pending:[], allowPause:false};
@@ -216,11 +218,21 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
     await click('#titanx-close');
     await click('.settings-header button:last-child');
 
-    await evaluate(`titanxSetupFixture.phase = 'configured';
-      titanxSetupFixture.station.worker_state = 'inactive'; titanxSetupFixture.station.platform_state = 'offline';`);
+    await evaluate(`titanxSetupFixture.phase = 'unconfigured'`);
     await click('#grid > .dev[data-key="demo-k3"]');
     await click('#b-board-tests');
+    await until(() => evaluate(`document.querySelector('#board-tests-dialog').open &&
+      !!document.querySelector('#board-tests-team-tab')`), 'open the on-demand case library');
     await click('#board-tests-team-tab');
+    await click('#titanx-setup-open');
+    await until(() => evaluate(`document.querySelectorAll('.tx-pick-board input[type="checkbox"]').length === 2`),
+      'show the candidate boards for first setup');
+    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.tx-pick-board input[type="checkbox"]'),
+      input => input.checked)`), [true, false]);
+    await click('#titanx-close');
+
+    await evaluate(`titanxSetupFixture.phase = 'configured';
+      titanxSetupFixture.station.worker_state = 'inactive'; titanxSetupFixture.station.platform_state = 'offline';`);
     await click('#titanx-setup-open');
     await waitText('#titanx-scope','当前板卡','the case-library route scopes the station to the current board');
     assert.equal(await evaluate(`document.querySelectorAll('${boards}').length`), 1);

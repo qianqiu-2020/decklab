@@ -231,5 +231,5 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
     current = null;
     render(null, dialog);
   });
-  Object.assign(browser, {DeckLabTitanX:{open:() => open(), openBoard:open}});
+  return {open};
 }

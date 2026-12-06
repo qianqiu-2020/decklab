@@ -1015,8 +1015,7 @@
   }
 
   // src/browser-modules/settings/index.ts
-  var browser = window;
-  var global = browser;
+  var global = window;
   var UI = global.DeckLabUI;
   var document2 = global.document;
   var { h: h4, render, Fragment: Fragment4, createRef: createRef2 } = global.preact;
@@ -1308,12 +1307,13 @@
       ),
       h4("div", { className: "settings-body", inert: view.busy }, view.titles.map(([id]) => {
         const group = view.groups.find(([name]) => name === id);
+        const openTitanX = view.actions.openTitanX;
         const content = group ? h4(HostPage, {
           view,
           group,
           onChange: () => changed(view),
           onOpenWiring: () => run(view, view.actions.openWiring),
-          onOpenTitanX: !remoteBackend && global.DeckLabTitanX ? () => run(view, () => global.DeckLabTitanX?.open()) : void 0
+          onOpenTitanX: !remoteBackend && openTitanX ? () => run(view, openTitanX) : void 0
         }) : id === "devices" ? h4(PreferencesPage, { view }) : id === "transfer" ? h4(TransferPage, {
           includeBrowser: view.includeBrowser,
           includePreferences: view.includePreferences,
@@ -1484,8 +1484,13 @@
   var openWorkbenchSettings = (actions2) => openSettings("web", actions2);
 
   // src/browser-modules/settings/browser-compat.ts
-  var browser2 = window;
-  var actions = { openWiring: () => browser2.DeckLabControlSlots?.open() };
+  var browser = window;
+  var actions = {
+    openWiring: () => browser.DeckLabControlSlots?.open(),
+    get openTitanX() {
+      return browser.DeckLabTitanX?.open;
+    }
+  };
   var open = () => openWorkbenchSettings(actions);
   var trigger = document.getElementById("b-settings");
   trigger?.addEventListener("click", async () => {

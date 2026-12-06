@@ -31,12 +31,10 @@ type Input<T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
 type UIAction = () => void | Promise<void>;
 export interface SettingsActions {
   openWiring: UIAction;
+  openTitanX?: UIAction;
   showActivation?: (target: NodeTarget) => void;
 }
-const browser: Window = window;
-const global = browser as Window & {
-  DeckLabTitanX?: {open(): Promise<void>};
-};
+const global = window;
 const UI = global.DeckLabUI, document = global.document;
 const {h, render, Fragment, createRef} = global.preact;
 let session: View | null = null;
@@ -293,10 +291,10 @@ function SettingsLayout({view}: {view: View}) {
         'aria-selected':view.page === id, tabIndex:view.page === id ? 0 : -1, onClick:() => setPage(view, id)}, title))),
     h('div', {className:'settings-body', inert:view.busy}, view.titles.map(([id]) => {
       const group = view.groups.find(([name]) => name === id);
+      const openTitanX = view.actions.openTitanX;
       const content = group ? h(HostPage, {view, group, onChange:() => changed(view),
             onOpenWiring:() => run(view, view.actions.openWiring),
-            onOpenTitanX:!remoteBackend && global.DeckLabTitanX
-              ? () => run(view, () => global.DeckLabTitanX?.open()) : undefined}) : id === 'devices' ? h(PreferencesPage, {view})
+            onOpenTitanX:!remoteBackend && openTitanX ? () => run(view, openTitanX) : undefined}) : id === 'devices' ? h(PreferencesPage, {view})
         : id === 'transfer' ? h(packFiles.TransferPage, {
           includeBrowser:view.includeBrowser, includePreferences:view.includePreferences,
           preferencesAvailable:!!view.devicePreferences,
