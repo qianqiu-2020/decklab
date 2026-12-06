@@ -766,6 +766,79 @@
     return { send, resize };
   }
 
+  // src/browser-modules/terminal-view/terminal-policy.ts
+  function install(ctx, options) {
+    var pasting = false;
+    function suppressReply() {
+      return true;
+    }
+    function guardCsi(id, queries) {
+      ctx.term.parser.registerCsiHandler(id, function(params) {
+        return suppressReply() && (!queries || typeof params[0] === "number" && queries.indexOf(params[0]) !== -1);
+      });
+    }
+    guardCsi({ final: "n" }, [5, 6]);
+    guardCsi({ prefix: "?", final: "n" }, [6]);
+    ["H", "f"].forEach(function(final) {
+      ctx.term.parser.registerCsiHandler({ final }, function(params) {
+        return !ctx.screenManaged && suppressReply() && params.length === 2 && params[0] === 32766 && params[1] === 32766;
+      });
+    });
+    ["", ">", "="].forEach(function(prefix) {
+      guardCsi({ prefix, final: "c" });
+    });
+    ["", "?"].forEach(function(prefix) {
+      guardCsi({ prefix, intermediates: "$", final: "p" });
+    });
+    guardCsi({ final: "t" }, [14, 16, 18, 20, 21]);
+    [4, 10, 11, 12].forEach(function(id) {
+      ctx.term.parser.registerOscHandler(id, function(data) {
+        return suppressReply() && data.indexOf("?") !== -1;
+      });
+    });
+    ["$", "+"].forEach(function(intermediates) {
+      ctx.term.parser.registerDcsHandler({ intermediates, final: "q" }, suppressReply);
+    });
+    ctx.term.onData(function(data) {
+      if (!options.isCurrent(ctx) || !pasting && !options.keyboardEnabled()) return;
+      options.send(data, ctx, false, pasting);
+    });
+    ctx.term.onSelectionChange(function() {
+      if (!options.isCurrent(ctx)) return;
+      var selection = ctx.term.getSelection();
+      if (!selection) {
+        ctx.lastSel = "";
+        clearTimeout(ctx.selTimer);
+        return;
+      }
+      if (selection === ctx.lastSel) return;
+      clearTimeout(ctx.selTimer);
+      ctx.selTimer = setTimeout(function() {
+        if (!options.isCurrent(ctx)) return;
+        ctx.lastSel = selection;
+        options.copyText(selection, true);
+      }, 200);
+    });
+    ctx.term.attachCustomKeyEventHandler(function(event) {
+      if (!options.isCurrent(ctx)) return false;
+      if (event.type !== "keydown") return true;
+      if (event.ctrlKey && event.code === "KeyV") return false;
+      if (event.ctrlKey && event.shiftKey && event.code === "KeyC") {
+        options.copySelection(ctx);
+        return false;
+      }
+      return true;
+    });
+    return function paste(text) {
+      pasting = true;
+      try {
+        ctx.term.paste(text);
+      } finally {
+        pasting = false;
+      }
+    };
+  }
+
   // src/browser-modules/terminal-view/index.ts
   var browser2 = window;
   var global = browser2;
@@ -960,25 +1033,27 @@
       ctx.removeScrolling = bindTerminalScrolling(host, ctx, isCurrent);
       if (sid === "serial") {
         ctx.term.parser.registerCsiHandler({ final: "t" }, function(params) {
-          if (!isCurrent(ctx) || params[0] !== 8 || params.length !== 3) return false;
+          const [request, rows, cols] = params;
+          if (!isCurrent(ctx) || request !== 8 || params.length !== 3 || typeof rows !== "number" || typeof cols !== "number") return false;
           if (ctx.screenManaged) {
-            applyManagedGeometry(ctx, { rows: params[1], cols: params[2] });
+            applyManagedGeometry(ctx, { rows, cols });
             return true;
           }
-          applySerialGeometry(ctx, { rows: params[1], cols: params[2] });
+          applySerialGeometry(ctx, { rows, cols });
           return true;
         });
         ctx.term.parser.registerCsiHandler({ prefix: ">", final: "z" }, function(params) {
-          if (!isCurrent(ctx)) return true;
+          const [rows] = params;
+          if (!isCurrent(ctx) || typeof rows !== "number") return true;
           if (ctx.screenManaged && ctx.screenGeometry) {
-            applyManagedGeometry(ctx, { rows: params[0], cols: ctx.screenGeometry.cols });
+            applyManagedGeometry(ctx, { rows, cols: ctx.screenGeometry.cols });
             return true;
           }
-          applySerialGeometry(ctx, { rows: params[0], cols: ctx.serialCols || 80 });
+          applySerialGeometry(ctx, { rows, cols: ctx.serialCols || 80 });
           return true;
         });
       }
-      ctx.paste = global.DeckLabTerminalPolicy.install(ctx, {
+      ctx.paste = install(ctx, {
         isCurrent,
         keyboardEnabled: options.keyboardEnabled,
         send,

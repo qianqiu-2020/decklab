@@ -86,6 +86,7 @@ export interface TerminalOptions {
   theme: {background: string; foreground: string; cursor: string; selectionBackground: string; selectionForeground: string};
 }
 // The bundled xterm/FitAddon stay the imperative byte, keyboard and canvas adapters.
+export interface EscapeIdentifier {prefix?: string; intermediates?: string; final: string}
 export interface Xterm {
   cols: number;
   rows: number;
@@ -93,12 +94,20 @@ export interface Xterm {
   element?: HTMLElement;
   buffer: {active: TerminalBuffer};
   modes: {mouseTrackingMode: string};
-  parser: {registerCsiHandler(command: {prefix?: string; final: string}, handle: (params: number[]) => boolean): unknown};
+  parser: {
+    registerCsiHandler(id: EscapeIdentifier, handler: (params: (number | number[])[]) => boolean): unknown;
+    registerOscHandler(id: number, handler: (data: string) => boolean): unknown;
+    registerDcsHandler(id: EscapeIdentifier, handler: () => boolean): unknown;
+  };
   _core?: {_renderService?: {dimensions: {css?: {cell?: Cell}}}; _charSizeService?: Cell};
   open(host: HTMLElement): void;
   loadAddon(fit: Fit): void;
   onScroll?(handle: () => void): unknown;
   onResize?(handle: () => void): unknown;
+  onData(handler: (data: string) => void): unknown;
+  onSelectionChange(handler: () => void): unknown;
+  attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void;
+  paste(text: string): void;
   dispose(): void;
   clear(): void;
   focus(): void;
@@ -214,11 +223,4 @@ export interface Options {
   copyText(text: string, silent?: boolean): unknown;
   copySel(ctx: View): unknown;
   updateInputOwner?(ctx: View, owner?: Owner | null): void;
-}
-export interface PolicyOptions {
-  isCurrent(ctx: View | null | undefined): ctx is View;
-  keyboardEnabled(): boolean;
-  send(text: string, ctx?: View | null, slow?: boolean, paste?: boolean): void;
-  copyText: Options['copyText'];
-  copySelection: Options['copySel'];
 }

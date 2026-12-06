@@ -14,7 +14,7 @@ const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'tasks.js'].map(name =>
+const script = ['ui-common.js', 'serial-progress.js', 'tasks.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
 

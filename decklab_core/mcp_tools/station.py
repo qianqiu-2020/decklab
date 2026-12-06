@@ -17,7 +17,7 @@ class StationAccess:
 
     def workbench_access(self, token=None):
         access = self.client(token).request('/api/access')
-        # Return only UI permissions. The Web response also carries listener addresses,
+        # Return version and UI permissions. The Web response also carries listener addresses,
         # local update receipts, and other fields that remote clients do not need.
         fields = {
             'station_settings': 'settings_enabled',
@@ -31,6 +31,7 @@ class StationAccess:
             actions['web_sharing'] = bool(access.get('open_access') or access.get('share_enabled'))
         return {
             'version': access.get('version'),
+            'package_version': access.get('package_version') or access.get('version'),
             'web_component_version': access.get('web_component_version'),
             'grant_scope': access.get('grant_scope'),
             'grant_expires': access.get('grant_expires'),
@@ -123,7 +124,7 @@ def register_station_tools(server, access, Context, read_only, write, call, owne
     """Expose station maintenance through the same HTTP routes as the Web."""
     @server.tool(annotations=read_only, structured_output=True)
     def get_workbench_access(ctx: Context) -> dict[str, Any]:
-        """Read your grant scope, expiry, and the Web workbench actions available to your credential. Use tools/list for the MCP tool catalogue and list_devices for current board access. This does not return secrets or local installer access."""
+        """Read the installed package and running Web versions, your grant scope and expiry, and Web actions available to your credential. Use tools/list for the MCP tool catalogue and list_devices for current board access. This does not return secrets or local installer access."""
         return call(ctx, access.workbench_access)
 
     @server.tool(annotations=read_only, structured_output=True)

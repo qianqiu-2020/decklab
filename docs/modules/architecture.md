@@ -130,6 +130,8 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 终端视图代码位于 `frontend/src/browser-modules/terminal-view/`。Preact 管理终端挂载和输入控件，xterm 解析终端数据。`output-stream.ts` 管理续读、断线轮询和取消，`input.ts` 管理键盘及粘贴的写入顺序，`layout.ts` 根据视口和当前终端尺寸计算显示方式。调整尺寸和写入数据共用会话客户端，提交时同时附带板卡、连接编号和会话编号。远程 MCP 的 `resize_terminal`、`send_input` 使用同一组采集接口，采集器按原连接和输入控制权处理。 [终端协调](console-transactions.md)
 
+终端视图直接导入 `terminal-view/terminal-policy.ts` 处理键盘、粘贴和 xterm 协议应答。实时终端、归档预览和启动搜索共同导入 `terminal-text/shell-highlight.ts`，从同一份原始文本计算高亮范围。网页显示颜色与命中样式，MCP 继续返回原始文本及可定位的字节位置。
+
 工作台将远程桌面、镜像商店和镜像编辑通过 TypeScript 模块接入，刷机时使用同一个镜像选择入口。远程桌面的窗口、输入、画面和连接位于 `frontend/src/browser-modules/desktop/`。`observation.ts` 管理旁观请求、画面和切换设备时的取消。主访问 MCP 的 `watch_desktop` 与网页调用同一个旁观接口。采集服务核对当前连接，从已有会话读取画面，原会话保留输入控制。 [MCP 工具](mcp.md#工具与终端行为)
 
 自动连接和首次设置进度也共用采集服务的桌面接口。网页的 `setup-progress.ts` 管理首次设置轮询和请求取消。MCP 以同一个客户端标识查询进度、截图、输入和关闭，会话归属仍由采集服务核对。 [主访问工具](mcp.md#主访问工具)
@@ -160,7 +162,7 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 设备菜单通过组件事件打开设备信息、识别、探测设置和诊断。启动日志搜索独立管理筛选、页码和取消请求，选中结果时由归档模块定位到同一次启动的原始日志。`frontend/src/` 保存 TypeScript 源码，`frontend/emit-assets.mjs` 按功能生成供网页加载的脚本。开发时直接更新源码，发布时检查生成的脚本与源码一致。 [开发和验证](../operations/demo.md)
 
-工作台通过 `workbench/station-access.ts` 查询当前工位的访问状态。最近一次成功返回的权限决定 USB 拓扑、板卡维护和桌面预览入口是否可用。远程 MCP 的 `get_workbench_access` 使用同一接口读取凭据的授权范围和网页操作权限。MCP 通过 `tools/list` 获取工具目录，通过 `get_station_update_status` 读取工位版本和安装回执。 [MCP 工具](mcp.md#工具与终端行为)
+工作台通过 `workbench/station-access.ts` 查询当前工位的访问状态。最近一次成功返回的权限决定 USB 拓扑、板卡维护和桌面预览入口是否可用。远程 MCP 的 `get_workbench_access` 使用同一接口读取安装包版本、当前 Web 版本、凭据的授权范围和网页操作权限。MCP 通过 `tools/list` 获取工具目录，通过 `get_station_update_status` 读取安装回执。 [MCP 工具](mcp.md#工具与终端行为)
 
 归档功能位于 `frontend/src/browser-modules/archives/`。入口挂载目录、别名编辑、启动搜索与原文预览。预览控制器管理分页、跳转、跟随和请求取消，Preact 组件展示日志行和操作。网页预览与远程 MCP 的 `read_log_preview` 共用工位的 `/api/log` 和 `/api/boot-log`，沿用同一日志文件、字节位置和访问范围。 [MCP 日志工具](mcp.md#工具与终端行为)
 

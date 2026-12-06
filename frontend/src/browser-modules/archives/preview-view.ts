@@ -1,3 +1,5 @@
+import {render as renderShellText} from '../terminal-text/shell-highlight';
+
 const {h, Component} = window.preact;
 
 export interface ArchiveCursor {file?: string; off?: number; before?: number; after?: number; seek?: number; tail?: number}
@@ -27,7 +29,7 @@ class ArchiveLineView extends Component<ArchiveLineProps> {
 
   private paintText(element: HTMLDivElement) {
     element.textContent = '';
-    window.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
+    renderShellText(element, this.props.line.text, this.props.query);
   }
 
   shouldComponentUpdate(next: ArchiveLineProps) {

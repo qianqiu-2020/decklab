@@ -1,4 +1,5 @@
 // Search controls render a snapshot and emit actions. The controller owns requests and drafts.
+import {render as renderShellText} from '../terminal-text/shell-highlight';
 import type {BootLog} from './model';
 
 export interface BootMatch extends BootLog {excerpt?: string; at?: string}
@@ -35,7 +36,7 @@ function BootMatches({matches, query, open}: {matches: BootMatch[]; query: strin
       h('span', {ref: (excerpt: HTMLSpanElement | null) => {
         if (excerpt) {
           excerpt.textContent = '';
-          window.DeckLabShellHighlight.render(excerpt, text, query);
+          renderShellText(excerpt, text, query);
         }
       }}));
   }));

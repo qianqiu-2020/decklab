@@ -2793,6 +2793,13 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertTrue(success('get_workbench_access')['workbench_actions']['web_sharing'])
             restricted = success('get_workbench_access', token=fixture.token)
             self.assertFalse(restricted['workbench_actions']['web_sharing'])
+            with mock.patch('decklab_core.control_server.installation_version', return_value='1.19.142'):
+                status, website = api_request(fixture.url, '/api/access', fixture.token)
+                self.assertEqual(status, 200, website)
+                access = success('get_workbench_access', token=fixture.token)
+                self.assertEqual(access['package_version'], website['package_version'])
+                self.assertEqual(access['web_component_version'], website['web_component_version'])
+                self.assertNotIn('local_origin', access)
             with mock.patch.object(fixture.control.RequestHandlerClass, 'auth_token', ''):
                 status, website = api_request(fixture.url, '/api/access', fixture.token)
                 self.assertEqual(status, 200, website)

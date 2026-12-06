@@ -1,4 +1,6 @@
 // Terminal buffer navigation, reusable commands and archived command history.
+import {terminalRanges} from '../terminal-text/shell-highlight';
+
 interface SearchMatch {row: number; col: number}
 type CommandEntry = TerminalCommandEntry;
 interface FrequentCommand {command: string; use_count?: number}
@@ -237,7 +239,7 @@ function create(options: NavigationOptions) {
     for (var row = active.viewportY; row < end; row++) {
       var line = active.getLine(row);
       if (!line?.getCell) continue;
-      var ranges = window.DeckLabShellHighlight.terminalRanges(line, ctx.term.cols);
+      var ranges = terminalRanges(line, ctx.term.cols);
       if (ranges.length) entries.push({row:row, ranges:ranges});
     }
     var signature = JSON.stringify(entries);

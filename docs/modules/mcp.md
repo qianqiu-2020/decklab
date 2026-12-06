@@ -244,7 +244,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | 工具 | 用途 |
 | --- | --- |
 | `get_capabilities` | 查询公共执行合同、去重、结果与占用能力；不代表某块板支持全部动作 |
-| `get_workbench_access` | 查看当前授权的范围和有效期，以及该凭据能否使用工位设置、USB 拓扑、全站分享等网页能力。用 `tools/list` 查看可调用工具，用 `list_devices` 查看可访问的板卡 |
+| `get_workbench_access` | 核对当前安装包版本、运行中的网页版本、授权范围和有效期，以及该凭据能否使用工位设置、USB 拓扑、全站分享等网页能力。用 `tools/list` 查看可调用工具，用 `list_devices` 查看可访问的板卡 |
 | `get_input_owner` | 只读查询公开占用、代次与恢复状态，不返回私密证明 |
 | `claim_board` / `renew_board` / `release_board` | 可选的控制机板级执行占用，证明只存在当前 MCP 进程内，不进入工具结果 |
 | `list_devices` | 获取授权范围内设备、当前连接 ID 和身份状态 |

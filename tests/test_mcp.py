@@ -49,7 +49,8 @@ class FakeAPI(BaseHTTPRequestHandler):
             return self.reply(401, {'error': 'invalid grant', 'code': 'unauthorized'})
         if path.path == '/api/access':
             return self.reply(200, {
-                'version': 'fixture', 'open_access': False, 'share_enabled': token == OWNER,
+                'version': 'fixture', 'package_version': '1.19.142', 'web_component_version': '1.19.143',
+                'open_access': False, 'share_enabled': token == OWNER,
                 'usb_topology_enabled': token == OWNER,
                 'grant_scope': {TOKEN_A: 'connection', TOKEN_B: 'device'}.get(token),
                 'local_origin': 'http://127.0.0.1:8898', 'lan_hosts': ['192.0.2.7'],
@@ -166,10 +167,11 @@ class AdapterTests(APICase):
         self.assertEqual([(path, payload) for _, path, payload in self.api.calls],
                          [('/api/capabilities', {})])
 
-    def test_workbench_access_only_returns_credential_scope_and_web_action_flags(self):
+    def test_workbench_access_returns_versions_and_permissions_without_private_addresses(self):
         result = self.adapter.station.workbench_access(token=TOKEN_A)
         self.assertEqual(result, {
-            'version': 'fixture', 'web_component_version': None, 'grant_scope': 'connection',
+            'version': 'fixture', 'package_version': '1.19.142', 'web_component_version': '1.19.143',
+            'grant_scope': 'connection',
             'grant_expires': None, 'workbench_actions': {'web_sharing': False, 'usb_topology': False},
         })
         self.assertEqual(self.api.calls, [(TOKEN_A, '/api/access', {})])

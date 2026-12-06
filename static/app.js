@@ -17,17 +17,17 @@
     "split-unavailable": "分离工位的网页更新功能尚未就绪。请确认网页和 Agent 进程都已启动，再检查更新。",
     ready: "工位支持独立网页更新，当前发布渠道暂无匹配组件。"
   };
-  function matches(receipt, install) {
-    return receipt?.version === install.version && (receipt.component || "package") === install.component;
+  function matches(receipt, install2) {
+    return receipt?.version === install2.version && (receipt.component || "package") === install2.component;
   }
-  function failedAttempt(failure3, install) {
-    if (!failure3 || !matches(failure3, install)) return false;
-    const earlier = install.earlierFailure;
-    if (!earlier || !matches(earlier, install)) return true;
+  function failedAttempt(failure3, install2) {
+    if (!failure3 || !matches(failure3, install2)) return false;
+    const earlier = install2.earlierFailure;
+    if (!earlier || !matches(earlier, install2)) return true;
     if (typeof failure3.updated === "number" && typeof earlier.updated === "number") {
       return failure3.updated > earlier.updated;
     }
-    return !install.unconfirmed || failure3.exit_code !== earlier.exit_code || failure3.error !== earlier.error;
+    return !install2.unconfirmed || failure3.exit_code !== earlier.exit_code || failure3.error !== earlier.error;
   }
   function releaseNotes(text) {
     const markdown = window.markdownit?.({ html: false, linkify: false }).disable(["link", "autolink", "image"]);
@@ -670,7 +670,7 @@
 
   // src/browser-modules/sharing/agent-controller.ts
   function createAgentGrantDialog(dialog, access, selected) {
-    const { h: h34, render: render25 } = window.preact;
+    const { h: h34, render: render26 } = window.preact;
     let view = null;
     dialog.textContent = "";
     function configText(current, endpoint2) {
@@ -700,7 +700,7 @@
       if (view !== current) return;
       const { endpoint: endpoint2, error } = connection(access(), current);
       const { scope: scope2, mode, address, notice, grants, listError, revoking, creating, issued } = current;
-      render25(h34(AgentSharing, {
+      render26(h34(AgentSharing, {
         current: { scope: scope2, mode, address, notice, grants, listError, revoking, creating, issued: !!issued },
         endpoint: endpoint2,
         error,
@@ -850,7 +850,7 @@
       view.issued = null;
       if (view.configField) view.configField.value = "";
       view = null;
-      render25(null, dialog);
+      render26(null, dialog);
     }
     function openAgent(scope2) {
       if (dialog.open || !access().agent_share_enabled) return;
@@ -900,7 +900,7 @@
     return slot2;
   }
   function createPageSharing(access, accessLoaded, selected, openAgent) {
-    const { h: h34, render: render25, Fragment: Fragment32 } = window.preact;
+    const { h: h34, render: render26, Fragment: Fragment32 } = window.preact;
     const { document: document3 } = window;
     const siteStatus = document3.getElementById("share-status");
     const deviceStatus = document3.getElementById("device-share-status");
@@ -945,12 +945,12 @@
       );
     }
     function paintPageShare() {
-      render25(h34(ShareLinkStatus, feedback.site), siteStatus);
-      render25(h34(ShareLinkStatus, feedback.device), deviceStatus);
+      render26(h34(ShareLinkStatus, feedback.site), siteStatus);
+      render26(h34(ShareLinkStatus, feedback.device), deviceStatus);
       const page = canPageShare(), busy = !!pendingPage;
       const agent = !!access().agent_share_enabled;
       const noAgent = "当前访问凭证无权生成 Agent 授权";
-      render25(
+      render26(
         h34(
           Fragment32,
           null,
@@ -977,7 +977,7 @@
         ),
         platformActions
       );
-      render25(shareButton(
+      render26(shareButton(
         "b-device-share",
         "link",
         "此设备链接（全站权限）",
@@ -988,7 +988,7 @@
           void sharePage("device");
         }
       ), deviceAction);
-      render25(shareButton(
+      render26(shareButton(
         "b-agent-share",
         "robot",
         "AI 接入",
@@ -1195,7 +1195,7 @@
 
   // src/browser-modules/device-agent/replay.ts
   function createReplay(replay, fetch6, preact) {
-    const { h: h34, render: render25, Fragment: Fragment32, createRef: createRef4 } = preact;
+    const { h: h34, render: render26, Fragment: Fragment32, createRef: createRef4 } = preact;
     const replayCanvas = createRef4();
     let playback = null;
     function openReplay(chat, turn, steps, frames, selectedEvent = null, caseRun = null) {
@@ -1244,7 +1244,7 @@
       const title = requested && toolLabel(requested.tool);
       const event = displayed?.event;
       const position = (frame) => frame + 1 + " / " + count;
-      render25(h34(
+      render26(h34(
         Fragment32,
         null,
         h34(
@@ -1552,7 +1552,7 @@
     );
   }
   function createDeviceAgentModelSettings(options) {
-    const { h: h34, render: render25 } = window.preact;
+    const { h: h34, render: render26 } = window.preact;
     const route2 = "/api/device-agent";
     const runtimeLabels = {
       ready: "Hermes 容器已就绪",
@@ -1568,7 +1568,7 @@
     let action = null, generation2 = 0, preparing;
     const message4 = (error) => error instanceof Error ? error.message : String(error);
     function paint() {
-      render25(h34(Settings, {
+      render26(h34(Settings, {
         action,
         available: runtime.available === true,
         configured: runtime.configured === true,
@@ -1598,7 +1598,7 @@
       action = null;
       runtime = {};
       draft = status = "";
-      render25(null, options.host());
+      render26(null, options.host());
     }
     function denied(error) {
       const code = options.statusOf(error);
@@ -1681,7 +1681,7 @@
     const global8 = browser7;
     const { fetch: fetch6 } = global8.DeckLabUI;
     const $7 = global8.DeckLabUI.byId;
-    const { h: h34, render: render25, Fragment: Fragment32, Component: Component3, createRef: createRef4 } = global8.preact;
+    const { h: h34, render: render26, Fragment: Fragment32, Component: Component3, createRef: createRef4 } = global8.preact;
     const pane = $7("device-agent"), entry = agentEntry();
     let form, settings, history, log;
     const composer = createRef4();
@@ -1905,8 +1905,8 @@
       const { board, chat, readonly } = composerContext();
       const name = chat?.target || liveVisual?.target || board && (board.label || board.hostname || board.key) || "设备概览";
       const heading = panelAccess !== "allowed" ? executors.web : panelMode === "directory" ? "会话" : executors[chat?.source || (liveVisual ? "visual" : "web")] || executors.web;
-      render25(h34(AgentShell, { heading, target: readonly ? name + " · 只读" : name, readOnly: readonly }), pane);
-      render25(h34(
+      render26(h34(AgentShell, { heading, target: readonly ? name + " · 只读" : name, readOnly: readonly }), pane);
+      render26(h34(
         "button",
         {
           id: "b-device-agent",
@@ -1923,7 +1923,7 @@
     function refreshComposer() {
       const { access, unavailable, disabled, note } = composerContext();
       paintShell();
-      render25(panelAccess === "allowed" ? h34(Composer, { ref: composer, access, unavailable, disabled, note }) : null, form);
+      render26(panelAccess === "allowed" ? h34(Composer, { ref: composer, access, unavailable, disabled, note }) : null, form);
     }
     function defaultPermissions({ target, desktop: desktop2, commands }) {
       return { serial: Boolean(target), commands, desktop: desktop2 ? "interact" : "none", cases: commands };
@@ -2132,7 +2132,7 @@
       ], warnings.map((warning, index) => h34("p", { key: index, className: "device-agent-warning" }, warning)));
     }
     function paintTimeline(turns) {
-      render25(h34(ChatTimeline, {
+      render26(h34(ChatTimeline, {
         key: active2,
         turns,
         source: conversation?.chat.source || "web",
@@ -2370,7 +2370,7 @@
       }
     }
     function paintDirectory(visible) {
-      render25(h34(ChatDirectory, { visible, selected: active2, onSelect: selectChat }), history);
+      render26(h34(ChatDirectory, { visible, selected: active2, onSelect: selectChat }), history);
     }
     function showHistory(show, refresh = true) {
       if (panelAccess !== "allowed") return;
@@ -2539,9 +2539,9 @@
       accessNotice = reason || "设备助手需要主访问权限。请在控制机使用本机地址访问，或为远程访问配置主访问凭证。";
       chatNotice = null;
       chatWarnings = [];
-      render25(null, history);
-      render25(null, log);
-      render25(null, form);
+      render26(null, history);
+      render26(null, log);
+      render26(null, form);
       paintShell();
       if (panelOpen) $7("device-agent-close").focus();
     }
@@ -3617,10 +3617,10 @@
     );
   }
   function mountObservation(root, options, translate10) {
-    const { h: h34, render: render25 } = window.preact;
+    const { h: h34, render: render26 } = window.preact;
     let observation = null;
     let state = { note: waiting };
-    const draw4 = () => render25(h34(PreviewFrame, { state, translate: translate10 }), root);
+    const draw4 = () => render26(h34(PreviewFrame, { state, translate: translate10 }), root);
     function matches2(target) {
       const scope2 = observation?.target;
       return !!scope2 && target?.key === scope2.key && target.serial === scope2.serial && target.connectionId === scope2.connection_id;
@@ -6243,7 +6243,7 @@
   var { createClient: createClient2 } = taskServices;
   function createControlSlots(browser7, onSaved) {
     const global8 = browser7;
-    const { h: h34, render: render25 } = global8.preact;
+    const { h: h34, render: render26 } = global8.preact;
     const api = (data) => requestWiring(global8.DeckLabUI.fetch.bind(global8.DeckLabUI), data);
     let active2 = null;
     function errorText4(error) {
@@ -6591,12 +6591,12 @@
         details: openTaskDetails ?? void 0
       };
       function draw4() {
-        render25(h34(WiringDialog, { title, state, actions: actions3, unrecognized: !!unrecognized, targetPort }), dialog);
+        render26(h34(WiringDialog, { title, state, actions: actions3, unrecognized: !!unrecognized, targetPort }), dialog);
       }
       dialog.addEventListener("close", () => {
         state.token = "";
         if (active2 === dialog) active2 = null;
-        render25(null, dialog);
+        render26(null, dialog);
         dialog.remove();
       });
       draw4();
@@ -10607,6 +10607,130 @@
   }
   var imageWorkspaces = { create: create8 };
 
+  // src/browser-modules/terminal-text/shell-highlight.ts
+  var colors = {
+    time: "#9AAFC7",
+    prompt: "#8ACCF8",
+    command: "#7BE0C3",
+    flag: "#A9C9FF",
+    string: "#FFD293",
+    variable: "#D7B3FF",
+    operator: "#F3ABDC",
+    comment: "#A0B49F",
+    error: "#FFAAA6",
+    warning: "#FFD082",
+    info: "#ACDDF2"
+  };
+  var timePrefix = /^(?:\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?=\s)|\[\s*\d+\.\d+\]|\d\d-\d\d\s+\d\d:\d\d:\d\d\.\d+(?=\s))/;
+  var promptPrefix = /^(?:[\w.-]+@[^\s]+[#$%]|[\w.-]+:[^\s]*[ \t]?[#$]|[~/.][\w./~-]*[ \t]?[#$]|\$|#|=>)(?=[ \t]|$)/;
+  var levelPrefix = /^(?:[\w.-]+(?:\[\d+\])?:\s+)?(\[?(?:EMERGENCY|CRITICAL|FATAL|ERROR|ERR|WARN(?:ING)?|NOTICE|INFO|DEBUG|TRACE)\]?)(?=[:\s]|$)/i;
+  var faultPrefix = /^(?:kernel panic|segmentation fault|unable to handle kernel paging request|permission denied|command not found)\b/i;
+  var shellWords = /'(?:[^']*)(?:'|$)|"(?:\\.|[^"\\])*(?:"|$)|\x60(?:\\.|[^\x60\\])*(?:\x60|$)|#[^\r\n]*|&&|\|\||[|;&<>]|(?:\\.|[^\s"'\x60|;&<>])+/g;
+  function tokenize(text) {
+    var source = text.slice(0, 8192), tokens = [], offset = 0, match;
+    function add(start, length, kind2) {
+      tokens.push({ start, end: start + length, kind: kind2 });
+    }
+    while (match = timePrefix.exec(source.slice(offset))) {
+      add(offset, match[0].length, "time");
+      offset += match[0].length;
+      while (source[offset] === " " || source[offset] === "	") offset++;
+    }
+    var content = source.slice(offset);
+    var prompt = promptPrefix.exec(content);
+    if (prompt) {
+      add(offset, prompt[0].length, "prompt");
+      offset += prompt[0].length;
+      var command = true;
+      for (var word of source.slice(offset).matchAll(shellWords)) {
+        var value = word[0], at = offset + word.index, kind = "";
+        if (/^[|;&<>]/.test(value)) {
+          kind = "operator";
+          if (/^[|;&]/.test(value)) command = true;
+        } else if (value.startsWith("#")) {
+          kind = "comment";
+        } else if (/^['"\x60]/.test(value)) {
+          kind = "string";
+        } else if (/^\$|^[A-Za-z_]\w*=/.test(value)) {
+          kind = "variable";
+        } else if (/^--?[\w?]/.test(value)) {
+          kind = "flag";
+        } else if (command) {
+          kind = "command";
+          command = ["sudo", "env", "command", "exec"].includes(value);
+        }
+        if (kind) add(at, value.length, kind);
+      }
+      return tokens;
+    }
+    var android = /^\d+\s+\d+\s+([VDIWEFA])\s+[^:]+:/.exec(content);
+    if (android) {
+      var priority = /[EFA]/.test(android[1]) ? "error" : android[1] === "W" ? "warning" : "info";
+      add(offset + android[0].indexOf(android[1]), 1, priority);
+    } else if (match = levelPrefix.exec(content)) {
+      var level = match[1].replace(/[\[\]]/g, "").toUpperCase();
+      add(
+        offset + match[0].lastIndexOf(match[1]),
+        match[1].length,
+        /^(?:EMERGENCY|CRITICAL|FATAL|ERR)/.test(level) ? "error" : /^WARN/.test(level) ? "warning" : "info"
+      );
+    } else if (match = faultPrefix.exec(content)) {
+      add(offset, match[0].length, "error");
+    }
+    return tokens;
+  }
+  function render12(node, text, query = "") {
+    var tokens = tokenize(text);
+    var hits = query ? Array.from(text.matchAll(new RegExp(query.replace(/[.*+?^\${}()|[\]\\]/g, "\\$&"), "giu"))) : [];
+    if (!tokens.length && !hits.length) {
+      node.textContent = text;
+      return;
+    }
+    var cursor = 0, hitIndex = 0;
+    function append(start, end, kind) {
+      while (start < end) {
+        while (hits[hitIndex] && hits[hitIndex].index + hits[hitIndex][0].length <= start) hitIndex++;
+        var hit = hits[hitIndex];
+        var selected = hit && hit.index <= start;
+        var next = hit ? Math.min(end, selected ? hit.index + hit[0].length : hit.index) : end;
+        var value = text.slice(start, next);
+        if (selected || kind) {
+          var span = document.createElement(selected ? "mark" : "span");
+          span.className = selected ? "shell-search-hit" : "shell-token shell-token-" + kind;
+          span.textContent = value;
+          node.appendChild(span);
+        } else node.appendChild(document.createTextNode(value));
+        start = next;
+      }
+    }
+    tokens.forEach(function(token) {
+      append(cursor, token.start);
+      append(token.start, token.end, token.kind);
+      cursor = token.end;
+    });
+    append(cursor, text.length);
+  }
+  function terminalRanges(line, cols) {
+    var tokens = tokenize(line.translateToString(true));
+    var ranges = [], tokenIndex = 0, offset = 0;
+    for (var column = 0; column < cols && tokenIndex < tokens.length; column++) {
+      var cell = line.getCell(column);
+      if (!cell) break;
+      var width = cell.getWidth();
+      if (!width) continue;
+      var size = cell.getChars().length || 1;
+      while (tokenIndex < tokens.length && tokens[tokenIndex].end <= offset) tokenIndex++;
+      var token = tokens[tokenIndex];
+      if (token && token.start <= offset && cell.isFgDefault() && cell.isBgDefault()) {
+        var last = ranges[ranges.length - 1];
+        if (last && last.color === colors[token.kind] && last.x + last.width === column) last.width += width;
+        else ranges.push({ x: column, width, color: colors[token.kind] });
+      }
+      offset += size;
+    }
+    return ranges;
+  }
+
   // src/browser-modules/archives/boot-search-view.ts
   function BootMatches({ matches: matches2, query, open }) {
     const { h: h34, Fragment: Fragment32 } = window.preact;
@@ -10622,7 +10746,7 @@
         h34("span", { ref: (excerpt) => {
           if (excerpt) {
             excerpt.textContent = "";
-            window.DeckLabShellHighlight.render(excerpt, text, query);
+            render12(excerpt, text, query);
           }
         } })
       );
@@ -10735,7 +10859,7 @@
 
   // src/browser-modules/archives/boot-search.ts
   function mountBootSearch(bootPanel, options) {
-    const { h: h34, render: render25 } = window.preact;
+    const { h: h34, render: render26 } = window.preact;
     const bootPageSize = 20;
     let bootSearch = null;
     const bootDraft = { since: "", until: "", page: "1" };
@@ -10834,7 +10958,7 @@
       const currentPage = search?.pageSeq;
       const query = search?.query || "";
       bootPanel.hidden = !search;
-      render25(h34(SearchPanel, {
+      render26(h34(SearchPanel, {
         draft: bootDraft,
         summary: bootSearchSummary(search),
         query,
@@ -10974,7 +11098,7 @@
     }
     paintText(element) {
       element.textContent = "";
-      window.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
+      render12(element, this.props.line.text, this.props.query);
     }
     shouldComponentUpdate(next) {
       return next.selected !== this.props.selected || next.query !== this.props.query;
@@ -11011,7 +11135,7 @@
   // src/browser-modules/archives/preview.ts
   function mountPreview(options) {
     const { byId: $7, formatBytes: fmt, fetch: fetch6, isCurrent } = options;
-    const { h: h34, render: render25, Fragment: Fragment32 } = window.preact;
+    const { h: h34, render: render26, Fragment: Fragment32 } = window.preact;
     const { showTerminalStatus: showTerminalStatus8 } = window.DeckLabUI;
     const preview = $7("d-archive"), previewContent = $7("archive-content"), positionHost = $7("archive-position");
     preview.textContent = positionHost.textContent = "";
@@ -11032,7 +11156,7 @@
     }
     function paintPreviewTools() {
       const view = lineView;
-      render25(
+      render26(
         h34(
           Fragment32,
           null,
@@ -11059,7 +11183,7 @@
         ),
         previewToolbar
       );
-      render25(h34("input", {
+      render26(h34("input", {
         id: "archive-copy-fallback",
         readOnly: true,
         hidden: !view?.shareUrl,
@@ -11074,7 +11198,7 @@
       const ratio = step / positionSteps;
       const percent2 = (ratio * 100).toLocaleString(void 0, { maximumFractionDigits: 1 }) + "%";
       positionHost.hidden = !size;
-      render25(h34(
+      render26(h34(
         Fragment32,
         null,
         h34("input", {
@@ -11105,7 +11229,7 @@
         void copyLine();
       };
       previewContent.hidden = preview.hidden = !view;
-      render25(h34(
+      render26(h34(
         Fragment32,
         null,
         h34("button", {
@@ -11472,7 +11596,7 @@
   }
 
   // src/browser-modules/archives/index.ts
-  var { h: h16, render: render12, Fragment: Fragment14 } = window.preact;
+  var { h: h16, render: render13, Fragment: Fragment14 } = window.preact;
   function ArchiveAliasEditor({ edit, pending, change, save, close }) {
     return h16(
       Fragment14,
@@ -11562,7 +11686,7 @@
     }
     function paintAlias() {
       const edit = aliasEdit;
-      render12(edit ? h16(ArchiveAliasEditor, {
+      render13(edit ? h16(ArchiveAliasEditor, {
         edit,
         pending: pendingAliases.has(aliasKey(edit)),
         change: (value) => {
@@ -11737,17 +11861,17 @@
       );
     }
     function paintCatalog(view) {
-      render12(view.days.length ? h16(Fragment14, null, view.days.map((day) => h16(CatalogDate, { key: day.date, view, day }))) : view.filtering ? "没有匹配的归档日志" : "还没有串口日志文件", catalogBox);
+      render13(view.days.length ? h16(Fragment14, null, view.days.map((day) => h16(CatalogDate, { key: day.date, view, day }))) : view.filtering ? "没有匹配的归档日志" : "还没有串口日志文件", catalogBox);
     }
     function showCatalogMessage(message4 = null) {
       catalogView = null;
-      render12(message4, catalogBox);
+      render13(message4, catalogBox);
     }
     function paintCatalogControls(ctx) {
       const scope2 = archiveState;
       const active2 = isCurrent(ctx) && matchesArchiveScope(scope2, ctx);
       captureBox.hidden = !active2 || !scope2.captures.length;
-      render12(captureBox.hidden ? null : h16(
+      render13(captureBox.hidden ? null : h16(
         "select",
         {
           "aria-label": "选择串口连接",
@@ -11760,7 +11884,7 @@
           (capture.current ? "当前连接" : "历史连接") + " · " + (capture.started || new Date(capture.last_seen * 1e3).toLocaleString()) + " · " + fmt(capture.size)
         ))
       ), captureBox);
-      render12(h16("input", {
+      render13(h16("input", {
         id: "archive-filter",
         type: "search",
         placeholder: "搜索别名、日期或文件名",
@@ -11772,7 +11896,7 @@
           renderArchive(options.getView());
         }
       }), filterBox);
-      render12(active2 ? scope2.snapshot?.location || "" : "", locationBox);
+      render13(active2 ? scope2.snapshot?.location || "" : "", locationBox);
     }
     function chooseCapture(ctx, scope2, connection2) {
       if (!isCurrent(ctx) || scope2 !== archiveState || !matchesArchiveScope(scope2, ctx) || scope2.connection === connection2 || !scope2.captures.some((capture) => capture.id === connection2)) return;
@@ -11996,7 +12120,7 @@
 
   // src/browser-modules/boot-compare/controller.ts
   function createBootComparison(host, preact, fetcher) {
-    const { h: h34, render: render25 } = preact;
+    const { h: h34, render: render26 } = preact;
     const Dialog = createDialogView(preact);
     const sides = ["left", "right"];
     const picker = (device = "") => ({ device, boot: "", options: [] });
@@ -12008,7 +12132,7 @@
     let status = ready2, comparing = false, result;
     let mounted = false;
     function paint() {
-      render25(h34(Dialog, {
+      render26(h34(Dialog, {
         devices,
         picks,
         status,
@@ -12126,7 +12250,7 @@
         host.addEventListener("close", () => {
           if (host.open) return;
           invalidateRequests();
-          render25(null, host);
+          render26(null, host);
         });
         mounted = true;
       }
@@ -12348,7 +12472,7 @@
       for (var row = active2.viewportY; row < end; row++) {
         var line = active2.getLine(row);
         if (!line?.getCell) continue;
-        var ranges = window.DeckLabShellHighlight.terminalRanges(line, ctx.term.cols);
+        var ranges = terminalRanges(line, ctx.term.cols);
         if (ranges.length) entries.push({ row, ranges });
       }
       var signature = JSON.stringify(entries);
@@ -12394,8 +12518,8 @@
       jumpToCommand(view, Math.max(0, Math.min(view.navEntries.length - 1, index)));
     }
     function paintNavigation(ctx) {
-      const { h: h34, render: render25 } = window.preact;
-      render25(h34(BufferedPanel, {
+      const { h: h34, render: render26 } = window.preact;
+      render26(h34(BufferedPanel, {
         key: ctx?.gen ?? "empty",
         view: ctx,
         onJump: (index) => {
@@ -12425,8 +12549,8 @@
       paintNavigation(ctx);
     }
     function renderFrequent(entries, onUse) {
-      const { h: h34, render: render25 } = window.preact;
-      render25(typeof entries === "string" ? entries || null : h34(FrequentCommands, { entries, onUse }), $7("d-commands"));
+      const { h: h34, render: render26 } = window.preact;
+      render26(typeof entries === "string" ? entries || null : h34(FrequentCommands, { entries, onUse }), $7("d-commands"));
     }
     function mountCommands(actions3) {
       paintNavigation(null);
@@ -12530,7 +12654,7 @@
   var navigation = { create: create9 };
 
   // src/browser-modules/terminal-navigation/records.ts
-  var { h: h17, Fragment: Fragment15, render: render13 } = window.preact;
+  var { h: h17, Fragment: Fragment15, render: render14 } = window.preact;
   var $ = window.DeckLabUI.byId;
   var historyTabs = ["logs", "sessions", "events"];
   var titles = {
@@ -12761,14 +12885,14 @@
   }
   function create10(load3, { compare, paintTools }) {
     const panel = $("d-records"), layout = $("console-layout");
-    render13(h17(Contents, null), panel);
+    render14(h17(Contents, null), panel);
     const header = $("records-title"), navigation2 = $("terminal-primary-tools");
     let selected = "logs";
     const cancelDrag = resizeControl(layout, panel);
     function paint() {
-      render13(h17(Header, { selected, open, close: closeAndFocus }), header);
+      render14(h17(Header, { selected, open, close: closeAndFocus }), header);
       for (const tab of panels) $("record-panel-" + tab).hidden = tab !== selected;
-      render13(h17(Navigation, { selected, visible: !panel.hidden, toggle, compare }), navigation2);
+      render14(h17(Navigation, { selected, visible: !panel.hidden, toggle, compare }), navigation2);
       paintTools();
     }
     function open(tab) {
@@ -12802,7 +12926,7 @@
   var records = { create: create10 };
 
   // src/browser-modules/terminal-navigation/workspace.ts
-  var { h: h18, Fragment: Fragment16, render: render14 } = window.preact;
+  var { h: h18, Fragment: Fragment16, render: render15 } = window.preact;
   var $2 = window.DeckLabUI.byId;
   var recordTools = [
     {
@@ -12990,7 +13114,7 @@
     let draft = "", status = "";
     const query = () => draft.trim();
     function paint() {
-      render14(h18(SearchControls, {
+      render15(h18(SearchControls, {
         draft,
         status,
         search,
@@ -13136,9 +13260,9 @@
     const workspace2 = $2("workspace"), detail2 = $2("detail"), tools = displayHost();
     const paneHost = controlHost("device-pane-toggle", "b-device-pane");
     for (const discover of [true, false]) {
-      render14(h18(FlashLaunchers, { discover, open: options.openFlash }), flashLaunchHost(discover));
+      render15(h18(FlashLaunchers, { discover, open: options.openFlash }), flashLaunchHost(discover));
     }
-    render14(h18("button", {
+    render15(h18("button", {
       id: "b-file-transfer",
       type: "button",
       title: "上传、下载或在开发板之间复制文件",
@@ -13157,7 +13281,7 @@
     }
     let display = { serial: false, readonly: true };
     function paintTools() {
-      render14(h18(TerminalTools, { options, display, expanded: layout.expanded, toggle: () => {
+      render15(h18(TerminalTools, { options, display, expanded: layout.expanded, toggle: () => {
         layout.expanded = !layout.expanded;
         paintLayout();
         setTimeout(options.resize, 0);
@@ -13185,7 +13309,7 @@
       document.body.classList.toggle("detail-open", layout.detailOpen);
       document.body.classList.toggle("terminal-max", layout.expanded);
       options.onInfoExpanded(layout.infoOpen);
-      render14(h18(DevicePaneButton, { collapsed: layout.paneCollapsed, toggle: togglePane }), paneHost);
+      render15(h18(DevicePaneButton, { collapsed: layout.paneCollapsed, toggle: togglePane }), paneHost);
       paintTools();
     }
     function toggleInfo() {
@@ -13207,11 +13331,11 @@
       paintLayout();
     }
     function bindDirectoryNavigation(returnToDirectory) {
-      render14(
+      render15(
         h18(ReturnToDirectory, { brand: true, activate: returnToDirectory }),
         controlHost("device-directory-home", "b-home")
       );
-      render14(
+      render15(
         h18(ReturnToDirectory, { brand: false, activate: returnToDirectory }),
         controlHost("device-directory-close", "b-close")
       );
@@ -13629,7 +13753,7 @@
     }
   };
   function renderDirectory(host, rows, emptyText, selected, dragging) {
-    const { h: h34, render: render25 } = window.preact;
+    const { h: h34, render: render26 } = window.preact;
     const focus = host.ownerDocument?.activeElement;
     const selection = window.getSelection?.();
     const anchor = selection?.anchorNode;
@@ -13638,7 +13762,7 @@
     const endOffset = selection?.focusOffset ?? 0;
     const preserveSelection = selection && !selection.isCollapsed && anchor && end && (host.contains(anchor) || host.contains(end));
     trendColor = void 0;
-    render25(rows.length ? rows.map((row) => h34(DeviceRow, {
+    render26(rows.length ? rows.map((row) => h34(DeviceRow, {
       key: row.id,
       row,
       selected: row.deviceKey === selected,
@@ -13661,7 +13785,7 @@
   }
 
   // src/browser-modules/device-directory/overview.ts
-  var { h: h19, render: render15, Fragment: Fragment17 } = window.preact;
+  var { h: h19, render: render16, Fragment: Fragment17 } = window.preact;
   function translate6(value) {
     return window.DeckLabI18n?.translate(value) ?? value;
   }
@@ -13701,7 +13825,7 @@
     };
     host.textContent = "";
     let status = { kind: "connecting" };
-    const draw4 = () => render15(h19(StationConnection, { status }), host);
+    const draw4 = () => render16(h19(StationConnection, { status }), host);
     window.addEventListener?.("decklab-language-change", draw4);
     draw4();
     return (next) => {
@@ -13772,17 +13896,17 @@
     let previous = {};
     return function update(view) {
       if (previous.online !== view.online || previous.offline !== view.offline || previous.pending !== view.pending || previous.filter !== view.filter) {
-        render15(h19(StatusCounts, { counts: view, filter: view.filter, onChange }), overview);
+        render16(h19(StatusCounts, { counts: view, filter: view.filter, onChange }), overview);
       }
       if (previous.query !== view.query || previous.filter !== view.filter || previous.sort !== view.sort) {
-        render15(h19(DeviceFilters, { query: view.query, filter: view.filter, sort: view.sort, onChange, focusSearch }), filters);
+        render16(h19(DeviceFilters, { query: view.query, filter: view.filter, sort: view.sort, onChange, focusSearch }), filters);
       }
       previous = view;
     };
   }
 
   // src/browser-modules/device-directory/usage-history.ts
-  var { h: h20, render: render16, Fragment: Fragment18 } = window.preact;
+  var { h: h20, render: render17, Fragment: Fragment18 } = window.preact;
   function translate7(value) {
     return window.DeckLabI18n?.translate(value) ?? value;
   }
@@ -14060,7 +14184,7 @@
     let selection = { offset: 0, showRecords: false };
     let fingerprint = "", pending = null;
     function draw4() {
-      render16(h20(UsageHistoryPanel, {
+      render17(h20(UsageHistoryPanel, {
         hasSerial: !!board?.serial,
         period,
         state,
@@ -14157,7 +14281,7 @@
   }
   function mountOrder(grid, directory) {
     const doc = grid.ownerDocument || global4.document;
-    const { h: h34, render: render25 } = global4.preact;
+    const { h: h34, render: render26 } = global4.preact;
     let press = null;
     let moving = "", label2 = "", deferred = false, swallowClick = false;
     let preview = null;
@@ -14170,12 +14294,12 @@
       if (!labelHost) {
         labelHost = doc.createElement("div");
         doc.body.appendChild(labelHost);
-        render25(h34("div", props, label2), labelHost);
+        render26(h34("div", props, label2), labelHost);
       }
       const node = labelHost.firstChild;
       const left = Math.max(4, Math.min(point.clientX + 12, global4.innerWidth - node.offsetWidth - 4));
       const top = Math.max(4, Math.min(point.clientY + 16, global4.innerHeight - node.offsetHeight - 4));
-      render25(h34("div", { ...props, style: { left, top } }, label2), labelHost);
+      render26(h34("div", { ...props, style: { left, top } }, label2), labelHost);
     }
     function stopEdgeScroll() {
       if (edge) global4.clearInterval(edge.timer);
@@ -14262,7 +14386,7 @@
       press = null;
       if (moving) {
         if (labelHost) {
-          render25(null, labelHost);
+          render26(null, labelHost);
           labelHost.remove();
           labelHost = null;
         }
@@ -14501,7 +14625,7 @@
 
   // src/browser-modules/device-directory/shortcuts.ts
   var global5 = window;
-  var { h: h21, Fragment: Fragment19, render: render17 } = global5.preact;
+  var { h: h21, Fragment: Fragment19, render: render18 } = global5.preact;
   var storageKey = "decklab.device-shortcuts.v1";
   var movements = ["prev", "next"];
   var modifiers = ["Ctrl", "Alt", "Shift", "Meta"];
@@ -14621,7 +14745,7 @@
       }
     };
     function draw4() {
-      render17(h21(ShortcutDialog, { ...actions3, bindings, recording, notice }), dialog);
+      render18(h21(ShortcutDialog, { ...actions3, bindings, recording, notice }), dialog);
     }
     function save(next) {
       if (conflicts(next)) {
@@ -15019,10 +15143,10 @@
     }
     function showSerialWarnings(rows) {
       if (!warningPanel) return;
-      const { h: h34, render: render25 } = window.preact;
+      const { h: h34, render: render26 } = window.preact;
       warningPanel.hidden = !rows.length;
       if (warningPanel.hidden) warningPanel.open = false;
-      render25(rows.length ? h34(SerialWarningContent, { rows }) : null, warningPanel);
+      render26(rows.length ? h34(SerialWarningContent, { rows }) : null, warningPanel);
     }
     function refreshSelection(ownerRevision) {
       let view = options.getView();
@@ -15331,7 +15455,7 @@
     );
   }
   function renderDeviceInfo(host, info = {}, links, wiring, labelRoute) {
-    const { h: h34, render: render25 } = window.preact;
+    const { h: h34, render: render26 } = window.preact;
     const linkDetails = boardLinks(links, labelRoute);
     const visible = !!(linkDetails || wiring || info.serial || info.hostname || info.ips?.length || info.raw);
     const identityConfirmed = info.identity_status === "confirmed";
@@ -15346,7 +15470,7 @@
       ["识别时间", info.ts ? new Date(info.ts * 1e3).toLocaleString("zh-CN") : ""],
       ["最近探测输出", info.raw]
     ];
-    render25(visible ? [
+    render26(visible ? [
       wiring ? h34("div", { key: wiring.id, className: "device-info-wiring" }, h34(WiringDetails, wiring)) : null,
       linkDetails,
       ...rows.filter(([, value]) => value).map(([label2, value, high]) => h34(
@@ -16057,7 +16181,7 @@
   }
 
   // src/browser-modules/terminal-sessions/activity.ts
-  var { h: h22, render: render18, Fragment: Fragment20 } = window.preact;
+  var { h: h22, render: render19, Fragment: Fragment20 } = window.preact;
   var { byId: $3, fetch: fetch2, showTerminalStatus: showTerminalStatus2 } = window.DeckLabUI;
   function errorMessage5(error) {
     return error instanceof Error ? error.message : String(error);
@@ -16183,8 +16307,8 @@
     )) : "尚无关键操作记录";
   }
   function renderActivity(page) {
-    render18(activityRows("sessions", page), $3("d-activity"));
-    render18(activityRows("events", page), $3("d-events"));
+    render19(activityRows("sessions", page), $3("d-activity"));
+    render19(activityRows("events", page), $3("d-events"));
   }
   function HistoryPanel({ panel, content, filter, page, total, pending, setFilter, move }) {
     const sessions = panel === "sessions";
@@ -16228,7 +16352,7 @@
     let selection = 0, pending = false;
     let reading;
     function draw4() {
-      for (const panel of names) render18(h22(HistoryPanel, {
+      for (const panel of names) render19(h22(HistoryPanel, {
         panel,
         content,
         filter,
@@ -16461,7 +16585,7 @@
   }
 
   // src/browser-modules/terminal-sessions/controls.ts
-  var { h: h24, render: render19, Fragment: Fragment22 } = window.preact;
+  var { h: h24, render: render20, Fragment: Fragment22 } = window.preact;
   var { byId: $4, fetch: fetch3, showTerminalStatus: showTerminalStatus4 } = window.DeckLabUI;
   function shared(kind) {
     return kind === "adb" || kind === "ssh";
@@ -16611,7 +16735,7 @@
       const sessions = options.sessions();
       const closable = sessions.filter((session2) => canClose(view, session2));
       const adbEnabled = !!(view.serial && view.connectionId);
-      render19(h24(Tabs, {
+      render20(h24(Tabs, {
         tabs: sessions.map((session2) => describeTab(view, session2)),
         closing,
         closable: closable.length,
@@ -16648,7 +16772,7 @@
       } : void 0;
       const origin = options.sessions().find((session2) => session2.sid === view.sid)?.actor;
       const returnTo = view.returnController || (view.returnController === void 0 && origin && origin !== "web" ? { actor: origin } : null);
-      render19(h24(SessionControls, {
+      render20(h24(SessionControls, {
         state: {
           mayTakeOver: !!view.canTakeover,
           mayRelease: shared(view.kind) && !!view.releaseSupported && owns(view.sessionController),
@@ -16757,7 +16881,7 @@
     createMode: () => createMode,
     owns: () => owns2
   });
-  var { h: h25, render: render20, Fragment: Fragment23 } = window.preact;
+  var { h: h25, render: render21, Fragment: Fragment23 } = window.preact;
   var translate9 = (text) => window.DeckLabI18n?.translate(text) ?? text;
   function owns2(owner) {
     return owner?.scope !== "board" && owner?.actor === "web" && owner.client_id === window.DeckLabUI.clientId;
@@ -16951,10 +17075,10 @@
       const label2 = board ? "恢复执行占用" : !owner ? "占用输入" : !own ? "接管输入" : owner.return_controller ? "交还原操作者" : "释放输入";
       const title = board ? translate9(allowed ? "板级执行占用；核实原操作已停止后才能人工恢复" : "需要主访问身份恢复执行占用；输出仍可查看") : owner ? translate9("串口输入由 " + options.controllerName(owner) + " 占用；输出仍可共享查看") : translate9("可选占用串口输入，其他人仍可查看输出");
       const readonly = shown?.readonly ?? true;
-      render20(h25(KeyboardControl, { active: keyboardEnabled, readonly, change: (value) => {
+      render21(h25(KeyboardControl, { active: keyboardEnabled, readonly, change: (value) => {
         keyboardEnabled = value;
       } }), keyboard);
-      render20(h25(InputActions, {
+      render21(h25(InputActions, {
         serial: shown?.sid === "serial",
         readonly,
         rightPaste,
@@ -17141,7 +17265,7 @@
   __export(ssh_connection_exports, {
     create: () => create15
   });
-  var { h: h26, render: render21, Fragment: Fragment24, createRef } = window.preact;
+  var { h: h26, render: render22, Fragment: Fragment24, createRef } = window.preact;
   var { byId: $6, fetch: fetch5, showTerminalStatus: showTerminalStatus6 } = window.DeckLabUI;
   function errorMessage7(error) {
     return error instanceof Error ? error.message : String(error);
@@ -17249,7 +17373,7 @@
     let prompt = null;
     function paintPrompt() {
       const state = prompt;
-      render21(h26(
+      render22(h26(
         Fragment24,
         null,
         h26(
@@ -17508,18 +17632,18 @@
   function mountClipboard(options) {
     const $7 = options.byId, doc = document;
     const terminal = $7("d-term"), status = $7("d-clipboard-status");
-    const { h: h34, render: render25, Fragment: Fragment32 } = browser4.preact;
+    const { h: h34, render: render26, Fragment: Fragment32 } = browser4.preact;
     let pending = 0, timer, editor2;
     function notice(message4) {
       clearTimeout(timer);
-      render25(message4 ? h34(Fragment32, null, message4) : null, status);
-      if (message4) timer = window.setTimeout(() => render25(null, status), 2600);
+      render26(message4 ? h34(Fragment32, null, message4) : null, status);
+      if (message4) timer = window.setTimeout(() => render26(null, status), 2600);
     }
     function dismiss() {
       if (!editor2) return;
       const host = editor2;
       editor2 = void 0;
-      render25(null, host);
+      render26(null, host);
       host.remove();
     }
     function reset() {
@@ -17573,7 +17697,7 @@
         dismiss();
         return request === pending && available(ctx);
       }
-      render25(h34("textarea", {
+      render26(h34("textarea", {
         className: "terminal-paste-field",
         placeholder: hint,
         "aria-label": hint,
@@ -17644,7 +17768,7 @@
   }
 
   // src/browser-modules/terminal-view/composer.ts
-  var { h: h27, render: render22, Fragment: Fragment25 } = window.preact;
+  var { h: h27, render: render23, Fragment: Fragment25 } = window.preact;
   function mountComposer(host, send) {
     let input = null;
     let draft = "", disabled = true, composing = false;
@@ -17688,7 +17812,7 @@
       paint();
     }
     function paint() {
-      render22(h27(
+      render23(h27(
         Fragment25,
         null,
         h27("input", {
@@ -17831,8 +17955,8 @@
       return viewport && viewport.clientHeight && cellHeight > 0 ? Math.min(proposed, Math.floor(viewport.clientHeight / cellHeight)) : proposed;
     }
     function cellDimensions(ctx) {
-      var render25 = ctx.term._core && ctx.term._core._renderService;
-      var cell = render25 && render25.dimensions.css && render25.dimensions.css.cell;
+      var render26 = ctx.term._core && ctx.term._core._renderService;
+      var cell = render26 && render26.dimensions.css && render26.dimensions.css.cell;
       var chars = ctx.term._core && ctx.term._core._charSizeService;
       if (chars && chars.width > 0 && chars.height > 0) {
         var dpr = window.devicePixelRatio || 1;
@@ -18268,6 +18392,79 @@
     return { send, resize };
   }
 
+  // src/browser-modules/terminal-view/terminal-policy.ts
+  function install(ctx, options) {
+    var pasting = false;
+    function suppressReply() {
+      return true;
+    }
+    function guardCsi(id, queries) {
+      ctx.term.parser.registerCsiHandler(id, function(params) {
+        return suppressReply() && (!queries || typeof params[0] === "number" && queries.indexOf(params[0]) !== -1);
+      });
+    }
+    guardCsi({ final: "n" }, [5, 6]);
+    guardCsi({ prefix: "?", final: "n" }, [6]);
+    ["H", "f"].forEach(function(final) {
+      ctx.term.parser.registerCsiHandler({ final }, function(params) {
+        return !ctx.screenManaged && suppressReply() && params.length === 2 && params[0] === 32766 && params[1] === 32766;
+      });
+    });
+    ["", ">", "="].forEach(function(prefix) {
+      guardCsi({ prefix, final: "c" });
+    });
+    ["", "?"].forEach(function(prefix) {
+      guardCsi({ prefix, intermediates: "$", final: "p" });
+    });
+    guardCsi({ final: "t" }, [14, 16, 18, 20, 21]);
+    [4, 10, 11, 12].forEach(function(id) {
+      ctx.term.parser.registerOscHandler(id, function(data) {
+        return suppressReply() && data.indexOf("?") !== -1;
+      });
+    });
+    ["$", "+"].forEach(function(intermediates) {
+      ctx.term.parser.registerDcsHandler({ intermediates, final: "q" }, suppressReply);
+    });
+    ctx.term.onData(function(data) {
+      if (!options.isCurrent(ctx) || !pasting && !options.keyboardEnabled()) return;
+      options.send(data, ctx, false, pasting);
+    });
+    ctx.term.onSelectionChange(function() {
+      if (!options.isCurrent(ctx)) return;
+      var selection = ctx.term.getSelection();
+      if (!selection) {
+        ctx.lastSel = "";
+        clearTimeout(ctx.selTimer);
+        return;
+      }
+      if (selection === ctx.lastSel) return;
+      clearTimeout(ctx.selTimer);
+      ctx.selTimer = setTimeout(function() {
+        if (!options.isCurrent(ctx)) return;
+        ctx.lastSel = selection;
+        options.copyText(selection, true);
+      }, 200);
+    });
+    ctx.term.attachCustomKeyEventHandler(function(event) {
+      if (!options.isCurrent(ctx)) return false;
+      if (event.type !== "keydown") return true;
+      if (event.ctrlKey && event.code === "KeyV") return false;
+      if (event.ctrlKey && event.shiftKey && event.code === "KeyC") {
+        options.copySelection(ctx);
+        return false;
+      }
+      return true;
+    });
+    return function paste(text) {
+      pasting = true;
+      try {
+        ctx.term.paste(text);
+      } finally {
+        pasting = false;
+      }
+    };
+  }
+
   // src/browser-modules/terminal-view/index.ts
   var browser5 = window;
   var global6 = browser5;
@@ -18462,25 +18659,27 @@
       ctx.removeScrolling = bindTerminalScrolling(host, ctx, isCurrent);
       if (sid === "serial") {
         ctx.term.parser.registerCsiHandler({ final: "t" }, function(params) {
-          if (!isCurrent(ctx) || params[0] !== 8 || params.length !== 3) return false;
+          const [request, rows, cols] = params;
+          if (!isCurrent(ctx) || request !== 8 || params.length !== 3 || typeof rows !== "number" || typeof cols !== "number") return false;
           if (ctx.screenManaged) {
-            applyManagedGeometry(ctx, { rows: params[1], cols: params[2] });
+            applyManagedGeometry(ctx, { rows, cols });
             return true;
           }
-          applySerialGeometry(ctx, { rows: params[1], cols: params[2] });
+          applySerialGeometry(ctx, { rows, cols });
           return true;
         });
         ctx.term.parser.registerCsiHandler({ prefix: ">", final: "z" }, function(params) {
-          if (!isCurrent(ctx)) return true;
+          const [rows] = params;
+          if (!isCurrent(ctx) || typeof rows !== "number") return true;
           if (ctx.screenManaged && ctx.screenGeometry) {
-            applyManagedGeometry(ctx, { rows: params[0], cols: ctx.screenGeometry.cols });
+            applyManagedGeometry(ctx, { rows, cols: ctx.screenGeometry.cols });
             return true;
           }
-          applySerialGeometry(ctx, { rows: params[0], cols: ctx.serialCols || 80 });
+          applySerialGeometry(ctx, { rows, cols: ctx.serialCols || 80 });
           return true;
         });
       }
-      ctx.paste = global6.DeckLabTerminalPolicy.install(ctx, {
+      ctx.paste = install(ctx, {
         isCurrent,
         keyboardEnabled: options.keyboardEnabled,
         send,
@@ -20025,7 +20224,7 @@
   var global7 = browser6;
   var UI = global7.DeckLabUI;
   var document2 = global7.document;
-  var { h: h32, render: render23, Fragment: Fragment30, createRef: createRef3 } = global7.preact;
+  var { h: h32, render: render24, Fragment: Fragment30, createRef: createRef3 } = global7.preact;
   var session = null;
   var generation = 0;
   var opening = false;
@@ -20384,7 +20583,7 @@
     );
   }
   function draw3(view) {
-    render23(h32(
+    render24(h32(
       Fragment30,
       null,
       h32(SettingsHeader, { view }),
@@ -20393,7 +20592,7 @@
     ), view.dialog);
   }
   function dispose(view) {
-    render23(null, view.dialog);
+    render24(null, view.dialog);
     view.dialog.remove();
   }
   function createView(target, api, snapshot, devicePreferences, actions3) {
@@ -20612,7 +20811,7 @@
   }
 
   // src/browser-modules/workbench/toolbar.ts
-  var { h: h33, Fragment: Fragment31, render: render24 } = window.preact;
+  var { h: h33, Fragment: Fragment31, render: render25 } = window.preact;
   var byId2 = (id) => document.getElementById(id);
   function icon4(name) {
     return h33("svg", { class: "icon", "aria-hidden": "true" }, h33("use", { href: "/static/icons.svg#i-" + name }));
@@ -20695,7 +20894,7 @@
     const language = slot("workbench-language", () => [byId2("language-select")]);
     let settingsOpening = false;
     const paintActions = () => {
-      if (launchers2) render24(h33(Launchers, { actions: actions3, settingsOpening, settings: openSettings2 }), launchers2);
+      if (launchers2) render25(h33(Launchers, { actions: actions3, settingsOpening, settings: openSettings2 }), launchers2);
     };
     async function openSettings2() {
       if (settingsOpening) return;
@@ -20709,7 +20908,7 @@
       }
     }
     const paintLanguage = () => {
-      if (language && window.DeckLabI18n) render24(h33(Language, { locale: window.DeckLabI18n.locale }), language);
+      if (language && window.DeckLabI18n) render25(h33(Language, { locale: window.DeckLabI18n.locale }), language);
     };
     window.addEventListener("decklab-language-change", paintLanguage);
     paintActions();
