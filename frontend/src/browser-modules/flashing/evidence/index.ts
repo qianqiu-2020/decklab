@@ -28,7 +28,6 @@ import {deckLabFlashWorkspace} from './workspace';
 import {deckLabFlashWriteConfirmation} from './write-confirmation';
 import {deckLabFlashWriteReview} from './write-review';
 
-/* Register the typed flash controllers together on the existing browser entry. */
 export const flashEvidence = {
   ...deckLabFlashTaskRecord,
   ...deckLabFlashStorageView,
@@ -60,4 +59,3 @@ export const flashEvidence = {
   ...deckLabFlashWorkspace,
   ...deckLabFlashWriteConfirmation,
 };
-Object.assign(window, {DeckLabFlashEvidence:flashEvidence});

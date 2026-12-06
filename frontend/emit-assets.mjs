@@ -20,7 +20,7 @@ const moduleEntries = new Map([
   ['file-transfer.js', 'file-transfer/index.ts'],
   ['image-store.js', 'image-store/index.ts'],
   ['image-workspaces.js', 'image-workspaces/index.ts'],
-  ['flash-evidence.js', 'flashing/evidence/index.ts'],
+  ['flash-evidence.js', 'flashing/evidence-compat.ts'],
   ['flashing.js', 'flashing/index.ts'],
   ['devices.js', 'device-directory/index.ts'],
   ['fleet-sharing.js', 'legacy-asset.ts'],

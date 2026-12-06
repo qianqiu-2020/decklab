@@ -1,6 +1,6 @@
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {imageWorkspaces} from '../image-workspaces';
-import type {flashEvidence} from './evidence';
+import {flashEvidence} from './evidence';
 import type {FlashImageArtifact, FlashImageVerification} from './evidence/image-inputs';
 import {scope, query, taskQuery} from './target-scope';
 
@@ -43,7 +43,7 @@ function create(options: FlashingOptions) {
   function $(id: Dialog): HTMLDialogElement;
   function $(id: string): HTMLElement;
   function $(id: string): HTMLElement { return options.byId(id); }
-  const evidenceModules = window.DeckLabFlashEvidence;
+  const evidenceModules = flashEvidence;
   const tasks = (window as Window & {DeckLabTasks?: typeof import('../tasks').taskModule}).DeckLabTasks;
   if (!tasks) throw new Error('Task client is unavailable');
   const setWorkspaceTitle = evidenceModules.mountWorkspaceFrame($, () => {
@@ -903,5 +903,5 @@ function create(options: FlashingOptions) {
     } };
 }
 
-export const flashing = {create};
+export const flashing = {create, includesEvidence:true};
 Object.assign(window, {DeckLabFlashing: flashing});

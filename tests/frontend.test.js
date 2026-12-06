@@ -350,6 +350,19 @@ function harness(options = {}) {
     const createTasks = sandbox.DeckLabTasks.create;
     sandbox.DeckLabTasks.create = captured => { taskOptions = captured; return createTasks(captured); };
     sandbox.DeckLabFlashing = {create: () => ({open: (...args) => flashCalls.push(args), discover() {}})};
+    if (options.flashCapture === 'legacy') {
+      const append = document.head.appendChild.bind(document.head);
+      document.head.appendChild = node => {
+        append(node);
+        assert.equal(node.src, '/static/flash-evidence.js');
+        queueMicrotask(() => {
+          const script = fs.readFileSync(path.join(__dirname, '..', node.src), 'utf8');
+          vm.runInNewContext(script, sandbox);
+          node.onload();
+        });
+        return node;
+      };
+    } else sandbox.DeckLabFlashing.includesEvidence = true;
   }
   vm.runInNewContext(appScript, sandbox, { filename: 'app.js' });
   if (options.bootCompare) {
@@ -4659,6 +4672,20 @@ test('task-panel USB flash action opens its own original target without a select
   assert.equal(h.flashCalls[0][1].id, current.id);
   assert.equal('key' in h.flashCalls[0][0], false, 'never associate it with an unrelated current UART');
   assert.equal(h.requests.some(request => request.url === '/api/task-start'), false);
+});
+
+test('the workbench can open a legacy USB flash entry after a Web rollback', async () => {
+  const h = harness({flashCapture:'legacy'});
+  h.take('/api/devices').resolve({devices: []});
+  await drain();
+  h.get('b-flash-discover').click();
+  assert.equal(h.flashCalls.length, 0);
+  await drain();
+  assert.deepEqual(h.flashCalls[0], [null, null, true, 'normal']);
+  assert.equal(h.document.head.children.length, 1);
+  h.get('b-fast-flash').click();
+  assert.deepEqual(h.flashCalls[1], [null, null, true, 'fast']);
+  assert.equal(h.document.head.children.length, 1);
 });
 
 test('workbench launchers preserve USB-only and selected-board flashing scopes', async () => {

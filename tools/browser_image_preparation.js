@@ -6,7 +6,6 @@ const root=path.resolve(__dirname,'..'),out=path.resolve(process.argv[2]||'build
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'decklab-image-ui-'));
 const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
 const dialog=html.slice(html.indexOf('<dialog id="flash-dialog"'),html.indexOf('<dialog id="probe-settings-dialog"'));
-const evidenceScript=html.includes('src="/static/flash-evidence.js"') ? '<script src="/static/flash-evidence.js"></script>' : '';
 const artifact={id:'browser-image',name:'Debian-fixture.tar.gz',size:4e9,sha256:'a'.repeat(64),state:'ready'};
 const alternate={...artifact,id:'alternate-image',name:'Bianbu-fixture.zip'};
 let target={target_id:'board-a',target_generation:'bootrom-a',serial:'A',label:'模拟板卡 A'}, preparations=0,probe=0,phase='running',errors=[];
@@ -60,7 +59,7 @@ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://loc
      <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css">
      <body>${dialog}<p>SIMULATED · 模拟镜像与板卡，无真实设备操作</p>
      <script src="/static/ui-common.js"></script><script src="/vendor/preact/preact.umd.js"></script>
-     <script src="/static/tasks.js"></script>${evidenceScript}<script src="/static/flashing.js"></script>
+     <script src="/static/tasks.js"></script><script src="/static/flashing.js"></script>
      <script>
        async function trackedFetch(url, options) {
          const response = await fetch(url, options);
@@ -83,7 +82,7 @@ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://loc
  if(url.pathname==='/api/tasks')return json({tasks:[]});
  if(url.pathname==='/api/flash-discover')return json({targets:[target]});
  if(url.pathname==='/api/task')return json({task:prepareTask()});
- if(['/static/app.css','/static/ui-common.js','/static/tasks.js','/static/flash-evidence.js','/static/flashing.js','/vendor/preact/preact.umd.js'].includes(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
+ if(['/static/app.css','/static/ui-common.js','/static/tasks.js','/static/flashing.js','/vendor/preact/preact.umd.js'].includes(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
  res.statusCode=404;res.end();
 });
 let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -93,7 +92,7 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(m.error):p.resolve(m.result);}else if(m.method==='Runtime.exceptionThrown')errors.push(JSON.stringify(m.params));};
  const rpc=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject});ws.send(JSON.stringify({id:n,method,params}));});
  const evaluate=async expression=>{const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
- const wait=async expression=>{for(let n=0;n<100;n++){if(await evaluate(expression))return;await delay(100);}throw new Error('UI wait failed '+expression+' '+JSON.stringify({errors,preparations,probe,progress:await evaluate('document.querySelector("#fl-image-preparation").textContent'),status:await evaluate('document.querySelector("#fl-status").textContent')}));};
+ const wait=async expression=>{for(let n=0;n<100;n++){if(await evaluate(expression))return;await delay(100);}throw new Error('UI wait failed '+expression+' '+JSON.stringify({errors,preparations,probe,progress:await evaluate('document.querySelector("#fl-image-preparation")?.textContent'),status:await evaluate('document.querySelector("#fl-status")?.textContent')}));};
  const shot=async name=>{const s=await rpc('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(s.data,'base64'));};
  await rpc('Runtime.enable');await rpc('Page.enable');await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false});
  await wait('document.querySelector("#fl-artifact option[value=browser-image]") && !document.querySelector("#fl-cache").disabled');
@@ -131,7 +130,9 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await evaluate('(()=>{const s=document.querySelector("#fl-image-information select");s.value="1";s.dispatchEvent(new Event("change"));})()');
  assert.equal(await evaluate('document.querySelector("#fl-image-information select").selectedOptions[0].textContent'),'partition_4M.json');
  await shot('prepared-simulated');
- await rpc('Page.reload');await wait('document.querySelector("#fl-image-information").textContent.includes("ext4")');
+ const beforeReload = await evaluate('performance.timeOrigin');
+ await rpc('Page.reload');
+ await wait(`performance.timeOrigin !== ${beforeReload} && document.querySelector("#fl-image-information")?.textContent.includes("ext4")`);
  assert.equal(preparations,2,'refresh resolves the existing task through server dedup');assert.equal(await evaluate('document.querySelector("#fl-artifact").value'),artifact.id);
  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
  await evaluate('document.querySelector("#fl-image-information-details").open=true;document.querySelector("#fl-image-information td details").open=true');

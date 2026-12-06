@@ -77,7 +77,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 `frontend/src/browser-modules/flashing/evidence/workspace.ts` 挂载完整的刷机工作区。普通刷机、URL 极速刷机和内存启动复用工作区节点。镜像、设备、写入范围和结果各自更新，切换阶段时保留页面控件。测试可以从只含空对话框的 HTML 开始。
 
-刷机工作区的下载设备、目标盘、分区选择及设备存储信息由 `frontend/src/browser-modules/flashing/evidence/` 渲染。普通刷机按控制器回执显示 NOR、EC 和系统盘进度，URL 刷机分别显示压缩包读取量和目标分区写入量。两种进度、测速和预览耗时由 `frontend/src/browser-modules/flashing/evidence/progress.ts` 渲染，和刷写回执一起通过现有的 `/static/flash-evidence.js` 提供。`frontend/src/browser-modules/flashing/index.ts` 管理镜像选择、读取准备、写入预览、USB 连接代次核对与任务提交，沿用 `/static/flashing.js` 入口。普通刷机、URL 极速刷机和内存启动共用原任务查询与确认流程。迁移其他页面时保留现有 API 与用户入口，通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。[性能验收](workstation-performance.md)
+刷机工作区的下载设备、目标盘、分区选择及设备存储信息由 `frontend/src/browser-modules/flashing/evidence/` 渲染。普通刷机按控制器回执显示 NOR、EC 和系统盘进度，URL 刷机分别显示压缩包读取量和目标分区写入量。工作区通过 TypeScript 导入进度和回执模块，首次打开时加载 `/static/flashing.js`。兼容入口 `/static/flash-evidence.js` 供升级前已经打开的页面使用。普通刷机、URL 极速刷机和内存启动共用原任务查询与确认流程。迁移其他页面时通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。 [性能验收](workstation-performance.md)
 
 普通刷机的镜像布局由 `frontend/src/browser-modules/flashing/evidence/catalogue.ts` 渲染。它接收系统镜像和配套固件各自的准备结果，按载荷摘要匹配版本，并调用镜像工作区接口选择或恢复分区表。切换镜像或设备后，先前请求返回的布局不会替换当前选择。
 

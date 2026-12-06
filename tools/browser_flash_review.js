@@ -99,7 +99,7 @@ module.exports = async function flashReview({evaluate, rpc, until}) {
       const fixture = flashReviewFixture;
       let first = true;
       document.head.appendChild = function (node) {
-        if (node.tagName !== 'SCRIPT' || new URL(node.src).pathname !== '/static/flash-evidence.js')
+        if (node.tagName !== 'SCRIPT' || new URL(node.src).pathname !== '/static/flashing.js')
           return fixture.appendScript.call(this, node);
         if (first) {
           first = false;
@@ -122,7 +122,7 @@ module.exports = async function flashReview({evaluate, rpc, until}) {
       'the delayed K1 workspace does not open or read a board after switching to K3');
 
     await openBoard('demo-k3');
-    assert.deepEqual(await evaluate(flashScripts), ['/static/flash-evidence.js','/static/flashing.js']);
+    assert.deepEqual(await evaluate(flashScripts), ['/static/flashing.js']);
     await until(() => evaluate(`!document.getElementById('fl-cache').disabled`), 'cached image picker is ready');
     await click('fl-cache');
     await until(() => evaluate(`Array.from(document.querySelectorAll('#is-list .is-row'))

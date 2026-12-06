@@ -165,7 +165,7 @@ const server = http.createServer((req,res) => {
   if(url.pathname==='/') {
     res.setHeader('Content-Type','text/html');
     return res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css"><body>'+dialog+
-      '<script src="/static/i18n.js"></script><script src="/vendor/preact/preact.umd.js"></script><script src="/static/tasks.js"></script><script src="/static/flash-evidence.js"></script><script src="/static/flashing.js"></script><script>'+
+      '<script src="/static/i18n.js"></script><script src="/vendor/preact/preact.umd.js"></script><script src="/static/tasks.js"></script><script src="/static/flashing.js"></script><script>'+
       'DeckLabI18n.setLocale("zh-CN");window.ui=DeckLabFlashing.create({byId:id=>document.getElementById(id),fetch:fetch,translate:DeckLabI18n.translate,openImageStore:(choose,picker)=>{window.fixtureChooseFile=choose;window.fixturePicker=picker;},'+
       'formatBytes:n=>n>=1048576?(n/1048576).toFixed(1)+" MiB":n>=1024?(n/1024).toFixed(1)+" KiB":n+" B"});ui.open('+JSON.stringify(target)+');</script></body></html>');
   }
@@ -189,7 +189,7 @@ const server = http.createServer((req,res) => {
     return json({events:[],next_after:0});
   }
   if(url.pathname==='/api/artifact-download') {res.setHeader('Content-Type','application/octet-stream');return res.end(before);}
-  if(['/static/app.css','/static/i18n.js','/static/tasks.js','/static/flash-evidence.js','/static/flashing.js','/vendor/preact/preact.umd.js'].includes(url.pathname)) {
+  if(['/static/app.css','/static/i18n.js','/static/tasks.js','/static/flashing.js','/vendor/preact/preact.umd.js'].includes(url.pathname)) {
     res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');
     return res.end(fs.readFileSync(path.join(root,url.pathname)));
   }

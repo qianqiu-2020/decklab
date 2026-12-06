@@ -24,15 +24,16 @@
         browser.document.head.appendChild(script);
       });
     }
+    const hasEvidence = () => !!station.DeckLabFlashing?.includesEvidence || !!station.DeckLabFlashEvidence;
     function load() {
-      loading ?? (loading = loadScript("/static/flash-evidence.js", () => !!station.DeckLabFlashEvidence).then(() => loadScript("/static/flashing.js", () => !!station.DeckLabFlashing)).finally(() => {
+      loading ?? (loading = loadScript("/static/flashing.js", () => !!station.DeckLabFlashing).then(() => loadScript("/static/flash-evidence.js", hasEvidence)).finally(() => {
         loading = void 0;
       }));
       return loading;
     }
     function open(current, ...args) {
       const attempt = ++latestOpen;
-      if (station.DeckLabFlashing) {
+      if (station.DeckLabFlashing && hasEvidence()) {
         if (current()) {
           controller ?? (controller = station.DeckLabFlashing.create(options));
           void controller.open(...args);

@@ -4,7 +4,7 @@ import type {flashing} from '../flashing';
 export function createWorkbenchFlashEntry(browser: Window, options: Parameters<typeof flashing.create>[0],
     notify: (message: string) => () => void) {
   type Controller = ReturnType<typeof flashing.create>;
-  const station = browser as Window & {DeckLabFlashing?: typeof flashing};
+  const station = browser as Window & {DeckLabFlashing?: typeof flashing; DeckLabFlashEvidence?: object};
   let controller: Controller | undefined;
   let loading: Promise<void> | undefined;
   let latestOpen = 0;
@@ -24,16 +24,18 @@ export function createWorkbenchFlashEntry(browser: Window, options: Parameters<t
     });
   }
 
+  const hasEvidence = () => !!station.DeckLabFlashing?.includesEvidence || !!station.DeckLabFlashEvidence;
+
   function load() {
-    loading ??= loadScript('/static/flash-evidence.js', () => !!station.DeckLabFlashEvidence)
-      .then(() => loadScript('/static/flashing.js', () => !!station.DeckLabFlashing))
+    loading ??= loadScript('/static/flashing.js', () => !!station.DeckLabFlashing)
+      .then(() => loadScript('/static/flash-evidence.js', hasEvidence))
       .finally(() => { loading = undefined; });
     return loading;
   }
 
   function open(current: () => boolean, ...args: Parameters<Controller['open']>) {
     const attempt = ++latestOpen;
-    if (station.DeckLabFlashing) {
+    if (station.DeckLabFlashing && hasEvidence()) {
       if (current()) {
         controller ??= station.DeckLabFlashing.create(options);
         void controller.open(...args);

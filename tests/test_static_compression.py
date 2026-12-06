@@ -152,6 +152,7 @@ class StaticCompressionTests(unittest.TestCase):
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
         lazy_scripts = {'static/flash-evidence.js', 'static/flashing.js'}
+        compatibility_scripts = {'static/desktop-ui.js', 'static/fleet-sharing.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')
         self.assertEqual(entry_status, 200)
         for relative in FRONTEND_COMPONENT_FILES:
@@ -160,7 +161,10 @@ class StaticCompressionTests(unittest.TestCase):
             with self.subTest(relative=relative):
                 route = '/' + relative
                 script_tag = ('src="' + route + '"').encode()
-                if relative in lazy_scripts:
+                if relative in compatibility_scripts:
+                    self.assertNotIn(script_tag, page)
+                    self.assertNotIn(route.encode(), entry)
+                elif relative in lazy_scripts:
                     self.assertNotIn(script_tag, page)
                     self.assertIn(route.encode(), entry)
                 else:
