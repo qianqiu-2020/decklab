@@ -2587,17 +2587,19 @@
       }
       async function recover(artifactId, current, reason) {
         const original = jobs.get(artifactId), id = current.id, attempt = current.flash?.attempt_id;
-        if (!original || !id || !attempt || original.id !== id || original.flash?.attempt_id !== attempt || !original.flash.recovery_required) return;
+        if (original?.kind !== "image-prepare" || !id || !attempt || original.id !== id || original.flash?.attempt_id !== attempt || !original.flash.recovery_required) return;
         const errorVisible = options.recoveryErrorVisible(artifactId);
         try {
-          const result = await options.request(
-            "/api/image-prepare",
-            { action: "recover", task_id: id, attempt_id: attempt, confirm_stopped: true, reason }
+          const reviewed = { ...original, id, kind: original.kind };
+          const task = await taskServices.confirmAttempt(
+            options.request,
+            reviewed,
+            {},
+            "/api/task?id=" + encodeURIComponent(id),
+            reason
           );
-          if (result.task?.id !== id || result.task.flash?.recovery_required !== false)
-            throw new Error(tr("恢复占用尚未确认释放，请重新查询原任务。"));
           const latest = jobs.get(artifactId);
-          if (latest?.id === id && latest.flash?.attempt_id === attempt) jobs.set(artifactId, result.task);
+          if (latest?.id === id && latest.flash?.attempt_id === attempt) jobs.set(artifactId, task);
           if (options.open() && options.visible(artifactId)) options.paint();
         } catch (error) {
           if (errorVisible()) options.status(errorText(error), true);

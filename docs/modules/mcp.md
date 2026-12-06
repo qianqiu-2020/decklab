@@ -320,6 +320,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `disconnect_previous_desktop` | 操作者确认后，按 `list_desktop_sessions` 返回的会话编号断开原桌面连接，使用 `list_devices` 返回的当前板卡连接和自己的 `control_id`。确认断开后，用同一个 `control_id` 打开桌面。回执丢失时先回查原会话 |
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。响应丢失时按原任务编号查找确认记录 |
 | `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次或已登记板卡确认刷机、内存启动或板卡用例已停止。保存操作者的依据，保留原写入与执行结果。掉线后按原任务查询 |
+| `confirm_image_preparation_recovery` | 用 `get_task` 核对工位镜像准备的原任务及 `flash.attempt_id`。操作者确认进程已停止后，提交原编号和判断依据，释放镜像缓存占用。响应丢失时回查原确认，保留任务结果 |
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |

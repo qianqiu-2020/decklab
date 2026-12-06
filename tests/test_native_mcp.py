@@ -3831,6 +3831,60 @@ class InstalledGatewayTests(unittest.TestCase):
 
         return automatic_flashing(open_registry=open_registry)
 
+    def test_image_preparation_recovery_reads_the_original_web_receipt(self):
+        from decklab_core.flash_runner import FlashRunnerError
+        from test_flash_integration import FlashHTTPIntegrationTests
+
+        web = FlashHTTPIntegrationTests()
+        tool = 'confirm_image_preparation_recovery'
+        route = '/api/image-prepare'
+        with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, _):
+            fixture.executor.supports_image_preparation = True
+            fixture.executor.prepare_image = mock.Mock(side_effect=FlashRunnerError(
+                'original test process cleanup unconfirmed', cleanup_confirmed=False))
+            image = web.image(fixture, serial='')
+            with mock.patch('decklab_core.flash_discovery.executor_command', return_value=('test-executor',)):
+                status, started = web.request(fixture, route, {'id': image['id'], 'request_id': 'mcp-image-recovery'})
+                self.assertEqual(status, 202, started)
+                original = web.terminal(fixture, started['task']['id'])
+            self.assertTrue(original['flash']['recovery_required'])
+            self.assertEqual(fixture.manager.artifacts.get(image['id'])['state'], 'claimed')
+            args = {'task_id': original['id'], 'attempt_id': original['flash']['attempt_id'],
+                    'confirm_stopped': True, 'reason': 'operator checked that the original process stopped'}
+            grant, _ = fixture.grants.issue('all')
+
+            def recover(token=fixture.token, **changes):
+                return rpc(token, 'tools/call', {'name': tool, 'arguments': dict(args, **changes)})
+
+            posts = []
+            request = mcp.Client.request
+
+            def lose_reply(client, path, payload=None, **options):
+                result = request(client, path, payload=payload, **options)
+                if path == route and payload and payload.get('action') == 'recover':
+                    posts.append(payload)
+                    raise mcp.ClientError('fixture lost the reply after confirming recovery')
+                return result
+
+            with mock.patch.object(mcp.Client, 'request', lose_reply):
+                self.assertNotIn(tool, {item['name'] for item in rpc(grant, 'tools/list', {})['result']['tools']})
+                self.assertIn('error', recover(grant))
+                self.assertTrue(recover(attempt_id='wrong-attempt')['result']['isError'])
+                self.assertTrue(recover(confirm_stopped=False)['result']['isError'])
+                self.assertEqual(posts, [])
+                reply = recover()
+                self.assertIn('structuredContent', reply['result'], reply)
+                final = reply['result']['structuredContent']['task']
+                self.assertEqual(final, web.terminal(fixture, original['id']))
+                self.assertEqual((final['state'], final['outcome']), (original['state'], original['outcome']))
+                self.assertFalse(final['flash']['recovery_required'])
+                self.assertEqual(final['flash']['recovery_confirmation']['reason'], args['reason'])
+                self.assertEqual(recover()['result']['structuredContent']['task'], final)
+                self.assertTrue(recover(reason='unrelated confirmation')['result']['isError'])
+                self.assertEqual(posts, [dict(args, action='recover')])
+            self.assertEqual(fixture.manager.artifacts.get(image['id'])['state'], 'ready')
+            fixture.executor.prepare_image.assert_called_once()
+
     def test_controller_image_download_recovers_exact_web_receipt_and_shares_cache(self):
         from http.server import ThreadingHTTPServer
         from decklabctl import Client, ClientError

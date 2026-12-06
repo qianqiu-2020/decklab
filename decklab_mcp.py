@@ -52,7 +52,7 @@ OWNER_TOOLS = frozenset({'set_log_alias',
                          'identify_board_at_control_slot',
                          'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
                          'get_local_test_round',
-                         'prepare_cached_image',
+                         'prepare_cached_image', 'confirm_image_preparation_recovery',
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
@@ -1320,6 +1320,12 @@ class Adapter:
                     raise ClientError('USB target generation differs from the original task', status=409, code='stale')
             return task
 
+        with self.writing(client, identity=scope.get('target_id')):
+            return self._confirm_recovery_attempt(task_id, attempt_id, reason, read_task, lambda: client.request(
+                '/api/flash-recovery', payload={**scope, 'id': task_id, 'attempt_id': attempt_id,
+                                                'confirm_stopped': True, 'reason': reason}))
+
+    def _confirm_recovery_attempt(self, task_id, attempt_id, reason, read_task, submit):
         def confirmed(task):
             details = task.get('flash') or {}
             proof = details.get('recovery_confirmation') or (task.get('result') or {}).get('recovery_confirmation') or {}
@@ -1329,21 +1335,18 @@ class Adapter:
                     and proof.get('reason') == reason
                     and (proof.get('process_stopped_confirmed') is True or proof.get('confirmed_stopped') is True))
 
-        with self.writing(client, identity=scope.get('target_id')):
-            original = read_task()
-            if confirmed(original):
-                return {'ok': True, 'task': original}
-            if (original['flash'].get('recovery_required') is not True
-                    or original.get('state') not in ('failed', 'cancelled', 'interrupted', 'completed')):
-                raise ClientError('The reviewed attempt has no pending recovery', status=409)
+        original = read_task()
+        if confirmed(original):
+            return {'ok': True, 'task': original}
+        if (original['flash'].get('recovery_required') is not True
+                or original.get('state') not in ('failed', 'cancelled', 'interrupted', 'completed')):
+            raise ClientError('The reviewed attempt has no pending recovery', status=409)
 
-            def matches(record):
-                return confirmed(record) and all(record.get(field) == original.get(field)
-                                                for field in ('kind', 'state', 'outcome'))
+        def matches(record):
+            return confirmed(record) and all(record.get(field) == original.get(field)
+                                            for field in ('kind', 'state', 'outcome'))
 
-            return self._submit_recovery(task_id, read_task, matches, lambda: client.request(
-                '/api/flash-recovery', payload={**scope, 'id': task_id, 'attempt_id': attempt_id,
-                                                'confirm_stopped': True, 'reason': reason}))
+        return self._submit_recovery(task_id, read_task, matches, submit)
 
     def create_flash_artifact(self, target, name, size, task_id='', token=None):
         parameters = dict(name=name, size=size)
@@ -1518,6 +1521,22 @@ class Adapter:
 
     def prepare_cached_image(self, artifact_id, request_id, token=None):
         return self._submit_image_preparation('/api/image-prepare', artifact_id, request_id, 'image-prepare', token)
+
+    def confirm_image_preparation_recovery(self, task_id, attempt_id, confirm_stopped, reason, token=None):
+        reason = self._recovery_reason(confirm_stopped, reason)
+        client = self.client(token)
+
+        def read_task():
+            task = client.get('/api/task', id=task_id).get('task') or {}
+            if (not attempt_id or task.get('id') != task_id or task.get('kind') != 'image-prepare'
+                    or (task.get('flash') or {}).get('attempt_id') != attempt_id):
+                raise ClientError('Select the original image preparation task and attempt', status=409, code='stale')
+            return task
+
+        with self.writing(client, 'task-recovery:' + task_id):
+            return self._confirm_recovery_attempt(task_id, attempt_id, reason, read_task, lambda: client.request(
+                '/api/image-prepare', payload={'action': 'recover', 'task_id': task_id, 'attempt_id': attempt_id,
+                                               'confirm_stopped': True, 'reason': reason}))
 
     def select_image_partition_table(self, artifact_id, destination, source_artifact_id, table, request_id, token=None):
         return self._submit_image_preparation('/api/image-workspace', artifact_id, request_id, 'image-workspace',
@@ -2106,6 +2125,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def prepare_cached_image(artifact_id: str, request_id: str, ctx: Context) -> dict[str, Any]:
         """Prepare a sealed image from the station's library. Read the existing task with get_task to obtain its partition catalogue. The task operates on the station, with no board IO."""
         return owner_call(ctx, adapter.prepare_cached_image, artifact_id=artifact_id, request_id=request_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def confirm_image_preparation_recovery(task_id: str, attempt_id: str, confirm_stopped: bool, reason: str,
+                                           ctx: Context) -> dict[str, Any]:
+        """Owner only. After the operator confirms the original workstation image preparation process has stopped, release its cache hold using the task ID and flash.attempt_id from get_task. This preserves the original outcome and does not start a new preparation. After a lost response the tool reads back the original confirmation."""
+        return owner_call(ctx, adapter.confirm_image_preparation_recovery, task_id=task_id, attempt_id=attempt_id,
+                          confirm_stopped=confirm_stopped, reason=reason)
 
     @server.tool(annotations=staging, structured_output=True)
     def select_image_partition_table(artifact_id: str, destination: Literal['partition_universal.json', 'partition_nor.json'],

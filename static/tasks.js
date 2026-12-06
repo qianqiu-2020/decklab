@@ -167,11 +167,12 @@
       return !!task && task.id === original.id && task.kind === original.kind && task.state === original.state && task.outcome === original.outcome && details?.attempt_id === attempt && details?.recovery_required !== true && proof?.reason === reason && proof.actor === "web" && (!proof.attempt_id || proof.attempt_id === attempt) && (proof.process_stopped_confirmed === true || proof.confirmed_stopped === true);
     };
     if (!attempt) throw new Error("请选择原恢复任务的执行编号");
+    const confirmation = { attempt_id: attempt, reason, confirm_stopped: true };
+    const imagePreparation = original.kind === "image-prepare";
+    const endpoint = imagePreparation ? "/api/image-prepare" : "/api/flash-recovery";
+    const payload = imagePreparation ? { ...confirmation, action: "recover", task_id: original.id } : { ...scope, ...confirmation, id: original.id };
     try {
-      const { task } = await request(
-        "/api/flash-recovery",
-        { ...scope, id: original.id, attempt_id: attempt, reason, confirm_stopped: true }
-      );
+      const { task } = await request(endpoint, payload);
       if (matches(task)) return task;
     } catch (error) {
       const status = error instanceof Error && "status" in error ? Number(error.status) : 0;

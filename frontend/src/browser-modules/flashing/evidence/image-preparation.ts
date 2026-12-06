@@ -1,13 +1,17 @@
 import type {FlashCataloguePreparation} from './catalogue';
 import type {FlashFirmwareJob} from './firmware-inputs';
 import type {FlashImageArtifact} from './image-inputs';
+import {taskServices} from '../../tasks/browser';
+import type {Attempt} from '../../tasks/recovery';
 
 /* Present the preparation task shared by every board using this image. */
 export interface FlashImagePreparationJob extends FlashFirmwareJob {
+  kind?: string;
+  outcome?: string;
   cancel_requested?: boolean;
   progress?: {phase?: string; done?: number; total?: number};
-  flash?: {preview_progress?: FlashStageProgress; recovery_required?: boolean; attempt_id?: string};
-  result?: {preparation?: FlashCataloguePreparation};
+  flash?: NonNullable<Attempt['flash']> & {preview_progress?: FlashStageProgress};
+  result?: NonNullable<Attempt['result']> & {preparation?: FlashCataloguePreparation};
 }
 
 export const deckLabFlashImagePreparation = (function (browser: Window) {
@@ -114,16 +118,15 @@ export const deckLabFlashImagePreparation = (function (browser: Window) {
 
     async function recover(artifactId: string, current: Job, reason: string) {
       const original = jobs.get(artifactId), id = current.id, attempt = current.flash?.attempt_id;
-      if (!original || !id || !attempt || original.id !== id ||
+      if (original?.kind !== 'image-prepare' || !id || !attempt || original.id !== id ||
           original.flash?.attempt_id !== attempt || !original.flash.recovery_required) return;
       const errorVisible = options.recoveryErrorVisible(artifactId);
       try {
-        const result = await options.request<{task?: Job}>('/api/image-prepare',
-          {action:'recover', task_id:id, attempt_id:attempt, confirm_stopped:true, reason});
-        if (result.task?.id !== id || result.task.flash?.recovery_required !== false)
-          throw new Error(tr('恢复占用尚未确认释放，请重新查询原任务。'));
+        const reviewed = {...original, id, kind:original.kind};
+        const task = await taskServices.confirmAttempt(options.request, reviewed, {},
+          '/api/task?id=' + encodeURIComponent(id), reason);
         const latest = jobs.get(artifactId);
-        if (latest?.id === id && latest.flash?.attempt_id === attempt) jobs.set(artifactId, result.task);
+        if (latest?.id === id && latest.flash?.attempt_id === attempt) jobs.set(artifactId, task);
         if (options.open() && options.visible(artifactId)) options.paint();
       } catch (error) {
         if (errorVisible()) options.status(errorText(error), true);
