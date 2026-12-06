@@ -18,7 +18,8 @@ from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Requ
 
 CAPABILITIES = ['board-test', 'serial', 'task-serial-log']
 PROTOCOL = '2025-11-25'
-RETRY_DELAYS = (0, 0.25, 0.5, 1, 2)
+TRANSPORT_RETRY_DELAYS = (0, 0.25, 0.5, 1, 2, 4, 4)
+OBSERVATION_RETRY_DELAYS = (0, 0.25, 0.5, 1, 2)
 READ_TOOLS = {'list_nodes', 'list_resources', 'get_allocation', 'get_operation'}
 KEYED_TOOLS = {'request_allocation', 'open_terminal', 'start_task', 'get_task',
                'read_terminal', 'read_task_serial_log', 'close_terminal', 'release_allocation'}
@@ -65,7 +66,7 @@ class Client:
         body = json.dumps({'jsonrpc': '2.0', 'id': identifier, 'method': method, 'params': params}).encode()
         headers = {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json',
                    'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': PROTOCOL}
-        delays = RETRY_DELAYS if retry or method == 'initialize' else (0,)
+        delays = TRANSPORT_RETRY_DELAYS if retry or method == 'initialize' else (0,)
         # Repeat the same center request. The center returns the original
         # allocation or command when the first response was lost after commit.
         for attempt, delay in enumerate(delays, start=1):
@@ -192,7 +193,7 @@ class Pipeline:
 
     def observe(self, name, key, **parameters):
         end = time.monotonic() + 30
-        for attempt, delay in enumerate(RETRY_DELAYS):
+        for attempt, delay in enumerate(OBSERVATION_RETRY_DELAYS):
             if delay:
                 time.sleep(delay)
                 self.observation_retries += 1
@@ -202,7 +203,8 @@ class Pipeline:
                 return self.operation(name, f'{key}-retry-{attempt}' if attempt else key,
                                       timeout=end - time.monotonic(), **parameters)
             except RejectedOperation as error:
-                if (attempt + 1 == len(RETRY_DELAYS) or time.monotonic() + RETRY_DELAYS[attempt + 1] >= end
+                if (attempt + 1 == len(OBSERVATION_RETRY_DELAYS)
+                        or time.monotonic() + OBSERVATION_RETRY_DELAYS[attempt + 1] >= end
                         or error.status != 'failed' or error.code != 'collector-read-unavailable'):
                     raise
 

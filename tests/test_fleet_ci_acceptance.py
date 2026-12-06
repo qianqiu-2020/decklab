@@ -24,7 +24,7 @@ from decklab_core.httpd import BoundedThreadingTCPServer
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_fleet.store import FleetStore
-from tools.fleet_ci_acceptance import CheckError, Client, Pipeline, RejectedOperation, until
+from tools.fleet_ci_acceptance import CenterUnavailable, CheckError, Client, Pipeline, RejectedOperation, until
 from tools.test_fleet_station import center
 
 
@@ -112,6 +112,19 @@ def center_with_interrupted_replies(port, lose, *, tls=None):
 
 
 class CICaseTests(unittest.TestCase):
+    def test_request_identity_survives_a_transport_outage_past_the_initial_retries(self):
+        client = Client('http://127.0.0.1:8900', 'x' * 32, allow_loopback=True)
+        recovered = {'structuredContent': {'allocation': {'id': 'original-allocation'}}}
+        with patch.object(client, '_exchange', side_effect=[CenterUnavailable('offline')] * 5 + [recovered]) as exchange, \
+                patch('tools.fleet_ci_acceptance.time.sleep') as sleep:
+            result = client.tool('request_allocation', request_id='original-request', model=MODEL)
+            self.assertEqual(result, recovered['structuredContent'])
+            requests = [invocation.args for invocation in exchange.call_args_list]
+            self.assertEqual({(identifier, request.data) for _, identifier, request in requests},
+                             {(requests[0][1], requests[0][2].data)})
+            self.assertGreater(sum(invocation.args[0] for invocation in sleep.call_args_list), 6)
+            self.assertEqual(client.transport_retries, 5)
+
     def test_only_unavailable_failed_reads_receive_fresh_keys_within_retry_budget(self):
         report = {}
         pipeline = Pipeline(None, None, report, None)
