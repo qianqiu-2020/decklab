@@ -1,4 +1,5 @@
 import type {terminalSessions as sessionModules} from '../terminal-sessions';
+import type {stationSettings} from '../settings';
 import {createWorkbenchFlashEntry} from './flashing';
 
 /* Compose the workbench controllers and connect their component events. */
@@ -33,7 +34,7 @@ import {createWorkbenchFlashEntry} from './flashing';
     DeckLabImageStore?: typeof deckLabImageStore;
     DeckLabImageWorkspaces?: typeof deckLabImageWorkspaces;
     DeckLabProbeSettings: typeof deckLabProbeSettings;
-    DeckLabSettings?: typeof deckLabSettings;
+    DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: typeof deckLabSharing;
     DeckLabTasks: typeof deckLabTasks;
     DeckLabTerminalNavigation: typeof deckLabTerminalNavigation;

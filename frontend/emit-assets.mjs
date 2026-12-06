@@ -7,6 +7,7 @@ const moduleEntries = new Map([
   ['app.js', 'workbench/index.ts'],
   ['boot-compare.js', 'boot-compare/index.ts'],
   ['device-agent.js', 'device-agent/index.ts'],
+  ['settings.js', 'settings/index.ts'],
   ['terminal-sessions.js', 'terminal-sessions/index.ts'],
   ['titanx-setup.js', 'titanx-setup/index.ts'],
 ]);
@@ -40,7 +41,6 @@ const companionModules = new Map([
   ]],
   ['diagnostics.js', ['diagnostics/report-model.js', 'diagnostics/report-view.js', 'diagnostics/station-report.js', 'diagnostics/probe-settings.js',
     'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
-  ['settings.js', ['settings/client.js', 'settings/transfer.js']],
   ['share.js', ['share/agent-dialog.js']],
   ['control-slots.js', ['control-slots/model.js', 'control-slots/view.js']],
   ['tasks.js', ['tasks/recovery.js']],

@@ -1,0 +1,155 @@
+import type {ComponentChildren, TargetedEvent} from 'preact';
+import {docs, fieldHelp, headers, labels, labelsByChoice, logins, placeholders,
+  type SettingGroup, type SettingPart} from './catalog';
+import type {Field} from './client';
+import {documentAvailable, groupParts, loginRow, settingChoice, sizeFields, type DraftState, type LoginRow} from './draft';
+
+const {h, Fragment} = window.preact;
+
+type Input<T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement> = TargetedEvent<T>;
+interface DraftProps {
+  view: DraftState;
+  onChange: () => void;
+}
+
+function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
+  const name = field.name, draft = view.draft.fields.get(name)!;
+  const deviceProbe = view.draft.fields.get('PROBE');
+  const forceUSB = view.snapshot.k3_usb_speed_supported === true;
+  const clearPorts = name === 'FLASH_USB2_PORTS' && !forceUSB;
+  const id = 'setting-' + name.toLowerCase().replace(/_/g, '-');
+  const label = labels[name] || name;
+  const placeholder = draft.masked ? '已设置 · 留空保留' : placeholders[name];
+  const edit = (event: Input<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+    draft.value = event.currentTarget.value;
+    delete draft.clear;
+    onChange();
+  };
+  const common = {id, value:draft.value, placeholder, spellcheck:false, autocomplete:field.secret ? 'new-password' : 'off',
+    onInput:edit};
+  let control;
+  if (field.choices) {
+    const choiceLabels = name === 'FLASH_K3_USB_SPEED' ? {auto:'USB 3.0 优先（默认）', usb2:'仅 USB 2.0'} : labelsByChoice;
+    const toggle = ['MCP_ENABLED', 'TRUST_LOOPBACK', 'AUTO_CONFIGURE_SSH', 'LOG_RETENTION_KEEP_MARKED'].includes(name);
+    const choices = [...new Set(field.choices.map(value => settingChoice(name, value)))];
+    control = h('select', {...common, onChange:edit, disabled:name === 'AUTO_CONFIGURE_SSH' && !!deviceProbe && deviceProbe.value !== 'linux'},
+      choices.map(value => h('option', {key:value, value, disabled:name === 'FLASH_K3_USB_SPEED' && value === 'usb2' && !forceUSB},
+        /^\d+$/.test(value) && !toggle ? value : (choiceLabels as Record<string, string>)[value] || value)));
+  } else if (name === 'PROBE_COMMAND') {
+    control = h('textarea', {...common, rows:4});
+  } else {
+    control = h('input', {...common, type:field.secret ? 'password' : 'text', readOnly:clearPorts,
+      inputMode:['PORT', 'BACKEND_PORT', 'BAUD', 'LOG_RETENTION_DAYS'].includes(name) ? 'numeric' : undefined});
+  }
+  const help = name === 'FLASH_K3_USB_SPEED'
+    ? (forceUSB ? '下次从 BootROM 加载临时刷机环境时生效。连接不稳定时可选仅 USB 2.0。'
+      : '当前刷机工具不支持强制 USB 2.0。请选择自动并保存。')
+    : clearPorts ? '当前刷机工具不支持强制 USB 2.0。可清除已保存的端口。' : fieldHelp[name];
+  function clear() {
+    draft.value = '';
+    if (field.secret) { draft.clear = true; draft.masked = false; }
+    onChange();
+    if (field.secret) document.getElementById(id)?.focus();
+  }
+  return h('div', {className:'settings-field' + (name === 'PROBE_COMMAND' ? ' settings-wide' : ''),
+    'data-field':name, hidden:name === 'PROBE_COMMAND' && !!deviceProbe && deviceProbe.value !== 'custom'},
+  h('label', null, label, control),
+  help ? h('small', null, help) : null,
+  clearPorts || field.secret ? h('button', {type:'button', hidden:!draft.value && !draft.masked,
+    'aria-label':field.secret ? '清空' + label : undefined, onClick:clear}, '清空') : null);
+}
+
+const loginDefaultsTable = [
+  ['Debian', ['root', '使用 DeckLab 的 Debian 串口默认密码。'],
+    ['在设备页填写', '使用镜像实际开通的 SSH 账号。']],
+  ['Bianbu', ['root', '使用 DeckLab 的 Bianbu 默认密码。'],
+    ['root', '使用 DeckLab 的 Bianbu 默认密码。']],
+  ['Buildroot', ['root', '镜像要求密码时，使用控制机的串口默认密码。'],
+    ['取决于镜像', '确认 SSH 服务运行后才尝试默认账号。']],
+  ['系统未识别', ['控制机默认值', '使用下方的串口账号和密码。'],
+    ['控制机默认值', '优先尝试下方的 SSH 账号和密码。']],
+] as const;
+
+function LoginEntry({view, row, onChange}: DraftProps & {row: LoginRow}) {
+  return h('div', {className:'settings-os-login'},
+    h('div', {className:'settings-os-login-title'},
+      h('label', null, '系统 ID', h('input', {id:'settings-login-os-' + row.id, 'data-login':'os', list:'settings-login-os-ids',
+        value:row.os, readOnly:row.fixed, onInput:event => { row.os = event.currentTarget.value; onChange(); }})),
+      h('button', {type:'button', onClick:() => {
+        view.draft.login = (view.draft.login || []).filter(item => item !== row); onChange();
+      }}, '移除此系统配置')),
+    h('div', {className:'settings-grid'}, logins.map(([user, password, userLabel, passLabel]) =>
+      h(Fragment, {key:user},
+        h('label', null, userLabel, h('input', {'data-login':user, autocomplete:'off', value:row.values[user],
+          onInput:event => { row.values[user] = event.currentTarget.value; onChange(); }})),
+        h('div', null,
+          h('label', null, passLabel, h('input', {'data-login':password, type:'password', autocomplete:'new-password',
+            value:row.values[password], placeholder:row.masked[password] ? '已设置 · 留空保留' : '',
+            onInput:event => { row.values[password] = event.currentTarget.value; onChange(); }})),
+          h('button', {type:'button', onClick:() => {
+            row.values[password] = ''; delete row.masked[password]; onChange();
+          }}, '清空'))))));
+}
+
+function LoginDefaults({view, controls, onChange}: DraftProps & {controls: ComponentChildren}) {
+  const entries = view.draft.login;
+  return h(Fragment, null,
+    h('p', null, '下表是内置登录规则。可在下方覆盖控制机默认值。单块板已保存的 SSH 账号优先。'),
+    h('table', {className:'settings-login-defaults'},
+      h('thead', null, h('tr', null, ['板端系统','串口登录','SSH 登录'].map(label => h('th', {key:label, scope:'col'}, label)))),
+      h('tbody', null, loginDefaultsTable.map(([title, serial, ssh]) => h('tr', {key:title},
+        h('th', {scope:'row'}, title), h('td', null, h('strong', null, serial[0]), h('small', null, serial[1])),
+        h('td', null, h('strong', null, ssh[0]), h('small', null, ssh[1])))))),
+    entries ? h(Fragment, null,
+      h('h4', {className:'settings-os-login-heading'}, '按系统配置账号'),
+      h('p', null, '选择或填写 /etc/os-release 中的 ID。账号留空时沿用该通道的默认规则。'),
+      h('datalist', {id:'settings-login-os-ids'}, ['debian','bianbu','buildroot','ubuntu'].map(value => h('option', {key:value, value}))),
+      h('div', null, entries.map(row => h(LoginEntry, {key:row.id, view, row, onChange}))),
+      h('button', {type:'button', onClick:() => {
+        const row = loginRow(++view.nextLoginId, '', {});
+        entries.push(row); onChange();
+        document.getElementById('settings-login-os-' + row.id)?.focus();
+      }}, '添加系统登录配置')) : null,
+    h('details', {className:'settings-login-overrides'}, h('summary', null, '控制机登录默认值'), controls));
+}
+
+function GroupPart({view, group, part, onChange, onOpenTitanX}: DraftProps & {
+  group: string;
+  part: SettingPart;
+  onOpenTitanX?: () => void;
+}) {
+  const [title, names, collapsed, docsToShow] = part;
+  const fields = names.flatMap(name => {
+    const field = view.fields.get(name);
+    return field ? [field] : [];
+  });
+  const documents = (docsToShow || []).filter(name => documentAvailable(view.snapshot, name));
+  const controls = h('div', {className:'settings-grid'}, fields.map(field => h(FieldControl, {key:field.name, view, field, onChange})));
+  return h(collapsed ? 'details' : 'section', {className:'settings-group'},
+    h(collapsed ? 'summary' : 'h4', null, title),
+    group === 'access' && names.includes('TEAM_CATALOGUE_URL') && onOpenTitanX
+      ? h('button', {type:'button', onClick:onOpenTitanX}, 'TitanX 工位接入') : null,
+    fields.some(field => sizeFields.has(field.name)) ? h('p', null, '容量可直接填写为 512 MiB 或 1.5 GiB。') : null,
+    title === '组织镜像' ? h('p', null, '浏览地址用于列出镜像，下载地址用于获取文件。两个地址都使用 HTTPS，并以 / 结尾。') : null,
+    title === '节点间连接' ? h('p', null, '仅在 Web 与板卡后端分开部署时填写。') : null,
+    title === '登录默认值' ? h(LoginDefaults, {view, controls, onChange}) : controls,
+    documents.length ? h(Fragment, null,
+      h('p', null, '内嵌 JSON 优先于文件路径。填写 {} 可清空对应配置。'),
+      documents.map(name => h('label', {key:name}, docs[name] + '（JSON）',
+        h('textarea', {rows:8, spellcheck:false, value:view.draft.documents[name],
+          onInput:(event: Input<HTMLTextAreaElement>) => { view.draft.documents[name] = event.currentTarget.value; onChange(); }})))) : null);
+}
+
+export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring}: DraftProps & {
+  group: SettingGroup;
+  onOpenTitanX?: () => void;
+  onOpenWiring: () => void;
+}) {
+  const [id, title] = group;
+  return h(Fragment, null,
+    h('h3', null, title), h('p', null, headers[id]),
+    id === 'flash' ? h('div', {className:'settings-callout'},
+      h('div', null, h('strong', null, '工位接线'), h('small', null, '将控制器槽位绑定到开发板，用于复位和进入下载模式。')),
+      h('button', {type:'button', onClick:onOpenWiring}, '管理接线')) : null,
+    groupParts(group, view.fields, view.snapshot).map(part => h(GroupPart, {key:part[0], view, group:id, part, onChange, onOpenTitanX})));
+}

@@ -1,0 +1,429 @@
+import {docs, groups, labels, type SettingGroup} from './catalog';
+import {configuration, documentChanges, documentText, fieldChanges, fill, groupParts, loginChanged,
+  maskedValue, relation, type DraftState} from './draft';
+import {HostPage} from './host-form';
+import {createSettingsClient, type Field, type NodeTarget, type PreferencesSnapshot, type SettingsSnapshot} from './client';
+import * as packFiles from './transfer';
+import type {BrowserPreferences, JSONObject, SettingsPack} from './transfer';
+
+interface FleetPage {open(): void; hasDraft(): boolean; dispose(): void}
+interface View extends DraftState {
+  target: NodeTarget;
+  api: ReturnType<typeof createSettingsClient>;
+  dialog: HTMLDialogElement;
+  page: string;
+  titles: [id:string, label:string][];
+  fleet?: FleetPage;
+  fleetTarget?: HTMLElement;
+  devicePreferences: PreferencesSnapshot | null;
+  preferenceDraft: string;
+  preferencePreview: string;
+  preferenceStatus: string;
+  pendingBrowser: BrowserPreferences | null;
+  includeBrowser: boolean;
+  includePreferences: boolean;
+  status: string;
+  error: boolean;
+  busy: boolean;
+}
+type Input<T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement> = import('preact').TargetedEvent<T>;
+type UIAction = () => void | Promise<void>;
+const browser: Window = window;
+const global = browser as Window & {
+  DeckLabFleetSharing: {create(element: HTMLElement): FleetPage};
+  DeckLabControlSlots: {open(): Promise<void>};
+  DeckLabTitanX?: {open(): Promise<void>};
+};
+const UI = global.DeckLabUI, document = global.document;
+const {h, render, Fragment} = global.preact;
+let session: View | null = null;
+let generation = 0;
+let opening = false;
+let remoteBackend = false;
+let activationDetails: ((target: NodeTarget) => void) | undefined;
+
+function hostDraft(view: View) {
+  return fieldChanges(view).length || documentChanges(view).length || loginChanged(view)
+    || (!!view.pendingBrowser && view.includeBrowser);
+}
+
+function hasDraft(view: View) {
+  return hostDraft(view) || (view.devicePreferences &&
+    view.preferenceDraft.trim() !== documentText(view.devicePreferences.configuration)) || view.fleet?.hasDraft();
+}
+
+function browserPreferences(): BrowserPreferences {
+  return {language:global.localStorage.getItem('decklab-language'),
+    deviceOrder:JSON.parse(global.localStorage.getItem('decklab.device-order.v1') || 'null')};
+}
+
+function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+
+function descriptions(changes: string[]) {
+  return changes.map(name => labels[name] || docs[name.replace(/^document:/, '')] || name);
+}
+
+function message(view: View, text: string, error = false) {
+  if (view !== session) return;
+  view.status = text; view.error = error; draw(view);
+}
+
+function changed(view: View) {
+  relation(view);
+  message(view, '');
+}
+
+function run(view: View, action: UIAction) {
+  if (view !== session) return;
+  void Promise.resolve().then(() => {
+    if (view === session) return action();
+  }).catch(error => message(view, errorText(error), true));
+}
+
+function whileReady(view: View, action: UIAction) {
+  run(view, async () => {
+    if (view.busy) return;
+    view.busy = true;
+    draw(view);
+    try { await action(); }
+    finally {
+      if (view === session) { view.busy = false; draw(view); }
+    }
+  });
+}
+
+async function previewSettings(view: View) {
+  const config = configuration(view);
+  message(view, '正在校验配置…');
+  const result = await view.api.preview(view.target, view.snapshot.revision, config);
+  const changes = descriptions(result.changes);
+  if (view.pendingBrowser && view.includeBrowser) changes.push('本浏览器的语言与排序');
+  message(view, '将保存：' + (changes.join('、') || '没有变化') + '。');
+}
+
+async function saveSettings(view: View) {
+  const pending = view.pendingBrowser, include = view.includeBrowser;
+  const config = configuration(view);
+  let warning = '';
+  const changedHost = Object.keys(config.environment).length || Object.keys(config.documents).length;
+  if (changedHost) {
+    const result = await view.api.save(view.target, view.snapshot.revision, config);
+    if (view !== session) return;
+    view.snapshot.revision = result.revision;
+    // Preserve the successful revision if fetching the updated snapshot fails.
+    // Typed secrets must be discarded on a successful save even without a reread.
+    const env = view.snapshot.configuration.environment;
+    for (const [name, value] of Object.entries(config.environment)) {
+      env[name] = view.fields.get(name)?.secret && value ? maskedValue : value;
+    }
+  }
+  if (pending && include) {
+    try {
+      if (pending.language != null) global.localStorage.setItem('decklab-language', pending.language);
+      if (pending.deviceOrder != null) global.localStorage.setItem('decklab.device-order.v1', JSON.stringify(pending.deviceOrder));
+    } catch (_) { warning = ' 当前浏览器拒绝保存偏好，请检查隐私设置。'; }
+  }
+  if (view !== session) return;
+  view.pendingBrowser = null;
+  if (changedHost) {
+    try {
+      const fresh = await view.api.read(view.target);
+      if (view !== session) return;
+      view.snapshot = fresh;
+    } catch (_) { warning += ' 无法重新读取配置，请关闭后重新打开。'; }
+  }
+  if (view !== session) return;
+  fill(view, view.snapshot.configuration);
+  message(view, (changedHost ? '配置已保存。' : '') + (pending && include ? '刷新页面后使用导入的浏览器偏好。' : '')
+    + warning, !!warning);
+}
+
+async function activateSettings(view: View) {
+  await view.api.activate(view.target, view.snapshot.revision);
+  if (view !== session) return;
+  view.snapshot.activation = {state:'applying'};
+  message(view, view.target === 'backend' ? '后端正在重启。请稍后重新连接设备。'
+    : '已请求重启。请稍后刷新，端口或密码修改后需使用新地址与凭证。');
+}
+
+async function previewPreferences(view: View) {
+  if (!view.devicePreferences) return;
+  const config: JSONObject = JSON.parse(view.preferenceDraft);
+  const result = await view.api.previewDevicePreferences(view.devicePreferences.revision, config);
+  if (view !== session) return;
+  view.preferencePreview = JSON.stringify(config);
+  view.preferenceStatus = '设备偏好校验通过：' + (result.changes.join('、') || '无变化') + '；保存后即时生效，不执行探测或硬件命令。';
+}
+
+async function savePreferences(view: View) {
+  if (!view.devicePreferences) return;
+  const config: JSONObject = JSON.parse(view.preferenceDraft);
+  if (JSON.stringify(config) !== view.preferencePreview) throw new Error('设备偏好已变化，请重新预览');
+  view.preferencePreview = '';
+  const {api} = view;
+  await api.saveDevicePreferences(view.devicePreferences.revision, config);
+  const fresh = await api.devicePreferences();
+  if (view !== session) return;
+  view.devicePreferences = fresh;
+  view.preferenceDraft = documentText(fresh.configuration);
+  view.preferenceStatus = '设备偏好已保存并生效。';
+}
+
+async function download(view: View, includeSecrets: boolean) {
+  const includeBrowser = view.includeBrowser, includePreferences = view.includePreferences;
+  const {api} = view;
+  const result = await api.exportConfiguration(view.target, includeSecrets);
+  if (view !== session) return;
+  const pack: SettingsPack = {format:'decklab-settings', version:1, configuration:result.configuration};
+  if (includeBrowser) pack.browser = browserPreferences();
+  if (includePreferences) pack.preferences = (await api.devicePreferences()).configuration;
+  if (view !== session) return;
+  packFiles.download(pack, includeSecrets ? 'decklab-private-backup.json' : 'decklab-settings.json');
+  message(view, includeSecrets ? '完整备份含密码和令牌，请私密保存。'
+    : '已导出分享配置；密码字段与令牌已隐藏，自定义命令请自行检查。导入时隐藏字段保留目标服务现有值。');
+}
+
+async function importFile(view: View, file: File) {
+  const pack = await packFiles.read(file);
+  if (view !== session) return;
+  const config = pack.configuration;
+  const snapshot = view.snapshot;
+  if (snapshot.k3_usb_speed_supported !== true) {
+    const env = config?.environment || {}, saved = snapshot.configuration.environment;
+    if ((env.FLASH_K3_USB_SPEED === 'usb2' && saved.FLASH_K3_USB_SPEED !== 'usb2')
+        || (env.FLASH_USB2_PORTS && env.FLASH_USB2_PORTS !== saved.FLASH_USB2_PORTS)) {
+      throw new Error('当前刷机工具不支持导入强制 USB 2.0 设置。');
+    }
+  }
+  const proposed = pack.browser == null ? null : packFiles.validateBrowser(pack.browser);
+  const {api} = view;
+  const reviewed = await api.preview(view.target, snapshot.revision, config);
+  if (view !== session) return;
+  let preferenceError = '';
+  if (pack.preferences != null) {
+    view.preferenceDraft = documentText(pack.preferences); view.preferencePreview = '';
+    try {
+      if (!view.devicePreferences) throw new Error('采集器尚未就绪，请稍后重新打开配置');
+      await api.previewDevicePreferences(view.devicePreferences.revision, pack.preferences);
+    } catch (error) { preferenceError = errorText(error); }
+    if (view !== session) return;
+    view.preferenceStatus = preferenceError ? preferenceError + '；设备偏好尚未保存，请编辑后重新预览。'
+      : '已导入设备偏好，尚未保存。请单独预览并保存设备偏好。';
+  }
+  view.pendingBrowser = proposed;
+  if (proposed) view.includeBrowser = true;
+  // Patch imports preserve omitted fields and documents, matching the server.
+  fill(view, {version:1, environment:{...snapshot.configuration.environment, ...config.environment},
+    documents:{...snapshot.configuration.documents, ...config.documents}});
+  const names = descriptions(reviewed.changes);
+  message(view, '已载入配置，尚未保存。' + (names.length ? ' 服务端改动：' + names.join('、') + '。' : '')
+    + (preferenceError ? ' 请检查「设备偏好」中的错误。' : pack.preferences != null ? ' 设备偏好需单独保存。' : ''));
+}
+
+function mayLeave(view: View) {
+  return !view.busy && (!hasDraft(view)
+    || global.confirm(global.DeckLabI18n.translate('有未保存的修改，确定放弃吗？')));
+}
+
+function setPage(view: View, id: string) {
+  view.page = id;
+  draw(view);
+  const body = view.dialog.querySelector('.settings-body');
+  if (body) body.scrollTop = 0;
+  if (id === 'fleet' && view.fleetTarget) {
+    view.fleet ||= global.DeckLabFleetSharing.create(view.fleetTarget);
+    view.fleet.open();
+  }
+}
+
+function navKey(view: View, event: KeyboardEvent) {
+  const index = view.titles.findIndex(([id]) => document.activeElement?.id === 'settings-tab-' + id);
+  const directions: Record<string, number> = {ArrowLeft:-1, ArrowUp:-1, ArrowRight:1, ArrowDown:1};
+  const step = directions[event.key], count = view.titles.length;
+  if (index < 0 || (!step && event.key !== 'Home' && event.key !== 'End')) return;
+  event.preventDefault();
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : (index + step + count) % count;
+  const id = view.titles[next][0];
+  setPage(view, id);
+  document.getElementById('settings-tab-' + id)?.focus();
+}
+
+function PreferencesPage({view}: {view: View}) {
+  const available = !!view.devicePreferences;
+  return h(Fragment, null,
+    h('h3', null, '设备偏好'),
+    h('p', null, '单块板可点击设备名称改名，端口探测在设备菜单中设置。需要批量更新时，可在这里编辑。'),
+    h('details', {className:'settings-group'},
+      h('summary', null, '设备标签与端口探测覆盖（JSON）'),
+      h('p', null, '板卡用序列号定位，端口用串口位置定位。保存后立即生效。端口字段设为 null 可清除该项。'),
+      h('label', null, '设备偏好（JSON）', h('textarea', {rows:12, spellcheck:false,
+        value:view.preferenceDraft, disabled:!available,
+        onInput:(event: Input<HTMLTextAreaElement>) => {
+          view.preferenceDraft = event.currentTarget.value; view.preferencePreview = ''; view.preferenceStatus = ''; draw(view);
+        }})),
+      h('div', {className:'settings-actions'},
+        h('button', {type:'button', disabled:!available, onClick:() => whileReady(view, () => previewPreferences(view))}, '预览设备偏好'),
+        h('button', {type:'button', disabled:!available || !view.preferencePreview,
+          onClick:() => whileReady(view, () => savePreferences(view))}, '保存设备偏好')),
+      h('p', {role:'status'}, view.preferenceStatus)),
+    h('section', {className:'settings-group'},
+      h('h4', null, '本浏览器'), h('p', null, '设备排序与快捷键只影响当前浏览器。'),
+      h('button', {type:'button', onClick:() => UI.byId('b-shortcuts').click()}, '设备快捷键')));
+}
+
+function SettingsHeader({view}: {view: View}) {
+  const scope = view.target === 'backend' ? '板卡后端' : remoteBackend ? 'Web 节点' : '当前控制机';
+  return h('header', {className:'settings-header'},
+    h('div', null, h('h2', {id:'settings-title'}, '系统配置'), h('small', null, scope + ' · 对所有使用者生效')),
+    h('div', {className:'settings-actions'},
+      remoteBackend ? h('select', {'aria-label':'配置所属节点', value:view.target, disabled:view.busy,
+        onChange:(event: Input<HTMLSelectElement>) => {
+          const node = event.currentTarget;
+          const next = node.value === 'backend' ? 'backend' : 'web';
+          node.value = view.target;
+          if (next !== view.target && mayLeave(view)) void openSettings(next);
+        }}, h('option', {value:'web'}, 'Web 节点'), h('option', {value:'backend'}, '板卡后端')) : null,
+      h('button', {type:'button', onClick:() => { if (mayLeave(view)) view.dialog.close(); }}, '关闭')));
+}
+
+function SettingsLayout({view}: {view: View}) {
+  return h('div', {className:'settings-layout'},
+    h('div', {className:'settings-nav', role:'tablist', 'aria-label':'配置分类', onKeyDown:(event: KeyboardEvent) => navKey(view, event)},
+      view.titles.map(([id, title]) => h('button', {key:id, type:'button', role:'tab',
+        id:'settings-tab-' + id, 'aria-controls':'settings-panel-' + id,
+        'aria-selected':view.page === id, tabIndex:view.page === id ? 0 : -1, onClick:() => setPage(view, id)}, title))),
+    h('div', {className:'settings-body', inert:view.busy}, view.titles.map(([id]) => {
+      const group = view.groups.find(([name]) => name === id);
+      const content = group ? h(HostPage, {view, group, onChange:() => changed(view),
+            onOpenWiring:() => run(view, () => global.DeckLabControlSlots.open()),
+            onOpenTitanX:!remoteBackend && global.DeckLabTitanX
+              ? () => run(view, () => global.DeckLabTitanX?.open()) : undefined}) : id === 'devices' ? h(PreferencesPage, {view})
+        : id === 'transfer' ? h(packFiles.TransferPage, {
+          includeBrowser:view.includeBrowser, includePreferences:view.includePreferences,
+          preferencesAvailable:!!view.devicePreferences,
+          setIncludeBrowser:value => { view.includeBrowser = value; changed(view); },
+          setIncludePreferences:value => { view.includePreferences = value; draw(view); },
+          importPack:file => whileReady(view, () => importFile(view, file)),
+          exportPack:includeSecrets => whileReady(view, () => download(view, includeSecrets)),
+        }) : h('div', {ref: (node: HTMLDivElement | null) => {
+          view.fleetTarget = node || undefined;
+        }});
+      return h('section', {key:id, className:'settings-pane', id:'settings-panel-' + id, role:'tabpanel',
+        'aria-labelledby':'settings-tab-' + id, hidden:view.page !== id}, content);
+    })));
+}
+
+function SettingsFooter({view}: {view: View}) {
+  const {snapshot, busy} = view;
+  const dirty = !!hostDraft(view), pending = snapshot.active_revision !== snapshot.revision;
+  const saved = dirty ? '有未保存的配置' : pending
+    ? snapshot.restart_available ? '已保存，待重启' : '已保存，请手动重启服务' : '配置已生效';
+  return h('footer', {className:'settings-footer', hidden:view.page === 'fleet'},
+    h('strong', {className:'settings-save-state', role:'status'}, saved),
+    h('p', {className:'settings-status', role:'status', 'data-error':String(view.error)}, view.status),
+    h('div', {className:'settings-actions'},
+      activationDetails ? h('button', {id:'settings-activation-details', type:'button',
+        onClick:() => activationDetails?.(view.target)}, '应用详情') : null,
+      h('button', {type:'button', disabled:busy || !dirty,
+        onClick:() => whileReady(view, () => previewSettings(view))}, '查看改动'),
+      h('button', {type:'button', className:'pri', disabled:busy || !dirty,
+        onClick:() => whileReady(view, () => saveSettings(view))}, '保存配置'),
+      h('button', {type:'button', hidden:!pending || !snapshot.restart_available,
+        disabled:busy || dirty || snapshot.activation?.state === 'applying',
+        onClick:() => whileReady(view, () => activateSettings(view))}, '重启并应用')));
+}
+
+function draw(view: View) {
+  render(h(Fragment, null,
+    h(SettingsHeader, {view}), h(SettingsLayout, {view}), h(SettingsFooter, {view})), view.dialog);
+}
+
+function dispose(view: View) {
+  view.fleet?.dispose();
+  render(null, view.dialog);
+  view.dialog.remove();
+}
+
+function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnapshot,
+  devicePreferences: PreferencesSnapshot | null): View {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'settings-dialog';
+  dialog.setAttribute('aria-labelledby', 'settings-title');
+  const available = new Map(snapshot.fields.filter(field => {
+    if (snapshot.k3_usb_speed_supported === true) return true;
+    if (field.name === 'FLASH_K3_USB_SPEED') return snapshot.configuration.environment.FLASH_K3_USB_SPEED === 'usb2';
+    if (field.name === 'FLASH_USB2_PORTS') return !!snapshot.configuration.environment.FLASH_USB2_PORTS;
+    return true;
+  }).map(field => [field.name, field]));
+  const titles: View['titles'] = [], visibleGroups: SettingGroup[] = [];
+  for (const group of groups) {
+    const [id, title] = group;
+    if (id === 'advanced') titles.push(['devices', '设备偏好']);
+    if (groupParts(group, available, snapshot).length) {
+      visibleGroups.push(group);
+      titles.push([id, title]);
+    }
+  }
+  if (target === 'web') titles.push(['fleet','资源共享']);
+  titles.push(['transfer','导入与导出']);
+  const error = ['failed', 'unknown', 'interrupted'].includes(snapshot.activation?.state || '');
+  const view: View = {dialog, target, api, snapshot, fields:available, nextLoginId:0, titles,
+    groups:visibleGroups, page:titles[0][0], draft:{fields:new Map(), documents:{}, login:null},
+    devicePreferences, preferenceDraft:documentText(devicePreferences?.configuration), preferencePreview:'',
+    preferenceStatus:devicePreferences ? '' : '采集器未就绪，设备偏好暂不可用。',
+    pendingBrowser:null, includeBrowser:false, includePreferences:false, busy:false, error,
+    status:error ? snapshot.activation?.error || '上次应用还需核对。请打开应用详情。' : ''};
+  fill(view, snapshot.configuration);
+  dialog.addEventListener('cancel', event => { if (!mayLeave(view)) event.preventDefault(); });
+  dialog.addEventListener('close', () => {
+    if (session === view) {
+      session = null;
+      generation++;
+    }
+    dispose(view);
+  });
+  return view;
+}
+
+async function openSettings(target: NodeTarget) {
+  if (opening || session?.busy) return;
+  const previous = session;
+  const epoch = ++generation;
+  opening = true;
+  if (previous) { previous.busy = true; message(previous, '正在读取配置…'); }
+  try {
+    const api = createSettingsClient(UI.fetch.bind(UI));
+    const [snapshot, devicePreferences] = await Promise.all([api.read(target), api.devicePreferences().catch(() => null)]);
+    if (epoch !== generation) return;
+    if (target === 'web') remoteBackend = snapshot.remote_backend === true;
+    const view = createView(target, api, snapshot, devicePreferences);
+    session = view;
+    if (previous) dispose(previous);
+    document.body.appendChild(view.dialog);
+    draw(view);
+    view.dialog.showModal();
+    document.getElementById('settings-tab-' + view.page)?.focus();
+  } catch (error) {
+    if (epoch !== generation) return;
+    if (previous && previous === session) {
+      previous.busy = false;
+      message(previous, errorText(error), true);
+    } else global.alert(errorText(error));
+  } finally {
+    opening = false;
+  }
+}
+
+const openWorkbenchSettings = () => openSettings('web');
+const trigger = document && UI?.byId('b-settings') as HTMLButtonElement | null;
+trigger?.addEventListener('click', async () => {
+  trigger.disabled = true;
+  try { await openWorkbenchSettings(); }
+  finally { trigger.disabled = false; }
+});
+const stationSettings = {open:openWorkbenchSettings,
+  validateBrowser:(raw: unknown) => packFiles.validateBrowser(raw), setActivationDetails(open: (target: NodeTarget) => void) {
+  activationDetails = open;
+}};
+Object.assign(global, {DeckLabSettings:stationSettings});
+export {stationSettings};
