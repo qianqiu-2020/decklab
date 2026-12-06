@@ -337,7 +337,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对中心确认的版本 |
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本 |
 | `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，设置本地控制器编号 |
-| `scan_home_assistant_slots` / `save_home_assistant_slots` | 使用工位已保存的凭据查询网络控制槽位，提交已核对的接线更改 |
+| `scan_home_assistant_slots` / `save_home_assistant_slots` | 查询 Home Assistant 控制器、读取槽位并保存已核对的接线。首次接入时用 `controller=""` 和 `access_token` 列出控制器，选定控制器后再带令牌读取槽位。确认保存时才将新令牌写入工位。后续调用可沿用该控制器的令牌，也可按同一流程轮换。结果中不含令牌 |
 | `identify_board_at_control_slot` | 使用已核对的槽位让待识别板卡进入下载模式，按原任务查询 USB 和串口核对结果 |
 | `list_local_test_cases` | 读取内置和自定义 Shell 用例，指定设备时查询该设备当前可用的测试连接 |
 | `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |

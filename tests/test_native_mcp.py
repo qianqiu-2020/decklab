@@ -3814,7 +3814,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(reread['result']['mac'], written['result']['mac'])
             self.assertEqual(executor.call_count, 3)
 
-    def test_control_slot_edits_are_shared_with_web_and_keep_saved_credentials_at_the_station(self):
+    def test_control_slot_edits_and_credential_rotation_share_web_state(self):
         from types import SimpleNamespace
 
         from decklab_core.models import Board
@@ -3843,23 +3843,45 @@ class InstalledGatewayTests(unittest.TestCase):
             def success(name, **arguments):
                 result = tool(name, **arguments)
                 self.assertIn('structuredContent', result.get('result', {}), result)
-                self.assertNotIn(TOKEN, json.dumps(result))
+                for credential in (TOKEN, rotated_token):
+                    self.assertNotIn(credential, json.dumps(result))
                 return result['result']['structuredContent']
 
+            rotated_token = 'replacement-fixture-credential'
+            scan_tool = 'scan_home_assistant_slots'
             with mock.patch.object(slots, '_serial_controllers',
                                    return_value={'fixture-controller': (controller, 'fixture-unit')}), \
                     mock.patch('decklab_core.ha_slots.inventory', return_value={ONE: slot('controllerA')}) as inventory:
                 state = success('list_control_slots')
                 self.assertEqual(state, web(action='list'))
-                scanned = web(action='discover', origin=URL, token=TOKEN, controller='controllerA',
-                              revision=state['revision'])
-                saved = web(action='save', scan=scanned['scan'], revision=scanned['revision'], changes={})
-                scan = success('scan_home_assistant_slots', origin=URL, controller='controllerA',
-                               revision=saved['revision'])
+                query = {'origin': URL, 'controller': 'controllerA', 'revision': state['revision']}
+                self.assertIn('error', tool(scan_tool, token=fixture.token, access_token=TOKEN, **query))
+                inventory.assert_not_called()
+                preview = success(scan_tool, **dict(query, controller=''), access_token=TOKEN)
+                self.assertEqual((preview['scan'], preview['slots']), ('', []))
+                self.assertEqual([row['id'] for row in preview['controllers']], ['controllerA'])
+                self.assertEqual(success('list_control_slots'), state)
+
+                scan = success(scan_tool, **query, access_token=TOKEN)
                 inventory.assert_called_with(URL, TOKEN)
+                scanned = web(action='discover', token=TOKEN, **query)
+                self.assertEqual(dict(scan, scan=''), dict(scanned, scan=''))
                 saved = success('save_home_assistant_slots', scan=scan['scan'], revision=scan['revision'],
                                 changes={ONE: {'serial': board.serial, 'allow_agent': False}})
                 self.assertEqual(web(action='list')['bindings'][0]['serial'], board.serial)
+
+                query['revision'] = saved['revision']
+                staged = success(scan_tool, **query, access_token=rotated_token)
+                inventory.assert_called_with(URL, rotated_token)
+                saved_scan = success(scan_tool, **query, live=False)
+                self.assertFalse(saved_scan['slots'][0]['present'])
+                rejected = tool(scan_tool, **query, live=False, access_token=rotated_token)
+                self.assertTrue(rejected.get('error') or rejected['result'].get('isError'))
+                success(scan_tool, **query)
+                inventory.assert_called_with(URL, TOKEN)
+                saved = success('save_home_assistant_slots', scan=staged['scan'], revision=staged['revision'], changes={})
+                web(action='discover', **dict(query, revision=saved['revision']))
+                inventory.assert_called_with(URL, rotated_token)
 
                 target = {'controller_key': 'fixture-controller', 'controller_connection_id': 'fixture-link'}
                 success('number_serial_controller', **target, number=1, revision=saved['revision'])

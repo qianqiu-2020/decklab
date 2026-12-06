@@ -856,8 +856,11 @@ class Adapter:
             return client.submit_task('adb-command', request_id, connection_id=client.connection_id,
                                       command=command, timeout=timeout)
 
-    def control_slots(self, action, token=None, **fields):
-        return self.client(token).request('/api/control-slots', payload={'action': action, **fields})
+    def control_slots(self, action, token=None, *, controller_token=None, **fields):
+        payload = {'action': action, **fields}
+        if controller_token is not None:
+            payload['token'] = controller_token
+        return self.client(token).request('/api/control-slots', payload=payload)
 
     def identify_control_slot(self, key, connection_id, revision, request_id, *,
                               slot, scan='', controller_key='', controller_connection_id='', token=None):
@@ -2279,12 +2282,14 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=staging, structured_output=True)
     def scan_home_assistant_slots(origin: str, controller: str, revision: str, ctx: Context,
-                                  live: bool = True) -> dict[str, Any]:
-        """Owner only. Read slots of a configured Home Assistant controller using its stored credential. With live=false read saved wiring only. Use the returned scan and revision for confirmed changes. Add or change credentials in the station Web settings."""
+                                  live: bool = True, access_token: str | None = None) -> dict[str, Any]:
+        """Owner only. Discover Home Assistant controllers and read their slots. Use controller='' with a newly supplied access_token to list controllers, then scan the selected controller with that token. Omit access_token to reuse the selected controller's saved credential. With live=false read saved wiring only. A token supplied for a selected controller is saved only when save_home_assistant_slots confirms the returned scan and revision. Credentials are never returned."""
         if type(live) is not bool:
             raise ToolError('live must be a boolean')
+        if not live and access_token is not None:
+            raise ToolError('Omit access_token when reading saved wiring')
         return owner_call(ctx, adapter.control_slots, action='discover' if live else 'saved',
-                          origin=origin, controller=controller, revision=revision)
+                          origin=origin, controller=controller, revision=revision, controller_token=access_token)
 
     @server.tool(annotations=write, structured_output=True)
     def save_home_assistant_slots(scan: str, revision: str, changes: dict[str, dict[str, Any]],
