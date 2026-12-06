@@ -271,7 +271,7 @@ class AdapterTests(APICase):
         self.assertFalse(any(route == '/api/identify' for _, route, _ in self.api.calls))
 
     def test_boot_pagination_tasks_and_revoke(self):
-        page = self.adapter.boot('raw-A', 'boot1', offset=5, limit=4)
+        page = self.adapter.archives.boot('raw-A', 'boot1', offset=5, limit=4)
         self.assertEqual((page['data'], page['off'], page['more']), ('line', 9, True))
         self.assertNotIn('data_b64', page)
         result = self.adapter.start_task('raw-A', 'identify', connection_id='connection-A')
@@ -283,15 +283,15 @@ class AdapterTests(APICase):
         self.assertEqual(caught.exception.status, 401)
 
     def test_archive_and_diagnostics_tools_keep_exact_board_and_offsets(self):
-        self.adapter.search_boots('board-B', 'warning', offset=40, since='2026-10-01T10:00',
+        self.adapter.archives.search_boots('board-B', 'warning', offset=40, since='2026-10-01T10:00',
                                   until='2026-10-01T12:00', count=True, token=TOKEN_B)
         self.assertEqual(self.api.calls[-1], (TOKEN_B, '/api/boot-search', {
             'q':'warning', 'offset':'40', 'limit':'20', 'since':'2026-10-01T10:00', 'until':'2026-10-01T12:00',
             'count':'1', 'key':'board-B', 'serial':'SNB', 'connection_id':'connection-B'}))
-        self.adapter.read_archive_log('board-B', 'serial-20261001.log', 71, token=TOKEN_B)
+        self.adapter.archives.read_archive_log('board-B', 'serial-20261001.log', 71, token=TOKEN_B)
         self.assertEqual(self.api.calls[-1][2]['view'], 'lines')
         self.assertEqual(self.api.calls[-1][2]['off'], '71')
-        self.adapter.archived_commands('board-B', 'history', offset=40, token=TOKEN_B)
+        self.adapter.archives.archived_commands('board-B', 'history', offset=40, token=TOKEN_B)
         self.assertEqual(self.api.calls[-1][2]['offset'], '40')
         history = self.adapter.board_usage_history('board-B', 'week', offset=1, limit=1, token=TOKEN_B)
         self.assertEqual(history['samples'], [[2, 21, 41, 61]])
@@ -372,7 +372,8 @@ class MCPTransportTests(APICase):
                 schemas = {tool.name: tool.input_schema['properties'] for tool in tools.tools}
                 self.assertTrue({'read_archive_log', 'list_archived_commands', 'get_board_usage_history',
                                  'list_visual_case_runs', 'confirm_stream_flash_layout'}.issubset(names))
-                self.assertTrue({'since', 'until', 'count'}.issubset(schemas['search_boots']))
+                self.assertTrue({'since', 'until', 'count', 'recent', 'anchor_file', 'anchor_off',
+                                 'archive_connection'}.issubset(schemas['search_boots']))
                 for name in ('send_input', 'execute_command', 'execute_adb_command', 'start_task', 'desktop_input',
                              'start_flash', 'confirm_flash_selection', 'set_boot_priority'):
                     self.assertIn('execution_lease', schemas[name])

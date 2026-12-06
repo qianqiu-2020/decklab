@@ -3,6 +3,7 @@ import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta
 import hashlib
 from http.cookiejar import CookieJar
 import json
@@ -296,6 +297,72 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
+    def test_boot_search_pages_and_counts_the_original_results_while_the_log_grows(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            now = datetime.now().replace(microsecond=0)
+            root = Path(fixture.device.stable_dir())
+            root.mkdir(parents=True, exist_ok=True)
+            log = root / ('serial-' + now.strftime('%Y%m%d') + '.log')
+
+            def line(seconds, label):
+                stamp = (now - timedelta(seconds=seconds)).isoformat(sep=' ')
+                return f'{stamp}  match {label}\n'
+
+            def search(**arguments):
+                reply = rpc(fixture.token, 'tools/call', {'name': 'search_boots', 'arguments': {
+                    'device': fixture.device.key, 'query': 'match', 'limit': 2, **arguments}})
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            boot = (now - timedelta(seconds=50)).isoformat(sep=' ') + '  U-Boot 2026.01\n'
+            log.write_text(boot + ''.join(line(seconds, str(seconds)) for seconds in (40, 30, 20, 10)),
+                           encoding='utf-8')
+            first = search(recent=True)
+            self.assertEqual([row['excerpt'].split()[-1] for row in first['results']], ['10', '20'])
+            self.assertNotIn('total', first)
+            newest = first['results'][0]
+            self.assertEqual(first['anchor'], {'file': newest['file'], 'file_off': newest['file_off']})
+            with log.open('a', encoding='utf-8') as output:
+                output.write(line(5, 'new'))
+
+            continuation = dict(first['bounds'], anchor_file=newest['file'], anchor_off=newest['file_off'])
+            self.assertEqual(search()['results'][0]['excerpt'].split()[-1], 'new')
+            page = search(offset=first['next_offset'], **continuation)
+            self.assertEqual([row['excerpt'].split()[-1] for row in page['results']], ['30', '40'])
+            self.assertEqual(search(count=True, **continuation)['total'], 4)
+
+    def test_archive_tools_use_the_same_capture_selection_and_access_rules_as_web(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            old_capture = 'a' * 24
+            root = Path(device.stable_dir())
+            old_root = root.with_name(old_capture)
+            old_root.mkdir(parents=True)
+            root.mkdir(exist_ok=True)
+            file = 'serial-20261001.log'
+            (old_root / file).write_text('2026-10-01 09:59:00  U-Boot 2026.01\n'
+                                       '2026-10-01 10:00:00  saved output\n', encoding='utf-8')
+
+            def tool(name, token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': {
+                    'device': device.key, 'archive_connection': old_capture, **arguments}})['result']
+
+            status, web = api_request(fixture.url, '/api/boot-search', fixture.owner_token, query={
+                'key': device.key, 'archive_connection': old_capture, 'q': 'saved'})
+            self.assertEqual(status, 200, web)
+            self.assertEqual(tool('search_boots', query='saved')['structuredContent'], web)
+            match, = web['results']
+            self.assertEqual(tool('list_logs')['structuredContent']['archive_connection'], old_capture)
+            self.assertIn('saved output', tool('read_boot', boot_id=match['id'])['structuredContent']['data'])
+            page = tool('read_archive_log', file=file, offset=match['file_off'])['structuredContent']
+            self.assertIn('saved output', json.dumps(page))
+            self.assertEqual(tool('list_archived_commands')['structuredContent']['commands'], [])
+            for name, args in [('list_logs', {}), ('search_boots', {'query': 'saved'}),
+                               ('read_boot', {'boot_id': match['id']}), ('read_archive_log', {'file': file}),
+                               ('list_archived_commands', {})]:
+                self.assertTrue(tool(name, fixture.token, **args)['isError'])
+            fixture.send.assert_not_called()
+
     def test_boot_comparison_reuses_web_result_and_respects_board_scope(self):
         from test_flash_discovery_integration import automatic_flashing
 

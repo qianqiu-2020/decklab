@@ -52,8 +52,7 @@
   const window = browser as Window & WorkbenchModules;
   const UI = window.DeckLabUI;
   const {formatBytes:fmt, age:ago, copyText} = UI;
-  type TextInput = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter'
-    | 'boot-search-since' | 'boot-search-until' | 'boot-search-page';
+  type TextInput = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter';
   function $(id: TextInput): HTMLInputElement;
   function $(id: 'archive-alias-dialog'): HTMLDialogElement;
   function $(id: string): HTMLElement;

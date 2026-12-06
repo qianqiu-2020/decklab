@@ -11,7 +11,6 @@ namespace deckLabBootSearch {
     file?: string;
     file_off?: number;
   }
-  interface BootMatch extends BootLog {excerpt?: string; at?: string}
   interface BootSearchState<Context> {
     ctx: Context;
     query: string;
@@ -30,13 +29,13 @@ namespace deckLabBootSearch {
   interface BootSearchReply {
     error?: string;
     results?: BootMatch[];
-    bounds?: {since: string; until: string};
+    bounds?: TimeRange;
+    anchor?: {file: string; file_off: number};
     total?: number;
     more?: boolean;
   }
   interface Scope {key: string; serial?: string}
   interface Options<Context> {
-    input(id: 'boot-search-since' | 'boot-search-until' | 'boot-search-page'): HTMLInputElement;
     fetch: typeof window.fetch;
     isCurrent(ctx: Context | null): ctx is Context;
     getView(): Context | null;
@@ -47,27 +46,8 @@ namespace deckLabBootSearch {
     openMatch(ctx: Context | null, match: BootLog, query: string): void;
   }
 
-  function BootMatches({matches, query, open}: {matches: BootMatch[]; query: string; open: (match: BootMatch) => void}) {
-    const {h, Fragment} = window.preact;
-    return h(Fragment, null, matches.map((match, index) => {
-      let text = match.excerpt || '';
-      if (match.at && text.startsWith(match.at + '  ')) {
-        const body = text.slice(match.at.length + 2);
-        if (body.toLowerCase().includes(query.toLowerCase())) text = body;
-      }
-      return h('button', {key: index, type: 'button', className: 'boot-search-match', onClick: () => open(match)},
-        h('span', {ref: (excerpt: HTMLSpanElement | null) => {
-          if (excerpt) {
-            excerpt.textContent = '';
-            window.DeckLabShellHighlight.render(excerpt, text, query);
-          }
-        }}));
-    }));
-  }
-
   export function mount<Context extends Scope>(bootPanel: HTMLElement, options: Options<Context>) {
-    const {h, render, Fragment} = window.preact;
-    const $ = options.input;
+    const {h, render} = window.preact;
     const bootPageSize = 20;
     let bootSearch: BootSearchState<Context> | null = null;
     const bootDraft = {since:'', until:'', page:'1'};
@@ -169,49 +149,29 @@ namespace deckLabBootSearch {
       const currentPage = search?.pageSeq;
       const query = search?.query || '';
       bootPanel.hidden = !search;
-      render(h(Fragment, null,
-        h('div', {className:'boot-search-heading'},
-          h('strong', null, '搜索结果'), h('button', {id:'boot-search-close', type:'button', onClick:clearBootSearch}, '关闭搜索')),
-        h('form', {id:'boot-search-filter', className:'boot-search-filter', 'aria-label':'按采集时间筛选',
-          onSubmit:(event: SubmitEvent) => {
-            event.preventDefault();
-            bootDraft.since = $('boot-search-since').value;
-            bootDraft.until = $('boot-search-until').value;
-            submitBootSearch(query);
-          }},
-          h('div', {className:'boot-search-times'},
-            h('label', null, '开始时间', h('input', {id:'boot-search-since', type:'datetime-local', step:1, value:bootDraft.since,
-              onInput:event => { bootDraft.since = event.currentTarget.value; }})),
-            h('label', null, '结束时间', h('input', {id:'boot-search-until', type:'datetime-local', step:1, value:bootDraft.until,
-              onInput:event => { bootDraft.until = event.currentTarget.value; }}))),
-          h('div', {className:'boot-search-actions'},
-            h('small', null, '采集器本地时间'), h('button', {type:'submit'}, '应用时间'),
-            h('button', {id:'boot-search-reset-time', type:'button', onClick:() => {
-              bootDraft.since = bootDraft.until = '';
-              submitBootSearch(query);
-            }}, '不限时间'))),
-        h('div', {id:'boot-search-summary', role:'status'}, bootSearchSummary(search)),
-        h('form', {id:'boot-search-pager', className:'boot-search-actions boot-search-pager',
-          'aria-label':'启动日志搜索分页', hidden:!offset && !page?.more, onSubmit:(event: SubmitEvent) => {
-            event.preventDefault();
-            const page = Number($('boot-search-page').value), target = (page - 1) * bootPageSize;
-            if (search?.query && Number.isSafeInteger(page) && Number.isSafeInteger(target) && target >= 0) {
-              loadBootSearchPage(target);
-            }
-          }},
-          h('button', {id:'boot-search-prev', type:'button', disabled:loading || !offset,
-            onClick:() => loadBootSearchPage(Math.max(0, offset - bootPageSize))}, '上一页'),
-          h('button', {id:'boot-search-next', type:'button', disabled:loading || !page?.more,
-            onClick:() => loadBootSearchPage(offset + bootPageSize)}, '下一页'),
-          h('label', null, '页码 ', h('input', {id:'boot-search-page', type:'number', min:1, max:lastPage, step:1,
-            required:true, value:bootDraft.page, onInput:event => { bootDraft.page = event.currentTarget.value; }})),
-          h('button', {type:'submit'}, '跳转')),
-        h('div', {id:'boot-search-matches', 'aria-busy':loading},
-          search && page && h(BootMatches, {matches:page.results, query:search.query, open:match => {
-            if (!activeBootSearch(search) || search.pageSeq !== currentPage) return;
-            options.openMatch(options.getView(), match, search.query);
-            options.setSearchDraft(search.query);
-          }}))), bootPanel);
+      render(h(SearchPanel, {
+        draft:bootDraft, summary:bootSearchSummary(search), query, matches:page?.results || [],
+        loading, offset, more:!!page?.more, lastPage, close:clearBootSearch,
+        editDraft:change => Object.assign(bootDraft, change),
+        applyTime:range => { Object.assign(bootDraft, range); submitBootSearch(query); },
+        resetTime:() => {
+          bootDraft.since = bootDraft.until = '';
+          submitBootSearch(query);
+        },
+        previousPage:() => loadBootSearchPage(Math.max(0, offset - bootPageSize)),
+        nextPage:() => loadBootSearchPage(offset + bootPageSize),
+        jump:value => {
+          const page = Number(value), target = (page - 1) * bootPageSize;
+          if (search?.query && Number.isSafeInteger(page) && Number.isSafeInteger(target) && target >= 0) {
+            loadBootSearchPage(target);
+          }
+        },
+        openMatch:match => {
+          if (!search || !activeBootSearch(search) || search.pageSeq !== currentPage) return;
+          options.openMatch(options.getView(), match, search.query);
+          options.setSearchDraft(search.query);
+        },
+      }), bootPanel);
     }
 
     function redirectToLastBootPage(search: BootSearchState<Context>, matches: BootMatch[]) {
@@ -260,8 +220,10 @@ namespace deckLabBootSearch {
           search.recent = false;
         }
         const matches = data.results || [];
-        const newest = matches[0];
-        if (!offset && !search.anchor && newest?.file && typeof newest.file_off === 'number' && Number.isSafeInteger(newest.file_off)) {
+        // Older collectors omit the response anchor. The first match carries the same location.
+        const newest = data.anchor ?? matches[0];
+        if (!offset && !search.anchor && newest?.file && typeof newest.file_off === 'number'
+            && Number.isSafeInteger(newest.file_off) && newest.file_off >= 0) {
           search.anchor = {file: newest.file, file_off: newest.file_off};
         }
         if (typeof data.total === 'number' && Number.isSafeInteger(data.total)) search.total = data.total;

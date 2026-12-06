@@ -48,7 +48,7 @@ const deckLabArchives = (function (global) {
         let aliasEdit = null;
         const pendingAliases = new Set();
         const bootSearch = deckLabBootSearch.mount($('boot-search-results'), {
-            input: $, fetch, isCurrent, getView: options.getView, connectionQuery,
+            fetch, isCurrent, getView: options.getView, connectionQuery,
             logsVisible: options.logsVisible, openLogs: options.openLogs, setSearchDraft: options.setSearchDraft,
             openMatch: openBootLog,
         });
@@ -876,7 +876,7 @@ var deckLabArchivePreview;
 })(deckLabArchivePreview || (deckLabArchivePreview = {}));
 
 "use strict";
-// Startup-log search owns its filters, page cursor and pending requests.
+// Search controls render a snapshot and emit actions. The controller owns requests and drafts.
 var deckLabBootSearch;
 (function (deckLabBootSearch) {
     function BootMatches({ matches, query, open }) {
@@ -896,9 +896,32 @@ var deckLabBootSearch;
                 } }));
         }));
     }
+    function SearchPanel({ draft, summary, query, matches, loading, offset, more, lastPage, close, resetTime, editDraft, applyTime, previousPage, nextPage, jump, openMatch, }) {
+        const { h, Fragment, createRef } = window.preact;
+        const since = createRef(), until = createRef();
+        const page = createRef();
+        return h(Fragment, null, h('div', { className: 'boot-search-heading' }, h('strong', null, '搜索结果'), h('button', { id: 'boot-search-close', type: 'button', onClick: close }, '关闭搜索')), h('form', { id: 'boot-search-filter', className: 'boot-search-filter', 'aria-label': '按采集时间筛选',
+            onSubmit: (event) => {
+                event.preventDefault();
+                if (since.current && until.current)
+                    applyTime({ since: since.current.value, until: until.current.value });
+            } }, h('div', { className: 'boot-search-times' }, h('label', null, '开始时间', h('input', { id: 'boot-search-since', ref: since, type: 'datetime-local', step: 1, value: draft.since,
+            onInput: event => editDraft({ since: event.currentTarget.value }) })), h('label', null, '结束时间', h('input', { id: 'boot-search-until', ref: until, type: 'datetime-local', step: 1, value: draft.until,
+            onInput: event => editDraft({ until: event.currentTarget.value }) }))), h('div', { className: 'boot-search-actions' }, h('small', null, '采集器本地时间'), h('button', { type: 'submit' }, '应用时间'), h('button', { id: 'boot-search-reset-time', type: 'button', onClick: resetTime }, '不限时间'))), h('div', { id: 'boot-search-summary', role: 'status' }, summary), h('form', { id: 'boot-search-pager', className: 'boot-search-actions boot-search-pager',
+            'aria-label': '启动日志搜索分页', hidden: !offset && !more,
+            onSubmit: (event) => { event.preventDefault(); if (page.current)
+                jump(page.current.value); } }, h('button', { id: 'boot-search-prev', type: 'button', disabled: loading || !offset, onClick: previousPage }, '上一页'), h('button', { id: 'boot-search-next', type: 'button', disabled: loading || !more, onClick: nextPage }, '下一页'), h('label', null, '页码 ', h('input', { id: 'boot-search-page', ref: page, type: 'number', min: 1, max: lastPage, step: 1,
+            required: true, value: draft.page, onInput: event => editDraft({ page: event.currentTarget.value }) })), h('button', { type: 'submit' }, '跳转')), h('div', { id: 'boot-search-matches', 'aria-busy': loading }, h(BootMatches, { matches, query, open: openMatch })));
+    }
+    deckLabBootSearch.SearchPanel = SearchPanel;
+})(deckLabBootSearch || (deckLabBootSearch = {}));
+
+"use strict";
+// Startup-log search owns its filters, page cursor and pending requests.
+var deckLabBootSearch;
+(function (deckLabBootSearch) {
     function mount(bootPanel, options) {
-        const { h, render, Fragment } = window.preact;
-        const $ = options.input;
+        const { h, render } = window.preact;
         const bootPageSize = 20;
         let bootSearch = null;
         const bootDraft = { since: '', until: '', page: '1' };
@@ -1003,33 +1026,30 @@ var deckLabBootSearch;
             const currentPage = search?.pageSeq;
             const query = search?.query || '';
             bootPanel.hidden = !search;
-            render(h(Fragment, null, h('div', { className: 'boot-search-heading' }, h('strong', null, '搜索结果'), h('button', { id: 'boot-search-close', type: 'button', onClick: clearBootSearch }, '关闭搜索')), h('form', { id: 'boot-search-filter', className: 'boot-search-filter', 'aria-label': '按采集时间筛选',
-                onSubmit: (event) => {
-                    event.preventDefault();
-                    bootDraft.since = $('boot-search-since').value;
-                    bootDraft.until = $('boot-search-until').value;
-                    submitBootSearch(query);
-                } }, h('div', { className: 'boot-search-times' }, h('label', null, '开始时间', h('input', { id: 'boot-search-since', type: 'datetime-local', step: 1, value: bootDraft.since,
-                onInput: event => { bootDraft.since = event.currentTarget.value; } })), h('label', null, '结束时间', h('input', { id: 'boot-search-until', type: 'datetime-local', step: 1, value: bootDraft.until,
-                onInput: event => { bootDraft.until = event.currentTarget.value; } }))), h('div', { className: 'boot-search-actions' }, h('small', null, '采集器本地时间'), h('button', { type: 'submit' }, '应用时间'), h('button', { id: 'boot-search-reset-time', type: 'button', onClick: () => {
+            render(h(deckLabBootSearch.SearchPanel, {
+                draft: bootDraft, summary: bootSearchSummary(search), query, matches: page?.results || [],
+                loading, offset, more: !!page?.more, lastPage, close: clearBootSearch,
+                editDraft: change => Object.assign(bootDraft, change),
+                applyTime: range => { Object.assign(bootDraft, range); submitBootSearch(query); },
+                resetTime: () => {
                     bootDraft.since = bootDraft.until = '';
                     submitBootSearch(query);
-                } }, '不限时间'))), h('div', { id: 'boot-search-summary', role: 'status' }, bootSearchSummary(search)), h('form', { id: 'boot-search-pager', className: 'boot-search-actions boot-search-pager',
-                'aria-label': '启动日志搜索分页', hidden: !offset && !page?.more, onSubmit: (event) => {
-                    event.preventDefault();
-                    const page = Number($('boot-search-page').value), target = (page - 1) * bootPageSize;
+                },
+                previousPage: () => loadBootSearchPage(Math.max(0, offset - bootPageSize)),
+                nextPage: () => loadBootSearchPage(offset + bootPageSize),
+                jump: value => {
+                    const page = Number(value), target = (page - 1) * bootPageSize;
                     if (search?.query && Number.isSafeInteger(page) && Number.isSafeInteger(target) && target >= 0) {
                         loadBootSearchPage(target);
                     }
-                } }, h('button', { id: 'boot-search-prev', type: 'button', disabled: loading || !offset,
-                onClick: () => loadBootSearchPage(Math.max(0, offset - bootPageSize)) }, '上一页'), h('button', { id: 'boot-search-next', type: 'button', disabled: loading || !page?.more,
-                onClick: () => loadBootSearchPage(offset + bootPageSize) }, '下一页'), h('label', null, '页码 ', h('input', { id: 'boot-search-page', type: 'number', min: 1, max: lastPage, step: 1,
-                required: true, value: bootDraft.page, onInput: event => { bootDraft.page = event.currentTarget.value; } })), h('button', { type: 'submit' }, '跳转')), h('div', { id: 'boot-search-matches', 'aria-busy': loading }, search && page && h(BootMatches, { matches: page.results, query: search.query, open: match => {
-                    if (!activeBootSearch(search) || search.pageSeq !== currentPage)
+                },
+                openMatch: match => {
+                    if (!search || !activeBootSearch(search) || search.pageSeq !== currentPage)
                         return;
                     options.openMatch(options.getView(), match, search.query);
                     options.setSearchDraft(search.query);
-                } }))), bootPanel);
+                },
+            }), bootPanel);
         }
         function redirectToLastBootPage(search, matches) {
             const { offset, total } = search;
@@ -1084,8 +1104,10 @@ var deckLabBootSearch;
                     search.recent = false;
                 }
                 const matches = data.results || [];
-                const newest = matches[0];
-                if (!offset && !search.anchor && newest?.file && typeof newest.file_off === 'number' && Number.isSafeInteger(newest.file_off)) {
+                // Older collectors omit the response anchor. The first match carries the same location.
+                const newest = data.anchor ?? matches[0];
+                if (!offset && !search.anchor && newest?.file && typeof newest.file_off === 'number'
+                    && Number.isSafeInteger(newest.file_off) && newest.file_off >= 0) {
                     search.anchor = { file: newest.file, file_off: newest.file_off };
                 }
                 if (typeof data.total === 'number' && Number.isSafeInteger(data.total))

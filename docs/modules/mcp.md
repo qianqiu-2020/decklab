@@ -271,9 +271,10 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
 
-`search_boots` 的 `since` 和 `until` 使用采集器本地时间，格式为 `YYYY-MM-DDTHH:MM[:SS]`，留空搜索全部时间。
-先读取一页，用 `next_offset` 继续。需要精确总数时给 `count=true`。
+`search_boots` 的 `since` 和 `until` 使用采集器本地时间，格式为 `YYYY-MM-DDTHH:MM[:SS]`。两者留空时正常搜索全部时间，传入 `recent=true` 则搜索最近 24 小时。
+先读取第一页。从返回的 `anchor` 取 `file` 和 `file_off`，分别作为 `anchor_file` 和 `anchor_off` 传回。翻页沿用这个位置、原关键词和时间范围，并使用 `next_offset`。如果首请求选了 `recent=true`，后续请求使用回执 `bounds` 里的固定范围。需要精确总数时沿用同一位置和范围，传入 `count=true`。
 将命中的 `file` 和 `file_off` 传给 `read_archive_log` 的 `file` 和 `offset`，即可读原行。归档命令返回 `file` 和 `off`，用相同方式定位。
+待识别串口的旧连接由主访问身份从 `list_logs` 的 `connections` 选择。搜索、读文件、读启动日志和生成分享链接均传入同一个 `archive_connection`。只授权当前串口连接的令牌仍只读这次采集。
 命令历史把同一归档中的连续重复合为一项，`repeat_count` 为次数，偏移指向该组最近一次。常用命令仍统计各次使用。
 
 持有单板授权和该板占用时，`start_visual_case_run` 可以在原占用下运行一个指定的桌面用例。

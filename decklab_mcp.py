@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """MCP adapter for DeckLab's authenticated HTTP API; never opens a serial port."""
 import argparse
-import base64
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -16,7 +15,7 @@ from typing import Any, Literal
 import weakref
 from pathlib import Path
 import time
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 from decklabctl import (
     Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, TaskReceipt, execute, environment_setting,
@@ -24,6 +23,8 @@ from decklabctl import (
 )
 from decklab_core.api_contract import BOARD_POWER_ACTIONS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
+from decklab_core.mcp_tools import bounded
+from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
 from decklab_core.terminal_access import InvalidTerminalHandoff, TerminalAccess, TerminalHandoffUnconfirmed
 
 SDK_IMPORT_ERROR = ''
@@ -109,6 +110,7 @@ class Adapter:
 
     def __init__(self, settings, client_factory=Client):
         self.settings, self.client_factory = settings, client_factory
+        self.archives = ArchiveAccess(self.client)
         # Locks live only while an invocation holds a reference. Token hashes are
         # keys, so credentials never appear in lock diagnostics or dictionaries.
         self._locks = weakref.WeakValueDictionary()
@@ -1330,74 +1332,6 @@ class Adapter:
                 parameters[key] = value
         return self.flash_api(target, '/api/image-download', parameters, post=True, token=token)
 
-    def logs(self, device, token=None):
-        return self.client(token, device).get('/api/logs')
-
-    def boot(self, device, boot_id, offset=0, limit=32768, token=None):
-        bounded(offset, 0, 2 ** 63 - 1, 'offset')
-        bounded(limit, 1, 65536, 'limit')
-        result = self.client(token, device).get('/api/boot-log', id=boot_id)
-        raw = base64.b64decode(result.pop('data_b64'), validate=True)
-        chunk = raw[offset:offset + limit]
-        result.update(data=chunk.decode('utf-8', 'replace'), start_off=offset,
-                      off=offset + len(chunk), size=len(raw), more=offset + len(chunk) < len(raw))
-        return result
-
-    def search_boots(self, device, query, offset=0, limit=20, token=None, *, since='', until='', count=False):
-        bounded(offset, 0, 2 ** 31 - 1, 'offset')
-        bounded(limit, 1, 50, 'limit')
-        parameters = {'q': query, 'offset': offset, 'limit': limit}
-        parameters.update({k: v for k, v in (('since', since), ('until', until)) if v})
-        if count:
-            parameters['count'] = '1'
-        return self.client(token, device).get('/api/boot-search', **parameters)
-
-    def compare_boots(self, baseline_device, baseline_boot, target_device, target_boot, token=None):
-        baseline = self.client(token, baseline_device)
-        target = baseline if baseline_device == target_device else self.client(token, target_device)
-        if not baseline.serial or not target.serial:
-            raise ClientError('Boot comparison requires identified boards')
-        return baseline.request('/api/boot-compare', query={
-            'left_key': baseline.key, 'left_serial': baseline.serial, 'left_id': baseline_boot,
-            'right_key': target.key, 'right_serial': target.serial, 'right_id': target_boot,
-        })
-
-    def read_archive_log(self, device, file, offset=0, token=None):
-        bounded(offset, 0, 2 ** 63 - 1, 'offset')
-        return self.client(token, device).get('/api/log', file=file, view='lines', off=offset)
-
-    def archive_line_link(self, device, file, offset, boot_id='', archive_connection='', token=None):
-        bounded(offset, 0, 2 ** 53 - 1, 'offset')
-        client = self.client(token, device)
-        read = {'file': file, 'off': offset}
-        location = {'log': file, 'at': offset}
-        if archive_connection:
-            read['archive_connection'] = archive_connection
-        if archive_connection or (not client.serial and client.connection_id):
-            location['connection'] = archive_connection or client.connection_id
-        page = client.get('/api/log', view='lines', **read)
-        if page.get('focus') != offset:
-            raise ClientError('Log position must be the start of an existing line')
-        if boot_id:
-            boot = client.get('/api/boot-log', id=boot_id, view='preview', **read)
-            if not boot.get('lines'):
-                raise ClientError('Log position is outside the requested boot')
-            location['boot'] = boot_id
-        target = quote(client.serial or client.key, safe='')
-        return {'path': '/#device=' + target + '&' + urlencode(location)}
-
-    def archived_commands(self, device, view='history', offset=0, limit=20, token=None):
-        bounded(offset, 0, 2 ** 31 - 1, 'offset')
-        bounded(limit, 1, 50, 'limit')
-        return self.client(token, device).get('/api/commands', view=view, offset=offset, limit=limit)
-
-    def set_log_alias(self, device, kind, name, alias, token=None):
-        client = self.client(token, device)
-        if not client.serial:
-            raise ClientError('Log aliases require an identified board')
-        client.actor = 'web'
-        return client.post('/api/log-alias', kind=kind, name=name, alias=alias)
-
     def board_usage_history(self, device, window='hour', offset=0, limit=120, token=None):
         bounded(offset, 0, 2 ** 31 - 1, 'offset')
         bounded(limit, 1, 500, 'limit')
@@ -1591,11 +1525,6 @@ class Adapter:
         with self.writing(client):
             return client.post('/api/session-close', sid=sid, connection_id=client.connection_id,
                                **self._control_client(control_id))
-
-
-def bounded(value, minimum, maximum, name):
-    if type(value) is not int or not minimum <= value <= maximum:
-        raise ClientError('%s must be an integer between %d and %d' % (name, minimum, maximum))
 
 
 def bearer(headers, *, owner=False):
@@ -2094,47 +2023,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Request cancellation of a task owned by this grant; completed board writes cannot be undone."""
         return call(ctx, adapter.task, device=device, task_id=task_id, cancel=True, execution_lease=execution_lease)
 
-    @server.tool(annotations=read_only, structured_output=True)
-    def list_logs(device: str, ctx: Context) -> dict[str, Any]:
-        """List archived files and stable boot IDs for an allowed device."""
-        return call(ctx, adapter.logs, device=device)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def read_boot(device: str, boot_id: str, ctx: Context, offset: int = 0, limit: int = 32768) -> dict[str, Any]:
-        """Read one archived boot in bounded byte pages, pinned to its boot ID. Continue with off while more is true."""
-        return call(ctx, adapter.boot, device=device, boot_id=boot_id, offset=offset, limit=limit)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def search_boots(device: str, query: str, ctx: Context, offset: int = 0, limit: int = 20,
-                     since: str = '', until: str = '', count: bool = False) -> dict[str, Any]:
-        """Search boot archives newest first. Optional since/until are inclusive collector-local times (YYYY-MM-DDTHH:MM[:SS]); blank bounds search all retained time. Use next_offset to continue. Set count=true only when an exact total is needed. Results include file and file_off for read_archive_log."""
-        return call(ctx, adapter.search_boots, device=device, query=query, offset=offset, limit=limit,
-                    since=since, until=until, count=count)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def compare_boots(baseline_device: str, baseline_boot: str, target_device: str, target_boot: str,
-                      ctx: Context) -> dict[str, Any]:
-        """Compare two archived boots using the same clues and changed lines as the Web workbench. Use boot IDs from list_logs. Both boards must be within the caller's grant."""
-        return call(ctx, adapter.compare_boots, baseline_device=baseline_device, baseline_boot=baseline_boot,
-                    target_device=target_device, target_boot=target_boot)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def read_archive_log(device: str, file: str, ctx: Context, offset: int = 0) -> dict[str, Any]:
-        """Read a bounded set of original serial, SSH or ADB log lines around a file byte offset. Use an archive filename from list_logs, search_boots or list_archived_commands."""
-        return call(ctx, adapter.read_archive_log, device=device, file=file, offset=offset)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def create_log_line_link(device: str, file: str, offset: int, ctx: Context, boot_id: str = '',
-                             archive_connection: str = '') -> dict[str, Any]:
-        """Validate an archived line and return its path relative to the Web station origin. The recipient needs existing Web access. Use a literal byte offset from read_archive_log or search_boots."""
-        return call(ctx, adapter.archive_line_link, device=device, file=file, offset=offset, boot_id=boot_id,
-                    archive_connection=archive_connection)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def list_archived_commands(device: str, ctx: Context, view: Literal['history', 'frequent'] = 'history',
-                               offset: int = 0, limit: int = 20) -> dict[str, Any]:
-        """List recognized shell echoes from serial, SSH and ADB archives. History is newest first and provides offset pagination, total, and original file and byte off. Frequent returns the top commands with use counts."""
-        return call(ctx, adapter.archived_commands, device=device, view=view, offset=offset, limit=limit)
+    register_archive_tools(server, adapter.archives, Context, read_only, write, call, owner_call)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_board_usage_history(device: str, ctx: Context, window: Literal['hour', 'day', 'week'] = 'hour',
@@ -2378,12 +2267,6 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Import an HTTP(S) image on the control machine as an async task. Reuse request_id; poll get_task for its artifact. Optional SHA-256 checks the source. For an awaiting-selection task supply task_id and its original target. No board storage writes."""
         return call(ctx, adapter.download_image, target=target, url=url, request_id=request_id,
                     name=name, sha256=sha256, task_id=task_id, execution_lease=execution_lease)
-
-    @server.tool(annotations=write, structured_output=True)
-    def set_log_alias(device: str, kind: Literal['file', 'boot'], name: str, alias: str,
-                      ctx: Context) -> dict[str, Any]:
-        """Owner only. Set or clear an archive filename or boot ID alias. An alias can protect a log from retention cleanup; an empty alias clears it."""
-        return owner_call(ctx, adapter.set_log_alias, device=device, kind=kind, name=name, alias=alias)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_usb_diagnostics(view: Literal['topology', 'throughput'], ctx: Context) -> dict[str, Any]:

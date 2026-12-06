@@ -417,6 +417,9 @@ serial, independently of its current label, IP address or serial-port name.
 Archive/history routes take `key`; include expected `serial` to protect against
 label reassignment. Boot comparison instead requires both explicit key/serial/ID
 triples, without a separate top-level `key`.
+For an unidentified UART, an authorized client can select an earlier capture by
+passing an `archive_connection` from `/api/logs` in archive requests. A grant
+limited to the current UART connection cannot read these earlier captures.
 
 | GET route | Additional parameters / result |
 | --- | --- |
@@ -432,7 +435,7 @@ Both archive preview routes return `range.start`, `range.end`, and `range.size` 
 
 Boot search applies the optional inclusive bounds to each line's collector-local timestamp. Use `YYYY-MM-DDTHH:MM[:SS]`. When a bound is set, lines without a collector timestamp are excluded. Results include the capture timestamp (`at`) and file position for opening the matching line. With `count=1`, `total` gives the exact match count on every page. With the default `count=0`, search can stop after the next match beyond the requested page and returns `total` if it reached the end.
 
-Search results run from newest to oldest. `recent=1` without explicit bounds selects the preceding 24 hours and returns the effective collector-local values in `bounds`. Pass the first match's `file` and `file_off` as `anchor_file` and `anchor_off` on subsequent pages and in count requests to keep new entries out of the displayed result sequence.
+Search results run from newest to oldest. `recent=1` without explicit bounds selects the preceding 24 hours and returns the effective collector-local values in `bounds`. A non-empty first page returns `anchor.file` and `anchor.file_off`. Pass these as `anchor_file` and `anchor_off` on subsequent pages and in count requests, with the same query, archive connection and effective time range, to keep newer entries out of the result sequence.
 
 Use `view=preview&complete=auto` on the initial request to receive small files or boots in one response. A complete response has `complete: true` and includes each row's `file` and `archive_off`, its byte position within the viewed archive. Archives over 512 KiB or 4096 rows use the regular paging cursors.
 

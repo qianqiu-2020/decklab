@@ -11,6 +11,7 @@ if (process.argv.length !== (check ? 3 : 2)) {
 }
 const staticDir = new URL('../static/', import.meta.url);
 const fleetDashboard = new URL('../decklab_fleet/ui/app.js', import.meta.url);
+const stationPage = new URL('../index.html', import.meta.url);
 
 const output = mkdtempSync(join(tmpdir(), 'decklab-frontend-'));
 
@@ -26,7 +27,14 @@ try {
   const emitted = new Map(readdirSync(output, {recursive:true})
     .filter(file => file.endsWith('.js'))
     .map(file => [file.split(sep).join('/'), readFileSync(join(output, file), 'utf8')]));
-  const assets = [...bundleAssets(emitted)].map(([file, contents]) => [new URL(file, staticDir), contents]);
+  const bundles = bundleAssets(emitted);
+  const handWritten = readdirSync(staticDir).filter(file => file.endsWith('.js') && !bundles.has(file));
+  if (handWritten.length) throw new Error(`Remove station scripts without TypeScript sources: ${handWritten.join(', ')}`);
+  const page = readFileSync(stationPage, 'utf8');
+  for (const [, file] of page.matchAll(/<script\b[^>]*\bsrc=["']\/static\/([^"']+\.js)["']/g)) {
+    if (!bundles.has(file)) throw new Error(`Station page loads a script without TypeScript source: ${file}`);
+  }
+  const assets = [...bundles].map(([file, contents]) => [new URL(file, staticDir), contents]);
   assets.push([fleetDashboard, bundleFleetDashboard(emitted)]);
   for (const [target, contents] of assets) {
     if (check) {

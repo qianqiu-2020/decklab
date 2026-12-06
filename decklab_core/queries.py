@@ -272,6 +272,12 @@ class ArchiveQueries:
             except OSError:
                 return response(404, {'error': '启动日志不可用，请刷新后重试'})
             result.update({'query': query, 'serial': d.serial, 'label': d.label})
+            anchor = criteria.get('anchor')
+            if anchor is None and offset == 0 and result['results']:
+                first = result['results'][0]
+                anchor = (first['file'], first['file_off'])
+            if anchor is not None:
+                result['anchor'] = {'file': anchor[0], 'file_off': anchor[1]}
             if bounds is not None:
                 result['bounds'] = bounds
             return response(200, result)

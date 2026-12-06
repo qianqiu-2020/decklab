@@ -115,8 +115,7 @@ const deckLabArchives = (function (global: Window) {
     save(): void;
     close(): void;
   }
-  type InputId = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter'
-    | 'boot-search-since' | 'boot-search-until' | 'boot-search-page';
+  type InputId = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter';
   interface Options {
     byId(id: InputId): HTMLInputElement;
     byId(id: 'archive-alias-dialog'): HTMLDialogElement;
@@ -188,7 +187,7 @@ const deckLabArchives = (function (global: Window) {
     let aliasEdit: AliasEdit | null = null;
     const pendingAliases = new Set<string>();
     const bootSearch = deckLabBootSearch.mount($('boot-search-results'), {
-      input: $, fetch, isCurrent, getView:options.getView, connectionQuery,
+      fetch, isCurrent, getView:options.getView, connectionQuery,
       logsVisible:options.logsVisible, openLogs:options.openLogs, setSearchDraft:options.setSearchDraft,
       openMatch:openBootLog,
     });

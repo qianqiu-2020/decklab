@@ -3403,7 +3403,9 @@ test('all-boot search jumps with the submitted time range and opens the exact ma
   unfiltered.resolve({results:[],more:false,total:0}); await drain();
   assert.equal(h.get('boot-search-results').hidden, false);
   h.get('boot-search-since').value = '2026-09-20T23:59';
+  h.get('boot-search-since').emit('input');
   h.get('boot-search-until').value = '2026-09-21T00:01:59';
+  h.get('boot-search-until').emit('input');
   h.get('boot-search-filter').emit('submit', submit);
   const [initial, filters] = request();
   assert.equal(filters.get('offset'), '0');
@@ -3411,18 +3413,21 @@ test('all-boot search jumps with the submitted time range and opens the exact ma
   assert.equal(filters.get('until'), '2026-09-21T00:01:59');
   assert.equal(filters.has('count'), false);
   const file = 'serial-20260921.log';
-  initial.resolve({ results: Array(20).fill({excerpt:'early',file,file_off:100}), more:true }); await drain();
+  initial.resolve({results:Array(20).fill({excerpt:'early',file,file_off:100}),
+    anchor:{file,file_off:110}, more:true}); await drain();
   const [count, countParams] = request();
   assert.equal(countParams.get('count'), '1');
   assert.equal(countParams.get('anchor_file'), file);
   h.get('boot-search-until').value = '';
+  h.get('boot-search-until').emit('input');
   h.get('boot-search-page').value = '3';
+  h.get('boot-search-page').emit('input');
   h.get('boot-search-pager').emit('submit', submit);
   const [jump, params] = request();
   assert.equal(params.get('offset'), '40');
   assert.equal(params.get('until'), filters.get('until'));
   assert.equal(params.has('count'), false);
-  assert.equal(params.get('anchor_off'), '100');
+  assert.equal(params.get('anchor_off'), '110');
   const boot = {id:'cross-day', number:1, started:'2026-09-20 23:50:00', dates:['2026-09-20','2026-09-21']};
   jump.resolve({ results: [{...boot, date:'2026-09-21', at:'2026-09-21 00:01:00', line:68, file,
     file_off:65, excerpt:'2026-09-21 00:01:00  PANIC example'}], more:true }); await drain();
