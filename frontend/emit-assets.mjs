@@ -28,8 +28,8 @@ const moduleEntries = new Map([
   ['share.js', 'sharing/index.ts'],
   ['tasks.js', 'tasks/index.ts'],
   ['terminal-navigation.js', 'legacy-asset.ts'],
-  ['terminal-sessions.js', 'terminal-sessions/index.ts'],
-  ['terminal-view.js', 'terminal-view/index.ts'],
+  ['terminal-sessions.js', 'legacy-asset.ts'],
+  ['terminal-view.js', 'terminal-view/browser-compat.ts'],
   ['titanx-setup.js', 'titanx-setup/index.ts'],
   ['web-update.js', 'web-update/index.ts'],
 ]);

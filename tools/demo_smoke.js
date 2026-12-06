@@ -698,9 +698,8 @@ async function until(check, description) {
   await until(() => evaluate('document.querySelector("#input-owner-label").textContent === "占用输入"'), 'shared input restored');
 
   // The demo SSH transport shares one shell and one input owner across both pages.
-  assert.ok(await evaluate(`typeof DeckLabTerminalSessions?.create === 'function'
-    && performance.getEntriesByType('resource').some(entry =>
-      new URL(entry.name).pathname === '/static/terminal-sessions.js')`));
+  assert.ok(await evaluate(`!performance.getEntriesByType('resource').some(entry =>
+    ['/static/terminal-view.js', '/static/terminal-sessions.js'].includes(new URL(entry.name).pathname))`));
   await evaluate(`Array.from(document.querySelectorAll('#d-tabs button'))
     .find(button => button.textContent.includes('+ SSH 会话')).click()`);
   await until(() => evaluate('!!document.querySelector(`#d-tabs .on[data-kind="ssh"]`) && '

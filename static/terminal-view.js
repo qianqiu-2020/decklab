@@ -868,7 +868,6 @@
     function createView(key, sid) {
       disposeView();
       options.onSelect(key, sid);
-      if (!options.updatePortLabel) $("b-rescue").disabled = false;
       var board = options.board(key) || {};
       var selectedSession = options.session(sid) || {};
       var control = selectedSession.terminal_state;
@@ -1458,8 +1457,7 @@
     }
     function showPort(ctx, packet) {
       const label = packet.dev || packet.ip || "";
-      if (options.updatePortLabel) options.updatePortLabel(ctx, label);
-      else $("d-dev").textContent = label;
+      options.updatePortLabel(ctx, label);
     }
     function startStream(ctx) {
       if (!isCurrent(ctx)) return;
@@ -1506,5 +1504,7 @@
     };
   }
   var terminalViewModule = { create, mountClipboard };
+
+  // src/browser-modules/terminal-view/browser-compat.ts
   Object.assign(window, { DeckLabTerminalView: terminalViewModule });
 })();

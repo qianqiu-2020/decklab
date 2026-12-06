@@ -22,12 +22,7 @@ const $ = id => document.getElementById(id), noop = () => {};
 document.body.classList.add('detail-open'); $('workspace').classList.add('selected');
 $('detail').hidden = false;
 if ($('terminal-board-identity')) {
-  const view = {key:fixture.board.key, serial:fixture.board.serial, connectionId:fixture.board.connection_id};
-  const selection = {current: () => view, isCurrent: target => target === view};
-  if ($('terminal-device-actions')) DeckLabBoardActions.mountMenu({...selection, diagnostics:noop});
-  const actions = DeckLabBoardActions.bind({...selection,
-    board: () => fixture.board, adopt:noop, select:noop, refreshDevices:noop});
-  actions.show(view, {label:'Desktop fixture', dev:'Synthetic session · no hardware'});
+  $('terminal-board-identity').textContent = 'Desktop fixture';
 } else {
   $('d-name').textContent = 'Desktop fixture'; $('d-dev').textContent = 'Synthetic session · no hardware';
   $('d-key').textContent = 'FIXTURE';
@@ -148,7 +143,7 @@ window.EventSource = class {
 };
 const controller = window.DeckLabTerminalView.create({byId: $, fetch: window.fetch,
   board: () => fixture.board, session: sid => ({kind: sid === 'serial' ? 'serial' : 'ssh', actor: 'web'}),
-  onSelect: noop, takenOver: () => false, ownsInput: () => true, setInputMode: noop,
+  onSelect: noop, takenOver: () => false, ownsInput: () => true, setInputMode: noop, updatePortLabel: noop,
   displayControls: noop,
   clearCommandDecorations: noop, clearCommandNav: noop, clearTerminalSearch: noop, renderCommandNav: noop,
   scheduleCommandNav: noop, copyText: noop, copySel: noop, findArchiveMatch: noop, loadCommands: noop});
@@ -213,14 +208,14 @@ fixture.ready = true;
 `;
 const markdownRoute = '/vendor/markdown-it/markdown-it.min.js';
 const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/preact/preact.umd.js',
-  'static/i18n.js', 'static/ui-common.js', 'static/tasks.js', 'static/diagnostics.js',
+  'static/i18n.js', 'static/ui-common.js', 'static/tasks.js',
   'static/terminal-policy.js', 'static/serial-progress.js', 'static/terminal-view.js', 'static/desktop.js'];
 const htmlSource = fs.readFileSync(process.env.DECKLAB_DESKTOP_TEST_HTML || path.join(root, 'index.html'), 'utf8');
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://fixture').pathname; requests.push(route);
   if (route === '/') {
     const html = htmlSource.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
-      .replace('</body>', scripts.filter(file => htmlSource.includes('src="/' + file + '"') || htmlSource.includes('src="' + file + '"')).map(file => '<script src="/' + file + '"></script>').join('') +
+      .replace('</body>', scripts.map(file => '<script src="/' + file + '"></script>').join('') +
         '<script src="/fixture.js"></script><script src="/static/device-agent.js"></script></body>');
     res.setHeader('Content-Type', 'text/html'); res.end(html); return;
   }

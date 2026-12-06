@@ -127,7 +127,6 @@ function create(options: Options) {
   function createView(key: string, sid: string) {
     disposeView();
     options.onSelect(key, sid);
-    if (!options.updatePortLabel) ($('b-rescue') as HTMLButtonElement).disabled = false;
     var board = options.board(key) || {};
     var selectedSession = options.session(sid) || {};
     var control = selectedSession.terminal_state;
@@ -651,8 +650,7 @@ function create(options: Options) {
 
   function showPort(ctx: View, packet: Payload) {
     const label = packet.dev || packet.ip || '';
-    if (options.updatePortLabel) options.updatePortLabel(ctx, label);
-    else $('d-dev').textContent = label;
+    options.updatePortLabel(ctx, label);
   }
 
   function startStream(ctx: View) {
@@ -688,4 +686,3 @@ function create(options: Options) {
 }
 
 export const terminalViewModule = {create, mountClipboard};
-Object.assign(window, {DeckLabTerminalView: terminalViewModule});

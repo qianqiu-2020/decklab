@@ -202,7 +202,7 @@ export interface Options {
   keyboardEnabled(): boolean;
   setInputMode(ctx: View): void;
   onControlChange?(ctx: View): void;
-  updatePortLabel?(ctx: View, label: string): void;
+  updatePortLabel(ctx: View, label: string): void;
   displayControls?: boolean;
   clearCommandDecorations(ctx: View): void;
   clearCommandNav?(): void;

@@ -11,5 +11,3 @@ export const terminalSessions = {
   create, createAdbConnection, createActivity, createArchiveTabs, createSessionList, renderActivity,
   serialInput, ssh, mountTaskStatus,
 };
-
-Object.assign(window, {DeckLabTerminalSessions:terminalSessions});

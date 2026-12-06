@@ -11,8 +11,8 @@ import {createBootComparison} from '../boot-compare/controller';
 import {navigation, records as terminalRecords, workspace as terminalWorkspace} from '../terminal-navigation';
 import {taskServices} from '../tasks/browser';
 import type {deviceDirectory as deviceDirectoryModule} from '../device-directory';
-import type {terminalSessions as sessionModules} from '../terminal-sessions';
-import type {terminalViewModule} from '../terminal-view';
+import {terminalSessions as sessionModules} from '../terminal-sessions';
+import {terminalViewModule} from '../terminal-view';
 import type {stationSettings} from '../settings';
 import {createUseCaseLibraryEntry} from './board-tests';
 import {createWorkbenchFlashEntry} from './flashing';
@@ -44,8 +44,6 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: Sharing;
-    DeckLabTerminalSessions: typeof sessionModules;
-    DeckLabTerminalView: typeof terminalViewModule;
     DeckLabWebUpdate: typeof webUpdateModule;
     DeckLabControlSlots?: object;
     DeckLabDeviceAgent?: {selectionChanged(): void};
@@ -69,9 +67,9 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     probeSettings: () => { void probeSettings.open(); },
     diagnostics: function (ctx) { diagnostics.device(ctx); }
   });
-  const renderTaskStatus = window.DeckLabTerminalSessions.mountTaskStatus($('d-status'));
-  const ownsInput = window.DeckLabTerminalSessions.serialInput.owns;
-  const inputMode: InputMode = window.DeckLabTerminalSessions.serialInput.createMode({
+  const renderTaskStatus = sessionModules.mountTaskStatus($('d-status'));
+  const ownsInput = sessionModules.serialInput.owns;
+  const inputMode: InputMode = sessionModules.serialInput.createMode({
     isCurrent: function (ctx) { return isCurrent(ctx); },
     display: function (ctx) { workspace.setDisplayContext(ctx); },
     composer: function (ctx) { if (isCurrent(ctx)) terminalView.setComposerReadonly(ctx); },
@@ -98,7 +96,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     }
   });
   const webUpdate = window.DeckLabWebUpdate.create(access.refresh);
-  const sessionList: SessionList = window.DeckLabTerminalSessions.createSessionList({
+  const sessionList: SessionList = sessionModules.createSessionList({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     selected: function () { return deviceDirectory.selected; },
@@ -113,7 +111,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     }
   });
   const switchSession = sessionList.open, loadSessions = sessionList.refresh;
-  const archiveTabs = window.DeckLabTerminalSessions.createArchiveTabs({
+  const archiveTabs = sessionModules.createArchiveTabs({
     isCurrent: function (ctx) { return isCurrent(ctx); }, find: sessionList.find,
     sessions: sessionList.sessions, open: switchSession,
     preview: function (ctx, url, anchor, fallback, query) {
@@ -142,14 +140,14 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     },
     paintTools: function () { updateWorkspaceTools?.(); }
   });
-  const adbConnection = window.DeckLabTerminalSessions.createAdbConnection({
+  const adbConnection = sessionModules.createAdbConnection({
     current: function () { return terminalView.current; }, currentConnection: connectionCurrent,
     canRecover: function () { return boardRecoveryAuthorized; }, recoverable: adbRecoverable,
     run: function (ctx, recovery) { return taskUI.run('adb-connect', ctx, recovery); },
     sessions: sessionList.sessions, open: switchSession,
     refreshTabs: function () { renderTabs(); }, showStatus: showTaskStatus
   });
-  const terminalSessions: Sessions = window.DeckLabTerminalSessions.create({
+  const terminalSessions: Sessions = sessionModules.create({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     sessions: sessionList.sessions, setSessions: sessionList.setSessions,
@@ -162,7 +160,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     loadSessions: loadSessions, resize: function () { terminalView.resize(); }
   });
   const renderTabs = terminalSessions.renderTabs, terminalControllerName = terminalSessions.controllerName;
-  const activityHistory = window.DeckLabTerminalSessions.createActivity({
+  const activityHistory = sessionModules.createActivity({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     connection: function (ctx) { var board = deviceDirectory.find(ctx.key); return board && board.connection_id; },
@@ -189,7 +187,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     }, updateUsageHistory: updateUsageHistory
   });
   const pollDevices = deviceDirectory.poll, adoptKey = deviceDirectory.adopt;
-  const terminalView: Terminal = window.DeckLabTerminalView.create({
+  const terminalView: Terminal = terminalViewModule.create({
     byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: inputMode.render, displayControls: true,
     keyboardEnabled: function () { return serialInputOwner.keyboardEnabled(); },
     onControlChange: function () { renderTabs(); },
@@ -213,7 +211,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   });
   window.DeckLabDevices.bindUsbTopology($, fetch, select);
   const isCurrent = terminalView.isCurrent;
-  const serialInputOwner = window.DeckLabTerminalSessions.serialInput.create({
+  const serialInputOwner = sessionModules.serialInput.create({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
     canRecover: function () { return boardRecoveryAuthorized; },
     controllerName: terminalControllerName, owns: ownsInput, advance: deviceDirectory.advanceOwnership,
@@ -379,7 +377,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     return deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0] || null;
   };
 
-  const terminalClipboard = window.DeckLabTerminalView.mountClipboard({
+  const terminalClipboard = terminalViewModule.mountClipboard({
     byId:$, current:function () { return terminalView.current; },
     connection:function (key) { return deviceDirectory.find(key)?.connection_id; }, copyText:copyText,
     send:function (text, ctx, slow, paste) { if (isCurrent(ctx)) send(text, ctx, slow, paste); },
@@ -413,7 +411,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     if (result === 'occupied') return '串口输入框已有内容，请先发送或清空';
     return '已填入串口，按回车执行';
   }
-  const ssh = window.DeckLabTerminalSessions.ssh.create({
+  const ssh = sessionModules.ssh.create({
     board: deviceDirectory.find, currentConnection: connectionCurrent,
     currentView: function () { return terminalView.current; },
     selectTerminalSerial: function () {
