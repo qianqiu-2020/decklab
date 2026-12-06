@@ -328,6 +328,7 @@ try {
     if ($installation.profile -in @('station', 'complete')) {
         $installation | Add-Member -NotePropertyName terminal_audit_default -NotePropertyValue 'per-board-fresh'
         $installation | Add-Member -NotePropertyName registry_owner_default -NotePropertyValue 'go'
+        $installation | Add-Member -NotePropertyName web_runtime_mcp -NotePropertyValue $true
     }
     $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $bundle 'package-version.txt') -Value $version -Encoding ASCII

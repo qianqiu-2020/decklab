@@ -391,6 +391,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         write('usr/lib/decklab/installation.json', json.dumps({
             'profile': ('station' if separate_desktop else 'complete') if complete else 'core',
             'version': version, 'titanx_worker': bool(titanx_tools and not titanx_as_addon),
+            'web_runtime_mcp': True,
             'terminal_engine': 'go' if worker_manifest is not None else 'node',
             **({'terminal_audit_default': 'per-board-fresh'} if complete else {}),
             **({'registry_owner_default': 'go'} if complete and PACKAGE_STATION_REGISTRY else {}),

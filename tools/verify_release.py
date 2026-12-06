@@ -18,8 +18,9 @@ from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deploy
 from decklab_core.station_defaults import FILENAME as STATION_DEFAULTS_FILE, check_packaged_defaults
 from decklab_core.updates import (GITHUB_INSTALLER_ALIASES, MAX_PACKAGE, component_name, package_name,
                                   packaged_update_channel, version_key)
-from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR, WEB_ENTRY, archive_manifest,
-                                     compatibility, release_binding, validate_manifest)
+from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR, WEB_ENTRY, WEB_MCP_MODULES,
+                                     archive_manifest, compatibility, installation_supports_web_mcp, release_binding,
+                                     validate_manifest)
 from tools.build_deb import TITANX_UNITS
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
 from tools.collect_linux_mcp_notices import verify as verify_linux_notices
@@ -464,7 +465,7 @@ def inspect_center(path, version):
 
 
 def inspect_web_assets(path, version, edition, platform='linux', *, station=None, source_digests=None,
-                       require_runtime=True):
+                       require_runtime=True, expected_mcp_runtime=None):
     from decklab_core.control_server import ControlHandler
 
     required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
@@ -481,6 +482,9 @@ def inspect_web_assets(path, version, edition, platform='linux', *, station=None
         validate_manifest(manifest, required, station if station is not None else dict(base, edition=edition), platform)
         if station is not None and require_runtime and WEB_ENTRY not in manifest['files']:
             raise ValueError('The required independent Web component must carry Web service code')
+        if WEB_ENTRY in manifest['files'] and expected_mcp_runtime is not None:
+            if (WEB_MCP_MODULES <= manifest['files'].keys()) != expected_mcp_runtime:
+                raise ValueError('Web component MCP tools do not match the installed predecessor capability')
         for name, digest in manifest['files'].items():
             with bundle.open(name) as payload:
                 archived = fingerprint(payload)
@@ -512,7 +516,8 @@ def inspect_web_update(path, version, edition, platform, installation, *, source
     if path.name != component_name(platform + '-web-assets', version):
         raise ValueError('Online Web component filename does not match its release')
     archive = inspect_web_assets(path, version, edition, platform, station=station,
-                                 source_digests=source_digests, require_runtime=False)
+                                 source_digests=source_digests, require_runtime=False,
+                                 expected_mcp_runtime=installation_supports_web_mcp(installation))
     return {'base': station, 'archive': archive, 'metadata': release_file(path.with_suffix('.json'))}
 
 

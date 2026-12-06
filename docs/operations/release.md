@@ -61,6 +61,8 @@ python3 tools/check_web_predecessors.py --version "$VERSION" --public-source-com
 
 如果某渠道的当前正式安装包尚无独立 Web 更新功能，先用原渠道提供完整安装器进行升级验收，再按正式发版流程交付具备该功能的版本。后续版本以这份正式安装包为基线验收独立 Web 更新。
 
+带 Web 服务代码的更新组件根据前一版工位安装记录决定是否包含 MCP 工具。支持此能力的工位在切换和回滚后各查询一次 `tools/list`，并核对一项网页与 MCP 共用操作的授权和回执。仍由整站包更新工具的工位继续接收原格式的 Web 组件。
+
 随版本交付 Ubuntu 22.04 amd64 离线安装介质时，在对应渠道的版本目录一并交付离线清单、APT 依赖归档和安装脚本。GitHub 发布将摘要写入 `SHA256SUMS.txt`，Nexus 发布将摘要写入渠道的组件记录。清单引用该渠道已经验收的同版工位包、桌面包、Hermes 镜像和可选的内部 TitanX 包。每个渠道分别校验实际附件，在断网环境验收安装、Docker Engine 和 Hermes 导入。从正式渠道回读离线附件及清单引用的文件，逐项核对名称、大小和 SHA-256。联网新工位仍可使用对应渠道的轻量工位包和更新入口。[离线构建与校验](../development/complete-build.md#ubuntu-2204-离线安装介质)
 
 Windows Web 组件使用 `python3 tools/build_web_assets.py --platform windows --installation <旧版安装目录> --version <组件版本>`。安装目录来自已审核的原渠道分离工位包。附带 `--include-runtime` 时，ZIP 也包含 Web 服务代码。ZIP 和同名 JSON 对应 `windows-web-assets` 和 `windows-web-assets-metadata`。发布后回读两份文件的摘要，按 [Windows 独立更新流程](install-windows.md#独立更新网页)验收切换及回滚。

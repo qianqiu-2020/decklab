@@ -143,6 +143,8 @@ class ReleaseVerificationTests(unittest.TestCase):
         station = compatibility(base)
         build(ROOT, base, version, archive, required, include_runtime=True, metadata_output=metadata)
         self.assertEqual(inspect_web_assets(archive, version, 'community', station=station)['name'], archive.name)
+        with self.assertRaisesRegex(ValueError, 'MCP tools do not match'):
+            inspect_web_assets(archive, version, 'community', station=station, expected_mcp_runtime=True)
         approved = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
                     for name in required | WEB_MODULES}
         with patch('tools.verify_release.ROOT', self.root):
@@ -164,6 +166,13 @@ class ReleaseVerificationTests(unittest.TestCase):
         build(ROOT, base, version, archive, required, metadata_output=metadata)
         with self.assertRaisesRegex(ValueError, 'Web service code'):
             inspect_web_assets(archive, version, 'community', station=station)
+        (base / 'installation.json').write_text(json.dumps({'version': version, 'web_runtime_mcp': True}),
+                                                encoding='ascii')
+        build(ROOT, base, version, archive, required, include_runtime=True, metadata_output=metadata)
+        self.assertEqual(inspect_web_assets(archive, version, 'community', station=station,
+                                            expected_mcp_runtime=True)['name'], archive.name)
+        with self.assertRaisesRegex(ValueError, 'MCP tools do not match'):
+            inspect_web_assets(archive, version, 'community', station=station, expected_mcp_runtime=False)
 
     def test_online_web_offer_checks_the_earlier_station_and_channel(self):
         from decklab_core.control_server import ControlHandler

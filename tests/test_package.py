@@ -518,6 +518,10 @@ service_action() {
 
     @unittest.skipUnless(shutil.which('go'), 'requires a real native station gateway')
     def test_extracted_package_runs_and_preserves_offline_registry(self):
+        from decklab_core.control_server import ControlHandler
+        from decklab_core.web_assets import WEB_MCP_MODULES, WebAssets, installation_supports_web_mcp
+        from tools.build_web_assets import build as build_web_assets
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             package_version = '1.90.1'
@@ -542,6 +546,7 @@ service_action() {
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
             installed = extracted / 'usr/lib/decklab'
+            self.assertTrue(installation_supports_web_mcp(installed))
             self.assertIs(verify_gateway(installed / 'decklab-mcp-gateway', 'linux-amd64',
                                          extracted / 'usr/share/doc/decklab/mcp-gateway',
                                          require_current_source=True, station_registry=True)['station_registry'], True)
@@ -689,9 +694,14 @@ service_action() {
             control = runner = None
 
             def start_control():
-                return subprocess.Popen(['python3', '-m', 'decklab_core.web_runtime',
+                command = ('import os; from pathlib import Path; from decklab_core.web_runtime import main; '
+                           'main(assets_root=Path(os.environ["DECKLAB_TEST_WEB_ASSETS"]), owner=os.getuid())')
+                return subprocess.Popen(['python3', '-c', command,
                                          '--agent-socket', str(agent_socket)], cwd=code, env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+            assets = WebAssets(installed, root / 'web-assets', owner=os.getuid())
+            env['DECKLAB_TEST_WEB_ASSETS'] = str(assets.root)
 
             def stop(process):
                 if process is None:
@@ -834,6 +844,49 @@ service_action() {
                     second_health = json.load(response)
                 self.assertEqual(second_health['pid'], first_health['pid'])
                 self.assertEqual(second_health['started'], first_health['started'])
+
+                required = {'index.html'} | {path[1:] for path in ControlHandler.allowed_static}
+                archive = root / 'web-update.zip'
+                version = '1.90.2'
+                digest = build_web_assets(SOURCE_ROOT, installed, version, archive, required, include_runtime=True)
+                staged = assets.stage(archive, digest, required)
+                self.assertTrue(WEB_MCP_MODULES <= staged.runtime_files)
+
+                def restart_web(asset):
+                    nonlocal control
+                    stop(control)
+                    control.stdout.close()
+                    control = start_control()
+                    for _ in range(60):
+                        try:
+                            with urlopen(url + '/healthz', timeout=.5) as response:
+                                health = json.load(response)
+                            break
+                        except (URLError, TimeoutError):
+                            if control.poll() is not None:
+                                self.fail(control.stdout.read().decode())
+                            time.sleep(.05)
+                    else:
+                        self.fail('isolated Web service did not restart')
+                    self.assertEqual(health['web_assets'], {'version': asset.version, 'sha256': asset.digest} if asset else None)
+                    with urlopen(url + '/api/health') as response:
+                        self.assertEqual(json.load(response)['pid'], collector_pid)
+                    self.assertIsNone(runner.poll())
+                    call = Request(url + '/mcp', data=json.dumps({
+                        'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                        'params': {'name': 'get_workbench_access', 'arguments': {}},
+                    }).encode(), headers={'Authorization': 'Bearer ' + grant['token'],
+                                         'Content-Type': 'application/json',
+                                         'Accept': 'application/json, text/event-stream',
+                                         'MCP-Protocol-Version': '2025-11-25'})
+                    with urlopen(call, timeout=8) as response:
+                        access = json.load(response)['result']['structuredContent']
+                    self.assertEqual(access['web_component_version'], asset.version if asset else None)
+                    self.assertEqual(access['package_version'], package_version)
+                    self.assertEqual(access['grant_scope'], 'device')
+
+                assets.change(digest, restart_web, required)
+                assets.rollback(restart_web, required)
             finally:
                 stop(control)
                 stop(runner)

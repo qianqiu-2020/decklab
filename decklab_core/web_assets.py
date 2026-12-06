@@ -26,6 +26,15 @@ PART = re.compile(r'[a-zA-Z0-9._-]+')
 WEB_ENTRY = 'decklab_core/control_server.py'
 WEB_MODULES = frozenset({WEB_ENTRY, 'decklab_core/static_assets.py', 'decklab_core/web_tls.py',
                          'decklab_core/desktop_proxy.py', 'decklab_core/fleet_web.py', 'decklab_core/mcp_host.py'})
+WEB_MCP_MODULES = frozenset({
+    'decklab_mcp.py', 'decklab_core/native_mcp.py', 'decklab_core/mcp_tools/__init__.py',
+    'decklab_core/mcp_tools/archives.py', 'decklab_core/mcp_tools/artifact_download.py',
+    'decklab_core/mcp_tools/board_information.py', 'decklab_core/mcp_tools/desktop.py',
+    'decklab_core/mcp_tools/device_agent_model.py', 'decklab_core/mcp_tools/flashing.py',
+    'decklab_core/mcp_tools/station.py', 'decklab_core/mcp_tools/terminal.py',
+    'decklab_core/mcp_tools/titanx.py', 'decklab_core/mcp_tools/visual_cases.py',
+})
+WEB_RUNTIME_MODULES = WEB_MODULES | WEB_MCP_MODULES
 COMPATIBILITY_FIELDS = ('station_version', 'edition', 'collector_build_id', 'agent_build_id')
 WINDOWS_RESERVED = re.compile(r'(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])', re.IGNORECASE)
 
@@ -36,6 +45,7 @@ class AssetSet:
     version: str
     digest: str
     runtime_sha256: str | None = None
+    runtime_files: frozenset[str] = frozenset()
 
 
 def asset_name(value):
@@ -98,10 +108,18 @@ def _read_json(path, maximum):
     return json.loads(data)
 
 
+def installation_supports_web_mcp(root):
+    try:
+        record = _read_json(Path(root) / 'installation.json', MAX_DESCRIPTOR)
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get('web_runtime_mcp') is True
+
+
 def archive_manifest(bundle, required):
     entries = bundle.infolist()
     names = {entry.filename for entry in entries}
-    browser = names - WEB_MODULES
+    browser = names - WEB_RUNTIME_MODULES
     expected = set(required) | {MANIFEST}
     if (len(entries) != len(names) or len(entries) > MAX_FILES
             or not expected.issubset(browser) or (WEB_ENTRY not in names and browser != expected)
@@ -128,13 +146,13 @@ def validate_manifest(manifest, required, base, platform='linux'):
     files = manifest['files']
     if not isinstance(files, dict):
         raise UpdateError('Web 组件文件清单不符')
-    runtime = WEB_MODULES.intersection(files)
+    runtime = WEB_RUNTIME_MODULES.intersection(files)
     browser = files.keys() - runtime
     if platform == 'windows' and (len({name.casefold() for name in files}) != len(files)
             or any(part.endswith('.') or WINDOWS_RESERVED.fullmatch(part.split('.')[0])
                    for name in files for part in name.split('/'))):
         raise UpdateError('Web 组件归档文件列表无效')
-    if (runtime and runtime != WEB_MODULES or 'index.html' not in browser
+    if (runtime and runtime not in (WEB_MODULES, WEB_RUNTIME_MODULES) or 'index.html' not in browser
             or required is not None and (not set(required).issubset(browser) or (not runtime and browser != set(required)))
             or any(not asset_name(name) for name in browser)
             or any(not _valid_digest(digest) for digest in files.values())):
@@ -185,6 +203,12 @@ class WebAssets:
             raise UpdateError('Web 组件切换记录无效')
         return record
 
+    def _validate_manifest(self, manifest, required):
+        manifest = validate_manifest(manifest, required, compatibility(self.installation, self.platform), self.platform)
+        if WEB_MCP_MODULES <= manifest['files'].keys() and not installation_supports_web_mcp(self.installation):
+            raise UpdateError('已安装工位不支持独立更新 MCP 工具')
+        return manifest
+
     def _read_slot(self, digest, required):
         if digest is None:
             return None
@@ -198,8 +222,7 @@ class WebAssets:
         manifest = _read_json(manifest_path, MAX_MANIFEST)
         if not isinstance(manifest, dict) or manifest.pop('archive_sha256', None) != digest:
             raise UpdateError('Web 组件的已安装记录不匹配')
-        return validate_manifest(manifest, required, compatibility(self.installation, self.platform),
-                                 self.platform), directory
+        return self._validate_manifest(manifest, required), directory
 
     def selected(self, required):
         return self._asset(self.selection()['active'], required)
@@ -234,12 +257,16 @@ class WebAssets:
             return None
         manifest, directory = slot
         runtime_hash = manifest['files'].get(WEB_ENTRY)
+        runtime_files = WEB_RUNTIME_MODULES.intersection(manifest['files'])
         if runtime_hash:
             modules = directory / 'decklab_core'
             self._trusted(modules, stat.S_IFDIR)
-            if {path.name for path in modules.iterdir()} != {Path(name).name for name in WEB_MODULES}:
+            expected = {name for name in runtime_files if name.startswith('decklab_core/')}
+            if WEB_MCP_MODULES <= runtime_files:
+                expected.add('decklab_core/mcp_tools')
+            if {path.relative_to(directory).as_posix() for path in modules.rglob('*')} != expected:
                 raise UpdateError('Web 服务代码目录与清单不符')
-        checked = manifest['files'] if self.platform == 'windows' else WEB_MODULES if runtime_hash else ()
+        checked = manifest['files'] if self.platform == 'windows' else runtime_files
         for name in checked:
             path = directory / name
             parent = path.parent
@@ -254,9 +281,9 @@ class WebAssets:
                 while block := source.read(1024 * 1024):
                     hasher.update(block)
             if hasher.hexdigest() != manifest['files'][name]:
-                message = 'Web 服务代码与清单摘要不一致' if name in WEB_MODULES else 'Web 组件文件与清单摘要不一致'
+                message = 'Web 服务代码与清单摘要不一致' if name in runtime_files else 'Web 组件文件与清单摘要不一致'
                 raise UpdateError(message)
-        return AssetSet(directory, manifest['version'], digest, runtime_hash)
+        return AssetSet(directory, manifest['version'], digest, runtime_hash, runtime_files)
 
     def stage(self, archive, digest, required, expected_version=None):
         if not _valid_digest(digest):
@@ -280,8 +307,7 @@ class WebAssets:
             verified.seek(0)
             with ZipFile(verified) as bundle, TemporaryDirectory(prefix='.stage-', dir=self.slots) as stage_name:
                 stage = Path(stage_name)
-                manifest = validate_manifest(archive_manifest(bundle, required), required,
-                                             compatibility(self.installation, self.platform), self.platform)
+                manifest = self._validate_manifest(archive_manifest(bundle, required), required)
                 if expected_version is not None and manifest['version'] != expected_version:
                     raise UpdateError('Web 组件版本与发布记录不符')
                 for name, expected in manifest['files'].items():

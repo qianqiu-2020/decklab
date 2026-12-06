@@ -2,9 +2,6 @@
 import argparse
 from contextlib import contextmanager, nullcontext
 import hashlib
-import importlib.abc
-import importlib.machinery
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,8 +13,9 @@ from zipfile import BadZipFile
 
 from .collector_lock import CollectorLock
 from .updates import UpdateError, check_update, installation_root, version_key
-from .web_assets import WEB_MODULES, WebAssets, _trusted, _valid_digest, compatibility
+from .web_assets import WebAssets, _trusted, _valid_digest, compatibility
 from .web_assets_update import _activate_online, compatible_release
+from .web_runtime import use_web_modules
 
 
 STATUS_FILE = 'windows-web-update.json'
@@ -89,32 +87,6 @@ def _browser_progress(base, version, *, component='web'):
         raise
     else:
         update('installed')
-
-
-class _WebSource(importlib.machinery.SourceFileLoader):
-    def get_code(self, fullname):
-        return self.source_to_code(self.get_data(self.path), self.path)
-
-
-class _WebModules(importlib.abc.MetaPathFinder):
-    def __init__(self, root):
-        self.root = root
-        self.modules = {name.removesuffix('.py').replace('/', '.'): name for name in WEB_MODULES}
-
-    def find_spec(self, fullname, path=None, target=None):
-        source = self.modules.get(fullname)
-        if source is not None:
-            filename = str(self.root / source)
-            return importlib.util.spec_from_file_location(fullname, filename, loader=_WebSource(fullname, filename))
-
-
-def use_web_modules(asset):
-    if asset is not None and asset.runtime_sha256:
-        # Put the reviewed source before the frozen loader, only in the Web
-        # process. Do not consult or create bytecode in an update slot.
-        if any(name in sys.modules for name in _WebModules(asset.root).modules):
-            raise UpdateError('Web 组件加载前已导入网页代码')
-        sys.meta_path.insert(0, _WebModules(asset.root))
 
 
 def windows_has_admin_token():

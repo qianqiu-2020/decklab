@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import socket
 import stat
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -15,7 +17,7 @@ from zipfile import ZipFile, ZipInfo
 
 from decklab_core.control_server import ControlHandler, WebTCPServer
 from decklab_core.updates import UpdateError
-from decklab_core.web_assets import MANIFEST, WEB_ENTRY, WEB_MODULES, WebAssets
+from decklab_core.web_assets import MANIFEST, WEB_ENTRY, WEB_MODULES, WEB_RUNTIME_MODULES, WebAssets
 from decklab_core.web_assets_update import LinuxWebService, _installation_lock, _verify_peer, compatible_release, online_package
 from tools.build_web_assets import build
 
@@ -213,6 +215,89 @@ class WebAssetsTest(unittest.TestCase):
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         with self.assertRaisesRegex(UpdateError, '列表无效'):
             self.assets.stage(self.archive, digest, self.required)
+
+    def test_mcp_tools_follow_verified_web_selection_and_rollback(self):
+        repository = Path(__file__).resolve().parents[1]
+        for name in WEB_RUNTIME_MODULES:
+            dest = self.source / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((repository / name).read_bytes())
+        tool_module = self.source / 'decklab_core/mcp_tools/station.py'
+        marker = 'describe_web_component_fixture'
+        with tool_module.open('a', encoding='utf-8') as source:
+            source.write(f'''
+    @server.tool(annotations=read_only, structured_output=True)
+    def {marker}(ctx: Context) -> dict[str, Any]:
+        """Describe the version of this test component."""
+        return {{'version': '1.19.117'}}
+''')
+        (self.base / 'installation.json').write_text('{"version":"1.19.116","web_runtime_mcp":true}', encoding='utf-8')
+        digest = build(self.source, self.base, '1.19.117', self.archive, self.required,
+                       include_runtime=True)
+        target = self.assets.stage(self.archive, digest, self.required)
+        self.assertEqual(target.runtime_files, WEB_RUNTIME_MODULES)
+        program = '''
+import sys
+import os
+from pathlib import Path
+from decklab_core.web_assets import WebAssets
+from decklab_core.web_runtime import use_web_modules
+
+assets = WebAssets(sys.argv[1], sys.argv[2], owner=os.getuid())
+asset = assets.selected(None)
+use_web_modules(asset)
+from decklab_core.native_mcp import ToolRegistry
+from decklab_mcp import Adapter, Settings
+from decklab_core.mcp_tools import station
+
+catalogue = ToolRegistry(Adapter(Settings('http://127.0.0.1:8898'))).tools
+names = {tool['name'] for tool in catalogue}
+if os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'):
+    from urllib.request import Request, urlopen
+
+    sys.path.insert(0, str(Path('tests').resolve()))
+    from test_native_mcp import InstalledGatewayTests
+
+    with InstalledGatewayTests().https_owner_gateway() as (fixture, _, rpc, _):
+        handler = fixture.control.RequestHandlerClass
+        handler.web_assets = asset
+        handler.static_root = sys.argv[1]
+        request = Request(fixture.url + '/index.html', headers={'Authorization': 'Bearer ' + fixture.owner_token})
+        with urlopen(request, timeout=3) as page:
+            assert page.read() == (b'component index' if asset else b'factory index')
+        reply = rpc(fixture.owner_token, 'tools/list', {})
+        offered = {tool['name'] for tool in reply['result']['tools']}
+        assert offered <= names
+        assert ('describe_web_component_fixture' in offered) == ('describe_web_component_fixture' in names)
+        reply = rpc(fixture.owner_token, 'tools/call', {'name': 'describe_web_component_fixture', 'arguments': {}})
+        if asset:
+            assert reply['result']['structuredContent'] == {'version': '1.19.117'}
+        else:
+            assert 'error' in reply or reply['result']['isError']
+print(station.__file__)
+print(' '.join(sorted(names)))
+'''
+        self.assets.change(digest, lambda _: None, self.required)
+        active = subprocess.check_output([sys.executable, '-c', program, str(self.base), str(self.assets.root)],
+                                         cwd=repository, text=True)
+        self.assertIn(str(target.root / 'decklab_core/mcp_tools/station.py'), active)
+        self.assertIn(marker, active)
+        self.assertFalse(list(target.root.rglob('__pycache__')))
+
+        self.assets.rollback(lambda _: None, self.required)
+        restored = subprocess.check_output([sys.executable, '-c', program, str(self.base), str(self.assets.root)],
+                                           cwd=repository, text=True)
+        self.assertIn(str(repository / 'decklab_core/mcp_tools/station.py'), restored)
+        self.assertNotIn(marker, restored)
+
+        metadata = self.base / 'installation.json'
+        metadata.write_text('{"version":"1.19.116"}', encoding='utf-8')
+        with self.assertRaisesRegex(UpdateError, '不支持独立更新 MCP'):
+            self.assets.stage(self.archive, digest, self.required)
+        metadata.write_text('{"version":"1.19.116","web_runtime_mcp":true}', encoding='utf-8')
+        (target.root / 'decklab_core/mcp_tools/station.py').write_text('# changed', encoding='utf-8')
+        with self.assertRaisesRegex(UpdateError, '代码与清单摘要'):
+            self.assets.change(digest, lambda _: self.fail('modified runtime was activated'), self.required)
 
     def test_online_component_uses_same_channel_versioned_digest(self):
         from decklab_core.updates import component_name

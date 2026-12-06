@@ -14,8 +14,8 @@ sys.path.insert(0, str(ROOT))
 
 from decklab_core.control_server import ControlHandler
 from decklab_core.updates import component_name, version_key
-from decklab_core.web_assets import (MANIFEST, MAX_BYTES, MAX_FILES, MAX_MANIFEST, WEB_MODULES, asset_name,
-                                     compatibility, release_binding)
+from decklab_core.web_assets import (MANIFEST, MAX_BYTES, MAX_FILES, MAX_MANIFEST, WEB_MODULES, WEB_MCP_MODULES, asset_name,
+                                     compatibility, installation_supports_web_mcp, release_binding)
 from decklab_core.web_settings import _atomic, _bytes
 
 
@@ -30,6 +30,8 @@ def build(source, installation, version, output, required, *, include_runtime=Fa
           platform='linux'):
     base = compatibility(installation, platform)
     names = set(required) | (WEB_MODULES if include_runtime else set())
+    if include_runtime and installation_supports_web_mcp(installation):
+        names.update(WEB_MCP_MODULES)
     if (version_key(version) < version_key(base['station_version']) or 'index.html' not in required
             or len(names) + 1 > MAX_FILES or not all(asset_name(name) for name in required)):
         raise ValueError('Invalid Web version or browser asset list')
