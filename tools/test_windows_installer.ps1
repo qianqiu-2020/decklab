@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
-param([switch]$Station, [switch]$BuildWebComponent)
+param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 if ($BuildWebComponent -and -not $Station) { throw 'Build the Web component from the installed station profile.' }
@@ -215,7 +215,7 @@ try {
         }
     }
     $receipt = if ($Station) { 'windows-station-install-verification.json' } else { 'windows-install-verification.json' }
-    $verification = Join-Path (Join-Path $root 'dist') $receipt
+    $verification = if ($ReceiptPath) { $ReceiptPath } else { Join-Path (Join-Path $root 'dist') $receipt }
     $extra = @()
     if ($Station) {
         $extra = @('--station-desktop', (Join-Path $root "dist\decklab-$version-desktop-windows-amd64.zip"))

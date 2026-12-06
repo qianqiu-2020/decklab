@@ -22,6 +22,43 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_local_windows_build_retains_only_verified_installer_receipt(self):
+        from tools import build_local_release
+        from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, worker_name
+
+        installer = self.root / 'candidate.exe'
+        installer.write_bytes(b'exact installer')
+        digest = hashlib.sha256(installer.read_bytes()).hexdigest()
+        version = '1.19.149'
+        receipt = {
+            'schema': 1, 'version': version, 'edition': 'internal', 'sha256': digest,
+            'bundle_files': 42, 'distribution_notice_sets': 3, 'profile': 'station',
+            'platform': 'windows-amd64', 'installer_bytes': installer.stat().st_size,
+            'native_gateway_station_registry': True, 'native_gateway_sources_sha256': 'a' * 64,
+            'terminal_engine': 'go',
+            'terminal_worker': {'directory': '_internal/terminal-worker', 'xterm_go_revision': XTERM_GO_REVISION,
+                                'manifest_sha256': 'b' * 64,
+                                'files': dict.fromkeys(NOTICES | {worker_name('windows-amd64')}, 'c' * 64)},
+            **markdown_receipt(VENDOR),
+        }
+
+        def installed(*command):
+            self.assertEqual(command[-1], '-Station')
+            output = Path(command[command.index('-ReceiptPath') + 1])
+            output.write_text(json.dumps(receipt), encoding='utf-8')
+
+        with patch.object(build_local_release, 'ROOT', self.root), patch.object(build_local_release, 'run', installed):
+            output = build_local_release.verify_windows_installer(installer, version, 'internal', 'station')
+            self.assertEqual(json.loads(output.read_bytes()), receipt)
+            self.assertEqual(output.parent, self.root / 'build/windows-install-verification' / version / 'internal')
+            self.assertEqual(list(output.parent.iterdir()), [output])
+            original = output.read_bytes()
+            receipt['installer_bytes'] += 1
+            with self.assertRaisesRegex(ValueError, 'inconsistent installer metadata'):
+                build_local_release.verify_windows_installer(installer, version, 'internal', 'station')
+            self.assertEqual(output.read_bytes(), original)
+            self.assertEqual(list(output.parent.iterdir()), [output])
+
     def test_installed_component_entry_pages_runtime_and_license_match_release(self):
         for name in FRONTEND_COMPONENT_FILES:
             target = self.root / name

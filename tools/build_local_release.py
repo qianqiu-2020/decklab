@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 
@@ -92,16 +93,46 @@ def build_windows(args, extra, version):
             verify_internal_flash_executor(stage / '_internal/decklab-flash.exe', 'windows-amd64', stage / '_internal')
 
     packages = []
+    receipts = []
     if args.profile in ('complete', 'both'):
         run(*recipe)
         verify_stage('complete')
-        packages.append(DIST / f'decklab-{version}-windows-x64-setup.exe')
+        installer = DIST / f'decklab-{version}-windows-x64-setup.exe'
+        packages.append(installer)
+        if args.verify_windows_installer:
+            receipts.append(verify_windows_installer(installer, version, args.edition, 'complete'))
     if args.profile in ('station', 'both'):
         run(*recipe, '-WithoutDesktop')
         verify_stage('station')
-        packages.extend((DIST / f'decklab-{version}-station-windows-x64-setup.exe',
-                         DIST / f'decklab-{version}-desktop-windows-amd64.zip'))
-    return packages
+        installer = DIST / f'decklab-{version}-station-windows-x64-setup.exe'
+        packages.extend((installer, DIST / f'decklab-{version}-desktop-windows-amd64.zip'))
+        if args.verify_windows_installer:
+            receipts.append(verify_windows_installer(installer, version, args.edition, 'station'))
+    return packages, receipts
+
+
+def verify_windows_installer(installer, version, edition, profile):
+    from tools.verify_release import check_windows_receipt, STATION_RECEIPT
+    from tools.windows_offline import RECEIPT as COMPLETE_RECEIPT
+
+    output = ROOT / 'build' / 'windows-install-verification' / version / edition
+    output.mkdir(parents=True, exist_ok=True)
+    name = STATION_RECEIPT if profile == 'station' else COMPLETE_RECEIPT
+    flags = ['-Station'] if profile == 'station' else []
+    expected = artifact(installer)
+    with TemporaryDirectory(prefix='.verify-', dir=output) as temporary:
+        receipt = Path(temporary) / name
+        run('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', 'tools/test_windows_installer.ps1', '-ReceiptPath', str(receipt), *flags)
+        verified = check_windows_receipt(receipt, version, expected['sha256'], edition, station_registry=True)
+        if (verified.get('profile') != profile or verified.get('terminal_engine') != 'go'
+                or verified.get('platform') != 'windows-amd64' or verified.get('installer_bytes') != expected['bytes']):
+            raise ValueError('Windows installer verification returned inconsistent installer metadata.')
+        if artifact(installer) != expected:
+            raise ValueError('The Windows installer changed while it was being verified.')
+        final = output / name
+        receipt.replace(final)
+    return final
 
 
 def artifact(path):
@@ -118,10 +149,14 @@ def main():
     parser.add_argument('--profile', choices=('station', 'complete', 'both'), default='station')
     parser.add_argument('--terminal-worker', type=Path, required=True)
     parser.add_argument('--release-compression', action='store_true', help='use the normal archive compression level')
+    parser.add_argument('--verify-windows-installer', action='store_true',
+                        help='run the release installer checks and save receipts from a clean Windows test account')
     parser.add_argument('builder_arguments', nargs=argparse.REMAINDER, help='pass reviewed platform arguments after --')
     args = parser.parse_args()
     windows = os.name == 'nt'
     extra = builder_options(parser, args, args.builder_arguments, windows)
+    if args.verify_windows_installer and not windows:
+        parser.error('--verify-windows-installer requires Windows.')
     args.terminal_worker = args.terminal_worker.resolve()
     if not (args.terminal_worker / 'source.json').is_file():
         parser.error('Pass the verified native terminal worker directory.')
@@ -132,13 +167,20 @@ def main():
     from decklab_core.version import __version__
     commit = checkout()
     started = time.monotonic()
-    builder = build_windows if windows else build_linux
-    packages = builder(args, extra, __version__)
+    if windows:
+        packages, receipts = build_windows(args, extra, __version__)
+    else:
+        packages = build_linux(args, extra, __version__)
+        receipts = []
     if checkout() != commit:
         raise ValueError('Checked-out source changed during the build.')
-    print(json.dumps({'version': __version__, 'source_commit': commit, 'platform': 'windows' if windows else 'linux',
-                      'edition': args.edition, 'profile': args.profile, 'elapsed_seconds': round(time.monotonic() - started, 2),
-                      'artifacts': [artifact(path) for path in packages]}, indent=2), flush=True)
+    report = {'version': __version__, 'source_commit': commit, 'platform': 'windows' if windows else 'linux',
+              'edition': args.edition, 'profile': args.profile, 'elapsed_seconds': round(time.monotonic() - started, 2),
+              'artifacts': [artifact(path) for path in packages]}
+    if receipts:
+        report['install_verification'] = [{**artifact(path), 'path': path.relative_to(ROOT).as_posix()}
+                                          for path in receipts]
+    print(json.dumps(report, indent=2), flush=True)
 
 
 if __name__ == '__main__':
