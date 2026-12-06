@@ -1,3 +1,7 @@
+import * as trace from './turn-trace';
+import {createReplay} from './replay';
+import {createDeviceAgentModelSettings} from './model-settings';
+
 (function (browser: Window) {
   'use strict';
 
@@ -6,10 +10,9 @@
   interface AgentChat {
     id: string; board: string; title: string; target?: string; source: AgentSource; state: string; updated?: number;
   }
-  type ReplayInput = deckLabAgentTrace.ReplayInput;
-  type ReplayFrame = deckLabAgentTrace.ReplayFrame;
-  type ReplayStep = deckLabAgentTrace.ReplayStep;
-  type ReplayTurn = deckLabAgentTrace.ReplayTurn;
+  type ReplayFrame = trace.ReplayFrame;
+  type ReplayStep = trace.ReplayStep;
+  type ReplayTurn = trace.ReplayTurn;
   interface ChatTurn extends ReplayTurn {
     id: string;
     message: string;
@@ -41,27 +44,7 @@
     share_serial: boolean; desktop: DesktopPermission; allow_visual_cases: boolean;
     allow_board_commands: boolean; share_terminal: boolean; stream_answer: boolean;
   }
-  interface CaseRun {run_id: string; case_id: string}
   interface CaseReplay {run_state: string; steps: ReplayStep[]; frames: Record<string, ReplayFrame>}
-  interface FrameGroup {id: string; at?: number; events: ReplayStep[]}
-  interface CachedFrame {controller: AbortController; ready: Promise<HTMLImageElement | null>}
-  interface Playback {
-    chat: string;
-    turn: ReplayTurn;
-    groups: FrameGroup[];
-    frames: Map<string, ReplayFrame>;
-    index: number;
-    selectedEvent: ReplayStep | null;
-    caseRun: CaseRun | null;
-    timer?: number;
-    playing: boolean;
-    images: Map<string, CachedFrame>;
-    revision: number;
-    displayed?: {group: FrameGroup; index: number; event: ReplayStep};
-    picture?: {width: number; height: number; label: string};
-    placeholder: string;
-    eventsOpen: boolean;
-  }
   interface MarkdownToken {content: string; attrSet(name: string, value: string): void}
   interface MarkdownRenderer {
     rules: Record<string, (tokens: MarkdownToken[], index: number, options: object, env: unknown,
@@ -95,7 +78,7 @@
   const pane = $('device-agent'), entry = agentEntry();
   let form: HTMLFormElement, settings: HTMLDetailsElement, history: HTMLElement, log: HTMLElement;
   const composer = createRef<Composer>();
-  const replay = $('device-agent-replay'), replayCanvas = createRef<HTMLCanvasElement>();
+  const replay = $('device-agent-replay');
   const selected = () => global.DeckLabShareSelection ? global.DeckLabShareSelection() : null;
   const states: Record<string, string> = {running: '运行中', failed: '失败', interrupted: '结果待核对'};
   const sources = {web: '设备助手对话', diagnostics: '外部诊断', visual: '图形用例执行'};
@@ -136,7 +119,6 @@
   let chatNotice: ChatNotice | null = null, chatWarnings: string[] = [];
   let composerVersion = 0;
   let pollTimer: number | undefined;
-  let playback: Playback | null = null;
   let panelOpen = false, panelMode: PanelMode = 'directory', panelAccess: PanelAccess = 'checking';
   let accessNotice = '', pendingArchive: {id: string; live?: VisualRunScope} | null = null;
   let liveVisual: (VisualRunScope & {waiting: boolean}) | null = null;
@@ -169,6 +151,7 @@
 
   // Installed Web shells may still contain the original controls in these roots.
   pane.textContent = replay.textContent = '';
+  const openReplay = createReplay(replay, fetch, global.preact);
 
   function identity() {
     return Array.from(global.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -360,7 +343,7 @@
   }
 
   function TurnTrace({turn}: {turn: ChatTurn}) {
-    const {stepFrame, toolLabel, TraceRows} = deckLabAgentTrace;
+    const {stepFrame, toolLabel, TraceRows} = trace;
     const steps = new Map<string | number | undefined, ReplayStep>();
     for (const event of turn.events || []) steps.set(event.step, event);
     if (!steps.size) return null;
@@ -372,234 +355,12 @@
     h('summary', null, steps.size + ' 个执行步骤'),
     h('div', {className:'device-agent-trace-block'},
       events.some(event => frames.has(stepFrame(event))) && h('button', {type:'button', className:'device-agent-replay-link',
-        onClick:() => openReplay(turn, steps, frames)}, '查看回放'),
+        onClick:() => openReplay(active, turn, steps, frames)}, '查看回放'),
       h('ol', null, h(TraceRows, {steps:events, turn, action: event => frames.has(stepFrame(event)) ? {
         label:'看此步画面', description:'看此步画面 · ' + toolLabel(event.tool),
-        open:() => openReplay(turn, steps, frames, event),
+        open:() => openReplay(active, turn, steps, frames, event),
       } : undefined}))));
   }
-
-  function openReplay(turn: ReplayTurn, steps: Map<string | number | undefined, ReplayStep>,
-      frames: Map<string, ReplayFrame>, selectedEvent: ReplayStep | null = null, caseRun: CaseRun | null = null) {
-    const {stepFrame} = deckLabAgentTrace;
-    releaseReplay();
-    const timeline = [...steps.values()];
-    const firstCapture = timeline.find(event => frames.has(stepFrame(event)));
-    if (!firstCapture) return false;
-    const firstFrame = stepFrame(firstCapture);
-    const frameKey = (id: string) => frames.get(id)?.image_digest || id;
-    const groups: FrameGroup[] = [{id: firstFrame, at: firstCapture.at, events: []}];
-    for (const event of timeline) {
-      const id = stepFrame(event);
-      if (frames.has(id) && frameKey(id) !== frameKey(groups[groups.length - 1].id)) {
-        groups.push({id, at: event.at, events: []});
-      }
-      groups[groups.length - 1].events.push(event);
-    }
-    const index = selectedEvent ? Math.max(0, groups.findIndex(group => group.events.includes(selectedEvent))) : 0;
-    playback = {chat:active, turn, groups, frames, index, selectedEvent, caseRun, playing:false,
-      images:new Map(), revision:0, placeholder:'正在读取截图…', eventsOpen:false};
-    paintReplay();
-    if (!replay.open) replay.showModal();
-    void showReplayStep();
-    return true;
-  }
-
-  function eventForFrame(state: Playback, group: FrameGroup) {
-    return state.selectedEvent || group.events.find(step => framesAvailableForMarker(step, state.frames))
-      || group.events.find(step => step.input) || group.events.find(step => step.replay_frame || step.frame)
-      || group.events[0];
-  }
-
-  function paintReplay() {
-    const state = playback, picture = state?.picture, displayed = state?.displayed;
-    const count = state?.groups.length || 0, index = state?.index || 0;
-    const requested = state && eventForFrame(state, state.groups[index]);
-    const title = requested && deckLabAgentTrace.toolLabel(requested.tool);
-    const event = displayed?.event;
-    const position = (frame: number) => (frame + 1) + ' / ' + count;
-    render(h(Fragment, null,
-      h('div', {className:'agent-share-head'}, h('strong', {id:'device-agent-replay-title'}, '图形执行回放'),
-        h('form', {method:'dialog'}, h('button', {type:'submit'}, '关闭'))),
-      h('div', {className:'device-agent-replay-screen'},
-        h('canvas', {id:'device-agent-replay-image', role:'img', hidden:!picture, ref:replayCanvas,
-          width:picture?.width || 0, height:picture?.height || 0, 'aria-label':picture?.label}),
-        h('span', {id:'device-agent-replay-placeholder', className:'log-note', role:'status',
-          hidden:!state?.placeholder}, state?.placeholder || '')),
-      h('div', {className:'device-agent-replay-controls'},
-        h('button', {id:'device-agent-replay-previous', type:'button', disabled:index === 0,
-          onClick:() => scrubReplay(index - 1)}, '上一帧'),
-        h('button', {id:'device-agent-replay-play', type:'button', className:'pri', disabled:count < 2,
-          onClick:togglePlayback}, state?.playing ? '暂停' : '播放'),
-        h('button', {id:'device-agent-replay-next', type:'button', disabled:index >= count - 1,
-          onClick:() => scrubReplay(index + 1)}, '下一帧'),
-        h('input', {id:'device-agent-replay-seek', type:'range', min:0, max:Math.max(0,count - 1),
-          value:String(index), disabled:count < 2, 'aria-label':'回放画面',
-          'aria-valuetext':title && position(index) + ' · ' + title,
-          onInput:input => scrubReplay(Number(input.currentTarget.value))}),
-        h('span', {id:'device-agent-replay-position', 'data-i18n-ignore':''}, displayed ? position(displayed.index) : '')),
-      h('section', {className:'device-agent-replay-caption', 'aria-live':'polite'},
-        h('strong', {id:'device-agent-replay-step'}, state && event
-          ? deckLabAgentTrace.toolLabel(event.tool) + ' · ' + deckLabAgentTrace.stepOutcome(event, state.turn) : ''),
-        h('p', {id:'device-agent-replay-decision', 'data-i18n-ignore':''}, event?.decision || ''),
-        h('p', {id:'device-agent-replay-facts', className:'log-note', 'data-i18n-ignore':''},
-          event ? deckLabAgentTrace.stepFacts(event) : '')),
-      h('details', {id:'device-agent-replay-events', className:'device-agent-trace device-agent-replay-events',
-        open:!!state?.eventsOpen, onToggle:(change: import('preact').TargetedEvent<HTMLDetailsElement>) => {
-          const open = change.currentTarget.open;
-          if (state && playback === state && state.eventsOpen !== open) {
-            state.eventsOpen = open;
-            paintReplay();
-          }
-        }},
-        h('summary', {id:'device-agent-replay-event-count'}, displayed ? '此帧 ' + displayed.group.events.length + ' 个步骤' : ''),
-        h('ol', {id:'device-agent-replay-event-list'},
-          state && displayed && h(deckLabAgentTrace.TraceRows, {steps:displayed.group.events, turn:state.turn,
-            action:step => framesAvailableForMarker(step, state.frames) ? {
-              label:'标记位置', open:() => {
-                if (playback !== state || state.groups[state.index] !== displayed.group) return;
-                state.playing = false;
-                state.selectedEvent = step;
-                void showReplayStep();
-              },
-            } : undefined})))), replay);
-  }
-
-  function drawReplay(image: HTMLImageElement, input: ReplayInput | null | undefined, outcome?: string) {
-    const ctx = replayCanvas.current?.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, image.naturalWidth, image.naturalHeight);
-    ctx.drawImage(image, 0, 0);
-    ctx.setLineDash([]);
-    if (!input || !deckLabAgentTrace.pixel(input.x) || !deckLabAgentTrace.pixel(input.y)) return;
-    const radius = Math.max(5, Math.round(Math.min(image.naturalWidth, image.naturalHeight) * .019));
-    const {x, y, end_x, end_y} = input;
-    if (x < 0 || y < 0 || x >= image.naturalWidth || y >= image.naturalHeight) return;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, 2 * Math.PI);
-    if (deckLabAgentTrace.pixel(end_x) && deckLabAgentTrace.pixel(end_y)) {
-      ctx.moveTo(x, y); ctx.lineTo(end_x, end_y);
-      ctx.moveTo(end_x + radius, end_y); ctx.arc(end_x, end_y, radius, 0, 2 * Math.PI);
-    }
-    ctx.strokeStyle = '#17212b'; ctx.lineWidth = radius * .43; ctx.stroke();
-    ctx.strokeStyle = outcome === 'acknowledged' ? '#ffb000' : '#fff';
-    if (outcome !== 'acknowledged') ctx.setLineDash([radius * .45, radius * .3]);
-    ctx.lineWidth = radius * .23; ctx.stroke();
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.fillRect(x - 1, y - 1, 3, 3);
-  }
-
-  function loadReplayImage(state: Playback, frameId: string) {
-    const cached = state.images.get(frameId);
-    if (cached) return cached.ready;
-    const controller = new AbortController();
-    const ready = (async () => {
-      let url: string | undefined;
-      try {
-        const query = new URLSearchParams(state.caseRun
-          ? {...state.caseRun, frame_id: frameId, format: 'png'}
-          : {chat_id: state.chat, turn_id: state.turn.id || '', frame_id: frameId});
-        const route = state.caseRun ? '/api/visual-case-replay?' : '/api/device-agent/frame?';
-        const response = await fetch(route + query, {signal: controller.signal});
-        if (!response.ok) return null;
-        url = URL.createObjectURL(await response.blob());
-        const image = new Image();
-        image.src = url;
-        await image.decode();
-        const frame = state.frames.get(frameId);
-        return frame && image.naturalWidth === frame.width && image.naturalHeight === frame.height ? image : null;
-      } catch (_) {
-        return null;
-      } finally {
-        if (url) URL.revokeObjectURL(url);
-      }
-    })();
-    state.images.set(frameId, {controller, ready});
-    return ready;
-  }
-
-  async function showReplayStep() {
-    const state = playback;
-    if (!state) return;
-    const {groups, index} = state, group = groups[index];
-    const event = eventForFrame(state, group);
-    clearTimeout(state.timer);
-    const revision = ++state.revision;
-    const current = () => replay.open && playback === state && state.revision === revision;
-    const frameId = group.id;
-    const firstCachedIndex = Math.max(0, index - 1);
-    const wanted = new Set(groups.slice(firstCachedIndex, firstCachedIndex + 4).map(({id}) => id));
-    for (const [id, entry] of state.images) {
-      if (wanted.has(id)) continue;
-      entry.controller.abort();
-      state.images.delete(id);
-    }
-    const pendingImage = loadReplayImage(state, frameId);
-    for (const id of wanted) loadReplayImage(state, id);
-    if (state.displayed?.group !== group) {
-      state.placeholder = state.picture ? '正在读取下一帧…' : '正在读取截图…';
-    }
-    paintReplay();
-    const image = await pendingImage;
-    if (!current()) return;
-    if (state.displayed?.group !== group) state.eventsOpen = false;
-    state.displayed = {group, index, event};
-    if (image) {
-      state.picture = {width:image.naturalWidth, height:image.naturalHeight,
-        label:deckLabAgentTrace.toolLabel(event.tool) + ' · 原始截图 · ' + deckLabAgentTrace.stepFacts(event)};
-      state.placeholder = '';
-    } else {
-      state.images.delete(frameId);
-      state.placeholder = state.picture ? '无法读取此帧截图 · 显示上一帧' : '无法读取此帧截图';
-    }
-    if (state.playing && index === groups.length - 1) state.playing = false;
-    paintReplay();
-    if (image) drawReplay(image, framesAvailableForMarker(event, state.frames) ? event.input : null, event.outcome);
-    if (state.playing) {
-      const elapsed = (groups[index + 1].at || 0) - (group.at || 0);
-      state.timer = setTimeout(() => {
-        if (current()) {
-          state.index++;
-          state.selectedEvent = null;
-          void showReplayStep();
-        }
-      }, Math.max(800, Math.min(elapsed, 2400)));
-    }
-  }
-
-  function framesAvailableForMarker(event: ReplayStep, frames: Map<string, ReplayFrame>) {
-    const {pixel, stepFrame} = deckLabAgentTrace;
-    return pixel(event.input?.x) && pixel(event.input?.y) && frames.has(stepFrame(event));
-  }
-
-  function scrubReplay(index: number) {
-    if (!playback || !Number.isSafeInteger(index) || index < 0 || index >= playback.groups.length) return;
-    playback.playing = false;
-    playback.index = index;
-    playback.selectedEvent = null;
-    void showReplayStep();
-  }
-
-  function togglePlayback() {
-    if (!playback) return;
-    playback.playing = !playback.playing;
-    if (playback.playing && playback.index === playback.groups.length - 1) {
-      playback.index = 0;
-      playback.selectedEvent = null;
-    }
-    void showReplayStep();
-  }
-
-  function releaseReplay() {
-    clearTimeout(playback?.timer);
-    for (const entry of playback?.images.values() || []) entry.controller.abort();
-    playback = null;
-    paintReplay();
-  }
-  replay.addEventListener('close', () => {
-    if (!replay.open) releaseReplay();
-  });
-  paintReplay();
 
   function TurnAnswer({text}: {text: string}) {
     const attrs = {className:'device-agent-markdown', 'data-i18n-ignore':''};
@@ -939,11 +700,11 @@
       if (signal?.aborted || !current()) return;
       const steps = new Map(data.steps.map((event, index) => [index, event]));
       const frames = new Map(Object.entries(data.frames));
-      const used = new Set(data.steps.map(deckLabAgentTrace.stepFrame));
+      const used = new Set(data.steps.map(trace.stepFrame));
       for (const [id, frame] of frames) {
         if (!used.has(id)) steps.set(steps.size, {tool:'capture_desktop', phase:'tool-end', ok:true, frame});
       }
-      if (!openReplay({state: data.run_state}, steps, frames, null, query)) throw new Error('这项用例尚无可回放画面');
+      if (!openReplay(active, {state: data.run_state}, steps, frames, null, query)) throw new Error('这项用例尚无可回放画面');
     }
   }});
   pane.addEventListener('keydown', event => {
@@ -1013,7 +774,7 @@
   }
 
   const model = createDeviceAgentModelSettings({
-    host:() => settings, api, isAllowed:() => panelAccess === 'allowed',
+    host:() => settings, api, requestId:identity, isAllowed:() => panelAccess === 'allowed',
     onRuntime() {
       const firstAllowed = panelAccess !== 'allowed';
       panelAccess = 'allowed';

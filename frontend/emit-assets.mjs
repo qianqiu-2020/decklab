@@ -5,6 +5,7 @@ const frontendRoot = fileURLToPath(new URL('./', import.meta.url));
 const moduleDirectory = 'browser-modules/';
 const moduleEntries = new Map([
   ['boot-compare.js', 'boot-compare/index.ts'],
+  ['device-agent.js', 'device-agent/index.ts'],
   ['titanx-setup.js', 'titanx-setup/index.ts'],
 ]);
 
@@ -16,7 +17,6 @@ const companionModules = new Map([
   ['board-tests.js', ['board-tests/local-definition.js', 'board-tests/team-catalogue.js',
     'board-tests/visual-runs.js', 'board-tests/visual-login.js']],
   ['device-card.js', ['device-card/order.js']],
-  ['device-agent.js', ['device-agent/model-settings.js', 'device-agent/turn-trace.js']],
   ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
   ['file-transfer.js', ['file-transfer/view.js']],
   ['image-store.js', ['image-store/downloads.js']],

@@ -68,6 +68,7 @@ KEY_ALIASES = {'ctrl': 'Control_L', 'control': 'Control_L', 'control_l': 'Contro
 _slots = threading.BoundedSemaphore(2)
 _runtime_lock = threading.Lock()
 _settings_lock = threading.Lock()
+_initial_model_revision = secrets.token_hex(16)
 _runtimes = {}
 DEFAULT_URL = 'https://api.deepseek.com'
 DEFAULT_MODEL = 'deepseek-flash'
@@ -110,29 +111,49 @@ def settings_path():
     return Path(BASE) / 'device-agent.json'
 
 
-def model_settings():
+def model_settings_record():
     try:
         record = json.loads(settings_path().read_bytes())
         if isinstance(record, dict) and model_key(record.get('key')):
-            return model_url(record.get('url')), record['key']
+            revision = record.get('revision', '')
+            if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{32}', revision):
+                revision = _initial_model_revision
+            return model_url(record.get('url')), record['key'], revision
     except (OSError, ValueError):
         pass
     key = os.environ.get('DECKLAB_DEVICE_AGENT_KEY', '')
     try:
-        return model_url(os.environ.get('DECKLAB_DEVICE_AGENT_URL') or DEFAULT_URL), key if model_key(key) else ''
+        return (model_url(os.environ.get('DECKLAB_DEVICE_AGENT_URL') or DEFAULT_URL),
+                key if model_key(key) else '', _initial_model_revision)
     except ValueError:
-        return DEFAULT_URL, ''
+        return model_url(DEFAULT_URL), '', _initial_model_revision
+
+
+def model_settings():
+    url, key, _ = model_settings_record()
+    return url, key
 
 
 def save_model_settings(payload):
     from .web_settings import _atomic
-    if set(payload) - {'url', 'expected_url', 'key', 'client_id'}:
+    if set(payload) - {'url', 'expected_url', 'key', 'client_id', 'expected_revision', 'request_id'}:
         raise ValueError('invalid device assistant settings')
     url = model_url(payload.get('url'))
     expected = model_url(payload['expected_url']) if 'expected_url' in payload else None
     key = payload.get('key', '')
+    expected_revision = payload.get('expected_revision')
+    revision = payload.get('request_id')
+    if 'expected_revision' in payload or 'request_id' in payload:
+        if not (isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{32}', revision)
+                and isinstance(expected_revision, str) and re.fullmatch(r'[0-9a-f]{32}', expected_revision)
+                and revision != expected_revision):
+            raise ValueError('invalid device assistant settings revision')
+    else:
+        revision = secrets.token_hex(16)
     with _settings_lock:
-        previous, saved_key = model_settings()
+        previous, saved_key, current_revision = model_settings_record()
+        if expected_revision is not None and expected_revision != current_revision:
+            raise ModelEndpointChanged('模型配置已变化，请核对当前配置后再保存')
         if expected is not None and expected != previous:
             raise ModelEndpointChanged('模型地址已变化，请核对当前地址后再保存')
         if key == '':
@@ -142,7 +163,8 @@ def save_model_settings(payload):
                 raise ValueError('model key required')
         if not model_key(key):
             raise ValueError('invalid model key')
-        _atomic(settings_path(), json.dumps({'url': url, 'key': key}).encode())
+        _atomic(settings_path(), json.dumps({'url': url, 'key': key, 'revision': revision}).encode())
+        return revision
 
 
 def configuration():
@@ -211,10 +233,10 @@ def runtime_state(config, retry=False, *, wait=0):
 
 
 def configuration_status(config, retry=False):
-    url, key = model_settings()
+    url, key, revision = model_settings_record()
     state = runtime_state(config, retry) if key else 'unconfigured'
     return {'available': state == 'ready', 'configured': bool(key), 'url': url, 'runtime': state,
-            'model_url_guard': True}
+            'model_url_guard': True, 'config_revision': revision}
 
 
 class NoRedirect(HTTPRedirectHandler):

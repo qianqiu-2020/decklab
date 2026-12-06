@@ -8,9 +8,10 @@ module.exports = async function agentModel({evaluate, rpc, until}) {
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source:`(() => {
     const original = window.fetch;
-    const mock = window.modelFixture = {requests:[], replies:[], authorized:true, available:false,
+    const mock = window.modelFixture = {requests:[], replies:[], authorized:true, available:false, revision:'1'.repeat(32),
       url:'https://model.example.test/v1/chat/completions'};
-    const ready = () => ({available:true,configured:true,url:mock.url,runtime:'ready',board_commands:true,model_url_guard:true});
+    const ready = () => ({available:true,configured:true,url:mock.url,runtime:'ready',board_commands:true,
+      model_url_guard:true,config_revision:mock.revision});
     window.fetch = (input, options) => {
       const path = new URL(typeof input === 'string' ? input : input.url, location.origin).pathname;
       if (!path.startsWith('/api/device-agent')) return original(input, options);
@@ -20,11 +21,15 @@ module.exports = async function agentModel({evaluate, rpc, until}) {
         return Promise.resolve(Response.json(mock.available ? ready() : {...ready(),available:false,runtime:'docker-missing'}));
       const request = JSON.parse(options.body);
       mock.requests.push({path, data:request});
-      return new Promise(resolve => mock.replies.push((status=200) => {
+      return new Promise((resolve, reject) => mock.replies.push((status=200, loseReply=false) => {
         if (status === 200 && path.endsWith('/runtime')) mock.available = true;
         if (status === 200 && path.endsWith('/config')) {
-          if (request.expected_url !== mock.url) status = 409;
-          else mock.url = request.url;
+          if (request.expected_url !== mock.url || request.expected_revision !== mock.revision) status = 409;
+          else {
+            mock.url = request.url;
+            mock.revision = request.request_id;
+            if (loseReply) return reject(new TypeError('fixture disconnected'));
+          }
         }
         const data = status === 200 ? path.endsWith('/check') ? {answer:'模型样图检查通过'} : ready()
           : {error:status === 403 ? '需要主访问凭证' : status === 409 ? '模型地址已变化，请核对当前地址后再保存' : '模拟模型检查失败'};
@@ -52,9 +57,11 @@ module.exports = async function agentModel({evaluate, rpc, until}) {
   await until(() => evaluate(`document.querySelector('${status}').textContent === '模型样图检查通过'`), 'model check result');
   await evaluate(`document.querySelector('${key}').value='fixture-model-credential';document.querySelector('${form}').requestSubmit()`);
   assert.equal(await evaluate('modelFixture.requests.at(-1).data.key === "fixture-model-credential"'), true);
-  await evaluate('modelFixture.replies.shift()()');
+  const keySaveCount = await evaluate('modelFixture.requests.length');
+  await evaluate('modelFixture.replies.shift()(200, true)');
   await until(() => evaluate(`document.querySelector('${key}').value === '' &&
-    !document.querySelector('#device-agent-config').open`), 'saving clears the credential');
+    !document.querySelector('#device-agent-config').open`), 'original key save is confirmed after losing its response');
+  assert.equal(await evaluate('modelFixture.requests.length'), keySaveCount, 'readback does not repeat the key change');
   await evaluate(`(() => {
     document.querySelector('#device-agent-config').open = true;
     const field = document.querySelector('${url}');
@@ -76,11 +83,20 @@ module.exports = async function agentModel({evaluate, rpc, until}) {
   await evaluate('modelFixture.replies.shift()()');
   await until(() => evaluate("modelFixture.url.endsWith('/v3/chat/completions') && !document.querySelector('#device-agent-config').open"),
     'reviewed model endpoint saved');
+  await evaluate(`document.querySelector('#device-agent-config').open = true;
+    document.querySelector('${key}').value='fixture-stale-key';
+    modelFixture.revision='3'.repeat(32);
+    document.querySelector('${form}').requestSubmit();`);
+  await until(() => evaluate('modelFixture.replies.length === 1'), 'stale key rotation submitted');
+  await evaluate('modelFixture.replies.shift()()');
+  await until(() => evaluate(`document.querySelector('${status}').textContent.includes('模型地址已变化') &&
+    document.querySelector('${key}').value === '' && document.querySelector('#device-agent-config').open`),
+    'a same-address key conflict refreshes the settings and clears the stale key');
   await evaluate('document.querySelector("#device-agent-config").open = true');
   await click(check);
   await evaluate('modelFixture.replies.shift()(403)');
   await until(() => evaluate('document.querySelector("#device-agent-restricted").checkVisibility()'), 'expired authorization hides settings');
   assert.equal(await evaluate(`document.querySelector('${key}') === null`), true);
-  return {preparation_and_save_serialized:true, model_check_retry:true, saved_key_cleared:true,
-    stale_save_preserves_draft:true, denied_form_unmounted:true};
+  return {preparation_and_save_serialized:true, model_check_retry:true, lost_key_save_confirmed:true,
+    stale_save_preserves_draft:true, stale_key_refused:true, denied_form_unmounted:true};
 };

@@ -821,6 +821,12 @@ only for the same HTTPS origin. Responses never include the API key.
 When status includes `model_url_guard=true`, clients can supply the last
 saved URL as `expected_url`. A different saved URL returns HTTP 409 with
 `code="model-endpoint-changed"` and leaves the saved settings intact.
+New clients pass the latest `config_revision` as `expected_revision` and a
+fresh 32-character lowercase hexadecimal `request_id` when saving. The
+revision also changes when only the key is changed. A stale revision returns
+HTTP 409. A successful save uses the request ID as the new `config_revision`.
+If the reply is lost, GET the current status and check that revision before
+submitting anything again. The revision contains no key material.
 These endpoints require the main Web credential, or loopback access on an
 instance that has no access credential set. DeckLab prepares the local Linux
 container after configuration.

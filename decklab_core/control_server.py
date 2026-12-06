@@ -1156,9 +1156,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     raise ValueError('retry does not accept configuration')
             except (ValueError, UnicodeDecodeError):
                 return self._json(400, {'error': '重新准备运行环境时无需提交模型配置'})
+        saved_revision = None
         if configure:
             try:
-                save_model_settings(self._small_json_body(8192))
+                saved_revision = save_model_settings(self._small_json_body(16 * 1024))
             except ModelEndpointChanged as error:
                 return self._json(409, {'error': str(error), 'code': 'model-endpoint-changed'})
             except (ValueError, UnicodeDecodeError):
@@ -1166,8 +1167,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             except OSError:
                 return self._json(500, {'error': '控制机未能保存设备助手配置'})
         if configure or retry:
-            return self._json(200, {**configuration_status(configuration(), retry=True), 'board_commands': True,
-                                    'terminal_observe': True})
+            status = configuration_status(configuration(), retry=True)
+            if saved_revision and status['config_revision'] != saved_revision:
+                return self._json(409, {'error': '模型配置已变化，请核对当前配置后再保存',
+                                        'code': 'model-endpoint-changed'})
+            return self._json(200, {**status, 'board_commands': True, 'terminal_observe': True})
         config = configuration()
         runtime = runtime_state(config, wait=5 if reserved else 0) if config else 'unavailable'
         runtime_result = None

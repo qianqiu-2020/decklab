@@ -1,4 +1,6 @@
 """Owner access to the device assistant model settings and runtime."""
+import re
+import secrets
 from typing import Any
 
 from decklabctl import ClientError
@@ -25,11 +27,19 @@ class DeviceAgentModelAccess:
     def check(self, token=None):
         return self.client(token).request('/api/device-agent/check', timeout=35, payload={}, exact_payload=True)
 
-    def configure_endpoint(self, url, expected_url, token=None):
+    def configure_endpoint(self, url, expected_url, expected_revision=None, key=None, token=None):
         try:
             payload = {'url': model_url(url), 'expected_url': model_url(expected_url)}
         except ValueError as error:
             raise ClientError('Use a valid HTTPS model URL and the saved URL from get_device_agent_runtime') from error
+        if expected_revision is not None:
+            if not re.fullmatch(r'[0-9a-f]{32}', expected_revision):
+                raise ClientError('Use config_revision from get_device_agent_runtime')
+            payload.update(expected_revision=expected_revision, request_id=secrets.token_hex(16))
+        if key is not None:
+            if not expected_revision or not re.fullmatch(r'[!-~]{1,4096}', key):
+                raise ClientError('A new model key requires a nonempty credential and the current config_revision')
+            payload['key'] = key
         client = self.client(token)
         try:
             return client.request('/api/device-agent/config', payload=payload, exact_payload=True)
@@ -40,7 +50,8 @@ class DeviceAgentModelAccess:
         # without submitting the save a second time.
         try:
             observed = client.request('/api/device-agent')
-            if observed.get('url') == payload['url'] and observed.get('configured') is True:
+            same_save = expected_revision is None or observed.get('config_revision') == payload['request_id']
+            if same_save and observed.get('url') == payload['url'] and observed.get('configured') is True:
                 return observed
         except ClientError:
             pass
@@ -65,6 +76,9 @@ def register_device_agent_model_tools(server, access, Context, write, staging, o
         return owner_call(ctx, access.check)
 
     @server.tool(annotations=write, structured_output=True)
-    def configure_device_agent_model_endpoint(url: str, expected_url: str, ctx: Context) -> dict[str, Any]:
-        """Change the saved path of the device assistant's HTTPS model endpoint using its station credential. Use the current URL from get_device_agent_runtime as expected_url. The host and port must match; enter a new provider's credential in the Web settings. Returns the same saved state as the Web panel."""
-        return owner_call(ctx, access.configure_endpoint, url=url, expected_url=expected_url)
+    def configure_device_agent_model_endpoint(url: str, expected_url: str, ctx: Context,
+                                             expected_revision: str | None = None,
+                                             key: str | None = None) -> dict[str, Any]:
+        """Configure the device assistant model endpoint. Read get_device_agent_runtime first and pass its url as expected_url and config_revision as expected_revision. For first setup, changing provider, or rotating credentials, pass the new key and the revision. With no key, the current credential is retained only for the same HTTPS origin. The key is never returned."""
+        return owner_call(ctx, access.configure_endpoint, url=url, expected_url=expected_url,
+                          expected_revision=expected_revision, key=key)

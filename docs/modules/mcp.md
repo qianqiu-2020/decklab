@@ -329,8 +329,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `add_titanx_board` / `set_titanx_board_participation` | 按已核对的槽位、COM 和板号添加、暂停或恢复板卡，沿用工位与 TitanX 的空闲检查 |
 | `configure_titanx_station` / `retry_titanx_registration` | 按当前版本更新项目类型、调度选项和连接设置，也可更新平台令牌或消息服务器密码。重试登记会先核对原记录 |
 | `list_device_agent_chats` / `read_device_agent_chat` / `get_device_agent_frame` | 搜索设备助手会话，按网页相同的游标读取消息和工具回执，通过原回放编号读取截图 |
-| `get_device_agent_runtime` / `retry_device_agent_runtime` | 查看网页模型设置中的运行状态，或按已保存的配置重新准备运行环境。模型密钥在网页设置中填写 |
-| `configure_device_agent_model_endpoint` | 使用工位已保存的密钥修改同一个 HTTPS 服务的路径。将当前已保存的地址作为 `expected_url`，地址已被修改时需重新核对 |
+| `get_device_agent_runtime` / `retry_device_agent_runtime` | 查看网页模型设置中的运行状态和当前配置版本，或按已保存的配置重新准备运行环境 |
+| `configure_device_agent_model_endpoint` | 使用当前地址和配置版本保存模型设置。首次设置、更换服务或轮换密钥时提交新密钥。沿用密钥时只能修改同一个 HTTPS 服务的路径。响应中无密钥 |
 | `check_device_agent_model` | 用内置样图检查已保存模型的读图和工具调用能力，与网页「检查图形模型」结果一致 |
 | `send_device_agent_message` / `read_device_agent_turn` | 在网页设备助手的同一会话中发消息，按原消息编号读取流式文字、工具步骤和最终回执 |
 | `get_fleet_station` / `enroll_fleet_station` | 查询工位注册与同步状态，使用一次性码登记到中心 |

@@ -246,8 +246,11 @@ class DesktopTests(unittest.TestCase):
                 self.assertFalse(path.exists())
                 code, status = self.request(f, route, body)
                 self.assertEqual(code, 200, status)
+                revision = json.loads(path.read_bytes())['revision']
+                self.assertRegex(revision, r'^[0-9a-f]{32}$')
                 self.assertEqual(status, {'available': False, 'configured': True, 'runtime': 'preparing',
                                           'url': url + '/chat/completions', 'model_url_guard': True,
+                                          'config_revision': revision,
                                           'board_commands': True, 'terminal_observe': True})
                 self.assertEqual(self.request(f, '/api/device-agent'), (200, status))
                 code, _ = self.request(f, route, {'url': 'https://other.example.test'})

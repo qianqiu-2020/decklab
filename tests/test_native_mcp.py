@@ -1590,7 +1590,8 @@ class InstalledGatewayTests(unittest.TestCase):
 
                 self.assertIn('error', set_endpoint(fixture.token))
                 self.assertTrue(set_endpoint(url='https://other.example.test')['result']['isError'])
-                self.assertEqual(json.loads(path.read_bytes()), {'url': original, 'key': secret})
+                self.assertEqual(json.loads(path.read_bytes()), {'url': original, 'key': secret,
+                                                                  'revision': saved['config_revision']})
                 result = set_endpoint()['result']['structuredContent']
                 self.assertNotIn(secret, json.dumps(result))
                 self.assertEqual(result['url'], changed)
@@ -1598,7 +1599,8 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('model-endpoint-changed', set_endpoint(url=final)['result']['content'][0]['text'])
                 self.assertEqual(api_request(fixture.url, route, fixture.owner_token,
                                              payload={'url': final, 'expected_url': original})[0], 409)
-                self.assertEqual(json.loads(path.read_bytes()), {'url': changed, 'key': secret})
+                self.assertEqual(json.loads(path.read_bytes()), {'url': changed, 'key': secret,
+                                                                  'revision': result['config_revision']})
                 attempts = []
                 request = Client.request
 
@@ -1613,7 +1615,8 @@ class InstalledGatewayTests(unittest.TestCase):
                     recovered = set_endpoint(url=final, expected_url=changed)['result']['structuredContent']
                 self.assertEqual(attempts, [{'url': final, 'expected_url': changed}])
                 self.assertEqual(recovered['url'], final)
-                self.assertEqual(json.loads(path.read_bytes()), {'url': final, 'key': secret})
+                self.assertEqual(json.loads(path.read_bytes()), {'url': final, 'key': secret,
+                                                                  'revision': recovered['config_revision']})
 
                 def race_web():
                     return api_request(fixture.url, route, fixture.owner_token,
@@ -1626,8 +1629,77 @@ class InstalledGatewayTests(unittest.TestCase):
                     mcp_result = mcp_request.result()['result']
                 self.assertIn(web_status, (200, 409))
                 self.assertEqual(bool(mcp_result.get('isError')), web_status == 200)
-                self.assertEqual(json.loads(path.read_bytes()), {
-                    'url': original if web_status == 200 else changed, 'key': secret})
+                current = json.loads(path.read_bytes())
+                self.assertEqual(current['url'], original if web_status == 200 else changed)
+                self.assertEqual(current['key'], secret)
+
+    def test_device_assistant_model_key_setup_and_rotation_share_the_web_revision(self):
+        from decklabctl import Client, ClientError
+
+        route = '/api/device-agent/config'
+        status_route = '/api/device-agent'
+        provider = 'https://provider.example.test/v1/chat/completions'
+        first, second, third = 'fixture-key-1', 'fixture-key-2', 'fixture-key-3'
+        with self.https_owner_gateway() as (fixture, _, rpc, base), \
+                mock.patch.dict(os.environ, DECKLAB_DEVICE_AGENT_KEY=''), \
+                mock.patch('decklab_core.device_agent.settings_path', return_value=Path(base) / 'agent.json'), \
+                mock.patch('decklab_core.device_agent.configuration', return_value=None), \
+                mock.patch('decklab_core.device_agent.runtime_state', return_value='ready'):
+            def web_status():
+                return api_request(fixture.url, status_route, fixture.owner_token)[1]
+
+            def configure(snapshot, key, token=fixture.owner_token, **fields):
+                return rpc(token, 'tools/call', {'name': 'configure_device_agent_model_endpoint', 'arguments': {
+                    'url': provider, 'key': key, 'expected_url': snapshot['url'],
+                    'expected_revision': snapshot['config_revision'], **fields}})
+
+            original = web_status()
+            self.assertFalse(original['configured'])
+            self.assertIn('error', configure(original, first, token=fixture.token))
+            self.assertTrue(configure(original, first, expected_revision=None)['result']['isError'])
+            self.assertEqual(web_status(), original)
+            initialized = configure(original, first)['result']['structuredContent']
+            self.assertEqual(initialized, web_status())
+            self.assertEqual(initialized['url'], provider)
+            self.assertNotIn(first, json.dumps(initialized))
+
+            request = Client.request
+            writes = []
+
+            def lose_reply(client, path, *args, **kwargs):
+                reply = request(client, path, *args, **kwargs)
+                if path == route:
+                    writes.append(kwargs['payload']['request_id'])
+                    raise ClientError('reply timed out')
+                return reply
+
+            with mock.patch.object(Client, 'request', lose_reply):
+                rotated = configure(initialized, second)['result']['structuredContent']
+            self.assertEqual(writes, [rotated['config_revision']])
+            self.assertEqual(rotated, web_status())
+            self.assertNotIn(second, json.dumps(rotated))
+            self.assertTrue(configure(initialized, third)['result']['isError'],
+                            'a newer key at the same URL is still a competing save')
+
+            web_request = 'a' * 32
+
+            def lose_reply_after_another_save(client, path, *args, **kwargs):
+                reply = request(client, path, *args, **kwargs)
+                if path == route:
+                    code, _ = api_request(fixture.url, route, fixture.owner_token, payload={
+                        'url': provider, 'key': first, 'expected_revision': reply['config_revision'],
+                        'request_id': web_request})
+                    self.assertEqual(code, 200)
+                    raise ClientError('reply timed out')
+                return reply
+
+            with mock.patch.object(Client, 'request', lose_reply_after_another_save):
+                result = configure(rotated, third)['result']
+            self.assertTrue(result['isError'])
+            self.assertIn('model-endpoint-unconfirmed', result['content'][0]['text'])
+            self.assertNotIn(third, json.dumps(result))
+            self.assertEqual(web_status()['config_revision'], web_request)
+            self.assertEqual(json.loads((Path(base) / 'agent.json').read_bytes())['key'], first)
 
     def test_device_assistant_message_uses_the_web_turn_and_checks_replayed_permissions(self):
         chat, turn = 'b' * 32, 'c' * 32
@@ -1649,6 +1721,8 @@ class InstalledGatewayTests(unittest.TestCase):
                 mock.patch('decklab_core.control_server.BASE', base), \
                 mock.patch('decklab_core.device_agent.configuration', return_value=('', '', '', model_url, model_key)), \
                 mock.patch('decklab_core.device_agent.model_settings', return_value=(model_url, model_key)), \
+                mock.patch('decklab_core.device_agent.model_settings_record',
+                           return_value=(model_url, model_key, 'a' * 32)), \
                 mock.patch('decklab_core.device_agent.runtime_state', return_value='ready') as runtime, \
                 mock.patch('decklab_core.device_agent.check_visual_model') as check_model, \
                 mock.patch('decklab_core.device_agent.run', side_effect=model) as agent, \
