@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.141]
+
 ### Added
 
 - 远程 MCP 可查询当前授权范围和网页操作权限，并按原连接一次关闭多条已选的 ADB 或 SSH 会话。
@@ -16,6 +18,8 @@
 - 工作台直接组合归档、终端导航和启动对比，首页少加载三个独立脚本。
 - 工位诊断由工作台直接挂载，任务详情、文件传输和刷机共享任务通路显示及回执核对。
 - 工位页面共用一份任务请求、通路显示和恢复校验代码，减少首页脚本下载量。
+- 设备目录、板卡详情、USB 拓扑和终端由工作台直接加载，设备身份和接线使用相同的数据定义。
+- MCP 工具目录按当前授权返回。串口连接、单板、整站设备和主访问凭据各自看到可用的工具，实际调用仍核对目标和占用。
 
 ## [1.19.140]
 
@@ -742,7 +746,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.140...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.141...HEAD
+[1.19.141]: https://github.com/qianqiu-2020/decklab/compare/v1.19.140...v1.19.141
 [1.19.140]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.140
 [1.19.135]: https://github.com/qianqiu-2020/decklab/compare/v1.19.134...v1.19.135
 [1.19.134]: https://github.com/qianqiu-2020/decklab/compare/v1.19.133...v1.19.134
