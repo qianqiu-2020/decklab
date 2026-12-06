@@ -164,7 +164,7 @@ def register_visual_case_tools(server, access, Context, read_only, write, stagin
                          case_id: str | None = None, version: int | None = None,
                          input_limits: dict[str, int] | None = None,
                          desktop: Literal['observe', 'interact'] | None = None) -> dict[str, Any]:
-        """Owner only. Save a reviewed custom graphical case. Use the catalogue case_id and version to update. Set desktop=observe for screenshot-only execution or desktop=interact with input_limits to grant specific inputs and counts. Explicit desktop=interact without input_limits grants desktop input without per-tool limits. Omit both policy fields to keep the saved policy on an edit."""
+        """Owner only. Save a reviewed custom graphical case. Use the catalogue case_id and version to update. New cases default to screenshot-only execution. Set desktop=interact with input_limits to grant specific inputs and counts. Explicit desktop=interact without input_limits grants desktop input without per-tool limits. Omit both policy fields to keep the saved policy on an edit."""
         return owner_call(ctx, access.save_visual_case, title=title, steps=steps, assertion=assertion,
                     case_id=case_id, version=version, input_limits=input_limits, desktop=desktop)
 

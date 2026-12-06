@@ -81,6 +81,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(board) + '))'), 'station devices');
   await evaluate(`window.visualNode = name => document.getElementById('board-tests-visual-' + name);
     document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click();`);
+  await until(() => evaluate(`Boolean(visualNode('tab'))`), 'case library');
   const library = () => evaluate(`['local','team','visual'].map(source => {
     const tab = document.getElementById('board-tests-' + source + '-tab');
     const panel = document.getElementById('board-tests-' + source);

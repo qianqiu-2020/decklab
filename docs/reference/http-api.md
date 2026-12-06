@@ -1035,9 +1035,10 @@ is private Web access. `action=draft` accepts `description` and optional current
 reviewed fields. Set `desktop` to `observe` for screenshot-only execution, or
 `interact` for desktop input. With `interact`, an `input_limits` object grants
 only its listed inputs with 1 to 20 uses each. Explicit `interact` with omitted or
-null `input_limits` grants all desktop inputs. Omit both fields on an edit to
-keep the saved policy. A registered interactive case can declare limits in
-`visual-cases.json` that cover any declared `required_inputs`. The owner-only
+null `input_limits` grants all desktop inputs. With no policy fields, creation
+defaults to `observe` and editing keeps the saved policy. A registered
+interactive case can declare limits in `visual-cases.json` that cover any
+declared `required_inputs`. The owner-only
 Streamable HTTP tool `save_visual_case` accepts the same policies.
 Include `case_id` and `version` to update a custom case. Custom cases
 run by exact ID and do not alter the bundled release groups.

@@ -67,8 +67,9 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
       const picker = visualNode(field); picker.value = value; picker.dispatchEvent(new Event('change', {bubbles:true}));
     };
     document.querySelector(${JSON.stringify(board)}).click();
-    document.querySelector('#b-board-tests').click();
-    visualNode('tab').click();`);
+    document.querySelector('#b-board-tests').click();`);
+  await until(() => evaluate(`Boolean(visualNode('tab'))`), 'case library');
+  await evaluate(`visualNode('tab').click();`);
   await until(() => evaluate(`Boolean(visualNode('case').querySelector('option[value="SCREEN"]'))`), 'visual catalog');
   await evaluate(`visualChoose('case','SCREEN'); visualNode('definition').open = true;`);
   assert.equal(await evaluate(`visualNode('steps').textContent`), '检查桌面状态');

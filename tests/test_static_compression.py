@@ -151,7 +151,7 @@ class StaticCompressionTests(unittest.TestCase):
         self.handler.static_root = Path(__file__).resolve().parents[1]
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
-        lazy_scripts = {'static/flash-evidence.js', 'static/flashing.js'}
+        lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
         compatibility_scripts = {'static/desktop-ui.js', 'static/fleet-sharing.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')
         self.assertEqual(entry_status, 200)

@@ -592,14 +592,13 @@
     );
   }
   function InputSummary({ entry }) {
-    const t = window.DeckLabI18n.translate;
     const policy = access(entry);
     const label = policies.find(([key]) => key === policy)?.[1] || "";
     const counts = policy === "limited" ? inputs.flatMap(([key, name]) => {
       const limit = entry.input_limits?.[key];
-      return limit ? [t(name) + " × " + limit] : [];
+      return limit ? [h4("span", { key }, " · ", h4("span", null, name), " × " + limit)] : [];
     }) : [];
-    return h4("p", { id: "board-tests-visual-input-policy" }, [t(label), ...counts].join(" · "));
+    return h4("p", { id: "board-tests-visual-input-policy" }, h4("span", null, label), counts);
   }
 
   // src/browser-modules/board-tests/visual-login.ts
@@ -2528,7 +2527,6 @@
           if (current(gen)) message(failure(error).message);
         }
       }
-      $("b-board-tests").addEventListener("click", () => open());
       dialog.addEventListener("close", () => {
         if (!dialog.open) {
           sequence++;

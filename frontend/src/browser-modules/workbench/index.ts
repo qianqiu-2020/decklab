@@ -11,11 +11,11 @@ import type {navigation as terminalNavigationModule, records as terminalRecordsM
   workspace as terminalWorkspaceModule} from '../terminal-navigation';
 import type {archives as archiveModule} from '../archives';
 import type {taskModule} from '../tasks';
-import type {boardTestsUI} from '../board-tests';
 import type {deviceDirectory as deviceDirectoryModule} from '../device-directory';
 import type {terminalSessions as sessionModules} from '../terminal-sessions';
 import type {terminalViewModule} from '../terminal-view';
 import type {stationSettings} from '../settings';
+import {createUseCaseLibraryEntry} from './board-tests';
 import {createWorkbenchFlashEntry} from './flashing';
 import {stationAccess} from './station-access';
 import {mountWorkbenchToolbar} from './toolbar';
@@ -38,7 +38,6 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabBoardActions: typeof boardActionsModule;
     DeckLabBoardControl?: typeof boardControlModule;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
-    DeckLabBoardTests?: typeof boardTestsUI;
     DeckLabDesktop?: typeof desktopModule;
     DeckLabDevices: typeof deviceDirectoryModule;
     DeckLabDiagnostics: typeof diagnosticsModule;
@@ -306,7 +305,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     retrySSH: function (task) {
       ssh.open(terminalView.current, task.result?.ssh_user);
     },
-    openBoardTest: function (task) { if (boardTests) boardTests.open(task); },
+    openBoardTest: function (task) { void boardTests.open(task); },
     openCommandReceipt: function (task) { if (commandReceipt) commandReceipt.open(task); },
     openTransfer: function (ctx, task) { window.DeckLabFileTransfer?.review(ctx, task); },
     openDetails: function (ctx, id) { diagnostics.task(ctx, id); },
@@ -330,13 +329,16 @@ import {mountWorkbenchToolbar} from './toolbar';
     openLogs: function () { records.open('logs'); },
     canRecover: function () { return boardRecoveryAuthorized; }
   });
-  const boardTests = window.DeckLabBoardTests && window.DeckLabBoardTests.create({
+  const boardTests = createUseCaseLibraryEntry(window, {
     openCommandReceipt: function (task) { commandReceipt.open(task); },
     byId:$, fetch:fetch, copyText:copyText, getView:function () {
       const ctx = terminalView.current;
       return ctx?.serial ? {key:ctx.key, serial:ctx.serial, connectionId:ctx.connectionId,
         label:deviceDirectory.find(ctx.key)?.label} : null;
     }
+  }, message => {
+    const current = UI.showTerminalStatus(message);
+    return () => { if (current()) UI.showTerminalStatus(''); };
   });
   const imageStore = window.DeckLabImageStore && window.DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt,
     openTaskDetails: function (id) { diagnostics.task(null, id); }});

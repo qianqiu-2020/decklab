@@ -77,7 +77,7 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
       element.dispatchEvent(new Event('change', {bubbles:true}));
     };
     document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click();`);
-  await until(() => evaluate(`caseNode('result').textContent.includes('较新的旧任务') && !caseNode('run').disabled`), 'ready local case');
+  await until(() => evaluate(`caseNode('result')?.textContent.includes('较新的旧任务') && !caseNode('run').disabled`), 'ready local case');
   assert.equal(await evaluate(`caseNode('case').value`), 'rtc-wake');
   await evaluate(`chooseCaseField('case', ${JSON.stringify(customId)});
     chooseCaseField('unit','minutes'); caseNode('count').value = '2';

@@ -61,8 +61,9 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       teamNode('name').dispatchEvent(new InputEvent('input',{bubbles:true}));
       teamNode('search').requestSubmit();
     };
-    document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click();
-    teamNode('tab').click();`);
+    document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click();`);
+  await until(() => evaluate(`Boolean(teamNode('tab'))`), 'case library');
+  await evaluate(`teamNode('tab').click();`);
   await until(() => evaluate(`Boolean(teamNode('group').querySelector('option[value="3"]')) &&
     teamNode('status').textContent.includes('1 / 2')`), 'initial team catalogue');
   await evaluate(`window.originalSearch = teamNode('name'); teamNode('name').focus();

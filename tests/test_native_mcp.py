@@ -1738,9 +1738,9 @@ class InstalledGatewayTests(unittest.TestCase):
                 return rpc(fixture.owner_token, 'tools/call', {
                     'name': 'save_visual_case', 'arguments': {**fields, **values}})['result']
 
-            status, created = api_request(fixture.url, definition, fixture.owner_token,
-                                          {'action': 'save', **fields, 'desktop': 'observe'})
+            status, created = api_request(fixture.url, definition, fixture.owner_token, {'action': 'save', **fields})
             self.assertEqual(status, 200)
+            self.assertEqual(save(title='Separate MCP case')['structuredContent']['desktop'], 'observe')
             self.assertEqual(set(tool_catalog(created['desktop'], test=True, input_limits=created['input_limits'])),
                              passive_tools)
             case_id = created['id']

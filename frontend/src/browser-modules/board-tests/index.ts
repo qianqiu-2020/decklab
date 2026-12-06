@@ -56,7 +56,6 @@ export const boardTestsUI = (function (browser: Window) {
     return {message: cause.message, status, result: 'result' in cause && Boolean(cause.result)};
   }
   interface Elements {
-    (id: 'b-board-tests'): HTMLButtonElement;
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
@@ -498,7 +497,6 @@ export const boardTestsUI = (function (browser: Window) {
         if (current(gen)) render();
       } catch(error) { if(current(gen)) message(failure(error).message); }
     }
-    $('b-board-tests').addEventListener('click',()=>open());
     dialog.addEventListener('close',()=>{
       if (!dialog.open) {
         sequence++;

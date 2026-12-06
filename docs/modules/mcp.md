@@ -327,7 +327,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `export_station_settings` | 导出网页可导入的脱敏配置包。可选附带采集器上的设备标签与端口探测偏好。浏览器语言、排序和含密钥备份在网页中处理 |
 | `activate_station_settings` | 应用已保存的版本。该操作可能重启工位服务，通过当前生效版本和应用状态核对结果 |
 | `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
-| `get_station_update_status` | 查看安装包版本、当前 Web 版本、升级或回滚进度、回执时间、失败退出码和可回滚版本。发布渠道离线时仍可查询。安装和回滚从工位本机网页发起 |
+| `get_station_update_status` | 查看安装包版本、当前 Web 版本、升级或回滚进度、回执时间、失败退出码和可回滚版本。发布渠道离线时仍可查询。工位升级、网页回滚、桌面和 TitanX 组件安装通过工位本机网页发起 |
 | `get_desktop_component` | 查询工位是否需要安装同版桌面组件。设 `include_package=true` 可读取网页提供的下载信息和 SHA-256。安装后用 `get_station_update_status` 查回执 |
 | `get_titanx_station` / `list_titanx_labs` | 查看组件、候选板卡、登记进度、槽位和配置版本。首次接入可指定 TitanX HTTPS 地址与平台令牌查询实验室，已接入时可沿用工位凭据 |
 | `initialize_titanx_station` | 用选定的实验室、节点、槽位和起始 COM 初始化已安装 TitanX 组件的工位。沿用网页的身份和分配检查。提交后用 `get_titanx_station` 核对保存和登记状态 |

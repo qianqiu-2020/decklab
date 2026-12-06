@@ -26,6 +26,23 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey}) {
   await rpc('Page.reload');
   const board = '[data-key="' + boardKey + '"]';
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(board) + '))'), 'station devices');
+  assert.ok(await evaluate(`!window.DeckLabBoardTests && !document.querySelector('script[src="/static/board-tests.js"]')`));
+  await evaluate(`(() => {
+    const append = document.head.appendChild.bind(document.head);
+    const delayed = [];
+    document.head.appendChild = node => {
+      if (node.getAttribute?.('src') === '/static/board-tests.js') { delayed.push(node); return node; }
+      return append(node);
+    };
+    document.querySelector(${JSON.stringify(board)}).click();
+    document.querySelector('#b-board-tests').click(); document.querySelector('#b-board-tests').click();
+    document.querySelector('[data-key="demo-k1"]').click();
+    window.caseLibraryLoads = delayed.length;
+    delayed.forEach(append);
+    document.head.appendChild = append;
+  })()`);
+  await until(() => evaluate('Boolean(window.DeckLabBoardTests)'), 'case library script');
+  assert.ok(await evaluate(`caseLibraryLoads === 1 && !document.getElementById('board-tests-dialog').open`));
   await evaluate(`window.visualNode = name => document.getElementById('board-tests-visual-' + name);
     window.visualChoose = value => {
       const picker = visualNode('case');
@@ -67,6 +84,9 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey}) {
     visualNode('edit').click();`);
   assert.equal(await evaluate(`editorField('title').value`),'已保存检查');
   assert.equal(await evaluate(`visualNode('input-policy').textContent`), '按类型限次 · 鼠标点击 × 1');
+  await evaluate(`DeckLabI18n.setLocale('en');`);
+  await until(() => evaluate(`visualNode('input-policy').textContent.includes('Mouse clicks × 1')`), 'localized input limit');
+  await evaluate(`DeckLabI18n.setLocale('zh-CN');`);
   assert.ok(await evaluate(`editorField('desktop_policy').value === 'limited' && editorField('click_desktop').value === '1'`));
   await evaluate(`writeField('click_desktop',''); visualNode('editor').requestSubmit();`);
   assert.ok(await evaluate(`visualEditorFixture.requests.length === 2 &&

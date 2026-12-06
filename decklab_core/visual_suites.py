@@ -235,8 +235,10 @@ class VisualSuites:
             if case_id is None:
                 if len(cases) >= 100:
                     raise ChatError('自定义图形用例已达 100 项上限', 409)
+                default_mode = 'interact' if payload.get('input_limits') is not None else 'observe'
                 case = {'id': 'CASE-' + uuid.uuid4().hex.upper(), 'version': 0, 'session': 'desktop',
-                        'desktop': 'interact', 'required_inputs': [], 'requirement': '', 'custom': True,
+                        'desktop': default_mode, 'input_limits': None, 'required_inputs': [],
+                        'requirement': '', 'custom': True,
                         'pixel_check': '', 'fixture': '', 'camera_test_card': False}
                 cases.append(case)
             else:

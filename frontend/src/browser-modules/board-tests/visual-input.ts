@@ -73,12 +73,11 @@ export function InputEditor({draft, disabled, changePolicy}: {
 }
 
 export function InputSummary({entry}: {entry: VisualInputPolicy}) {
-  const t = window.DeckLabI18n.translate;
   const policy = access(entry);
   const label = policies.find(([key]) => key === policy)?.[1] || '';
   const counts = policy === 'limited' ? inputs.flatMap(([key, name]) => {
     const limit = entry.input_limits?.[key];
-    return limit ? [t(name) + ' × ' + limit] : [];
+    return limit ? [h('span', {key}, ' · ', h('span', null, name), ' × ' + limit)] : [];
   }) : [];
-  return h('p', {id:'board-tests-visual-input-policy'}, [t(label), ...counts].join(' · '));
+  return h('p', {id:'board-tests-visual-input-policy'}, h('span', null, label), counts);
 }

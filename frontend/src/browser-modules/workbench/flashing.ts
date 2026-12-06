@@ -1,4 +1,5 @@
 import type {flashing} from '../flashing';
+import {loadScript} from './load-script';
 
 // The directory and terminal load the flash workspace only when opened.
 export function createWorkbenchFlashEntry(browser: Window, options: Parameters<typeof flashing.create>[0],
@@ -9,26 +10,11 @@ export function createWorkbenchFlashEntry(browser: Window, options: Parameters<t
   let loading: Promise<void> | undefined;
   let latestOpen = 0;
 
-  function loadScript(path: string, registered: () => boolean) {
-    if (registered()) return Promise.resolve();
-    return new Promise<void>((resolve, reject) => {
-      const script = browser.document.createElement('script');
-      script.src = path;
-      const unavailable = () => {
-        script.remove();
-        reject(new Error(path));
-      };
-      script.onerror = unavailable;
-      script.onload = () => { if (registered()) resolve(); else unavailable(); };
-      browser.document.head.appendChild(script);
-    });
-  }
-
   const hasEvidence = () => !!station.DeckLabFlashing?.includesEvidence || !!station.DeckLabFlashEvidence;
 
   function load() {
-    loading ??= loadScript('/static/flashing.js', () => !!station.DeckLabFlashing)
-      .then(() => loadScript('/static/flash-evidence.js', hasEvidence))
+    loading ??= loadScript(browser.document, '/static/flashing.js', () => !!station.DeckLabFlashing)
+      .then(() => loadScript(browser.document, '/static/flash-evidence.js', hasEvidence))
       .finally(() => { loading = undefined; });
     return loading;
   }

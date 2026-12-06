@@ -239,7 +239,7 @@ async function until(check, description) {
   }
   if (process.argv.includes('--board-case-editor-only')) {
     await evaluate(`document.querySelector('#grid [data-key="demo-k3"]').click(); document.querySelector('#b-board-tests').click()`);
-    await until(() => evaluate('!document.querySelector("#board-tests-new-case").disabled'), 'local case catalogue');
+    await until(() => evaluate('document.querySelector("#board-tests-new-case")?.disabled === false'), 'local case catalogue');
     await evaluate(`(() => {
       const el = id => document.getElementById('board-tests-' + id);
       el('new-case').click();
@@ -1153,8 +1153,9 @@ async function until(check, description) {
   await rpc('Page.reload');
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'device assistant loaded');
   await until(() => evaluate('!!document.querySelector(\'[data-key="demo-k3"]\')'), 'board list for login checks');
-  await evaluate(`document.querySelector('[data-key="demo-k3"]').click();
-    document.querySelector('#b-board-tests').click(); document.querySelector('#board-tests-visual-tab').click();`);
+  await evaluate(`document.querySelector('[data-key="demo-k3"]').click(); document.querySelector('#b-board-tests').click();`);
+  await until(() => evaluate(`Boolean(document.querySelector('#board-tests-visual-tab'))`), 'case library');
+  await evaluate(`document.querySelector('#board-tests-visual-tab').click();`);
   await until(() => evaluate(`!!document.querySelector('#board-tests-visual-case option[value="DESKTOP-SCREEN"]')`),
     'case library shows the desktop case');
   await evaluate(`const picker = document.querySelector('#board-tests-visual-case');
