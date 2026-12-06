@@ -53,6 +53,34 @@
     }, refreshWiring: () => controller?.refreshWiring() };
   }
 
+  // src/browser-modules/workbench/station-access.ts
+  function stationAccess(fetch, observe) {
+    let pending = false;
+    async function refresh() {
+      if (pending) return;
+      pending = true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8e3);
+      try {
+        const response = await fetch("/api/access", { cache: "no-store", signal: controller.signal });
+        if (response.ok) observe(await response.json());
+      } catch (_) {
+      } finally {
+        clearTimeout(timeout);
+        pending = false;
+      }
+    }
+    function refreshWhenVisible() {
+      if (document.visibilityState === "visible") void refresh();
+    }
+    function start() {
+      void refresh();
+      setInterval(refreshWhenVisible, 2e4);
+      document.addEventListener("visibilitychange", refreshWhenVisible);
+    }
+    return { refresh, start };
+  }
+
   // src/browser-modules/workbench/toolbar.ts
   var { h, Fragment, render } = window.preact;
   var byId = (id) => document.getElementById(id);
@@ -211,34 +239,20 @@
       }
     });
     let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false;
-    const webUpdate = window2.DeckLabWebUpdate.create(refreshAccess);
-    let accessLoaded = false, accessPending = false;
-    async function refreshAccess() {
-      if (accessPending) return;
-      accessPending = true;
-      const controller = new AbortController();
-      const timeout = setTimeout(function() {
-        controller.abort();
-      }, 8e3);
-      try {
-        const response = await fetch("/api/access", { cache: "no-store", signal: controller.signal });
-        if (!response.ok) return;
-        const access = await response.json();
-        webUpdate.observeAccess(access);
-        if (accessLoaded) return;
-        accessLoaded = true;
-        boardRecoveryAuthorized = access.board_recovery_authorized === true;
-        desktopPreviewAuthorized = access.desktop_preview_enabled === true;
-        $("b-usb-topology").hidden = access.usb_topology_enabled !== true;
-        if (boardControl) boardControl.refresh(terminalView.current);
-        if (desktop) desktop.refresh(terminalView.current);
+    const access = stationAccess(fetch, (result) => {
+      webUpdate.observeAccess(result);
+      const recovery = result.board_recovery_authorized === true;
+      const preview = result.desktop_preview_enabled === true;
+      $("b-usb-topology").hidden = result.usb_topology_enabled !== true;
+      if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
+        boardRecoveryAuthorized = recovery;
+        desktopPreviewAuthorized = preview;
+        boardControl?.refresh(terminalView.current);
+        desktop?.refresh(terminalView.current);
         if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
-      } catch (_) {
-      } finally {
-        clearTimeout(timeout);
-        accessPending = false;
       }
-    }
+    });
+    const webUpdate = window2.DeckLabWebUpdate.create(access.refresh);
     const sessionList = window2.DeckLabTerminalSessions.createSessionList({
       current: function() {
         return terminalView.current;
@@ -956,12 +970,7 @@
       pollDevices();
       flashing.refreshUSB();
     }, 3e3);
-    refreshAccess();
-    function checkVisibleVersion() {
-      if (document.visibilityState === "visible") refreshAccess();
-    }
-    setInterval(checkVisibleVersion, 2e4);
-    document.addEventListener("visibilitychange", checkVisibleVersion);
+    access.start();
     archives.startRefresh();
   })(window);
 })();

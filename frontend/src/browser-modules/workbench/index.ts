@@ -17,6 +17,7 @@ import type {terminalSessions as sessionModules} from '../terminal-sessions';
 import type {terminalViewModule} from '../terminal-view';
 import type {stationSettings} from '../settings';
 import {createWorkbenchFlashEntry} from './flashing';
+import {stationAccess} from './station-access';
 import {mountWorkbenchToolbar} from './toolbar';
 
 /* Compose the workbench controllers and connect their component events. */
@@ -32,11 +33,6 @@ import {mountWorkbenchToolbar} from './toolbar';
   type Archive = ReturnType<ReturnType<typeof sessionModules.createArchiveTabs>['make']>;
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
   type TaskUI = ReturnType<typeof taskModule.create>;
-  type Access = Parameters<ReturnType<typeof webUpdateModule.create>['observeAccess']>[0] & {
-    board_recovery_authorized?: boolean;
-    desktop_preview_enabled?: boolean;
-    usb_topology_enabled?: boolean;
-  };
   interface WorkbenchModules {
     DeckLabArchives: typeof archiveModule;
     DeckLabBoardActions: typeof boardActionsModule;
@@ -97,33 +93,20 @@ import {mountWorkbenchToolbar} from './toolbar';
     }
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false;
-  const webUpdate = window.DeckLabWebUpdate.create(refreshAccess);
-  let accessLoaded = false, accessPending = false;
-  async function refreshAccess() {
-    if (accessPending) return;
-    accessPending = true;
-    const controller = new AbortController();
-    const timeout = setTimeout(function () { controller.abort(); }, 8000);
-    try {
-      const response = await fetch('/api/access', {cache: 'no-store', signal: controller.signal});
-      if (!response.ok) return;
-      const access: Access = await response.json();
-      webUpdate.observeAccess(access);
-      if (accessLoaded) return;
-      accessLoaded = true;
-      boardRecoveryAuthorized = access.board_recovery_authorized === true;
-      desktopPreviewAuthorized = access.desktop_preview_enabled === true;
-      $('b-usb-topology').hidden = access.usb_topology_enabled !== true;
-      if (boardControl) boardControl.refresh(terminalView.current);
-      if (desktop) desktop.refresh(terminalView.current);
+  const access = stationAccess(fetch, result => {
+    webUpdate.observeAccess(result);
+    const recovery = result.board_recovery_authorized === true;
+    const preview = result.desktop_preview_enabled === true;
+    $('b-usb-topology').hidden = result.usb_topology_enabled !== true;
+    if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
+      boardRecoveryAuthorized = recovery;
+      desktopPreviewAuthorized = preview;
+      boardControl?.refresh(terminalView.current);
+      desktop?.refresh(terminalView.current);
       if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
-    } catch (_) {
-      // A temporary disconnect during an upgrade should leave the current view intact.
-    } finally {
-      clearTimeout(timeout);
-      accessPending = false;
     }
-  }
+  });
+  const webUpdate = window.DeckLabWebUpdate.create(access.refresh);
   const sessionList: SessionList = window.DeckLabTerminalSessions.createSessionList({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
@@ -521,11 +504,6 @@ import {mountWorkbenchToolbar} from './toolbar';
     pollDevices();
     flashing.refreshUSB();
   }, 3000);
-  refreshAccess();
-  function checkVisibleVersion() {
-    if (document.visibilityState === 'visible') refreshAccess();
-  }
-  setInterval(checkVisibleVersion, 20000);
-  document.addEventListener('visibilitychange', checkVisibleVersion);
+  access.start();
   archives.startRefresh();
 })(window);

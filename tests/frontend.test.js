@@ -614,6 +614,27 @@ test('header shows the running Web version from the existing access response', a
   assert.equal(unknown.get('decklab-version').textContent,'版本未知');
 });
 
+test('the USB topology entry follows the latest successful station access response', async () => {
+  const h = harness();
+  const refresh = h.intervals.find(item => item.delay === 20000).fn;
+  const topology = h.get('b-usb-topology');
+  h.take('/api/access').resolve({usb_topology_enabled:false});
+  await drain();
+  assert.equal(topology.hidden, true);
+  refresh();
+  h.take('/api/access').resolve({usb_topology_enabled:true});
+  await drain();
+  assert.equal(topology.hidden, false);
+  refresh();
+  h.take('/api/access').resolve({}, 503);
+  await drain();
+  assert.equal(topology.hidden, false);
+  refresh();
+  h.take('/api/access').resolve({usb_topology_enabled:false});
+  await drain();
+  assert.equal(topology.hidden, true);
+});
+
 test('server version changes prompt a manual page reload after a successful reconnect', async () => {
   let reloads = 0;
   const h = harness({reload: () => { reloads++; }});
