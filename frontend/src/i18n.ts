@@ -837,6 +837,8 @@
     "结束准备并保留备份": "End preparation and keep the backup",
     "确认分区并刷写": "Confirm partitions and write",
     "刷机工作区": "Flashing workspace",
+    "正在加载刷机工作区…": "Loading the flashing workspace…",
+    "无法加载刷机工作区，请重试。": "Could not load the flashing workspace. Try opening it again.",
     "连接与备份": "Connect and back up",
     "选择替换内容": "Choose replacements",
     "核对写入范围": "Review write scope",

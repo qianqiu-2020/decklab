@@ -24,7 +24,7 @@ module.exports = async function flashImageDelete({evaluate, rpc, flashArtifact, 
   }, selector, value);
   async function openTarget(target) {
     await click('#b-flash-discover');
-    await until('document.querySelector("#fl-device").options.length === 3', 'discover simulated USB targets');
+    await until('document.querySelector("#fl-device")?.options.length === 3', 'discover simulated USB targets');
     await choose('#fl-device', target);
     await until('document.querySelector("#fl-artifact").options.length === 3 && !document.querySelector("#fl-artifact").disabled', 'read the cached images for the selected target');
   }

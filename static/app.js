@@ -258,7 +258,7 @@
         openFlash: function (flow, discover) {
             const selected = discover ? null : deviceDirectory.find(deviceDirectory.selected);
             if (discover || selected)
-                flashing?.open(selected, null, discover, flow);
+                flashing.open(selectedBoardStillCurrent(selected), selected, null, discover, flow);
         }
     });
     updateWorkspaceTools = workspace.updateTools;
@@ -293,14 +293,14 @@
         openDetails: function (ctx, id) { diagnostics.task(ctx, id); },
         openFlash: function (task) {
             const target = task.flash_targets && task.flash_targets[0];
-            if (target && flashing) {
-                flashing.open({ target_id: target.target_id, target_generation: target.generation || target.target_generation,
+            if (target) {
+                flashing.open(() => true, { target_id: target.target_id, target_generation: target.generation || target.target_generation,
                     label: '刷机任务 · ' + task.id }, task);
                 return;
             }
             const selected = deviceDirectory.find(deviceDirectory.selected);
             if (selected)
-                flashing?.open(selected, task);
+                flashing.open(selectedBoardStillCurrent(selected), selected, task);
         }
     });
     const adbUI = window.DeckLabTasks.createAdb({
@@ -323,7 +323,16 @@
     const imageStore = window.DeckLabImageStore && window.DeckLabImageStore.create({ byId: $, fetch: fetch, formatBytes: fmt,
         openTaskDetails: function (id) { diagnostics.task(null, id); } });
     const imageWorkspaces = window.DeckLabImageWorkspaces && window.DeckLabImageWorkspaces.create({ byId: $, fetch: fetch, copyText: copyText, formatBytes: fmt });
-    const flashing = window.DeckLabFlashing && window.DeckLabFlashing.create({
+    function selectedBoardStillCurrent(board) {
+        if (!board)
+            return () => true;
+        const { key, serial, connection_id } = board;
+        return () => {
+            const current = deviceDirectory.find(deviceDirectory.selected);
+            return current?.key === key && current.serial === serial && current.connection_id === connection_id;
+        };
+    }
+    const flashing = createWorkbenchFlashEntry(window, {
         byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
         canBind: function () { return boardRecoveryAuthorized && !!window.DeckLabControlSlots; },
         bindControl: function (context) {
@@ -335,12 +344,16 @@
             imageStore.open(choose, picker); },
         openImageWorkspace: function (artifact, choose, settings) { if (imageWorkspaces)
             imageWorkspaces.open(artifact, choose, settings); }
+    }, message => {
+        const host = $(deviceDirectory.selected ? 'd-status' : 'share-status');
+        const current = UI.showTerminalStatus(message, host);
+        return () => { if (current())
+            UI.showTerminalStatus('', host); };
     });
     window.addEventListener('decklab-wiring-saved', function () {
         if (boardControl)
             boardControl.invalidate();
-        if (flashing)
-            flashing.refreshWiring();
+        flashing.refreshWiring();
     });
     const boardControl = window.DeckLabBoardControl && window.DeckLabBoardControl.create({
         byId: $, fetch: fetch, getView: function () { return terminalView.current; },
@@ -484,8 +497,7 @@
     pollDevices();
     setInterval(function () {
         pollDevices();
-        if (flashing)
-            flashing.refreshUSB();
+        flashing.refreshUSB();
     }, 3000);
     refreshAccess();
     function checkVisibleVersion() {
@@ -496,3 +508,57 @@
     document.addEventListener('visibilitychange', checkVisibleVersion);
     archives.startRefresh();
 })(window);
+
+"use strict";
+// The directory and terminal load the flash workspace only when opened.
+function createWorkbenchFlashEntry(browser, options, notify) {
+    const station = browser;
+    let controller;
+    let loading;
+    let latestOpen = 0;
+    function loadScript(path, registered) {
+        if (registered())
+            return Promise.resolve();
+        return new Promise((resolve, reject) => {
+            const script = browser.document.createElement('script');
+            script.src = path;
+            const unavailable = () => {
+                script.remove();
+                reject(new Error(path));
+            };
+            script.onerror = unavailable;
+            script.onload = () => { if (registered())
+                resolve();
+            else
+                unavailable(); };
+            browser.document.head.appendChild(script);
+        });
+    }
+    function load() {
+        loading ?? (loading = loadScript('/static/flash-evidence.js', () => !!station.DeckLabFlashEvidence)
+            .then(() => loadScript('/static/flashing.js', () => !!station.DeckLabFlashing))
+            .finally(() => { loading = undefined; }));
+        return loading;
+    }
+    function open(current, ...args) {
+        const attempt = ++latestOpen;
+        if (station.DeckLabFlashing) {
+            if (current()) {
+                controller ?? (controller = station.DeckLabFlashing.create(options));
+                void controller.open(...args);
+            }
+            return;
+        }
+        const clear = notify('正在加载刷机工作区…');
+        void load().then(() => {
+            clear();
+            if (attempt === latestOpen && current())
+                open(current, ...args);
+        }, () => {
+            clear();
+            if (attempt === latestOpen && current())
+                notify('无法加载刷机工作区，请重试。');
+        });
+    }
+    return { open, refreshUSB: () => { void controller?.refreshUSB(); }, refreshWiring: () => controller?.refreshWiring() };
+}

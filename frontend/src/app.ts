@@ -43,7 +43,6 @@
     DeckLabTerminalWorkspace: typeof deckLabTerminalWorkspace;
     DeckLabWebUpdate: typeof deckLabWebUpdate;
     DeckLabWorkbenchActions: typeof deckLabWorkbenchActions;
-    DeckLabFlashing?: typeof deckLabFlashing;
     DeckLabControlSlots?: object;
     DeckLabDeviceAgent?: {selectionChanged(): void};
     DeckLabShareSelection?: () => Board | null;
@@ -281,7 +280,7 @@
     },
     openFlash: function (flow, discover) {
       const selected = discover ? null : deviceDirectory.find(deviceDirectory.selected);
-      if (discover || selected) flashing?.open(selected, null, discover, flow);
+      if (discover || selected) flashing.open(selectedBoardStillCurrent(selected), selected, null, discover, flow);
     }
   });
   updateWorkspaceTools = workspace.updateTools;
@@ -313,13 +312,13 @@
     openDetails: function (ctx, id) { diagnostics.task(ctx, id); },
     openFlash: function (task) {
       const target = task.flash_targets && task.flash_targets[0];
-      if (target && flashing) {
-        flashing.open({ target_id: target.target_id, target_generation: target.generation || target.target_generation,
+      if (target) {
+        flashing.open(() => true, { target_id: target.target_id, target_generation: target.generation || target.target_generation,
           label: '刷机任务 · ' + task.id }, task);
         return;
       }
       const selected = deviceDirectory.find(deviceDirectory.selected);
-      if (selected) flashing?.open(selected, task);
+      if (selected) flashing.open(selectedBoardStillCurrent(selected), selected, task);
     }
   });
   const adbUI = window.DeckLabTasks.createAdb({
@@ -342,7 +341,15 @@
   const imageStore = window.DeckLabImageStore && window.DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt,
     openTaskDetails: function (id) { diagnostics.task(null, id); }});
   const imageWorkspaces = window.DeckLabImageWorkspaces && window.DeckLabImageWorkspaces.create({byId:$,fetch:fetch,copyText:copyText,formatBytes:fmt});
-  const flashing = window.DeckLabFlashing && window.DeckLabFlashing.create({
+  function selectedBoardStillCurrent(board: Board | null | undefined) {
+    if (!board) return () => true;
+    const {key, serial, connection_id} = board;
+    return () => {
+      const current = deviceDirectory.find(deviceDirectory.selected);
+      return current?.key === key && current.serial === serial && current.connection_id === connection_id;
+    };
+  }
+  const flashing = createWorkbenchFlashEntry(window, {
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
     canBind: function () { return boardRecoveryAuthorized && !!window.DeckLabControlSlots; },
     bindControl: function (context) {
@@ -351,10 +358,14 @@
     },
     openImageStore: function (choose, picker) { if (imageStore) imageStore.open(choose, picker); },
     openImageWorkspace: function (artifact, choose, settings) { if (imageWorkspaces) imageWorkspaces.open(artifact, choose, settings); }
+  }, message => {
+    const host = $(deviceDirectory.selected ? 'd-status' : 'share-status');
+    const current = UI.showTerminalStatus(message, host);
+    return () => { if (current()) UI.showTerminalStatus('', host); };
   });
   window.addEventListener('decklab-wiring-saved', function () {
     if (boardControl) boardControl.invalidate();
-    if (flashing) flashing.refreshWiring();
+    flashing.refreshWiring();
   });
   const boardControl = window.DeckLabBoardControl && window.DeckLabBoardControl.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },
@@ -491,7 +502,7 @@
   pollDevices();
   setInterval(function () {
     pollDevices();
-    if (flashing) flashing.refreshUSB();
+    flashing.refreshUSB();
   }, 3000);
   refreshAccess();
   function checkVisibleVersion() {

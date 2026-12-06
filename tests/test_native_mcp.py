@@ -297,6 +297,37 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
+    def test_flash_history_tool_filters_the_same_records_as_web(self):
+        from test_flash_discovery_integration import automatic_flashing
+
+        with self.https_owner_gateway(automatic_flashing([('FIXTURE-BOARD', 'board-a')])) as (fixture, _, rpc, _):
+            store = fixture.manager.tasks.store
+            target, generation = 'a' * 24, 'b' * 24
+            offline = store.create('flash', 'web', '', [{'serial': '', 'connection_id': 'original-usb'}])
+            ram = store.create('ram-boot', 'web', '', [{'serial': 'FIXTURE-BOARD', 'connection_id': 'original-uart'}])
+            store.create('identify', 'web', '', [{'serial': 'FIXTURE-BOARD', 'connection_id': 'original-uart'}])
+            with fixture.store.lock, fixture.store.db:
+                fixture.store.db.execute(
+                    "INSERT INTO flash_targets(id,generation,document,seen,present) VALUES(?,?,'{}',0,0)",
+                    (target, generation))
+                fixture.store.db.execute('INSERT INTO task_flash_targets VALUES(?,?,?)', (offline, target, generation))
+
+            def records(token=fixture.token, **extra):
+                arguments = {'name': 'list_tasks', 'arguments': {'category': 'flashing', **extra}}
+                reply = rpc(token, 'tools/call', arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            query = {'category': 'flashing', 'limit': 1, 'offset': 0}
+            status, web = api_request(fixture.url, '/api/tasks', fixture.token, query=query)
+            self.assertEqual(status, 200, web)
+            self.assertEqual(records(limit=1), web)
+            self.assertEqual([task['id'] for task in web['tasks']], [ram])
+            self.assertEqual([task['id'] for task in records(target_id=target)['tasks']], [offline])
+            self.assertEqual(records(target_id='c' * 24)['tasks'], [])
+            scoped, _ = fixture.grants.issue('device', serial='FIXTURE-BOARD')
+            self.assertEqual(records(scoped, target_id=target)['tasks'], [])
+
     def test_boot_search_pages_and_counts_the_original_results_while_the_log_grows(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
             now = datetime.now().replace(microsecond=0)

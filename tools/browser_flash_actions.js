@@ -116,7 +116,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   }
   async function open(flow,port) {
     await click({normal:'b-flash-discover',fast:'b-fast-flash',ram:'b-ram-boot'}[flow]);
-    await wait(el('fl-device')+'.options.length===3 && !'+el('fl-device')+'.disabled','enumerate two attachments');
+    await wait(el('fl-device')+'?.options.length===3 && !'+el('fl-device')+'.disabled','enumerate two attachments');
     const probesBefore=hits('/api/flash-target').length;
     await change('fl-device','usb-'+port);
     await until(()=>hits('/api/flash-target').slice(probesBefore).some(b=>b.target_id==='usb-'+port), 'probe requested for USB '+port);

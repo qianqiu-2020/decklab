@@ -788,15 +788,19 @@ class Adapter:
         except ClientError as error:
             raise SubmissionUnconfirmed(request_id, error) from error
 
-    def tasks(self, device, offset=0, limit=20, token=None, category=''):
+    def tasks(self, device, offset=0, limit=20, token=None, category='', target_id=''):
         bounded(offset, 0, 2 ** 31 - 1, 'offset')
         bounded(limit, 1, 50, 'limit')
+        if target_id and not re.fullmatch(r'[0-9a-f]{24}', target_id):
+            raise ClientError('Use the exact USB target ID from flash discovery or task history')
         client = self.client(token, device or None)
         query = {'offset': offset, 'limit': limit}
         if client.serial:
             query['target_serial'] = client.serial
         if category:
             query['category'] = category
+        if target_id:
+            query['target_id'] = target_id
         return client.get('/api/tasks', **query)
 
     def task(self, device, task_id='', cancel=False, token=None, request_id=''):
@@ -1968,9 +1972,10 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_tasks(ctx: Context, device: str = '', offset: int = 0, limit: int = 20,
-                   category: Literal['', 'file-transfer'] = '') -> dict[str, Any]:
-        """List tasks visible to this grant. Use category=file-transfer for uploads, downloads and board copies. Read existing tasks before retrying an uncertain submission."""
-        return call(ctx, adapter.tasks, device=device, offset=offset, limit=limit, category=category)
+                   category: Literal['', 'file-transfer', 'flashing'] = '', target_id: str = '') -> dict[str, Any]:
+        """List tasks visible to this grant. Category file-transfer selects uploads, downloads and board copies. Category flashing selects the Web flashing history, including inspection, previews and memory boot. Optional target_id restricts results to an exact USB target from discovery or a previous task. Read the original task before retrying an uncertain submission."""
+        return call(ctx, adapter.tasks, device=device, offset=offset, limit=limit, category=category,
+                    target_id=target_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_task(ctx: Context, task_id: str = '', device: str = '', request_id: str = '') -> dict[str, Any]:

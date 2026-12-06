@@ -1,5 +1,6 @@
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
+  ['app.js', ['app/flashing.js']],
   ['archives.js', ['archives/preview-view.js', 'archives/boot-search-view.js', 'archives/boot-search.js']],
   ['board-tests.js', ['board-tests/local-definition.js', 'board-tests/team-catalogue.js',
     'board-tests/visual-runs.js', 'board-tests/visual-login.js']],

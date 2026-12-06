@@ -97,7 +97,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   }
   async function open(id) {
     await click('b-fast-flash');
-    await wait(el('fl-device')+'.options.length===3 && !'+el('fl-device')+'.disabled','discover two USB fixtures');
+    await wait(el('fl-device')+'?.options.length===3 && !'+el('fl-device')+'.disabled','discover two USB fixtures');
     await select('fl-device',id);
     const ready = id===extended ? '!'+el('fl-fast-nor-field')+'.hidden' : el('fl-fast-nor-field')+'.hidden';
     await wait(ready+' && !'+el('fl-fast-read-disks')+'.disabled','selected executor capabilities');

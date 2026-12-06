@@ -56,6 +56,7 @@ async function run({evaluate, rpc, out, mock, posts}) {
   const read = () => evaluate(`(() => {
     const byId = id => document.getElementById(id);
     const select = byId('fl-device');
+    if (!select) return {open:false};
     return {open:byId('flash-dialog').open, flow:byId('flash-dialog').dataset.flow, selected:select.value,
       locked:select.disabled, options:Array.from(select.options, opt => [opt.value,opt.textContent]),
       board:byId('fl-board').textContent, speed:byId('fl-usb-speed').textContent,
