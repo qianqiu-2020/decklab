@@ -1,20 +1,20 @@
 import {docs, groups, labels, type SettingGroup} from './catalog';
 import {configuration, documentChanges, documentText, fieldChanges, fill, groupParts, loginChanged,
   maskedValue, relation, type DraftState} from './draft';
+import {FleetSharing} from './fleet-sharing';
 import {HostPage} from './host-form';
 import {createSettingsClient, type Field, type NodeTarget, type PreferencesSnapshot, type SettingsSnapshot} from './client';
 import * as packFiles from './transfer';
 import type {BrowserPreferences, JSONObject, SettingsPack} from './transfer';
 
-interface FleetPage {open(): void; hasDraft(): boolean; dispose(): void}
 interface View extends DraftState {
   target: NodeTarget;
   api: ReturnType<typeof createSettingsClient>;
   dialog: HTMLDialogElement;
   page: string;
   titles: [id:string, label:string][];
-  fleet?: FleetPage;
-  fleetTarget?: HTMLElement;
+  fleet: import('preact').RefObject<FleetSharing>;
+  fleetVisited: boolean;
   devicePreferences: PreferencesSnapshot | null;
   preferenceDraft: string;
   preferencePreview: string;
@@ -30,12 +30,11 @@ type Input<T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
 type UIAction = () => void | Promise<void>;
 const browser: Window = window;
 const global = browser as Window & {
-  DeckLabFleetSharing: {create(element: HTMLElement): FleetPage};
   DeckLabControlSlots: {open(): Promise<void>};
   DeckLabTitanX?: {open(): Promise<void>};
 };
 const UI = global.DeckLabUI, document = global.document;
-const {h, render, Fragment} = global.preact;
+const {h, render, Fragment, createRef} = global.preact;
 let session: View | null = null;
 let generation = 0;
 let opening = false;
@@ -49,7 +48,7 @@ function hostDraft(view: View) {
 
 function hasDraft(view: View) {
   return hostDraft(view) || (view.devicePreferences &&
-    view.preferenceDraft.trim() !== documentText(view.devicePreferences.configuration)) || view.fleet?.hasDraft();
+    view.preferenceDraft.trim() !== documentText(view.devicePreferences.configuration)) || view.fleet.current?.hasDraft();
 }
 
 function browserPreferences(): BrowserPreferences {
@@ -227,13 +226,10 @@ function mayLeave(view: View) {
 
 function setPage(view: View, id: string) {
   view.page = id;
+  if (id === 'fleet') view.fleetVisited = true;
   draw(view);
   const body = view.dialog.querySelector('.settings-body');
   if (body) body.scrollTop = 0;
-  if (id === 'fleet' && view.fleetTarget) {
-    view.fleet ||= global.DeckLabFleetSharing.create(view.fleetTarget);
-    view.fleet.open();
-  }
 }
 
 function navKey(view: View, event: KeyboardEvent) {
@@ -305,9 +301,7 @@ function SettingsLayout({view}: {view: View}) {
           setIncludePreferences:value => { view.includePreferences = value; draw(view); },
           importPack:file => whileReady(view, () => importFile(view, file)),
           exportPack:includeSecrets => whileReady(view, () => download(view, includeSecrets)),
-        }) : h('div', {ref: (node: HTMLDivElement | null) => {
-          view.fleetTarget = node || undefined;
-        }});
+        }) : view.fleetVisited && h(FleetSharing, {ref:view.fleet, active:view.page === 'fleet'});
       return h('section', {key:id, className:'settings-pane', id:'settings-panel-' + id, role:'tabpanel',
         'aria-labelledby':'settings-tab-' + id, hidden:view.page !== id}, content);
     })));
@@ -339,7 +333,6 @@ function draw(view: View) {
 }
 
 function dispose(view: View) {
-  view.fleet?.dispose();
   render(null, view.dialog);
   view.dialog.remove();
 }
@@ -369,6 +362,7 @@ function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnap
   const error = ['failed', 'unknown', 'interrupted'].includes(snapshot.activation?.state || '');
   const view: View = {dialog, target, api, snapshot, fields:available, nextLoginId:0, titles,
     groups:visibleGroups, page:titles[0][0], draft:{fields:new Map(), documents:{}, login:null},
+    fleet:createRef<FleetSharing>(), fleetVisited:false,
     devicePreferences, preferenceDraft:documentText(devicePreferences?.configuration), preferencePreview:'',
     preferenceStatus:devicePreferences ? '' : '采集器未就绪，设备偏好暂不可用。',
     pendingBrowser:null, includeBrowser:false, includePreferences:false, busy:false, error,

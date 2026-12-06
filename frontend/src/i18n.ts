@@ -12,6 +12,7 @@
     '共享设置已保存':'Sharing settings saved', '工位已注册':'Station registered', '无法读取资源共享设置':'Could not read resource sharing settings',
     '最近同步':'Last synced', '等待首次同步':'Waiting for first sync', '正在读取共享设置…':'Loading sharing settings…',
     '等待中心确认共享设置':'Waiting for the center to confirm sharing settings',
+    '其他客户端已更新共享设置。刷新状态后再保存。':'Another client changed sharing settings. Refresh the status before saving.',
     '正在保存共享设置…':'Saving sharing settings…', '正在注册工位…':'Registering station…',
     '退出中心':'Leave center', '正在退出中心…':'Leaving center…', '已退出中心':'Center registration removed',
     '退出后需要新注册码才能重新接入。是否继续？':'You will need a new invitation to register again. Continue?',

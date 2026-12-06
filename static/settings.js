@@ -328,8 +328,323 @@
     return result;
   }
 
-  // src/browser-modules/settings/host-form.ts
+  // src/browser-modules/settings/fleet-sharing/client.ts
+  async function stationRequest(payload, signal) {
+    const response = await window.fetch("/api/fleet-node", payload ? {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    } : { cache: "no-store", signal });
+    const result = await response.json();
+    if (!response.ok) {
+      if (payload?.action === "enroll" && response.status === 401) {
+        throw new Error("注册码无效或已过期，请从中心获取新的注册码。");
+      }
+      throw new Error(result.error || "无法读取资源共享设置");
+    }
+    return result;
+  }
+  async function sharedBoards(station, signal) {
+    const devices = new Map(station.shared_serials.map((serial) => [serial, serial]));
+    try {
+      const response = await window.DeckLabUI.fetch("/api/devices", { cache: "no-store", signal });
+      if (!response.ok) throw new Error();
+      const inventory2 = await response.json();
+      for (const board of inventory2.devices) {
+        if (!board.serial || board.identity_error || board.info?.identity_status !== "confirmed") continue;
+        const name = board.label || board.key;
+        devices.set(board.serial, name && name !== board.serial ? name + " · " + board.serial : board.serial);
+      }
+      return { devices, inventoryError: false };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return { devices, inventoryError: true };
+    }
+  }
+
+  // src/browser-modules/settings/fleet-sharing/view.ts
   var { h, Fragment } = window.preact;
+  function Registration({ station }) {
+    return h(
+      Fragment,
+      null,
+      h("p", null, "注册后选择允许团队使用的设备。"),
+      h(
+        "div",
+        { class: "settings-grid" },
+        h("label", null, "中心地址", h("input", {
+          name: "center_url",
+          type: "url",
+          required: true,
+          defaultValue: station.center_url,
+          placeholder: "https://fleet.example.test"
+        })),
+        h("label", null, "工位名称", h("input", {
+          name: "station_name",
+          type: "text",
+          required: true,
+          defaultValue: station.name,
+          maxLength: 80
+        })),
+        h("label", null, "一次性注册码", h("input", {
+          name: "registration_code",
+          type: "password",
+          required: true,
+          autoComplete: "off"
+        }))
+      )
+    );
+  }
+  function Choice({ label, checked, onChange, serial }) {
+    return h(
+      "label",
+      { class: "fleet-resource-option" },
+      h("input", { type: "checkbox", checked, onChange, value: serial }),
+      h("span", serial ? { "data-i18n-ignore": "" } : null, label)
+    );
+  }
+  function awaitingSync(station) {
+    return station.enrolled && station.synced_revision !== void 0 && station.synced_revision !== station.revision;
+  }
+  function SharingPolicy({ station, devices, inventoryError, paused, shareAll, selected, onPause, onAll, onBoard }) {
+    const synced = station.last_sync ? new Date(station.last_sync * 1e3) : null;
+    const pending = awaitingSync(station);
+    return h(
+      Fragment,
+      null,
+      h(
+        "div",
+        { class: "fleet-station" },
+        h("strong", { "data-i18n-ignore": "" }, station.name),
+        h("span", { "data-i18n-ignore": "" }, station.center_url),
+        h(
+          "p",
+          null,
+          h("span", null, pending ? "等待中心确认共享设置" : synced ? "最近同步" : "等待首次同步"),
+          !pending && synced && h("time", { dateTime: synced.toISOString() }, synced.toLocaleString(document.documentElement.lang))
+        )
+      ),
+      h(Choice, { label: "暂停接收新申请", checked: paused, onChange: onPause }),
+      h(Choice, { label: "共享全部设备（包含以后新增的设备）", checked: shareAll, onChange: onAll }),
+      h(
+        "fieldset",
+        { disabled: shareAll },
+        h("legend", null, "选择共享设备"),
+        inventoryError && h("p", null, "暂时无法读取设备清单，已共享的设备仍保留。"),
+        Array.from(devices, ([serial, label]) => h(Choice, {
+          key: serial,
+          serial,
+          label,
+          checked: shareAll || selected.has(serial),
+          onChange: (event) => onBoard(serial, event.currentTarget.checked)
+        })),
+        !devices.size && h("p", null, "暂无可选择的设备")
+      ),
+      station.error && h("p", { role: "alert" }, station.error)
+    );
+  }
+
+  // src/browser-modules/settings/fleet-sharing/index.ts
+  var { h: h2, Component, Fragment: Fragment2, createRef } = window.preact;
+  var normalInterval = 4e3;
+  var syncInterval = 600;
+  var syncWindow = 15e3;
+  var requestMessages = {
+    enroll: ["正在注册工位…", "工位已注册"],
+    configure: ["正在保存共享设置…", "共享设置已保存"],
+    unenroll: ["正在退出中心…", "已退出中心"]
+  };
+  function inventory(station, signal) {
+    return station.enrolled ? sharedBoards(station, signal) : { devices: /* @__PURE__ */ new Map(), inventoryError: false };
+  }
+  var FleetSharing = class extends Component {
+    constructor() {
+      super(...arguments);
+      this.state = {
+        station: null,
+        busy: true,
+        stale: false,
+        message: "正在读取共享设置…",
+        version: 0,
+        devices: /* @__PURE__ */ new Map(),
+        inventoryError: false,
+        paused: false,
+        shareAll: false,
+        selected: /* @__PURE__ */ new Set()
+      };
+      this.form = createRef();
+      this.pending = null;
+      this.monitor = null;
+      this.visibilityChanged = () => {
+        if (!this.props.active || document.hidden) this.stopMonitor();
+        else this.startMonitor();
+      };
+    }
+    componentDidMount() {
+      document.addEventListener("visibilitychange", this.visibilityChanged);
+      void this.update();
+    }
+    componentDidUpdate(previous) {
+      if (previous.active !== this.props.active) this.visibilityChanged();
+    }
+    componentWillUnmount() {
+      document.removeEventListener("visibilitychange", this.visibilityChanged);
+      this.pending?.abort();
+      this.stopMonitor();
+    }
+    stopMonitor() {
+      window.clearTimeout(this.timer);
+      this.monitor?.abort();
+      this.monitor = null;
+    }
+    startMonitor() {
+      if (this.monitor || this.pending || !this.state.station || !this.props.active || document.hidden) return;
+      const reader = this.monitor = new AbortController();
+      const deadline = Date.now() + syncWindow;
+      const refresh = async () => {
+        let quickPoll = false;
+        try {
+          const updated = await stationRequest(void 0, reader.signal);
+          if (reader.signal.aborted) return;
+          const previous = this.state.station;
+          quickPoll = awaitingSync(updated);
+          if (!previous || updated.revision !== previous.revision) {
+            if (this.hasDraft()) this.setState({ stale: true });
+            else {
+              const choices = await inventory(updated, reader.signal);
+              if (reader.signal.aborted) return;
+              if (this.hasDraft()) this.setState({ stale: true });
+              else this.applyStation(updated, choices, "");
+            }
+          } else if (updated.last_sync !== previous.last_sync || updated.synced_revision !== previous.synced_revision || updated.error !== previous.error) {
+            this.setState({ station: updated });
+          }
+        } catch (_) {
+        }
+        if (!reader.signal.aborted) {
+          this.timer = window.setTimeout(refresh, quickPoll && Date.now() < deadline ? syncInterval : normalInterval);
+        }
+      };
+      this.timer = window.setTimeout(refresh, 400);
+    }
+    applyStation(station, choices, message2) {
+      this.setState(({ version }) => ({
+        station,
+        ...choices,
+        version: version + 1,
+        stale: false,
+        paused: station.paused,
+        shareAll: station.share_all,
+        selected: new Set(station.shared_serials),
+        message: message2
+      }));
+    }
+    payload() {
+      const { station, shareAll, paused, selected } = this.state;
+      if (!station || !this.form.current) return;
+      if (station.enrolled) {
+        return {
+          action: "configure",
+          revision: station.revision,
+          paused,
+          share_all: shareAll,
+          shared_serials: Array.from(selected).sort()
+        };
+      }
+      const inputs = this.form.current.elements;
+      const inputValue = (name) => inputs.namedItem(name).value.trim();
+      return {
+        action: "enroll",
+        center_url: inputValue("center_url"),
+        name: inputValue("station_name"),
+        registration_code: inputValue("registration_code")
+      };
+    }
+    hasDraft() {
+      const { station } = this.state;
+      const data = this.payload();
+      if (!station || !data) return false;
+      if (data.action === "enroll") {
+        return data.center_url !== (station.center_url || "").trim() || data.name !== (station.name || "").trim() || !!data.registration_code;
+      }
+      return data.paused !== station.paused || data.share_all !== station.share_all || data.shared_serials.length !== station.shared_serials.length || station.shared_serials.some((serial) => !this.state.selected.has(serial));
+    }
+    async update(payload) {
+      if (this.pending || payload && this.state.stale) return;
+      this.stopMonitor();
+      const reading = this.pending = new AbortController();
+      const [starting, finished] = payload ? requestMessages[payload.action] : ["正在读取共享设置…", ""];
+      this.setState({ busy: true, message: starting });
+      try {
+        const station = await stationRequest(payload, reading.signal);
+        if (reading.signal.aborted) return;
+        const choices = await inventory(station, reading.signal);
+        if (!reading.signal.aborted) this.applyStation(station, choices, finished);
+      } catch (error) {
+        if (!reading.signal.aborted) this.setState({ message: error instanceof Error ? error.message : String(error) });
+      } finally {
+        this.pending = null;
+        if (!reading.signal.aborted) this.setState({ busy: false }, () => this.startMonitor());
+      }
+    }
+    refresh() {
+      if (!this.hasDraft() || window.confirm(window.DeckLabI18n.translate("有未保存的修改，确定放弃吗？"))) void this.update();
+    }
+    unenroll(station) {
+      if (window.confirm(window.DeckLabI18n.translate("退出后需要新注册码才能重新接入。是否继续？"))) {
+        void this.update({ action: "unenroll", revision: station.revision });
+      }
+    }
+    render(_, state) {
+      const { station, busy, stale, message: message2 } = state;
+      return h2(
+        Fragment2,
+        null,
+        h2("h3", null, "中心调度平台"),
+        h2(
+          "div",
+          { class: "settings-group" },
+          station && h2(
+            "form",
+            { ref: this.form, key: state.version, inert: busy, onSubmit: (event) => {
+              event.preventDefault();
+              const payload = this.payload();
+              if (payload) void this.update(payload);
+            } },
+            station.enrolled ? h2(SharingPolicy, {
+              ...state,
+              station,
+              onPause: (event) => this.setState({ paused: event.currentTarget.checked }),
+              onAll: (event) => this.setState({ shareAll: event.currentTarget.checked }),
+              onBoard: (serial, checked) => this.setState(({ selected }) => {
+                const next = new Set(selected);
+                if (checked) next.add(serial);
+                else next.delete(serial);
+                return { selected: next };
+              })
+            }) : h2(Registration, { station }),
+            stale && h2("p", { role: "alert" }, "其他客户端已更新共享设置。刷新状态后再保存。"),
+            h2(
+              "div",
+              { class: "settings-actions" },
+              h2("button", { class: "pri", type: "submit", disabled: busy || stale }, station.enrolled ? "保存共享设置" : "注册工位"),
+              h2("button", { type: "button", disabled: busy, onClick: () => this.refresh() }, "刷新状态"),
+              station.enrolled && h2("button", {
+                type: "button",
+                disabled: busy || stale,
+                onClick: () => this.unenroll(station)
+              }, "退出中心")
+            )
+          )
+        ),
+        h2("p", { role: "status" }, message2),
+        !station && !busy && h2("button", { type: "button", onClick: () => void this.update() }, "刷新状态")
+      );
+    }
+  };
+
+  // src/browser-modules/settings/host-form.ts
+  var { h: h3, Fragment: Fragment3 } = window.preact;
   function FieldControl({ view, field, onChange }) {
     const name = field.name, draft = view.draft.fields.get(name);
     const deviceProbe = view.draft.fields.get("PROBE");
@@ -356,19 +671,19 @@
       const choiceLabels = name === "FLASH_K3_USB_SPEED" ? { auto: "USB 3.0 优先（默认）", usb2: "仅 USB 2.0" } : labelsByChoice;
       const toggle = ["MCP_ENABLED", "TRUST_LOOPBACK", "AUTO_CONFIGURE_SSH", "LOG_RETENTION_KEEP_MARKED"].includes(name);
       const choices = [...new Set(field.choices.map((value) => settingChoice(name, value)))];
-      control = h(
+      control = h3(
         "select",
         { ...common, onChange: edit, disabled: name === "AUTO_CONFIGURE_SSH" && !!deviceProbe && deviceProbe.value !== "linux" },
-        choices.map((value) => h(
+        choices.map((value) => h3(
           "option",
           { key: value, value, disabled: name === "FLASH_K3_USB_SPEED" && value === "usb2" && !forceUSB },
           /^\d+$/.test(value) && !toggle ? value : choiceLabels[value] || value
         ))
       );
     } else if (name === "PROBE_COMMAND") {
-      control = h("textarea", { ...common, rows: 4 });
+      control = h3("textarea", { ...common, rows: 4 });
     } else {
-      control = h("input", {
+      control = h3("input", {
         ...common,
         type: field.secret ? "password" : "text",
         readOnly: clearPorts,
@@ -385,16 +700,16 @@
       onChange();
       if (field.secret) document.getElementById(id)?.focus();
     }
-    return h(
+    return h3(
       "div",
       {
         className: "settings-field" + (name === "PROBE_COMMAND" ? " settings-wide" : ""),
         "data-field": name,
         hidden: name === "PROBE_COMMAND" && !!deviceProbe && deviceProbe.value !== "custom"
       },
-      h("label", null, label, control),
-      help ? h("small", null, help) : null,
-      clearPorts || field.secret ? h("button", {
+      h3("label", null, label, control),
+      help ? h3("small", null, help) : null,
+      clearPorts || field.secret ? h3("button", {
         type: "button",
         hidden: !draft.value && !draft.masked,
         "aria-label": field.secret ? "清空" + label : void 0,
@@ -425,13 +740,13 @@
     ]
   ];
   function LoginEntry({ view, row, onChange }) {
-    return h(
+    return h3(
       "div",
       { className: "settings-os-login" },
-      h(
+      h3(
         "div",
         { className: "settings-os-login-title" },
-        h("label", null, "系统 ID", h("input", {
+        h3("label", null, "系统 ID", h3("input", {
           id: "settings-login-os-" + row.id,
           "data-login": "os",
           list: "settings-login-os-ids",
@@ -442,15 +757,15 @@
             onChange();
           }
         })),
-        h("button", { type: "button", onClick: () => {
+        h3("button", { type: "button", onClick: () => {
           view.draft.login = (view.draft.login || []).filter((item) => item !== row);
           onChange();
         } }, "移除此系统配置")
       ),
-      h("div", { className: "settings-grid" }, logins.map(([user, password, userLabel, passLabel]) => h(
-        Fragment,
+      h3("div", { className: "settings-grid" }, logins.map(([user, password, userLabel, passLabel]) => h3(
+        Fragment3,
         { key: user },
-        h("label", null, userLabel, h("input", {
+        h3("label", null, userLabel, h3("input", {
           "data-login": user,
           autocomplete: "off",
           value: row.values[user],
@@ -459,10 +774,10 @@
             onChange();
           }
         })),
-        h(
+        h3(
           "div",
           null,
-          h("label", null, passLabel, h("input", {
+          h3("label", null, passLabel, h3("input", {
             "data-login": password,
             type: "password",
             autocomplete: "new-password",
@@ -473,7 +788,7 @@
               onChange();
             }
           })),
-          h("button", { type: "button", onClick: () => {
+          h3("button", { type: "button", onClick: () => {
             row.values[password] = "";
             delete row.masked[password];
             onChange();
@@ -484,37 +799,37 @@
   }
   function LoginDefaults({ view, controls, onChange }) {
     const entries = view.draft.login;
-    return h(
-      Fragment,
+    return h3(
+      Fragment3,
       null,
-      h("p", null, "下表是内置登录规则。可在下方覆盖控制机默认值。单块板已保存的 SSH 账号优先。"),
-      h(
+      h3("p", null, "下表是内置登录规则。可在下方覆盖控制机默认值。单块板已保存的 SSH 账号优先。"),
+      h3(
         "table",
         { className: "settings-login-defaults" },
-        h("thead", null, h("tr", null, ["板端系统", "串口登录", "SSH 登录"].map((label) => h("th", { key: label, scope: "col" }, label)))),
-        h("tbody", null, loginDefaultsTable.map(([title, serial, ssh]) => h(
+        h3("thead", null, h3("tr", null, ["板端系统", "串口登录", "SSH 登录"].map((label) => h3("th", { key: label, scope: "col" }, label)))),
+        h3("tbody", null, loginDefaultsTable.map(([title, serial, ssh]) => h3(
           "tr",
           { key: title },
-          h("th", { scope: "row" }, title),
-          h("td", null, h("strong", null, serial[0]), h("small", null, serial[1])),
-          h("td", null, h("strong", null, ssh[0]), h("small", null, ssh[1]))
+          h3("th", { scope: "row" }, title),
+          h3("td", null, h3("strong", null, serial[0]), h3("small", null, serial[1])),
+          h3("td", null, h3("strong", null, ssh[0]), h3("small", null, ssh[1]))
         )))
       ),
-      entries ? h(
-        Fragment,
+      entries ? h3(
+        Fragment3,
         null,
-        h("h4", { className: "settings-os-login-heading" }, "按系统配置账号"),
-        h("p", null, "选择或填写 /etc/os-release 中的 ID。账号留空时沿用该通道的默认规则。"),
-        h("datalist", { id: "settings-login-os-ids" }, ["debian", "bianbu", "buildroot", "ubuntu"].map((value) => h("option", { key: value, value }))),
-        h("div", null, entries.map((row) => h(LoginEntry, { key: row.id, view, row, onChange }))),
-        h("button", { type: "button", onClick: () => {
+        h3("h4", { className: "settings-os-login-heading" }, "按系统配置账号"),
+        h3("p", null, "选择或填写 /etc/os-release 中的 ID。账号留空时沿用该通道的默认规则。"),
+        h3("datalist", { id: "settings-login-os-ids" }, ["debian", "bianbu", "buildroot", "ubuntu"].map((value) => h3("option", { key: value, value }))),
+        h3("div", null, entries.map((row) => h3(LoginEntry, { key: row.id, view, row, onChange }))),
+        h3("button", { type: "button", onClick: () => {
           const row = loginRow(++view.nextLoginId, "", {});
           entries.push(row);
           onChange();
           document.getElementById("settings-login-os-" + row.id)?.focus();
         } }, "添加系统登录配置")
       ) : null,
-      h("details", { className: "settings-login-overrides" }, h("summary", null, "控制机登录默认值"), controls)
+      h3("details", { className: "settings-login-overrides" }, h3("summary", null, "控制机登录默认值"), controls)
     );
   }
   function GroupPart({ view, group, part, onChange, onOpenTitanX }) {
@@ -524,25 +839,25 @@
       return field ? [field] : [];
     });
     const documents = (docsToShow || []).filter((name) => documentAvailable(view.snapshot, name));
-    const controls = h("div", { className: "settings-grid" }, fields.map((field) => h(FieldControl, { key: field.name, view, field, onChange })));
-    return h(
+    const controls = h3("div", { className: "settings-grid" }, fields.map((field) => h3(FieldControl, { key: field.name, view, field, onChange })));
+    return h3(
       collapsed ? "details" : "section",
       { className: "settings-group" },
-      h(collapsed ? "summary" : "h4", null, title),
-      group === "access" && names.includes("TEAM_CATALOGUE_URL") && onOpenTitanX ? h("button", { type: "button", onClick: onOpenTitanX }, "TitanX 工位接入") : null,
-      fields.some((field) => sizeFields.has(field.name)) ? h("p", null, "容量可直接填写为 512 MiB 或 1.5 GiB。") : null,
-      title === "组织镜像" ? h("p", null, "浏览地址用于列出镜像，下载地址用于获取文件。两个地址都使用 HTTPS，并以 / 结尾。") : null,
-      title === "节点间连接" ? h("p", null, "仅在 Web 与板卡后端分开部署时填写。") : null,
-      title === "登录默认值" ? h(LoginDefaults, { view, controls, onChange }) : controls,
-      documents.length ? h(
-        Fragment,
+      h3(collapsed ? "summary" : "h4", null, title),
+      group === "access" && names.includes("TEAM_CATALOGUE_URL") && onOpenTitanX ? h3("button", { type: "button", onClick: onOpenTitanX }, "TitanX 工位接入") : null,
+      fields.some((field) => sizeFields.has(field.name)) ? h3("p", null, "容量可直接填写为 512 MiB 或 1.5 GiB。") : null,
+      title === "组织镜像" ? h3("p", null, "浏览地址用于列出镜像，下载地址用于获取文件。两个地址都使用 HTTPS，并以 / 结尾。") : null,
+      title === "节点间连接" ? h3("p", null, "仅在 Web 与板卡后端分开部署时填写。") : null,
+      title === "登录默认值" ? h3(LoginDefaults, { view, controls, onChange }) : controls,
+      documents.length ? h3(
+        Fragment3,
         null,
-        h("p", null, "内嵌 JSON 优先于文件路径。填写 {} 可清空对应配置。"),
-        documents.map((name) => h(
+        h3("p", null, "内嵌 JSON 优先于文件路径。填写 {} 可清空对应配置。"),
+        documents.map((name) => h3(
           "label",
           { key: name },
           docs[name] + "（JSON）",
-          h("textarea", {
+          h3("textarea", {
             rows: 8,
             spellcheck: false,
             value: view.draft.documents[name],
@@ -557,18 +872,18 @@
   }
   function HostPage({ view, group, onChange, onOpenTitanX, onOpenWiring }) {
     const [id, title] = group;
-    return h(
-      Fragment,
+    return h3(
+      Fragment3,
       null,
-      h("h3", null, title),
-      h("p", null, headers[id]),
-      id === "flash" ? h(
+      h3("h3", null, title),
+      h3("p", null, headers[id]),
+      id === "flash" ? h3(
         "div",
         { className: "settings-callout" },
-        h("div", null, h("strong", null, "工位接线"), h("small", null, "将控制器槽位绑定到开发板，用于复位和进入下载模式。")),
-        h("button", { type: "button", onClick: onOpenWiring }, "管理接线")
+        h3("div", null, h3("strong", null, "工位接线"), h3("small", null, "将控制器槽位绑定到开发板，用于复位和进入下载模式。")),
+        h3("button", { type: "button", onClick: onOpenWiring }, "管理接线")
       ) : null,
-      groupParts(group, view.fields, view.snapshot).map((part) => h(GroupPart, { key: part[0], view, group: id, part, onChange, onOpenTitanX }))
+      groupParts(group, view.fields, view.snapshot).map((part) => h3(GroupPart, { key: part[0], view, group: id, part, onChange, onOpenTitanX }))
     );
   }
 
@@ -632,23 +947,23 @@
     importPack,
     exportPack
   }) {
-    const { h: h3, Fragment: Fragment3, createRef } = window.preact;
-    const input = createRef();
+    const { h: h5, Fragment: Fragment5, createRef: createRef3 } = window.preact;
+    const input = createRef3();
     function promptImport() {
       if (!input.current) return;
       input.current.value = "";
       input.current.click();
     }
-    return h3(
-      Fragment3,
+    return h5(
+      Fragment5,
       null,
-      h3("h3", null, "导入与导出"),
-      h3(
+      h5("h3", null, "导入与导出"),
+      h5(
         "section",
         { className: "settings-group" },
-        h3("h4", null, "导入"),
-        h3("p", null, "载入后可检查改动，再保存到当前节点。"),
-        h3("input", {
+        h5("h4", null, "导入"),
+        h5("p", null, "载入后可检查改动，再保存到当前节点。"),
+        h5("input", {
           id: "settings-import-file",
           ref: input,
           type: "file",
@@ -659,27 +974,27 @@
             if (file) importPack(file);
           }
         }),
-        h3("button", { type: "button", onClick: promptImport }, "导入配置…")
+        h5("button", { type: "button", onClick: promptImport }, "导入配置…")
       ),
-      h3(
+      h5(
         "section",
         { className: "settings-group" },
-        h3("h4", null, "导出"),
-        h3("p", null, "分享配置会隐藏密码和令牌。分享前请检查自定义命令。"),
-        h3(
+        h5("h4", null, "导出"),
+        h5("p", null, "分享配置会隐藏密码和令牌。分享前请检查自定义命令。"),
+        h5(
           "label",
           { className: "settings-check" },
-          h3("input", {
+          h5("input", {
             type: "checkbox",
             checked: includeBrowser,
             onChange: (event) => setIncludeBrowser(event.currentTarget.checked)
           }),
           "导入 / 导出包含本浏览器语言与排序"
         ),
-        h3(
+        h5(
           "label",
           { className: "settings-check" },
-          h3("input", {
+          h5("input", {
             type: "checkbox",
             checked: includePreferences,
             disabled: !preferencesAvailable,
@@ -687,14 +1002,14 @@
           }),
           "导出包含设备标签与端口探测覆盖"
         ),
-        h3("button", { type: "button", onClick: () => exportPack(false) }, "导出分享配置")
+        h5("button", { type: "button", onClick: () => exportPack(false) }, "导出分享配置")
       ),
-      h3(
+      h5(
         "details",
         { className: "settings-group" },
-        h3("summary", null, "私密备份"),
-        h3("p", null, "私密备份包含密码和令牌，请仅存放于受保护的位置。"),
-        h3("button", { type: "button", onClick: () => exportPack(true) }, "导出含密钥备份")
+        h5("summary", null, "私密备份"),
+        h5("p", null, "私密备份包含密码和令牌，请仅存放于受保护的位置。"),
+        h5("button", { type: "button", onClick: () => exportPack(true) }, "导出含密钥备份")
       )
     );
   }
@@ -704,7 +1019,7 @@
   var global = browser;
   var UI = global.DeckLabUI;
   var document2 = global.document;
-  var { h: h2, render, Fragment: Fragment2 } = global.preact;
+  var { h: h4, render, Fragment: Fragment4, createRef: createRef2 } = global.preact;
   var session = null;
   var generation = 0;
   var opening = false;
@@ -714,7 +1029,7 @@
     return fieldChanges(view).length || documentChanges(view).length || loginChanged(view) || !!view.pendingBrowser && view.includeBrowser;
   }
   function hasDraft(view) {
-    return hostDraft(view) || view.devicePreferences && view.preferenceDraft.trim() !== documentText(view.devicePreferences.configuration) || view.fleet?.hasDraft();
+    return hostDraft(view) || view.devicePreferences && view.preferenceDraft.trim() !== documentText(view.devicePreferences.configuration) || view.fleet.current?.hasDraft();
   }
   function browserPreferences() {
     return {
@@ -886,13 +1201,10 @@
   }
   function setPage(view, id) {
     view.page = id;
+    if (id === "fleet") view.fleetVisited = true;
     draw(view);
     const body = view.dialog.querySelector(".settings-body");
     if (body) body.scrollTop = 0;
-    if (id === "fleet" && view.fleetTarget) {
-      view.fleet || (view.fleet = global.DeckLabFleetSharing.create(view.fleetTarget));
-      view.fleet.open();
-    }
   }
   function navKey(view, event) {
     const index = view.titles.findIndex(([id2]) => document2.activeElement?.id === "settings-tab-" + id2);
@@ -907,17 +1219,17 @@
   }
   function PreferencesPage({ view }) {
     const available = !!view.devicePreferences;
-    return h2(
-      Fragment2,
+    return h4(
+      Fragment4,
       null,
-      h2("h3", null, "设备偏好"),
-      h2("p", null, "单块板可点击设备名称改名，端口探测在设备菜单中设置。需要批量更新时，可在这里编辑。"),
-      h2(
+      h4("h3", null, "设备偏好"),
+      h4("p", null, "单块板可点击设备名称改名，端口探测在设备菜单中设置。需要批量更新时，可在这里编辑。"),
+      h4(
         "details",
         { className: "settings-group" },
-        h2("summary", null, "设备标签与端口探测覆盖（JSON）"),
-        h2("p", null, "板卡用序列号定位，端口用串口位置定位。保存后立即生效。端口字段设为 null 可清除该项。"),
-        h2("label", null, "设备偏好（JSON）", h2("textarea", {
+        h4("summary", null, "设备标签与端口探测覆盖（JSON）"),
+        h4("p", null, "板卡用序列号定位，端口用串口位置定位。保存后立即生效。端口字段设为 null 可清除该项。"),
+        h4("label", null, "设备偏好（JSON）", h4("textarea", {
           rows: 12,
           spellcheck: false,
           value: view.preferenceDraft,
@@ -929,37 +1241,37 @@
             draw(view);
           }
         })),
-        h2(
+        h4(
           "div",
           { className: "settings-actions" },
-          h2("button", { type: "button", disabled: !available, onClick: () => whileReady(view, () => previewPreferences(view)) }, "预览设备偏好"),
-          h2("button", {
+          h4("button", { type: "button", disabled: !available, onClick: () => whileReady(view, () => previewPreferences(view)) }, "预览设备偏好"),
+          h4("button", {
             type: "button",
             disabled: !available || !view.preferencePreview,
             onClick: () => whileReady(view, () => savePreferences(view))
           }, "保存设备偏好")
         ),
-        h2("p", { role: "status" }, view.preferenceStatus)
+        h4("p", { role: "status" }, view.preferenceStatus)
       ),
-      h2(
+      h4(
         "section",
         { className: "settings-group" },
-        h2("h4", null, "本浏览器"),
-        h2("p", null, "设备排序与快捷键只影响当前浏览器。"),
-        h2("button", { type: "button", onClick: () => UI.byId("b-shortcuts").click() }, "设备快捷键")
+        h4("h4", null, "本浏览器"),
+        h4("p", null, "设备排序与快捷键只影响当前浏览器。"),
+        h4("button", { type: "button", onClick: () => UI.byId("b-shortcuts").click() }, "设备快捷键")
       )
     );
   }
   function SettingsHeader({ view }) {
     const scope = view.target === "backend" ? "板卡后端" : remoteBackend ? "Web 节点" : "当前控制机";
-    return h2(
+    return h4(
       "header",
       { className: "settings-header" },
-      h2("div", null, h2("h2", { id: "settings-title" }, "系统配置"), h2("small", null, scope + " · 对所有使用者生效")),
-      h2(
+      h4("div", null, h4("h2", { id: "settings-title" }, "系统配置"), h4("small", null, scope + " · 对所有使用者生效")),
+      h4(
         "div",
         { className: "settings-actions" },
-        remoteBackend ? h2("select", {
+        remoteBackend ? h4("select", {
           "aria-label": "配置所属节点",
           value: view.target,
           disabled: view.busy,
@@ -969,21 +1281,21 @@
             node.value = view.target;
             if (next !== view.target && mayLeave(view)) void openSettings(next);
           }
-        }, h2("option", { value: "web" }, "Web 节点"), h2("option", { value: "backend" }, "板卡后端")) : null,
-        h2("button", { type: "button", onClick: () => {
+        }, h4("option", { value: "web" }, "Web 节点"), h4("option", { value: "backend" }, "板卡后端")) : null,
+        h4("button", { type: "button", onClick: () => {
           if (mayLeave(view)) view.dialog.close();
         } }, "关闭")
       )
     );
   }
   function SettingsLayout({ view }) {
-    return h2(
+    return h4(
       "div",
       { className: "settings-layout" },
-      h2(
+      h4(
         "div",
         { className: "settings-nav", role: "tablist", "aria-label": "配置分类", onKeyDown: (event) => navKey(view, event) },
-        view.titles.map(([id, title]) => h2("button", {
+        view.titles.map(([id, title]) => h4("button", {
           key: id,
           type: "button",
           role: "tab",
@@ -994,15 +1306,15 @@
           onClick: () => setPage(view, id)
         }, title))
       ),
-      h2("div", { className: "settings-body", inert: view.busy }, view.titles.map(([id]) => {
+      h4("div", { className: "settings-body", inert: view.busy }, view.titles.map(([id]) => {
         const group = view.groups.find(([name]) => name === id);
-        const content = group ? h2(HostPage, {
+        const content = group ? h4(HostPage, {
           view,
           group,
           onChange: () => changed(view),
           onOpenWiring: () => run(view, () => global.DeckLabControlSlots.open()),
           onOpenTitanX: !remoteBackend && global.DeckLabTitanX ? () => run(view, () => global.DeckLabTitanX?.open()) : void 0
-        }) : id === "devices" ? h2(PreferencesPage, { view }) : id === "transfer" ? h2(TransferPage, {
+        }) : id === "devices" ? h4(PreferencesPage, { view }) : id === "transfer" ? h4(TransferPage, {
           includeBrowser: view.includeBrowser,
           includePreferences: view.includePreferences,
           preferencesAvailable: !!view.devicePreferences,
@@ -1016,10 +1328,8 @@
           },
           importPack: (file) => whileReady(view, () => importFile(view, file)),
           exportPack: (includeSecrets) => whileReady(view, () => download2(view, includeSecrets))
-        }) : h2("div", { ref: (node) => {
-          view.fleetTarget = node || void 0;
-        } });
-        return h2("section", {
+        }) : view.fleetVisited && h4(FleetSharing, { ref: view.fleet, active: view.page === "fleet" });
+        return h4("section", {
           key: id,
           className: "settings-pane",
           id: "settings-panel-" + id,
@@ -1034,31 +1344,31 @@
     const { snapshot, busy } = view;
     const dirty = !!hostDraft(view), pending = snapshot.active_revision !== snapshot.revision;
     const saved = dirty ? "有未保存的配置" : pending ? snapshot.restart_available ? "已保存，待重启" : "已保存，请手动重启服务" : "配置已生效";
-    return h2(
+    return h4(
       "footer",
       { className: "settings-footer", hidden: view.page === "fleet" },
-      h2("strong", { className: "settings-save-state", role: "status" }, saved),
-      h2("p", { className: "settings-status", role: "status", "data-error": String(view.error) }, view.status),
-      h2(
+      h4("strong", { className: "settings-save-state", role: "status" }, saved),
+      h4("p", { className: "settings-status", role: "status", "data-error": String(view.error) }, view.status),
+      h4(
         "div",
         { className: "settings-actions" },
-        activationDetails ? h2("button", {
+        activationDetails ? h4("button", {
           id: "settings-activation-details",
           type: "button",
           onClick: () => activationDetails?.(view.target)
         }, "应用详情") : null,
-        h2("button", {
+        h4("button", {
           type: "button",
           disabled: busy || !dirty,
           onClick: () => whileReady(view, () => previewSettings(view))
         }, "查看改动"),
-        h2("button", {
+        h4("button", {
           type: "button",
           className: "pri",
           disabled: busy || !dirty,
           onClick: () => whileReady(view, () => saveSettings(view))
         }, "保存配置"),
-        h2("button", {
+        h4("button", {
           type: "button",
           hidden: !pending || !snapshot.restart_available,
           disabled: busy || dirty || snapshot.activation?.state === "applying",
@@ -1068,16 +1378,15 @@
     );
   }
   function draw(view) {
-    render(h2(
-      Fragment2,
+    render(h4(
+      Fragment4,
       null,
-      h2(SettingsHeader, { view }),
-      h2(SettingsLayout, { view }),
-      h2(SettingsFooter, { view })
+      h4(SettingsHeader, { view }),
+      h4(SettingsLayout, { view }),
+      h4(SettingsFooter, { view })
     ), view.dialog);
   }
   function dispose(view) {
-    view.fleet?.dispose();
     render(null, view.dialog);
     view.dialog.remove();
   }
@@ -1114,6 +1423,8 @@
       groups: visibleGroups,
       page: titles[0][0],
       draft: { fields: /* @__PURE__ */ new Map(), documents: {}, login: null },
+      fleet: createRef2(),
+      fleetVisited: false,
       devicePreferences,
       preferenceDraft: documentText(devicePreferences?.configuration),
       preferencePreview: "",

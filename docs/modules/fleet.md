@@ -151,6 +151,7 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
    工位主人也可以连接工位的 HTTPS MCP，调用 `enroll_fleet_station` 注册，并用
    `configure_fleet_sharing` 保存共享板卡和暂停状态。先用 `get_fleet_station` 读取当前
    `revision`。保存后等到 `synced_revision` 与新版本一致，再通过中心查看实际可分配的设备。
+   资源共享页可见时会自动更新版本与中心同步状态。如果其他客户端更新时页面正在编辑，网页会保留草稿，确认刷新后可基于最新版本重新编辑。
 3. 管理员用 `python3 -m decklab_fleet --db "$db" project-token team` 签发同一项目的凭据。
    将凭据保存在 CI 的密钥配置或 MCP 客户端凭据栏。远程 Agent 连接
    `https://fleet.example.test/mcp`，通过 `list_resources` 读取实际板型和能力。

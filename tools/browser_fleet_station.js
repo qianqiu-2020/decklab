@@ -183,6 +183,14 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     };
     const resources = async () => (await api('/resources')).resources;
     const state = async () => (await fetch(address + 'api/fleet-node')).json();
+    const configureStation = async settings => {
+      const {revision} = await state();
+      const response = await fetch(address + 'api/fleet-node', {method:'POST', headers:{
+        Origin:new URL(address).origin, 'Content-Type':'application/json',
+      }, body:JSON.stringify({action:'configure', revision, shared_serials:['DEMO-002'], ...settings})});
+      assert.equal(response.status, 200);
+      return response.json();
+    };
     const apply = () => click(pane + ' button[type=submit]');
     const feedback = async text => {
       const read = () => evaluate('document.querySelector("#settings-panel-fleet [role=status]").textContent');
@@ -268,6 +276,28 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
       const list = await resources();
       return ['DEMO-001', 'DEMO-002'].every(sn => list.some(r => r.serial === sn && r.available && !r.paused));
     }, 'resume and include all online boards');
+    const pause = `document.querySelector(${JSON.stringify(pane + ' form > label:first-of-type input')})`;
+    const all = `document.querySelector(${JSON.stringify(pane + ' form > label:nth-of-type(2) input')})`;
+    await wait('document.querySelector("#settings-panel-fleet form")?.inert === false', 'finish saving sharing settings');
+    await configureStation({paused:true, share_all:true});
+    await wait(`${pause}.checked`, 'observe a newer server revision while the form is clean');
+    await click(pane + ' form > label:first-of-type input');
+    const newer = await configureStation({paused:true, share_all:false});
+    await wait('document.querySelector("#settings-panel-fleet [role=alert]")?.textContent.includes("Another client changed")',
+      'warn about the newer revision while the owner is editing');
+    assert.equal(await evaluate(`${pause}.checked`), false, 'preserve the unsaved pause choice');
+    assert.equal(await evaluate(`${all}.checked`), true, 'preserve the draft baseline until refresh');
+    assert.ok(await evaluate('document.querySelector("#settings-panel-fleet button[type=submit]").disabled'));
+    await evaluate(`(() => {
+      const before = confirm;
+      try {
+        window.confirm = () => true;
+        document.querySelector('#settings-panel-fleet .settings-actions button:nth-child(2)').click();
+      } finally { window.confirm = before; }
+    })()`);
+    await wait(`${pause}.checked && !${all}.checked && !document.querySelector("#settings-panel-fleet button[type=submit]").disabled`,
+      'replace the draft only after the owner confirms refresh');
+    assert.equal((await state()).revision, newer.revision, 'watching and refreshing do not save a new revision');
     await evaluate('DeckLabI18n.setLocale("zh-CN")');
     await wait('document.querySelector("#settings-tab-fleet").textContent === "资源共享"', 'Chinese tab');
     await click('.settings-header button:last-child');
@@ -316,6 +346,7 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     await wait('!document.querySelector(".settings-dialog")', 'close unregistered station settings');
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440, height:960, deviceScaleFactor:1, mobile:false});
     console.log('ok - workstation Web registration, board selection, pause/resume, persisted settings, mobile viewport and translation');
+    console.log('ok - workstation Web reflects new sharing revisions and preserves a conflicting draft until refresh');
     console.log('ok - workstation Web unenrollment clears sharing only after center confirmation');
   } finally {
     const stopped = new Promise(resolve => center.once('exit', resolve));
