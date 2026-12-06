@@ -2,9 +2,25 @@
 import copy
 import threading
 import unittest
+from unittest.mock import Mock
 
 from decklab_core.flash_runner import FlashRunnerError
+from decklab_core.native_flash_stream import NativeFlashStream
 import test_flash_discovery_integration as usb_fixture
+
+
+class NativeStreamReceiptTests(unittest.TestCase):
+    def test_completed_stream_forwards_written_media_to_the_registry(self):
+        journal = NativeFlashStream.__new__(NativeFlashStream)
+        journal._call = Mock()
+        media_written = {'nor': {'target': 'nor0', 'partition_table': 'partition_4M.json',
+                                 'writes': [{'partition': 'uboot', 'payload': 'uboot.bin',
+                                             'extents': [{'offset': 0, 'size': 100}]}]}}
+        result = {'ok': True, 'write_result': 'completed', 'media_written': media_written}
+
+        journal.complete('fixture-task', dict(result, workspace='/tmp/flash-fixture'))
+
+        journal._call.assert_called_once_with('finish', 'fixture-task', cleanup=True, result=result)
 
 
 class StreamExecutor(usb_fixture.FakeDiscoveryExecutor):

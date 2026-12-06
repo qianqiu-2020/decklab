@@ -15,7 +15,7 @@ import (
 const flashStreamMarker = "native-url-stream-v1"
 const flashStreamLayoutError = "stream-layout-builtin-available"
 const flashStreamResultKeys = "ok write_result verify_result boot_result ec_result system_disk system_os archive_sha256 archive_md5 archive_bytes " +
-	"written_bytes verified_bytes confirmed_bytes readback_bytes image_bytes bytes_written verification_scope layout_source media flash_configuration " +
+	"written_bytes verified_bytes confirmed_bytes readback_bytes image_bytes bytes_written verification_scope layout_source media media_written flash_configuration " +
 	"loader_version partitions payload_bytes transferred_bytes compressed_bytes zero_bytes device_commands device_timing digest_checked " +
 	"elapsed_seconds digest_kind nor_device nor_partitions nor_bytes"
 

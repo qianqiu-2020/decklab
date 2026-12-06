@@ -56,6 +56,8 @@ func TestFlashStreamReadyTargetHoldsOriginalAttemptAndHistory(t *testing.T) {
 		t.Fatalf("incorrect replay: %+v %v", replayed, err)
 	}
 	req.Result = json.RawMessage(`{"ok":true,"write_result":"completed","verify_result":"archive-sha256","archive_bytes":80,"system_disk":"nvme:0",
+		"media_written":{"system":{"target":"nvme:0","partition_table":"partition_universal.json"},
+		"nor":{"target":"nor0","partition_table":"partition_4M.json","writes":[{"partition":"uboot","payload":"uboot.bin","extents":[{"offset":0,"size":100}]}]}},
 		"payload_bytes":290,"nor_partitions":5,"device_timing":{"total_ns":100},"digest_checked":["rootfs.img"]}`)
 	req.Action, req.Cleanup = "stream-finish", true
 	_, err = flashPrepareJournal(ctx, db, req)
@@ -80,6 +82,15 @@ func TestFlashStreamReadyTargetHoldsOriginalAttemptAndHistory(t *testing.T) {
 		!strings.Contains(string(read.Task.Result), `"archive_bytes":80`) || !strings.Contains(string(read.Task.Progress), `"step_started_ms":42`) ||
 		read.FlashEvents == nil || len(read.FlashEvents.Events) != 1 || !strings.Contains(string(read.Task.Flash), `"operation":"stream"`) {
 		t.Fatalf("wrong persisted receipt: %+v", read)
+	}
+	var receipt struct {
+		MediaWritten map[string]json.RawMessage `json:"media_written"`
+	}
+	if err := json.Unmarshal(read.Task.Result, &receipt); err != nil || len(receipt.MediaWritten) != 2 ||
+		!strings.Contains(string(receipt.MediaWritten["system"]), `"target":"nvme:0"`) ||
+		!strings.Contains(string(receipt.MediaWritten["nor"]), `"partition_table":"partition_4M.json"`) ||
+		!strings.Contains(string(receipt.MediaWritten["nor"]), `"extents":[{"offset":0,"size":100}]`) {
+		t.Fatalf("written media evidence was lost from the saved receipt: %s", read.Task.Result)
 	}
 	if reply := call("stream-match"); reply.TaskID == nil || *reply.TaskID != req.TaskID {
 		t.Fatalf("request was not preserved: %+v", reply)
