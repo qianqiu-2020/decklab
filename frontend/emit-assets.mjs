@@ -6,6 +6,7 @@ const moduleDirectory = 'browser-modules/';
 const moduleEntries = new Map([
   ['app.js', 'workbench/index.ts'],
   ['boot-compare.js', 'boot-compare/index.ts'],
+  ['control-slots.js', 'control-slots/index.ts'],
   ['device-agent.js', 'device-agent/index.ts'],
   ['settings.js', 'settings/index.ts'],
   ['terminal-sessions.js', 'terminal-sessions/index.ts'],
@@ -42,7 +43,6 @@ const companionModules = new Map([
   ['diagnostics.js', ['diagnostics/report-model.js', 'diagnostics/report-view.js', 'diagnostics/station-report.js', 'diagnostics/probe-settings.js',
     'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
   ['share.js', ['share/agent-dialog.js']],
-  ['control-slots.js', ['control-slots/model.js', 'control-slots/view.js']],
   ['tasks.js', ['tasks/recovery.js']],
   ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js', 'terminal-view/output-stream.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js', 'terminal-navigation/workspace.js']],

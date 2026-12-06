@@ -144,7 +144,9 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 设备菜单通过组件事件打开设备信息、识别、探测设置和诊断。启动日志搜索独立管理筛选、页码和取消请求，选中结果时由归档模块定位到同一次启动的原始日志。`frontend/src/` 保存 TypeScript 源码，`frontend/emit-assets.mjs` 按功能生成供网页加载的脚本。开发时直接更新源码，发布时检查生成的脚本与源码一致。 [开发和验证](../operations/demo.md)
 
-工位设置由 `frontend/src/browser-modules/settings/` 提供。字段目录定义工位页面，草稿模块负责合并导入值、保留已保存的密码和生成配置改动，HTTP 客户端负责读取、预览和提交。网页的服务配置和设备偏好各有配置版本。远程 MCP 的工位设置与设备偏好工具使用同样的接口和版本检查，脱敏导出可直接在网页导入。 [工位设置工具](mcp.md#主访问工具)
+工位设置由 `frontend/src/browser-modules/settings/` 提供。字段目录定义工位页面，草稿模块负责合并导入值、保留已保存的密码和生成配置改动，HTTP 客户端负责读取、预览和提交。远程 MCP 的工位设置与设备偏好工具使用相同的接口和版本检查。MCP 导出的脱敏配置可附带设备标签与端口探测偏好，用户可在网页导入、预览并确认保存。浏览器语言和排序由网页处理。 [工位设置工具](mcp.md#主访问工具)
+
+工位接线由 `frontend/src/browser-modules/control-slots/` 提供。Preact 显示串口与 Home Assistant 槽位，控制器保留当前接线草稿、扫描编号和配置版本。网页与工位 MCP 都可发现新控制器、核对槽位并保存接线。Home Assistant 令牌随经确认的接线提交，只保存在工位。 [工位接线](hardware-control.md)
 
 启动日志对比的入口、控制器和 Preact 视图位于 `frontend/src/browser-modules/boot-compare/`，用 TypeScript 导入声明依赖。控制器读取归档和比较结果，切换对象或关闭时取消旧请求。视图接收选择状态和操作回调。开发和发布构建都将模块合并到现有的 `boot-compare.js`。网页和远程 MCP 使用同一个比较接口。
 
@@ -177,8 +179,6 @@ TitanX 工位设置位于 `frontend/src/browser-modules/titanx-setup/`。入口�
 镜像工作区的 Preact 文件视图位于 `frontend/src/image-workspaces/document-view.ts`。控制器保留编辑器草稿、所选目录版本和当前请求。网页与主访问 MCP 使用同一镜像工作区来读文件、保存编辑、替换文件和创建副本。提交结果暂未确认时，采集器按原请求编号和输入核对任务，正在编辑的内容和镜像编号都参与核对。 [主访问工具](mcp.md#主访问工具)
 
 设备改名、换板准备和串口重连经过与网页相同的采集接口。主动重连会中断连接，支持该后台任务的 Linux 工位会返回原任务编号。MCP 客户端可以从 `get_capabilities` 查询工位是否支持 `serial_reconnect_task`，并用 `get_task` 读取结果。 [主访问工具](mcp.md#主访问工具)
-
-系统配置界面用 `frontend/src/settings/client.ts` 读取和预览节点配置及设备偏好。控制器保存当前草稿和配置版本。网页与主访问 MCP 从同一接口导出脱敏配置，可带上设备标签与端口探测偏好。MCP 返回可导入的配置包。网页负责选取文件、预览和确认保存，也可附带当前浏览器的偏好。 [工位 MCP 工具](mcp.md#主访问工具)
 
 ## 接入现有平台
 

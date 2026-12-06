@@ -1,0 +1,158 @@
+export interface Slot {
+  key: string;
+  name: string;
+  area: string;
+  entities: Record<string, string>;
+  timed_power?: boolean;
+  present: boolean;
+  serial: string;
+  occupied_online?: boolean;
+  suspended?: boolean;
+  legacy?: boolean;
+  allow_agent: boolean;
+}
+interface Board {
+  serial: string;
+  label?: string;
+  uart?: string;
+  flash_usb?: string;
+}
+interface Binding {origin: string; key: string; serial: string; suspended_on?: string}
+interface Controller {
+  id: string;
+  origin: string;
+  name: string;
+  area: string;
+  credential_saved: boolean;
+}
+interface SerialController {
+  key: string;
+  connection_id: string;
+  label: string;
+  port: string;
+  slots: number[];
+  power_slots: number[];
+  number?: number;
+}
+interface SerialBinding {
+  serial: string;
+  controller_key: string;
+  slot: number;
+  allow_agent: boolean;
+}
+export interface Inventory {
+  revision: string;
+  connections: string[];
+  controllers: Controller[];
+  boards: Board[];
+  bindings: Binding[];
+  serial_controllers?: SerialController[];
+  serial_bindings?: SerialBinding[];
+  handoff?: {origin: string; key: string};
+}
+interface SerialDraft {
+  serial: string;
+  controller: string;
+  slot: number | null;
+  allowAgent: boolean;
+  controllerNumber: string;
+}
+export interface Scan {
+  scan: string;
+  origin: string;
+  slots: Slot[];
+  controllers: Controller[];
+}
+interface Delta {serial: string; allow_agent: boolean; move_from?: {origin: string; key: string}}
+interface Group {id: string; rows: Slot[]}
+export interface WiringState {
+  inventory: Inventory | null;
+  origin: string;
+  token: string;
+  scanId: string;
+  serial: string;
+  controller: string;
+  controllers: Controller[];
+  query: string;
+  groups: Group[] | null;
+  handoff: Slot | null;
+  changes: Map<string, Delta>;
+  busy: boolean;
+  status: string;
+  details?: string;
+  local: SerialDraft;
+  networkOpen: boolean;
+}
+export type ScanSource = 'discover' | 'saved';
+export interface WiringActions {
+  close: () => void;
+  origin: (value: string) => void;
+  token: (value: string) => void;
+  scan: (source: ScanSource) => void;
+  controller: (value: string) => void;
+  filter: (value: string) => void;
+  pending: (row: Slot, serial: string, agent: boolean) => void;
+  bind: (row: Slot) => void;
+  undo: () => void;
+  identify: (row: Slot) => void;
+  identifyLocal: () => void;
+  save: () => void;
+  local: (patch: Partial<SerialDraft>) => void;
+  saveLocal: () => void;
+  saveNumber: () => void;
+  removeLocal: () => void;
+  network: (open: boolean) => void;
+  details?: (id: string) => void;
+}
+
+function controllerId(row: Slot): string { return row.key.split('/')[0]; }
+export function number(row: Slot): string { return row.key.split('/')[1]; }
+
+export function savedLocal(inventory: Inventory, serial: string) {
+  return inventory.serial_bindings?.find(binding => binding.serial === serial);
+}
+
+export function localDraft(inventory: Inventory | null, serial: string): SerialDraft {
+  const binding = inventory && savedLocal(inventory, serial);
+  const controllers = inventory?.serial_controllers;
+  const controller = binding?.controller_key || (controllers?.length === 1 ? controllers[0].key : '');
+  const number = controllers?.find(item => item.key === controller)?.number;
+  return {serial, controller, controllerNumber:number?.toString() || '',
+    slot:binding?.slot ?? null, allowAgent:binding?.allow_agent || false};
+}
+
+export function networkFallback(inventory: Inventory, draft: SerialDraft) {
+  const matches = inventory.bindings.filter(binding => binding.serial === draft.serial && !binding.suspended_on);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function localSlotAvailable(inventory: Inventory, draft: SerialDraft, slot: number) {
+  return !inventory.serial_bindings?.some(binding =>
+    binding.controller_key === draft.controller && binding.slot === slot && binding.serial !== draft.serial);
+}
+
+export function canUseLocalSlot(inventory: Inventory, draft: SerialDraft) {
+  const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
+  const numberSaved = !draft.controllerNumber || draft.controllerNumber === controller?.number?.toString();
+  return !!(numberSaved && controller?.connection_id && draft.slot !== null
+    && controller.slots.includes(draft.slot) && localSlotAvailable(inventory, draft, draft.slot));
+}
+
+export function canSaveLocal(inventory: Inventory, draft: SerialDraft) {
+  const board = inventory.boards.find(item => item.serial === draft.serial);
+  return !!(board && (board.uart || board.flash_usb) && canUseLocalSlot(inventory, draft));
+}
+
+export function confirmingHandoff(state: WiringState): boolean {
+  return !!state.handoff && state.changes.get(state.handoff.key)?.serial === state.serial;
+}
+
+export function groupSlots(rows: Slot[]): Group[] {
+  const groups = new Map<string, Slot[]>();
+  for (const row of rows) {
+    const id = controllerId(row);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id)?.push(row);
+  }
+  return [...groups].map(([id, slots]) => ({id, rows:slots}));
+}

@@ -1,7 +1,10 @@
+import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots,
+  type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions} from './model';
+import {requestWiring} from './client';
+import {WiringDialog} from './view';
+
 /* Owner-only wiring editor. A draft belongs to a single scan and controller origin. */
 (function (browser: Window) {
-  'use strict';
-
   interface PendingDevice {key: string; connection_id: string}
   interface Task {
     id: string;
@@ -13,39 +16,21 @@
     watch(task: Task, context: {key: string}, onUpdate: (task: Task) => void,
       stillWatching: () => boolean): Promise<{serial?: string} | null>;
   }
-  type Slot = DeckLabWiring.Slot;
-  type Inventory = DeckLabWiring.Inventory;
-  type Scan = DeckLabWiring.Scan;
-  type ScanSource = DeckLabWiring.ScanSource;
-  type WiringState = DeckLabWiring.WiringState;
-  type WiringActions = DeckLabWiring.WiringActions;
   const global = browser as Window & {
     DeckLabTasks: {createClient(fetch: typeof browser.fetch): TaskClient};
     DeckLabControlSlots: {open: typeof open};
   };
   const {h, render} = global.preact;
+  const api = <T>(data: object) => requestWiring<T>(global.DeckLabUI.fetch.bind(global.DeckLabUI), data);
   let active: HTMLDialogElement | null = null;
 
   function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
 
-  async function api<T>(data: object): Promise<T> {
-    const response = await global.DeckLabUI.fetch('/api/control-slots', {method:'POST',
-      headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
-    const result: T & {error?: string; blocking_task_id?: string} = await response.json();
-    if (!response.ok) {
-      throw Object.assign(new Error(result.error || '工位请求失败'), {
-        status:response.status, blockingTask:result.blocking_task_id,
-      });
-    }
-    return result;
-  }
-
   async function open(serial?: string | null, unrecognized?: PendingDevice | null,
     openTaskDetails?: (id: string) => void, targetPort?: string) {
     if (active) return;
-    const {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots} = DeckLabWiring;
     const dialog = document.createElement('dialog');
     active = dialog;
     dialog.className = 'wiring-dialog';
@@ -345,7 +330,7 @@
       details: openTaskDetails,
     };
     function draw() {
-      render(h(deckLabWiringView.WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort}), dialog);
+      render(h(WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort}), dialog);
     }
 
     dialog.addEventListener('close', () => {
