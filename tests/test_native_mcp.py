@@ -3673,7 +3673,7 @@ class InstalledGatewayTests(unittest.TestCase):
                 if path == route:
                     action = kwargs['payload']['action']
                     requests.append(action)
-                    if action == 'import':
+                    if action in ('import', 'import-archive'):
                         raise mcp.ClientError('connection reset after submission')
                 return reply
 
@@ -3735,9 +3735,17 @@ class InstalledGatewayTests(unittest.TestCase):
                 'action': 'import-archive', 'path': str(archive), 'request_id': 'web-controller-archive'})
             self.assertEqual(code, 202, web_archive)
             archive_task = finished(web_archive['task']['id'])
-            self.assertEqual(success('import_controller_image', path=str(archive),
-                                     request_id='web-controller-archive')['task']['id'], archive_task['id'])
+            strict = {'path':str(archive), 'request_id':'web-controller-archive', 'archive_only':True}
+            requests.clear()
+            with mock.patch.object(mcp.Client, 'request', lose_import_reply):
+                self.assertEqual(success('import_controller_image', **strict)['task']['id'], archive_task['id'])
+            self.assertEqual(requests, ['import-archive', 'import-status'])
             self.assertEqual(archive_task['result']['artifact']['sha256'], hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertIn('409', json.dumps(tool('import_controller_image', **dict(strict, archive_only=False))))
+            self.assertIn('409', json.dumps(tool('import_controller_image', **dict(args, archive_only=True))))
+            strict_directory = tool('import_controller_image', path=str(moved), archive_only=True,
+                                    request_id='reject-controller-directory-for-memory-boot')
+            self.assertIn('400', json.dumps(strict_directory))
 
             artifacts = fixture.manager.artifacts
             writing = threading.Event()

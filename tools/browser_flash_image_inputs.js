@@ -11,7 +11,7 @@ const cache = [
 function fixture() {
   const targets = ['a','b'].map((suffix,index) => ({target_id:'usb-'+suffix,target_generation:'attachment-'+suffix,
     label:'Fixture '+suffix,chip:'k3',mode:'loader',present:true,usb:{port_path:[1,index+2]},stream_flash_extended:true}));
-  const downloads=[], downloadPolls=[], probes=[], storageReads=[], directories=[], uploads=[], tasks=new Map();
+  const downloads=[], downloadPolls=[], probes=[], storageReads=[], directories=[], workspaceImports=[], uploads=[], tasks=new Map();
   let nextProbe=null, holdDownload=false, storagePolls=0, finishUploadCleanup;
   function serve(req,res,url,json) {
     const route=url.pathname;
@@ -39,8 +39,23 @@ function fixture() {
     req.on('end',()=>{
       const body=JSON.parse(raw);
       if (route==='/api/image-workspace') {
-        if (body.action!=='directories') {res.statusCode=400;json({error:'Only the directory preview is allowed'});return;}
-        directories.push(body);json({directory:'/fixtures/images',directories:[],archives:[],files:[]});return;
+        if (body.action==='directories') {
+          directories.push(body);
+          return json({directory:'/fixtures/images',directories:[],archives:[],files:[]});
+        }
+        workspaceImports.push(body);
+        if (body.action==='import-archive') {
+          const artifact={...cache[1],name:'original-system.zip'};
+          tasks.set('controller-import', {id:'controller-import', request_id:body.request_id,
+            kind:'image-prepare', state:'completed', result:{artifact}});
+          res.statusCode=502;
+          return json({error:'Imported archive reply was lost'});
+        }
+        const original=workspaceImports[0];
+        if (body.action==='import-status' && body.archive_only===true && body.path===original.path
+            && body.request_id===original.request_id) return json({task:tasks.get('controller-import')});
+        res.statusCode=400;
+        return json({error:'Unexpected controller archive request'});
       }
       const target=targets.find(t=>t.target_id===body.target_id && t.target_generation===body.target_generation);
       if (!target) {res.statusCode=409;json({error:'Expected a scoped fixture attachment'});return;}
@@ -89,7 +104,7 @@ function fixture() {
     });
     return true;
   }
-  return {serve,targets,downloads,downloadPolls,probes,storageReads,directories,uploads,finishUploadCleanup() {finishUploadCleanup();},
+  return {serve,targets,downloads,downloadPolls,probes,storageReads,directories,workspaceImports,uploads,finishUploadCleanup() {finishUploadCleanup();},
     get storagePolls(){return storagePolls;},
     hold(id) {nextProbe={id};return nextProbe;},
     holdNextDownload() {holdDownload=true;},
@@ -314,6 +329,16 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await showURL();
   assert.equal((await options()).url,'');
   await frame('04-ram-sources');
+  await toggleMore();await click('fl-directory');
+  await wait(el('image-workspace-dialog')+'.open');
+  await until(()=>mock.directories.length===2,'locate the original archive on the controller');
+  await replace('iw-directory','/fixtures/images/original-system.zip');
+  await click('iw-import');
+  await wait('!'+el('image-workspace-dialog')+'.open','recover the original controller import');
+  assert.deepEqual(mock.workspaceImports.map(item=>item.action), ['import-archive','import-status']);
+  assert.equal(mock.workspaceImports[1].archive_only,true);
+  assert.equal(mock.workspaceImports[1].request_id,mock.workspaceImports[0].request_id);
+  await wait(el('fl-source-summary')+'.textContent.includes("original-system.zip")','mount the recovered archive');
 
   // Leave the first board's capabilities pending, then reopen a different flow and select the other board.
   await choose(nextBoard);

@@ -28,7 +28,8 @@ function fixture() {
   function serve(req, res, url, json) {
     const endpoint = url.pathname.slice('/api/'.length);
     if (endpoint === 'capabilities') {
-      respond(endpoint, () => json({file_transfer:{channels:['serial','adb','ssh']}}));
+      respond(endpoint, () => json({file_transfer:{channels:['serial','adb','ssh'], automatic_fallback:false,
+        channel_parameter:'channel', copy_channel_parameters:['source_channel','destination_channel']}}));
       return true;
     }
     if (req.method === 'GET') {
@@ -68,7 +69,7 @@ function fixture() {
         }
         if (endpoint === 'task-start') {
           const id = 'transfer-' + ++sequence;
-          const task = {id, kind:body.kind, state:'running', progress:{done:0, total:fileSize}};
+          const task = {id, kind:body.kind, request_id:body.request_id, state:'running', progress:{done:0, total:fileSize}};
           const result = {path:body.path, size:fileSize, sha256:uploadDigest, channel:body.channel,
             source_channel:body.source_channel, destination_channel:body.destination_channel};
           if (body.kind === 'file-download') Object.assign(result, {artifact_id:'download-alias', name:'result.bin',
@@ -165,8 +166,14 @@ async function run({evaluate,rpc,out,fixtures,posts,mock}) {
   await waitText('上传完成');
   assert.deepEqual(records('artifact-create')[0].body, {...scope, name:'browser.bin', size:fileSize});
   assert.deepEqual(records('artifact-append').map(r => [r.body.offset,r.chunkSize]), [[0,1048576],[1048576,17]]);
-  assert.deepEqual(records('task-start').map(r => r.body), [{...source, kind:'file-upload', channel:'adb', path:'/tmp/browser.bin',
-    artifact_id:records('artifact-seal')[0].body.id, overwrite:true}]);
+  function taskIntent(index) {
+    const {request_id, ...body} = records('task-start')[index].body;
+    assert.match(request_id, /^[a-f0-9]{32}$/);
+    return body;
+  }
+  assert.equal(records('task-start').length,1);
+  assert.deepEqual(taskIntent(0), {...source, kind:'file-upload', channel:'adb', path:'/tmp/browser.bin',
+    artifact_id:records('artifact-seal')[0].body.id, overwrite:true});
   await record('01-upload-verified');
 
   await fields('download',['source']);
@@ -179,7 +186,7 @@ async function run({evaluate,rpc,out,fixtures,posts,mock}) {
   assert.deepEqual(Object.fromEntries(new URL(link.href).searchParams), {id:'download-alias', key:board.key, serial:board.serial});
   assert.deepEqual(await evaluate(`(async () => {const r=await fetch(${JSON.stringify(link.href)});return [await r.text(),r.headers.get('X-Checksum-SHA256')];})()`),
     [downloadBytes.toString(), downloadDigest]);
-  assert.deepEqual(records('task-start')[1].body, {...source, kind:'file-download',channel:'ssh',path:'/tmp/result.bin'});
+  assert.deepEqual(taskIntent(1), {...source, kind:'file-download',channel:'ssh',path:'/tmp/result.bin'});
   await record('02-scoped-download');
 
   await fields('copy',['source','target','target-device','destination-channel','overwrite']);
@@ -192,7 +199,7 @@ async function run({evaluate,rpc,out,fixtures,posts,mock}) {
   await change('ft-target','/tmp/copy.bin');
   await click('ft-start');
   await waitText('板间复制完成');
-  assert.deepEqual(records('task-start')[2].body, {...source,kind:'file-copy',source_channel:'adb',destination_channel:'ssh',
+  assert.deepEqual(taskIntent(2), {...source,kind:'file-copy',source_channel:'adb',destination_channel:'ssh',
     path:'/tmp/result.bin',to_key:other.key,to_serial:other.serial,to_connection_id:other.connection_id,to_path:'/tmp/copy.bin',overwrite:true});
   await record('03-mixed-channel-copy');
   await click('ft-history');
@@ -255,6 +262,7 @@ async function run({evaluate,rpc,out,fixtures,posts,mock}) {
   await waitText('下载已校验');
   assert.ok((await evaluate(el('ft-status') + '.querySelector("a").href')).includes('key=' + other.key));
   assert.equal(records('task-start').length,5);
+  assert.equal(new Set(records('task-start').map(({body}) => body.request_id)).size,5);
   assert.deepEqual(posts.filter(p=>p.startsWith('/api/file-transfer/') || p === '/api/session-send'),[]);
   await record('06-late-cancellation-new-board');
   await change('ft-channel','ssh');

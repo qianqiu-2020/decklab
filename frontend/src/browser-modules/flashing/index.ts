@@ -1,3 +1,4 @@
+import type {imageWorkspaces} from '../image-workspaces';
 import type {flashEvidence} from './evidence';
 import type {FlashImageArtifact, FlashImageVerification} from './evidence/image-inputs';
 import {scope, query, taskQuery} from './target-scope';
@@ -5,7 +6,7 @@ import {scope, query, taskQuery} from './target-scope';
 type Evidence = typeof flashEvidence;
 type Option<K extends keyof Evidence> = Evidence[K] extends (options: infer Options) => unknown ? Options : never;
 type ImageStore = ReturnType<typeof deckLabImageStore.create>;
-type ImageWorkspaces = ReturnType<typeof deckLabImageWorkspaces.create>;
+type ImageWorkspaces = ReturnType<typeof imageWorkspaces.create>;
 type Flow = FlashWorkspaceProgress['flow'];
 type Board = FlashBoard;
 type Capabilities = FlashCapabilities;

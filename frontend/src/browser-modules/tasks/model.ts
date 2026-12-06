@@ -3,6 +3,7 @@ import type {Confirmation} from './recovery';
 export interface TaskContext {key: string; serial?: string; connectionId?: string; targetId?: string}
 export interface BoardContext extends TaskContext {serial: string}
 export interface TransferRoute {channel?: string; source_channel?: string; destination_channel?: string}
+export interface TransferRates {effective_kib_s?: number; source_kib_s?: number; destination_kib_s?: number; total_s?: number}
 interface TransferLeg {channel?: string; started_at?: number}
 interface TransferProgress extends TransferRoute {transfer?: {source?: TransferLeg; destination?: TransferLeg}}
 export interface ControlRoute {provider?: string; transport?: string; acknowledged?: boolean; serial_written?: boolean}
@@ -43,6 +44,8 @@ export interface TaskResult extends TransferRoute {
   action?: string;
   artifact?: {name: string; size: number};
   artifact_id?: string;
+  sha256?: string;
+  rate_diagnostics?: TransferRates;
   name?: string;
   sid?: string;
   serial?: string;

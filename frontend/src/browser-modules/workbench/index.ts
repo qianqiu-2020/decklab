@@ -1,3 +1,5 @@
+import type {fileTransfer as fileTransferModule} from '../file-transfer';
+import type {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
 import type {navigation as terminalNavigationModule, records as terminalRecordsModule,
   workspace as terminalWorkspaceModule} from '../terminal-navigation';
 import type {archives as archiveModule} from '../archives';
@@ -37,10 +39,10 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabDesktop?: typeof deckLabDesktop;
     DeckLabDevices: typeof deviceDirectoryModule;
     DeckLabDiagnostics: typeof deckLabDiagnostics;
-    DeckLabFileTransfer?: typeof deckLabFileTransfer;
+    DeckLabFileTransfer?: typeof fileTransferModule;
     DeckLabIdentityAssociation: typeof deckLabIdentityAssociation;
     DeckLabImageStore?: typeof deckLabImageStore;
-    DeckLabImageWorkspaces?: typeof deckLabImageWorkspaces;
+    DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
     DeckLabProbeSettings: typeof deckLabProbeSettings;
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: typeof deckLabSharing;

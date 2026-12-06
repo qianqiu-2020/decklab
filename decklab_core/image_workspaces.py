@@ -175,10 +175,12 @@ class ImageWorkspaces:
         artifact['directory_bytes'] = sum(item['size'] for item in files)
         return artifact
 
-    def import_digest(self, path, name=None):
+    def import_digest(self, path, name=None, *, archive_only=False):
         data = {'operation': 'controller-image-import', 'path': str(path)}
         if name:
             data['name'] = name
+        if archive_only:
+            data['archive_only'] = True
         return self.manager.tasks.store.request_digest(data)
 
     def find_import(self, request_id, digest):
@@ -296,9 +298,14 @@ class ImageWorkspaces:
         try:
             if actor != 'web':
                 raise TaskError('只有网页所有者可以访问控制机镜像目录', 403)
-            if not isinstance(payload, dict) or set(payload) - {'action','id','directory','name','size','path','text','replacement_id','table_id','table','revision','actor','client_id','request_id','lookup_only'}:
+            if not isinstance(payload, dict) or set(payload) - {
+                    'action', 'id', 'directory', 'name', 'size', 'path', 'text', 'replacement_id',
+                    'table_id', 'table', 'revision', 'actor', 'client_id', 'request_id', 'lookup_only',
+                    'archive_only'}:
                 raise TaskError('invalid image workspace request')
             action = payload.get('action', 'list')
+            if 'archive_only' in payload and action != 'import-status':
+                raise TaskError('archive_only applies to import-status')
             if not isinstance(payload.get('text', ''), str):
                 raise TaskError('无效的文本文件内容', 400)
             runtime = self.manager.tasks
@@ -358,7 +365,12 @@ class ImageWorkspaces:
                 path = Path(payload.get('path') or payload.get('directory') or '')
                 if not path.is_absolute():
                     raise TaskError('请输入控制机上的绝对路径', 400)
-                digest = self.import_digest(path, payload.get('name'))
+                archive_only = action == 'import-archive'
+                if action == 'import-status':
+                    archive_only = payload.get('archive_only', False)
+                    if type(archive_only) is not bool:
+                        raise TaskError('无效的镜像导入方式', 400)
+                digest = self.import_digest(path, payload.get('name'), archive_only=archive_only)
                 if request_id is not None:
                     previous = self.find_import(request_id, digest)
                     if previous:

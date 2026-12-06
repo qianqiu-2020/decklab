@@ -355,7 +355,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `quick_open_desktop` / `get_desktop_login_stage` | 走网页的自动连接流程，查询本客户端已打开的 Debian 首次设置会话当前处于哪个登录阶段 |
 | `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |
-| `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录，选择压缩包或已解压的镜像目录，以后台任务导入网页共用的镜像库 |
+| `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录并导入镜像。为内存启动准备原始压缩包时传 `archive_only=true`。按原请求编号查询导入任务 |
 | `list_image_workspace` | 读取已导入的目录或已准备的镜像中的文件、大小和当前目录版本 |
 | `read_image_workspace_text` | 按目录版本读取一个 UTF-8 文件，使用列表返回的相对路径 |
 | `edit_image_workspace` | 按目录版本保存文本、替换文件或创建副本。后台任务生成新的镜像编号 |

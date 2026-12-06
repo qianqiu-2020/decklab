@@ -12,6 +12,8 @@ const moduleEntries = new Map([
   ['device-agent.js', 'device-agent/index.ts'],
   ['device-card.js', 'device-directory/card.ts'],
   ['device-overview.js', 'device-directory/overview.ts'],
+  ['file-transfer.js', 'file-transfer/index.ts'],
+  ['image-workspaces.js', 'image-workspaces/index.ts'],
   ['flash-evidence.js', 'flashing/evidence/index.ts'],
   ['flashing.js', 'flashing/index.ts'],
   ['devices.js', 'device-directory/index.ts'],
@@ -26,10 +28,7 @@ const moduleEntries = new Map([
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
   ['board-control.js', ['board-control/model.js', 'board-control/view.js']],
-  ['file-transfer.js', ['file-transfer/view.js']],
   ['image-store.js', ['image-store/downloads.js']],
-  ['image-workspaces.js', ['image-workspaces/controller-sources.js', 'image-workspaces/document-view.js',
-    'image-workspaces/workspace-requests.js']],
   ['desktop.js', ['desktop/component.js']],
   ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js',
     'desktop-ui/connection.js', 'desktop-ui/settings-model.js', 'desktop-ui/observation.js',

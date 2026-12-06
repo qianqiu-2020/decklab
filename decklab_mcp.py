@@ -1414,25 +1414,31 @@ class Adapter:
         return self._submit_image_preparation('/api/image-workspace', artifact_id, request_id, 'image-workspace',
                                               token, exact_lookup=True, **fields)
 
-    def import_controller_image(self, path, request_id, token=None):
+    def import_controller_image(self, path, request_id, token=None, *, archive_only=False):
         request_id = validate_request_id(request_id)
         client = self.client(token)
         features = client.negotiate('image-prepare').get('features', {})
         if features.get('durable_controller_image_import') is not True:
             raise ClientError('The collector does not advertise durable controller image imports',
                               code='unsupported-contract')
+        if archive_only and features.get('controller_archive_import_mode') is not True:
+            raise ClientError('The collector does not advertise archive-only controller image imports',
+                              code='unsupported-contract')
         route = '/api/image-workspace'
         fields = {'path': path, 'request_id': request_id}
+        action = 'import-archive' if archive_only else 'import'
         with self.writing(client, identity='image-import:' + request_id):
             try:
-                reply = client.request(route, payload={'action': 'import', **fields})
+                reply = client.request(route, payload={'action': action, **fields})
                 return self._checked_image_task(reply, request_id, 'image-import')
             except ClientError as error:
                 if error.status is not None and error.status < 500 and error.status != 408:
                     raise
             try:
-                # This checks the original inputs in the collector's journal.
-                reply = client.request(route, payload={'action': 'import-status', **fields})
+                lookup = {'action': 'import-status', **fields}
+                if archive_only:
+                    lookup['archive_only'] = True
+                reply = client.request(route, payload=lookup)
                 return self._checked_image_task(reply, request_id, 'image-import')
             except ClientError as error:
                 raise SubmissionUnconfirmed(request_id, error) from error
@@ -2158,9 +2164,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return owner_call(ctx, adapter.controller_image_sources, directory=directory)
 
     @server.tool(annotations=staging, structured_output=True)
-    def import_controller_image(path: str, request_id: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. Import an extracted image directory or archive on the controller into its image library. Poll get_task using the original request ID and read the output artifact from the task. No board is written."""
-        return owner_call(ctx, adapter.import_controller_image, path=path, request_id=request_id)
+    def import_controller_image(path: str, request_id: str, ctx: Context,
+                                archive_only: bool = False) -> dict[str, Any]:
+        """Owner only. Import an extracted image directory or archive on the controller. Set archive_only to require the original package, as in the Web memory boot workflow. Poll get_task using the original request ID and use the task's output artifact. No board is written."""
+        return owner_call(ctx, adapter.import_controller_image, path=path, request_id=request_id,
+                          archive_only=archive_only)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_image_workspace(artifact_id: str, ctx: Context) -> dict[str, Any]:

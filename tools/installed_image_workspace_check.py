@@ -109,7 +109,11 @@ def check(url, owner_token, ca_pem, fixture):
     workspace = tool('list_image_workspace', artifact_id=artifact['id'])
     assert {row['name'] for row in workspace['files']} == {item.name for item in directory.iterdir()}
 
-    submitted = tool('import_controller_image', path=str(archive), request_id='installed-image-archive')
+    submitted = tool('import_controller_image', path=str(archive), request_id='installed-image-archive',
+                     archive_only=True)
+    status, original = request(SOURCE_ROUTE, {'action': 'import-status', 'path': str(archive),
+        'request_id': 'installed-image-archive', 'archive_only': True})
+    assert status == 200 and original['task']['id'] == submitted['task']['id']
     artifact = complete(submitted['task']['id'])
     assert artifact['sha256'] == sha256(archive.read_bytes()).hexdigest()
     print('PASS: installed HTTPS MCP and Web share owner authorization, directory imports, task IDs and archive checksums', flush=True)
