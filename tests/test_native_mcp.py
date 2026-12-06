@@ -600,6 +600,8 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(status, 200, web)
             self.assertEqual(records(limit=1), web)
             self.assertEqual([task['id'] for task in web['tasks']], [ram])
+            self.assertEqual([task['id'] for task in records(device='board-a', connection_id='original-uart')['tasks']], [ram])
+            self.assertEqual(records(device='board-a', connection_id='other-uart')['tasks'], [])
             self.assertEqual([task['id'] for task in records(target_id=target)['tasks']], [offline])
             self.assertEqual(records(target_id='c' * 24)['tasks'], [])
             scoped, grant = fixture.grants.issue('device', serial='FIXTURE-BOARD')
@@ -1452,6 +1454,15 @@ class InstalledGatewayTests(unittest.TestCase):
                     self.assertTrue(denied.get('isError'), denied)
                 serial = wait_for_task(uart_token, tool(uart_token, 'download_file', **args)['task']['id'])
                 self.assertEqual(serial['result']['channel'], 'serial')
+                history = {'category': 'file-transfer', 'connection_id': uart.connection_id}
+                status, web_history = api_request(f.url, '/api/tasks', f.token, query=history)
+                self.assertEqual(status, 200, web_history)
+                self.assertEqual([item['id'] for item in web_history['tasks']], [serial['id']])
+                self.assertEqual(tool(f.token, 'list_tasks', device=uart.key, category='file-transfer'), web_history)
+                self.assertEqual(tool(uart_token, 'list_tasks', device=uart.key, **history), web_history)
+                wrong_capture = rpc(uart_token, 'tools/call', name='list_tasks', arguments={
+                    'device': uart.key, **history, 'connection_id': a.connection_id})
+                self.assertTrue(wrong_capture.get('isError'), wrong_capture)
 
                 rejected = wait_for_task(board_token, tool(board_token, 'download_file', **scope, path='/tmp/unavailable',
                                                          channel='adb', request_id='fixture-channel-error')['task']['id'])
