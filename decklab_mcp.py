@@ -1263,8 +1263,45 @@ class Adapter:
         return self.flash_api(target, '/api/flash-selection', parameters, post=True, token=token)
 
     def boot_priority(self, target, task_id, expected, value, request_id, token=None):
-        return self.flash_api(target, '/api/flash-selection', dict(action='boot-priority',
-            id=task_id, expected=expected, value=value, request_id=request_id), post=True, token=token)
+        if not target.target_id or not target.target_generation:
+            raise ClientError('Use the storage inventory task and its exact USB target and generation')
+        request_id = validate_request_id(request_id)
+        parameters = dict(action='boot-priority', id=task_id, expected=expected, value=value, request_id=request_id)
+
+        def native_receipt(reply):
+            TaskReceipt.from_response(reply, request_id)
+            task = reply['task']
+            flash = task.get('flash')
+            change = flash.get('boot_priority_change') if isinstance(flash, dict) else None
+            if (not isinstance(change, dict) or task.get('kind') != 'flash'
+                    or flash.get('native_priority') != 'native-boot-priority-v1'
+                    or flash.get('operation') != 'boot-priority' or flash.get('source_inventory_task_id') != task_id
+                    or task.get('flash_targets') != [{'target_id': target.target_id,
+                                                      'generation': target.target_generation}]
+                    or any(change.get(key) != parameters[key] for key in ('request_id', 'expected', 'value'))):
+                raise ClientError('Receipt does not match the requested boot priority and USB attachment')
+            return {**reply, 'ok': True, 'change': change}
+
+        try:
+            reply = self.flash_api(target, '/api/flash-selection', parameters, post=True, token=token)
+        except ClientError as error:
+            if error.status is not None and error.status < 500 and error.status != 408:
+                raise
+        else:
+            change, task = (reply.get('change'), reply.get('task')) if isinstance(reply, dict) else (None, None)
+            # Legacy stations update the inventory task itself instead of creating a new one.
+            if (isinstance(change, dict) and isinstance(task, dict) and task.get('id') == task_id and
+                    all(change.get(key) == parameters[key] for key in ('request_id', 'expected', 'value'))):
+                return reply
+            try:
+                return native_receipt(reply)
+            except ClientError:
+                pass
+        try:
+            record = self.client(token).get('/api/task', request_id=request_id, target_id=target.target_id)
+            return native_receipt(record)
+        except ClientError as error:
+            raise SubmissionUnconfirmed(request_id, error) from error
 
     def flash_events(self, target, task_id, after=0, token=None):
         bounded(after, 0, 2 ** 63 - 1, 'after')

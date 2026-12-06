@@ -2,7 +2,7 @@ import type {FlashImageArtifact} from './image-inputs';
 import type {FlashWorkspaceFlow} from './workspace';
 
 /* Stage local images and observe control-machine downloads without issuing flash commands. */
-export const deckLabFlashImageTransfer = (function (browser: Window) {
+export const {createImageTransfer} = (function (browser: Window) {
   'use strict';
 
   interface Board {key?: string; serial?: string; target_id?: string}

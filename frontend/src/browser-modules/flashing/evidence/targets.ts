@@ -9,7 +9,7 @@ export interface FlashStorageView {
   fast: {system: boolean; locked: boolean; ready: boolean; manualSupported: boolean; manualOpen: boolean; readout: boolean};
 }
 
-export const deckLabFlashTargets = (function (browser: Window) {
+export const {mountTargets, mountStorageControls, createTargetDiscovery} = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;

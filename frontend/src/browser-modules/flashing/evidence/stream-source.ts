@@ -5,7 +5,7 @@ export interface FlashStreamSourceView {
   locked: boolean; chipKnown: boolean; diskSupported: boolean;
 }
 
-export const deckLabFlashStreamSource = (function (browser: Window) {
+export const {mountStreamSource} = (function (browser: Window) {
   'use strict';
 
   const {h, Fragment, render} = browser.preact;

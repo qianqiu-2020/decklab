@@ -1,7 +1,7 @@
 import type {FlashImageMode} from './image-inputs';
 
 /* Submit an ordinary flash preview and keep the original task when admission is uncertain. */
-export const deckLabFlashPreviewSubmission = (function (browser: Window) {
+export const {createPreviewSubmission, needsDevicePreparation} = (function (browser: Window) {
   'use strict';
 
   interface Target {key?: string; serial?: string; target_id?: string; target_generation?: string}

@@ -8,7 +8,7 @@ OWNER_TOOLS = frozenset({
     'inspect_flash_disks', 'prepare_stream_flash', 'confirm_prepared_stream_flash',
     'confirm_flash_recovery', 'skip_flash_verification', 'list_fastboot_sequences',
     'save_fastboot_sequence', 'delete_fastboot_sequence', 'run_fastboot_sequence',
-    'read_board_eeprom', 'save_board_eeprom',
+    'read_board_eeprom', 'save_board_eeprom', 'set_boot_priority',
 })
 
 
@@ -146,9 +146,9 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
     def set_boot_priority(target: FlashTarget, task_id: str, expected: Literal['-', 'SSD', 'UFS', 'MMC', 'USB'],
                           value: Literal['SSD', 'UFS', 'MMC', 'USB'], request_id: str, ctx: Context,
                           execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Change EEPROM second-stage boot priority under an awaiting-selection storage-read task, with readback. Requires user authorization of this value. expected is the read priority or '-' for RAM policy. Reuse request_id; an unknown write result must be investigated, never retried with a new ID."""
-        return call(ctx, adapter.boot_priority, target=target, task_id=task_id,
-                    expected=expected, value=value, request_id=request_id, execution_lease=execution_lease)
+        """Owner only. Change the EEPROM second-stage boot priority on the exact USB target. On a Go station use the completed disk inventory task ID and its result.target_generation. On a legacy station use the awaiting-selection storage task. Ask the user to authorize the value. expected is the read priority or '-' for RAM policy. Follow the returned task for readback; if the reply is lost, use the original request ID before any other write."""
+        return owner_call(ctx, adapter.boot_priority, target=target, task_id=task_id,
+                          expected=expected, value=value, request_id=request_id, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_flash_events(task_id: str, ctx: Context, after: int = 0, target: FlashTarget | None = None) -> dict[str, Any]:

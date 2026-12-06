@@ -65,38 +65,38 @@
 
   // src/browser-modules/web-update/view.ts
   function UpdateDialog({ offer, rollbackVersion, rollbackBusy, busy, hidePackage, hideWeb, installStatus, following, close, check, start, copy }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const { notes, web, webStatus, pkg } = offer;
     const command = pkg && !pkg.windows ? "sudo decklab-update " + pkg.version : "";
     const manualCommand = !!command && !pkg?.local;
     const instructions = !pkg ? "" : pkg.local ? "下载安装后，DeckLab 会自动重新启动。" : pkg.windows ? "在运行 DeckLab 的 Windows 控制机下载，从浏览器的下载列表打开安装包。" : "在控制机终端运行下方命令，校验安装包后会升级现有 Debian 包。";
     const notesProps = { id: "update-notes-body", className: "device-agent-markdown", "data-i18n-ignore": "" };
-    return h34(
-      Fragment32,
+    return h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "div",
         { className: "agent-share-head" },
-        h34("strong", { id: "update-title" }, "DeckLab 更新"),
-        h34("button", { id: "update-close", type: "button", onClick: close }, "关闭")
+        h35("strong", { id: "update-title" }, "DeckLab 更新"),
+        h35("button", { id: "update-close", type: "button", onClick: close }, "关闭")
       ),
-      h34("p", { id: "update-status", role: "status" }, offer.status),
-      h34(
+      h35("p", { id: "update-status", role: "status" }, offer.status),
+      h35(
         "section",
         { id: "update-notes", className: "update-notes", "aria-labelledby": "update-notes-title", hidden: !notes },
-        h34("h3", { id: "update-notes-title" }, "发布说明"),
-        notes && "html" in notes ? h34("div", { ...notesProps, dangerouslySetInnerHTML: { __html: notes.html } }) : h34("div", notesProps, notes?.text)
+        h35("h3", { id: "update-notes-title" }, "发布说明"),
+        notes && "html" in notes ? h35("div", { ...notesProps, dangerouslySetInnerHTML: { __html: notes.html } }) : h35("div", notesProps, notes?.text)
       ),
-      h34(
+      h35(
         "section",
         { id: "update-install", hidden: !pkg },
-        h34("p", null, "请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。"),
-        h34("p", { id: "update-instructions" }, instructions),
-        h34("p", { id: "update-command-row", hidden: !manualCommand }, h34("code", { id: "update-command", "data-i18n-ignore": "" }, command)),
-        h34(
+        h35("p", null, "请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。"),
+        h35("p", { id: "update-instructions" }, instructions),
+        h35("p", { id: "update-command-row", hidden: !manualCommand }, h35("code", { id: "update-command", "data-i18n-ignore": "" }, command)),
+        h35(
           "div",
           { className: "agent-share-actions" },
-          h34("button", {
+          h35("button", {
             id: "update-open-installer",
             className: "pri",
             type: "button",
@@ -104,23 +104,23 @@
             hidden: !pkg?.local || hidePackage,
             onClick: () => start("package")
           }, "立即更新"),
-          h34("button", { id: "update-copy", type: "button", hidden: !manualCommand, onClick: () => copy(command) }, "复制安装命令"),
-          h34("a", { id: "update-download", href: pkg?.url, rel: "noopener noreferrer" }, "下载安装包")
+          h35("button", { id: "update-copy", type: "button", hidden: !manualCommand, onClick: () => copy(command) }, "复制安装命令"),
+          h35("a", { id: "update-download", href: pkg?.url, rel: "noopener noreferrer" }, "下载安装包")
         )
       ),
-      h34(
+      h35(
         "section",
         { id: "update-web", className: "update-web", "aria-label": "网页组件更新", hidden: !web && !webStatus },
-        h34("div", { id: "update-web-summary" }, web && h34(
+        h35("div", { id: "update-web-summary" }, web && h35(
           "p",
           null,
-          h34("strong", null, "网页组件"),
+          h35("strong", null, "网页组件"),
           " ",
-          h34("span", { "data-i18n-ignore": "" }, "v" + web.version + " · " + window.DeckLabUI.formatBytes(web.size))
+          h35("span", { "data-i18n-ignore": "" }, "v" + web.version + " · " + window.DeckLabUI.formatBytes(web.size))
         )),
-        webStatus && h34("p", { id: "update-web-status" }, webStatus),
-        h34("p", { hidden: !web }, "网页更新期间，板卡任务继续运行。"),
-        h34("div", { className: "agent-share-actions", hidden: !web }, h34("button", {
+        webStatus && h35("p", { id: "update-web-status" }, webStatus),
+        h35("p", { hidden: !web }, "网页更新期间，板卡任务继续运行。"),
+        h35("div", { className: "agent-share-actions", hidden: !web }, h35("button", {
           id: "update-open-web",
           className: pkg ? void 0 : "pri",
           type: "button",
@@ -129,18 +129,18 @@
           onClick: () => start("web")
         }, "仅更新网页"))
       ),
-      h34(
+      h35(
         "section",
         { id: "update-rollback", className: "update-web", "aria-label": "网页回滚", hidden: !rollbackVersion },
-        h34(
+        h35(
           "p",
           { id: "update-rollback-target" },
           "恢复到网页版本",
           " ",
-          h34("strong", { "data-i18n-ignore": "" }, rollbackVersion && "v" + rollbackVersion)
+          h35("strong", { "data-i18n-ignore": "" }, rollbackVersion && "v" + rollbackVersion)
         ),
-        h34("p", { id: "update-rollback-continuity" }, "回滚网页期间，板卡任务继续运行。"),
-        h34("div", { className: "agent-share-actions" }, h34("button", {
+        h35("p", { id: "update-rollback-continuity" }, "回滚网页期间，板卡任务继续运行。"),
+        h35("div", { className: "agent-share-actions" }, h35("button", {
           id: "update-rollback-web",
           type: "button",
           disabled: rollbackBusy,
@@ -148,8 +148,8 @@
           onClick: () => start("web-rollback")
         }, "回滚网页"))
       ),
-      h34("p", { id: "update-install-status", role: "status", hidden: !installStatus }, installStatus),
-      h34("div", { className: "agent-share-actions" }, h34(
+      h35("p", { id: "update-install-status", role: "status", hidden: !installStatus }, installStatus),
+      h35("div", { className: "agent-share-actions" }, h35(
         "button",
         { id: "update-check", type: "button", disabled: busy && !following, onClick: check },
         following ? "检查进度" : "检查更新"
@@ -157,18 +157,18 @@
     );
   }
   function RefreshNotice({ label: label2, version, reload }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
-    return h34(
-      Fragment32,
+    const { h: h35, Fragment: Fragment33 } = window.preact;
+    return h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "span",
         { role: "status" },
-        h34("span", { id: "web-refresh-label" }, label2),
+        h35("span", { id: "web-refresh-label" }, label2),
         " ",
-        h34("span", { id: "web-refresh-version", "data-i18n-ignore": "" }, version)
+        h35("span", { id: "web-refresh-version", "data-i18n-ignore": "" }, version)
       ),
-      h34("button", { id: "web-refresh-page", type: "button", onClick: reload }, "刷新页面")
+      h35("button", { id: "web-refresh-page", type: "button", onClick: reload }, "刷新页面")
     );
   }
 
@@ -670,7 +670,7 @@
 
   // src/browser-modules/sharing/agent-controller.ts
   function createAgentGrantDialog(dialog, access, selected) {
-    const { h: h34, render: render26 } = window.preact;
+    const { h: h35, render: render26 } = window.preact;
     let view = null;
     dialog.textContent = "";
     function configText(current, endpoint2) {
@@ -700,7 +700,7 @@
       if (view !== current) return;
       const { endpoint: endpoint2, error } = connection(access(), current);
       const { scope: scope2, mode, address, notice, grants, listError, revoking, creating, issued } = current;
-      render26(h34(AgentSharing, {
+      render26(h35(AgentSharing, {
         current: { scope: scope2, mode, address, notice, grants, listError, revoking, creating, issued: !!issued },
         endpoint: endpoint2,
         error,
@@ -900,7 +900,7 @@
     return slot2;
   }
   function createPageSharing(access, accessLoaded, selected, openAgent) {
-    const { h: h34, render: render26, Fragment: Fragment32 } = window.preact;
+    const { h: h35, render: render26, Fragment: Fragment33 } = window.preact;
     const { document: document3 } = window;
     const siteStatus = document3.getElementById("share-status");
     const deviceStatus = document3.getElementById("device-share-status");
@@ -923,7 +923,7 @@
       }
     }
     function ShareLinkStatus({ text, url }) {
-      return h34(Fragment32, null, text, url && h34("input", {
+      return h35(Fragment33, null, text, url && h35("input", {
         key: url,
         id: "share-link-copy",
         type: "url",
@@ -937,22 +937,22 @@
       }));
     }
     function shareButton(id, icon5, label2, title, hidden, disabled, onClick) {
-      return h34(
+      return h35(
         "button",
         { id, type: "button", title, hidden, disabled, onClick },
-        h34("svg", { class: "icon", "aria-hidden": "true" }, h34("use", { href: "/static/icons.svg#i-" + icon5 })),
+        h35("svg", { class: "icon", "aria-hidden": "true" }, h35("use", { href: "/static/icons.svg#i-" + icon5 })),
         label2
       );
     }
     function paintPageShare() {
-      render26(h34(ShareLinkStatus, feedback.site), siteStatus);
-      render26(h34(ShareLinkStatus, feedback.device), deviceStatus);
+      render26(h35(ShareLinkStatus, feedback.site), siteStatus);
+      render26(h35(ShareLinkStatus, feedback.device), deviceStatus);
       const page = canPageShare(), busy = !!pendingPage;
       const agent = !!access().agent_share_enabled;
       const noAgent = "当前访问凭证无权生成 Agent 授权";
       render26(
-        h34(
-          Fragment32,
+        h35(
+          Fragment33,
           null,
           shareButton(
             "b-share",
@@ -1090,6 +1090,139 @@
     };
   }
 
+  // src/browser-modules/device-agent/composer.ts
+  var { h: h3, Fragment: Fragment2, Component, createRef } = window.preact;
+  function defaultPermissions({ target, desktop: desktop2, commands }) {
+    return { serial: Boolean(target), commands, desktop: desktop2 ? "interact" : "none", cases: commands };
+  }
+  var Composer = class extends Component {
+    constructor() {
+      super(...arguments);
+      this.state = {
+        text: "",
+        access: this.props.access,
+        permissions: defaultPermissions(this.props.access)
+      };
+      this.field = createRef();
+      this.details = createRef();
+    }
+    static getDerivedStateFromProps({ access }, state) {
+      const previous = state.access;
+      return access.version !== previous.version || access.target !== previous.target || access.desktop !== previous.desktop || access.commands !== previous.commands ? { access, permissions: defaultPermissions(access) } : null;
+    }
+    clear() {
+      this.setState({ text: "" });
+    }
+    focus() {
+      if (!this.props.disabled) this.field.current?.focus();
+    }
+    submit() {
+      const message4 = this.state.text.trim();
+      if (!message4 || this.props.unavailable || !this.props.send(message4, this.state.access, this.state.permissions)) return;
+      this.clear();
+      if (this.details.current) this.details.current.open = false;
+    }
+    setPermission(change) {
+      this.setState(({ permissions }) => ({ permissions: { ...permissions, ...change } }));
+    }
+    render({ access, unavailable, disabled, note }, { text, permissions }) {
+      const cannotSend = unavailable || !text.trim();
+      return h3(
+        Fragment2,
+        null,
+        h3("label", { className: "sr-only", htmlFor: "device-agent-message" }, "给设备助手发消息"),
+        h3("textarea", {
+          id: "device-agent-message",
+          maxLength: 2e3,
+          rows: 2,
+          required: true,
+          ref: this.field,
+          placeholder: "询问设备状态或描述要排查的问题",
+          value: text,
+          disabled,
+          onInput: (event) => this.setState({ text: event.currentTarget.value }),
+          onKeyDown: (event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !cannotSend) {
+              event.preventDefault();
+              this.props.submitForm();
+            }
+          }
+        }),
+        h3(
+          "details",
+          { id: "device-agent-permissions", className: "device-agent-permissions", ref: this.details },
+          h3("summary", null, "本轮权限"),
+          h3(
+            "label",
+            { className: "device-agent-share", title: "命令输出会发送给模型" },
+            h3("input", {
+              id: "device-agent-commands",
+              type: "checkbox",
+              checked: permissions.commands,
+              disabled: !access.commands,
+              onChange: (event) => this.setPermission({ commands: event.currentTarget.checked })
+            }),
+            "允许本轮在当前板卡运行命令"
+          ),
+          h3(
+            "p",
+            { id: "device-agent-command-upgrade", className: "log-note", hidden: !access.desktop || access.commands },
+            "执行服务升级后可用板端命令"
+          ),
+          h3(
+            "label",
+            { className: "device-agent-share" },
+            h3("input", {
+              id: "device-agent-serial",
+              type: "checkbox",
+              checked: permissions.serial,
+              disabled: !access.target,
+              onChange: (event) => this.setPermission({ serial: event.currentTarget.checked })
+            }),
+            "允许本轮将所选设备的串口片段发给模型"
+          ),
+          h3(
+            "label",
+            { className: "device-agent-desktop", htmlFor: "device-agent-desktop" },
+            "图形操作",
+            h3(
+              "select",
+              {
+                id: "device-agent-desktop",
+                value: permissions.desktop,
+                disabled: !access.desktop,
+                onChange: (event) => {
+                  this.setPermission({ desktop: event.currentTarget.value });
+                }
+              },
+              h3("option", { value: "none" }, "不使用桌面"),
+              h3("option", { value: "observe" }, "允许向模型共享截图"),
+              h3("option", { value: "interact" }, "允许截图、点击和按键")
+            )
+          ),
+          h3(
+            "label",
+            { className: "device-agent-share" },
+            h3("input", {
+              id: "device-agent-cases",
+              type: "checkbox",
+              checked: permissions.cases,
+              disabled: !access.desktop,
+              onChange: (event) => this.setPermission({ cases: event.currentTarget.checked })
+            }),
+            "允许启动用例库中的图形用例"
+          )
+        ),
+        h3(
+          "div",
+          { className: "device-agent-controls" },
+          h3("span", { id: "device-agent-status", role: "status" }, note),
+          h3("button", { id: "device-agent-send", className: "pri", type: "submit", disabled: cannotSend }, "发送")
+        )
+      );
+    }
+  };
+
   // src/browser-modules/device-agent/turn-trace.ts
   var turn_trace_exports = {};
   __export(turn_trace_exports, {
@@ -1172,18 +1305,18 @@
     return event.replay_frame || event.frame?.id || event.frame_id || "";
   }
   function TraceRows({ steps, turn, action }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
-    return h34(Fragment32, null, steps.map((event, index) => {
+    const { h: h35, Fragment: Fragment33 } = window.preact;
+    return h35(Fragment33, null, steps.map((event, index) => {
       const facts = stepFacts(event);
       const button = action(event);
-      return h34(
+      return h35(
         "li",
         { key: index },
-        h34("strong", null, toolLabel(event.tool)),
-        h34("span", { className: "log-note" }, stepOutcome(event, turn)),
-        event.decision && h34("p", { "data-i18n-ignore": "" }, event.decision),
-        facts && h34("small", { "data-i18n-ignore": "", className: event.error ? "device-agent-warning" : "" }, facts),
-        button && h34("button", {
+        h35("strong", null, toolLabel(event.tool)),
+        h35("span", { className: "log-note" }, stepOutcome(event, turn)),
+        event.decision && h35("p", { "data-i18n-ignore": "" }, event.decision),
+        facts && h35("small", { "data-i18n-ignore": "", className: event.error ? "device-agent-warning" : "" }, facts),
+        button && h35("button", {
           type: "button",
           className: "device-agent-replay-link",
           "aria-label": button.description,
@@ -1195,8 +1328,8 @@
 
   // src/browser-modules/device-agent/replay.ts
   function createReplay(replay, fetch6, preact) {
-    const { h: h34, render: render26, Fragment: Fragment32, createRef: createRef4 } = preact;
-    const replayCanvas = createRef4();
+    const { h: h35, render: render26, Fragment: Fragment33, createRef: createRef5 } = preact;
+    const replayCanvas = createRef5();
     let playback = null;
     function openReplay(chat, turn, steps, frames, selectedEvent = null, caseRun = null) {
       const { stepFrame: stepFrame2 } = turn_trace_exports;
@@ -1244,19 +1377,19 @@
       const title = requested && toolLabel(requested.tool);
       const event = displayed?.event;
       const position = (frame) => frame + 1 + " / " + count;
-      render26(h34(
-        Fragment32,
+      render26(h35(
+        Fragment33,
         null,
-        h34(
+        h35(
           "div",
           { className: "agent-share-head" },
-          h34("strong", { id: "device-agent-replay-title" }, "图形执行回放"),
-          h34("form", { method: "dialog" }, h34("button", { type: "submit" }, "关闭"))
+          h35("strong", { id: "device-agent-replay-title" }, "图形执行回放"),
+          h35("form", { method: "dialog" }, h35("button", { type: "submit" }, "关闭"))
         ),
-        h34(
+        h35(
           "div",
           { className: "device-agent-replay-screen" },
-          h34("canvas", {
+          h35("canvas", {
             id: "device-agent-replay-image",
             role: "img",
             hidden: !picture,
@@ -1265,36 +1398,36 @@
             height: picture?.height || 0,
             "aria-label": picture?.label
           }),
-          h34("span", {
+          h35("span", {
             id: "device-agent-replay-placeholder",
             className: "log-note",
             role: "status",
             hidden: !state?.placeholder
           }, state?.placeholder || "")
         ),
-        h34(
+        h35(
           "div",
           { className: "device-agent-replay-controls" },
-          h34("button", {
+          h35("button", {
             id: "device-agent-replay-previous",
             type: "button",
             disabled: index === 0,
             onClick: () => scrubReplay(index - 1)
           }, "上一帧"),
-          h34("button", {
+          h35("button", {
             id: "device-agent-replay-play",
             type: "button",
             className: "pri",
             disabled: count < 2,
             onClick: togglePlayback
           }, state?.playing ? "暂停" : "播放"),
-          h34("button", {
+          h35("button", {
             id: "device-agent-replay-next",
             type: "button",
             disabled: index >= count - 1,
             onClick: () => scrubReplay(index + 1)
           }, "下一帧"),
-          h34("input", {
+          h35("input", {
             id: "device-agent-replay-seek",
             type: "range",
             min: 0,
@@ -1305,20 +1438,20 @@
             "aria-valuetext": title && position(index) + " · " + title,
             onInput: (input) => scrubReplay(Number(input.currentTarget.value))
           }),
-          h34("span", { id: "device-agent-replay-position", "data-i18n-ignore": "" }, displayed ? position(displayed.index) : "")
+          h35("span", { id: "device-agent-replay-position", "data-i18n-ignore": "" }, displayed ? position(displayed.index) : "")
         ),
-        h34(
+        h35(
           "section",
           { className: "device-agent-replay-caption", "aria-live": "polite" },
-          h34("strong", { id: "device-agent-replay-step" }, state && event ? toolLabel(event.tool) + " · " + stepOutcome(event, state.turn) : ""),
-          h34("p", { id: "device-agent-replay-decision", "data-i18n-ignore": "" }, event?.decision || ""),
-          h34(
+          h35("strong", { id: "device-agent-replay-step" }, state && event ? toolLabel(event.tool) + " · " + stepOutcome(event, state.turn) : ""),
+          h35("p", { id: "device-agent-replay-decision", "data-i18n-ignore": "" }, event?.decision || ""),
+          h35(
             "p",
             { id: "device-agent-replay-facts", className: "log-note", "data-i18n-ignore": "" },
             event ? stepFacts(event) : ""
           )
         ),
-        h34(
+        h35(
           "details",
           {
             id: "device-agent-replay-events",
@@ -1332,11 +1465,11 @@
               }
             }
           },
-          h34("summary", { id: "device-agent-replay-event-count" }, displayed ? "此帧 " + displayed.group.events.length + " 个步骤" : ""),
-          h34(
+          h35("summary", { id: "device-agent-replay-event-count" }, displayed ? "此帧 " + displayed.group.events.length + " 个步骤" : ""),
+          h35(
             "ol",
             { id: "device-agent-replay-event-list" },
-            state && displayed && h34(TraceRows, {
+            state && displayed && h35(TraceRows, {
               steps: displayed.group.events,
               turn: state.turn,
               action: (step) => framesAvailableForMarker(step, state.frames) ? {
@@ -1493,7 +1626,7 @@
 
   // src/browser-modules/device-agent/model-settings.ts
   function Settings({ action, configured, available, preparing, status: status2, url, editUrl, save, check, retry }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const busy = action !== null;
     function submit2(event) {
       event.preventDefault();
@@ -1504,15 +1637,15 @@
       key.value = "";
       save(url2.value.trim(), secret);
     }
-    return h34(
-      Fragment32,
+    return h35(
+      Fragment33,
       null,
-      h34("summary", null, "模型设置"),
-      h34(
+      h35("summary", null, "模型设置"),
+      h35(
         "form",
         { id: "device-agent-config-form", onSubmit: submit2 },
-        h34("label", { htmlFor: "device-agent-url" }, "模型 API 地址"),
-        h34("input", {
+        h35("label", { htmlFor: "device-agent-url" }, "模型 API 地址"),
+        h35("input", {
           id: "device-agent-url",
           name: "url",
           type: "url",
@@ -1523,8 +1656,8 @@
           required: true,
           disabled: action === "config"
         }),
-        h34("label", { htmlFor: "device-agent-key" }, "API Key"),
-        h34("input", {
+        h35("label", { htmlFor: "device-agent-key" }, "API Key"),
+        h35("input", {
           id: "device-agent-key",
           name: "key",
           type: "password",
@@ -1534,25 +1667,25 @@
           disabled: action === "config",
           placeholder: configured ? "已保存，留空沿用" : ""
         }),
-        h34("p", { id: "device-agent-runtime", className: "log-note", role: "status" }, status2),
-        h34(
+        h35("p", { id: "device-agent-runtime", className: "log-note", role: "status" }, status2),
+        h35(
           "div",
           { className: "device-agent-controls" },
-          h34("button", {
+          h35("button", {
             id: "device-agent-runtime-retry",
             type: "button",
             disabled: busy,
             hidden: !configured || available || preparing,
             onClick: retry
           }, "重新准备环境"),
-          h34("button", { id: "device-agent-check", type: "button", disabled: busy || !available, onClick: check }, "检查图形模型"),
-          h34("button", { id: "device-agent-save", type: "submit", className: "pri", disabled: busy }, "保存")
+          h35("button", { id: "device-agent-check", type: "button", disabled: busy || !available, onClick: check }, "检查图形模型"),
+          h35("button", { id: "device-agent-save", type: "submit", className: "pri", disabled: busy }, "保存")
         )
       )
     );
   }
   function createDeviceAgentModelSettings(options) {
-    const { h: h34, render: render26 } = window.preact;
+    const { h: h35, render: render26 } = window.preact;
     const route2 = "/api/device-agent";
     const runtimeLabels = {
       ready: "Hermes 容器已就绪",
@@ -1568,7 +1701,7 @@
     let action = null, generation2 = 0, preparing;
     const message4 = (error) => error instanceof Error ? error.message : String(error);
     function paint() {
-      render26(h34(Settings, {
+      render26(h35(Settings, {
         action,
         available: runtime.available === true,
         configured: runtime.configured === true,
@@ -1681,10 +1814,10 @@
     const global8 = browser6;
     const { fetch: fetch6 } = global8.DeckLabUI;
     const $7 = global8.DeckLabUI.byId;
-    const { h: h34, render: render26, Fragment: Fragment32, Component: Component3, createRef: createRef4 } = global8.preact;
+    const { h: h35, render: render26, Fragment: Fragment33, Component: Component4, createRef: createRef5 } = global8.preact;
     const pane = $7("device-agent"), entry = agentEntry();
     let form, settings, history, log;
-    const composer = createRef4();
+    const composer = createRef5();
     const replay = $7("device-agent-replay");
     const states4 = { running: "运行中", failed: "失败", interrupted: "结果待核对" };
     const sources = { web: "设备助手对话", diagnostics: "外部诊断", visual: "图形用例执行" };
@@ -1830,22 +1963,22 @@
     }
     function AgentShell({ heading, target, readOnly }) {
       const allowed = panelAccess === "allowed", directory = panelMode === "directory";
-      return h34(
-        Fragment32,
+      return h35(
+        Fragment33,
         null,
-        h34(
+        h35(
           "header",
           null,
-          h34(
+          h35(
             "div",
             null,
-            h34("h2", { id: "device-agent-title" }, heading),
-            h34("p", { id: "device-agent-target", className: "log-note", hidden: !allowed }, target)
+            h35("h2", { id: "device-agent-title" }, heading),
+            h35("p", { id: "device-agent-target", className: "log-note", hidden: !allowed }, target)
           ),
-          h34(
+          h35(
             "nav",
             { "aria-label": "设备助手会话" },
-            h34("button", {
+            h35("button", {
               id: "device-agent-history-toggle",
               type: "button",
               hidden: !allowed,
@@ -1853,22 +1986,22 @@
               "aria-expanded": allowed && directory,
               onClick: () => showHistory(!directory)
             }, "会话"),
-            h34("button", { id: "device-agent-new", type: "button", hidden: !allowed, onClick: () => selectChat("") }, "新建"),
-            h34("button", {
+            h35("button", { id: "device-agent-new", type: "button", hidden: !allowed, onClick: () => selectChat("") }, "新建"),
+            h35("button", {
               id: "device-agent-close",
               className: "icon-button",
               type: "button",
               "aria-label": "关闭设备助手",
               onClick: () => open(false)
-            }, h34(
+            }, h35(
               "svg",
               { className: "icon", "aria-hidden": "true" },
-              h34("use", { href: "/static/icons.svg#i-close" })
+              h35("use", { href: "/static/icons.svg#i-close" })
             ))
           )
         ),
-        h34("details", { id: "device-agent-config", className: "device-agent-config", hidden: !allowed }),
-        h34(
+        h35("details", { id: "device-agent-config", className: "device-agent-config", hidden: !allowed }),
+        h35(
           "section",
           {
             id: "device-agent-restricted",
@@ -1876,22 +2009,22 @@
             "aria-label": "设备助手访问权限",
             hidden: allowed
           },
-          h34("p", { id: "device-agent-access-message", className: "device-agent-empty", role: "status" }, accessNotice),
-          h34("button", {
+          h35("p", { id: "device-agent-access-message", className: "device-agent-empty", role: "status" }, accessNotice),
+          h35("button", {
             id: "device-agent-retry",
             type: "button",
             hidden: panelAccess === "checking",
             onClick: () => model.load(true)
           }, "重新检查")
         ),
-        h34("section", {
+        h35("section", {
           id: "device-agent-history",
           className: "device-agent-history",
           "aria-label": "所有会话",
           hidden: !allowed || !directory
         }),
-        h34("section", { id: "device-agent-log", className: "device-agent-log", "aria-label": "聊天记录", hidden: !allowed || directory }),
-        h34("form", {
+        h35("section", { id: "device-agent-log", className: "device-agent-log", "aria-label": "聊天记录", hidden: !allowed || directory }),
+        h35("form", {
           id: "device-agent-form",
           hidden: !allowed || directory || readOnly,
           onSubmit: (event) => {
@@ -1905,8 +2038,8 @@
       const { board, chat, readonly } = composerContext();
       const name = chat?.target || liveVisual?.target || board && (board.label || board.hostname || board.key) || "设备概览";
       const heading = panelAccess !== "allowed" ? executors.web : panelMode === "directory" ? "会话" : executors[chat?.source || (liveVisual ? "visual" : "web")] || executors.web;
-      render26(h34(AgentShell, { heading, target: readonly ? name + " · 只读" : name, readOnly: readonly }), pane);
-      render26(h34(
+      render26(h35(AgentShell, { heading, target: readonly ? name + " · 只读" : name, readOnly: readonly }), pane);
+      render26(h35(
         "button",
         {
           id: "b-device-agent",
@@ -1916,144 +2049,22 @@
           "aria-expanded": panelOpen,
           onClick: () => open(!panelOpen)
         },
-        h34("svg", { className: "icon", "aria-hidden": "true" }, h34("use", { href: "/static/icons.svg#i-robot" })),
+        h35("svg", { className: "icon", "aria-hidden": "true" }, h35("use", { href: "/static/icons.svg#i-robot" })),
         "设备助手"
       ), entry);
     }
     function refreshComposer() {
       const { access, unavailable, disabled, note } = composerContext();
       paintShell();
-      render26(panelAccess === "allowed" ? h34(Composer, { ref: composer, access, unavailable, disabled, note }) : null, form);
-    }
-    function defaultPermissions({ target, desktop: desktop2, commands }) {
-      return { serial: Boolean(target), commands, desktop: desktop2 ? "interact" : "none", cases: commands };
-    }
-    class Composer extends Component3 {
-      constructor() {
-        super(...arguments);
-        this.state = {
-          text: "",
-          access: this.props.access,
-          permissions: defaultPermissions(this.props.access)
-        };
-        this.field = createRef4();
-        this.details = createRef4();
-      }
-      static getDerivedStateFromProps({ access }, state) {
-        const previous2 = state.access;
-        return access.version !== previous2.version || access.target !== previous2.target || access.desktop !== previous2.desktop || access.commands !== previous2.commands ? { access, permissions: defaultPermissions(access) } : null;
-      }
-      clear() {
-        this.setState({ text: "" });
-      }
-      focus() {
-        if (!this.props.disabled) this.field.current?.focus();
-      }
-      submit() {
-        const message4 = this.state.text.trim();
-        if (!message4 || this.props.unavailable || !submitTurn(message4, this.state.access, this.state.permissions)) return;
-        this.clear();
-        if (this.details.current) this.details.current.open = false;
-      }
-      setPermission(change) {
-        this.setState(({ permissions }) => ({ permissions: { ...permissions, ...change } }));
-      }
-      render({ access, unavailable, disabled, note }, { text, permissions }) {
-        const cannotSend = unavailable || !text.trim();
-        return h34(
-          Fragment32,
-          null,
-          h34("label", { className: "sr-only", htmlFor: "device-agent-message" }, "给设备助手发消息"),
-          h34("textarea", {
-            id: "device-agent-message",
-            maxLength: 2e3,
-            rows: 2,
-            required: true,
-            ref: this.field,
-            placeholder: "询问设备状态或描述要排查的问题",
-            value: text,
-            disabled,
-            onInput: (event) => this.setState({ text: event.currentTarget.value }),
-            onKeyDown: (event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !cannotSend) {
-                event.preventDefault();
-                form.requestSubmit();
-              }
-            }
-          }),
-          h34(
-            "details",
-            { id: "device-agent-permissions", className: "device-agent-permissions", ref: this.details },
-            h34("summary", null, "本轮权限"),
-            h34(
-              "label",
-              { className: "device-agent-share", title: "命令输出会发送给模型" },
-              h34("input", {
-                id: "device-agent-commands",
-                type: "checkbox",
-                checked: permissions.commands,
-                disabled: !access.commands,
-                onChange: (event) => this.setPermission({ commands: event.currentTarget.checked })
-              }),
-              "允许本轮在当前板卡运行命令"
-            ),
-            h34(
-              "p",
-              { id: "device-agent-command-upgrade", className: "log-note", hidden: !access.desktop || access.commands },
-              "执行服务升级后可用板端命令"
-            ),
-            h34(
-              "label",
-              { className: "device-agent-share" },
-              h34("input", {
-                id: "device-agent-serial",
-                type: "checkbox",
-                checked: permissions.serial,
-                disabled: !access.target,
-                onChange: (event) => this.setPermission({ serial: event.currentTarget.checked })
-              }),
-              "允许本轮将所选设备的串口片段发给模型"
-            ),
-            h34(
-              "label",
-              { className: "device-agent-desktop", htmlFor: "device-agent-desktop" },
-              "图形操作",
-              h34(
-                "select",
-                {
-                  id: "device-agent-desktop",
-                  value: permissions.desktop,
-                  disabled: !access.desktop,
-                  onChange: (event) => {
-                    this.setPermission({ desktop: event.currentTarget.value });
-                  }
-                },
-                h34("option", { value: "none" }, "不使用桌面"),
-                h34("option", { value: "observe" }, "允许向模型共享截图"),
-                h34("option", { value: "interact" }, "允许截图、点击和按键")
-              )
-            ),
-            h34(
-              "label",
-              { className: "device-agent-share" },
-              h34("input", {
-                id: "device-agent-cases",
-                type: "checkbox",
-                checked: permissions.cases,
-                disabled: !access.desktop,
-                onChange: (event) => this.setPermission({ cases: event.currentTarget.checked })
-              }),
-              "允许启动用例库中的图形用例"
-            )
-          ),
-          h34(
-            "div",
-            { className: "device-agent-controls" },
-            h34("span", { id: "device-agent-status", role: "status" }, note),
-            h34("button", { id: "device-agent-send", className: "pri", type: "submit", disabled: cannotSend }, "发送")
-          )
-        );
-      }
+      render26(panelAccess === "allowed" ? h35(Composer, {
+        ref: composer,
+        access,
+        unavailable,
+        disabled,
+        note,
+        send: submitTurn,
+        submitForm: () => form.requestSubmit()
+      }) : null, form);
     }
     function TurnTrace({ turn }) {
       const { stepFrame: stepFrame2, toolLabel: toolLabel2, TraceRows: TraceRows2 } = turn_trace_exports;
@@ -2063,23 +2074,23 @@
       const frames = new Map(Object.entries(turn.recorded_frames || {}));
       for (const event of steps.values()) if (event.replay_frame && event.frame) frames.set(event.replay_frame, event.frame);
       const events = [...steps.values()];
-      return h34(
+      return h35(
         "details",
         {
           className: "device-agent-trace",
           open: expanded.get(turn.id) ?? turn.state === "running",
           onToggle: (event) => expanded.set(turn.id, event.currentTarget.open)
         },
-        h34("summary", null, steps.size + " 个执行步骤"),
-        h34(
+        h35("summary", null, steps.size + " 个执行步骤"),
+        h35(
           "div",
           { className: "device-agent-trace-block" },
-          events.some((event) => frames.has(stepFrame2(event))) && h34("button", {
+          events.some((event) => frames.has(stepFrame2(event))) && h35("button", {
             type: "button",
             className: "device-agent-replay-link",
             onClick: () => openReplay(active2, turn, steps, frames)
           }, "查看回放"),
-          h34("ol", null, h34(TraceRows2, { steps: events, turn, action: (event) => frames.has(stepFrame2(event)) ? {
+          h35("ol", null, h35(TraceRows2, { steps: events, turn, action: (event) => frames.has(stepFrame2(event)) ? {
             label: "看此步画面",
             description: "看此步画面 · " + toolLabel2(event.tool),
             open: () => openReplay(active2, turn, steps, frames, event)
@@ -2089,23 +2100,23 @@
     }
     function TurnAnswer({ text }) {
       const attrs = { className: "device-agent-markdown", "data-i18n-ignore": "" };
-      return markdown ? h34("div", { ...attrs, dangerouslySetInnerHTML: { __html: markdown.render(text) } }) : h34("div", attrs, text);
+      return markdown ? h35("div", { ...attrs, dangerouslySetInnerHTML: { __html: markdown.render(text) } }) : h35("div", attrs, text);
     }
     function TurnCard({ turn, source }) {
       const executor = turn.events?.some((event) => event.tool === "gnome_login") ? "DeckLab 登录检查" : executors[source] || executors.web;
-      return h34(
+      return h35(
         "div",
         { className: "device-agent-turn" },
-        h34("article", { className: "device-agent-user" }, h34("p", { "data-i18n-ignore": "" }, turn.message)),
-        h34(
+        h35("article", { className: "device-agent-user" }, h35("p", { "data-i18n-ignore": "" }, turn.message)),
+        h35(
           "article",
           { className: "device-agent-answer" },
-          h34("header", null, h34("strong", null, executor), h34("time", null, timestamp(turn.completed || turn.started))),
-          h34(TurnTrace, { turn }),
-          turn.answer ? h34(TurnAnswer, { text: turn.answer }) : null,
-          turn.state === "running" ? h34("p", { className: "log-note" }, turn.answer ? "正在生成…" : "正在处理…") : states4[turn.state] && !turn.answer && h34("p", { className: "device-agent-warning" }, states4[turn.state]),
-          turn.verdict && h34("p", null, { PASS: "用例通过", FAIL: "用例失败", INCONCLUSIVE: "结果未确认" }[turn.verdict]),
-          turn.desktop_cleanup_confirmed === false && h34("p", { className: "device-agent-warning" }, "请在设备页核对桌面会话是否已关闭。")
+          h35("header", null, h35("strong", null, executor), h35("time", null, timestamp(turn.completed || turn.started))),
+          h35(TurnTrace, { turn }),
+          turn.answer ? h35(TurnAnswer, { text: turn.answer }) : null,
+          turn.state === "running" ? h35("p", { className: "log-note" }, turn.answer ? "正在生成…" : "正在处理…") : states4[turn.state] && !turn.answer && h35("p", { className: "device-agent-warning" }, states4[turn.state]),
+          turn.verdict && h35("p", null, { PASS: "用例通过", FAIL: "用例失败", INCONCLUSIVE: "结果未确认" }[turn.verdict]),
+          turn.desktop_cleanup_confirmed === false && h35("p", { className: "device-agent-warning" }, "请在设备页核对桌面会话是否已关闭。")
         )
       );
     }
@@ -2119,20 +2130,20 @@
       return turns;
     }
     function ChatTimeline({ turns, source, cursor, notice, warnings }) {
-      return h34(Fragment32, null, notice ? h34("p", { className: notice.warning ? "device-agent-warning" : "device-agent-empty" }, notice.text) : [
-        cursor ? h34("button", {
+      return h35(Fragment33, null, notice ? h35("p", { className: notice.warning ? "device-agent-warning" : "device-agent-empty" }, notice.text) : [
+        cursor ? h35("button", {
           key: "before:" + cursor,
           type: "button",
           className: "device-agent-earlier",
           disabled: !!earlierRead,
           onClick: loadEarlier
         }, earlierError || "更早的消息") : null,
-        turns.length === 0 && h34("p", { className: "device-agent-empty" }, "开始一段新会话，或从「会话」继续。"),
-        ...turns.map((turn) => h34(TurnCard, { key: turn.id, turn, source }))
-      ], warnings.map((warning, index) => h34("p", { key: index, className: "device-agent-warning" }, warning)));
+        turns.length === 0 && h35("p", { className: "device-agent-empty" }, "开始一段新会话，或从「会话」继续。"),
+        ...turns.map((turn) => h35(TurnCard, { key: turn.id, turn, source }))
+      ], warnings.map((warning, index) => h35("p", { key: index, className: "device-agent-warning" }, warning)));
     }
     function paintTimeline(turns) {
-      render26(h34(ChatTimeline, {
+      render26(h35(ChatTimeline, {
         key: active2,
         turns,
         source: conversation?.chat.source || "web",
@@ -2256,11 +2267,11 @@
         }
       }
     }
-    class ChatDirectory extends Component3 {
+    class ChatDirectory extends Component4 {
       constructor() {
         super(...arguments);
         this.state = { search: "", source: "", chats: [], next: "", error: "", loading: false };
-        this.searchInput = createRef4();
+        this.searchInput = createRef5();
         this.request = null;
       }
       componentDidMount() {
@@ -2316,11 +2327,11 @@
       }
       render({ selected: selected2, onSelect }, { search, source, chats, next, loading, error }) {
         const status2 = loading ? "正在读取会话…" : chats.length ? "" : search.trim() || source ? "没有匹配的会话" : "还没有会话";
-        return h34(
-          Fragment32,
+        return h35(
+          Fragment33,
           null,
-          h34("label", { className: "sr-only", htmlFor: "device-agent-search" }, "搜索会话"),
-          h34("input", {
+          h35("label", { className: "sr-only", htmlFor: "device-agent-search" }, "搜索会话"),
+          h35("input", {
             id: "device-agent-search",
             type: "search",
             placeholder: "搜索会话或设备",
@@ -2329,16 +2340,16 @@
             value: search,
             onInput: (event) => this.setState({ search: event.currentTarget.value })
           }),
-          h34("label", { className: "sr-only", htmlFor: "device-agent-source" }, "会话类型"),
-          h34(
+          h35("label", { className: "sr-only", htmlFor: "device-agent-source" }, "会话类型"),
+          h35(
             "select",
             { id: "device-agent-source", value: source, onChange: (event) => this.setState({ source: event.currentTarget.value }) },
-            h34("option", { value: "" }, "全部会话"),
-            h34("option", { value: "web" }, sources.web),
-            h34("option", { value: "visual" }, sources.visual),
-            h34("option", { value: "diagnostics" }, sources.diagnostics)
+            h35("option", { value: "" }, "全部会话"),
+            h35("option", { value: "web" }, sources.web),
+            h35("option", { value: "visual" }, sources.visual),
+            h35("option", { value: "diagnostics" }, sources.diagnostics)
           ),
-          h34("div", { id: "device-agent-chat-list", "aria-busy": loading }, chats.map((chat) => h34(
+          h35("div", { id: "device-agent-chat-list", "aria-busy": loading }, chats.map((chat) => h35(
             "button",
             {
               key: chat.id,
@@ -2347,30 +2358,30 @@
               "aria-current": String(chat.id === selected2),
               onClick: () => onSelect(chat.id)
             },
-            h34("strong", { "data-i18n-ignore": "" }, chat.title),
-            h34("time", null, timestamp(chat.updated)),
-            h34(
+            h35("strong", { "data-i18n-ignore": "" }, chat.title),
+            h35("time", null, timestamp(chat.updated)),
+            h35(
               "small",
               null,
               sources[chat.source],
               " · ",
-              chat.target ? h34("span", { "data-i18n-ignore": "" }, chat.target) : "设备概览",
+              chat.target ? h35("span", { "data-i18n-ignore": "" }, chat.target) : "设备概览",
               states4[chat.state] ? " · " + states4[chat.state] : ""
             )
           ))),
-          h34(
+          h35(
             "p",
             { id: "device-agent-list-status", className: "log-note", role: "status" },
-            error ? h34("span", { "data-i18n-ignore": "" }, error) : status2
+            error ? h35("span", { "data-i18n-ignore": "" }, error) : status2
           ),
-          h34("button", { id: "device-agent-more-chats", type: "button", hidden: !next, disabled: loading, onClick: () => {
+          h35("button", { id: "device-agent-more-chats", type: "button", hidden: !next, disabled: loading, onClick: () => {
             if (!this.request && next) this.readPage(next);
           } }, "更多会话")
         );
       }
     }
     function paintDirectory(visible) {
-      render26(h34(ChatDirectory, { visible, selected: active2, onSelect: selectChat }), history);
+      render26(h35(ChatDirectory, { visible, selected: active2, onSelect: selectChat }), history);
     }
     function showHistory(show, refresh = true) {
       if (panelAccess !== "allowed") return;
@@ -2988,7 +2999,7 @@
   }
 
   // src/browser-modules/desktop/controls.ts
-  var { h: h3, render: render2, Fragment: Fragment2 } = window.preact;
+  var { h: h4, render: render2, Fragment: Fragment3 } = window.preact;
   var credentialsCommand = "sudo grdctl --system status --show-credentials";
   var protocols = [
     ["rdp", "RDP（网络）"],
@@ -3009,13 +3020,13 @@
     return window.DeckLabI18n?.translate(text) ?? text;
   }
   function option([value2, label2]) {
-    return h3("option", { key: value2, value: value2 }, label2);
+    return h4("option", { key: value2, value: value2 }, label2);
   }
   function DesktopEntry({ state, actions: actions3 }) {
-    return h3(
-      Fragment2,
+    return h4(
+      Fragment3,
       null,
-      h3("button", {
+      h4("button", {
         id: "b-desktop-observe",
         type: "button",
         "aria-controls": "desktop-panel",
@@ -3023,7 +3034,7 @@
         hidden: !state.previewAllowed,
         onClick: actions3.observe
       }, "旁观桌面"),
-      h3(
+      h4(
         "button",
         {
           id: "b-desktop",
@@ -3034,60 +3045,60 @@
           disabled: !state.identified,
           onClick: actions3.open
         },
-        h3("svg", { class: "icon", "aria-hidden": "true" }, h3("use", { href: "/static/icons.svg#i-device-desktop" })),
+        h4("svg", { class: "icon", "aria-hidden": "true" }, h4("use", { href: "/static/icons.svg#i-device-desktop" })),
         "桌面"
       )
     );
   }
   function DesktopControls({ state, actions: actions3, onScale }) {
-    return h3(
-      Fragment2,
+    return h4(
+      Fragment3,
       null,
-      h3("button", { id: "desktop-settings", type: "button", hidden: !state.settings, onClick: actions3.settings }, "连接设置"),
-      h3(
+      h4("button", { id: "desktop-settings", type: "button", hidden: !state.settings, onClick: actions3.settings }, "连接设置"),
+      h4(
         "span",
         { id: "desktop-session-actions", className: "desktop-actions", hidden: !state.actions },
-        h3(
+        h4(
           "label",
           { className: "desktop-scale-label" },
           "缩放 ",
-          h3("select", { id: "desktop-scale", "aria-label": "桌面缩放", value: state.scale, onChange: (event) => {
+          h4("select", { id: "desktop-scale", "aria-label": "桌面缩放", value: state.scale, onChange: (event) => {
             const entry = scales.find(([value2]) => value2 === event.currentTarget.value);
             if (entry) onScale(entry[0]);
           } }, scales.map(option))
         ),
-        h3("button", { id: "desktop-fullscreen", type: "button", onClick: actions3.fullscreen }, state.fullscreen ? "退出全屏" : "全屏"),
-        h3("button", { id: "desktop-refresh", type: "button", onClick: actions3.reconnect }, "重新连接画面"),
-        h3("button", { id: "desktop-replace", type: "button", hidden: !state.replace, onClick: actions3.replace }, "断开原连接并连接"),
-        h3("button", { id: "desktop-disconnect", type: "button", onClick: actions3.disconnect }, "断开连接")
+        h4("button", { id: "desktop-fullscreen", type: "button", onClick: actions3.fullscreen }, state.fullscreen ? "退出全屏" : "全屏"),
+        h4("button", { id: "desktop-refresh", type: "button", onClick: actions3.reconnect }, "重新连接画面"),
+        h4("button", { id: "desktop-replace", type: "button", hidden: !state.replace, onClick: actions3.replace }, "断开原连接并连接"),
+        h4("button", { id: "desktop-disconnect", type: "button", onClick: actions3.disconnect }, "断开连接")
       )
     );
   }
   function LoginGuide({ text, allowMove, onMove }) {
-    return h3(
-      Fragment2,
+    return h4(
+      Fragment3,
       null,
-      h3("span", { id: "desktop-login-stage", role: "status" }, translate(text)),
-      h3("button", { id: "desktop-move-wizard", type: "button", hidden: !allowMove, onClick: onMove }, "只看到壁纸？将向导移到远程屏")
+      h4("span", { id: "desktop-login-stage", role: "status" }, translate(text)),
+      h4("button", { id: "desktop-move-wizard", type: "button", hidden: !allowMove, onClick: onMove }, "只看到壁纸？将向导移到远程屏")
     );
   }
   function DesktopComponent({ state, actions: actions3 }) {
     const download3 = state.download;
-    return h3(
-      Fragment2,
+    return h4(
+      Fragment3,
       null,
-      h3("p", { id: "desktop-component-status", role: "status" }, translate(state.message)),
-      h3(
+      h4("p", { id: "desktop-component-status", role: "status" }, translate(state.message)),
+      h4(
         "div",
         { className: "desktop-actions" },
-        h3("button", {
+        h4("button", {
           id: "desktop-component-install",
           className: "pri",
           type: "button",
           hidden: !state.install,
           onClick: actions3.install
         }, "在此工位安装"),
-        h3("a", {
+        h4("a", {
           id: "desktop-component-download",
           target: "_blank",
           rel: "noopener noreferrer",
@@ -3095,25 +3106,25 @@
           hidden: !download3,
           "data-i18n-ignore": ""
         }, download3?.name || ""),
-        h3("button", {
+        h4("button", {
           id: "desktop-component-reconnect",
           type: "button",
           hidden: !state.reconnect,
           onClick: actions3.reconnectComponent
         }, "重新连接桌面")
       ),
-      h3("code", { id: "desktop-component-digest", hidden: !download3 }, download3 ? "SHA-256 " + download3.sha256 : ""),
-      h3("code", { id: "desktop-component-command", hidden: !state.command }, state.command || "")
+      h4("code", { id: "desktop-component-digest", hidden: !download3 }, download3 ? "SHA-256 " + download3.sha256 : ""),
+      h4("code", { id: "desktop-component-command", hidden: !state.command }, state.command || "")
     );
   }
   function DesktopError({ error, actions: actions3 }) {
-    return h3(
-      Fragment2,
+    return h4(
+      Fragment3,
       null,
-      h3("summary", null, "连接错误详情"),
-      h3("pre", { id: "desktop-error-details", "data-i18n-ignore": "" }, error?.details || ""),
-      h3("button", { id: "desktop-error-copy", type: "button", onClick: () => actions3.copyError(error?.details || "") }, "复制错误详情"),
-      h3("button", {
+      h4("summary", null, "连接错误详情"),
+      h4("pre", { id: "desktop-error-details", "data-i18n-ignore": "" }, error?.details || ""),
+      h4("button", { id: "desktop-error-copy", type: "button", onClick: () => actions3.copyError(error?.details || "") }, "复制错误详情"),
+      h4("button", {
         id: "desktop-connect-without-pin",
         type: "button",
         hidden: !error?.canReconnectWithoutPin,
@@ -3123,42 +3134,42 @@
   }
   function credentialHelp(state, actions3, command) {
     const family = state.setup?.os_family;
-    return h3(
+    return h4(
       "div",
       {
         id: "desktop-rdp-help",
         className: "desktop-connection-help",
         hidden: state.draft.protocol !== "rdp" || !!family && family !== "debian"
       },
-      h3(
+      h4(
         "p",
         null,
-        h3("strong", null, "Debian GNOME 远程登录"),
-        h3("span", null, "（GDM，通常 3389）：入口用户默认为 rdp；连接后再用 Linux 用户登录。")
+        h4("strong", null, "Debian GNOME 远程登录"),
+        h4("span", null, "（GDM，通常 3389）：入口用户默认为 rdp；连接后再用 Linux 用户登录。")
       ),
-      h3(
+      h4(
         "p",
         null,
-        h3("span", null, "在开发板串口查看入口账号和密码："),
-        h3("code", { id: "desktop-credentials-command", "data-i18n-ignore": "" }, credentialsCommand),
-        h3("button", {
+        h4("span", null, "在开发板串口查看入口账号和密码："),
+        h4("code", { id: "desktop-credentials-command", "data-i18n-ignore": "" }, credentialsCommand),
+        h4("button", {
           id: "desktop-credentials-stage",
           type: "button",
           onClick: () => command(actions3.stageCommand(credentialsCommand))
         }, "填入串口"),
         " ",
-        h3("button", {
+        h4("button", {
           id: "desktop-credentials-copy",
           type: "button",
           onClick: () => command(actions3.copyCommand(credentialsCommand) ? "已复制" : "复制失败，请手动选择命令")
         }, "复制命令")
       ),
-      h3("span", { id: "desktop-command-status", role: "status" }, translate(state.credentialsMessage)),
-      h3(
+      h4("span", { id: "desktop-command-status", role: "status" }, translate(state.credentialsMessage)),
+      h4(
         "p",
         null,
-        h3("strong", null, "当前用户桌面共享"),
-        h3("span", null, "：使用“设置 → 系统 → 远程桌面 → 桌面共享”中显示的独立账号和密码；3389 被占用时通常使用 3390，端口以设置页为准。")
+        h4("strong", null, "当前用户桌面共享"),
+        h4("span", null, "：使用“设置 → 系统 → 远程桌面 → 桌面共享”中显示的独立账号和密码；3389 被占用时通常使用 3390，端口以设置页为准。")
       )
     );
   }
@@ -3177,59 +3188,59 @@
     const draft = state.draft;
     const rdp = draft.protocol === "rdp", usb = isUsb(draft.protocol), pinned = rdp && draft.policy === "pin";
     const help = stockHelp(state);
-    return h3(
-      Fragment2,
+    return h4(
+      Fragment3,
       null,
-      h3(
+      h4(
         "div",
         { className: "desktop-detection" },
-        h3("strong", null, "远程桌面设置"),
-        h3("button", { id: "desktop-setup-close", type: "button", onClick: actions3.closeSetup }, "关闭"),
-        h3("button", {
+        h4("strong", null, "远程桌面设置"),
+        h4("button", { id: "desktop-setup-close", type: "button", onClick: actions3.closeSetup }, "关闭"),
+        h4("button", {
           id: "desktop-detect",
           type: "button",
           hidden: usb,
           disabled: state.detecting || state.saving,
           onClick: actions3.detect
         }, "重新检测"),
-        h3("span", { id: "desktop-detect-status", role: "status" }, translate(state.discovery))
+        h4("span", { id: "desktop-detect-status", role: "status" }, translate(state.discovery))
       ),
-      h3(
+      h4(
         "label",
         { id: "desktop-services-field", hidden: usb || !state.candidates.length },
         "发现的服务",
-        h3(
+        h4(
           "select",
           {
             id: "desktop-services",
             value: draft.candidate,
             onChange: (event) => choose(event.currentTarget.value)
           },
-          h3("option", { value: "" }, "手工填写"),
-          state.candidates.map((service) => h3(
+          h4("option", { value: "" }, "手工填写"),
+          state.candidates.map((service) => h4(
             "option",
             { key: service.id, value: service.id, disabled: !!service.error },
             service.provider.toUpperCase() + " · " + service.host + ":" + service.port + (service.error ? " · " + service.error : "")
           ))
         )
       ),
-      h3(
+      h4(
         "div",
         { className: "desktop-connection-fields" },
-        h3(
+        h4(
           "label",
           null,
           "连接方式",
-          h3("select", { id: "desktop-protocol", value: draft.protocol, onChange: (event) => {
+          h4("select", { id: "desktop-protocol", value: draft.protocol, onChange: (event) => {
             const entry = protocols.find(([value2]) => value2 === event.currentTarget.value);
             if (entry) change("protocol", entry[0]);
           } }, protocols.map(option))
         ),
-        h3(
+        h4(
           "label",
           { id: "desktop-host-field", hidden: usb },
           "主机或 IP",
-          h3("input", {
+          h4("input", {
             id: "desktop-host",
             autocomplete: "off",
             spellcheck: false,
@@ -3238,11 +3249,11 @@
             onInput: (event) => change("host", event.currentTarget.value)
           })
         ),
-        h3(
+        h4(
           "label",
           { id: "desktop-port-field", hidden: usb },
           "端口",
-          h3("input", {
+          h4("input", {
             id: "desktop-port",
             type: "number",
             min: 1,
@@ -3252,11 +3263,11 @@
             onInput: (event) => change("port", event.currentTarget.value)
           })
         ),
-        h3(
+        h4(
           "label",
           { id: "desktop-user-field", hidden: !rdp },
           "用户名",
-          h3("input", {
+          h4("input", {
             id: "desktop-user",
             autocomplete: "off",
             spellcheck: false,
@@ -3265,11 +3276,11 @@
             onInput: (event) => change("username", event.currentTarget.value)
           })
         ),
-        h3(
+        h4(
           "label",
           { id: "desktop-password-field", hidden: usb },
           "密码",
-          h3("input", {
+          h4("input", {
             id: "desktop-password",
             type: "password",
             autocomplete: "new-password",
@@ -3279,24 +3290,24 @@
           })
         )
       ),
-      h3(
+      h4(
         "details",
         { id: "desktop-certificate-field", hidden: !rdp },
-        h3("summary", null, "证书校验"),
-        h3(
+        h4("summary", null, "证书校验"),
+        h4(
           "label",
           null,
           "证书策略",
-          h3("select", { id: "desktop-certificate-policy", value: draft.policy, onChange: (event) => {
+          h4("select", { id: "desktop-certificate-policy", value: draft.policy, onChange: (event) => {
             const entry = policies.find(([value2]) => value2 === event.currentTarget.value);
             if (entry) change("policy", entry[0]);
           } }, policies.map(option))
         ),
-        h3(
+        h4(
           "label",
           { id: "desktop-pin-field", hidden: !pinned },
           "服务器证书 SHA256",
-          h3("input", {
+          h4("input", {
             id: "desktop-certificate",
             autocomplete: "off",
             spellcheck: false,
@@ -3304,7 +3315,7 @@
             onInput: (event) => change("certificate", event.currentTarget.value)
           })
         ),
-        h3(
+        h4(
           "label",
           {
             id: "desktop-trust-field",
@@ -3312,7 +3323,7 @@
             hidden: !pinned || !draft.certificate.trim(),
             title: "保存并连接后固定当前指纹；后续证书不匹配时拒绝连接"
           },
-          h3("input", {
+          h4("input", {
             id: "desktop-trust",
             type: "checkbox",
             checked: draft.trust,
@@ -3321,12 +3332,12 @@
           "信任并固定此证书指纹"
         )
       ),
-      h3("p", { id: "desktop-stock-help", className: "log-note", hidden: !help }, translate(help)),
+      h4("p", { id: "desktop-stock-help", className: "log-note", hidden: !help }, translate(help)),
       credentialHelp(state, actions3, command),
-      h3(
+      h4(
         "label",
         { className: "desktop-check" },
-        h3("input", {
+        h4("input", {
           id: "desktop-agent",
           type: "checkbox",
           checked: draft.allowAgent,
@@ -3334,16 +3345,16 @@
         }),
         "允许持有该设备授权的 AI 使用桌面"
       ),
-      h3(
+      h4(
         "div",
         { className: "desktop-connection-footer" },
-        h3("button", {
+        h4("button", {
           id: "desktop-save-connect",
           className: "pri",
           type: "submit",
           disabled: state.opening || state.detecting || state.saving
         }, state.session ? "保存并重新连接" : "保存并连接"),
-        h3("span", { id: "desktop-connection-status", role: "status" }, translate(state.message))
+        h4("span", { id: "desktop-connection-status", role: "status" }, translate(state.message))
       )
     );
   }
@@ -3365,7 +3376,7 @@
     let edits = 0, suggested = false;
     function draw4() {
       root.hidden = !state.visible;
-      render2(h3(ConnectionEditor, {
+      render2(h4(ConnectionEditor, {
         state,
         actions: actions3,
         change,
@@ -3527,10 +3538,10 @@
     let component = { ...emptyComponent };
     function drawEntry() {
       entry.hidden = !entryState.available;
-      render2(h3(DesktopEntry, { state: entryState, actions: actions3 }), entry);
+      render2(h4(DesktopEntry, { state: entryState, actions: actions3 }), entry);
     }
     function drawControls() {
-      render2(h3(DesktopControls, { state: controlState, actions: actions3, onScale: setScale }), controls);
+      render2(h4(DesktopControls, { state: controlState, actions: actions3, onScale: setScale }), controls);
     }
     function setScale(value2) {
       controlState.scale = value2;
@@ -3539,15 +3550,15 @@
     }
     function drawGuide() {
       guide.hidden = !guideText;
-      render2(h3(LoginGuide, { text: guideText, allowMove, onMove: actions3.moveWizard }), guide);
+      render2(h4(LoginGuide, { text: guideText, allowMove, onMove: actions3.moveWizard }), guide);
     }
     function drawComponent() {
       componentRoot.hidden = !component.visible;
-      render2(h3(DesktopComponent, { state: component, actions: actions3 }), componentRoot);
+      render2(h4(DesktopComponent, { state: component, actions: actions3 }), componentRoot);
     }
     function drawError() {
       errorRoot.hidden = !error;
-      render2(h3(DesktopError, { error, actions: actions3 }), errorRoot);
+      render2(h4(DesktopError, { error, actions: actions3 }), errorRoot);
     }
     function draw4() {
       drawEntry();
@@ -3599,17 +3610,17 @@
   // src/browser-modules/desktop/observation.ts
   var waiting = "等待此设备的桌面会话…";
   function PreviewFrame({ state, translate: translate10 }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
-    return h34(
-      Fragment32,
+    const { h: h35, Fragment: Fragment33 } = window.preact;
+    return h35(
+      Fragment33,
       null,
-      h34("img", {
+      h35("img", {
         key: state.src ? "frame" : "empty",
         id: "desktop-preview-image",
         alt: translate10("正在旁观的远程桌面画面"),
         ...state.src ? { src: state.src } : { hidden: true }
       }),
-      h34(
+      h35(
         "span",
         { id: "desktop-preview-status", role: "status", ...state.raw ? { "data-i18n-ignore": "" } : {} },
         state.raw ? state.note : translate10(state.note)
@@ -3617,10 +3628,10 @@
     );
   }
   function mountObservation(root, options, translate10) {
-    const { h: h34, render: render26 } = window.preact;
+    const { h: h35, render: render26 } = window.preact;
     let observation = null;
     let state = { note: waiting };
-    const draw4 = () => render26(h34(PreviewFrame, { state, translate: translate10 }), root);
+    const draw4 = () => render26(h35(PreviewFrame, { state, translate: translate10 }), root);
     function matches2(target) {
       const scope2 = observation?.target;
       return !!scope2 && target?.key === scope2.key && target.serial === scope2.serial && target.connectionId === scope2.connection_id;
@@ -3698,39 +3709,39 @@
   }
 
   // src/browser-modules/desktop/presentation.ts
-  var { h: h4, render: render3, Fragment: Fragment3 } = window.preact;
+  var { h: h5, render: render3, Fragment: Fragment4 } = window.preact;
   function translate2(text) {
     return window.DeckLabI18n?.translate(text) ?? text;
   }
   function DesktopPanelLayout({ observing, screen, input }) {
-    return h4(
-      Fragment3,
+    return h5(
+      Fragment4,
       null,
-      h4(
+      h5(
         "div",
         { className: "desktop-toolbar" },
-        h4("div", { id: "desktop-drag-handle", className: "desktop-heading" }),
-        h4("div", { id: "desktop-window-actions", className: "desktop-actions" })
+        h5("div", { id: "desktop-drag-handle", className: "desktop-heading" }),
+        h5("div", { id: "desktop-window-actions", className: "desktop-actions" })
       ),
-      h4(
+      h5(
         "div",
         { id: "desktop-control-bar", className: "desktop-control-bar", hidden: observing },
-        h4("div", { id: "desktop-controls", className: "desktop-actions" })
+        h5("div", { id: "desktop-controls", className: "desktop-actions" })
       ),
-      h4("div", { id: "desktop-login-guide", className: "log-note", hidden: true }),
-      h4("section", { id: "desktop-component", className: "desktop-component", "aria-label": "桌面组件", hidden: true }),
-      h4("details", { id: "desktop-error", className: "desktop-error", hidden: true }),
-      h4("div", { id: "desktop-screen", className: "desktop-screen", hidden: observing || !screen }),
-      h4("div", { id: "desktop-preview", className: "desktop-preview", hidden: !observing }),
-      h4("div", { id: "desktop-input-tools", className: "desktop-input-tools", hidden: observing || !input }),
-      h4("div", { id: "desktop-clipboard", className: "desktop-clipboard", hidden: true })
+      h5("div", { id: "desktop-login-guide", className: "log-note", hidden: true }),
+      h5("section", { id: "desktop-component", className: "desktop-component", "aria-label": "桌面组件", hidden: true }),
+      h5("details", { id: "desktop-error", className: "desktop-error", hidden: true }),
+      h5("div", { id: "desktop-screen", className: "desktop-screen", hidden: observing || !screen }),
+      h5("div", { id: "desktop-preview", className: "desktop-preview", hidden: !observing }),
+      h5("div", { id: "desktop-input-tools", className: "desktop-input-tools", hidden: observing || !input }),
+      h5("div", { id: "desktop-clipboard", className: "desktop-clipboard", hidden: true })
     );
   }
   function mountPanel(panel) {
     let previous;
     function update2(state) {
       if (previous?.observing === state.observing && previous.screen === state.screen && previous.input === state.input) return;
-      render3(h4(DesktopPanelLayout, state), panel);
+      render3(h5(DesktopPanelLayout, state), panel);
       previous = state;
     }
     update2({ observing: false, screen: true, input: true });
@@ -3743,11 +3754,11 @@
     return "";
   }
   function DesktopHeading({ observing, metadata }) {
-    return h4(
-      Fragment3,
+    return h5(
+      Fragment4,
       null,
-      h4("strong", { id: "desktop-title" }, translate2(observing ? "旁观桌面" : "远程桌面")),
-      h4(
+      h5("strong", { id: "desktop-title" }, translate2(observing ? "旁观桌面" : "远程桌面")),
+      h5(
         "span",
         { id: "desktop-meta", "data-i18n-ignore": "" },
         [metadata[0], metadata[1] && translate2(metadata[1]), metadata[2]].filter(Boolean).join(" · ")
@@ -3755,22 +3766,22 @@
     );
   }
   function DesktopWindowActions({ floating, toggle, close }) {
-    return h4(
-      Fragment3,
+    return h5(
+      Fragment4,
       null,
-      h4(
+      h5(
         "button",
         { id: "desktop-float", type: "button", "aria-pressed": String(floating), onClick: toggle },
         translate2(floating ? "展开桌面" : "悬浮")
       ),
-      h4("button", { id: "desktop-close", type: "button", onClick: close }, translate2("收起桌面"))
+      h5("button", { id: "desktop-close", type: "button", onClick: close }, translate2("收起桌面"))
     );
   }
   function DesktopScreen({ generation: generation2, overlay, readOnly, bindCanvas }) {
-    return h4(
-      Fragment3,
+    return h5(
+      Fragment4,
       null,
-      h4("canvas", {
+      h5("canvas", {
         key: generation2,
         id: "desktop-image",
         width: 640,
@@ -3780,7 +3791,7 @@
         "aria-label": translate2(readOnly ? "只读远程桌面" : "远程桌面，点击画面后使用鼠标和键盘"),
         ref: bindCanvas
       }),
-      h4("div", { id: "desktop-overlay", className: "desktop-overlay", hidden: !overlay }, translate2(overlay))
+      h5("div", { id: "desktop-overlay", className: "desktop-overlay", hidden: !overlay }, translate2(overlay))
     );
   }
   function mountPresentation(byId3, options) {
@@ -3806,10 +3817,10 @@
       drawHeading();
     }
     function drawHeading() {
-      render3(h4(DesktopHeading, { observing: observation.active(), metadata }), handle);
+      render3(h5(DesktopHeading, { observing: observation.active(), metadata }), handle);
     }
     function drawScreen() {
-      render3(h4(DesktopScreen, { generation: canvasGeneration, overlay, readOnly, bindCanvas }), screen);
+      render3(h5(DesktopScreen, { generation: canvasGeneration, overlay, readOnly, bindCanvas }), screen);
     }
     function renewCanvas() {
       canvasGeneration++;
@@ -3843,7 +3854,7 @@
       detail2.classList.toggle("desktop-active", show && !floating);
       detail2.classList.toggle("desktop-floating", show && floating);
       updateVisibility();
-      render3(h4(DesktopWindowActions, { floating, toggle, close: options.close }), windowActions);
+      render3(h5(DesktopWindowActions, { floating, toggle, close: options.close }), windowActions);
       options.onLayout(live, observing);
       place();
     }
@@ -3934,7 +3945,7 @@
   }
 
   // src/browser-modules/desktop/input-tools.ts
-  var { h: h5, Fragment: Fragment4, render: render4 } = window.preact;
+  var { h: h6, Fragment: Fragment5, render: render4 } = window.preact;
   var translate3 = (text) => window.DeckLabI18n?.translate(text) ?? text;
   var keys = [
     ["ControlLeft AltLeft Delete", "Ctrl+Alt+Del"],
@@ -3943,26 +3954,26 @@
     ["Escape", "Esc"]
   ];
   function Toolbar({ state, tools, commands }) {
-    const status2 = h5("span", { id: "desktop-status", role: "status", "aria-live": "polite" }, translate3(state.status));
+    const status2 = h6("span", { id: "desktop-status", role: "status", "aria-live": "polite" }, translate3(state.status));
     if (state.viewOnly) return status2;
-    return h5(
-      Fragment4,
+    return h6(
+      Fragment5,
       null,
       status2,
-      h5("span", { id: "desktop-system-key-hint", hidden: !state.hint }, translate3(state.hint)),
-      h5("button", {
+      h6("span", { id: "desktop-system-key-hint", hidden: !state.hint }, translate3(state.hint)),
+      h6("button", {
         id: "desktop-super",
         type: "button",
         title: translate3("向远端发送 Windows 或 Super 键"),
         onClick: () => tools.combination(["MetaLeft"])
       }, "Win / Super"),
-      h5("details", { class: "desktop-key-tools" }, h5("summary", null, translate3("键盘操作")), h5(
+      h6("details", { class: "desktop-key-tools" }, h6("summary", null, translate3("键盘操作")), h6(
         "div",
         null,
-        h5(
+        h6(
           "label",
           null,
-          h5("input", {
+          h6("input", {
             id: "desktop-f8-super",
             type: "checkbox",
             checked: state.useF8,
@@ -3972,8 +3983,8 @@
           }),
           " " + translate3("用 F8 发送 Win 键")
         ),
-        h5("button", { id: "desktop-release", type: "button", onClick: tools.release }, translate3("释放按键")),
-        h5(
+        h6("button", { id: "desktop-release", type: "button", onClick: tools.release }, translate3("释放按键")),
+        h6(
           "select",
           {
             id: "desktop-keys",
@@ -3983,11 +3994,11 @@
               state.chord = event.currentTarget.value;
             }
           },
-          keys.map(([value2, label2]) => h5("option", { key: value2, value: value2 }, label2))
+          keys.map(([value2, label2]) => h6("option", { key: value2, value: value2 }, label2))
         ),
-        h5("button", { id: "desktop-key", type: "button", onClick: () => tools.combination(state.chord.split(" ")) }, translate3("发送组合键"))
+        h6("button", { id: "desktop-key", type: "button", onClick: () => tools.combination(state.chord.split(" ")) }, translate3("发送组合键"))
       )),
-      h5("button", {
+      h6("button", {
         id: "desktop-clipboard-toggle",
         type: "button",
         "aria-expanded": String(state.open),
@@ -3997,13 +4008,13 @@
     );
   }
   function Clipboard({ state, commands }) {
-    return h5(
-      Fragment4,
+    return h6(
+      Fragment5,
       null,
-      h5(
+      h6(
         "label",
         null,
-        h5("input", {
+        h6("input", {
           id: "desktop-drag-copy",
           type: "checkbox",
           checked: state.dragCopy,
@@ -4013,11 +4024,11 @@
         }),
         " " + translate3("GNOME 终端拖选后复制（Ctrl+Shift+C）")
       ),
-      h5("label", { for: "desktop-text" }, translate3("远端剪贴板")),
-      h5("textarea", { id: "desktop-text", rows: 2, readOnly: true, spellcheck: false, value: state.remote, "data-i18n-ignore": "" }),
-      h5("button", { id: "desktop-copy-local", type: "button", disabled: !state.remote, onClick: commands.copy }, translate3("复制到本机")),
-      h5("label", { for: "desktop-paste-text" }, translate3("本机文本")),
-      h5("textarea", {
+      h6("label", { for: "desktop-text" }, translate3("远端剪贴板")),
+      h6("textarea", { id: "desktop-text", rows: 2, readOnly: true, spellcheck: false, value: state.remote, "data-i18n-ignore": "" }),
+      h6("button", { id: "desktop-copy-local", type: "button", disabled: !state.remote, onClick: commands.copy }, translate3("复制到本机")),
+      h6("label", { for: "desktop-paste-text" }, translate3("本机文本")),
+      h6("textarea", {
         id: "desktop-paste-text",
         rows: 2,
         spellcheck: false,
@@ -4025,7 +4036,7 @@
         "data-i18n-ignore": "",
         onInput: (event) => commands.edit(event.currentTarget.value)
       }),
-      h5("button", { id: "desktop-paste-submit", type: "button", disabled: !state.canPaste, onClick: commands.paste }, translate3("粘贴到远端"))
+      h6("button", { id: "desktop-paste-submit", type: "button", disabled: !state.canPaste, onClick: commands.paste }, translate3("粘贴到远端"))
     );
   }
   function mountInputTools(byId3, tools) {
@@ -4045,11 +4056,11 @@
     };
     let generation2 = 0, reading = null;
     function drawToolbar() {
-      render4(h5(Toolbar, { state, tools, commands }), toolbar);
+      render4(h6(Toolbar, { state, tools, commands }), toolbar);
     }
     function drawClipboard() {
       panel.hidden = !state.open;
-      render4(h5(Clipboard, { state, commands }), panel);
+      render4(h6(Clipboard, { state, commands }), panel);
     }
     function draw4() {
       drawToolbar();
@@ -4513,15 +4524,15 @@
     return {
       draw: function(rectangle, bytes) {
         if (disposed) return Promise.resolve(false);
-        const w = rectangle.frame_width, h34 = rectangle.frame_height;
-        if (!integer(w, 1, 8192) || !integer(h34, 1, 8192) || w * h34 > 32 * 1024 * 1024 || !integer(rectangle.x, 0, w - 1) || !integer(rectangle.y, 0, h34 - 1) || !integer(rectangle.width, 1, w - rectangle.x) || !integer(rectangle.height, 1, h34 - rectangle.y)) {
+        const w = rectangle.frame_width, h35 = rectangle.frame_height;
+        if (!integer(w, 1, 8192) || !integer(h35, 1, 8192) || w * h35 > 32 * 1024 * 1024 || !integer(rectangle.x, 0, w - 1) || !integer(rectangle.y, 0, h35 - 1) || !integer(rectangle.width, 1, w - rectangle.x) || !integer(rectangle.height, 1, h35 - rectangle.y)) {
           return Promise.reject(new Error("桌面画面尺寸无效，请重新连接"));
         }
-        if (width !== w || height !== h34) {
+        if (width !== w || height !== h35) {
           release("display-resized");
           width = w;
-          height = h34;
-          display.resize(w, h34);
+          height = h35;
+          display.resize(w, h35);
           layout();
         }
         if (rectangle.mime === "image/png" || rectangle.mime === "image/jpeg") {
@@ -5493,23 +5504,23 @@
     "power-off": { label: "断电", icon: "power-off" },
     "wake": { label: "唤醒", icon: "bolt" }
   };
-  var { h: h6, Fragment: Fragment5, render: render5 } = window.preact;
-  var glyph = (name) => h6(
+  var { h: h7, Fragment: Fragment6, render: render5 } = window.preact;
+  var glyph = (name) => h7(
     "svg",
     { class: "icon", "aria-hidden": "true" },
-    h6("use", { href: "/static/icons.svg#i-" + name })
+    h7("use", { href: "/static/icons.svg#i-" + name })
   );
   function BmcObservation({ status: status2 }) {
-    if (status2.reachable === void 0) return h6("p", { id: "board-control-management" }, "等待 BMC 观测");
+    if (status2.reachable === void 0) return h7("p", { id: "board-control-management" }, "等待 BMC 观测");
     const controller = !status2.reachable ? "未确认 BMC 可达" : status2.identity_verified ? "BMC 可达，管理记录已匹配" : "BMC 可达，未能匹配管理记录";
     const availability = status2.availability === "online" ? "管理代理在线" : status2.availability === "offline" ? "管理代理离线" : "管理代理状态未知";
-    return h6(
+    return h7(
       "p",
       { id: "board-control-management" },
-      h6("span", null, controller),
+      h7("span", null, controller),
       " · ",
-      h6("span", null, availability),
-      status2.checked_at ? h6(
+      h7("span", null, availability),
+      status2.checked_at ? h7(
         "span",
         { "data-i18n-ignore": "" },
         " · " + new Date(status2.checked_at * 1e3).toLocaleString()
@@ -5519,35 +5530,35 @@
   function ControlForm({ selection, actions: actions3, showDetails, routeLabel }) {
     const { capability, view, phase, status: status2 } = selection;
     const wiring = capability.wiring;
-    return h6(
-      Fragment5,
+    return h7(
+      Fragment6,
       null,
-      h6(
+      h7(
         "div",
         { class: "agent-share-head" },
-        h6("strong", { id: "board-control-title" }, "板卡控制"),
-        h6("button", { id: "board-control-close", type: "button", onClick: () => actions3.close(selection) }, "关闭")
+        h7("strong", { id: "board-control-title" }, "板卡控制"),
+        h7("button", { id: "board-control-close", type: "button", onClick: () => actions3.close(selection) }, "关闭")
       ),
-      h6(
+      h7(
         "p",
         { id: "board-control-target", "data-i18n-ignore": "" },
         (view.serial || view.key) + (wiring ? " · " + wiring.name + " / " + wiring.number : "")
       ),
-      capability.management?.provider === "bmc" ? h6(BmcObservation, { status: capability.management }) : null,
-      h6("button", {
+      capability.management?.provider === "bmc" ? h7(BmcObservation, { status: capability.management }) : null,
+      h7("button", {
         id: "board-slot-bind",
         type: "button",
         hidden: !capability.owner,
         onClick: () => actions3.bind(selection)
       }, capability.handoff ? "确认换板接线" : "绑定控制槽位"),
-      h6(
+      h7(
         "div",
         { id: "board-control-actions", role: "group", "aria-label": "电源与启动" },
         actions.map((action) => {
           const { label: label2, icon: icon5 } = labels2[action];
           const id = "board-control-" + action;
           const route2 = routeLabel(capability.routes?.[action]);
-          return h6(
+          return h7(
             "button",
             {
               key: action,
@@ -5560,17 +5571,17 @@
               onClick: () => actions3.submit(selection, action)
             },
             glyph(icon5),
-            h6("span", { id: id + "-label" }, label2),
-            route2 ? h6("small", { id: id + "-route", class: "board-control-route" }, route2) : null
+            h7("span", { id: id + "-label" }, label2),
+            route2 ? h7("small", { id: id + "-route", class: "board-control-route" }, route2) : null
           );
         })
       ),
-      h6(
+      h7(
         "p",
         { id: "board-control-status", role: "status" },
-        selection.transport ? h6("span", { id: "board-control-used-route" }, "实际通路 · " + selection.transport + " · ") : null,
+        selection.transport ? h7("span", { id: "board-control-used-route" }, "实际通路 · " + selection.transport + " · ") : null,
         status2,
-        phase === "failed" && selection.taskId && showDetails ? h6("button", {
+        phase === "failed" && selection.taskId && showDetails ? h7("button", {
           type: "button",
           onClick: () => actions3.details(selection)
         }, "任务详情") : null
@@ -5578,12 +5589,12 @@
     );
   }
   function draw(host, selection, actions3, showDetails, routeLabel) {
-    render5(selection ? h6(ControlForm, { selection, actions: actions3, showDetails, routeLabel }) : null, host);
+    render5(selection ? h7(ControlForm, { selection, actions: actions3, showDetails, routeLabel }) : null, host);
   }
   function launchers(power, slot2, capability, loaded, open, bind2) {
     const canBind = !!(capability?.scope && capability.owner);
     const showPower = loaded && (!!capability?.actions.length || canBind);
-    render5(h6("button", {
+    render5(h7("button", {
       id: "b-board-control",
       type: "button",
       hidden: !showPower,
@@ -5591,7 +5602,7 @@
       "aria-label": "电源与启动",
       onClick: open
     }, glyph("power"), "电源与启动"), power);
-    render5(h6("button", {
+    render5(h7("button", {
       id: "b-board-slot-bind",
       type: "button",
       hidden: !canBind || !!capability?.wiring && !capability.handoff,
@@ -5845,7 +5856,7 @@
   }
 
   // src/browser-modules/control-slots/view.ts
-  var { h: h7, Fragment: Fragment6 } = window.preact;
+  var { h: h8, Fragment: Fragment7 } = window.preact;
   function slotCaption(row, inventory2) {
     if (row.suspended) return inventory2.handoff?.key === row.key ? "此串口已换板，待确认" : "换板待确认";
     if (!row.present) return "仅有已存记录";
@@ -5857,14 +5868,14 @@
   function SlotSource({ state, actions: actions3 }) {
     const origins = state.inventory?.connections || [];
     const controller = state.controllers.find((item) => item.id === state.controller);
-    return h7(
+    return h8(
       "fieldset",
       { className: "wiring-source", disabled: !state.inventory },
-      h7(
+      h8(
         "label",
         { className: "ft-field" },
         "Home Assistant 地址",
-        h7("input", {
+        h8("input", {
           type: "url",
           placeholder: "https://ha.example.com",
           list: "wiring-origins",
@@ -5872,31 +5883,31 @@
           onChange: (event) => actions3.origin(event.currentTarget.value)
         })
       ),
-      h7("datalist", { id: "wiring-origins" }, origins.map((value2) => h7("option", { key: value2, value: value2 }, value2))),
-      h7(
+      h8("datalist", { id: "wiring-origins" }, origins.map((value2) => h8("option", { key: value2, value: value2 }, value2))),
+      h8(
         "label",
         { className: "ft-field" },
         "板卡控制器",
-        h7(
+        h8(
           "select",
           {
             value: state.controller,
             disabled: !state.controllers.length,
             onChange: (event) => actions3.controller(event.currentTarget.value)
           },
-          h7("option", { value: "" }, state.controllers.length ? "请选择控制器" : "检测后选择控制器"),
-          state.controllers.map((item) => h7(
+          h8("option", { value: "" }, state.controllers.length ? "请选择控制器" : "检测后选择控制器"),
+          state.controllers.map((item) => h8(
             "option",
             { key: item.id, value: item.id, "data-i18n-ignore": "" },
             [item.area, item.name || item.id].filter(Boolean).join(" · ")
           ))
         )
       ),
-      h7(
+      h8(
         "label",
         { className: "ft-field" },
         controller ? "此控制器的访问令牌" : "用于检测的访问令牌",
-        h7("input", {
+        h8("input", {
           type: "password",
           autocomplete: "new-password",
           value: state.token,
@@ -5904,13 +5915,13 @@
           onInput: (event) => actions3.token(event.currentTarget.value)
         })
       ),
-      h7("button", { type: "button", onClick: () => actions3.scan("discover") }, controller ? "读取槽位" : "检测控制器"),
-      h7("button", {
+      h8("button", { type: "button", onClick: () => actions3.scan("discover") }, controller ? "读取槽位" : "检测控制器"),
+      h8("button", {
         type: "button",
         disabled: !state.controller || !!state.token || !origins.includes(state.origin),
         onClick: () => actions3.scan("saved")
       }, "查看已存接线"),
-      !controller && state.controllers.length ? h7(
+      !controller && state.controllers.length ? h8(
         "small",
         { className: "wiring-source-help" },
         "请选择要绑定的控制器。Home Assistant 单独校验每次控制操作的权限。"
@@ -5930,21 +5941,21 @@
     );
     const recognizing = unrecognized && !state.serial;
     const validNumber = /^[1-9][0-9]{0,3}$/.test(draft.controllerNumber);
-    return h7(
+    return h8(
       "section",
       { className: "wiring-local", "aria-labelledby": "wiring-local-title" },
-      h7("h3", { id: "wiring-local-title" }, "USB 串口接线"),
-      h7(
-        Fragment6,
+      h8("h3", { id: "wiring-local-title" }, "USB 串口接线"),
+      h8(
+        Fragment7,
         null,
-        h7(
+        h8(
           "fieldset",
           { className: "wiring-source" },
-          h7(
+          h8(
             "label",
             { className: "ft-field" },
             "串口控制器",
-            h7(
+            h8(
               "select",
               {
                 id: "wiring-local-controller",
@@ -5956,23 +5967,23 @@
                   controllerNumber: controllers.find((item) => item.key === event.currentTarget.value)?.number?.toString() || ""
                 })
               },
-              h7("option", { value: "" }, "请选择控制器"),
-              draft.controller && !controller ? h7("option", { value: draft.controller, disabled: true }, "已绑定的控制器未连接") : null,
-              controllers.map((item) => h7(
+              h8("option", { value: "" }, "请选择控制器"),
+              draft.controller && !controller ? h8("option", { value: draft.controller, disabled: true }, "已绑定的控制器未连接") : null,
+              controllers.map((item) => h8(
                 "option",
                 { key: item.key, value: item.key, "data-i18n-ignore": "" },
                 [item.label || item.key, item.port].filter(Boolean).join(" · ")
               ))
             )
           ),
-          controller ? h7(
-            Fragment6,
+          controller ? h8(
+            Fragment7,
             null,
-            h7(
+            h8(
               "label",
               { className: "ft-field" },
               "控制板本地编号",
-              h7("input", {
+              h8("input", {
                 id: "wiring-controller-number",
                 type: "number",
                 min: 1,
@@ -5982,36 +5993,36 @@
                 onInput: (event) => actions3.local({ controllerNumber: event.currentTarget.value })
               })
             ),
-            h7("button", { type: "button", disabled: !validNumber || Number(draft.controllerNumber) === controller.number || state.busy || !!state.changes.size, onClick: actions3.saveNumber }, "保存编号")
+            h8("button", { type: "button", disabled: !validNumber || Number(draft.controllerNumber) === controller.number || state.busy || !!state.changes.size, onClick: actions3.saveNumber }, "保存编号")
           ) : null
         ),
-        h7(
+        h8(
           "fieldset",
           { className: "wiring-source" },
-          !state.serial && !recognizing ? h7(
+          !state.serial && !recognizing ? h8(
             "label",
             { className: "ft-field" },
             "开发板",
-            h7(
+            h8(
               "select",
               {
                 id: "wiring-local-board",
                 value: draft.serial,
                 onChange: (event) => actions3.local({ serial: event.currentTarget.value })
               },
-              h7("option", { value: "" }, "请选择开发板"),
-              inventory2.boards.filter((board) => board.uart || board.flash_usb || savedLocal(inventory2, board.serial)).map((board) => h7(
+              h8("option", { value: "" }, "请选择开发板"),
+              inventory2.boards.filter((board) => board.uart || board.flash_usb || savedLocal(inventory2, board.serial)).map((board) => h8(
                 "option",
                 { key: board.serial, value: board.serial, "data-i18n-ignore": "" },
                 [board.label, board.serial, board.uart].filter(Boolean).join(" · ")
               ))
             )
           ) : null,
-          h7(
+          h8(
             "label",
             { className: "ft-field" },
             "槽位",
-            h7(
+            h8(
               "select",
               {
                 id: "wiring-local-slot",
@@ -6022,9 +6033,9 @@
                   actions3.local({ slot: value2 === "" ? null : Number(value2) });
                 }
               },
-              h7("option", { value: "" }, "请选择槽位"),
-              !controller && draft.slot !== null ? h7("option", { value: String(draft.slot) }, "槽位 " + draft.slot) : null,
-              (controller?.slots || []).map((slot2) => h7("option", {
+              h8("option", { value: "" }, "请选择槽位"),
+              !controller && draft.slot !== null ? h8("option", { value: String(draft.slot) }, "槽位 " + draft.slot) : null,
+              (controller?.slots || []).map((slot2) => h8("option", {
                 key: slot2,
                 value: String(slot2),
                 disabled: !localSlotAvailable(inventory2, draft, slot2)
@@ -6032,47 +6043,47 @@
             )
           )
         ),
-        !controllers.length ? h7("p", { className: "log-note" }, "未检测到可绑定的 USB 串口控制器。") : null,
-        controller?.power_slots.includes(0) ? h7(
+        !controllers.length ? h8("p", { className: "log-note" }, "未检测到可绑定的 USB 串口控制器。") : null,
+        controller?.power_slots.includes(0) ? h8(
           "p",
           { className: "log-note" },
           "槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。"
         ) : null,
-        !recognizing ? h7(
+        !recognizing ? h8(
           "div",
           { className: "wiring-local-options" },
-          h7("label", null, h7("input", {
+          h8("label", null, h8("input", {
             type: "checkbox",
             checked: draft.allowAgent,
             disabled: !draft.serial || !controller,
             onChange: (event) => actions3.local({ allowAgent: event.currentTarget.checked })
           }), " 允许 AI"),
-          fallback && controller ? h7(
+          fallback && controller ? h8(
             "p",
             { id: "wiring-local-fallback", className: "log-note" },
-            h7("span", null, "串口不可用时，使用此板已保存的 Home Assistant 接线。"),
-            h7(
+            h8("span", null, "串口不可用时，使用此板已保存的 Home Assistant 接线。"),
+            h8(
               "small",
               { className: "log-note", "data-i18n-ignore": "" },
               [fallbackController?.area, fallbackController?.name || fallback.key, fallback.origin].filter(Boolean).join(" · ")
             )
           ) : null
-        ) : h7("p", { className: "log-note" }, "选择接线槽位，DeckLab 会让板卡进入下载模式，核对刷机 USB 与原串口后读取板号。"),
-        h7(
+        ) : h8("p", { className: "log-note" }, "选择接线槽位，DeckLab 会让板卡进入下载模式，核对刷机 USB 与原串口后读取板号。"),
+        h8(
           "div",
           { className: "ft-actions" },
-          state.changes.size ? h7("small", { className: "log-note" }, "请先保存或撤销网络接线变更。") : null,
-          binding ? h7("button", {
+          state.changes.size ? h8("small", { className: "log-note" }, "请先保存或撤销网络接线变更。") : null,
+          binding ? h8("button", {
             type: "button",
             disabled: !!state.changes.size,
             onClick: actions3.removeLocal
           }, "移除串口接线") : null,
-          recognizing ? h7("button", {
+          recognizing ? h8("button", {
             type: "button",
             className: "pri",
             disabled: !canUseLocalSlot(inventory2, draft),
             onClick: actions3.identifyLocal
-          }, "进入下载模式并识别") : h7("button", {
+          }, "进入下载模式并识别") : h8("button", {
             type: "button",
             className: "pri",
             disabled: !canSaveLocal(inventory2, draft) || !!state.changes.size,
@@ -6091,21 +6102,21 @@
     const title = "槽位 " + number(row);
     let action = null;
     if (identifying && !row.occupied_online && row.present && row.entities["enter-download"]) {
-      action = h7("button", { type: "button", disabled: state.busy, onClick: () => actions3.identify(row) }, "进入下载模式并识别");
+      action = h8("button", { type: "button", disabled: state.busy, onClick: () => actions3.identify(row) }, "进入下载模式并识别");
     } else if (!identifying && state.serial) {
       if (current && !delta && !row.suspended) {
-        action = h7("button", { type: "button", className: "wiring-remove", onClick: () => actions3.pending(row, "", false) }, "移除接线");
+        action = h8("button", { type: "button", className: "wiring-remove", onClick: () => actions3.pending(row, "", false) }, "移除接线");
       } else if (delta) {
-        action = h7("button", { type: "button", onClick: actions3.undo }, "撤销变更");
+        action = h8("button", { type: "button", onClick: actions3.undo }, "撤销变更");
       } else {
-        action = h7(
+        action = h8(
           "button",
           { type: "button", disabled: !row.present || !!row.occupied_online, onClick: () => actions3.bind(row) },
           row.suspended ? "选为换板接线" : row.serial ? "改绑到此槽" : "绑定到空槽"
         );
       }
     } else if (!identifying && (row.suspended || row.legacy)) {
-      action = h7(
+      action = h8(
         "button",
         { type: "button", onClick: () => actions3.pending(row, selected, allowed) },
         row.suspended ? "确认当前板" : "接管旧接线"
@@ -6116,18 +6127,18 @@
       label: [board.label, board.serial, board.uart, board.flash_usb && "USB " + board.flash_usb].filter(Boolean).join(" · ")
     })).filter((board) => !state.query || board.serial === selected || board.label.toLowerCase().includes(state.query));
     if (selected && !choices.some((board) => board.serial === selected)) choices.push({ serial: selected, label: selected });
-    return h7(
+    return h8(
       "div",
       { className: "wiring-row", "data-current": current ? "" : void 0 },
-      h7(
+      h8(
         "div",
         null,
-        h7("strong", null, title),
-        h7("small", null, slotCaption(row, inventory2)),
-        current && !delta && !row.suspended ? h7("small", null, "当前板卡") : null,
-        identifying && row.occupied_online ? h7("small", null, "原板卡在线，换板请先在原设备页操作") : null
+        h8("strong", null, title),
+        h8("small", null, slotCaption(row, inventory2)),
+        current && !delta && !row.suspended ? h8("small", null, "当前板卡") : null,
+        identifying && row.occupied_online ? h8("small", null, "原板卡在线，换板请先在原设备页操作") : null
       ),
-      h7(
+      h8(
         "select",
         {
           "aria-label": title + " 的板卡",
@@ -6138,13 +6149,13 @@
             actions3.pending(row, serial, !!serial && (serial === row.serial ? row.allow_agent : true));
           }
         },
-        h7("option", { value: "" }, "未绑定板卡"),
-        choices.map((board) => h7("option", { key: board.serial, value: board.serial, "data-i18n-ignore": "" }, board.label))
+        h8("option", { value: "" }, "未绑定板卡"),
+        choices.map((board) => h8("option", { key: board.serial, value: board.serial, "data-i18n-ignore": "" }, board.label))
       ),
-      h7(
+      h8(
         "label",
         null,
-        h7("input", {
+        h8("input", {
           type: "checkbox",
           checked: allowed,
           disabled: identifying || !selected || !!state.serial && !current,
@@ -6158,78 +6169,78 @@
   function SlotInventory({ state, actions: actions3, unrecognized }) {
     const { groups: groups2, inventory: inventory2, handoff } = state;
     if (!groups2 || !inventory2) return null;
-    if (!groups2.length) return state.controller ? h7("p", null, "未发现板控槽位") : null;
+    if (!groups2.length) return state.controller ? h8("p", null, "未发现板控槽位") : null;
     const rows = groups2.find((group) => group.id === state.controller)?.rows || [];
     const showHandoff = handoff && confirmingHandoff(state) && rows.includes(handoff);
-    return h7(
-      Fragment6,
+    return h8(
+      Fragment7,
       null,
-      state.serial || unrecognized ? null : h7(
+      state.serial || unrecognized ? null : h8(
         "label",
         { className: "ft-field" },
         "查找板卡",
-        h7("input", {
+        h8("input", {
           type: "search",
           placeholder: "标签、序列号、串口或刷机 USB",
           onInput: (event) => actions3.filter(event.currentTarget.value)
         })
       ),
-      h7(
+      h8(
         "div",
         null,
-        showHandoff ? h7(
+        showHandoff ? h8(
           "p",
           { className: "wiring-handoff" },
           "已选槽位 " + number(handoff) + "。请核对新板接在同一控制槽位。",
-          h7("small", { "data-i18n-ignore": "" }, handoff.serial + " → " + state.serial)
+          h8("small", { "data-i18n-ignore": "" }, handoff.serial + " → " + state.serial)
         ) : null,
-        rows.map((row) => h7(SlotRow, { key: row.key, row, inventory: inventory2, state, actions: actions3, unrecognized }))
+        rows.map((row) => h8(SlotRow, { key: row.key, row, inventory: inventory2, state, actions: actions3, unrecognized }))
       )
     );
   }
   function WiringDialog({ title, state, actions: actions3, unrecognized, targetPort }) {
     const taskId = state.details, details2 = actions3.details;
-    return h7(
-      Fragment6,
+    return h8(
+      Fragment7,
       null,
-      h7(
+      h8(
         "div",
         { className: "agent-share-head" },
-        h7("strong", { id: "wiring-title" }, title),
-        h7("button", { type: "button", onClick: actions3.close }, "关闭")
+        h8("strong", { id: "wiring-title" }, title),
+        h8("button", { type: "button", onClick: actions3.close }, "关闭")
       ),
-      h7(
+      h8(
         "div",
         { className: "wiring-body", inert: state.busy },
-        unrecognized ? h7(
+        unrecognized ? h8(
           "p",
           null,
-          targetPort ? h7("strong", { "data-i18n-ignore": "" }, targetPort + " · ") : null,
+          targetPort ? h8("strong", { "data-i18n-ignore": "" }, targetPort + " · ") : null,
           "请确认当前串口接的是目标板，并核对目标板的刷机 USB 与控制槽位。"
         ) : null,
-        h7(SerialSource, { state, actions: actions3, unrecognized }),
-        state.inventory?.serial_controllers ? h7(
+        h8(SerialSource, { state, actions: actions3, unrecognized }),
+        state.inventory?.serial_controllers ? h8(
           "details",
           {
             className: "wiring-network",
             open: state.networkOpen,
             onToggle: (event) => actions3.network(event.currentTarget.open)
           },
-          h7("summary", null, "Home Assistant 网络接线"),
-          h7(SlotSource, { state, actions: actions3 }),
-          h7(SlotInventory, { state, actions: actions3, unrecognized })
-        ) : h7(Fragment6, null, h7(SlotSource, { state, actions: actions3 }), h7(SlotInventory, { state, actions: actions3, unrecognized }))
+          h8("summary", null, "Home Assistant 网络接线"),
+          h8(SlotSource, { state, actions: actions3 }),
+          h8(SlotInventory, { state, actions: actions3, unrecognized })
+        ) : h8(Fragment7, null, h8(SlotSource, { state, actions: actions3 }), h8(SlotInventory, { state, actions: actions3, unrecognized }))
       ),
-      h7(
+      h8(
         "div",
         { className: "ft-actions wiring-footer" },
-        h7(
+        h8(
           "span",
           { role: "status" },
           state.status,
-          taskId && details2 ? h7("button", { type: "button", onClick: () => details2(taskId) }, "任务详情") : null
+          taskId && details2 ? h8("button", { type: "button", onClick: () => details2(taskId) }, "任务详情") : null
         ),
-        state.networkOpen ? h7("button", {
+        state.networkOpen ? h8("button", {
           type: "button",
           className: "pri",
           disabled: state.busy || !state.scanId || unrecognized && !state.serial,
@@ -6243,7 +6254,7 @@
   var { createClient: createClient2 } = taskServices;
   function createControlSlots(browser6, onSaved) {
     const global8 = browser6;
-    const { h: h34, render: render26 } = global8.preact;
+    const { h: h35, render: render26 } = global8.preact;
     const api = (data) => requestWiring(global8.DeckLabUI.fetch.bind(global8.DeckLabUI), data);
     let active2 = null;
     function errorText4(error) {
@@ -6591,7 +6602,7 @@
         details: openTaskDetails ?? void 0
       };
       function draw4() {
-        render26(h34(WiringDialog, { title, state, actions: actions3, unrecognized: !!unrecognized, targetPort }), dialog);
+        render26(h35(WiringDialog, { title, state, actions: actions3, unrecognized: !!unrecognized, targetPort }), dialog);
       }
       dialog.addEventListener("close", () => {
         state.token = "";
@@ -6631,7 +6642,7 @@
 
   // src/browser-modules/diagnostics/board-actions.ts
   var { byId, fetch, showTerminalStatus } = window.DeckLabUI;
-  var { h: h8, render: render6, Fragment: Fragment7 } = window.preact;
+  var { h: h9, render: render6, Fragment: Fragment8 } = window.preact;
   var translate4 = (text) => window.DeckLabI18n?.translate(text) ?? text;
   var describe = (error) => error instanceof Error ? error.message : String(error);
   var changed = "设备连接已变化，请重新选择设备";
@@ -6663,10 +6674,10 @@
   function actionKey(action, view) {
     return JSON.stringify([action, view.key, view.serial, view.connectionId]);
   }
-  var icon = (name) => h8(
+  var icon = (name) => h9(
     "svg",
     { className: "icon", "aria-hidden": "true" },
-    h8("use", { href: "/static/icons.svg#i-" + name })
+    h9("use", { href: "/static/icons.svg#i-" + name })
   );
   function mountSlot(id, ...legacyIds) {
     const existing = byId(id);
@@ -6680,10 +6691,10 @@
     return host;
   }
   function DeviceMenu({ options, infoAvailable, infoExpanded }) {
-    return h8(
-      Fragment7,
+    return h9(
+      Fragment8,
       null,
-      h8("button", {
+      h9("button", {
         id: "b-device-menu",
         type: "button",
         className: "menu-trigger",
@@ -6691,7 +6702,7 @@
         "aria-controls": "device-menu",
         "aria-expanded": "false"
       }, icon("devices"), "设备"),
-      h8(
+      h9(
         "div",
         {
           id: "device-menu",
@@ -6703,7 +6714,7 @@
             if (event.target?.closest?.("button") && menu.matches(":popover-open")) menu.hidePopover();
           }
         },
-        h8("button", {
+        h9("button", {
           id: "b-info",
           type: "button",
           disabled: !infoAvailable,
@@ -6711,17 +6722,17 @@
           "aria-expanded": String(infoExpanded),
           onClick: options.toggleInfo
         }, icon("info"), "设备信息"),
-        h8("button", {
+        h9("button", {
           id: "b-identify",
           type: "button",
           title: "自动登录并读取板子序列号 / IP / sshd",
           onClick: options.identify
         }, icon("scan"), "识别设备"),
-        h8("span", { id: "web-share-device-control", style: "display:contents" }),
-        h8("hr", null),
-        h8("button", { id: "b-probe-settings", type: "button", onClick: options.probeSettings }, icon("adjustments-horizontal"), "探测设置"),
-        h8("span", { id: "terminal-board-reconnect", style: "display:contents" }),
-        h8("button", { id: "b-device-diagnostics", type: "button", "aria-haspopup": "dialog", onClick: () => {
+        h9("span", { id: "web-share-device-control", style: "display:contents" }),
+        h9("hr", null),
+        h9("button", { id: "b-probe-settings", type: "button", onClick: options.probeSettings }, icon("adjustments-horizontal"), "探测设置"),
+        h9("span", { id: "terminal-board-reconnect", style: "display:contents" }),
+        h9("button", { id: "b-device-diagnostics", type: "button", "aria-haspopup": "dialog", onClick: () => {
           const view = options.current();
           if (view && options.isCurrent(view)) options.diagnostics(view);
         } }, icon("radar"), "设备诊断")
@@ -6732,7 +6743,7 @@
     const host = byId("terminal-device-actions");
     const panel = byId("d-info");
     let infoAvailable = false, infoExpanded = false;
-    const paint = () => render6(h8(DeviceMenu, { options, infoAvailable, infoExpanded }), host);
+    const paint = () => render6(h9(DeviceMenu, { options, infoAvailable, infoExpanded }), host);
     paint();
     return {
       setInfoAvailable(visible) {
@@ -6759,10 +6770,10 @@
     function paint() {
       const board = heading;
       const busy = (action) => !board || pending.has(actionKey(action, board));
-      render6(h8(
-        Fragment7,
+      render6(h9(
+        Fragment8,
         null,
-        h8("button", {
+        h9("button", {
           id: "d-name",
           className: "nm",
           type: "button",
@@ -6770,10 +6781,10 @@
           disabled: busy("label"),
           onClick: rename
         }, board?.label || "—"),
-        h8("span", { id: "d-dev", className: "k" }, board ? board.port : "—"),
-        h8("span", { id: "d-key", className: "k" }, board ? board.serial ? "SN " + board.serial : board.key : "—")
+        h9("span", { id: "d-dev", className: "k" }, board ? board.port : "—"),
+        h9("span", { id: "d-key", className: "k" }, board ? board.serial ? "SN " + board.serial : board.key : "—")
       ), identityHost);
-      render6(h8(
+      render6(h9(
         "button",
         {
           id: "b-switch",
@@ -6786,7 +6797,7 @@
         icon("switch"),
         "换板"
       ), switchHost);
-      render6(h8(
+      render6(h9(
         "button",
         {
           id: "b-rescue",
@@ -7006,16 +7017,16 @@
   }
 
   // src/browser-modules/diagnostics/report-view.ts
-  var { h: h9, render: render7, Fragment: Fragment8 } = window.preact;
+  var { h: h10, render: render7, Fragment: Fragment9 } = window.preact;
   function ReportSection({ title, fields }) {
-    return h9(Fragment8, null, h9("h3", null, title), h9(
+    return h10(Fragment9, null, h10("h3", null, title), h10(
       "dl",
       null,
-      fields.map(([label2, value2], index) => h9(
-        Fragment8,
+      fields.map(([label2, value2], index) => h10(
+        Fragment9,
         { key: index },
-        h9("dt", null, label2),
-        h9("dd", { "data-i18n-ignore": "" }, String(value2))
+        h10("dt", null, label2),
+        h10("dd", { "data-i18n-ignore": "" }, String(value2))
       ))
     ));
   }
@@ -7030,30 +7041,30 @@
   function TaskReportActions({ task, report, copyText, loadSerial, recoverTask }) {
     const log = report.windowLog;
     const raw = log?.data;
-    return h9(
-      Fragment8,
+    return h10(
+      Fragment9,
       null,
-      h9(
+      h10(
         "div",
         { className: "ft-actions" },
-        h9("button", { type: "button", onClick: () => copyText(task.summary) }, "复制脱敏摘要"),
-        task.serialUrl ? h9("button", {
+        h10("button", { type: "button", onClick: () => copyText(task.summary) }, "复制脱敏摘要"),
+        task.serialUrl ? h10("button", {
           type: "button",
           disabled: report.readingWindow || !!log,
           onClick: () => loadSerial(report)
         }, "查看任务时段串口") : null,
-        raw ? h9("button", { type: "button", onClick: () => downloadSerial(task.id, raw) }, "下载串口片段") : null,
-        task.recovery ? h9("button", {
+        raw ? h10("button", { type: "button", onClick: () => downloadSerial(task.id, raw) }, "下载串口片段") : null,
+        task.recovery ? h10("button", {
           type: "button",
           disabled: task.recovery.submitted,
           onClick: () => recoverTask(report)
         }, task.recovery.kind === "serial-rescue" ? "确认停止并释放板卡" : task.recovery.kind === "identify" ? "确认停止并释放串口" : "确认停止并释放控制槽位") : null
       ),
-      log ? h9(
-        Fragment8,
+      log ? h10(
+        Fragment9,
         null,
-        h9("p", null, [time(log.from), time(log.to), log.limited ? translate5("只显示可读取的末段日志") : ""].filter(Boolean).join(" · ")),
-        h9(
+        h10("p", null, [time(log.from), time(log.to), log.limited ? translate5("只显示可读取的末段日志") : ""].filter(Boolean).join(" · ")),
+        h10(
           "pre",
           { className: "diagnostics-serial", "data-i18n-ignore": "" },
           raw || translate5("这个时段没有可用串口归档")
@@ -7063,36 +7074,36 @@
   }
   function ReportContent(props) {
     const { sections, task } = props.report;
-    return h9(
-      Fragment8,
+    return h10(
+      Fragment9,
       null,
-      sections.map((section) => h9(ReportSection, { ...section, key: section.title })),
-      task ? h9(TaskReportActions, { ...props, task }) : null
+      sections.map((section) => h10(ReportSection, { ...section, key: section.title })),
+      task ? h10(TaskReportActions, { ...props, task }) : null
     );
   }
   function DiagnosticsDialog({ view, close, refresh, copy, copyText, loadSerial, recoverTask }) {
     const report = view?.report;
-    return h9(
-      Fragment8,
+    return h10(
+      Fragment9,
       null,
-      h9(
+      h10(
         "div",
         { className: "agent-share-head" },
-        h9("strong", { id: "diagnostics-title" }, view?.label || "诊断详情"),
-        h9("button", { id: "diagnostics-close", type: "button", onClick: close }, "关闭")
+        h10("strong", { id: "diagnostics-title" }, view?.label || "诊断详情"),
+        h10("button", { id: "diagnostics-close", type: "button", onClick: close }, "关闭")
       ),
-      h9("p", { id: "diagnostics-status", role: "status" }, view?.status || ""),
-      h9("div", { id: "diagnostics-body" }, report ? h9(ReportContent, { report, copyText, loadSerial, recoverTask }) : null),
-      h9(
+      h10("p", { id: "diagnostics-status", role: "status" }, view?.status || ""),
+      h10("div", { id: "diagnostics-body" }, report ? h10(ReportContent, { report, copyText, loadSerial, recoverTask }) : null),
+      h10(
         "div",
         { className: "agent-share-actions" },
-        h9("button", {
+        h10("button", {
           id: "diagnostics-refresh",
           type: "button",
           disabled: !view || view.busy,
           onClick: refresh
         }, "刷新详情"),
-        h9("button", {
+        h10("button", {
           id: "diagnostics-copy",
           type: "button",
           disabled: !!view?.busy || !report?.sections.length,
@@ -7102,7 +7113,7 @@
     );
   }
   function draw2(host, view, actions3) {
-    render7(h9(DiagnosticsDialog, { view, ...actions3 }), host);
+    render7(h10(DiagnosticsDialog, { view, ...actions3 }), host);
   }
 
   // src/browser-modules/diagnostics/station-report.ts
@@ -7593,10 +7604,10 @@
   }
 
   // src/browser-modules/diagnostics/identity-association.ts
-  var { h: h10, Fragment: Fragment9, render: render8 } = window.preact;
+  var { h: h11, Fragment: Fragment10, render: render8 } = window.preact;
   var ui = window.DeckLabUI;
   function detail(label2, id, text) {
-    return h10("div", null, h10("dt", null, label2), h10("dd", { id, "data-i18n-ignore": "" }, text));
+    return h11("div", null, h11("dt", null, label2), h11("dd", { id, "data-i18n-ignore": "" }, text));
   }
   function ready(prompt) {
     return prompt.verified && !!prompt.reason.trim();
@@ -7604,17 +7615,17 @@
   function AssociationForm({ prompt, actions: actions3 }) {
     const { offer } = prompt, name = offer.label || offer.serial;
     const lastSeen = offer.last_seen ? new Date(offer.last_seen * 1e3).toLocaleString() : "—";
-    return h10(
-      Fragment9,
+    return h11(
+      Fragment10,
       null,
-      h10(
+      h11(
         "div",
         { class: "agent-share-head" },
-        h10("strong", { id: "ia-title" }, "关联已有设备档案"),
-        h10("button", { id: "ia-close", type: "button", "aria-label": "关闭", onClick: () => actions3.cancel(prompt) }, "关闭")
+        h11("strong", { id: "ia-title" }, "关联已有设备档案"),
+        h11("button", { id: "ia-close", type: "button", "aria-label": "关闭", onClick: () => actions3.cancel(prompt) }, "关闭")
       ),
-      h10("p", { id: "ia-intro" }, "当前编号曾发生冲突。请核实此连接对应的开发板与已有档案属于同一块硬件。"),
-      h10(
+      h11("p", { id: "ia-intro" }, "当前编号曾发生冲突。请核实此连接对应的开发板与已有档案属于同一块硬件。"),
+      h11(
         "dl",
         { class: "ia-details" },
         detail("当前串口", "ia-port", prompt.port),
@@ -7622,11 +7633,11 @@
         detail("板卡序列号", "ia-serial", offer.serial),
         detail("最近连接", "ia-last", lastSeen + " · " + (offer.last_dev || offer.last_path || "—"))
       ),
-      h10("p", { id: "ia-warning" }, "确认后将重新读取板载编号，保留原标签，并把本次连接的日志关联到该档案。仍有其他在线串口报告相同编号时会拒绝关联。"),
-      h10(
+      h11("p", { id: "ia-warning" }, "确认后将重新读取板载编号，保留原标签，并把本次连接的日志关联到该档案。仍有其他在线串口报告相同编号时会拒绝关联。"),
+      h11(
         "label",
         { class: "ia-check" },
-        h10("input", {
+        h11("input", {
           id: "ia-verified",
           type: "checkbox",
           checked: prompt.verified,
@@ -7634,7 +7645,7 @@
         }),
         "我已核实旧日志属于此板，其他重复板已使用独立编号"
       ),
-      h10("label", { class: "ft-field" }, "核实说明", h10("input", {
+      h11("label", { class: "ft-field" }, "核实说明", h11("input", {
         id: "ia-reason",
         type: "text",
         maxLength: 600,
@@ -7643,12 +7654,12 @@
         value: prompt.reason,
         onInput: (event) => actions3.explain(prompt, event.currentTarget.value)
       })),
-      h10("p", { id: "ia-status", role: "status" }),
-      h10(
+      h11("p", { id: "ia-status", role: "status" }),
+      h11(
         "div",
         { class: "ft-actions" },
-        h10("button", { id: "ia-cancel", type: "button", onClick: () => actions3.cancel(prompt) }, "取消"),
-        h10("button", {
+        h11("button", { id: "ia-cancel", type: "button", onClick: () => actions3.cancel(prompt) }, "取消"),
+        h11("button", {
           id: "ia-confirm",
           class: "pri",
           type: "button",
@@ -7680,7 +7691,7 @@
       return active2 === prompt && options.currentConnection(prompt.view, prompt.connectionId) && !options.board(prompt.view.key)?.serial;
     }
     function draw4(prompt) {
-      render8(h10(AssociationForm, { prompt, actions: actions3 }), dialog);
+      render8(h11(AssociationForm, { prompt, actions: actions3 }), dialog);
     }
     function open(selection, offer) {
       const board = options.board(selection.view.key);
@@ -7782,7 +7793,7 @@
   var identityAssociation = { create: create5 };
 
   // src/browser-modules/diagnostics/probe-settings.ts
-  var { h: h11, Fragment: Fragment10, render: render9 } = window.preact;
+  var { h: h12, Fragment: Fragment11, render: render9 } = window.preact;
   var ui2 = window.DeckLabUI;
   var literal = { "data-i18n-ignore": "" };
   var families = /* @__PURE__ */ new Map([
@@ -7798,18 +7809,18 @@
     const builtin = state.mode === "linux", custom = state.mode === "custom";
     const locked = !settings || state.saving;
     const [os, login] = families.get(settings?.login_os_family || "") || [];
-    return h11(
-      Fragment10,
+    return h12(
+      Fragment11,
       null,
-      h11(
+      h12(
         "div",
         { class: "agent-share-head" },
-        h11("strong", { id: "probe-settings-title" }, "探测设置"),
-        h11("button", { id: "probe-settings-close", type: "button", onClick: () => actions3.close(state) }, "关闭")
+        h12("strong", { id: "probe-settings-title" }, "探测设置"),
+        h12("button", { id: "probe-settings-close", type: "button", onClick: () => actions3.close(state) }, "关闭")
       ),
-      h11("p", { id: "probe-settings-target", ...literal }, state.target),
-      h11("p", null, "设置保存在当前串口位置，换板后仍沿用。识别不是终端访问或分享给 AI 的前提。"),
-      h11("label", { class: "probe-settings-field" }, "探测方式", h11(
+      h12("p", { id: "probe-settings-target", ...literal }, state.target),
+      h12("p", null, "设置保存在当前串口位置，换板后仍沿用。识别不是终端访问或分享给 AI 的前提。"),
+      h12("label", { class: "probe-settings-field" }, "探测方式", h12(
         "select",
         {
           id: "probe-settings-mode",
@@ -7817,32 +7828,32 @@
           disabled: locked,
           onChange: (event) => actions3.mode(state, event.currentTarget.value)
         },
-        h11("option", { value: "linux" }, "内置 Linux 探测"),
-        h11("option", { value: "custom" }, "自定义 shell 命令"),
-        h11("option", { value: "manual" }, "仅使用终端，不自动探测")
+        h12("option", { value: "linux" }, "内置 Linux 探测"),
+        h12("option", { value: "custom" }, "自定义 shell 命令"),
+        h12("option", { value: "manual" }, "仅使用终端，不自动探测")
       )),
-      h11(
+      h12(
         "section",
         { id: "probe-settings-login", hidden: !settings || state.mode === "manual" },
-        h11("p", { id: "probe-settings-os" }, os || "当前系统类型待识别"),
-        h11("p", { id: "probe-settings-login-policy" }, settings?.console_login_override ? "自动登录使用已配置的串口凭据。" : login || "自动登录会先根据启动输出判断系统。")
+        h12("p", { id: "probe-settings-os" }, os || "当前系统类型待识别"),
+        h12("p", { id: "probe-settings-login-policy" }, settings?.console_login_override ? "自动登录使用已配置的串口凭据。" : login || "自动登录会先根据启动输出判断系统。")
       ),
-      h11(
+      h12(
         "div",
         { id: "probe-settings-default", hidden: !settings || !builtin },
-        h11("p", null, "内置探测在登录后读取设备身份和系统信息。"),
-        h11(
+        h12("p", null, "内置探测在登录后读取设备身份和系统信息。"),
+        h12(
           "details",
           null,
-          h11("summary", null, "查看内置探测命令"),
-          h11("pre", { id: "probe-settings-default-command", ...literal }, settings?.default_command || "")
+          h12("summary", null, "查看内置探测命令"),
+          h12("pre", { id: "probe-settings-default-command", ...literal }, settings?.default_command || "")
         )
       ),
-      h11(
+      h12(
         "label",
         { id: "probe-settings-command-field", class: "probe-settings-field", hidden: !settings || !custom },
         "探测命令",
-        h11("textarea", {
+        h12("textarea", {
           id: "probe-settings-command",
           ...literal,
           spellcheck: false,
@@ -7853,24 +7864,24 @@
           onInput: (event) => actions3.command(state, event.currentTarget.value)
         })
       ),
-      h11(
+      h12(
         "p",
         { id: "probe-settings-custom-help", hidden: !settings || !custom },
         "自定义命令在板端 POSIX shell 中执行，可输出 HOST=、SERIAL=、MODEL=、SSHD= 和 IP= 字段。不输出序列号也能保留探测结果；不会据此合并设备档案。"
       ),
-      h11(
+      h12(
         "div",
         { class: "agent-share-actions" },
-        h11("button", {
+        h12("button", {
           class: "pri",
           id: "probe-settings-save",
           type: "button",
           disabled: !canSave(state),
           onClick: () => actions3.save(state)
         }, "保存设置"),
-        h11("span", { id: "probe-settings-status", role: "status" }, state.status)
+        h12("span", { id: "probe-settings-status", role: "status" }, state.status)
       ),
-      h11("p", null, "保存不会发送命令；点击“识别设备”时执行。其他控制台可选择仅使用终端。")
+      h12("p", null, "保存不会发送命令；点击“识别设备”时执行。其他控制台可选择仅使用终端。")
     );
   }
   function create6(options) {
@@ -7881,7 +7892,7 @@
       return !!state && active2 === state && options.currentConnection(state.view, state.connectionId);
     }
     function draw4(state) {
-      render9(h11(ProbeForm, { state, actions: actions3 }), dialog);
+      render9(h12(ProbeForm, { state, actions: actions3 }), dialog);
     }
     function clear() {
       active2 = null;
@@ -8244,7 +8255,7 @@
   }
 
   // src/browser-modules/image-store/downloads.ts
-  var { h: h12, Fragment: Fragment11 } = window.preact;
+  var { h: h13, Fragment: Fragment12 } = window.preact;
   var UnconfirmedDownload = class extends Error {
     constructor(requestId) {
       super("提交结果待核对，请点击「核对原下载任务」。请求编号 " + requestId);
@@ -8288,29 +8299,29 @@
     return task.result?.artifact?.name || task.result?.download?.name || task.result?.image?.name || (task.kind === "image-download" ? "下载镜像" : "准备镜像");
   }
   function Details({ id, open }) {
-    return open ? h12("button", { type: "button", onClick: () => open(id) }, "任务详情") : null;
+    return open ? h13("button", { type: "button", onClick: () => open(id) }, "任务详情") : null;
   }
   function History({ tasks, open }) {
-    return h12(Fragment11, null, tasks.length ? tasks.map((task) => h12(
+    return h13(Fragment12, null, tasks.length ? tasks.map((task) => h13(
       "div",
       { class: "activity-row", key: task.id },
-      h12("strong", { "data-i18n-ignore": "" }, taskName(task)),
-      h12("span", null, states[task.state] || task.state),
-      task.created && task.created > 0 ? h12("time", null, new Date(task.created * 1e3).toLocaleString()) : null,
-      h12(Details, { id: task.id, open })
+      h13("strong", { "data-i18n-ignore": "" }, taskName(task)),
+      h13("span", null, states[task.state] || task.state),
+      task.created && task.created > 0 ? h13("time", null, new Date(task.created * 1e3).toLocaleString()) : null,
+      h13(Details, { id: task.id, open })
     )) : "尚无镜像任务记录");
   }
   function Progress({ rows, cancel, open }) {
-    return h12(Fragment11, null, rows.map((row) => h12(
+    return h13(Fragment12, null, rows.map((row) => h13(
       "div",
       { key: row.id },
-      h12("span", null, row.text),
-      row.cancellable && h12(
+      h13("span", null, row.text),
+      row.cancellable && h13(
         "button",
         { type: "button", disabled: row.cancelPending, onClick: () => cancel(row) },
         row.preparing ? "取消准备" : "取消下载"
       ),
-      h12(Details, { id: row.id, open })
+      h13(Details, { id: row.id, open })
     )));
   }
 
@@ -8318,7 +8329,7 @@
   var { createClient: createClient3, phaseLabel: phaseLabel2 } = taskServices;
   var browser2 = window;
   var global2 = browser2;
-  var { h: h13, render: render10, Fragment: Fragment12 } = global2.preact;
+  var { h: h14, render: render10, Fragment: Fragment13 } = global2.preact;
   function errorMessage(error) {
     return error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : String(error);
   }
@@ -8410,7 +8421,7 @@
       return supported(item) && (!picker.streamURL || item.kind === "package" && (firmwareItem(item) ? picker.streamFirmware === true && packageFile(item) && picker.streamURL(item.url || "") : picker.streamURL(item.url || "")));
     }
     function tabs(values, current, action) {
-      return values.map((value2) => h13("button", {
+      return values.map((value2) => h14("button", {
         type: "button",
         key: value2.id,
         "aria-pressed": String(value2.id === current),
@@ -8418,7 +8429,7 @@
       }, value2.name));
     }
     function choiceOptions(groups2, markLatest = false) {
-      return groups2.map((group, index) => h13(
+      return groups2.map((group, index) => h14(
         "option",
         { key: group.id, value: group.id },
         group.name + (index === 0 && markLatest ? " · 最新" : "")
@@ -8428,19 +8439,19 @@
       const local = source === "local", streaming = !!picker.streamURL;
       const title = picker.firmwareOnly ? "选择配套固件" : picker.fileOnly ? "选择分区文件" + (picker.partition ? " · " + picker.partition : "") : "镜像商店";
       const localLabels = { chip: "筛选已下载镜像的芯片", os: "筛选已下载镜像的系统", variant: "筛选已下载镜像的变体" };
-      render10(h13(
-        Fragment12,
+      render10(h14(
+        Fragment13,
         null,
-        h13(
+        h14(
           "div",
           { class: "agent-share-head" },
-          h13("strong", { id: "is-title" }, title),
-          h13("button", { id: "is-close", type: "button", onClick: close }, "关闭")
+          h14("strong", { id: "is-title" }, title),
+          h14("button", { id: "is-close", type: "button", onClick: close }, "关闭")
         ),
-        h13(
+        h14(
           "div",
           { class: "is-toolbar" },
-          h13(
+          h14(
             "select",
             { id: "is-source", "aria-label": "镜像来源", value: source, onChange: (event) => {
               const chosen = event.currentTarget.value;
@@ -8451,11 +8462,11 @@
               directories = /* @__PURE__ */ new Map();
               void load3();
             } },
-            h13("option", { value: "public" }, "公开镜像"),
-            h13("option", { value: "internal", disabled: !organizationAvailable }, "组织镜像"),
-            h13("option", { value: "local", hidden: streaming, disabled: streaming }, "已下载")
+            h14("option", { value: "public" }, "公开镜像"),
+            h14("option", { value: "internal", disabled: !organizationAvailable }, "组织镜像"),
+            h14("option", { value: "local", hidden: streaming, disabled: streaming }, "已下载")
           ),
-          h13("input", {
+          h14("input", {
             id: "is-search",
             type: "text",
             value: search,
@@ -8466,7 +8477,7 @@
               editFilters();
             }
           }),
-          h13("button", {
+          h14("button", {
             id: "is-refresh",
             type: "button",
             disabled: loading,
@@ -8476,43 +8487,43 @@
             }
           }, "刷新")
         ),
-        h13(
+        h14(
           "section",
           { id: "is-catalog", "aria-label": "镜像分类", hidden: !guided },
-          h13("div", { class: "is-platform" }, h13(
+          h14("div", { class: "is-platform" }, h14(
             "label",
             null,
             "芯片 ",
-            h13("select", { id: "is-platform", "aria-label": "芯片", value: platform, onChange: (event) => {
+            h14("select", { id: "is-platform", "aria-label": "芯片", value: platform, onChange: (event) => {
               platform = event.currentTarget.value === "k1" ? "k1" : "k3";
               path = "";
               version = "";
               operatingSystem = "";
               void load3();
-            } }, h13("option", { value: "k3" }, "K3"), h13("option", { value: "k1" }, "K1"))
+            } }, h14("option", { value: "k3" }, "K3"), h14("option", { value: "k1" }, "K1"))
           )),
-          h13("div", { id: "is-os", class: "is-tabs", "aria-label": "操作系统" }, tabs(osChoices, operatingSystem, (value2) => {
+          h14("div", { id: "is-os", class: "is-tabs", "aria-label": "操作系统" }, tabs(osChoices, operatingSystem, (value2) => {
             operatingSystem = value2;
             version = "";
             variant = "";
             folderChoices = /* @__PURE__ */ Object.create(null);
             void load3();
           })),
-          h13(
+          h14(
             "div",
             { class: "is-release-toolbar" },
-            h13("div", { id: "is-channel", class: "is-tabs", "aria-label": "发布类型" }, tabs(channels, channel, (value2) => {
+            h14("div", { id: "is-channel", class: "is-tabs", "aria-label": "发布类型" }, tabs(channels, channel, (value2) => {
               channel = value2 === "daily" ? "daily" : "version";
               version = "";
               folderChoices = /* @__PURE__ */ Object.create(null);
               void load3();
             })),
-            h13(
+            h14(
               "label",
               { id: "is-version-label" },
-              h13("span", { id: "is-version-caption" }, channel === "daily" ? "日期" : "版本"),
+              h14("span", { id: "is-version-caption" }, channel === "daily" ? "日期" : "版本"),
               " ",
-              h13(
+              h14(
                 "select",
                 {
                   id: "is-version",
@@ -8529,7 +8540,7 @@
               )
             )
           ),
-          h13(
+          h14(
             "div",
             { id: "is-variants", class: "is-tabs is-variants", "aria-label": "镜像变体", hidden: variantChoices.length < 3 },
             tabs(variantChoices, variant, (value2) => {
@@ -8538,14 +8549,14 @@
             })
           )
         ),
-        h13(
+        h14(
           "nav",
           { id: "is-path", class: "is-path", "aria-label": "镜像目录", hidden: local || guided && !levels.length },
-          local ? null : guided ? levels.map((level, index) => h13(
+          local ? null : guided ? levels.map((level, index) => h14(
             "label",
             { key: level.base },
             "内容目录 ",
-            h13(
+            h14(
               "select",
               {
                 value: level.value,
@@ -8559,10 +8570,10 @@
             )
           )) : breadcrumbItems()
         ),
-        h13(
+        h14(
           "div",
           { id: "is-local-filters", class: "is-local-filters", hidden: !local },
-          libraryFacets.map(([field, label2]) => h13("select", {
+          libraryFacets.map(([field, label2]) => h14("select", {
             key: field,
             id: "is-local-" + field,
             "aria-label": localLabels[field],
@@ -8573,18 +8584,18 @@
             }
           }, choiceOptions(libraryChoices[field] || [{ id: "", name: label2 }])))
         ),
-        h13("div", { id: "is-list", class: "is-list", "aria-busy": loading }),
-        h13("p", { id: "is-status", class: "log-note", role: "status" }, notice),
-        h13("div", { id: "is-downloads", class: "log-note", role: "status", hidden: streaming }),
-        h13("details", { id: "is-task-history", class: "fl-details", open: historyOpen, onToggle: (event) => {
+        h14("div", { id: "is-list", class: "is-list", "aria-busy": loading }),
+        h14("p", { id: "is-status", class: "log-note", role: "status" }, notice),
+        h14("div", { id: "is-downloads", class: "log-note", role: "status", hidden: streaming }),
+        h14("details", { id: "is-task-history", class: "fl-details", open: historyOpen, onToggle: (event) => {
           const open2 = event.currentTarget.open;
           if (open2 === historyOpen) return;
           historyOpen = open2;
           paintStore();
           if (open2) return loadTaskHistory();
           ++historyRevision;
-        } }, h13("summary", null, "镜像任务记录"), h13("div", { id: "is-task-list" })),
-        h13(
+        } }, h14("summary", null, "镜像任务记录"), h14("div", { id: "is-task-list" })),
+        h14(
           "p",
           { id: "is-download-note", class: "log-note", hidden: streaming },
           "镜像下载到控制机；刷写前仍需核对板型、预览范围并确认。"
@@ -8621,7 +8632,7 @@
       }
       const contents = imageRows(rows, source === "local");
       paintStore();
-      render10(h13(Fragment12, null, contents), $7("is-list"));
+      render10(h14(Fragment13, null, contents), $7("is-list"));
       if (restoreScroll !== null) {
         dialog.scrollTop = Math.max(0, Number(restoreScroll.dialog) || 0);
         $7("is-list").scrollTop = Math.max(0, Number(restoreScroll.list) || 0);
@@ -8661,7 +8672,7 @@
     }
     const kindLabels = { "package": "镜像包", "disk-image": "磁盘镜像", "partition-file": "分区文件" };
     function button(label2, action, props = {}) {
-      return h13("button", { type: "button", onClick: action, ...props }, label2);
+      return h14("button", { type: "button", onClick: action, ...props }, label2);
     }
     function status2(value2) {
       notice = value2;
@@ -8683,7 +8694,7 @@
       return downloaded.get(item.url || "") || item.download_state || "";
     }
     function DirectoryRow({ item }) {
-      return h13("div", { class: "is-row" }, h13(
+      return h14("div", { class: "is-row" }, h14(
         "div",
         { class: "is-main" },
         button(item.name + "/", () => {
@@ -8725,31 +8736,31 @@
       let action = null;
       if (local) {
         const unusable = !supported(item) ? "不支持此镜像格式" : item.state === "claimed" && !preparing ? "镜像正在被任务使用" : "";
-        action = h13(
+        action = h14(
           "div",
           { class: "is-actions" },
           choose && button("使用", () => selected(item), { disabled: !!unusable, title: unusable || void 0 }),
           button("删除", () => removeImage(item), { disabled: item.state === "claimed" || removals.has(item.id || "") })
         );
       } else if (picker.streamURL && firmwareItem(item)) {
-        annotation = h13("small", null, "按包内分区表写入 NOR。");
+        annotation = h14("small", null, "按包内分区表写入 NOR。");
         action = button("填入固件 URL", () => selected({ ...item, norFirmware: true }));
       } else if (picker.streamURL) {
         const paired = companion(item);
-        annotation = paired && h13(
-          Fragment12,
+        annotation = paired && h14(
+          Fragment13,
           null,
-          h13("small", { "data-i18n-ignore": "" }, "配套 Firmware · " + paired.name),
-          h13("small", null, "配套独立固件可在极速刷机中单独选择。")
+          h14("small", { "data-i18n-ignore": "" }, "配套 Firmware · " + paired.name),
+          h14("small", null, "配套独立固件可在极速刷机中单独选择。")
         );
         action = button("填入 URL", () => selected(item));
       } else {
         const url = item.url || "", firmware = companion(item);
         const includeFirmware = !!firmware && firmwareSelections.get(url) !== false;
-        if (firmware) annotation = h13(
+        if (firmware) annotation = h14(
           "label",
           null,
-          h13("input", {
+          h14("input", {
             type: "checkbox",
             checked: includeFirmware,
             onChange: (event) => {
@@ -8757,7 +8768,7 @@
               draw4();
             }
           }),
-          h13("span", { "data-i18n-ignore": "" }, "同时选择 " + firmware.name)
+          h14("span", { "data-i18n-ignore": "" }, "同时选择 " + firmware.name)
         );
         const selection = firmware && includeFirmware ? [item, firmware] : [item];
         const allCached = selection.every((value2) => downloadState(value2) === "cached");
@@ -8768,10 +8779,10 @@
           disabled: !url || jobs.has(url) || !pending && !choose && (allCached || waiting2)
         });
       }
-      return h13(
+      return h14(
         "div",
         { class: "is-row" },
-        h13("div", { class: "is-main" }, h13("strong", null, item.name), h13("small", null, facts.join(" · ")), annotation),
+        h14("div", { class: "is-main" }, h14("strong", null, item.name), h14("small", null, facts.join(" · ")), annotation),
         action
       );
     }
@@ -8781,8 +8792,8 @@
       if (local) matching = filterLibrary(matching, filter);
       return matching.length ? matching.map((item, index) => {
         const key = item.id || item.url || item.path || item.name + index;
-        return item.kind === "directory" ? h13(DirectoryRow, { key, item }) : h13(ImageRow, { key, item, local });
-      }) : h13("p", { class: "log-note" }, local ? "没有匹配的已下载镜像。" : picker.fileOnly ? "当前目录没有可直接替换的分区文件。" : "当前目录没有匹配的受支持镜像。");
+        return item.kind === "directory" ? h14(DirectoryRow, { key, item }) : h14(ImageRow, { key, item, local });
+      }) : h14("p", { class: "log-note" }, local ? "没有匹配的已下载镜像。" : picker.fileOnly ? "当前目录没有可直接替换的分区文件。" : "当前目录没有匹配的受支持镜像。");
     }
     function breadcrumbItems() {
       let prefix = "";
@@ -8790,17 +8801,17 @@
         prefix += part + "/";
         return { name: part, path: prefix };
       });
-      return h13(
-        Fragment12,
+      return h14(
+        Fragment13,
         null,
         button("K1 / K3", () => {
           path = "";
           load3();
         }),
-        parts.map((part) => h13(
-          Fragment12,
+        parts.map((part) => h14(
+          Fragment13,
           { key: part.path },
-          h13("span", null, "/"),
+          h14("span", null, "/"),
           button(part.name, () => {
             path = part.path;
             load3();
@@ -8912,13 +8923,13 @@
       if (!historyOpen || !dialog.open) return;
       const revision = ++historyRevision, list = $7("is-task-list");
       const current = () => revision === historyRevision && historyOpen && dialog.open;
-      render10(h13(Fragment12, null, "正在读取镜像任务…"), list);
+      render10(h14(Fragment13, null, "正在读取镜像任务…"), list);
       try {
         const data = await client.request("/api/image-library?history=1");
         if (!current()) return;
-        render10(h13(History, { tasks: data.tasks || [], open: options.openTaskDetails }), list);
+        render10(h14(History, { tasks: data.tasks || [], open: options.openTaskDetails }), list);
       } catch (error) {
-        if (current()) render10(h13(Fragment12, null, errorMessage(error)), list);
+        if (current()) render10(h14(Fragment13, null, errorMessage(error)), list);
       }
     }
     async function cancelDownload(row) {
@@ -8934,7 +8945,7 @@
       }
     }
     function drawDownloads() {
-      render10(h13(Progress, {
+      render10(h14(Progress, {
         rows: [...downloads.values()],
         cancel: cancelDownload,
         open: options.openTaskDetails
@@ -9077,55 +9088,55 @@
 
   // src/browser-modules/file-transfer/form.ts
   function channelOptions() {
-    const { h: h34 } = window.preact;
-    return [h34("option", { value: "serial" }, "串口"), h34("option", { value: "adb" }, "USB ADB"), h34("option", { value: "ssh" }, "SSH")];
+    const { h: h35 } = window.preact;
+    return [h35("option", { value: "serial" }, "串口"), h35("option", { value: "adb" }, "USB ADB"), h35("option", { value: "ssh" }, "SSH")];
   }
   function TransferFields({ draft, busy, devices, updateDraft }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const { mode, channel, destinationKey, destinationChannel, source, target, overwrite } = draft;
-    return h34(
-      Fragment32,
+    return h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "label",
         { class: "ft-field" },
         "操作",
-        h34(
+        h35(
           "select",
           { id: "ft-mode", value: mode, disabled: busy, onChange: (event) => {
             const value2 = event.currentTarget.value;
             if (value2 === "upload" || value2 === "download" || value2 === "copy") updateDraft({ mode: value2 });
           } },
-          h34("option", { value: "upload" }, "本地上传到板子"),
-          h34("option", { value: "download" }, "从板子下载到本地"),
-          h34("option", { value: "copy" }, "复制到另一块板子")
+          h35("option", { value: "upload" }, "本地上传到板子"),
+          h35("option", { value: "download" }, "从板子下载到本地"),
+          h35("option", { value: "copy" }, "复制到另一块板子")
         )
       ),
-      h34(
+      h35(
         "label",
         { class: "ft-field" },
-        h34("span", { id: "ft-channel-label" }, mode === "copy" ? "源通路" : "传输通路"),
-        h34("select", {
+        h35("span", { id: "ft-channel-label" }, mode === "copy" ? "源通路" : "传输通路"),
+        h35("select", {
           id: "ft-channel",
           disabled: busy,
           value: channel,
           onChange: (event) => updateDraft({ channel: event.currentTarget.value })
         }, channelOptions())
       ),
-      h34(
+      h35(
         "label",
         { id: "ft-local-field", class: "ft-field", hidden: mode !== "upload" },
         "本地文件",
-        h34("input", { id: "ft-file", type: "file", onChange: (event) => {
+        h35("input", { id: "ft-file", type: "file", onChange: (event) => {
           const file = event.currentTarget.files?.[0];
           updateDraft({ file, target: !draft.target && file ? "/tmp/" + file.name : draft.target });
         } })
       ),
-      h34(
+      h35(
         "label",
         { id: "ft-source-field", class: "ft-field", hidden: mode === "upload" },
         "板端源路径",
-        h34("input", {
+        h35("input", {
           id: "ft-source",
           type: "text",
           placeholder: "/home/ubuntu/file.bin",
@@ -9134,11 +9145,11 @@
           onInput: (event) => updateDraft({ source: event.currentTarget.value })
         })
       ),
-      h34(
+      h35(
         "label",
         { id: "ft-target-device-field", class: "ft-field", hidden: mode !== "copy" },
         "目标开发板",
-        h34(
+        h35(
           "select",
           {
             id: "ft-target-device",
@@ -9146,25 +9157,25 @@
             disabled: busy || mode !== "copy",
             onChange: (event) => updateDraft({ destinationKey: event.currentTarget.value })
           },
-          devices.map((item) => h34("option", { value: item.key, key: item.key }, item.serial ? item.key + " · SN " + item.serial : item.key))
+          devices.map((item) => h35("option", { value: item.key, key: item.key }, item.serial ? item.key + " · SN " + item.serial : item.key))
         )
       ),
-      h34(
+      h35(
         "label",
         { id: "ft-destination-channel-field", class: "ft-field", hidden: mode !== "copy" },
         "目标通路",
-        h34("select", {
+        h35("select", {
           id: "ft-destination-channel",
           value: destinationChannel,
           disabled: busy || mode !== "copy",
           onChange: (event) => updateDraft({ destinationChannel: event.currentTarget.value })
         }, channelOptions())
       ),
-      h34(
+      h35(
         "label",
         { id: "ft-target-field", class: "ft-field", hidden: mode === "download" },
         "板端目标路径",
-        h34("input", {
+        h35("input", {
           id: "ft-target",
           type: "text",
           placeholder: "/tmp/file.bin",
@@ -9173,10 +9184,10 @@
           onInput: (event) => updateDraft({ target: event.currentTarget.value })
         })
       ),
-      h34(
+      h35(
         "label",
         { id: "ft-overwrite-field", class: "ft-check", hidden: mode === "download" },
-        h34("input", {
+        h35("input", {
           id: "ft-overwrite",
           type: "checkbox",
           checked: overwrite,
@@ -9204,11 +9215,11 @@
     cancel,
     startTransfer
   }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
-    return h34(
-      Fragment32,
+    const { h: h35, Fragment: Fragment33 } = window.preact;
+    return h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "div",
         {
           class: "ft-head",
@@ -9218,32 +9229,32 @@
           onPointerUp: endDrag,
           onPointerCancel: endDrag
         },
-        h34("div", null, h34("strong", { id: "ft-title" }, "文件传输"), h34(
+        h35("div", null, h35("strong", { id: "ft-title" }, "文件传输"), h35(
           "small",
           { id: "ft-board" },
           board && (board.serial ? board.key + " · SN " + board.serial : board.key)
         )),
-        h34("div", { class: "ft-head-actions" }, h34("button", {
+        h35("div", { class: "ft-head-actions" }, h35("button", {
           id: "ft-history",
           type: "button",
           "aria-haspopup": "dialog",
           onClick: openHistory
-        }, "传输记录"), h34("button", { id: "ft-close", type: "button", onClick: close }, "关闭"))
+        }, "传输记录"), h35("button", { id: "ft-close", type: "button", onClick: close }, "关闭"))
       ),
-      h34("p", { class: "ft-intro" }, "串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。"),
-      h34(TransferFields, { key: formVersion, draft, busy, devices, updateDraft }),
-      h34("progress", { id: "ft-progress", max: 100, value: percent2 }),
-      h34(
+      h35("p", { class: "ft-intro" }, "串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。"),
+      h35(TransferFields, { key: formVersion, draft, busy, devices, updateDraft }),
+      h35("progress", { id: "ft-progress", max: 100, value: percent2 }),
+      h35(
         "div",
         { id: "ft-status", role: "status" },
         feedback,
-        downloadLink && h34("a", { class: "log-download", href: downloadLink.href, download: downloadLink.name }, "保存到本地")
+        downloadLink && h35("a", { class: "log-download", href: downloadLink.href, download: downloadLink.name }, "保存到本地")
       ),
-      h34(
+      h35(
         "div",
         { class: "ft-actions" },
-        h34("button", { id: "ft-cancel", type: "button", disabled: !busy, onClick: cancel }, "取消传输"),
-        h34("button", {
+        h35("button", { id: "ft-cancel", type: "button", disabled: !busy, onClick: cancel }, "取消传输"),
+        h35("button", {
           id: "ft-start",
           type: "button",
           class: "pri",
@@ -9278,7 +9289,7 @@
   // src/browser-modules/file-transfer/review.ts
   var { isActive: active, createClient: createClient4, stateLabel, fileTransferName, fileTransferRoute } = taskServices;
   function createReview(taskClient, reviewDialog, sizeText) {
-    const { h: h34, render: renderComponent, Fragment: Fragment32 } = window.preact;
+    const { h: h35, render: renderComponent, Fragment: Fragment33 } = window.preact;
     const pageSize3 = 8;
     let context = { key: "" };
     let page = 0, historyVersion = 0, recordVersion = 0;
@@ -9331,30 +9342,30 @@
       const attempted = value2?.attempted_bytes;
       const verified = value2?.verified_bytes;
       const showCounts = number2(bytesRead) && (bytesRead > 0 || number2(attempted) && attempted > 0 || value2?.state === "complete");
-      return h34(
+      return h35(
         "div",
         { className: "ft-review-endpoint" },
-        h34("div", { className: "ft-review-endpoint-head" }, h34("span", null, label2), link && h34("small", null, link)),
-        station ? h34("strong", null, "控制机") : name ? h34("strong", { "data-i18n-ignore": "" }, name) : h34("strong", null, active2 ? "等待端点信息" : "旧记录未保存端点"),
-        value2?.device && value2.serial && h34("small", { "data-i18n-ignore": "" }, "SN " + value2.serial),
-        (value2?.path || value2?.name) && h34("code", { "data-i18n-ignore": "" }, value2.path || value2.name),
-        state && h34("small", null, state),
-        showCounts && h34(
+        h35("div", { className: "ft-review-endpoint-head" }, h35("span", null, label2), link && h35("small", null, link)),
+        station ? h35("strong", null, "控制机") : name ? h35("strong", { "data-i18n-ignore": "" }, name) : h35("strong", null, active2 ? "等待端点信息" : "旧记录未保存端点"),
+        value2?.device && value2.serial && h35("small", { "data-i18n-ignore": "" }, "SN " + value2.serial),
+        (value2?.path || value2?.name) && h35("code", { "data-i18n-ignore": "" }, value2.path || value2.name),
+        state && h35("small", null, state),
+        showCounts && h35(
           "dl",
           { className: "ft-review-endpoint-counts" },
-          number2(attempted) && attempted > bytesRead && h34(
-            Fragment32,
+          number2(attempted) && attempted > bytesRead && h35(
+            Fragment33,
             null,
-            h34("dt", null, "尝试传输"),
-            h34("dd", { "data-i18n-ignore": "" }, sizeText(attempted))
+            h35("dt", null, "尝试传输"),
+            h35("dd", { "data-i18n-ignore": "" }, sizeText(attempted))
           ),
-          h34("dt", null, counterLabel),
-          h34("dd", { "data-i18n-ignore": "" }, sizeText(bytesRead)),
-          number2(verified) && h34(
-            Fragment32,
+          h35("dt", null, counterLabel),
+          h35("dd", { "data-i18n-ignore": "" }, sizeText(bytesRead)),
+          number2(verified) && h35(
+            Fragment33,
             null,
-            h34("dt", null, "已校验"),
-            h34("dd", { "data-i18n-ignore": "" }, sizeText(verified))
+            h35("dt", null, "已校验"),
+            h35("dd", { "data-i18n-ignore": "" }, sizeText(verified))
           )
         )
       );
@@ -9369,11 +9380,11 @@
       const source = receipt.source || (copy ? { device: result.source_device } : upload ? null : board);
       const destination = receipt.destination || (copy ? { device: result.destination_device, path: result.path } : upload ? board : { name: result.name });
       const running = active(task);
-      return h34(
+      return h35(
         "div",
         { id: "ft-review-endpoints", className: "ft-review-endpoints" },
-        h34(EndpointCard, { label: "来源端", value: source, station: upload, counterLabel: "已读取", active: running }),
-        h34(EndpointCard, { label: "目标端", value: destination, station: task.kind === "file-download", counterLabel: "已接收", active: running })
+        h35(EndpointCard, { label: "来源端", value: source, station: upload, counterLabel: "已读取", active: running }),
+        h35(EndpointCard, { label: "目标端", value: destination, station: task.kind === "file-download", counterLabel: "已接收", active: running })
       );
     }
     function receiptFields(task, receipt) {
@@ -9388,14 +9399,14 @@
         ["目标写入速率", rates.destination_kib_s]
       ];
       function field(label2, value2, literal2 = false) {
-        return value2 ? h34(
+        return value2 ? h35(
           "div",
           { key: label2 },
-          h34("dt", null, label2),
-          h34("dd", { "data-i18n-ignore": literal2 ? "" : void 0 }, value2)
+          h35("dt", null, label2),
+          h35("dd", { "data-i18n-ignore": literal2 ? "" : void 0 }, value2)
         ) : null;
       }
-      return h34(
+      return h35(
         "dl",
         { className: "ft-review-details", id: "ft-review-details" },
         field("传输通路", route2(task, receipt)),
@@ -9429,15 +9440,15 @@
       if (receipt.source?.state === "complete") appendMilestone("来源文件读取并校验完成", receipt.source.finished_at);
       if (receipt.destination?.state === "complete") appendMilestone("目标文件传输并校验完成", receipt.destination.finished_at);
       milestones.sort((a, b) => (a.at || 0) - (b.at || 0));
-      return h34(
+      return h35(
         "section",
         { id: "ft-review-stages", "aria-labelledby": "ft-review-stages-title", hidden: !milestones.length },
-        h34("h3", { id: "ft-review-stages-title" }, "传输过程"),
-        h34("ol", { id: "ft-review-timeline", className: "ft-review-timeline" }, milestones.map((step, index) => h34(
+        h35("h3", { id: "ft-review-stages-title" }, "传输过程"),
+        h35("ol", { id: "ft-review-timeline", className: "ft-review-timeline" }, milestones.map((step, index) => h35(
           "li",
           { key: index },
-          h34("strong", null, step.label),
-          step.at ? h34("time", { "data-i18n-ignore": "" }, timestamp(step.at)) : null
+          h35("strong", null, step.label),
+          step.at ? h35("time", { "data-i18n-ignore": "" }, timestamp(step.at)) : null
         )))
       );
     }
@@ -9448,22 +9459,22 @@
       const measured = number2(total) && total > 0 && number2(done);
       const artifact = task.kind === "file-download" && task.state === "completed" && result.artifact_id;
       const downloadUrl = artifact ? "/api/artifact-download?id=" + encodeURIComponent(artifact) + "&" + query() + (context.serial ? "&serial=" + encodeURIComponent(context.serial) : "") : void 0;
-      return h34(
-        Fragment32,
+      return h35(
+        Fragment33,
         null,
-        h34(
+        h35(
           "div",
           { className: "ft-review-record-head" },
-          h34("strong", { id: "ft-review-operation" }, fileTransferName(task)),
-          h34("span", { className: "ft-review-chip", id: "ft-review-state", "data-state": task.state }, stateLabel(task.state))
+          h35("strong", { id: "ft-review-operation" }, fileTransferName(task)),
+          h35("span", { className: "ft-review-chip", id: "ft-review-state", "data-state": task.state }, stateLabel(task.state))
         ),
         endpoints(task, receipt, result),
-        h34(
+        h35(
           "div",
           { className: "ft-review-progress", id: "ft-review-progress", hidden: !active(task) },
-          h34("span", { id: "ft-review-phase" }, labelFor(phases2, progress.phase) || "等待执行"),
-          h34("span", { id: "ft-review-progress-amount", "data-i18n-ignore": "" }, measured ? sizeText(done) + " / " + sizeText(total) : ""),
-          h34("progress", {
+          h35("span", { id: "ft-review-phase" }, labelFor(phases2, progress.phase) || "等待执行"),
+          h35("span", { id: "ft-review-progress-amount", "data-i18n-ignore": "" }, measured ? sizeText(done) + " / " + sizeText(total) : ""),
+          h35("progress", {
             id: "ft-review-meter",
             "aria-label": "传输进度",
             max: measured ? total : void 0,
@@ -9472,7 +9483,7 @@
         ),
         receiptFields(task, receipt),
         timeline(receipt),
-        h34("a", {
+        h35("a", {
           id: "ft-review-download",
           className: "log-download",
           hidden: !downloadUrl,
@@ -9483,56 +9494,56 @@
     }
     function History2() {
       const version = historyVersion;
-      return h34(
+      return h35(
         "section",
         { id: "ft-review-history", "aria-labelledby": "ft-review-board", hidden: !history },
-        h34(
+        h35(
           "div",
           { className: "ft-review-history-head" },
-          h34(
+          h35(
             "strong",
             { id: "ft-review-board", "data-i18n-ignore": "" },
             [context.key, context.serial && "SN " + context.serial].filter(Boolean).join(" · ")
           ),
-          h34("button", { id: "ft-review-refresh", type: "button", disabled: loading, onClick: () => load3(page) }, "刷新")
+          h35("button", { id: "ft-review-refresh", type: "button", disabled: loading, onClick: () => load3(page) }, "刷新")
         ),
-        h34("div", { id: "ft-review-list" }, rows.map((task) => h34(
+        h35("div", { id: "ft-review-list" }, rows.map((task) => h35(
           "div",
           { key: task.id },
-          h34("button", { type: "button", "aria-pressed": selected?.id === task.id, onClick: () => {
+          h35("button", { type: "button", "aria-pressed": selected?.id === task.id, onClick: () => {
             if (historyVersion === version && reviewDialog.open) show(task);
           } }, title(task)),
-          h34("small", { "data-i18n-ignore": "" }, timestamp(task.created))
+          h35("small", { "data-i18n-ignore": "" }, timestamp(task.created))
         ))),
-        h34(
+        h35(
           "div",
           { className: "ft-review-pager", id: "ft-review-pager", hidden: !page && !hasNext },
-          h34("button", { id: "ft-review-prev", type: "button", disabled: loading || page === 0, onClick: () => load3(page - 1) }, "上一页"),
-          h34("span", { id: "ft-review-page" }, "第 " + (page + 1) + " 页"),
-          h34("button", { id: "ft-review-next", type: "button", disabled: loading || !hasNext, onClick: () => load3(page + 1) }, "下一页")
+          h35("button", { id: "ft-review-prev", type: "button", disabled: loading || page === 0, onClick: () => load3(page - 1) }, "上一页"),
+          h35("span", { id: "ft-review-page" }, "第 " + (page + 1) + " 页"),
+          h35("button", { id: "ft-review-next", type: "button", disabled: loading || !hasNext, onClick: () => load3(page + 1) }, "下一页")
         )
       );
     }
     function paint() {
-      renderComponent(h34(
-        Fragment32,
+      renderComponent(h35(
+        Fragment33,
         null,
-        h34(
+        h35(
           "header",
           { className: "agent-share-head" },
-          h34("strong", { id: "ft-review-title" }, "传输记录"),
-          h34("button", { type: "button", id: "ft-review-close", onClick: () => reviewDialog.close() }, "关闭")
+          h35("strong", { id: "ft-review-title" }, "传输记录"),
+          h35("button", { type: "button", id: "ft-review-close", onClick: () => reviewDialog.close() }, "关闭")
         ),
-        h34(
+        h35(
           "div",
           { className: "ft-review-body" },
-          h34(History2, null),
-          h34(
+          h35(History2, null),
+          h35(
             "section",
             { id: "ft-review-record", "aria-labelledby": "ft-review-operation", hidden: !selected },
-            selected && h34(Receipt, { task: selected })
+            selected && h35(Receipt, { task: selected })
           ),
-          h34("p", {
+          h35("p", {
             className: "log-note",
             id: "ft-review-status",
             role: "status",
@@ -9627,7 +9638,7 @@
   // src/browser-modules/file-transfer/index.ts
   var { createClient: createClient5, fileTransferRoute: fileTransferRoute2 } = taskServices;
   function createFileTransfer(browser6, options) {
-    const { h: h34, render: renderComponent } = browser6.preact;
+    const { h: h35, render: renderComponent } = browser6.preact;
     const { dialog, formatBytes, reviewDialog } = options;
     let board = null, devices = [], busy = false, cancelled = false;
     let meter = null, drag = null;
@@ -9852,7 +9863,7 @@
       paintTransfer();
     }
     function paintTransfer() {
-      renderComponent(h34(TransferDialog, {
+      renderComponent(h35(TransferDialog, {
         draft,
         busy,
         devices,
@@ -9971,15 +9982,15 @@
 
   // src/browser-modules/image-workspaces/controller-sources.ts
   function DirectoryBrowser({ result, busy, canChooseDirectory, showArchives, formatBytes, browse, choose }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const atRoot = result.parent === result.directory;
     const directories = result.directories || [], archives = showArchives ? result.archives || [] : [];
     const files = result.files || [];
     function row(item, folder) {
-      return h34(
+      return h35(
         "div",
         { class: "iw-source-row", key: item.path },
-        h34(
+        h35(
           "button",
           {
             type: "button",
@@ -9990,11 +10001,11 @@
               if (!busy) (folder ? browse : choose)(item.path);
             }
           },
-          h34("span", { "data-i18n-ignore": "" }, item.name),
-          h34("small", null, folder ? "›" : item.size === void 0 ? "" : formatBytes(item.size)),
-          !folder && h34("span", { class: "iw-source-action" }, "选择文件")
+          h35("span", { "data-i18n-ignore": "" }, item.name),
+          h35("small", null, folder ? "›" : item.size === void 0 ? "" : formatBytes(item.size)),
+          !folder && h35("span", { class: "iw-source-action" }, "选择文件")
         ),
-        folder && canChooseDirectory && h34("button", {
+        folder && canChooseDirectory && h35("button", {
           type: "button",
           class: "iw-source-action",
           disabled: busy,
@@ -10004,13 +10015,13 @@
         }, "选择目录")
       );
     }
-    return h34(
-      Fragment32,
+    return h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "div",
         { class: "iw-directory-head" },
-        h34("button", {
+        h35("button", {
           type: "button",
           disabled: busy || atRoot,
           "data-at-root": String(atRoot),
@@ -10018,8 +10029,8 @@
             if (!busy && !atRoot) browse(result.parent);
           }
         }, "↑ 上一级"),
-        h34("span", { title: result.directory, "data-i18n-ignore": "" }, result.directory),
-        canChooseDirectory && h34("button", {
+        h35("span", { title: result.directory, "data-i18n-ignore": "" }, result.directory),
+        canChooseDirectory && h35("button", {
           type: "button",
           class: "pri iw-use-directory",
           disabled: busy,
@@ -10028,18 +10039,18 @@
           }
         }, "选择当前目录")
       ),
-      h34(
+      h35(
         "div",
         { class: "iw-directory-list" },
         directories.map((item) => row(item, true)),
         archives.map((item) => row(item, false)),
-        files.map((item) => h34(
+        files.map((item) => h35(
           "div",
           { key: "file:" + item.name, class: "iw-directory-row iw-directory-file" },
-          h34("span", { title: item.name, "data-i18n-ignore": "" }, item.name),
-          h34("small", null, formatBytes(item.size))
+          h35("span", { title: item.name, "data-i18n-ignore": "" }, item.name),
+          h35("small", null, formatBytes(item.size))
         )),
-        !directories.length && !archives.length && !files.length && h34("p", { class: "iw-placeholder" }, "此目录为空。")
+        !directories.length && !archives.length && !files.length && h35("p", { class: "iw-placeholder" }, "此目录为空。")
       )
     );
   }
@@ -10078,9 +10089,9 @@
     chooseReplacement,
     replace
   }) {
-    const { h: h34 } = window.preact;
+    const { h: h35 } = window.preact;
     const ready2 = preview?.mode === "ace" || preview?.mode === "text";
-    const fileButton = (file) => h34(
+    const fileButton = (file) => h35(
       "button",
       {
         key: file.name,
@@ -10092,55 +10103,55 @@
         "aria-pressed": String(file.name === member),
         onClick: () => select(file)
       },
-      h34("span", null, file.name.split("/").pop()),
-      h34("small", null, formatBytes(file.size))
+      h35("span", null, file.name.split("/").pop()),
+      h35("small", null, formatBytes(file.size))
     );
-    return h34(
+    return h35(
       "div",
       { id: "iw-workspace", class: "iw-workspace", hidden: !visible },
-      h34(
+      h35(
         "section",
         { class: "iw-file-panel", "aria-label": "镜像文件" },
-        h34(
+        h35(
           "div",
           { class: "iw-file-head" },
-          h34("strong", null, "镜像文件"),
-          h34("button", {
+          h35("strong", null, "镜像文件"),
+          h35("button", {
             id: "iw-refresh",
             type: "button",
             disabled: busy,
             title: "刷新文件列表",
             "aria-label": "刷新文件列表",
             onClick: refresh
-          }, h34("svg", { class: "icon", "aria-hidden": "true" }, h34("use", { href: "/static/icons.svg#i-refresh" })))
+          }, h35("svg", { class: "icon", "aria-hidden": "true" }, h35("use", { href: "/static/icons.svg#i-refresh" })))
         ),
-        h34("div", { id: "iw-files", class: "iw-files" }, fileGroups(files).map((entry) => "files" in entry ? h34(
+        h35("div", { id: "iw-files", class: "iw-files" }, fileGroups(files).map((entry) => "files" in entry ? h35(
           "details",
           { key: "folder:" + entry.name, class: "iw-folder", open: true },
-          h34("summary", { "data-i18n-ignore": "" }, entry.name + "/"),
+          h35("summary", { "data-i18n-ignore": "" }, entry.name + "/"),
           entry.files.map(fileButton)
         ) : fileButton(entry)))
       ),
-      h34(
+      h35(
         "section",
         { class: "iw-preview", "aria-label": "文件预览" },
-        h34("div", { id: "iw-placeholder", class: "iw-placeholder", hidden: !!preview }, "选择左侧文件查看内容"),
-        h34(
+        h35("div", { id: "iw-placeholder", class: "iw-placeholder", hidden: !!preview }, "选择左侧文件查看内容"),
+        h35(
           "section",
           { id: "iw-editor", hidden: !preview },
-          h34(
+          h35(
             "div",
             { class: "iw-editor-head" },
-            h34("strong", { id: "iw-name", "data-i18n-ignore": "" }, preview?.file.name || ""),
-            h34(
+            h35("strong", { id: "iw-name", "data-i18n-ignore": "" }, preview?.file.name || ""),
+            h35(
               "span",
               { id: "iw-meta", class: "log-note", "data-i18n-ignore": "" },
               preview ? formatBytes(preview.file.size) : ""
             )
           ),
-          h34("p", { id: "iw-binary", class: "iw-placeholder", hidden: preview?.mode !== "binary" }, "二进制文件。可上传文件替换。"),
-          h34("div", { id: "iw-code", class: "iw-code", hidden: preview?.mode !== "ace" }),
-          h34("textarea", {
+          h35("p", { id: "iw-binary", class: "iw-placeholder", hidden: preview?.mode !== "binary" }, "二进制文件。可上传文件替换。"),
+          h35("div", { id: "iw-code", class: "iw-code", hidden: preview?.mode !== "ace" }),
+          h35("textarea", {
             id: "iw-text",
             rows: 14,
             spellcheck: false,
@@ -10148,11 +10159,11 @@
             hidden: preview?.mode !== "text",
             readOnly: busy || reading
           }),
-          h34(
+          h35(
             "div",
             { class: "fl-source-actions iw-edit-actions" },
-            h34("button", { id: "iw-replace", type: "button", disabled: busy, onClick: chooseReplacement }, "上传并替换文件"),
-            h34("button", {
+            h35("button", { id: "iw-replace", type: "button", disabled: busy, onClick: chooseReplacement }, "上传并替换文件"),
+            h35("button", {
               id: "iw-save",
               class: "pri",
               type: "button",
@@ -10160,7 +10171,7 @@
               disabled: !ready2 || busy || reading,
               onClick: save
             }, "保存为新镜像版本"),
-            h34("input", { id: "iw-upload", type: "file", hidden: true, onChange: replace })
+            h35("input", { id: "iw-upload", type: "file", hidden: true, onChange: replace })
           )
         )
       )
@@ -10209,7 +10220,7 @@
   var { createClient: createClient6 } = taskServices;
   var browser3 = window;
   var global3 = browser3;
-  var { h: h14, render: render11, Fragment: Fragment13 } = global3.preact;
+  var { h: h15, render: render11, Fragment: Fragment14 } = global3.preact;
   var phases = { "copying-image-directory": "创建可编辑副本", "importing-image": "正在导入镜像" };
   var endpoint = "/api/image-workspace";
   var textFormats = ["json", "yaml", "yml", "txt", "cfg", "conf", "md"];
@@ -10240,27 +10251,27 @@
     }
     function WorkspaceDialog() {
       const cancelling = !!activeTask && activeTask.id === cancellingTask;
-      return h14(
-        Fragment13,
+      return h15(
+        Fragment14,
         null,
-        h14(
+        h15(
           "header",
           null,
-          h14(
+          h15(
             "div",
             null,
-            h14("h2", { id: "iw-title" }, artifact ? "镜像工作目录" : "从控制机导入镜像"),
-            h14("p", { id: "iw-image-name", class: "log-note", "data-i18n-ignore": "" }, artifact?.name || "")
+            h15("h2", { id: "iw-title" }, artifact ? "镜像工作目录" : "从控制机导入镜像"),
+            h15("p", { id: "iw-image-name", class: "log-note", "data-i18n-ignore": "" }, artifact?.name || "")
           ),
-          h14("button", { id: "iw-close", type: "button", disabled: busy, onClick: () => {
+          h15("button", { id: "iw-close", type: "button", disabled: busy, onClick: () => {
             if (!busy) dialog.close();
           } }, "关闭")
         ),
-        h14(
+        h15(
           "details",
           { id: "iw-location", class: "iw-location" },
-          h14("summary", null, "控制机路径"),
-          h14("label", { class: "ft-field" }, h14("input", {
+          h15("summary", null, "控制机路径"),
+          h15("label", { class: "ft-field" }, h15("input", {
             id: "iw-directory",
             type: "text",
             spellcheck: false,
@@ -10275,12 +10286,12 @@
               else void browse();
             }
           })),
-          h14(
+          h15(
             "div",
             { class: "fl-source-actions" },
-            h14("button", { id: "iw-browse", type: "button", disabled: busy, onClick: browse }, "浏览控制机"),
-            h14("button", { id: "iw-copy", type: "button", onClick: () => options.copyText(directoryInput.value) }, "复制路径"),
-            h14("button", {
+            h15("button", { id: "iw-browse", type: "button", disabled: busy, onClick: browse }, "浏览控制机"),
+            h15("button", { id: "iw-copy", type: "button", onClick: () => options.copyText(directoryInput.value) }, "复制路径"),
+            h15("button", {
               id: "iw-import",
               type: "button",
               hidden: !!artifact,
@@ -10288,11 +10299,11 @@
               onClick: () => importPath(directoryInput.value.trim())
             }, "导入路径")
           ),
-          h14("p", { id: "iw-import-hint", class: "log-note", hidden: !!artifact || !archiveOnly }, "内存启动请选择原始镜像包。"),
-          h14(
+          h15("p", { id: "iw-import-hint", class: "log-note", hidden: !!artifact || !archiveOnly }, "内存启动请选择原始镜像包。"),
+          h15(
             "div",
             { id: "iw-directories", class: "iw-directories", hidden: !directory },
-            directory && h14(DirectoryBrowser, {
+            directory && h15(DirectoryBrowser, {
               result: directory,
               busy,
               canChooseDirectory: !artifact && !archiveOnly,
@@ -10306,17 +10317,17 @@
             })
           )
         ),
-        h14(
+        h15(
           "div",
           { id: "iw-status-row", class: "iw-status-row" },
-          h14("p", { id: "iw-status", role: "status" }, feedback),
-          h14(
+          h15("p", { id: "iw-status", role: "status" }, feedback),
+          h15(
             "button",
             { id: "iw-cancel", type: "button", hidden: !activeTask, disabled: cancelling, onClick: cancelTask },
             cancelling ? "正在取消…" : "取消准备"
           )
         ),
-        h14(DocumentView, {
+        h15(DocumentView, {
           files,
           member,
           preview: filePreview,
@@ -10330,7 +10341,7 @@
           chooseReplacement: () => fileInput.click(),
           replace
         }),
-        h14("div", { class: "iw-footer" }, h14(
+        h15("div", { class: "iw-footer" }, h15(
           "button",
           { id: "iw-fork", type: "button", disabled: busy, hidden: !artifact, onClick: fork },
           "创建可编辑副本"
@@ -10338,7 +10349,7 @@
       );
     }
     function controls() {
-      render11(h14(WorkspaceDialog, null), dialog);
+      render11(h15(WorkspaceDialog, null), dialog);
       codeEditor?.setReadOnly(busy || reading);
     }
     controls();
@@ -10733,17 +10744,17 @@
 
   // src/browser-modules/archives/boot-search-view.ts
   function BootMatches({ matches: matches2, query, open }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
-    return h34(Fragment32, null, matches2.map((match, index) => {
+    const { h: h35, Fragment: Fragment33 } = window.preact;
+    return h35(Fragment33, null, matches2.map((match, index) => {
       let text = match.excerpt || "";
       if (match.at && text.startsWith(match.at + "  ")) {
         const body = text.slice(match.at.length + 2);
         if (body.toLowerCase().includes(query.toLowerCase())) text = body;
       }
-      return h34(
+      return h35(
         "button",
         { key: index, type: "button", className: "boot-search-match", onClick: () => open(match) },
-        h34("span", { ref: (excerpt) => {
+        h35("span", { ref: (excerpt) => {
           if (excerpt) {
             excerpt.textContent = "";
             render12(excerpt, text, query);
@@ -10770,19 +10781,19 @@
     jump,
     openMatch
   }) {
-    const { h: h34, Fragment: Fragment32, createRef: createRef4 } = window.preact;
-    const since = createRef4(), until = createRef4();
-    const page = createRef4();
-    return h34(
-      Fragment32,
+    const { h: h35, Fragment: Fragment33, createRef: createRef5 } = window.preact;
+    const since = createRef5(), until = createRef5();
+    const page = createRef5();
+    return h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "div",
         { className: "boot-search-heading" },
-        h34("strong", null, "搜索结果"),
-        h34("button", { id: "boot-search-close", type: "button", onClick: close }, "关闭搜索")
+        h35("strong", null, "搜索结果"),
+        h35("button", { id: "boot-search-close", type: "button", onClick: close }, "关闭搜索")
       ),
-      h34(
+      h35(
         "form",
         {
           id: "boot-search-filter",
@@ -10793,10 +10804,10 @@
             if (since.current && until.current) applyTime({ since: since.current.value, until: until.current.value });
           }
         },
-        h34(
+        h35(
           "div",
           { className: "boot-search-times" },
-          h34("label", null, "开始时间", h34("input", {
+          h35("label", null, "开始时间", h35("input", {
             id: "boot-search-since",
             ref: since,
             type: "datetime-local",
@@ -10804,7 +10815,7 @@
             value: draft.since,
             onInput: (event) => editDraft({ since: event.currentTarget.value })
           })),
-          h34("label", null, "结束时间", h34("input", {
+          h35("label", null, "结束时间", h35("input", {
             id: "boot-search-until",
             ref: until,
             type: "datetime-local",
@@ -10813,16 +10824,16 @@
             onInput: (event) => editDraft({ until: event.currentTarget.value })
           }))
         ),
-        h34(
+        h35(
           "div",
           { className: "boot-search-actions" },
-          h34("small", null, "采集器本地时间"),
-          h34("button", { type: "submit" }, "应用时间"),
-          h34("button", { id: "boot-search-reset-time", type: "button", onClick: resetTime }, "不限时间")
+          h35("small", null, "采集器本地时间"),
+          h35("button", { type: "submit" }, "应用时间"),
+          h35("button", { id: "boot-search-reset-time", type: "button", onClick: resetTime }, "不限时间")
         )
       ),
-      h34("div", { id: "boot-search-summary", role: "status" }, summary),
-      h34(
+      h35("div", { id: "boot-search-summary", role: "status" }, summary),
+      h35(
         "form",
         {
           id: "boot-search-pager",
@@ -10834,9 +10845,9 @@
             if (page.current) jump(page.current.value);
           }
         },
-        h34("button", { id: "boot-search-prev", type: "button", disabled: loading || !offset, onClick: previousPage }, "上一页"),
-        h34("button", { id: "boot-search-next", type: "button", disabled: loading || !more, onClick: nextPage }, "下一页"),
-        h34("label", null, "页码 ", h34("input", {
+        h35("button", { id: "boot-search-prev", type: "button", disabled: loading || !offset, onClick: previousPage }, "上一页"),
+        h35("button", { id: "boot-search-next", type: "button", disabled: loading || !more, onClick: nextPage }, "下一页"),
+        h35("label", null, "页码 ", h35("input", {
           id: "boot-search-page",
           ref: page,
           type: "number",
@@ -10847,19 +10858,19 @@
           value: draft.page,
           onInput: (event) => editDraft({ page: event.currentTarget.value })
         })),
-        h34("button", { type: "submit" }, "跳转")
+        h35("button", { type: "submit" }, "跳转")
       ),
-      h34(
+      h35(
         "div",
         { id: "boot-search-matches", "aria-busy": loading },
-        h34(BootMatches, { matches: matches2, query, open: openMatch })
+        h35(BootMatches, { matches: matches2, query, open: openMatch })
       )
     );
   }
 
   // src/browser-modules/archives/boot-search.ts
   function mountBootSearch(bootPanel, options) {
-    const { h: h34, render: render26 } = window.preact;
+    const { h: h35, render: render26 } = window.preact;
     const bootPageSize = 20;
     let bootSearch = null;
     const bootDraft = { since: "", until: "", page: "1" };
@@ -10958,7 +10969,7 @@
       const currentPage = search?.pageSeq;
       const query = search?.query || "";
       bootPanel.hidden = !search;
-      render26(h34(SearchPanel, {
+      render26(h35(SearchPanel, {
         draft: bootDraft,
         summary: bootSearchSummary(search),
         query,
@@ -11125,8 +11136,8 @@
   }
 
   // src/browser-modules/archives/preview-view.ts
-  var { h: h15, Component } = window.preact;
-  var ArchiveLineView = class extends Component {
+  var { h: h16, Component: Component2 } = window.preact;
+  var ArchiveLineView = class extends Component2 {
     constructor() {
       super(...arguments);
       this.attach = (element) => {
@@ -11146,7 +11157,7 @@
       if (line.element && previous.query !== query) this.paintText(line.element);
     }
     render({ selected }) {
-      return h15("div", {
+      return h16("div", {
         className: "archive-line",
         "data-i18n-ignore": "",
         "aria-current": selected ? "true" : void 0,
@@ -11155,7 +11166,7 @@
       });
     }
   };
-  var ArchivePageView = class extends Component {
+  var ArchivePageView = class extends Component2 {
     constructor() {
       super(...arguments);
       this.attach = (element) => {
@@ -11166,14 +11177,14 @@
       return next.lines !== this.props.lines || next.selected !== this.props.selected || next.query !== this.props.query;
     }
     render({ lines, query, selected, choose }) {
-      return h15("div", { ref: this.attach }, lines.map((line, index) => h15(ArchiveLineView, { key: index, line, query, selected: line === selected, choose })));
+      return h16("div", { ref: this.attach }, lines.map((line, index) => h16(ArchiveLineView, { key: index, line, query, selected: line === selected, choose })));
     }
   };
 
   // src/browser-modules/archives/preview.ts
   function mountPreview(options) {
     const { byId: $7, formatBytes: fmt, fetch: fetch6, isCurrent } = options;
-    const { h: h34, render: render26, Fragment: Fragment32 } = window.preact;
+    const { h: h35, render: render26, Fragment: Fragment33 } = window.preact;
     const { showTerminalStatus: showTerminalStatus8 } = window.DeckLabUI;
     const preview = $7("d-archive"), previewContent = $7("archive-content"), positionHost = $7("archive-position");
     preview.textContent = positionHost.textContent = "";
@@ -11195,10 +11206,10 @@
     function paintPreviewTools() {
       const view = lineView;
       render26(
-        h34(
-          Fragment32,
+        h35(
+          Fragment33,
           null,
-          h34(
+          h35(
             "button",
             {
               id: "archive-live-follow",
@@ -11210,7 +11221,7 @@
             },
             view?.canFollow && !view.following ? "继续跟随" : "暂停跟随"
           ),
-          h34("button", {
+          h35("button", {
             id: "archive-copy-line",
             type: "button",
             hidden: !view,
@@ -11221,7 +11232,7 @@
         ),
         previewToolbar
       );
-      render26(h34("input", {
+      render26(h35("input", {
         id: "archive-copy-fallback",
         readOnly: true,
         hidden: !view?.shareUrl,
@@ -11236,10 +11247,10 @@
       const ratio = step / positionSteps;
       const percent2 = (ratio * 100).toLocaleString(void 0, { maximumFractionDigits: 1 }) + "%";
       positionHost.hidden = !size;
-      render26(h34(
-        Fragment32,
+      render26(h35(
+        Fragment33,
         null,
-        h34("input", {
+        h35("input", {
           id: "archive-position-seek",
           type: "range",
           min: 0,
@@ -11254,7 +11265,7 @@
           onInput: (event) => previewSeek(Number(event.currentTarget.value), false),
           onChange: (event) => previewSeek(Number(event.currentTarget.value), true)
         }),
-        h34("output", { id: "archive-position-value", for: "archive-position-seek" }, percent2)
+        h35("output", { id: "archive-position-value", for: "archive-position-seek" }, percent2)
       ), positionHost);
     }
     function paintPreviewPages() {
@@ -11267,16 +11278,16 @@
         void copyLine();
       };
       previewContent.hidden = preview.hidden = !view;
-      render26(h34(
-        Fragment32,
+      render26(h35(
+        Fragment33,
         null,
-        h34("button", {
+        h35("button", {
           id: "archive-earlier",
           type: "button",
           hidden: !blocks[0]?.previous,
           onClick: () => readPage("earlier")
         }, "更早日志"),
-        h34("div", { id: "archive-pages" }, blocks.map((block) => h34(ArchivePageView, {
+        h35("div", { id: "archive-pages" }, blocks.map((block) => h35(ArchivePageView, {
           key: block.id,
           block,
           lines: block.lines,
@@ -11284,7 +11295,7 @@
           choose,
           selected: current && block.lines.includes(current) ? current : void 0
         }))),
-        h34("button", {
+        h35("button", {
           id: "archive-later",
           type: "button",
           hidden: !blocks[blocks.length - 1]?.next,
@@ -11634,24 +11645,24 @@
   }
 
   // src/browser-modules/archives/index.ts
-  var { h: h16, render: render13, Fragment: Fragment14 } = window.preact;
+  var { h: h17, render: render13, Fragment: Fragment15 } = window.preact;
   function ArchiveAliasEditor({ edit, pending, change, save, close }) {
-    return h16(
-      Fragment14,
+    return h17(
+      Fragment15,
       null,
-      h16(
+      h17(
         "header",
         { class: "agent-share-head" },
-        h16("strong", { id: "archive-alias-title" }, "日志别名"),
-        h16("button", { type: "button", onClick: close }, "关闭")
+        h17("strong", { id: "archive-alias-title" }, "日志别名"),
+        h17("button", { type: "button", onClick: close }, "关闭")
       ),
-      h16(
+      h17(
         "form",
         { id: "archive-alias-form", "aria-busy": pending, onSubmit: (event) => {
           event.preventDefault();
           save();
         } },
-        h16("label", { class: "ft-field" }, "别名", h16("input", {
+        h17("label", { class: "ft-field" }, "别名", h17("input", {
           id: "archive-alias-name",
           maxLength: 80,
           autoComplete: "off",
@@ -11661,13 +11672,13 @@
           readOnly: pending,
           onInput: (event) => change(event.currentTarget.value)
         })),
-        h16("div", { class: "ft-actions" }, h16("button", {
+        h17("div", { class: "ft-actions" }, h17("button", {
           id: "archive-alias-save",
           type: "submit",
           class: "pri",
           disabled: pending
         }, "保存")),
-        h16("p", { id: "archive-alias-status", class: "log-note", role: "status" }, edit.error || (pending ? "正在保存日志别名…" : ""))
+        h17("p", { id: "archive-alias-status", class: "log-note", role: "status" }, edit.error || (pending ? "正在保存日志别名…" : ""))
       )
     );
   }
@@ -11724,7 +11735,7 @@
     }
     function paintAlias() {
       const edit = aliasEdit;
-      render13(edit ? h16(ArchiveAliasEditor, {
+      render13(edit ? h17(ArchiveAliasEditor, {
         edit,
         pending: pendingAliases.has(aliasKey(edit)),
         change: (value2) => {
@@ -11802,10 +11813,10 @@
       const ctx = view.ctx;
       const url = "/api/log?key=" + encodeURIComponent(ctx.key) + "&serial=" + encodeURIComponent(ctx.serial || "") + "&file=" + encodeURIComponent(file.name) + connectionQuery(ctx);
       const name = archiveName(ctx, file.name);
-      return h16(
+      return h17(
         "div",
         { className: "log-row" },
-        h16("button", {
+        h17("button", {
           type: "button",
           title: file.name,
           "data-entry": "file:" + file.name,
@@ -11820,8 +11831,8 @@
             );
           }
         }, file.alias || (single ? "查看全天日志" : file.name)),
-        h16("span", { className: "log-size" }, fmt(file.size)),
-        h16("a", {
+        h17("span", { className: "log-size" }, fmt(file.size)),
+        h17("a", {
           className: "log-download",
           "data-entry": "download:" + file.name,
           href: url + "&download=1",
@@ -11830,7 +11841,7 @@
             if (!canUseCatalog(view)) event.preventDefault();
           }
         }, "下载"),
-        view.allowAliases && h16("button", { type: "button", "data-entry": "alias:file:" + file.name, onClick: () => {
+        view.allowAliases && h17("button", { type: "button", "data-entry": "alias:file:" + file.name, onClick: () => {
           if (canUseCatalog(view)) editAlias(ctx, "file", file.name, file.alias);
         } }, "别名")
       );
@@ -11838,10 +11849,10 @@
     function CatalogBoot({ view, date, boot }) {
       const ctx = view.ctx, selected = view.selected;
       const current = ctx.sid === "log:" + archiveName(ctx, boot.id) && (selected?.id !== boot.id || selected.date === date);
-      return h16(
+      return h17(
         "div",
         { className: "boot-entry" },
-        h16(
+        h17(
           "button",
           {
             type: "button",
@@ -11852,21 +11863,21 @@
               if (canUseCatalog(view)) openBootLog(ctx, { ...boot, date });
             }
           },
-          h16(
+          h17(
             "strong",
             { "data-i18n-ignore": boot.alias ? "" : void 0 },
             "启动 #" + boot.number + (boot.alias ? " · " + boot.alias : "")
           ),
-          h16("span", null, bootStartDate(boot) === date ? (boot.started || "").slice(11) : "跨日延续 · 起于 " + (boot.started || "时间未知")),
-          h16("small", { "data-i18n-ignore": "" }, boot.marker || "")
+          h17("span", null, bootStartDate(boot) === date ? (boot.started || "").slice(11) : "跨日延续 · 起于 " + (boot.started || "时间未知")),
+          h17("small", { "data-i18n-ignore": "" }, boot.marker || "")
         ),
-        view.allowAliases && h16("button", { type: "button", "data-entry": "alias:boot:" + boot.id, onClick: () => {
+        view.allowAliases && h17("button", { type: "button", "data-entry": "alias:boot:" + boot.id, onClick: () => {
           if (canUseCatalog(view)) editAlias(ctx, "boot", boot.id, boot.alias);
         } }, "别名")
       );
     }
     function CatalogDate({ view, day }) {
-      return h16(
+      return h17(
         "details",
         {
           className: "archive-day",
@@ -11885,13 +11896,13 @@
             paintCatalog(view);
           }
         },
-        h16("summary", { "aria-current": view.selected?.date === day.date ? "true" : void 0 }, day.date),
-        day.populated && day.files.map((file) => h16(CatalogFile, { key: file.name, view, file, single: day.files.length === 1 })),
-        day.populated && day.boots.map((boot) => h16(CatalogBoot, { key: boot.id, view, date: day.date, boot }))
+        h17("summary", { "aria-current": view.selected?.date === day.date ? "true" : void 0 }, day.date),
+        day.populated && day.files.map((file) => h17(CatalogFile, { key: file.name, view, file, single: day.files.length === 1 })),
+        day.populated && day.boots.map((boot) => h17(CatalogBoot, { key: boot.id, view, date: day.date, boot }))
       );
     }
     function paintCatalog(view) {
-      render13(view.days.length ? h16(Fragment14, null, view.days.map((day) => h16(CatalogDate, { key: day.date, view, day }))) : view.filtering ? "没有匹配的归档日志" : "还没有串口日志文件", catalogBox);
+      render13(view.days.length ? h17(Fragment15, null, view.days.map((day) => h17(CatalogDate, { key: day.date, view, day }))) : view.filtering ? "没有匹配的归档日志" : "还没有串口日志文件", catalogBox);
     }
     function showCatalogMessage(message4 = null) {
       catalogView = null;
@@ -11901,20 +11912,20 @@
       const scope2 = archiveState;
       const active2 = isCurrent(ctx) && matchesArchiveScope(scope2, ctx);
       captureBox.hidden = !active2 || !scope2.captures.length;
-      render13(captureBox.hidden ? null : h16(
+      render13(captureBox.hidden ? null : h17(
         "select",
         {
           "aria-label": "选择串口连接",
           value: scope2.connection,
           onChange: (event) => chooseCapture(ctx, scope2, event.currentTarget.value)
         },
-        scope2.captures.map((capture) => h16(
+        scope2.captures.map((capture) => h17(
           "option",
           { key: capture.id, value: capture.id },
           (capture.current ? "当前连接" : "历史连接") + " · " + (capture.started || new Date(capture.last_seen * 1e3).toLocaleString()) + " · " + fmt(capture.size)
         ))
       ), captureBox);
-      render13(h16("input", {
+      render13(h17("input", {
         id: "archive-filter",
         type: "search",
         placeholder: "搜索别名、日期或文件名",
@@ -12036,76 +12047,76 @@
   }
 
   // src/browser-modules/boot-compare/view.ts
-  function createDialogView({ h: h34, Fragment: Fragment32 }) {
+  function createDialogView({ h: h35, Fragment: Fragment33 }) {
     function changed3(event) {
       return event.currentTarget.value;
     }
     function BootPicker({ side, value: value2, devices, selectDevice, selectBoot }) {
-      return h34(
+      return h35(
         "div",
         null,
-        h34("h3", null, side === "left" ? "基准启动" : "目标启动"),
-        h34("label", null, "设备", h34("select", {
+        h35("h3", null, side === "left" ? "基准启动" : "目标启动"),
+        h35("label", null, "设备", h35("select", {
           id: "bc-" + side + "-device",
           value: value2.device,
           onChange: (event) => {
             selectDevice(changed3(event));
           }
-        }, devices.map((board) => h34("option", { key: board.key, value: board.key }, (board.label || board.key) + " · " + board.serial)))),
-        h34("label", null, "启动次数", h34("select", {
+        }, devices.map((board) => h35("option", { key: board.key, value: board.key }, (board.label || board.key) + " · " + board.serial)))),
+        h35("label", null, "启动次数", h35("select", {
           id: "bc-" + side + "-boot",
           value: value2.boot,
           onChange: (event) => {
             selectBoot(changed3(event));
           }
-        }, value2.options.map((boot) => h34("option", { key: boot.id, value: boot.id }, "第 " + boot.number + " 次 · " + (boot.started || "时间未知") + " · " + (boot.marker || "启动")))))
+        }, value2.options.map((boot) => h35("option", { key: boot.id, value: boot.id }, "第 " + boot.number + " 次 · " + (boot.started || "时间未知") + " · " + (boot.marker || "启动")))))
       );
     }
     function DiffCell({ row, side }) {
       const spans = row[`${side}_spans`];
-      return h34(
+      return h35(
         "div",
         { className: "bc-cell" },
-        h34("span", { className: "bc-line-no" }, row[`${side}_no`] || ""),
-        h34("span", { className: "bc-content" }, Array.isArray(spans) ? spans.map((part, index) => h34("span", {
+        h35("span", { className: "bc-line-no" }, row[`${side}_no`] || ""),
+        h35("span", { className: "bc-content" }, Array.isArray(spans) ? spans.map((part, index) => h35("span", {
           key: index,
           className: part.changed ? side === "left" ? "bc-inline-remove" : "bc-inline-add" : void 0
         }, part.text)) : row[side] || "")
       );
     }
     function Comparison({ value: value2 }) {
-      return h34(
+      return h35(
         "div",
         { id: "bc-results", className: "bc-results", hidden: !value2 },
-        h34("div", { id: "bc-summary", className: "bc-summary" }, value2 && "新增 " + value2.counts.added + " 行 · 缺少 " + value2.counts.removed + " 行 · 变化 " + value2.counts.changed + " 行" + (value2.truncated ? " · 差异过多，仅显示前 1500 行" : "")),
-        h34("div", { id: "bc-clues", className: "bc-clues" }, value2 ? [
-          h34("strong", { key: "heading" }, "目标启动新增的异常线索"),
-          value2.clues.length ? value2.clues.map((clue, index) => h34(
+        h35("div", { id: "bc-summary", className: "bc-summary" }, value2 && "新增 " + value2.counts.added + " 行 · 缺少 " + value2.counts.removed + " 行 · 变化 " + value2.counts.changed + " 行" + (value2.truncated ? " · 差异过多，仅显示前 1500 行" : "")),
+        h35("div", { id: "bc-clues", className: "bc-clues" }, value2 ? [
+          h35("strong", { key: "heading" }, "目标启动新增的异常线索"),
+          value2.clues.length ? value2.clues.map((clue, index) => h35(
             "div",
             { key: index },
-            h34("span", null, "第 " + clue.line + " 行  "),
-            h34("span", { className: "bc-clue-text" }, clue.text)
-          )) : h34("p", { key: "empty" }, "未发现新增的错误或超时关键词；请查看下方差异。")
+            h35("span", null, "第 " + clue.line + " 行  "),
+            h35("span", { className: "bc-clue-text" }, clue.text)
+          )) : h35("p", { key: "empty" }, "未发现新增的错误或超时关键词；请查看下方差异。")
         ] : null),
-        h34("div", { className: "bc-diff-head" }, h34("span", null, "基准日志"), h34("span", null, "目标日志")),
-        h34("div", { id: "bc-diff", className: "bc-diff" }, value2 ? value2.rows.length ? value2.rows.map((row, index) => h34("div", { className: "bc-row bc-" + row.type, key: index }, h34(DiffCell, { row, side: "left" }), h34(DiffCell, { row, side: "right" }))) : h34("p", null, "归一化时间戳后，两次启动的日志内容一致。") : null)
+        h35("div", { className: "bc-diff-head" }, h35("span", null, "基准日志"), h35("span", null, "目标日志")),
+        h35("div", { id: "bc-diff", className: "bc-diff" }, value2 ? value2.rows.length ? value2.rows.map((row, index) => h35("div", { className: "bc-row bc-" + row.type, key: index }, h35(DiffCell, { row, side: "left" }), h35(DiffCell, { row, side: "right" }))) : h35("p", null, "归一化时间戳后，两次启动的日志内容一致。") : null)
       );
     }
-    return ({ devices, picks, status: status2, comparing, result, selectDevice, selectBoot, compare, close }) => h34(
-      Fragment32,
+    return ({ devices, picks, status: status2, comparing, result, selectDevice, selectBoot, compare, close }) => h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "div",
         { className: "bc-head" },
-        h34(
+        h35(
           "div",
           null,
-          h34("strong", { id: "bc-title" }, "启动日志对比"),
-          h34("small", null, "左侧基准 · 右侧异常或目标启动")
+          h35("strong", { id: "bc-title" }, "启动日志对比"),
+          h35("small", null, "左侧基准 · 右侧异常或目标启动")
         ),
-        h34("button", { id: "bc-close", type: "button", onClick: close }, "关闭")
+        h35("button", { id: "bc-close", type: "button", onClick: close }, "关闭")
       ),
-      h34("div", { className: "bc-pickers" }, ["left", "right"].map((side) => h34(BootPicker, {
+      h35("div", { className: "bc-pickers" }, ["left", "right"].map((side) => h35(BootPicker, {
         key: side,
         side,
         value: picks[side],
@@ -12113,19 +12124,19 @@
         selectDevice: (key) => selectDevice(side, key),
         selectBoot: (id) => selectBoot(side, id)
       }))),
-      h34(
+      h35(
         "div",
         { className: "bc-actions" },
-        h34("span", { id: "bc-status", role: "status" }, status2),
-        h34("button", { id: "bc-run", className: "pri", type: "button", disabled: comparing, onClick: compare }, "比较差异")
+        h35("span", { id: "bc-status", role: "status" }, status2),
+        h35("button", { id: "bc-run", className: "pri", type: "button", disabled: comparing, onClick: compare }, "比较差异")
       ),
-      h34(Comparison, { value: result })
+      h35(Comparison, { value: result })
     );
   }
 
   // src/browser-modules/boot-compare/controller.ts
   function createBootComparison(host, preact, fetcher) {
-    const { h: h34, render: render26 } = preact;
+    const { h: h35, render: render26 } = preact;
     const Dialog = createDialogView(preact);
     const sides = ["left", "right"];
     const picker = (device = "") => ({ device, boot: "", options: [] });
@@ -12137,7 +12148,7 @@
     let status2 = ready2, comparing = false, result;
     let mounted = false;
     function paint() {
-      render26(h34(Dialog, {
+      render26(h35(Dialog, {
         devices,
         picks,
         status: status2,
@@ -12270,9 +12281,9 @@
 
   // src/browser-modules/terminal-navigation/navigation.ts
   function FrequentCommands({ entries, onUse }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     if (!entries.length) return "（还没有可复用的命令）";
-    return h34(Fragment32, null, entries.map(({ command, use_count }) => h34(
+    return h35(Fragment33, null, entries.map(({ command, use_count }) => h35(
       "button",
       {
         type: "button",
@@ -12281,14 +12292,14 @@
         title: "填入命令输入框",
         onClick: () => onUse?.(command)
       },
-      h34("code", { className: "command-text", "data-i18n-ignore": "" }, command),
-      (use_count ?? 0) > 1 ? h34("span", { className: "command-use-count" }, "×" + use_count) : null
+      h35("code", { className: "command-text", "data-i18n-ignore": "" }, command),
+      (use_count ?? 0) > 1 ? h35("span", { className: "command-use-count" }, "×" + use_count) : null
     )));
   }
   var commandSources = /* @__PURE__ */ new Map([["serial", "串口"], ["ssh", "SSH"], ["adb", "ADB"]]);
   function ArchivedCommands({ entries, onOpen }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
-    return h34(Fragment32, null, entries.map((entry, index) => h34(
+    const { h: h35, Fragment: Fragment33 } = window.preact;
+    return h35(Fragment33, null, entries.map((entry, index) => h35(
       "button",
       {
         type: "button",
@@ -12296,20 +12307,20 @@
         key: index,
         onClick: () => onOpen?.(entry)
       },
-      h34("code", { className: "command-text", "data-i18n-ignore": "" }, entry.command),
-      h34(
+      h35("code", { className: "command-text", "data-i18n-ignore": "" }, entry.command),
+      h35(
         "small",
         { className: "command-history-meta" },
-        (entry.repeat_count ?? 0) > 1 ? h34("span", { className: "command-use-count" }, "×" + entry.repeat_count) : null,
-        h34("span", { className: "command-history-source" }, commandSources.get(entry.kind ?? "") || ""),
-        h34("time", null, entry.at || "")
+        (entry.repeat_count ?? 0) > 1 ? h35("span", { className: "command-use-count" }, "×" + entry.repeat_count) : null,
+        h35("span", { className: "command-history-source" }, commandSources.get(entry.kind ?? "") || ""),
+        h35("time", null, entry.at || "")
       )
     )));
   }
   function BufferedCommands({ entries, selected, onJump }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     if (!entries.length) return "当前终端缓冲没有可识别的 shell 命令。固件菜单和全屏程序不按命令切分。";
-    return h34(Fragment32, null, entries.map((entry, index) => h34(
+    return h35(Fragment33, null, entries.map((entry, index) => h35(
       "button",
       {
         type: "button",
@@ -12317,56 +12328,56 @@
         key: entry.row,
         onClick: () => onJump(index)
       },
-      h34("span", { className: "command-nav-number" }, String(index + 1).padStart(2, "0")),
-      h34(
+      h35("span", { className: "command-nav-number" }, String(index + 1).padStart(2, "0")),
+      h35(
         "span",
         { className: "command-nav-body", "data-i18n-ignore": "" },
-        h34("strong", null, entry.command),
-        h34("small", null, entry.prompt)
+        h35("strong", null, entry.command),
+        h35("small", null, entry.prompt)
       )
     )));
   }
   function BufferedPanel({ view, onJump, onMove }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const count = view?.navEntries.length ?? 0;
-    return h34(
-      Fragment32,
+    return h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "div",
         { className: "command-nav-controls" },
-        h34("button", { id: "command-nav-prev", type: "button", disabled: !count, onClick: () => onMove(-1) }, "↑ 上一条"),
-        h34("span", { id: "command-nav-count" }, count + " 条"),
-        h34("button", { id: "command-nav-next", type: "button", disabled: !count, onClick: () => onMove(1) }, "下一条 ↓")
+        h35("button", { id: "command-nav-prev", type: "button", disabled: !count, onClick: () => onMove(-1) }, "↑ 上一条"),
+        h35("span", { id: "command-nav-count" }, count + " 条"),
+        h35("button", { id: "command-nav-next", type: "button", disabled: !count, onClick: () => onMove(1) }, "下一条 ↓")
       ),
-      h34(
+      h35(
         "div",
         { id: "d-command-nav", className: "command-nav-list" },
-        view && h34(BufferedCommands, { entries: view.navEntries, selected: view.navSelected, onJump })
+        view && h35(BufferedCommands, { entries: view.navEntries, selected: view.navSelected, onJump })
       )
     );
   }
   var pageSize = 30;
   function HistorySection({ page, open, move }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const { status: status2, entries, offset, total } = page;
-    return h34(
-      Fragment32,
+    return h35(
+      Fragment33,
       null,
-      h34("h3", { id: "command-history-heading" }, "归档中的命令"),
-      h34("p", { id: "command-history-status", className: "log-note", role: "status" }, status2),
-      h34("div", { id: "d-command-history", className: "command-nav-list" }, h34(ArchivedCommands, { entries, onOpen: open })),
-      h34(
+      h35("h3", { id: "command-history-heading" }, "归档中的命令"),
+      h35("p", { id: "command-history-status", className: "log-note", role: "status" }, status2),
+      h35("div", { id: "d-command-history", className: "command-nav-list" }, h35(ArchivedCommands, { entries, onOpen: open })),
+      h35(
         "div",
         { id: "command-history-pager", className: "command-nav-controls", hidden: total <= pageSize },
-        h34("button", {
+        h35("button", {
           id: "command-history-prev",
           type: "button",
           disabled: offset === 0,
           onClick: () => move(Math.max(0, offset - pageSize))
         }, "较新"),
-        h34("span", { id: "command-history-position" }, entries.length ? offset + 1 + "–" + (offset + entries.length) + " / " + total : ""),
-        h34("button", {
+        h35("span", { id: "command-history-position" }, entries.length ? offset + 1 + "–" + (offset + entries.length) + " / " + total : ""),
+        h35("button", {
           id: "command-history-next",
           type: "button",
           disabled: offset + entries.length >= total,
@@ -12523,8 +12534,8 @@
       jumpToCommand(view, Math.max(0, Math.min(view.navEntries.length - 1, index)));
     }
     function paintNavigation(ctx) {
-      const { h: h34, render: render26 } = window.preact;
-      render26(h34(BufferedPanel, {
+      const { h: h35, render: render26 } = window.preact;
+      render26(h35(BufferedPanel, {
         key: ctx?.gen ?? "empty",
         view: ctx,
         onJump: (index) => {
@@ -12554,8 +12565,8 @@
       paintNavigation(ctx);
     }
     function renderFrequent(entries, onUse) {
-      const { h: h34, render: render26 } = window.preact;
-      render26(typeof entries === "string" ? entries || null : h34(FrequentCommands, { entries, onUse }), $7("d-commands"));
+      const { h: h35, render: render26 } = window.preact;
+      render26(typeof entries === "string" ? entries || null : h35(FrequentCommands, { entries, onUse }), $7("d-commands"));
     }
     function mountCommands(actions3) {
       paintNavigation(null);
@@ -12659,7 +12670,7 @@
   var navigation = { create: create9 };
 
   // src/browser-modules/terminal-navigation/records.ts
-  var { h: h17, Fragment: Fragment15, render: render14 } = window.preact;
+  var { h: h18, Fragment: Fragment16, render: render14 } = window.preact;
   var $ = window.DeckLabUI.byId;
   var historyTabs = ["logs", "sessions", "events"];
   var titles = {
@@ -12680,12 +12691,12 @@
     return isHistory(panel) ? "logs" : panel;
   }
   function icon2(name) {
-    return h17("svg", { class: "icon", "aria-hidden": "true" }, h17("use", { href: "/static/icons.svg#i-" + name }));
+    return h18("svg", { class: "icon", "aria-hidden": "true" }, h18("use", { href: "/static/icons.svg#i-" + name }));
   }
   function Navigation({ selected, visible, toggle, compare }) {
     function button(tab, label2, glyph2, title) {
       const expanded = String(visible && shortcut(selected) === tab);
-      return h17("button", {
+      return h18("button", {
         id: triggers[tab],
         type: "button",
         title,
@@ -12695,11 +12706,11 @@
         onClick: () => toggle(tab)
       }, icon2(glyph2), label2);
     }
-    return h17(
-      Fragment15,
+    return h18(
+      Fragment16,
       null,
       button("logs", "历史日志", "log", "查看串口日志、终端会话和操作记录"),
-      h17("button", {
+      h18("button", {
         id: "b-boot-compare",
         type: "button",
         title: "比较同一块或不同开发板的两次启动日志",
@@ -12733,13 +12744,13 @@
       open(next);
       $("record-tab-" + next).focus();
     }
-    return h17(
-      Fragment15,
+    return h18(
+      Fragment16,
       null,
-      h17(
+      h18(
         "div",
         { class: "records-tabs", id: "history-tabs", role: "tablist", "aria-label": "历史日志", hidden: !history },
-        historyTabs.map((tab) => h17("button", {
+        historyTabs.map((tab) => h18("button", {
           key: tab,
           id: "record-tab-" + tab,
           type: "button",
@@ -12752,9 +12763,9 @@
           onKeyDown: (event) => handleKey(tab, event)
         }, titles[tab]))
       ),
-      h17("strong", { id: "records-heading", hidden: history }, history ? "" : titles[selected]),
-      h17("button", { id: "task-refresh", type: "button", hidden: selected !== "tasks" }, "刷新"),
-      h17("button", {
+      h18("strong", { id: "records-heading", hidden: history }, history ? "" : titles[selected]),
+      h18("button", { id: "task-refresh", type: "button", hidden: selected !== "tasks" }, "刷新"),
+      h18("button", {
         id: "b-records-close",
         class: "icon-button",
         type: "button",
@@ -12766,7 +12777,7 @@
   }
   function RecordPanel({ name, children }) {
     const history = isHistory(name);
-    return h17("div", {
+    return h18("div", {
       id: "record-panel-" + name,
       class: "records-panel",
       hidden: name !== "logs",
@@ -12775,39 +12786,39 @@
     }, children);
   }
   function Contents() {
-    return h17(
-      Fragment15,
+    return h18(
+      Fragment16,
       null,
-      h17("div", { id: "records-title", class: "records-title" }),
-      h17(
+      h18("div", { id: "records-title", class: "records-title" }),
+      h18(
         RecordPanel,
         { name: "logs" },
-        h17(
+        h18(
           "div",
           { class: "archive-navigator" },
-          h17("div", { id: "archive-connections", class: "archive-picker", hidden: true }),
-          h17("span", { id: "archive-filter-control", style: { display: "contents" } }),
-          h17("div", { id: "d-logs", class: "logs" }),
-          h17("div", { id: "log-location", class: "archive-location" })
+          h18("div", { id: "archive-connections", class: "archive-picker", hidden: true }),
+          h18("span", { id: "archive-filter-control", style: { display: "contents" } }),
+          h18("div", { id: "d-logs", class: "logs" }),
+          h18("div", { id: "log-location", class: "archive-location" })
         ),
-        h17("section", { id: "boot-search-results", class: "boot-search-results", hidden: true, "aria-label": "全部启动日志搜索结果" })
+        h18("section", { id: "boot-search-results", class: "boot-search-results", hidden: true, "aria-label": "全部启动日志搜索结果" })
       ),
-      h17(
+      h18(
         RecordPanel,
         { name: "inputs" },
-        h17("div", { id: "command-buffer-panel", style: { display: "contents" } }),
-        h17("section", { id: "command-history", class: "command-history", "aria-labelledby": "command-history-heading" })
+        h18("div", { id: "command-buffer-panel", style: { display: "contents" } }),
+        h18("section", { id: "command-history", class: "command-history", "aria-labelledby": "command-history-heading" })
       ),
-      h17(RecordPanel, { name: "sessions" }),
-      h17(RecordPanel, { name: "events" }),
-      h17(RecordPanel, { name: "tasks" }),
-      h17(
+      h18(RecordPanel, { name: "sessions" }),
+      h18(RecordPanel, { name: "events" }),
+      h18(RecordPanel, { name: "tasks" }),
+      h18(
         RecordPanel,
         { name: "commands" },
-        h17("p", { class: "log-note" }, "点击命令填入输入框，按回车发送。"),
-        h17("div", { id: "d-commands", class: "commands" })
+        h18("p", { class: "log-note" }, "点击命令填入输入框，按回车发送。"),
+        h18("div", { id: "d-commands", class: "commands" })
       ),
-      h17(RecordPanel, { name: "usage" }, h17("div", { id: "d-usage-history", class: "usage-history" }))
+      h18(RecordPanel, { name: "usage" }, h18("div", { id: "d-usage-history", class: "usage-history" }))
     );
   }
   function resizeControl(layout, panel) {
@@ -12890,14 +12901,14 @@
   }
   function create10(load3, { compare, paintTools }) {
     const panel = $("d-records"), layout = $("console-layout");
-    render14(h17(Contents, null), panel);
+    render14(h18(Contents, null), panel);
     const header = $("records-title"), navigation2 = $("terminal-primary-tools");
     let selected = "logs";
     const cancelDrag = resizeControl(layout, panel);
     function paint() {
-      render14(h17(Header, { selected, open, close: closeAndFocus }), header);
+      render14(h18(Header, { selected, open, close: closeAndFocus }), header);
       for (const tab of panels) $("record-panel-" + tab).hidden = tab !== selected;
-      render14(h17(Navigation, { selected, visible: !panel.hidden, toggle, compare }), navigation2);
+      render14(h18(Navigation, { selected, visible: !panel.hidden, toggle, compare }), navigation2);
       paintTools();
     }
     function open(tab) {
@@ -12931,7 +12942,7 @@
   var records = { create: create10 };
 
   // src/browser-modules/terminal-navigation/workspace.ts
-  var { h: h18, Fragment: Fragment16, render: render15 } = window.preact;
+  var { h: h19, Fragment: Fragment17, render: render15 } = window.preact;
   var $2 = window.DeckLabUI.byId;
   var recordTools = [
     {
@@ -12950,14 +12961,14 @@
     { flow: "ram", home: "b-ram-boot", board: "b-device-ram-boot", label: "内存启动", icon: "cpu-2" }
   ];
   function icon3(name) {
-    return h18("svg", { class: "icon", "aria-hidden": "true" }, h18("use", { href: "/static/icons.svg#i-" + name }));
+    return h19("svg", { class: "icon", "aria-hidden": "true" }, h19("use", { href: "/static/icons.svg#i-" + name }));
   }
   function FlashLaunchers({ discover, open }) {
     const menuId = discover ? "home-flash-menu" : "flash-menu";
-    return h18(
-      Fragment16,
+    return h19(
+      Fragment17,
       null,
-      h18("button", {
+      h19("button", {
         id: discover ? "b-home-flash-menu" : "b-device-flash-menu",
         type: "button",
         class: "menu-trigger",
@@ -12965,7 +12976,7 @@
         "aria-controls": menuId,
         "aria-expanded": "false"
       }, icon3("tools"), "刷机与启动"),
-      h18("div", {
+      h19("div", {
         id: menuId,
         class: "action-menu",
         popover: "auto",
@@ -12974,7 +12985,7 @@
           const menu = event.currentTarget;
           if (event.target?.closest?.("button") && menu.matches(":popover-open")) menu.hidePopover();
         }
-      }, flashTools.map((tool) => h18(
+      }, flashTools.map((tool) => h19(
         "button",
         {
           key: tool.flow,
@@ -12997,7 +13008,7 @@
   }
   function DevicePaneButton({ collapsed, toggle }) {
     const label2 = collapsed ? "展开设备列表" : "收起设备列表";
-    return h18(
+    return h19(
       "button",
       {
         id: "b-device-pane",
@@ -13009,7 +13020,7 @@
         title: label2,
         onClick: toggle
       },
-      h18("svg", { class: "icon", "aria-hidden": "true" }, h18("use", {
+      h19("svg", { class: "icon", "aria-hidden": "true" }, h19("use", {
         id: "device-pane-icon",
         href: "/static/icons.svg#i-layout-sidebar-left-" + (collapsed ? "expand" : "collapse")
       }))
@@ -13017,7 +13028,7 @@
   }
   function ReturnToDirectory({ brand, activate }) {
     const label2 = brand ? "返回设备工作台" : "返回设备列表";
-    return h18(
+    return h19(
       "button",
       {
         id: brand ? "b-home" : "b-close",
@@ -13027,10 +13038,10 @@
         title: label2,
         onClick: activate
       },
-      brand ? h18(
-        Fragment16,
+      brand ? h19(
+        Fragment17,
         null,
-        h18("img", { class: "brand-logo", src: "/static/decklab.svg", width: 32, height: 32, alt: "" }),
+        h19("img", { class: "brand-logo", src: "/static/decklab.svg", width: 32, height: 32, alt: "" }),
         "DeckLab"
       ) : icon3("close")
     );
@@ -13058,13 +13069,13 @@
         clearSearch(true);
       }
     }
-    return h18(
-      Fragment16,
+    return h19(
+      Fragment17,
       null,
-      h18(
+      h19(
         "div",
         { class: "terminal-search-tools", role: "search", "aria-label": "终端内容搜索" },
-        h18("input", {
+        h19("input", {
           id: "terminal-search",
           type: "text",
           placeholder: "搜索关键词 · Ctrl+F",
@@ -13075,10 +13086,10 @@
           onInput: (event) => setDraft(event.currentTarget.value),
           onKeyDown: handleKey
         }),
-        h18(
+        h19(
           "div",
           { class: "terminal-search-actions" },
-          h18("button", {
+          h19("button", {
             id: "terminal-search-current",
             class: "terminal-search-scope-button",
             type: "button",
@@ -13086,7 +13097,7 @@
             "aria-label": "搜索当前终端",
             onClick: () => search(1, true)
           }, icon3("search-terminal")),
-          h18("button", {
+          h19("button", {
             id: "terminal-search-boots",
             class: "terminal-search-scope-button",
             type: "button",
@@ -13094,14 +13105,14 @@
             "aria-label": "搜索全部启动日志",
             onClick: searchBoots
           }, icon3("search-archive")),
-          h18("button", {
+          h19("button", {
             id: "terminal-search-prev",
             type: "button",
             title: "上一个匹配（Shift+Enter）",
             "aria-label": "上一个匹配",
             onClick: () => search(-1)
           }, "↑"),
-          h18("button", {
+          h19("button", {
             id: "terminal-search-next",
             type: "button",
             title: "下一个匹配（Enter）",
@@ -13110,7 +13121,7 @@
           }, "↓")
         )
       ),
-      h18("span", { id: "terminal-search-status", role: "status" }, status2)
+      h19("span", { id: "terminal-search-status", role: "status" }, status2)
     );
   }
   function mountSearch(options) {
@@ -13119,7 +13130,7 @@
     let draft = "", status2 = "";
     const query = () => draft.trim();
     function paint() {
-      render15(h18(SearchControls, {
+      render15(h19(SearchControls, {
         draft,
         status: status2,
         search,
@@ -13164,22 +13175,22 @@
     return { search, setDraft, clear };
   }
   function TerminalTools({ options, display, expanded, toggle, setFont }) {
-    return h18(
-      Fragment16,
+    return h19(
+      Fragment17,
       null,
-      h18("button", {
+      h19("button", {
         id: "terminal-tools-trigger",
         class: "menu-trigger",
         type: "button",
         popovertarget: "terminal-view-menu",
         "aria-controls": "terminal-view-menu"
       }, icon3("adjustments-horizontal"), "终端工具"),
-      h18(
+      h19(
         "div",
         { id: "terminal-view-menu", class: "action-menu", popover: "auto", "aria-label": "终端工具" },
         recordTools.map((tool) => {
           const shown = String(options.recordVisible(tool.panel));
-          return h18("button", {
+          return h19("button", {
             key: tool.panel,
             id: tool.id,
             type: "button",
@@ -13190,12 +13201,12 @@
             onClick: () => options.toggleRecord(tool.panel)
           }, icon3(tool.icon), tool.label);
         }),
-        h18("hr", null),
-        h18(
+        h19("hr", null),
+        h19(
           "label",
           { class: "terminal-font-option", htmlFor: "terminal-font-size" },
           "终端字号",
-          h18(
+          h19(
             "select",
             {
               id: "terminal-font-size",
@@ -13203,11 +13214,11 @@
               value: String(options.fontSize()),
               onChange: (event) => setFont(event.currentTarget.value)
             },
-            h18("option", { value: "auto" }, "自动适应窗口"),
-            options.fontSizes.map((size) => h18("option", { key: size, value: String(size) }, size + " px"))
+            h19("option", { value: "auto" }, "自动适应窗口"),
+            options.fontSizes.map((size) => h19("option", { key: size, value: String(size) }, size + " px"))
           )
         ),
-        h18(
+        h19(
           "button",
           {
             id: "b-serial-size",
@@ -13222,7 +13233,7 @@
           icon3("arrow-autofit-width"),
           "同步尺寸"
         ),
-        h18("button", {
+        h19("button", {
           id: "b-redraw",
           type: "button",
           title: "从采集缓冲重绘全屏终端",
@@ -13231,7 +13242,7 @@
           }
         }, icon3("refresh"), "重绘")
       ),
-      h18(
+      h19(
         "button",
         {
           id: "b-expand",
@@ -13240,11 +13251,11 @@
           title: expanded ? "还原工作台" : "放大终端",
           onClick: toggle
         },
-        h18("svg", { class: "icon", "aria-hidden": "true" }, h18("use", {
+        h19("svg", { class: "icon", "aria-hidden": "true" }, h19("use", {
           id: "terminal-expand-icon",
           href: "/static/icons.svg#i-" + (expanded ? "arrows-minimize" : "expand")
         })),
-        h18("span", { id: "b-expand-label" }, expanded ? "还原" : "放大")
+        h19("span", { id: "b-expand-label" }, expanded ? "还原" : "放大")
       )
     );
   }
@@ -13265,9 +13276,9 @@
     const workspace2 = $2("workspace"), detail2 = $2("detail"), tools = displayHost();
     const paneHost = controlHost("device-pane-toggle", "b-device-pane");
     for (const discover of [true, false]) {
-      render15(h18(FlashLaunchers, { discover, open: options.openFlash }), flashLaunchHost(discover));
+      render15(h19(FlashLaunchers, { discover, open: options.openFlash }), flashLaunchHost(discover));
     }
-    render15(h18("button", {
+    render15(h19("button", {
       id: "b-file-transfer",
       type: "button",
       title: "上传、下载或在开发板之间复制文件",
@@ -13286,7 +13297,7 @@
     }
     let display = { serial: false, readonly: true };
     function paintTools() {
-      render15(h18(TerminalTools, { options, display, expanded: layout.expanded, toggle: () => {
+      render15(h19(TerminalTools, { options, display, expanded: layout.expanded, toggle: () => {
         layout.expanded = !layout.expanded;
         paintLayout();
         setTimeout(options.resize, 0);
@@ -13314,7 +13325,7 @@
       document.body.classList.toggle("detail-open", layout.detailOpen);
       document.body.classList.toggle("terminal-max", layout.expanded);
       options.onInfoExpanded(layout.infoOpen);
-      render15(h18(DevicePaneButton, { collapsed: layout.paneCollapsed, toggle: togglePane }), paneHost);
+      render15(h19(DevicePaneButton, { collapsed: layout.paneCollapsed, toggle: togglePane }), paneHost);
       paintTools();
     }
     function toggleInfo() {
@@ -13337,11 +13348,11 @@
     }
     function bindDirectoryNavigation(returnToDirectory) {
       render15(
-        h18(ReturnToDirectory, { brand: true, activate: returnToDirectory }),
+        h19(ReturnToDirectory, { brand: true, activate: returnToDirectory }),
         controlHost("device-directory-home", "b-home")
       );
       render15(
-        h18(ReturnToDirectory, { brand: false, activate: returnToDirectory }),
+        h19(ReturnToDirectory, { brand: false, activate: returnToDirectory }),
         controlHost("device-directory-close", "b-close")
       );
     }
@@ -13530,38 +13541,38 @@
     };
   }
   function DeviceCard(props) {
-    var h34 = window.preact.h;
-    return h34(
+    var h35 = window.preact.h;
+    return h35(
       window.preact.Fragment,
       null,
-      h34(
+      h35(
         "div",
         { className: "r1" },
-        props.pending ? h34(
+        props.pending ? h35(
           "span",
           { className: "nm pending-name" },
-          h34("span", null, "待识别 · "),
-          h34("span", { "data-i18n-ignore": "" }, props.name)
-        ) : h34("span", { className: "nm", "data-i18n-ignore": "" }, props.name),
-        h34("span", { className: "pill " + props.tone }, props.status),
-        props.hostname ? h34("span", { className: "pill sniff" }, props.hostname) : null
+          h35("span", null, "待识别 · "),
+          h35("span", { "data-i18n-ignore": "" }, props.name)
+        ) : h35("span", { className: "nm", "data-i18n-ignore": "" }, props.name),
+        h35("span", { className: "pill " + props.tone }, props.status),
+        props.hostname ? h35("span", { className: "pill sniff" }, props.hostname) : null
       ),
-      h34(
+      h35(
         "div",
         { className: "meta" },
-        h34("span", null, props.connection),
-        h34("span", null, props.serial),
-        props.boardId ? h34("span", null, "ID " + props.boardId) : null,
-        props.managementNote ? h34("span", null, props.managementNote) : null,
-        props.flashAge ? h34("span", null, "上次检测刷机 USB：" + props.flashAge) : null,
-        props.addresses ? h34("span", { className: "device-addresses" }, props.addresses) : null
+        h35("span", null, props.connection),
+        h35("span", null, props.serial),
+        props.boardId ? h35("span", null, "ID " + props.boardId) : null,
+        props.managementNote ? h35("span", null, props.managementNote) : null,
+        props.flashAge ? h35("span", null, "上次检测刷机 USB：" + props.flashAge) : null,
+        props.addresses ? h35("span", { className: "device-addresses" }, props.addresses) : null
       ),
       props.telemetry.activity,
       props.telemetry.usage,
-      props.rescueNote ? h34("div", { className: "last", style: { color: "var(--dead)" } }, props.rescueNote) : null,
-      props.logError ? h34("div", { className: "identity-error" }, "串口日志写入失败：" + props.logError) : null,
-      props.healthError != null ? h34("div", { className: "identity-error" }, props.healthError) : null,
-      props.identityWarning ? h34("div", { className: "identity-error" }, props.identityWarning) : null
+      props.rescueNote ? h35("div", { className: "last", style: { color: "var(--dead)" } }, props.rescueNote) : null,
+      props.logError ? h35("div", { className: "identity-error" }, "串口日志写入失败：" + props.logError) : null,
+      props.healthError != null ? h35("div", { className: "identity-error" }, props.healthError) : null,
+      props.identityWarning ? h35("div", { className: "identity-error" }, props.identityWarning) : null
     );
   }
   var timeFormatters;
@@ -13580,20 +13591,20 @@
     return window.preact.h("time", { dateTime: date.toISOString(), title: date.toLocaleString() }, day ? day + " " + clock : clock);
   }
   function recentOutput(rows, today) {
-    const { h: h34 } = window.preact;
+    const { h: h35 } = window.preact;
     const copies = /* @__PURE__ */ new Map();
-    return h34(
+    return h35(
       "div",
       { className: "device-activity" + (rows.length ? "" : " empty-output") },
       rows.length ? rows.map((row) => {
         const identity = JSON.stringify([row.text, row.at, !!row.archived]);
         const copy = copies.get(identity) ?? 0;
         copies.set(identity, copy + 1);
-        return h34(
+        return h35(
           "div",
           { className: "device-output-line", key: identity + ":" + copy },
           row.at && row.at > 0 ? sampleTime(row.at, today, row.archived) : null,
-          h34("span", { title: row.text, "data-i18n-ignore": "" }, row.text)
+          h35("span", { title: row.text, "data-i18n-ignore": "" }, row.text)
         );
       }) : "—"
     );
@@ -13665,39 +13676,39 @@
   }
   var sampleSources = /* @__PURE__ */ new Map([["adb", "ADB"], ["ssh", "SSH"], ["serial", "串口"]]);
   function usageSummary(d, usage, sampledAt, stale, opts) {
-    const { h: h34 } = window.preact;
+    const { h: h35 } = window.preact;
     const { translate: translate10 } = opts;
     const metrics = sampledAt ? usageMetrics(usage, translate10) : [];
-    const values = sampledAt ? h34("div", { className: "device-usage-values" }, metrics.map((metric) => {
+    const values = sampledAt ? h35("div", { className: "device-usage-values" }, metrics.map((metric) => {
       const [label2, capacity2, key, percent2, split] = metric;
       const high = typeof percent2 === "number" && percent2 > 80;
-      return h34(
+      return h35(
         "div",
         { key: label2, className: high ? "device-usage-high" : "" },
-        h34("span", null, label2),
-        h34(
+        h35("span", null, label2),
+        h35(
           "strong",
           { "data-i18n-ignore": "", title: high ? translate10("占用率高于 80%") : void 0 },
           capacity2,
-          split && typeof percent2 === "number" && Number.isFinite(percent2) ? h34("span", { className: "device-usage-percent" }, " · " + percent2.toLocaleString(void 0, { maximumFractionDigits: 2 }) + "%") : null
+          split && typeof percent2 === "number" && Number.isFinite(percent2) ? h35("span", { className: "device-usage-percent" }, " · " + percent2.toLocaleString(void 0, { maximumFractionDigits: 2 }) + "%") : null
         ),
         usageTrend(usage.trend || [], key, opts.now / 1e3, translate10(label2) + " · " + translate10("近 1 小时"))
       );
-    })) : h34("span", null, d.alive ? "暂无用量数据" : "—");
+    })) : h35("span", null, d.alive ? "暂无用量数据" : "—");
     const source = sampleSources.get(usage.source || "");
-    return h34(
+    return h35(
       "div",
       { className: "device-usage" + (sampledAt ? "" : " empty-output") + (stale ? " device-usage-stale" : "") },
       values,
-      sampledAt ? h34(
+      sampledAt ? h35(
         "div",
         { className: "device-usage-sample" },
-        h34("small", null, "采样"),
+        h35("small", null, "采样"),
         sampleTime(sampledAt, new Date(opts.now)),
-        source ? h34("small", null, source) : null,
-        stale ? h34("small", null, "采样过期") : null
+        source ? h35("small", null, source) : null,
+        stale ? h35("small", null, "采样过期") : null
       ) : null,
-      d.serial || sampledAt ? h34(
+      d.serial || sampledAt ? h35(
         "button",
         {
           type: "button",
@@ -13706,8 +13717,8 @@
           disabled: opts.ambiguous,
           onClick: opts.onHistory
         },
-        h34("svg", { className: "icon", "aria-hidden": "true" }, h34("use", { href: "/static/icons.svg#i-cpu-2" })),
-        h34("span", null, "性能历史")
+        h35("svg", { className: "icon", "aria-hidden": "true" }, h35("use", { href: "/static/icons.svg#i-cpu-2" })),
+        h35("span", null, "性能历史")
       ) : null
     );
   }
@@ -13742,8 +13753,8 @@
       return selected !== next.selected || dragging !== next.dragging || row.id !== nextRow.id || row.deviceKey !== nextRow.deviceKey || row.title !== nextRow.title || row.reachable !== nextRow.reachable || row.ambiguous !== nextRow.ambiguous || row.dragLabel !== nextRow.dragLabel || row.ref !== nextRow.ref || row.content !== nextRow.content || row.telemetry !== nextRow.telemetry;
     }
     render({ row, selected, dragging }) {
-      const { h: h34 } = window.preact;
-      return h34("div", {
+      const { h: h35 } = window.preact;
+      return h35("div", {
         ref: row.ref,
         className: "dev" + (row.reachable ? "" : " offline") + (selected ? " sel" : "") + (dragging ? " order-dragging" : ""),
         tabIndex: 0,
@@ -13754,11 +13765,11 @@
         "data-key": row.deviceKey,
         "data-order-id": row.id,
         "data-drag-label": row.dragLabel
-      }, h34(DeviceCard, { ...row.content, telemetry: row.telemetry }));
+      }, h35(DeviceCard, { ...row.content, telemetry: row.telemetry }));
     }
   };
   function renderDirectory(host, rows, emptyText, selected, dragging) {
-    const { h: h34, render: render26 } = window.preact;
+    const { h: h35, render: render26 } = window.preact;
     const focus = host.ownerDocument?.activeElement;
     const selection = window.getSelection?.();
     const anchor = selection?.anchorNode;
@@ -13767,12 +13778,12 @@
     const endOffset = selection?.focusOffset ?? 0;
     const preserveSelection = selection && !selection.isCollapsed && anchor && end && (host.contains(anchor) || host.contains(end));
     trendColor = void 0;
-    render26(rows.length ? rows.map((row) => h34(DeviceRow, {
+    render26(rows.length ? rows.map((row) => h35(DeviceRow, {
       key: row.id,
       row,
       selected: row.deviceKey === selected,
       dragging: row.id === dragging
-    })) : h34("p", { className: "empty" }, emptyText), host);
+    })) : h35("p", { className: "empty" }, emptyText), host);
     if (focus && focus !== host.ownerDocument.activeElement && host.contains(focus)) focus.focus({ preventScroll: true });
     if (preserveSelection && anchor.isConnected && end.isConnected && (anchor !== selection.anchorNode || anchorOffset !== selection.anchorOffset || end !== selection.focusNode || endOffset !== selection.focusOffset)) {
       selection.setBaseAndExtent(anchor, anchorOffset, end, endOffset);
@@ -13790,7 +13801,7 @@
   }
 
   // src/browser-modules/device-directory/overview.ts
-  var { h: h19, render: render16, Fragment: Fragment17 } = window.preact;
+  var { h: h20, render: render16, Fragment: Fragment18 } = window.preact;
   function translate6(value2) {
     return window.DeckLabI18n?.translate(value2) ?? value2;
   }
@@ -13818,11 +13829,11 @@
       text = translate6(status2.kind === "unreachable" ? "服务不可达" : "连接中…");
     }
     const warning = status2.kind === "unreachable" || status2.kind === "connected" && !!status2.storage;
-    return h19(
-      Fragment17,
+    return h20(
+      Fragment18,
       null,
-      h19("span", { id: "conn-dot", className: warning ? "dot bad" : "dot", "aria-hidden": "true" }),
-      h19("span", { id: "conn-txt", "data-i18n-ignore": "" }, text)
+      h20("span", { id: "conn-dot", className: warning ? "dot bad" : "dot", "aria-hidden": "true" }),
+      h20("span", { id: "conn-txt", "data-i18n-ignore": "" }, text)
     );
   }
   function mountConnection(host) {
@@ -13830,7 +13841,7 @@
     };
     host.textContent = "";
     let status2 = { kind: "connecting" };
-    const draw4 = () => render16(h19(StationConnection, { status: status2 }), host);
+    const draw4 = () => render16(h20(StationConnection, { status: status2 }), host);
     window.addEventListener?.("decklab-language-change", draw4);
     draw4();
     return (next) => {
@@ -13839,30 +13850,30 @@
     };
   }
   function StatusCounts({ counts, filter, onChange }) {
-    return states2.map(([status2, id, label2]) => h19("button", {
+    return states2.map(([status2, id, label2]) => h20("button", {
       key: status2,
       type: "button",
       "data-filter": status2,
       "aria-pressed": filter === status2,
       onClick: () => onChange({ filter: filter === status2 ? "all" : status2 })
-    }, h19("strong", { id }, counts[status2]), h19("span", null, label2)));
+    }, h20("strong", { id }, counts[status2]), h20("span", null, label2)));
   }
   function Select({ id, label: label2, value: value2, choices, onSelect }) {
-    return h19(
+    return h20(
       "select",
       { id, "aria-label": label2, value: value2, onChange: (event) => {
         const value3 = event.currentTarget.value;
         const choice = choices.find(([key]) => key === value3);
         if (choice) onSelect(choice[0]);
       } },
-      choices.map(([key, text]) => h19("option", { key, value: key }, text))
+      choices.map(([key, text]) => h20("option", { key, value: key }, text))
     );
   }
   function DeviceFilters({ query, filter, sort, onChange, focusSearch }) {
-    return h19(
-      Fragment17,
+    return h20(
+      Fragment18,
       null,
-      h19("input", {
+      h20("input", {
         id: "device-search",
         type: "search",
         placeholder: "搜索设备或 USB 位置",
@@ -13870,21 +13881,21 @@
         value: query,
         onInput: (event) => onChange({ query: event.currentTarget.value })
       }),
-      h19(Select, {
+      h20(Select, {
         id: "device-filter",
         label: "设备状态",
         value: filter,
         choices: filterOptions,
         onSelect: (value2) => onChange({ filter: value2 })
       }),
-      h19(Select, {
+      h20(Select, {
         id: "device-sort",
         label: "设备排序",
         value: sort,
         choices: sortOptions,
         onSelect: (value2) => onChange({ sort: value2 })
       }),
-      h19("button", {
+      h20("button", {
         id: "device-clear-filters",
         type: "button",
         hidden: !query && filter === "all",
@@ -13901,17 +13912,17 @@
     let previous = {};
     return function update2(view) {
       if (previous.online !== view.online || previous.offline !== view.offline || previous.pending !== view.pending || previous.filter !== view.filter) {
-        render16(h19(StatusCounts, { counts: view, filter: view.filter, onChange }), overview);
+        render16(h20(StatusCounts, { counts: view, filter: view.filter, onChange }), overview);
       }
       if (previous.query !== view.query || previous.filter !== view.filter || previous.sort !== view.sort) {
-        render16(h19(DeviceFilters, { query: view.query, filter: view.filter, sort: view.sort, onChange, focusSearch }), filters);
+        render16(h20(DeviceFilters, { query: view.query, filter: view.filter, sort: view.sort, onChange, focusSearch }), filters);
       }
       previous = view;
     };
   }
 
   // src/browser-modules/device-directory/usage-history.ts
-  var { h: h20, render: render17, Fragment: Fragment18 } = window.preact;
+  var { h: h21, render: render17, Fragment: Fragment19 } = window.preact;
   function translate7(value2) {
     return window.DeckLabI18n?.translate(value2) ?? value2;
   }
@@ -13943,10 +13954,10 @@
     const context = chart.getContext?.("2d");
     if (!context) return;
     const design = getComputedStyle(document.documentElement);
-    const w = chart.width, h34 = chart.height, edge = 7;
+    const w = chart.width, h35 = chart.height, edge = 7;
     const xAt = (time2) => edge + (w - edge * 2) * (time2 - start) / (end - start);
-    const yAt = (percent2) => edge + (h34 - edge * 2) * (100 - percent2) / 100;
-    context.clearRect(0, 0, w, h34);
+    const yAt = (percent2) => edge + (h35 - edge * 2) * (100 - percent2) / 100;
+    context.clearRect(0, 0, w, h35);
     context.strokeStyle = design.getPropertyValue("--line-strong").trim();
     context.lineWidth = 1;
     context.beginPath();
@@ -13973,7 +13984,7 @@
     context.lineWidth = 1;
     context.beginPath();
     context.moveTo(x, edge);
-    context.lineTo(x, h34 - edge);
+    context.lineTo(x, h35 - edge);
     context.stroke();
     context.beginPath();
     context.arc(x, y, 5, 0, Math.PI * 2);
@@ -14028,7 +14039,7 @@
   }
   function HistoryInspector({ data, history, selected, period, onSample, onPage, onToggle }) {
     const { start, end } = data, { samples, plot, metric, peak } = history;
-    if (!samples.length) return h20("div", { class: "usage-inspector" }, h20("p", { class: "empty-output" }, "该指标暂无采样。"));
+    if (!samples.length) return h21("div", { class: "usage-inspector" }, h21("p", { class: "empty-output" }, "该指标暂无采样。"));
     const previous = samples.findIndex((sample2) => sample2.time === selected.sampleTime);
     const index = previous >= 0 ? previous : samples.length - 1;
     const sample = samples[index], date = new Date(sample.time * 1e3);
@@ -14043,26 +14054,26 @@
       const closest = closestSample(samples, start + ratio * (end - start));
       if (closest !== index) onSample(samples[closest].time);
     }
-    return h20(
+    return h21(
       "div",
       { class: "usage-inspector" },
-      h20(
+      h21(
         "div",
         { class: "usage-summary" },
-        h20(
+        h21(
           "div",
           { class: "usage-current" },
-          h20("span", null, "所选采样"),
-          h20("strong", { class: sample.value > 80 ? "usage-high" : void 0 }, reading),
-          h20("time", { dateTime: date.toISOString(), title: date.toLocaleString() }, stamped)
+          h21("span", null, "所选采样"),
+          h21("strong", { class: sample.value > 80 ? "usage-high" : void 0 }, reading),
+          h21("time", { dateTime: date.toISOString(), title: date.toLocaleString() }, stamped)
         ),
-        h20("div", { class: "usage-peak" }, h20("span", null, "时段峰值"), h20("strong", null, percent(peak)))
+        h21("div", { class: "usage-peak" }, h21("span", null, "时段峰值"), h21("strong", null, percent(peak)))
       ),
-      h20(
+      h21(
         "div",
         { class: "usage-chart-frame" },
-        h20("div", { class: "usage-history-y" }, ["100%", "50%", "0%"].map((value2) => h20("span", { key: value2 }, value2))),
-        h20("canvas", {
+        h21("div", { class: "usage-history-y" }, ["100%", "50%", "0%"].map((value2) => h21("span", { key: value2 }, value2))),
+        h21("canvas", {
           class: "usage-history-chart",
           width: 520,
           height: 170,
@@ -14076,13 +14087,13 @@
             if (chart) drawUsageHistory(chart, plot, start, end, sample);
           }
         }),
-        h20("div", { class: "usage-history-x" }, [start, (start + end) / 2, end].map((time2, index2) => {
+        h21("div", { class: "usage-history-x" }, [start, (start + end) / 2, end].map((time2, index2) => {
           const tick = new Date(time2 * 1e3);
           const text = period === "week" ? tick.toLocaleDateString(void 0, { month: "numeric", day: "numeric" }) : tick.toLocaleTimeString(void 0, { hour: "2-digit", minute: "2-digit", hour12: false });
-          return h20("time", { key: index2, dateTime: tick.toISOString() }, text);
+          return h21("time", { key: index2, dateTime: tick.toISOString() }, text);
         }))
       ),
-      h20("input", {
+      h21("input", {
         class: "usage-history-slider",
         type: "range",
         min: "0",
@@ -14097,7 +14108,7 @@
           if (current) onSample(current.time);
         }
       }),
-      h20(
+      h21(
         "details",
         {
           class: "usage-records",
@@ -14106,44 +14117,44 @@
             onToggle(event.currentTarget.open);
           }
         },
-        h20("summary", null, "采样记录"),
-        h20(
+        h21("summary", null, "采样记录"),
+        h21(
           "table",
           null,
-          h20("thead", null, h20("tr", null, h20("th", { scope: "col" }, "采样时间"), h20("th", { scope: "col" }, "占用率"))),
-          h20("tbody", null, samples.slice(Math.max(0, endIndex - pageSize2), endIndex).reverse().map((entry) => h20(
+          h21("thead", null, h21("tr", null, h21("th", { scope: "col" }, "采样时间"), h21("th", { scope: "col" }, "占用率"))),
+          h21("tbody", null, samples.slice(Math.max(0, endIndex - pageSize2), endIndex).reverse().map((entry) => h21(
             "tr",
             { key: entry.time },
-            h20("td", null, h20("time", { dateTime: new Date(entry.time * 1e3).toISOString() }, timeLabel(entry.time, period))),
-            h20("td", null, percent(entry.value))
+            h21("td", null, h21("time", { dateTime: new Date(entry.time * 1e3).toISOString() }, timeLabel(entry.time, period))),
+            h21("td", null, percent(entry.value))
           )))
         ),
-        h20(
+        h21(
           "div",
           { class: "usage-records-page", hidden: samples.length <= pageSize2 },
-          h20("button", { type: "button", disabled: offset === 0, onClick: () => onPage(offset - pageSize2) }, "较新"),
-          h20("button", { type: "button", disabled: offset + pageSize2 >= samples.length, onClick: () => onPage(offset + pageSize2) }, "较早")
+          h21("button", { type: "button", disabled: offset === 0, onClick: () => onPage(offset - pageSize2) }, "较新"),
+          h21("button", { type: "button", disabled: offset + pageSize2 >= samples.length, onClick: () => onPage(offset + pageSize2) }, "较早")
         )
       )
     );
   }
   function UsageHistoryPanel(props) {
     const { data, period, state } = props;
-    const status2 = state === "loading" ? h20("p", { class: "empty-output", role: "status" }, "正在读取性能历史…") : state === "failed" ? h20(
-      Fragment18,
+    const status2 = state === "loading" ? h21("p", { class: "empty-output", role: "status" }, "正在读取性能历史…") : state === "failed" ? h21(
+      Fragment19,
       null,
-      h20("p", { class: "empty-output" }, "读取性能历史失败。"),
-      h20("button", { type: "button", onClick: props.retry }, "重试")
-    ) : !data?.trend.length ? h20("p", { class: "empty-output" }, "所选时段暂无采样。") : null;
+      h21("p", { class: "empty-output" }, "读取性能历史失败。"),
+      h21("button", { type: "button", onClick: props.retry }, "重试")
+    ) : !data?.trend.length ? h21("p", { class: "empty-output" }, "所选时段暂无采样。") : null;
     const metric = data?.metrics.find((entry) => entry[2] === props.selectedMetric) || data?.metrics[0];
     const history = data && metric ? metricHistory(data, metric[2]) : void 0;
-    return h20(
-      Fragment18,
+    return h21(
+      Fragment19,
       null,
-      h20(
+      h21(
         "div",
         { class: "usage-history-range" },
-        h20("select", {
+        h21("select", {
           value: period,
           disabled: !props.hasSerial,
           "aria-label": translate7("性能历史时间范围"),
@@ -14151,17 +14162,17 @@
             const requested = timeRanges.find(([key]) => key === event.currentTarget.value);
             if (requested) props.changePeriod(requested[0]);
           }
-        }, timeRanges.map(([key, label2]) => h20("option", { key, value: key }, label2))),
-        h20("small", null, "保留最近 7 天")
+        }, timeRanges.map(([key, label2]) => h21("option", { key, value: key }, label2))),
+        h21("small", null, "保留最近 7 天")
       ),
-      status2 || (data && history ? h20(
-        Fragment18,
+      status2 || (data && history ? h21(
+        Fragment19,
         null,
-        h20("div", { class: "usage-sample-count" }, data.trend.length + " 个采样点"),
-        h20(
+        h21("div", { class: "usage-sample-count" }, data.trend.length + " 个采样点"),
+        h21(
           "div",
           { class: "usage-metrics", "aria-label": translate7("选择性能指标") },
-          data.metrics.map(([label2, , key]) => h20("button", {
+          data.metrics.map(([label2, , key]) => h21("button", {
             type: "button",
             key,
             "data-metric": String(key),
@@ -14169,7 +14180,7 @@
             onClick: () => props.changeMetric(key)
           }, label2))
         ),
-        h20(HistoryInspector, {
+        h21(HistoryInspector, {
           data,
           history,
           selected: props.selection,
@@ -14189,7 +14200,7 @@
     let selection = { offset: 0, showRecords: false };
     let fingerprint = "", pending = null;
     function draw4() {
-      render17(h20(UsageHistoryPanel, {
+      render17(h21(UsageHistoryPanel, {
         hasSerial: !!board?.serial,
         period,
         state,
@@ -14286,7 +14297,7 @@
   }
   function mountOrder(grid, directory) {
     const doc = grid.ownerDocument || global4.document;
-    const { h: h34, render: render26 } = global4.preact;
+    const { h: h35, render: render26 } = global4.preact;
     let press = null;
     let moving = "", label2 = "", deferred = false, swallowClick = false;
     let preview = null;
@@ -14299,12 +14310,12 @@
       if (!labelHost) {
         labelHost = doc.createElement("div");
         doc.body.appendChild(labelHost);
-        render26(h34("div", props, label2), labelHost);
+        render26(h35("div", props, label2), labelHost);
       }
       const node = labelHost.firstChild;
       const left = Math.max(4, Math.min(point.clientX + 12, global4.innerWidth - node.offsetWidth - 4));
       const top = Math.max(4, Math.min(point.clientY + 16, global4.innerHeight - node.offsetHeight - 4));
-      render26(h34("div", { ...props, style: { left, top } }, label2), labelHost);
+      render26(h35("div", { ...props, style: { left, top } }, label2), labelHost);
     }
     function stopEdgeScroll() {
       if (edge) global4.clearInterval(edge.timer);
@@ -14630,7 +14641,7 @@
 
   // src/browser-modules/device-directory/shortcuts.ts
   var global5 = window;
-  var { h: h21, Fragment: Fragment19, render: render18 } = global5.preact;
+  var { h: h22, Fragment: Fragment20, render: render18 } = global5.preact;
   var storageKey = "decklab.device-shortcuts.v1";
   var movements = ["prev", "next"];
   var modifiers = ["Ctrl", "Alt", "Shift", "Meta"];
@@ -14673,26 +14684,26 @@
     return binding.replace(/\+/g, " + ").replace("ArrowLeft", "←").replace("ArrowRight", "→").replace("ArrowUp", "↑").replace("ArrowDown", "↓") || translate8("未设置");
   }
   function ShortcutDialog(props) {
-    return h21(
-      Fragment19,
+    return h22(
+      Fragment20,
       null,
-      h21(
+      h22(
         "div",
         { class: "agent-share-head" },
-        h21("strong", { id: "shortcuts-title" }, translate8("设备快捷键")),
-        h21("button", { id: "shortcuts-close", type: "button", onClick: props.close }, translate8("关闭"))
+        h22("strong", { id: "shortcuts-title" }, translate8("设备快捷键")),
+        h22("button", { id: "shortcuts-close", type: "button", onClick: props.close }, translate8("关闭"))
       ),
-      h21("p", null, translate8("按当前设备列表的顺序切换。点击组合键可重新录入，Delete 清除，Esc 取消。设置保存在当前浏览器。")),
-      h21(
+      h22("p", null, translate8("按当前设备列表的顺序切换。点击组合键可重新录入，Delete 清除，Esc 取消。设置保存在当前浏览器。")),
+      h22(
         "div",
         { class: "shortcut-fields" },
         movements.map((name) => {
           const id = "shortcut-" + name, pressed = props.recording === name;
-          return h21(
-            Fragment19,
+          return h22(
+            Fragment20,
             { key: name },
-            h21("label", { for: id }, translate8(name === "prev" ? "上一台设备" : "下一台设备")),
-            h21(
+            h22("label", { for: id }, translate8(name === "prev" ? "上一台设备" : "下一台设备")),
+            h22(
               "button",
               {
                 id,
@@ -14705,22 +14716,22 @@
             )
           );
         }),
-        h21("label", { for: "shortcut-number" }, translate8("直达第 1–9 台设备")),
-        h21(
+        h22("label", { for: "shortcut-number" }, translate8("直达第 1–9 台设备")),
+        h22(
           "select",
           {
             id: "shortcut-number",
             value: props.bindings.number,
             onChange: (event) => props.number(event.currentTarget.value)
           },
-          numbers.map(([prefix, caption]) => h21("option", { key: prefix, value: prefix }, translate8(caption)))
+          numbers.map(([prefix, caption]) => h22("option", { key: prefix, value: prefix }, translate8(caption)))
         )
       ),
-      h21(
+      h22(
         "div",
         { class: "ft-actions" },
-        h21("span", { id: "shortcuts-status", role: "status" }, translate8(props.notice)),
-        h21("button", { id: "shortcuts-reset", type: "button", onClick: props.restore }, translate8("恢复默认快捷键"))
+        h22("span", { id: "shortcuts-status", role: "status" }, translate8(props.notice)),
+        h22("button", { id: "shortcuts-reset", type: "button", onClick: props.restore }, translate8("恢复默认快捷键"))
       )
     );
   }
@@ -14750,7 +14761,7 @@
       }
     };
     function draw4() {
-      render18(h21(ShortcutDialog, { ...actions3, bindings, recording, notice }), dialog);
+      render18(h22(ShortcutDialog, { ...actions3, bindings, recording, notice }), dialog);
     }
     function save(next) {
       if (conflicts(next)) {
@@ -14828,33 +14839,33 @@
 
   // src/browser-modules/device-directory/serial-warning.ts
   function SerialWarningContent({ rows }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const matched = rows.filter((row) => row.brltty_rule);
     const ports = (items) => items.map((row) => row.chip + " · USB " + row.port).join(" / ");
-    return h34(
-      Fragment32,
+    return h35(
+      Fragment33,
       null,
-      h34(
+      h35(
         "summary",
         null,
-        h34("strong", null, "USB 串口未就绪"),
+        h35("strong", null, "USB 串口未就绪"),
         " ",
-        h34("span", { id: "serial-warning-ports", "data-i18n-ignore": "" }, ports(rows))
+        h35("span", { id: "serial-warning-ports", "data-i18n-ignore": "" }, ports(rows))
       ),
-      h34("p", null, "控制机已识别转接器，但串口驱动未绑定。可在控制机查看内核日志："),
-      h34("code", { "data-i18n-ignore": "" }, "journalctl -k -b | grep -Ei 'ttyUSB|brltty|ch341|ftdi_sio' | tail -40"),
-      h34(
+      h35("p", null, "控制机已识别转接器，但串口驱动未绑定。可在控制机查看内核日志："),
+      h35("code", { "data-i18n-ignore": "" }, "journalctl -k -b | grep -Ei 'ttyUSB|brltty|ch341|ftdi_sio' | tail -40"),
+      h35(
         "div",
         { id: "serial-warning-brltty", hidden: !matched.length },
-        h34(
+        h35(
           "p",
           null,
-          h34("span", null, "以下转接器匹配了盲文设备规则："),
+          h35("span", null, "以下转接器匹配了盲文设备规则："),
           " ",
-          h34("span", { id: "serial-brltty-ports", "data-i18n-ignore": "" }, ports(matched))
+          h35("span", { id: "serial-brltty-ports", "data-i18n-ignore": "" }, ports(matched))
         ),
-        h34("p", null, "若日志显示 brltty 接管了接口，且控制机不使用 USB 盲文显示器，可临时停用该服务，然后重新插拔转接器。重启后恢复自动识别盲文设备。"),
-        h34("code", { "data-i18n-ignore": "" }, "sudo systemctl mask --runtime --now brltty-udev.service")
+        h35("p", null, "若日志显示 brltty 接管了接口，且控制机不使用 USB 盲文显示器，可临时停用该服务，然后重新插拔转接器。重启后恢复自动识别盲文设备。"),
+        h35("code", { "data-i18n-ignore": "" }, "sudo systemctl mask --runtime --now brltty-udev.service")
       )
     );
   }
@@ -15148,10 +15159,10 @@
     }
     function showSerialWarnings(rows) {
       if (!warningPanel) return;
-      const { h: h34, render: render26 } = window.preact;
+      const { h: h35, render: render26 } = window.preact;
       warningPanel.hidden = !rows.length;
       if (warningPanel.hidden) warningPanel.open = false;
-      render26(rows.length ? h34(SerialWarningContent, { rows }) : null, warningPanel);
+      render26(rows.length ? h35(SerialWarningContent, { rows }) : null, warningPanel);
     }
     function refreshSelection(ownerRevision) {
       let view = options.getView();
@@ -15358,7 +15369,7 @@
   }
   function boardLinks(links, labelRoute) {
     if (!links) return null;
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const rows = [];
     for (const [kind, link] of Object.entries(links)) {
       if (!link || typeof link.state !== "string" || link.state === "unknown") continue;
@@ -15367,18 +15378,18 @@
       const name = label2 || legacyLabel || kind;
       const details2 = Array.isArray(link.capabilities) ? link.capabilities.filter((value2) => typeof value2 === "string").map((value2) => lookup(actions2, value2) || value2) : [];
       const routes = kind === "control" ? controlDetails(link, labelRoute) : [];
-      rows.push(h34(
-        Fragment32,
+      rows.push(h35(
+        Fragment33,
         { key: kind },
-        h34("dt", { "data-i18n-ignore": name !== legacyLabel ? "" : void 0 }, name),
-        h34("dd", { title: link.location }, routes.length ? [lookup(states3, link.state) || states3.unknown, routes] : [lookup(states3, link.state) || states3.unknown, ...details2].join(" · "))
+        h35("dt", { "data-i18n-ignore": name !== legacyLabel ? "" : void 0 }, name),
+        h35("dd", { title: link.location }, routes.length ? [lookup(states3, link.state) || states3.unknown, routes] : [lookup(states3, link.state) || states3.unknown, ...details2].join(" · "))
       ));
     }
-    return rows.length ? h34(
+    return rows.length ? h35(
       "div",
       { key: "links" },
-      h34("span", { className: "k" }, "设备链路"),
-      h34("dl", { className: "board-link-list" }, rows)
+      h35("span", { className: "k" }, "设备链路"),
+      h35("dl", { className: "board-link-list" }, rows)
     ) : null;
   }
   var wiringNames = { serial: "串口", adb: "ADB", flash: "刷机口" };
@@ -15405,7 +15416,7 @@
     return !!row?.path && ["identified", "verified", "last_verified"].includes(row.state);
   }
   function WiringDetails({ rows, expanded, setExpanded, check, verify, translate: translate10 }) {
-    const { h: h34, Fragment: Fragment32 } = window.preact;
+    const { h: h35, Fragment: Fragment33 } = window.preact;
     const { adb, flash } = rows;
     const useAdbDataPort = !!(adb?.state === "verified" && adb.path && !["verified", "ambiguous"].includes(flash?.state || ""));
     const kinds = Object.keys(wiringNames).filter((kind) => rows[kind] && !(useAdbDataPort && kind === "flash"));
@@ -15423,44 +15434,44 @@
           location,
           known2 || current && location ? "" : row.state === "unverified" ? "未记录位置" : state
         ].filter(Boolean).join(" · ");
-        tags.push(h34("span", { key: kind, className: "dev-wiring-tag" + (known2 ? " verified" : ""), title: text }, text));
+        tags.push(h35("span", { key: kind, className: "dev-wiring-tag" + (known2 ? " verified" : ""), title: text }, text));
       }
       const status2 = row.state === "last_verified" ? kind === "adb" ? "已记录位置 · 当前 ADB 未核实" : "已记录位置 · 当前下载模式未核实" : state;
       const path = describeUsbPath(translate10, row.path);
       const rate = path && (row.speed_mbps ?? 0) > 0 ? usbRate(translate10, row.speed_mbps, "当前协商速率") : null;
-      content.push(h34(
-        Fragment32,
+      content.push(h35(
+        Fragment33,
         { key: kind },
-        h34("dt", null, useAdbDataPort && kind === "adb" ? "ADB / 刷机口" : name),
-        h34(
+        h35("dt", null, useAdbDataPort && kind === "adb" ? "ADB / 刷机口" : name),
+        h35(
           "dd",
           null,
-          h34("strong", null, [status2, row.device, current && row.mode && row.mode !== "unknown" && row.mode].filter(Boolean).join(" · ")),
-          path ? h34("span", { className: "dev-wiring-path" }, path) : current ? h34("span", null, "上位机 USB 位置不可用") : null,
-          rate ? h34("small", { className: "usb-topology-link-speed", "data-speed-tier": rate.tier, "data-i18n-ignore": "", title: rate.title }, rate.text) : null,
-          row.attachment ? h34("code", null, row.attachment) : null
+          h35("strong", null, [status2, row.device, current && row.mode && row.mode !== "unknown" && row.mode].filter(Boolean).join(" · ")),
+          path ? h35("span", { className: "dev-wiring-path" }, path) : current ? h35("span", null, "上位机 USB 位置不可用") : null,
+          rate ? h35("small", { className: "usb-topology-link-speed", "data-speed-tier": rate.tier, "data-i18n-ignore": "", title: rate.title }, rate.text) : null,
+          row.attachment ? h35("code", null, row.attachment) : null
         )
       ));
     }
-    return h34(
+    return h35(
       "details",
       { className: "dev-wiring", open: expanded },
-      h34("summary", { onClick: (event) => {
+      h35("summary", { onClick: (event) => {
         const details2 = event.currentTarget.parentElement;
         setExpanded(!details2.open);
-      } }, h34("span", { className: "dev-wiring-title" }, "USB 接线"), tags),
-      h34("dl", null, content),
-      !useAdbDataPort && flash?.state === "unverified" ? h34("p", null, "进入下载模式后，在刷机工作区检测并核实刷机口。") : null,
-      verify ? h34(
+      } }, h35("span", { className: "dev-wiring-title" }, "USB 接线"), tags),
+      h35("dl", null, content),
+      !useAdbDataPort && flash?.state === "unverified" ? h35("p", null, "进入下载模式后，在刷机工作区检测并核实刷机口。") : null,
+      verify ? h35(
         "div",
         { className: "dev-wiring-actions" },
-        h34("button", { type: "button", disabled: !!check?.pending, onClick: verify }, check?.pending ? "正在核实 ADB…" : "核实 ADB")
+        h35("button", { type: "button", disabled: !!check?.pending, onClick: verify }, check?.pending ? "正在核实 ADB…" : "核实 ADB")
       ) : null,
-      check?.error ? h34("p", { role: "status" }, check.error) : null
+      check?.error ? h35("p", { role: "status" }, check.error) : null
     );
   }
   function renderDeviceInfo(host, info = {}, links, wiring, labelRoute) {
-    const { h: h34, render: render26 } = window.preact;
+    const { h: h35, render: render26 } = window.preact;
     const linkDetails = boardLinks(links, labelRoute);
     const visible = !!(linkDetails || wiring || info.serial || info.hostname || info.ips?.length || info.raw);
     const identityConfirmed = info.identity_status === "confirmed";
@@ -15476,13 +15487,13 @@
       ["最近探测输出", info.raw]
     ];
     render26(visible ? [
-      wiring ? h34("div", { key: wiring.id, className: "device-info-wiring" }, h34(WiringDetails, wiring)) : null,
+      wiring ? h35("div", { key: wiring.id, className: "device-info-wiring" }, h35(WiringDetails, wiring)) : null,
       linkDetails,
-      ...rows.filter(([, value2]) => value2).map(([label2, value2, high]) => h34(
+      ...rows.filter(([, value2]) => value2).map(([label2, value2, high]) => h35(
         "div",
         { key: label2 },
-        h34("span", { className: "k" }, label2),
-        h34("span", {
+        h35("span", { className: "k" }, label2),
+        h35("span", {
           className: high ? "v hi" : "v",
           style: label2 === "最近探测输出" ? { whiteSpace: "pre-wrap" } : void 0,
           "data-i18n-ignore": ["身份来源", "身份状态", "识别时间"].includes(label2) ? void 0 : ""
@@ -15494,7 +15505,7 @@
 
   // src/browser-modules/board-links/usb-topology.ts
   function bindUsbTopology(byId3, fetch6, openDevice) {
-    const { h: h34, render: mount3, Fragment: Fragment32, Component: Component3, createContext } = window.preact;
+    const { h: h35, render: mount3, Fragment: Fragment33, Component: Component4, createContext } = window.preact;
     const translate10 = window.DeckLabI18n?.translate || ((value2) => value2);
     const dialog = byId3("usb-topology-dialog");
     dialog.textContent = "";
@@ -15512,44 +15523,44 @@
     const HighlightedBoard = createContext("");
     const raw = { "data-i18n-ignore": "" };
     function TopologyShell({ state, actions: actions3, layout: layout2 }) {
-      return h34(
-        Fragment32,
+      return h35(
+        Fragment33,
         null,
-        h34(
+        h35(
           "header",
           { class: "board-tests-head" },
-          h34("h2", { id: "usb-topology-title" }, "USB 拓扑"),
-          h34(
+          h35("h2", { id: "usb-topology-title" }, "USB 拓扑"),
+          h35(
             "div",
             { class: "usb-topology-actions" },
-            h34("button", {
+            h35("button", {
               id: "usb-throughput-toggle",
               type: "button",
               disabled: !state.ready,
               "aria-pressed": String(state.measuring),
               onClick: actions3.measure
             }, "实时测速"),
-            h34("button", { id: "usb-topology-refresh", type: "button", disabled: state.reading, onClick: actions3.load }, "刷新"),
-            h34("button", { id: "usb-topology-close", type: "button", onClick: actions3.close }, "关闭")
+            h35("button", { id: "usb-topology-refresh", type: "button", disabled: state.reading, onClick: actions3.load }, "刷新"),
+            h35("button", { id: "usb-topology-close", type: "button", onClick: actions3.close }, "关闭")
           )
         ),
-        h34(
+        h35(
           "div",
           { class: "board-tests-body" },
-          h34(
+          h35(
             "div",
             { class: "usb-topology-toolbar" },
-            h34(
+            h35(
               "div",
               { class: "is-tabs", role: "group", "aria-label": "USB 拓扑视图" },
-              h34("button", {
+              h35("button", {
                 id: "usb-topology-physical-view",
                 type: "button",
                 "aria-pressed": String(!state.showBus),
                 "aria-controls": "usb-topology-physical",
                 onClick: () => actions3.showBus(false)
               }, "物理接线"),
-              h34(
+              h35(
                 "button",
                 {
                   id: "usb-topology-linux-view",
@@ -15561,39 +15572,39 @@
                 state.windows ? "Windows USB 树" : "Linux 总线（lsusb -t）"
               )
             ),
-            h34("label", { class: "usb-topology-filter" }, h34("input", {
+            h35("label", { class: "usb-topology-filter" }, h35("input", {
               id: "usb-topology-managed",
               type: "checkbox",
               checked: state.managed,
               onChange: (event) => actions3.filter(event.currentTarget.checked)
             }), "只看 DeckLab 相关分支")
           ),
-          h34("p", { id: "usb-topology-status", role: "status" }, state.status),
-          h34("p", { id: "usb-throughput-status", role: "status", hidden: !state.throughputStatus }, state.throughputStatus),
-          h34(
+          h35("p", { id: "usb-topology-status", role: "status" }, state.status),
+          h35("p", { id: "usb-throughput-status", role: "status", hidden: !state.throughputStatus }, state.throughputStatus),
+          h35(
             "details",
             { class: "usb-topology-path-help" },
-            h34("summary", null, "怎么看 USB 路径"),
-            h34("p", null, "例如 3-4.4.1 是从总线 3 的主机 4 号口出发，再走一级集线器的 4 号口和下一级集线器的 1 号口。"),
-            h34("p", null, "集线器也是 USB 设备。设备地址由主机临时分配，重新枚举时可能变化。")
+            h35("summary", null, "怎么看 USB 路径"),
+            h35("p", null, "例如 3-4.4.1 是从总线 3 的主机 4 号口出发，再走一级集线器的 4 号口和下一级集线器的 1 号口。"),
+            h35("p", null, "集线器也是 USB 设备。设备地址由主机临时分配，重新枚举时可能变化。")
           ),
-          h34(TopologyPanels, { layout: layout2 })
+          h35(TopologyPanels, { layout: layout2 })
         )
       );
     }
-    class TopologyPanels extends Component3 {
+    class TopologyPanels extends Component4 {
       shouldComponentUpdate(next) {
         return next.layout !== this.props.layout;
       }
       render({ layout: { session: session3, physical, bus } }) {
-        return h34(
-          Fragment32,
+        return h35(
+          Fragment33,
           null,
-          h34(
+          h35(
             "div",
             { id: "usb-topology-physical", hidden: !physical },
-            h34("ul", { id: "usb-topology-connections", class: "usb-topology-card-list" }, physical?.cards),
-            h34(
+            h35("ul", { id: "usb-topology-connections", class: "usb-topology-card-list" }, physical?.cards),
+            h35(
               "details",
               {
                 id: "usb-topology-other",
@@ -15603,22 +15614,22 @@
                   if (details2 && physical?.revealUnpaired) details2.open = true;
                 }
               },
-              h34("summary", null, "其他 USB 连接"),
-              h34("ul", { id: "usb-topology-other-devices" }, physical?.unpaired)
+              h35("summary", null, "其他 USB 连接"),
+              h35("ul", { id: "usb-topology-other-devices" }, physical?.unpaired)
             )
           ),
-          h34("div", { id: "usb-topology-tree", hidden: !bus }, bus)
+          h35("div", { id: "usb-topology-tree", hidden: !bus }, bus)
         );
       }
     }
     function draw4() {
-      mount3(h34(
+      mount3(h35(
         LiveRates.Provider,
         { value: measuring ? rates : false },
-        h34(
+        h35(
           HighlightedBoard.Provider,
           { value: hoveredBoard || focusedBoard },
-          h34(TopologyShell, { state: {
+          h35(TopologyShell, { state: {
             ready: !!data?.available,
             reading: !!topologyRequest,
             windows: data?.platform === "windows",
@@ -15641,14 +15652,14 @@
       return value2.toLocaleString(void 0, { maximumFractionDigits: 1 }) + " " + units[index];
     }
     function Throughput({ path, instance }) {
-      return h34(LiveRates.Consumer, { children: (samples) => {
+      return h35(LiveRates.Consumer, { children: (samples) => {
         const rate = samples ? samples[path] : void 0;
         const text = samples === false ? "" : samples === null ? "采样中…" : rate?.instance !== instance ? "连接已变化，请刷新拓扑" : rate.supported === false ? "实时速率不可用" : translate10("发送") + " " + bytesPerSecond(rate.tx_bytes_per_second) + " · " + translate10("接收") + " " + bytesPerSecond(rate.rx_bytes_per_second);
-        return h34("small", { class: "usb-topology-throughput", hidden: samples === false }, text);
+        return h35("small", { class: "usb-topology-throughput", hidden: samples === false }, text);
       } });
     }
     function throughput(node) {
-      return node.instance ? h34(Throughput, { path: node.path, instance: node.instance }) : null;
+      return node.instance ? h35(Throughput, { path: node.path, instance: node.instance }) : null;
     }
     function stopThroughput() {
       measuring = false;
@@ -15709,10 +15720,10 @@
           }
         }
       } : {};
-      return h34(
-        Fragment32,
+      return h35(
+        Fragment33,
         null,
-        h34(HighlightedBoard.Consumer, { children: (highlighted) => h34("button", {
+        h35(HighlightedBoard.Consumer, { children: (highlighted) => h35("button", {
           ...raw,
           ...boardEvents,
           type: "button",
@@ -15722,7 +15733,7 @@
             openDevice(row.key);
           }
         }, label2) }),
-        serial ? h34(
+        serial ? h35(
           "small",
           { ...raw, class: "usb-topology-board-id" },
           [row.key !== row.label ? "ID " + row.key : "", "SN " + serial].filter(Boolean).join(" · ")
@@ -15730,10 +15741,10 @@
       );
     }
     function binding(row, history = false) {
-      return h34(BoardBinding, { key: [row.kind, row.key, history, row.device].join("/"), row, history });
+      return h35(BoardBinding, { key: [row.kind, row.key, history, row.device].join("/"), row, history });
     }
     function historyAt(paths) {
-      return paths.flatMap((path) => (recordedByPath.get(path) || []).map((row) => h34(Fragment32, { key: path + "/" + row.kind + "/" + row.key }, binding(row, true))));
+      return paths.flatMap((path) => (recordedByPath.get(path) || []).map((row) => h35(Fragment33, { key: path + "/" + row.kind + "/" + row.key }, binding(row, true))));
     }
     function hasRecordedPort(prefix, count = 0) {
       for (let port = 1; port <= count; port++) {
@@ -15749,11 +15760,11 @@
       const state = node.adb_state;
       if (!state) return null;
       const label2 = states4[state] || (node.bindings.some((row) => row.kind === "adb") ? "" : "ADB 板号待核实");
-      return label2 ? h34("small", null, label2) : null;
+      return label2 ? h35("small", null, label2) : null;
     }
     function linkRate(speed, title, override) {
       const rate = usbRate(translate10, speed, title, override);
-      return h34("small", { ...raw, class: "usb-topology-link-speed", "data-speed-tier": rate.tier, title: rate.title }, rate.text);
+      return h35("small", { ...raw, class: "usb-topology-link-speed", "data-speed-tier": rate.tier, title: rate.title }, rate.text);
     }
     function portRate(paths) {
       const protocols2 = data?.available ? data.port_protocols : void 0;
@@ -15762,7 +15773,7 @@
     function portProtocol(rate) {
       const labels4 = { 12: "USB 1.1 · 12 Mb/s", 480: "USB 2.0 · 480 Mb/s", 5e3: "USB 3.x · ≥5 Gb/s" };
       const label2 = labels4[rate];
-      return label2 ? h34("small", {
+      return label2 ? h35("small", {
         ...raw,
         class: "usb-topology-port-protocol",
         title: translate10("系统识别的端口协议能力")
@@ -15775,19 +15786,19 @@
         5e3: ["USB 3.x 口当前走 USB 2.0", "若设备支持 USB 3.x，请在同一个口换一根已知支持 USB 3.x 的线复测，并检查转接头和接触。"]
       };
       const hint = hints[rate];
-      return hint ? h34(
+      return hint ? h35(
         "details",
         { class: "usb-topology-speed-hint" },
-        h34("summary", null, hint[0]),
-        h34("p", null, hint[1])
+        h35("summary", null, hint[0]),
+        h35("p", null, hint[1])
       ) : null;
     }
     function emptyPort(port, path, recordedPaths = [path]) {
-      return h34(
+      return h35(
         "li",
         { key: recordedPaths[0], class: "usb-topology-node usb-topology-vacant" },
-        h34("code", raw, path || translate10("端口 ") + port),
-        h34("small", null, "空闲"),
+        h35("code", raw, path || translate10("端口 ") + port),
+        h35("small", null, "空闲"),
         portProtocol(portRate(recordedPaths)),
         historyAt(recordedPaths)
       );
@@ -15802,11 +15813,11 @@
       return vacant;
     }
     function cardHeading(location, title, ...details2) {
-      return h34(
+      return h35(
         "div",
         { class: "usb-topology-card-head" },
-        h34("code", raw, location),
-        title && h34("strong", null, title),
+        h35("code", raw, location),
+        title && h35("strong", null, title),
         details2
       );
     }
@@ -15814,19 +15825,19 @@
       return data?.platform === "windows" ? translate10("主机端口") + " " + connector : "USB-C " + connector;
     }
     function nodePath(path) {
-      return h34("code", { ...raw, title: describeUsbPath(translate10, path, data?.platform === "windows") }, path);
+      return h35("code", { ...raw, title: describeUsbPath(translate10, path, data?.platform === "windows") }, path);
     }
     function nodeDetails(node) {
       const driverNames = { btusb: "蓝牙驱动", uas: "USB 存储驱动" };
-      return h34(
-        Fragment32,
+      return h35(
+        Fragment33,
         null,
-        node.hub_ports ? h34("small", raw, translate10("集线器") + " · " + node.hub_ports + " " + translate10("个下游端口")) : null,
-        Number.isInteger(node.device_number) ? h34("small", {
+        node.hub_ports ? h35("small", raw, translate10("集线器") + " · " + node.hub_ports + " " + translate10("个下游端口")) : null,
+        Number.isInteger(node.device_number) ? h35("small", {
           ...raw,
           title: translate10("由主机为本次连接分配，重新枚举时可能变化。")
         }, translate10("设备地址") + " " + node.device_number) : null,
-        (node.drivers || []).map((driver) => h34(
+        (node.drivers || []).map((driver) => h35(
           "small",
           { ...raw, key: driver, title: driver === "uas" ? "USB Attached SCSI" : void 0 },
           driverNames[driver] ? translate10(driverNames[driver]) + " (" + driver + ")" : driver
@@ -15835,16 +15846,16 @@
     }
     function nodeLine(tag, node, { detail: detail2 = false, port, hidePath = false, recordedPaths = [node.path] } = {}) {
       const rate = portRate(recordedPaths);
-      return h34(
+      return h35(
         tag,
         { key: node.path, class: "usb-topology-node" },
-        port ? h34("code", raw, translate10("端口 ") + port) : null,
+        port ? h35("code", raw, translate10("端口 ") + port) : null,
         hidePath ? null : nodePath(node.path),
         linkRate(node.speed_mbps, "当前协商速率", node.speed_label),
         portProtocol(rate),
         speedHint(node, rate),
-        detail2 && node.connector ? h34("small", raw, connectorName(node.connector)) : null,
-        detail2 || !node.bindings.length ? h34(
+        detail2 && node.connector ? h35("small", raw, connectorName(node.connector)) : null,
+        detail2 || !node.bindings.length ? h35(
           "strong",
           {
             ...node.billboard ? {} : raw,
@@ -15853,7 +15864,7 @@
           node.billboard ? "USB-C 模式提示" : node.product || node.usb_id
         ) : null,
         detail2 ? nodeDetails(node) : null,
-        (node.network || []).map((name) => h34("code", { ...raw, key: name }, name)),
+        (node.network || []).map((name) => h35("code", { ...raw, key: name }, name)),
         node.bindings.map((row) => binding(row)),
         historyAt(recordedPaths),
         adbStatus(node),
@@ -15863,11 +15874,11 @@
     function branch(node, root = false) {
       const children = onlyManaged ? node.children.filter(managed) : node.children;
       const ports = emptyPorts(node.children, node.path + ".", node.hub_ports);
-      return h34(
+      return h35(
         "li",
         { key: node.path, class: "usb-topology-branch", "data-tone": root ? groupTones.get(node.path) : void 0 },
         nodeLine("div", node, { detail: true }),
-        children.length || ports.length ? h34("ul", { class: "usb-topology-children" }, children.map((child) => branch(child)), ports) : null
+        children.length || ports.length ? h35("ul", { class: "usb-topology-children" }, children.map((child) => branch(child)), ports) : null
       );
     }
     function physicalPorts(branches, slots, nodes) {
@@ -15887,17 +15898,17 @@
         }
         const hubs = paths.map((path) => nodes.get(path)).filter((node) => Boolean(node));
         if (!hubs.length || onlyManaged && !hubs.some(managed)) continue;
-        ports.push(h34(
+        ports.push(h35(
           "li",
           { key: paths[0], class: "usb-topology-branch" },
-          h34(
+          h35(
             "div",
             { class: "usb-topology-node" },
-            h34("code", raw, translate10("端口 ") + port),
-            h34("strong", null, "内置集线器"),
-            h34("small", raw, hubs[0].hub_ports + " " + translate10("个下游端口")),
-            hubs.map((hub) => h34(
-              Fragment32,
+            h35("code", raw, translate10("端口 ") + port),
+            h35("strong", null, "内置集线器"),
+            h35("small", raw, hubs[0].hub_ports + " " + translate10("个下游端口")),
+            hubs.map((hub) => h35(
+              Fragment33,
               { key: hub.path },
               nodePath(hub.path),
               linkRate(hub.speed_mbps, "当前协商速率", hub.speed_label),
@@ -15906,7 +15917,7 @@
             portProtocol(portRate(paths)),
             historyAt(paths)
           ),
-          h34("ul", { class: "usb-topology-children" }, physicalPorts(hubs, slots, nodes))
+          h35("ul", { class: "usb-topology-children" }, physicalPorts(hubs, slots, nodes))
         ));
       }
       return ports;
@@ -15960,48 +15971,48 @@
         const head = cardHeading(
           group.connector ? connectorName(group.connector) : paths,
           titles2[group.kind],
-          meta.length ? h34("small", raw, meta.join(" · ")) : null,
-          !direct && speeds.length ? h34(
-            Fragment32,
+          meta.length ? h35("small", raw, meta.join(" · ")) : null,
+          !direct && speeds.length ? h35(
+            Fragment33,
             null,
-            h34("small", null, "上联速率"),
-            speeds.map((node) => h34(Fragment32, { key: node.path }, linkRate(node.speed_mbps, "上联速率", node.speed_label)))
+            h35("small", null, "上联速率"),
+            speeds.map((node) => h35(Fragment33, { key: node.path }, linkRate(node.speed_mbps, "上联速率", node.speed_label)))
           ) : null,
-          group.slots && group.connector ? h34("code", raw, paths) : null
+          group.slots && group.connector ? h35("code", raw, paths) : null
         );
         const body = group.slots ? physicalPorts(branches, new Map(group.slots.map((slot2) => [slot2.paths[0], slot2])), byPath) : direct ? nodeLine("li", branches[0], { hidePath: true }) : visibleBranches.map((node) => branch(node));
-        return [h34(
+        return [h35(
           "li",
           { key: branches[0].path, class: "usb-topology-card", "data-tone": groupTones.get(branches[0].path) },
           head,
-          h34("ul", { class: "usb-topology-card-body" }, body)
+          h35("ul", { class: "usb-topology-card-body" }, body)
         )];
       });
       const unpaired = roots.filter((node) => !placed.has(node.path) && (!onlyManaged || managed(node)));
       if (!cards.length && !unpaired.length) {
-        cards.push(h34("li", { key: "empty" }, onlyManaged ? "暂无已标记的 USB 分支。" : "暂无已连接的 USB 设备。"));
+        cards.push(h35("li", { key: "empty" }, onlyManaged ? "暂无已标记的 USB 分支。" : "暂无已连接的 USB 设备。"));
       }
       return { cards, unpaired: unpaired.map((node) => branch(node)), revealUnpaired: !cards.length && !!unpaired.length };
     }
     function busTree(snapshot) {
       const buses = onlyManaged ? snapshot.buses.filter((bus) => bus.children.some(managed) || hasRecordedPort(bus.bus + "-", bus.hub_ports)) : snapshot.buses;
       if (!buses.length) {
-        return h34("p", null, onlyManaged ? "暂无已标记的 USB 分支。" : "未发现 USB 总线。");
+        return h35("p", null, onlyManaged ? "暂无已标记的 USB 分支。" : "未发现 USB 总线。");
       }
-      return h34("ul", { class: "usb-topology-card-list" }, buses.map((bus) => {
+      return h35("ul", { class: "usb-topology-card-list" }, buses.map((bus) => {
         const label2 = translate10(snapshot.platform === "windows" ? "USB 控制器" : "USB 总线") + " " + bus.bus;
         const children = onlyManaged ? bus.children.filter(managed) : bus.children;
         const ports = emptyPorts(bus.children, bus.bus + "-", bus.hub_ports);
-        return h34(
+        return h35(
           "li",
           { key: bus.bus, class: "usb-topology-card" },
           cardHeading(
             label2,
             void 0,
-            bus.driver ? h34("small", raw, bus.driver) : null,
+            bus.driver ? h35("small", raw, bus.driver) : null,
             bus.speed_mbps ? linkRate(bus.speed_mbps) : null
           ),
-          children.length || ports.length ? h34(
+          children.length || ports.length ? h35(
             "ul",
             { class: "usb-topology-card-body" },
             children.map((node) => branch(node, true)),
@@ -16186,7 +16197,7 @@
   }
 
   // src/browser-modules/terminal-sessions/activity.ts
-  var { h: h22, render: render19, Fragment: Fragment20 } = window.preact;
+  var { h: h23, render: render19, Fragment: Fragment21 } = window.preact;
   var { byId: $3, fetch: fetch2, showTerminalStatus: showTerminalStatus2 } = window.DeckLabUI;
   function errorMessage5(error) {
     return error instanceof Error ? error.message : String(error);
@@ -16217,11 +16228,11 @@
     ["session-release", "释放终端控制权"]
   ]);
   function ActivityMeta({ timestamp, actor, result }) {
-    return h22(
+    return h23(
       "div",
       { className: "activity-meta" },
-      h22("span", { className: "actor" }, actor?.startsWith("device-agent/") ? "设备助手" : actor || "service"),
-      h22("span", null, " · " + new Date(timestamp * 1e3).toLocaleString(document.documentElement.lang || void 0) + (result ? " · " + result : ""))
+      h23("span", { className: "actor" }, actor?.startsWith("device-agent/") ? "设备助手" : actor || "service"),
+      h23("span", null, " · " + new Date(timestamp * 1e3).toLocaleString(document.documentElement.lang || void 0) + (result ? " · " + result : ""))
     );
   }
   var ActivityRow = class extends window.preact.Component {
@@ -16267,17 +16278,17 @@
       const target = entry.title === "USB ADB" ? entry.ip || entry.sid : entry.title || entry.ip || entry.sid;
       const status2 = activityStates.get(entry.status || "") || entry.status || "";
       const result = status2 + (Number.isInteger(entry.exit_code) ? " · 退出码 " + entry.exit_code : "");
-      return h22(
+      return h23(
         "div",
         { className: "activity-row" },
-        h22(
+        h23(
           "div",
           { className: "activity-main" },
-          h22("code", null, kind.toUpperCase() + " · " + target),
-          h22(ActivityMeta, { timestamp: entry.started, actor: entry.actor, result }),
-          pending ? h22("div", { className: "activity-files", role: "status" }, days ? days.length ? days.map((file, index) => {
+          h23("code", null, kind.toUpperCase() + " · " + target),
+          h23(ActivityMeta, { timestamp: entry.started, actor: entry.actor, result }),
+          pending ? h23("div", { className: "activity-files", role: "status" }, days ? days.length ? days.map((file, index) => {
             const date = file.slice(prefix.length, -4).replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
-            return h22("button", {
+            return h23("button", {
               type: "button",
               key: file,
               ref: index === 0 ? this.firstDay : void 0,
@@ -16287,7 +16298,7 @@
             }, date);
           }) : "该会话没有可用日志" : null) : null
         ),
-        h22(
+        h23(
           "button",
           { type: "button", disabled: pending, hidden: !!days?.length, onClick: () => this.open(kind, prefix, label2) },
           entry.status === "active" ? "实时查看" : "查看记录"
@@ -16298,16 +16309,16 @@
   var activityPageSize = 10;
   function activityRows(panel, page) {
     if (!page || typeof page === "string") return page || null;
-    if (panel === "sessions") return page.sessions.length ? page.sessions.map((entry) => h22(ActivityRow, { key: page.revision + ":" + entry.status + ":" + entry.sid, entry, actions: page.actions })) : "尚无终端会话记录";
-    return page.events.length ? page.events.map((entry, index) => h22(
+    if (panel === "sessions") return page.sessions.length ? page.sessions.map((entry) => h23(ActivityRow, { key: page.revision + ":" + entry.status + ":" + entry.sid, entry, actions: page.actions })) : "尚无终端会话记录";
+    return page.events.length ? page.events.map((entry, index) => h23(
       "div",
       { className: "activity-row", key: index },
-      h22(
+      h23(
         "div",
         { className: "activity-main" },
-        h22("strong", null, actionNames.get(entry.action) || entry.action),
-        h22(ActivityMeta, { timestamp: entry.ts, actor: entry.actor }),
-        entry.detail ? h22("code", null, entry.detail) : null
+        h23("strong", null, actionNames.get(entry.action) || entry.action),
+        h23(ActivityMeta, { timestamp: entry.ts, actor: entry.actor }),
+        entry.detail ? h23("code", null, entry.detail) : null
       )
     )) : "尚无关键操作记录";
   }
@@ -16320,24 +16331,24 @@
     const prefix = sessions ? "activity" : "event";
     const count = content && typeof content !== "string" ? content[panel].length : 0;
     const pages = Math.max(1, Math.ceil(total / activityPageSize));
-    return h22(
-      Fragment20,
+    return h23(
+      Fragment21,
       null,
-      sessions ? h22("label", null, "连接方式 ", h22("select", {
+      sessions ? h23("label", null, "连接方式 ", h23("select", {
         id: "activity-kind",
         value: filter,
         onChange: (e) => {
           const kind = e.currentTarget.value;
           if (kind === "" || kind === "adb" || kind === "ssh") setFilter(kind);
         }
-      }, h22("option", { value: "" }, "全部"), h22("option", { value: "adb" }, "USB ADB"), h22("option", { value: "ssh" }, "SSH"))) : null,
-      h22("div", { id: sessions ? "d-activity" : "d-events", className: "activity" }, activityRows(panel, content)),
-      h22(
+      }, h23("option", { value: "" }, "全部"), h23("option", { value: "adb" }, "USB ADB"), h23("option", { value: "ssh" }, "SSH"))) : null,
+      h23("div", { id: sessions ? "d-activity" : "d-events", className: "activity" }, activityRows(panel, content)),
+      h23(
         "div",
         { className: "pager", id: prefix + "-pager", hidden: !content || typeof content === "string" || pages === 1 && page === 0 },
-        h22("button", { type: "button", id: prefix + "-prev", disabled: pending || page === 0, onClick: () => move(panel, -1) }, "较新"),
-        h22("span", { id: prefix + "-page" }, "第 " + (page + 1) + " / " + pages + " 页 · " + total + " 条"),
-        h22("button", {
+        h23("button", { type: "button", id: prefix + "-prev", disabled: pending || page === 0, onClick: () => move(panel, -1) }, "较新"),
+        h23("span", { id: prefix + "-page" }, "第 " + (page + 1) + " / " + pages + " 页 · " + total + " 条"),
+        h23("button", {
           type: "button",
           id: prefix + "-next",
           disabled: pending || page * activityPageSize + count >= total,
@@ -16357,7 +16368,7 @@
     let selection = 0, pending = false;
     let reading;
     function draw4() {
-      for (const panel of names) render19(h22(HistoryPanel, {
+      for (const panel of names) render19(h23(HistoryPanel, {
         panel,
         content,
         filter,
@@ -16508,7 +16519,7 @@
   }
 
   // src/browser-modules/terminal-sessions/tabs.ts
-  var { h: h23, Fragment: Fragment21 } = window.preact;
+  var { h: h24, Fragment: Fragment22 } = window.preact;
   function Tabs({
     tabs,
     closing,
@@ -16524,20 +16535,20 @@
     connectSsh,
     configureSsh
   }) {
-    return h23(
-      Fragment21,
+    return h24(
+      Fragment22,
       null,
-      tabs.map((tab) => h23(
-        Fragment21,
+      tabs.map((tab) => h24(
+        Fragment22,
         { key: tab.id },
-        h23("button", {
+        h24("button", {
           type: "button",
           className: tab.active ? "on" : "",
           "data-kind": tab.kind,
           title: tab.hint,
           onClick: () => open(tab.id)
         }, tab.label),
-        tab.closeHint && h23("button", {
+        tab.closeHint && h24("button", {
           type: "button",
           className: "x",
           title: tab.closeHint,
@@ -16548,29 +16559,29 @@
           }
         }, "×")
       )),
-      h23("button", {
+      h24("button", {
         type: "button",
         disabled: !adbAvailable,
         title: adbEnabled ? "打开独立的 USB ADB 终端" : "请先连接并识别板卡",
         onClick: connectAdb
       }, tabs.some((tab) => tab.kind === "adb") ? "+ ADB 会话" : "ADB"),
-      h23(
+      h24(
         "span",
         { className: "sp" },
-        closable > 1 && h23("button", {
+        closable > 1 && h24("button", {
           type: "button",
           className: "session-close-all",
           disabled: closing,
           title: "关闭当前板卡的可操作终端和归档标签，保留串口和日志",
           onClick: closeAll
         }, "关闭全部会话"),
-        h23("button", {
+        h24("button", {
           type: "button",
           disabled: sshBusy,
           onClick: connectSsh,
           title: "创建独立 SSH 会话；认证失败后可填写账号和密码"
         }, "+ SSH 会话"),
-        h23(
+        h24(
           "button",
           {
             type: "button",
@@ -16590,7 +16601,7 @@
   }
 
   // src/browser-modules/terminal-sessions/controls.ts
-  var { h: h24, render: render20, Fragment: Fragment22 } = window.preact;
+  var { h: h25, render: render20, Fragment: Fragment23 } = window.preact;
   var { byId: $4, fetch: fetch3, showTerminalStatus: showTerminalStatus4 } = window.DeckLabUI;
   function shared(kind) {
     return kind === "adb" || kind === "ssh";
@@ -16622,11 +16633,11 @@
   }
   function SessionControls({ state, takeOver, release }) {
     const { mayTakeOver, mayRelease, busy, owner, returnTo } = state;
-    const icon5 = (name, id) => h24("svg", { className: "icon", "aria-hidden": "true" }, h24("use", { id, href: "/static/icons.svg#i-" + name }));
-    return h24(
-      Fragment22,
+    const icon5 = (name, id) => h25("svg", { className: "icon", "aria-hidden": "true" }, h25("use", { id, href: "/static/icons.svg#i-" + name }));
+    return h25(
+      Fragment23,
       null,
-      h24(
+      h25(
         "button",
         {
           id: "b-takeover",
@@ -16639,7 +16650,7 @@
         icon5("lock"),
         "介入此会话"
       ),
-      h24(
+      h25(
         "button",
         {
           id: "b-release-session",
@@ -16650,14 +16661,14 @@
           title: returnTo ? "将此会话的输入控制权交回原操作者" : "释放此会话的输入控制权，保留会话和输出"
         },
         icon5(returnTo ? "switch" : "lock-open", "release-session-icon"),
-        h24("span", { id: "release-session-label" }, returnTo ? returnTo.actor === "web" ? "交还原操作者" : "交还 Agent" : "释放终端控制权")
+        h25("span", { id: "release-session-label" }, returnTo ? returnTo.actor === "web" ? "交还原操作者" : "交还 Agent" : "释放终端控制权")
       ),
-      h24(
+      h25(
         "span",
         { id: "terminal-control-owner", className: "log-note", role: "status", hidden: !owner },
-        h24("span", { id: "terminal-control-label" }, owner?.label || "控制者"),
+        h25("span", { id: "terminal-control-label" }, owner?.label || "控制者"),
         " ",
-        h24("strong", { id: "terminal-controller" }, owner?.name || "")
+        h25("strong", { id: "terminal-controller" }, owner?.name || "")
       )
     );
   }
@@ -16740,7 +16751,7 @@
       const sessions = options.sessions();
       const closable = sessions.filter((session2) => canClose(view, session2));
       const adbEnabled = !!(view.serial && view.connectionId);
-      render20(h24(Tabs, {
+      render20(h25(Tabs, {
         tabs: sessions.map((session2) => describeTab(view, session2)),
         closing,
         closable: closable.length,
@@ -16777,7 +16788,7 @@
       } : void 0;
       const origin = options.sessions().find((session2) => session2.sid === view.sid)?.actor;
       const returnTo = view.returnController || (view.returnController === void 0 && origin && origin !== "web" ? { actor: origin } : null);
-      render20(h24(SessionControls, {
+      render20(h25(SessionControls, {
         state: {
           mayTakeOver: !!view.canTakeover,
           mayRelease: shared(view.kind) && !!view.releaseSupported && owns(view.sessionController),
@@ -16886,7 +16897,7 @@
     createMode: () => createMode,
     owns: () => owns2
   });
-  var { h: h25, render: render21, Fragment: Fragment23 } = window.preact;
+  var { h: h26, render: render21, Fragment: Fragment24 } = window.preact;
   var translate9 = (text) => window.DeckLabI18n?.translate(text) ?? text;
   function owns2(owner) {
     return owner?.scope !== "board" && owner?.actor === "web" && owner.client_id === window.DeckLabUI.clientId;
@@ -16948,10 +16959,10 @@
     return slot2;
   }
   function KeyboardControl({ active: active2, readonly, change }) {
-    return h25(
+    return h26(
       "label",
       { class: "chk" },
-      h25("input", {
+      h26("input", {
         id: "d-kbd",
         type: "checkbox",
         checked: active2,
@@ -16972,16 +16983,16 @@
     changeSlowPaste,
     changeOwner
   }) {
-    return h25(
-      Fragment23,
+    return h26(
+      Fragment24,
       null,
-      h25(
+      h26(
         "button",
         { id: "b-paste", type: "button", title: "粘贴剪贴板内容到会话", disabled: readonly, onClick: paste },
-        h25("svg", { class: "icon", "aria-hidden": "true" }, h25("use", { href: "/static/icons.svg#i-clipboard-text" })),
+        h26("svg", { class: "icon", "aria-hidden": "true" }, h26("use", { href: "/static/icons.svg#i-clipboard-text" })),
         "粘贴"
       ),
-      h25(
+      h26(
         "button",
         {
           id: "b-input-owner",
@@ -16991,14 +17002,14 @@
           title: lease.title,
           onClick: changeOwner
         },
-        h25(
+        h26(
           "svg",
           { class: "icon", "aria-hidden": "true" },
-          h25("use", { id: "input-owner-icon", href: "/static/icons.svg#i-" + (lease.unlock ? "lock-open" : "lock") })
+          h26("use", { id: "input-owner-icon", href: "/static/icons.svg#i-" + (lease.unlock ? "lock-open" : "lock") })
         ),
-        h25("span", { id: "input-owner-label" }, lease.label)
+        h26("span", { id: "input-owner-label" }, lease.label)
       ),
-      h25("button", {
+      h26("button", {
         id: "input-options-trigger",
         class: "menu-trigger",
         type: "button",
@@ -17006,13 +17017,13 @@
         popovertarget: "input-options-menu",
         "aria-controls": "input-options-menu"
       }, "输入选项"),
-      h25(
+      h26(
         "div",
         { id: "input-options-menu", class: "action-menu", popover: "auto", "aria-label": "输入选项" },
-        h25(
+        h26(
           "label",
           { class: "chk" },
-          h25("input", {
+          h26("input", {
             id: "d-right-paste",
             type: "checkbox",
             checked: rightPaste,
@@ -17020,7 +17031,7 @@
           }),
           " 右键粘贴"
         ),
-        h25(
+        h26(
           "label",
           {
             id: "slow-paste-option",
@@ -17028,7 +17039,7 @@
             hidden: !serial,
             title: "GRUB/固件接管串口输入后若批量粘贴丢字，可逐字符发送"
           },
-          h25("input", {
+          h26("input", {
             id: "d-slow-paste",
             type: "checkbox",
             checked: slowPaste,
@@ -17080,10 +17091,10 @@
       const label2 = board ? "恢复执行占用" : !owner ? "占用输入" : !own ? "接管输入" : owner.return_controller ? "交还原操作者" : "释放输入";
       const title = board ? translate9(allowed ? "板级执行占用；核实原操作已停止后才能人工恢复" : "需要主访问身份恢复执行占用；输出仍可查看") : owner ? translate9("串口输入由 " + options.controllerName(owner) + " 占用；输出仍可共享查看") : translate9("可选占用串口输入，其他人仍可查看输出");
       const readonly = shown?.readonly ?? true;
-      render21(h25(KeyboardControl, { active: keyboardEnabled, readonly, change: (value2) => {
+      render21(h26(KeyboardControl, { active: keyboardEnabled, readonly, change: (value2) => {
         keyboardEnabled = value2;
       } }), keyboard);
-      render21(h25(InputActions, {
+      render21(h26(InputActions, {
         serial: shown?.sid === "serial",
         readonly,
         rightPaste,
@@ -17270,19 +17281,19 @@
   __export(ssh_connection_exports, {
     create: () => create15
   });
-  var { h: h26, render: render22, Fragment: Fragment24, createRef } = window.preact;
+  var { h: h27, render: render22, Fragment: Fragment25, createRef: createRef2 } = window.preact;
   var { byId: $6, fetch: fetch5, showTerminalStatus: showTerminalStatus6 } = window.DeckLabUI;
   function errorMessage7(error) {
     return error instanceof Error ? error.message : String(error);
   }
   function CredentialFields({ message: message4, user, password, cancel }) {
-    return h26(
-      Fragment24,
+    return h27(
+      Fragment25,
       null,
-      h26(
+      h27(
         "div",
         { className: "ssh-credentials-fields" },
-        h26("label", null, "SSH 用户", h26("input", {
+        h27("label", null, "SSH 用户", h27("input", {
           id: "ssh-credentials-user",
           type: "text",
           autoComplete: "username",
@@ -17292,7 +17303,7 @@
           spellcheck: false,
           "data-i18n-ignore": ""
         })),
-        h26("label", null, "SSH 密码", h26("input", {
+        h27("label", null, "SSH 密码", h27("input", {
           id: "ssh-credentials-password",
           type: "password",
           autoComplete: "off",
@@ -17301,12 +17312,12 @@
           "data-i18n-ignore": ""
         }))
       ),
-      h26("p", { id: "ssh-credentials-status", role: "status" }, message4),
-      h26(
+      h27("p", { id: "ssh-credentials-status", role: "status" }, message4),
+      h27(
         "div",
         { className: "ft-actions" },
-        h26("button", { id: "ssh-credentials-cancel", type: "button", onClick: cancel }, "取消"),
-        h26("button", { id: "ssh-credentials-connect", className: "pri", type: "submit" }, "使用此账号连接")
+        h27("button", { id: "ssh-credentials-cancel", type: "button", onClick: cancel }, "取消"),
+        h27("button", { id: "ssh-credentials-connect", className: "pri", type: "submit" }, "使用此账号连接")
       )
     );
   }
@@ -17329,7 +17340,7 @@
     }
   ];
   function SshRootGuide({ open, loading, script, notice, toggle, preview, copyPreview, stage, copy }) {
-    return h26(
+    return h27(
       "details",
       {
         id: "ssh-root-guide",
@@ -17337,65 +17348,65 @@
         open,
         onToggle: (event) => toggle(event.currentTarget.open)
       },
-      h26("summary", null, "需要 root 密码登录？"),
-      h26("p", null, "普通 SSH 用户可直接连接。需要 root 密码登录时，先在板上启用对应策略，再到上方验证并保存账号。"),
-      h26("p", null, "Debian / Ubuntu 已运行 OpenSSH 时，优先使用本板已授权的 USB ADB。ADB 无需输入板端账号密码，配置命令需要 root 或免密 sudo。点击后可预览命令，执行时会检查配置并重新加载 SSH 服务，沿用已有 root 密码。"),
-      h26("button", { id: "ssh-root-adb", type: "button", disabled: loading, onClick: preview }, "预览 ADB 配置命令"),
-      h26(
+      h27("summary", null, "需要 root 密码登录？"),
+      h27("p", null, "普通 SSH 用户可直接连接。需要 root 密码登录时，先在板上启用对应策略，再到上方验证并保存账号。"),
+      h27("p", null, "Debian / Ubuntu 已运行 OpenSSH 时，优先使用本板已授权的 USB ADB。ADB 无需输入板端账号密码，配置命令需要 root 或免密 sudo。点击后可预览命令，执行时会检查配置并重新加载 SSH 服务，沿用已有 root 密码。"),
+      h27("button", { id: "ssh-root-adb", type: "button", disabled: loading, onClick: preview }, "预览 ADB 配置命令"),
+      h27(
         "div",
         { id: "ssh-root-adb-preview", hidden: !script },
-        h26("pre", { id: "ssh-root-adb-script", "data-i18n-ignore": "" }, script),
-        h26("button", { id: "ssh-root-adb-copy", type: "button", onClick: copyPreview }, "复制到剪贴板")
+        h27("pre", { id: "ssh-root-adb-script", "data-i18n-ignore": "" }, script),
+        h27("button", { id: "ssh-root-adb-copy", type: "button", onClick: copyPreview }, "复制到剪贴板")
       ),
-      h26("p", null, "没有可用的 ADB 时，在串口用该镜像提供的 root 账号密码或有 sudo 权限的账号登录。已是 root 时省略 sudo，编辑器可用 vi。仅在需要设置新密码时执行第一步。"),
-      h26("p", null, "请分步执行，完成当前命令的密码输入并返回 shell 后，再执行下一步。不要将整份指引一次性粘贴到串口。"),
-      rootGuideSteps.map((step) => h26(
-        Fragment24,
+      h27("p", null, "没有可用的 ADB 时，在串口用该镜像提供的 root 账号密码或有 sudo 权限的账号登录。已是 root 时省略 sudo，编辑器可用 vi。仅在需要设置新密码时执行第一步。"),
+      h27("p", null, "请分步执行，完成当前命令的密码输入并返回 shell 后，再执行下一步。不要将整份指引一次性粘贴到串口。"),
+      rootGuideSteps.map((step) => h27(
+        Fragment25,
         { key: step.id },
-        step.id === "config" && h26("p", null, "将以下两项放在配置文件开头、Include 之前，然后保存退出。"),
-        h26(
+        step.id === "config" && h27("p", null, "将以下两项放在配置文件开头、Include 之前，然后保存退出。"),
+        h27(
           "div",
           { className: "ssh-root-step" },
-          h26(step.id === "config" ? "span" : "strong", null, step.title),
-          step.id !== "config" && h26("button", {
+          h27(step.id === "config" ? "span" : "strong", null, step.title),
+          step.id !== "config" && h27("button", {
             id: "ssh-root-stage-" + step.id,
             type: "button",
             onClick: () => stage(step.command)
           }, "填入串口"),
-          h26("button", { id: "ssh-root-copy-" + step.id, type: "button", onClick: () => copy(step.command) }, step.copy)
+          h27("button", { id: "ssh-root-copy-" + step.id, type: "button", onClick: () => copy(step.command) }, step.copy)
         ),
-        step.id === "passwd" && h26("p", null, step.note),
-        h26("pre", null, h26("code", { id: "ssh-root-command-" + step.id }, step.command))
+        step.id === "passwd" && h27("p", null, step.note),
+        h27("pre", null, h27("code", { id: "ssh-root-command-" + step.id }, step.command))
       )),
-      h26("p", null, "确认两项均为 yes 后，在上方填写 root 和刚设置的密码重试。"),
-      h26("p", { id: "ssh-root-copy-status", role: "status" }, notice)
+      h27("p", null, "确认两项均为 yes 后，在上方填写 root 和刚设置的密码重试。"),
+      h27("p", { id: "ssh-root-copy-status", role: "status" }, notice)
     );
   }
   function create15(options) {
     const dialog = $6("ssh-credentials-dialog");
-    const user = createRef(), password = createRef();
+    const user = createRef2(), password = createRef2();
     const connecting = /* @__PURE__ */ new Map();
     let prompt = null;
     function paintPrompt() {
       const state = prompt;
-      render22(h26(
-        Fragment24,
+      render22(h27(
+        Fragment25,
         null,
-        h26(
+        h27(
           "div",
           { className: "agent-share-head" },
-          h26("strong", { id: "ssh-credentials-title" }, "SSH 连接设置"),
-          h26("button", { id: "ssh-credentials-close", type: "button", "aria-label": "关闭", onClick: close }, "关闭")
+          h27("strong", { id: "ssh-credentials-title" }, "SSH 连接设置"),
+          h27("button", { id: "ssh-credentials-close", type: "button", "aria-label": "关闭", onClick: close }, "关闭")
         ),
-        h26("p", { id: "ssh-credentials-target", className: "ssh-credentials-target", "data-i18n-ignore": "" }, state?.title || ""),
-        h26("p", { id: "ssh-credentials-intro" }, "连接成功后，服务端按已识别设备保存账号和密码，后续连接自动使用；不修改板端账号。"),
-        h26("p", { id: "ssh-credentials-saved-status" }, state?.savedStatus || ""),
-        h26(
+        h27("p", { id: "ssh-credentials-target", className: "ssh-credentials-target", "data-i18n-ignore": "" }, state?.title || ""),
+        h27("p", { id: "ssh-credentials-intro" }, "连接成功后，服务端按已识别设备保存账号和密码，后续连接自动使用；不修改板端账号。"),
+        h27("p", { id: "ssh-credentials-saved-status" }, state?.savedStatus || ""),
+        h27(
           "form",
           { id: "ssh-credentials-form", onSubmit: submit2 },
-          h26(CredentialFields, { message: state?.message || "", user, password, cancel: close })
+          h27(CredentialFields, { message: state?.message || "", user, password, cancel: close })
         ),
-        h26(SshRootGuide, {
+        h27(SshRootGuide, {
           open: !!state?.guideOpen,
           loading: !!state?.preview,
           script: state?.script || "",
@@ -17597,7 +17608,7 @@
 
   // src/browser-modules/terminal-sessions/task-status.ts
   function mount(host) {
-    const { h: h34 } = window.preact;
+    const { h: h35 } = window.preact;
     const show = window.DeckLabUI.showTerminalStatus;
     return (message4, details2, recover) => {
       if (!details2 && !recover) {
@@ -17605,11 +17616,11 @@
         return;
       }
       function action(key, label2, callback) {
-        return h34("button", { key, type: "button", onClick: () => {
+        return h35("button", { key, type: "button", onClick: () => {
           if (current()) callback();
         } }, label2);
       }
-      const current = show(h34(
+      const current = show(h35(
         "span",
         null,
         message4,
@@ -17773,11 +17784,11 @@
   function mountClipboard(options) {
     const $7 = options.byId, doc = document;
     const terminal = $7("d-term"), status2 = $7("d-clipboard-status");
-    const { h: h34, render: render26, Fragment: Fragment32 } = browser4.preact;
+    const { h: h35, render: render26, Fragment: Fragment33 } = browser4.preact;
     let pending = 0, timer, editor2;
     function notice(message4) {
       clearTimeout(timer);
-      render26(message4 ? h34(Fragment32, null, message4) : null, status2);
+      render26(message4 ? h35(Fragment33, null, message4) : null, status2);
       if (message4) timer = window.setTimeout(() => render26(null, status2), 2600);
     }
     function dismiss() {
@@ -17838,7 +17849,7 @@
         dismiss();
         return request === pending && available(ctx);
       }
-      render26(h34("textarea", {
+      render26(h35("textarea", {
         className: "terminal-paste-field",
         placeholder: hint,
         "aria-label": hint,
@@ -17909,7 +17920,7 @@
   }
 
   // src/browser-modules/terminal-view/composer.ts
-  var { h: h27, render: render23, Fragment: Fragment25 } = window.preact;
+  var { h: h28, render: render23, Fragment: Fragment26 } = window.preact;
   function mountComposer(host, send) {
     let input = null;
     let draft = "", disabled = true, composing = false;
@@ -17953,10 +17964,10 @@
       paint();
     }
     function paint() {
-      render23(h27(
-        Fragment25,
+      render23(h28(
+        Fragment26,
         null,
-        h27("input", {
+        h28("input", {
           id: "d-in",
           ref: attach,
           type: "text",
@@ -17977,15 +17988,15 @@
           },
           onKeyDown: keydown
         }),
-        h27("button", { id: "b-send", class: "pri", type: "button", disabled, onClick: submit2 }, "发送"),
-        h27("button", {
+        h28("button", { id: "b-send", class: "pri", type: "button", disabled, onClick: submit2 }, "发送"),
+        h28("button", {
           id: "b-cr",
           type: "button",
           disabled,
           title: "只发一个回车（唤醒板子 / 看是否还活着）",
           onClick: () => send("\r")
         }, "↵"),
-        h27("button", {
+        h28("button", {
           id: "b-ctrlc",
           type: "button",
           disabled,
@@ -18609,10 +18620,10 @@
   // src/browser-modules/terminal-view/index.ts
   var browser5 = window;
   var global6 = browser5;
-  var { h: h28, render: mount2, Fragment: Fragment26 } = global6.preact;
+  var { h: h29, render: mount2, Fragment: Fragment27 } = global6.preact;
   var { showTerminalStatus: showTerminalStatus7 } = global6.DeckLabUI;
   function TerminalSurface({ attach }) {
-    return h28("div", { class: "terminal-session-surface", style: { width: "100%", height: "100%" }, ref: attach });
+    return h29("div", { class: "terminal-session-surface", style: { width: "100%", height: "100%" }, ref: attach });
   }
   function create16(options) {
     var $7 = options.byId, fetch6 = options.fetch;
@@ -18788,7 +18799,7 @@
         $7("d-command-nav").textContent = "";
         $7("command-nav-count").textContent = "0 条";
       }
-      mount2(h28(TerminalSurface, { key: ctx.gen, attach(element) {
+      mount2(h29(TerminalSurface, { key: ctx.gen, attach(element) {
         if (element && isCurrent(ctx)) ctx.term.open(element);
       } }), host);
       ctx.term.onScroll?.(function() {
@@ -18899,7 +18910,7 @@
     }
     function serialSizeStatus(ctx, text, initial = false) {
       if (!initial && (!ctx.serialSizeNotice || sizeNotice.firstChild !== ctx.serialSizeNotice)) return;
-      mount2(h28(Fragment26, null, text), sizeNotice);
+      mount2(h29(Fragment27, null, text), sizeNotice);
       ctx.serialSizeNotice = sizeNotice.firstChild;
     }
     function clearSerialSizeStatus(ctx) {
@@ -19709,30 +19720,30 @@
   }
 
   // src/browser-modules/settings/fleet-sharing/view.ts
-  var { h: h29, Fragment: Fragment27 } = window.preact;
+  var { h: h30, Fragment: Fragment28 } = window.preact;
   function Registration({ station }) {
-    return h29(
-      Fragment27,
+    return h30(
+      Fragment28,
       null,
-      h29("p", null, "注册后选择允许团队使用的设备。"),
-      h29(
+      h30("p", null, "注册后选择允许团队使用的设备。"),
+      h30(
         "div",
         { class: "settings-grid" },
-        h29("label", null, "中心地址", h29("input", {
+        h30("label", null, "中心地址", h30("input", {
           name: "center_url",
           type: "url",
           required: true,
           defaultValue: station.center_url,
           placeholder: "https://fleet.example.test"
         })),
-        h29("label", null, "工位名称", h29("input", {
+        h30("label", null, "工位名称", h30("input", {
           name: "station_name",
           type: "text",
           required: true,
           defaultValue: station.name,
           maxLength: 80
         })),
-        h29("label", null, "一次性注册码", h29("input", {
+        h30("label", null, "一次性注册码", h30("input", {
           name: "registration_code",
           type: "password",
           required: true,
@@ -19742,11 +19753,11 @@
     );
   }
   function Choice({ label: label2, checked: checked2, onChange, serial }) {
-    return h29(
+    return h30(
       "label",
       { class: "fleet-resource-option" },
-      h29("input", { type: "checkbox", checked: checked2, onChange, value: serial }),
-      h29("span", serial ? { "data-i18n-ignore": "" } : null, label2)
+      h30("input", { type: "checkbox", checked: checked2, onChange, value: serial }),
+      h30("span", serial ? { "data-i18n-ignore": "" } : null, label2)
     );
   }
   function awaitingSync(station) {
@@ -19755,43 +19766,43 @@
   function SharingPolicy({ station, devices, inventoryError, paused, shareAll, selected, onPause, onAll, onBoard }) {
     const synced = station.last_sync ? new Date(station.last_sync * 1e3) : null;
     const pending = awaitingSync(station);
-    return h29(
-      Fragment27,
+    return h30(
+      Fragment28,
       null,
-      h29(
+      h30(
         "div",
         { class: "fleet-station" },
-        h29("strong", { "data-i18n-ignore": "" }, station.name),
-        h29("span", { "data-i18n-ignore": "" }, station.center_url),
-        h29(
+        h30("strong", { "data-i18n-ignore": "" }, station.name),
+        h30("span", { "data-i18n-ignore": "" }, station.center_url),
+        h30(
           "p",
           null,
-          h29("span", null, pending ? "等待中心确认共享设置" : synced ? "最近同步" : "等待首次同步"),
-          !pending && synced && h29("time", { dateTime: synced.toISOString() }, synced.toLocaleString(document.documentElement.lang))
+          h30("span", null, pending ? "等待中心确认共享设置" : synced ? "最近同步" : "等待首次同步"),
+          !pending && synced && h30("time", { dateTime: synced.toISOString() }, synced.toLocaleString(document.documentElement.lang))
         )
       ),
-      h29(Choice, { label: "暂停接收新申请", checked: paused, onChange: onPause }),
-      h29(Choice, { label: "共享全部设备（包含以后新增的设备）", checked: shareAll, onChange: onAll }),
-      h29(
+      h30(Choice, { label: "暂停接收新申请", checked: paused, onChange: onPause }),
+      h30(Choice, { label: "共享全部设备（包含以后新增的设备）", checked: shareAll, onChange: onAll }),
+      h30(
         "fieldset",
         { disabled: shareAll },
-        h29("legend", null, "选择共享设备"),
-        inventoryError && h29("p", null, "暂时无法读取设备清单，已共享的设备仍保留。"),
-        Array.from(devices, ([serial, label2]) => h29(Choice, {
+        h30("legend", null, "选择共享设备"),
+        inventoryError && h30("p", null, "暂时无法读取设备清单，已共享的设备仍保留。"),
+        Array.from(devices, ([serial, label2]) => h30(Choice, {
           key: serial,
           serial,
           label: label2,
           checked: shareAll || selected.has(serial),
           onChange: (event) => onBoard(serial, event.currentTarget.checked)
         })),
-        !devices.size && h29("p", null, "暂无可选择的设备")
+        !devices.size && h30("p", null, "暂无可选择的设备")
       ),
-      station.error && h29("p", { role: "alert" }, station.error)
+      station.error && h30("p", { role: "alert" }, station.error)
     );
   }
 
   // src/browser-modules/settings/fleet-sharing/index.ts
-  var { h: h30, Component: Component2, Fragment: Fragment28, createRef: createRef2 } = window.preact;
+  var { h: h31, Component: Component3, Fragment: Fragment29, createRef: createRef3 } = window.preact;
   var normalInterval = 4e3;
   var syncInterval = 600;
   var syncWindow = 15e3;
@@ -19803,7 +19814,7 @@
   function inventory(station, signal) {
     return station.enrolled ? sharedBoards(station, signal) : { devices: /* @__PURE__ */ new Map(), inventoryError: false };
   }
-  var FleetSharing = class extends Component2 {
+  var FleetSharing = class extends Component3 {
     constructor() {
       super(...arguments);
       this.state = {
@@ -19818,7 +19829,7 @@
         shareAll: false,
         selected: /* @__PURE__ */ new Set()
       };
-      this.form = createRef2();
+      this.form = createRef3();
       this.pending = null;
       this.monitor = null;
       this.visibilityChanged = () => {
@@ -19943,21 +19954,21 @@
     }
     render(_, state) {
       const { station, busy, stale, message: message4 } = state;
-      return h30(
-        Fragment28,
+      return h31(
+        Fragment29,
         null,
-        h30("h3", null, "中心调度平台"),
-        h30(
+        h31("h3", null, "中心调度平台"),
+        h31(
           "div",
           { class: "settings-group" },
-          station && h30(
+          station && h31(
             "form",
             { ref: this.form, key: state.version, inert: busy, onSubmit: (event) => {
               event.preventDefault();
               const payload = this.payload();
               if (payload) void this.update(payload);
             } },
-            station.enrolled ? h30(SharingPolicy, {
+            station.enrolled ? h31(SharingPolicy, {
               ...state,
               station,
               onPause: (event) => this.setState({ paused: event.currentTarget.checked }),
@@ -19968,14 +19979,14 @@
                 else next.delete(serial);
                 return { selected: next };
               })
-            }) : h30(Registration, { station }),
-            stale && h30("p", { role: "alert" }, "其他客户端已更新共享设置。刷新状态后再保存。"),
-            h30(
+            }) : h31(Registration, { station }),
+            stale && h31("p", { role: "alert" }, "其他客户端已更新共享设置。刷新状态后再保存。"),
+            h31(
               "div",
               { class: "settings-actions" },
-              h30("button", { class: "pri", type: "submit", disabled: busy || stale }, station.enrolled ? "保存共享设置" : "注册工位"),
-              h30("button", { type: "button", disabled: busy, onClick: () => this.refresh() }, "刷新状态"),
-              station.enrolled && h30("button", {
+              h31("button", { class: "pri", type: "submit", disabled: busy || stale }, station.enrolled ? "保存共享设置" : "注册工位"),
+              h31("button", { type: "button", disabled: busy, onClick: () => this.refresh() }, "刷新状态"),
+              station.enrolled && h31("button", {
                 type: "button",
                 disabled: busy || stale,
                 onClick: () => this.unenroll(station)
@@ -19983,14 +19994,14 @@
             )
           )
         ),
-        h30("p", { role: "status" }, message4),
-        !station && !busy && h30("button", { type: "button", onClick: () => void this.update() }, "刷新状态")
+        h31("p", { role: "status" }, message4),
+        !station && !busy && h31("button", { type: "button", onClick: () => void this.update() }, "刷新状态")
       );
     }
   };
 
   // src/browser-modules/settings/host-form.ts
-  var { h: h31, Fragment: Fragment29 } = window.preact;
+  var { h: h32, Fragment: Fragment30 } = window.preact;
   function FieldControl({ view, field, onChange }) {
     const name = field.name, draft = view.draft.fields.get(name);
     const deviceProbe = view.draft.fields.get("PROBE");
@@ -20017,19 +20028,19 @@
       const choiceLabels = name === "FLASH_K3_USB_SPEED" ? { auto: "USB 3.0 优先（默认）", usb2: "仅 USB 2.0" } : labelsByChoice;
       const toggle = ["MCP_ENABLED", "TRUST_LOOPBACK", "AUTO_CONFIGURE_SSH", "LOG_RETENTION_KEEP_MARKED"].includes(name);
       const choices = [...new Set(field.choices.map((value2) => settingChoice(name, value2)))];
-      control = h31(
+      control = h32(
         "select",
         { ...common, onChange: edit, disabled: name === "AUTO_CONFIGURE_SSH" && !!deviceProbe && deviceProbe.value !== "linux" },
-        choices.map((value2) => h31(
+        choices.map((value2) => h32(
           "option",
           { key: value2, value: value2, disabled: name === "FLASH_K3_USB_SPEED" && value2 === "usb2" && !forceUSB },
           /^\d+$/.test(value2) && !toggle ? value2 : choiceLabels[value2] || value2
         ))
       );
     } else if (name === "PROBE_COMMAND") {
-      control = h31("textarea", { ...common, rows: 4 });
+      control = h32("textarea", { ...common, rows: 4 });
     } else {
-      control = h31("input", {
+      control = h32("input", {
         ...common,
         type: field.secret ? "password" : "text",
         readOnly: clearPorts,
@@ -20046,16 +20057,16 @@
       onChange();
       if (field.secret) document.getElementById(id)?.focus();
     }
-    return h31(
+    return h32(
       "div",
       {
         className: "settings-field" + (name === "PROBE_COMMAND" ? " settings-wide" : ""),
         "data-field": name,
         hidden: name === "PROBE_COMMAND" && !!deviceProbe && deviceProbe.value !== "custom"
       },
-      h31("label", null, label2, control),
-      help ? h31("small", null, help) : null,
-      clearPorts || field.secret ? h31("button", {
+      h32("label", null, label2, control),
+      help ? h32("small", null, help) : null,
+      clearPorts || field.secret ? h32("button", {
         type: "button",
         hidden: !draft.value && !draft.masked,
         "aria-label": field.secret ? "清空" + label2 : void 0,
@@ -20086,13 +20097,13 @@
     ]
   ];
   function LoginEntry({ view, row, onChange }) {
-    return h31(
+    return h32(
       "div",
       { className: "settings-os-login" },
-      h31(
+      h32(
         "div",
         { className: "settings-os-login-title" },
-        h31("label", null, "系统 ID", h31("input", {
+        h32("label", null, "系统 ID", h32("input", {
           id: "settings-login-os-" + row.id,
           "data-login": "os",
           list: "settings-login-os-ids",
@@ -20103,15 +20114,15 @@
             onChange();
           }
         })),
-        h31("button", { type: "button", onClick: () => {
+        h32("button", { type: "button", onClick: () => {
           view.draft.login = (view.draft.login || []).filter((item) => item !== row);
           onChange();
         } }, "移除此系统配置")
       ),
-      h31("div", { className: "settings-grid" }, logins.map(([user, password, userLabel, passLabel]) => h31(
-        Fragment29,
+      h32("div", { className: "settings-grid" }, logins.map(([user, password, userLabel, passLabel]) => h32(
+        Fragment30,
         { key: user },
-        h31("label", null, userLabel, h31("input", {
+        h32("label", null, userLabel, h32("input", {
           "data-login": user,
           autocomplete: "off",
           value: row.values[user],
@@ -20120,10 +20131,10 @@
             onChange();
           }
         })),
-        h31(
+        h32(
           "div",
           null,
-          h31("label", null, passLabel, h31("input", {
+          h32("label", null, passLabel, h32("input", {
             "data-login": password,
             type: "password",
             autocomplete: "new-password",
@@ -20134,7 +20145,7 @@
               onChange();
             }
           })),
-          h31("button", { type: "button", onClick: () => {
+          h32("button", { type: "button", onClick: () => {
             row.values[password] = "";
             delete row.masked[password];
             onChange();
@@ -20145,37 +20156,37 @@
   }
   function LoginDefaults({ view, controls, onChange }) {
     const entries = view.draft.login;
-    return h31(
-      Fragment29,
+    return h32(
+      Fragment30,
       null,
-      h31("p", null, "下表是内置登录规则。可在下方覆盖控制机默认值。单块板已保存的 SSH 账号优先。"),
-      h31(
+      h32("p", null, "下表是内置登录规则。可在下方覆盖控制机默认值。单块板已保存的 SSH 账号优先。"),
+      h32(
         "table",
         { className: "settings-login-defaults" },
-        h31("thead", null, h31("tr", null, ["板端系统", "串口登录", "SSH 登录"].map((label2) => h31("th", { key: label2, scope: "col" }, label2)))),
-        h31("tbody", null, loginDefaultsTable.map(([title, serial, ssh]) => h31(
+        h32("thead", null, h32("tr", null, ["板端系统", "串口登录", "SSH 登录"].map((label2) => h32("th", { key: label2, scope: "col" }, label2)))),
+        h32("tbody", null, loginDefaultsTable.map(([title, serial, ssh]) => h32(
           "tr",
           { key: title },
-          h31("th", { scope: "row" }, title),
-          h31("td", null, h31("strong", null, serial[0]), h31("small", null, serial[1])),
-          h31("td", null, h31("strong", null, ssh[0]), h31("small", null, ssh[1]))
+          h32("th", { scope: "row" }, title),
+          h32("td", null, h32("strong", null, serial[0]), h32("small", null, serial[1])),
+          h32("td", null, h32("strong", null, ssh[0]), h32("small", null, ssh[1]))
         )))
       ),
-      entries ? h31(
-        Fragment29,
+      entries ? h32(
+        Fragment30,
         null,
-        h31("h4", { className: "settings-os-login-heading" }, "按系统配置账号"),
-        h31("p", null, "选择或填写 /etc/os-release 中的 ID。账号留空时沿用该通道的默认规则。"),
-        h31("datalist", { id: "settings-login-os-ids" }, ["debian", "bianbu", "buildroot", "ubuntu"].map((value2) => h31("option", { key: value2, value: value2 }))),
-        h31("div", null, entries.map((row) => h31(LoginEntry, { key: row.id, view, row, onChange }))),
-        h31("button", { type: "button", onClick: () => {
+        h32("h4", { className: "settings-os-login-heading" }, "按系统配置账号"),
+        h32("p", null, "选择或填写 /etc/os-release 中的 ID。账号留空时沿用该通道的默认规则。"),
+        h32("datalist", { id: "settings-login-os-ids" }, ["debian", "bianbu", "buildroot", "ubuntu"].map((value2) => h32("option", { key: value2, value: value2 }))),
+        h32("div", null, entries.map((row) => h32(LoginEntry, { key: row.id, view, row, onChange }))),
+        h32("button", { type: "button", onClick: () => {
           const row = loginRow(++view.nextLoginId, "", {});
           entries.push(row);
           onChange();
           document.getElementById("settings-login-os-" + row.id)?.focus();
         } }, "添加系统登录配置")
       ) : null,
-      h31("details", { className: "settings-login-overrides" }, h31("summary", null, "控制机登录默认值"), controls)
+      h32("details", { className: "settings-login-overrides" }, h32("summary", null, "控制机登录默认值"), controls)
     );
   }
   function GroupPart({ view, group, part, onChange, onOpenTitanX }) {
@@ -20185,25 +20196,25 @@
       return field ? [field] : [];
     });
     const documents = (docsToShow || []).filter((name) => documentAvailable(view.snapshot, name));
-    const controls = h31("div", { className: "settings-grid" }, fields.map((field) => h31(FieldControl, { key: field.name, view, field, onChange })));
-    return h31(
+    const controls = h32("div", { className: "settings-grid" }, fields.map((field) => h32(FieldControl, { key: field.name, view, field, onChange })));
+    return h32(
       collapsed ? "details" : "section",
       { className: "settings-group" },
-      h31(collapsed ? "summary" : "h4", null, title),
-      group === "access" && names.includes("TEAM_CATALOGUE_URL") && onOpenTitanX ? h31("button", { type: "button", onClick: onOpenTitanX }, "TitanX 工位接入") : null,
-      fields.some((field) => sizeFields.has(field.name)) ? h31("p", null, "容量可直接填写为 512 MiB 或 1.5 GiB。") : null,
-      title === "组织镜像" ? h31("p", null, "浏览地址用于列出镜像，下载地址用于获取文件。两个地址都使用 HTTPS，并以 / 结尾。") : null,
-      title === "节点间连接" ? h31("p", null, "仅在 Web 与板卡后端分开部署时填写。") : null,
-      title === "登录默认值" ? h31(LoginDefaults, { view, controls, onChange }) : controls,
-      documents.length ? h31(
-        Fragment29,
+      h32(collapsed ? "summary" : "h4", null, title),
+      group === "access" && names.includes("TEAM_CATALOGUE_URL") && onOpenTitanX ? h32("button", { type: "button", onClick: onOpenTitanX }, "TitanX 工位接入") : null,
+      fields.some((field) => sizeFields.has(field.name)) ? h32("p", null, "容量可直接填写为 512 MiB 或 1.5 GiB。") : null,
+      title === "组织镜像" ? h32("p", null, "浏览地址用于列出镜像，下载地址用于获取文件。两个地址都使用 HTTPS，并以 / 结尾。") : null,
+      title === "节点间连接" ? h32("p", null, "仅在 Web 与板卡后端分开部署时填写。") : null,
+      title === "登录默认值" ? h32(LoginDefaults, { view, controls, onChange }) : controls,
+      documents.length ? h32(
+        Fragment30,
         null,
-        h31("p", null, "内嵌 JSON 优先于文件路径。填写 {} 可清空对应配置。"),
-        documents.map((name) => h31(
+        h32("p", null, "内嵌 JSON 优先于文件路径。填写 {} 可清空对应配置。"),
+        documents.map((name) => h32(
           "label",
           { key: name },
           docs[name] + "（JSON）",
-          h31("textarea", {
+          h32("textarea", {
             rows: 8,
             spellcheck: false,
             value: view.draft.documents[name],
@@ -20218,18 +20229,18 @@
   }
   function HostPage({ view, group, onChange, onOpenTitanX, onOpenWiring }) {
     const [id, title] = group;
-    return h31(
-      Fragment29,
+    return h32(
+      Fragment30,
       null,
-      h31("h3", null, title),
-      h31("p", null, headers[id]),
-      id === "flash" ? h31(
+      h32("h3", null, title),
+      h32("p", null, headers[id]),
+      id === "flash" ? h32(
         "div",
         { className: "settings-callout" },
-        h31("div", null, h31("strong", null, "工位接线"), h31("small", null, "将控制器槽位绑定到开发板，用于复位和进入下载模式。")),
-        h31("button", { type: "button", onClick: onOpenWiring }, "管理接线")
+        h32("div", null, h32("strong", null, "工位接线"), h32("small", null, "将控制器槽位绑定到开发板，用于复位和进入下载模式。")),
+        h32("button", { type: "button", onClick: onOpenWiring }, "管理接线")
       ) : null,
-      groupParts(group, view.fields, view.snapshot).map((part) => h31(GroupPart, { key: part[0], view, group: id, part, onChange, onOpenTitanX }))
+      groupParts(group, view.fields, view.snapshot).map((part) => h32(GroupPart, { key: part[0], view, group: id, part, onChange, onOpenTitanX }))
     );
   }
 
@@ -20293,23 +20304,23 @@
     importPack,
     exportPack
   }) {
-    const { h: h34, Fragment: Fragment32, createRef: createRef4 } = window.preact;
-    const input = createRef4();
+    const { h: h35, Fragment: Fragment33, createRef: createRef5 } = window.preact;
+    const input = createRef5();
     function promptImport() {
       if (!input.current) return;
       input.current.value = "";
       input.current.click();
     }
-    return h34(
-      Fragment32,
+    return h35(
+      Fragment33,
       null,
-      h34("h3", null, "导入与导出"),
-      h34(
+      h35("h3", null, "导入与导出"),
+      h35(
         "section",
         { className: "settings-group" },
-        h34("h4", null, "导入"),
-        h34("p", null, "载入后可检查改动，再保存到当前节点。"),
-        h34("input", {
+        h35("h4", null, "导入"),
+        h35("p", null, "载入后可检查改动，再保存到当前节点。"),
+        h35("input", {
           id: "settings-import-file",
           ref: input,
           type: "file",
@@ -20320,27 +20331,27 @@
             if (file) importPack(file);
           }
         }),
-        h34("button", { type: "button", onClick: promptImport }, "导入配置…")
+        h35("button", { type: "button", onClick: promptImport }, "导入配置…")
       ),
-      h34(
+      h35(
         "section",
         { className: "settings-group" },
-        h34("h4", null, "导出"),
-        h34("p", null, "分享配置会隐藏密码和令牌。分享前请检查自定义命令。"),
-        h34(
+        h35("h4", null, "导出"),
+        h35("p", null, "分享配置会隐藏密码和令牌。分享前请检查自定义命令。"),
+        h35(
           "label",
           { className: "settings-check" },
-          h34("input", {
+          h35("input", {
             type: "checkbox",
             checked: includeBrowser,
             onChange: (event) => setIncludeBrowser(event.currentTarget.checked)
           }),
           "导入 / 导出包含本浏览器语言与排序"
         ),
-        h34(
+        h35(
           "label",
           { className: "settings-check" },
-          h34("input", {
+          h35("input", {
             type: "checkbox",
             checked: includePreferences,
             disabled: !preferencesAvailable,
@@ -20348,14 +20359,14 @@
           }),
           "导出包含设备标签与端口探测覆盖"
         ),
-        h34("button", { type: "button", onClick: () => exportPack(false) }, "导出分享配置")
+        h35("button", { type: "button", onClick: () => exportPack(false) }, "导出分享配置")
       ),
-      h34(
+      h35(
         "details",
         { className: "settings-group" },
-        h34("summary", null, "私密备份"),
-        h34("p", null, "私密备份包含密码和令牌，请仅存放于受保护的位置。"),
-        h34("button", { type: "button", onClick: () => exportPack(true) }, "导出含密钥备份")
+        h35("summary", null, "私密备份"),
+        h35("p", null, "私密备份包含密码和令牌，请仅存放于受保护的位置。"),
+        h35("button", { type: "button", onClick: () => exportPack(true) }, "导出含密钥备份")
       )
     );
   }
@@ -20364,7 +20375,7 @@
   var global7 = window;
   var UI = global7.DeckLabUI;
   var document2 = global7.document;
-  var { h: h32, render: render24, Fragment: Fragment30, createRef: createRef3 } = global7.preact;
+  var { h: h33, render: render24, Fragment: Fragment31, createRef: createRef4 } = global7.preact;
   var session = null;
   var generation = 0;
   var opening = false;
@@ -20563,17 +20574,17 @@
   }
   function PreferencesPage({ view }) {
     const available = !!view.devicePreferences;
-    return h32(
-      Fragment30,
+    return h33(
+      Fragment31,
       null,
-      h32("h3", null, "设备偏好"),
-      h32("p", null, "单块板可点击设备名称改名，端口探测在设备菜单中设置。需要批量更新时，可在这里编辑。"),
-      h32(
+      h33("h3", null, "设备偏好"),
+      h33("p", null, "单块板可点击设备名称改名，端口探测在设备菜单中设置。需要批量更新时，可在这里编辑。"),
+      h33(
         "details",
         { className: "settings-group" },
-        h32("summary", null, "设备标签与端口探测覆盖（JSON）"),
-        h32("p", null, "板卡用序列号定位，端口用串口位置定位。保存后立即生效。端口字段设为 null 可清除该项。"),
-        h32("label", null, "设备偏好（JSON）", h32("textarea", {
+        h33("summary", null, "设备标签与端口探测覆盖（JSON）"),
+        h33("p", null, "板卡用序列号定位，端口用串口位置定位。保存后立即生效。端口字段设为 null 可清除该项。"),
+        h33("label", null, "设备偏好（JSON）", h33("textarea", {
           rows: 12,
           spellcheck: false,
           value: view.preferenceDraft,
@@ -20585,37 +20596,37 @@
             draw3(view);
           }
         })),
-        h32(
+        h33(
           "div",
           { className: "settings-actions" },
-          h32("button", { type: "button", disabled: !available, onClick: () => whileReady(view, () => previewPreferences(view)) }, "预览设备偏好"),
-          h32("button", {
+          h33("button", { type: "button", disabled: !available, onClick: () => whileReady(view, () => previewPreferences(view)) }, "预览设备偏好"),
+          h33("button", {
             type: "button",
             disabled: !available || !view.preferencePreview,
             onClick: () => whileReady(view, () => savePreferences(view))
           }, "保存设备偏好")
         ),
-        h32("p", { role: "status" }, view.preferenceStatus)
+        h33("p", { role: "status" }, view.preferenceStatus)
       ),
-      h32(
+      h33(
         "section",
         { className: "settings-group" },
-        h32("h4", null, "本浏览器"),
-        h32("p", null, "设备排序与快捷键只影响当前浏览器。"),
-        h32("button", { type: "button", onClick: () => UI.byId("b-shortcuts").click() }, "设备快捷键")
+        h33("h4", null, "本浏览器"),
+        h33("p", null, "设备排序与快捷键只影响当前浏览器。"),
+        h33("button", { type: "button", onClick: () => UI.byId("b-shortcuts").click() }, "设备快捷键")
       )
     );
   }
   function SettingsHeader({ view }) {
     const scope2 = view.target === "backend" ? "板卡后端" : remoteBackend ? "Web 节点" : "当前控制机";
-    return h32(
+    return h33(
       "header",
       { className: "settings-header" },
-      h32("div", null, h32("h2", { id: "settings-title" }, "系统配置"), h32("small", null, scope2 + " · 对所有使用者生效")),
-      h32(
+      h33("div", null, h33("h2", { id: "settings-title" }, "系统配置"), h33("small", null, scope2 + " · 对所有使用者生效")),
+      h33(
         "div",
         { className: "settings-actions" },
-        remoteBackend ? h32("select", {
+        remoteBackend ? h33("select", {
           id: "settings-node-target",
           "aria-label": "配置所属节点",
           value: view.target,
@@ -20626,21 +20637,21 @@
             node.value = view.target;
             if (next !== view.target && mayLeave(view)) void openSettings(next, view.actions);
           }
-        }, h32("option", { value: "web" }, "Web 节点"), h32("option", { value: "backend" }, "板卡后端")) : null,
-        h32("button", { type: "button", onClick: () => {
+        }, h33("option", { value: "web" }, "Web 节点"), h33("option", { value: "backend" }, "板卡后端")) : null,
+        h33("button", { type: "button", onClick: () => {
           if (mayLeave(view)) view.dialog.close();
         } }, "关闭")
       )
     );
   }
   function SettingsLayout({ view }) {
-    return h32(
+    return h33(
       "div",
       { className: "settings-layout" },
-      h32(
+      h33(
         "div",
         { className: "settings-nav", role: "tablist", "aria-label": "配置分类", onKeyDown: (event) => navKey(view, event) },
-        view.titles.map(([id, title]) => h32("button", {
+        view.titles.map(([id, title]) => h33("button", {
           key: id,
           type: "button",
           role: "tab",
@@ -20651,16 +20662,16 @@
           onClick: () => setPage(view, id)
         }, title))
       ),
-      h32("div", { className: "settings-body", inert: view.busy }, view.titles.map(([id]) => {
+      h33("div", { className: "settings-body", inert: view.busy }, view.titles.map(([id]) => {
         const group = view.groups.find(([name]) => name === id);
         const openTitanX = view.actions.openTitanX;
-        const content = group ? h32(HostPage, {
+        const content = group ? h33(HostPage, {
           view,
           group,
           onChange: () => changed2(view),
           onOpenWiring: () => run(view, view.actions.openWiring),
           onOpenTitanX: !remoteBackend && openTitanX ? () => run(view, openTitanX) : void 0
-        }) : id === "devices" ? h32(PreferencesPage, { view }) : id === "transfer" ? h32(TransferPage, {
+        }) : id === "devices" ? h33(PreferencesPage, { view }) : id === "transfer" ? h33(TransferPage, {
           includeBrowser: view.includeBrowser,
           includePreferences: view.includePreferences,
           preferencesAvailable: !!view.devicePreferences,
@@ -20674,8 +20685,8 @@
           },
           importPack: (file) => whileReady(view, () => importFile(view, file)),
           exportPack: (includeSecrets) => whileReady(view, () => download2(view, includeSecrets))
-        }) : view.fleetVisited && h32(FleetSharing, { ref: view.fleet, active: view.page === "fleet" });
-        return h32("section", {
+        }) : view.fleetVisited && h33(FleetSharing, { ref: view.fleet, active: view.page === "fleet" });
+        return h33("section", {
           key: id,
           className: "settings-pane",
           id: "settings-panel-" + id,
@@ -20690,31 +20701,31 @@
     const { snapshot, busy } = view;
     const dirty = !!hostDraft(view), pending = snapshot.active_revision !== snapshot.revision;
     const saved = dirty ? "有未保存的配置" : pending ? snapshot.restart_available ? "已保存，待重启" : "已保存，请手动重启服务" : "配置已生效";
-    return h32(
+    return h33(
       "footer",
       { className: "settings-footer", hidden: view.page === "fleet" },
-      h32("strong", { className: "settings-save-state", role: "status" }, saved),
-      h32("p", { className: "settings-status", role: "status", "data-error": String(view.error) }, view.status),
-      h32(
+      h33("strong", { className: "settings-save-state", role: "status" }, saved),
+      h33("p", { className: "settings-status", role: "status", "data-error": String(view.error) }, view.status),
+      h33(
         "div",
         { className: "settings-actions" },
-        view.actions.showActivation ? h32("button", {
+        view.actions.showActivation ? h33("button", {
           id: "settings-activation-details",
           type: "button",
           onClick: () => view.actions.showActivation?.(view.target)
         }, "应用详情") : null,
-        h32("button", {
+        h33("button", {
           type: "button",
           disabled: busy || !dirty,
           onClick: () => whileReady(view, () => previewSettings(view))
         }, "查看改动"),
-        h32("button", {
+        h33("button", {
           type: "button",
           className: "pri",
           disabled: busy || !dirty,
           onClick: () => whileReady(view, () => saveSettings(view))
         }, "保存配置"),
-        h32("button", {
+        h33("button", {
           type: "button",
           hidden: !pending || !snapshot.restart_available,
           disabled: busy || dirty || snapshot.activation?.state === "applying",
@@ -20724,12 +20735,12 @@
     );
   }
   function draw3(view) {
-    render24(h32(
-      Fragment30,
+    render24(h33(
+      Fragment31,
       null,
-      h32(SettingsHeader, { view }),
-      h32(SettingsLayout, { view }),
-      h32(SettingsFooter, { view })
+      h33(SettingsHeader, { view }),
+      h33(SettingsLayout, { view }),
+      h33(SettingsFooter, { view })
     ), view.dialog);
   }
   function dispose(view) {
@@ -20770,7 +20781,7 @@
       groups: visibleGroups,
       page: titles2[0][0],
       draft: { fields: /* @__PURE__ */ new Map(), documents: {}, login: null },
-      fleet: createRef3(),
+      fleet: createRef4(),
       fleetVisited: false,
       devicePreferences,
       preferenceDraft: documentText(devicePreferences?.configuration),
@@ -20911,24 +20922,24 @@
   function componentInstalling(component) {
     return component.state === "downloading" || component.state === "installing";
   }
-  function createSetupView({ h: h34, Fragment: Fragment32 }, actions3) {
+  function createSetupView({ h: h35, Fragment: Fragment33 }, actions3) {
     const workerStates = { active: "运行中", activating: "启动中", inactive: "未启动", failed: "启动失败" };
     const platformStates = { online: "在线", offline: "离线" };
     const boardStates2 = { idle: "空闲", offline: "离线", busy: "运行中", flashing: "刷机中", error: "错误" };
     function icon5(name) {
-      return h34("svg", { className: "icon", "aria-hidden": "true" }, h34("use", { href: "/static/icons.svg#i-" + name }));
+      return h35("svg", { className: "icon", "aria-hidden": "true" }, h35("use", { href: "/static/icons.svg#i-" + name }));
     }
     function field(label2, props) {
-      return h34("label", { className: "ft-field" }, label2, h34("input", props));
+      return h35("label", { className: "ft-field" }, label2, h35("input", props));
     }
     function MqttCredentials({ connection: connection2 }) {
       const maintenance = !!connection2;
-      return h34(
+      return h35(
         "details",
         { id: maintenance ? "titanx-maintain-mqtt-auth" : "titanx-mqtt-auth" },
-        h34("summary", null, "MQTT 认证（仅在消息服务器要求登录时填写）"),
-        h34("p", { className: "log-note" }, maintenance ? "沿用当前连接时无需填写。更换需要登录的消息服务器时，请填写新服务器的工位凭据。" : "允许匿名连接时留空。需要登录时，请向实验室管理员索取该工位的 MQTT 用户名和密码。"),
-        h34(
+        h35("summary", null, "MQTT 认证（仅在消息服务器要求登录时填写）"),
+        h35("p", { className: "log-note" }, maintenance ? "沿用当前连接时无需填写。更换需要登录的消息服务器时，请填写新服务器的工位凭据。" : "允许匿名连接时留空。需要登录时，请向实验室管理员索取该工位的 MQTT 用户名和密码。"),
+        h35(
           "div",
           { className: "settings-grid" },
           field("MQTT 用户名", { name: "username", autoComplete: "off", defaultValue: connection2?.username || "" }),
@@ -20939,7 +20950,7 @@
             placeholder: maintenance ? "留空保留现有值" : void 0
           })
         ),
-        maintenance && h34("label", null, h34("input", { name: "clear_mqtt", type: "checkbox" }), " 清除已保存的 MQTT 用户名和密码")
+        maintenance && h35("label", null, h35("input", { name: "clear_mqtt", type: "checkbox" }), " 清除已保存的 MQTT 用户名和密码")
       );
     }
     function candidateLabel(candidate) {
@@ -20953,16 +20964,16 @@
         const chosen = view.picks.has(candidate.serial);
         const slot2 = chosen ? ++line : 0;
         const com = firstCom + slot2 - 1;
-        return h34(
+        return h35(
           "div",
           { key: candidate.serial, className: "tx-pick-board" },
-          h34("label", null, h34("input", { type: "checkbox", checked: chosen, onChange: (event) => {
+          h35("label", null, h35("input", { type: "checkbox", checked: chosen, onChange: (event) => {
             const picks = new Set(view.picks);
             if (event.currentTarget.checked) picks.add(candidate.serial);
             else picks.delete(candidate.serial);
             actions3.updateDraft(view, { picks });
           } }), " " + candidateLabel(candidate)),
-          h34("span", null, chosen ? validCom(firstCom, slot2) ? "槽位 " + slot2 + " · COM " + com : "请调整起始 COM" : ""),
+          h35("span", null, chosen ? validCom(firstCom, slot2) ? "槽位 " + slot2 + " · COM " + com : "请调整起始 COM" : ""),
           field("", {
             name: "project:" + candidate.serial,
             defaultValue: candidate.project || "",
@@ -20973,16 +20984,16 @@
           })
         );
       });
-      return h34(
+      return h35(
         "form",
         { id: "titanx-form", inert: view.saving, onSubmit: (event) => {
           actions3.initialize(view, status2, event);
         } },
-        h34(
+        h35(
           "section",
           { className: "tx-section" },
-          h34("h3", null, "目标实验室"),
-          h34(
+          h35("h3", null, "目标实验室"),
+          h35(
             "div",
             { className: "settings-grid" },
             field("TitanX 平台地址", {
@@ -21000,44 +21011,44 @@
               onInput: () => actions3.resetLabs(view)
             })
           ),
-          h34(
+          h35(
             "div",
             { className: "tx-labs" },
-            h34(
+            h35(
               "label",
               { className: "ft-field" },
               "实验室",
-              h34(
+              h35(
                 "select",
                 { name: "lab_id", required: true, value: view.pickedLab, onChange: (event) => {
                   actions3.updateDraft(view, { pickedLab: event.currentTarget.value });
                 } },
-                h34("option", { value: "" }, view.labs ? "选择实验室" : "请先读取实验室"),
-                view.labs?.map((lab) => h34("option", { key: lab.id, value: String(lab.id) }, lab.name))
+                h35("option", { value: "" }, view.labs ? "选择实验室" : "请先读取实验室"),
+                view.labs?.map((lab) => h35("option", { key: lab.id, value: String(lab.id) }, lab.name))
               )
             ),
-            h34("button", { type: "button", id: "titanx-labs", disabled: view.listingLabs, onClick: (event) => {
+            h35("button", { type: "button", id: "titanx-labs", disabled: view.listingLabs, onClick: (event) => {
               actions3.listLabs(view, event);
             } }, "读取实验室")
           )
         ),
-        h34(
+        h35(
           "section",
           { className: "tx-section" },
-          h34("h3", null, "工位连接"),
-          h34(
+          h35("h3", null, "工位连接"),
+          h35(
             "div",
             { className: "settings-grid" },
             field("TitanX 节点 ID（可沿用已有节点）", { name: "node_id", maxLength: 80, required: true, defaultValue: status2.node_id }),
             field("MQTT 地址", { name: "broker", placeholder: "ssl://mqtt.example.test:8883", required: true })
           ),
-          h34(MqttCredentials, { connection: void 0 })
+          h35(MqttCredentials, { connection: void 0 })
         ),
-        h34(
+        h35(
           "section",
           { className: "tx-section" },
-          h34("h3", null, "登记板卡"),
-          h34(
+          h35("h3", null, "登记板卡"),
+          h35(
             "div",
             { className: "settings-grid" },
             field("默认项目类型", { name: "project", placeholder: "如 K1", maxLength: 80, required: true }),
@@ -21053,21 +21064,21 @@
               }
             })
           ),
-          h34(
+          h35(
             "label",
             { className: "tx-select-all" },
-            h34("input", { type: "checkbox", id: "titanx-all", checked: all, ref: (node) => {
+            h35("input", { type: "checkbox", id: "titanx-all", checked: all, ref: (node) => {
               if (node) node.indeterminate = count > 0 && !all;
             }, onChange: (event) => {
               actions3.updateDraft(view, { picks: new Set(event.currentTarget.checked ? status2.boards.map((item) => item.serial) : []) });
             } }),
             " 全选已确认板卡"
           ),
-          h34("div", { id: "titanx-boards" }, rows),
-          h34("p", { className: "log-note" }, "所有勾选的板卡登记到同一实验室。离线板保留槽位，待上线并核对身份后建档。"),
-          h34("label", null, h34("input", { name: "accept_dispatch", type: "checkbox" }), " 允许 TitanX 自动调度新登记的板卡")
+          h35("div", { id: "titanx-boards" }, rows),
+          h35("p", { className: "log-note" }, "所有勾选的板卡登记到同一实验室。离线板保留槽位，待上线并核对身份后建档。"),
+          h35("label", null, h35("input", { name: "accept_dispatch", type: "checkbox" }), " 允许 TitanX 自动调度新登记的板卡")
         ),
-        h34("div", { className: "tx-submit" }, h34("button", {
+        h35("div", { className: "tx-submit" }, h35("button", {
           type: "submit",
           className: "pri",
           id: "titanx-submit",
@@ -21083,23 +21094,23 @@
       const paused = (station.paused_slots || []).includes(slot2), applied = station.applied_slots?.[slot2] === serial;
       const remote = station.board_states?.[serial] || "";
       const activity = paused ? applied ? "正在暂停" : "已暂停" : applied ? boardStates2[remote] || remote : "等待执行器应用";
-      return h34(
+      return h35(
         "li",
         null,
-        h34(
+        h35(
           "div",
           { className: "tx-identity" },
-          h34("strong", { "data-i18n-ignore": "" }, label2),
-          label2 !== serial && h34("small", { "data-i18n-ignore": "" }, serial)
+          h35("strong", { "data-i18n-ignore": "" }, label2),
+          label2 !== serial && h35("small", { "data-i18n-ignore": "" }, serial)
         ),
-        h34("span", { className: "tx-mapping" }, "槽位 " + slot2 + " · COM " + (station.first_com + Number(slot2) - 1)),
-        h34(
+        h35("span", { className: "tx-mapping" }, "槽位 " + slot2 + " · COM " + (station.first_com + Number(slot2) - 1)),
+        h35(
           "div",
           { className: "tx-states" },
-          h34("span", { "data-state": registered ? "active" : "pending" }, text),
-          station.revision && activity && h34("small", null, activity)
+          h35("span", { "data-state": registered ? "active" : "pending" }, text),
+          station.revision && activity && h35("small", null, activity)
         ),
-        station.revision && h34("button", { type: "button", onClick: () => {
+        station.revision && h35("button", { type: "button", onClick: () => {
           actions3.setParticipation(view, station, slot2, serial, paused);
         } }, paused ? "恢复接入" : "暂停接入")
       );
@@ -21111,7 +21122,7 @@
       const com = Number(view.addCom), slot2 = com - station.first_com + 1;
       const valid = !!selected && !!next && slot2 >= next && validCom(com, 1);
       const hidden = view.loading || !choices.length || !next;
-      return h34(
+      return h35(
         "details",
         {
           id: "titanx-add-panel",
@@ -21124,8 +21135,8 @@
             }
           }
         },
-        h34("summary", null, "添加板卡"),
-        h34(
+        h35("summary", null, "添加板卡"),
+        h35(
           "form",
           { key: view.formId, id: "titanx-add-form", hidden, onSubmit: (event) => {
             event.preventDefault();
@@ -21141,22 +21152,22 @@
               com
             }, "板卡配置已保存。执行器重新连接后自动登记，离线板将在上线后登记。");
           } },
-          h34(
+          h35(
             "div",
             { className: "settings-grid" },
-            h34(
+            h35(
               "label",
               { className: "ft-field" },
               "板卡",
-              h34("select", { id: "titanx-add-serial", required: true, value: view.addSerial, onChange: (event) => {
+              h35("select", { id: "titanx-add-serial", required: true, value: view.addSerial, onChange: (event) => {
                 actions3.updateDraft(view, { addSerial: event.currentTarget.value });
-              } }, h34("option", { value: "" }, "选择要接入的板卡"), choices.map((item) => h34("option", { key: item.serial, value: item.serial }, candidateLabel(item))))
+              } }, h35("option", { value: "" }, "选择要接入的板卡"), choices.map((item) => h35("option", { key: item.serial, value: item.serial }, candidateLabel(item))))
             ),
-            h34(
+            h35(
               "label",
               { className: "ft-field" },
               "项目类型",
-              h34("input", {
+              h35("input", {
                 key: view.addSerial,
                 name: "project",
                 id: "titanx-add-project",
@@ -21166,10 +21177,10 @@
               })
             )
           ),
-          h34(
+          h35(
             "details",
             null,
-            h34("summary", null, "自定义 COM"),
+            h35("summary", null, "自定义 COM"),
             field("服务器 100 的 COM", {
               id: "titanx-add-com",
               type: "number",
@@ -21182,22 +21193,22 @@
               }
             })
           ),
-          h34("p", { id: "titanx-add-preview" }, valid ? "槽位 " + slot2 + " · COM " + com + " · 服务器 100" : ""),
-          h34("p", { className: "log-note" }, "添加时会重新连接工位执行器。请在工位空闲时操作。"),
-          h34("button", { className: "pri", type: "submit", id: "titanx-add-submit", disabled: !valid }, "接入当前实验室")
+          h35("p", { id: "titanx-add-preview" }, valid ? "槽位 " + slot2 + " · COM " + com + " · 服务器 100" : ""),
+          h35("p", { className: "log-note" }, "添加时会重新连接工位执行器。请在工位空闲时操作。"),
+          h35("button", { className: "pri", type: "submit", id: "titanx-add-submit", disabled: !valid }, "接入当前实验室")
         )
       );
     }
     function Maintenance({ view, station }) {
       const connection2 = station.connection || {};
-      return h34(
+      return h35(
         "section",
         { className: "tx-section", id: "titanx-maintenance", hidden: view.tab !== "connection" },
-        h34("h3", null, "连接设置"),
-        h34(
+        h35("h3", null, "连接设置"),
+        h35(
           "form",
           { key: view.formId, id: "titanx-connection", onSubmit: (event) => actions3.changeConnection(view, station, event) },
-          h34(
+          h35(
             "div",
             { className: "settings-grid" },
             field("平台 HTTPS 地址", { name: "api_url", type: "url", required: true, readOnly: !!connection2.api_url, defaultValue: connection2.api_url || "" }),
@@ -21213,18 +21224,18 @@
             field("MQTT 地址", { name: "broker", required: true, defaultValue: connection2.broker || "" }),
             field("默认项目类型", { name: "project", maxLength: 80, required: true, defaultValue: connection2.project || "" })
           ),
-          h34(MqttCredentials, { connection: connection2 }),
-          h34(
+          h35(MqttCredentials, { connection: connection2 }),
+          h35(
             "label",
             null,
-            h34("input", { name: "accept_dispatch", type: "checkbox", defaultChecked: !!connection2.accept_dispatch }),
+            h35("input", { name: "accept_dispatch", type: "checkbox", defaultChecked: !!connection2.accept_dispatch }),
             " 允许 TitanX 自动调度新登记的板卡"
           ),
-          h34(
+          h35(
             "div",
             { className: "board-tests-actions" },
-            h34("button", { type: "submit", className: "pri" }, "保存连接配置"),
-            h34("button", { type: "button", id: "titanx-retry", onClick: () => {
+            h35("button", { type: "submit", className: "pri" }, "保存连接配置"),
+            h35("button", { type: "button", id: "titanx-retry", onClick: () => {
               actions3.apply(view, station, { action: "maintain", operation: "retry" }, "已请求重新连接并核对登记。");
             } }, "重新连接并核对登记")
           )
@@ -21239,20 +21250,20 @@
       function showTab(tab) {
         actions3.updateDraft(view, { tab });
       }
-      return h34(
+      return h35(
         "section",
         { id: "titanx-readback", inert: view.saving },
-        h34(
+        h35(
           "div",
           { className: "is-tabs tx-tabs", role: "group", "aria-label": "TitanX 工位设置" },
-          h34("button", {
+          h35("button", {
             type: "button",
             id: "titanx-boards-tab",
             "aria-pressed": view.tab === "boards",
             "aria-controls": "titanx-board-panel",
             onClick: () => showTab("boards")
           }, "板卡接入"),
-          h34("button", {
+          h35("button", {
             type: "button",
             id: "titanx-connection-tab",
             "aria-pressed": view.tab === "connection",
@@ -21260,68 +21271,68 @@
             onClick: () => showTab("connection")
           }, "连接设置")
         ),
-        h34(
+        h35(
           "div",
           { id: "titanx-board-panel", hidden: view.tab !== "boards" },
-          h34(
+          h35(
             "section",
             { className: "tx-section" },
-            h34(
+            h35(
               "div",
               { className: "tx-heading" },
-              h34("h3", null, "工位概况"),
-              h34("button", { id: "titanx-refresh", type: "button", onClick: () => {
+              h35("h3", null, "工位概况"),
+              h35("button", { id: "titanx-refresh", type: "button", onClick: () => {
                 actions3.refresh(view);
               } }, icon5("refresh"), "刷新状态")
             ),
-            h34(
+            h35(
               "dl",
               { id: "titanx-summary", className: "tx-facts" },
-              h34("div", null, h34("dt", null, "实验室"), h34(
+              h35("div", null, h35("dt", null, "实验室"), h35(
                 "dd",
                 { id: "titanx-lab-name", "data-i18n-ignore": "" },
                 station.lab_name || (station.lab_id ? "实验室 " + station.lab_id : "—")
               )),
-              h34("div", null, h34("dt", null, "节点 ID"), h34("dd", { id: "titanx-node-name", className: "mono", "data-i18n-ignore": "" }, station.node_id)),
-              h34("div", null, h34("dt", null, "本机执行器"), h34(
+              h35("div", null, h35("dt", null, "节点 ID"), h35("dd", { id: "titanx-node-name", className: "mono", "data-i18n-ignore": "" }, station.node_id)),
+              h35("div", null, h35("dt", null, "本机执行器"), h35(
                 "dd",
                 { id: "titanx-worker-state", "data-state": worker },
                 workerStates[worker] || "状态未知"
               )),
-              h34("div", null, h34("dt", null, "TitanX 节点"), h34(
+              h35("div", null, h35("dt", null, "TitanX 节点"), h35(
                 "dd",
                 { id: "titanx-platform-state", "data-state": platform },
                 platformStates[platform] || station.platform_state || "待回查"
               ))
             )
           ),
-          h34(
+          h35(
             "section",
             { className: "tx-section" },
-            h34("div", { className: "tx-heading" }, h34("h3", null, "已配置板卡"), h34("span", { id: "titanx-scope" }, scoped)),
-            h34(
+            h35("div", { className: "tx-heading" }, h35("h3", null, "已配置板卡"), h35("span", { id: "titanx-scope" }, scoped)),
+            h35(
               "ul",
               { id: "titanx-registered", className: "tx-board-list" },
-              visible.map(([slot2, serial]) => h34(Registration2, { key: slot2, view, station, slot: slot2, serial }))
+              visible.map(([slot2, serial]) => h35(Registration2, { key: slot2, view, station, slot: slot2, serial }))
             )
           ),
-          h34(AddBoard, { view, station })
+          h35(AddBoard, { view, station })
         ),
-        h34(Maintenance, { view, station })
+        h35(Maintenance, { view, station })
       );
     }
     function SetupDialog({ view }) {
       const status2 = view.status;
       const component = status2 && "component" in status2 ? status2.component : null;
       const station = status2 && "configured" in status2 ? status2 : null;
-      return h34(
-        Fragment32,
+      return h35(
+        Fragment33,
         null,
-        h34(
+        h35(
           "header",
           { className: "board-tests-head" },
-          h34("h2", { id: "titanx-title" }, icon5("plug-connected"), "TitanX 工位接入"),
-          h34("button", {
+          h35("h2", { id: "titanx-title" }, icon5("plug-connected"), "TitanX 工位接入"),
+          h35("button", {
             type: "button",
             id: "titanx-close",
             className: "icon-button",
@@ -21332,17 +21343,17 @@
             }
           }, icon5("close"))
         ),
-        h34(
+        h35(
           "div",
           { className: "board-tests-body" },
-          station?.configured === false ? h34(InitializeForm, { view, status: station }) : h34("form", { id: "titanx-form", hidden: true }),
-          station?.configured ? h34(Readback, { view, station }) : h34("section", { id: "titanx-readback", hidden: true })
+          station?.configured === false ? h35(InitializeForm, { view, status: station }) : h35("form", { id: "titanx-form", hidden: true }),
+          station?.configured ? h35(Readback, { view, station }) : h35("section", { id: "titanx-readback", hidden: true })
         ),
-        h34(
+        h35(
           "footer",
           { className: "tx-feedback" },
-          h34("p", { role: "status", id: "titanx-message", className: "settings-status", "data-error": String(view.error) }, view.message),
-          h34("button", {
+          h35("p", { role: "status", id: "titanx-message", className: "settings-status", "data-error": String(view.error) }, view.message),
+          h35("button", {
             type: "button",
             id: "titanx-component-install",
             className: "pri",
@@ -21352,7 +21363,7 @@
               if (component) actions3.install(view, component);
             }
           }, "安装 TitanX 组件"),
-          h34("button", {
+          h35("button", {
             type: "button",
             id: "titanx-reload",
             hidden: !view.reload,
@@ -21369,7 +21380,7 @@
   // src/browser-modules/titanx-setup/controller.ts
   function mountTitanXSetup(dialog, browser6) {
     const { fetch: clientFetch } = browser6.DeckLabUI;
-    const { h: h34, render: render26 } = browser6.preact;
+    const { h: h35, render: render26 } = browser6.preact;
     if (dialog.firstChild) dialog.textContent = "";
     let current = null;
     let statusRequest;
@@ -21574,7 +21585,7 @@
       }
     });
     function paint(view) {
-      if (current === view) render26(h34(SetupDialog, { view }), dialog);
+      if (current === view) render26(h35(SetupDialog, { view }), dialog);
     }
     function open(board = null) {
       if (dialog.open) return;
@@ -21741,36 +21752,36 @@
   }
 
   // src/browser-modules/workbench/toolbar.ts
-  var { h: h33, Fragment: Fragment31, render: render25 } = window.preact;
+  var { h: h34, Fragment: Fragment32, render: render25 } = window.preact;
   var byId2 = (id) => document.getElementById(id);
   function icon4(name) {
-    return h33("svg", { class: "icon", "aria-hidden": "true" }, h33("use", { href: "/static/icons.svg#i-" + name }));
+    return h34("svg", { class: "icon", "aria-hidden": "true" }, h34("use", { href: "/static/icons.svg#i-" + name }));
   }
   function Launchers({ actions: actions3, settingsOpening, settings }) {
-    return h33(
-      Fragment31,
+    return h34(
+      Fragment32,
       null,
-      h33(
+      h34(
         "button",
         { id: "b-image-store", type: "button", "aria-haspopup": "dialog", onClick: actions3.openImages },
         icon4("building-store"),
         "镜像商店"
       ),
-      h33("button", {
+      h34("button", {
         type: "button",
         class: "menu-trigger",
         popovertarget: "platform-menu",
         "aria-controls": "platform-menu",
         "aria-expanded": "false"
       }, icon4("share"), "全站分享"),
-      h33("button", {
+      h34("button", {
         id: "b-shortcuts",
         type: "button",
         "aria-haspopup": "dialog",
         "aria-controls": "device-shortcuts",
         onClick: actions3.openShortcuts
       }, icon4("keyboard"), "快捷键"),
-      h33(
+      h34(
         "button",
         {
           id: "b-settings",
@@ -21786,7 +21797,7 @@
   }
   function Language({ locale }) {
     const label2 = "Language / 语言";
-    return h33(
+    return h34(
       "select",
       {
         id: "language-select",
@@ -21797,8 +21808,8 @@
         value: locale,
         onChange: (event) => window.DeckLabI18n.setLocale(event.currentTarget.value)
       },
-      h33("option", { value: "zh-CN" }, "中文"),
-      h33("option", { value: "en" }, "English")
+      h34("option", { value: "zh-CN" }, "中文"),
+      h34("option", { value: "en" }, "English")
     );
   }
   function slot(id, findLegacy) {
@@ -21824,7 +21835,7 @@
     const language = slot("workbench-language", () => [byId2("language-select")]);
     let settingsOpening = false;
     const paintActions = () => {
-      if (launchers2) render25(h33(Launchers, { actions: actions3, settingsOpening, settings: openSettings2 }), launchers2);
+      if (launchers2) render25(h34(Launchers, { actions: actions3, settingsOpening, settings: openSettings2 }), launchers2);
     };
     async function openSettings2() {
       if (settingsOpening) return;
@@ -21838,7 +21849,7 @@
       }
     }
     const paintLanguage = () => {
-      if (language && window.DeckLabI18n) render25(h33(Language, { locale: window.DeckLabI18n.locale }), language);
+      if (language && window.DeckLabI18n) render25(h34(Language, { locale: window.DeckLabI18n.locale }), language);
     };
     window.addEventListener("decklab-language-change", paintLanguage);
     paintActions();

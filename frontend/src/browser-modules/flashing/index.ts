@@ -1,14 +1,41 @@
 import {taskServices} from '../tasks/browser';
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {imageWorkspaces} from '../image-workspaces';
-import {flashEvidence} from './evidence';
+import {mountFlashTaskRecord} from './evidence/task-record';
+import {mountCatalogue, mountInspectedCatalogue} from './evidence/catalogue';
+import {createControlledDownload, createDownloadPreparation} from './evidence/controlled-download';
+import {createDeviceLaunch} from './evidence/device-launch';
+import {mountEEPROM} from './evidence/eeprom';
+import {mountFastbootSequence} from './evidence/fastboot-sequence';
+import {mountFirmwareInputs} from './evidence/firmware-inputs';
+import {mountImageDelete} from './evidence/image-delete';
+import {mountImageInputs} from './evidence/image-inputs';
+import {createImagePreparation, mountImagePreparation} from './evidence/image-preparation';
+import {createImageSelection} from './evidence/image-selection';
+import {createImageTransfer} from './evidence/image-transfer';
+import {createPackageSource} from './evidence/package-source';
+import {planPreview} from './evidence/plan-preview';
+import {createPreviewSubmission, needsDevicePreparation} from './evidence/preview-submission';
+import {mountProgress} from './evidence/progress';
+import {createStorageInventory} from './evidence/storage-inventory';
+import {mountReadout, mountSelectors, mountPartitionWorkspace} from './evidence/storage-view';
+import {mountStreamSource} from './evidence/stream-source';
+import {createTargetEntry, createConnectedTarget} from './evidence/target-entry';
+import {mountTargets, mountStorageControls, createTargetDiscovery} from './evidence/targets';
+import {createTaskObservation} from './evidence/task-observation';
+import {createTaskPresentation, failedBeforeWriting} from './evidence/task-presentation';
+import {createTaskRestore, createRecoveryNavigation} from './evidence/task-restore';
+import {createWorkspaceControls} from './evidence/workspace-controls';
+import {createWorkspaceLifecycle} from './evidence/workspace-lifecycle';
+import {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices} from './evidence/workspace';
+import {createWriteConfirmation} from './evidence/write-confirmation';
+import {mountReview} from './evidence/write-review';
 import type {FlashImageArtifact, FlashImageVerification} from './evidence/image-inputs';
 import {scope, query, taskQuery} from './target-scope';
 
 const {createClient, errorMessage: taskErrorMessage, phaseLabel} = taskServices;
 
-type Evidence = typeof flashEvidence;
-type Option<K extends keyof Evidence> = Evidence[K] extends (options: infer Options) => unknown ? Options : never;
+type OptionsOf<Factory> = Factory extends (options: infer Options) => unknown ? Options : never;
 type ImageStore = ReturnType<typeof imageStoreModule.create>;
 type ImageWorkspaces = ReturnType<typeof imageWorkspaces.create>;
 type Flow = FlashWorkspaceProgress['flow'];
@@ -18,9 +45,9 @@ type Artifact = FlashImageArtifact;
 type Plan = FlashPlanReceipt;
 type Task = FlashTaskReceipt;
 type Inspection = FlashInspectionReceipt;
-type Wiring = Parameters<Option<'createTargetDiscovery'>['setWiring']>[0];
-type Candidate = Parameters<Option<'createPackageSource'>['show']>[2][number];
-type PreviewProgress = NonNullable<ReturnType<Option<'createWorkspaceControls'>['view']>['previewProgress']>;
+type Wiring = Parameters<OptionsOf<typeof createTargetDiscovery>['setWiring']>[0];
+type Candidate = Parameters<OptionsOf<typeof createPackageSource>['show']>[2][number];
+type PreviewProgress = NonNullable<ReturnType<OptionsOf<typeof createWorkspaceControls>['view']>['previewProgress']>;
 type StorePicker = Parameters<ImageStore['open']>[1];
 type FormField = 'fl-firmware-local' | 'fl-files';
 type Button = 'fl-download' | 'fl-plan' | 'fl-store' | 'fl-stream-use-builtin' | 'fl-stream-use-normal'
@@ -46,16 +73,15 @@ function create(options: FlashingOptions) {
   function $(id: Dialog): HTMLDialogElement;
   function $(id: string): HTMLElement;
   function $(id: string): HTMLElement { return options.byId(id); }
-  const evidenceModules = flashEvidence;
-  const setWorkspaceTitle = evidenceModules.mountWorkspaceFrame($, () => {
+  const setWorkspaceTitle = mountWorkspaceFrame($, () => {
     closeDownloadConfirmation();
     $('flash-dialog').close();
   });
   const client = createClient(options.fetch);
   const resultClient = {request:client.request, watch:client.watchResult};
-  var progressView = evidenceModules.mountProgress($, format, function () { return imageTransfer.cancelUpload(); });
-  var notices = evidenceModules.mountFlashNotices($), status = notices.status;
-  var imageTransfer = evidenceModules.createImageTransfer({
+  var progressView = mountProgress($, format, function () { return imageTransfer.cancelUpload(); });
+  var notices = mountFlashNotices($), status = notices.status;
+  var imageTransfer = createImageTransfer({
     request:client.request, current:same, scope:scope,
     view:function () {
       return {board:board, sequence:sequence, flow:flow, busy:busy, task:task,
@@ -76,14 +102,13 @@ function create(options: FlashingOptions) {
     afterUpload:function (companion, fileCount) { return imageSelection.afterUpload(companion, fileCount); },
     refreshUploadSelection:function () { imageInputs.setArtifacts(artifacts, imageInputs.artifactId); }
   });
-  var review = evidenceModules.mountReview($('fl-preview'), format);
-  var planPreview = evidenceModules.planPreview;
-  var catalogueView = evidenceModules.mountCatalogue($('fl-image-information'), $('fl-image-information-details'), {
+  var review = mountReview($('fl-preview'), format);
+  var catalogueView = mountCatalogue($('fl-image-information'), $('fl-image-information-details'), {
     format:format, review:review, client:resultClient, requestId:id, begin:beginTableRevision, apply:useTableRevision, status:status,
     artifact:function (id) { return artifacts.find(function (item) { return item.id === id; }); }
   });
-  var showInspectedCatalogue = evidenceModules.mountInspectedCatalogue($('fl-package-contents'));
-  var packageSource = evidenceModules.createPackageSource({
+  var showInspectedCatalogue = mountInspectedCatalogue($('fl-package-contents'));
+  var packageSource = createPackageSource({
     request:client.request, scope:scope, current:same, paint:updateControls, status:status, progress:setProgress, translate:translate,
     view:function () {
       return {board:board, page:pageBoard, sequence:sequence, epoch:downloadEpoch, workspace:workspaceSession, flow:flow,
@@ -109,7 +134,7 @@ function create(options: FlashingOptions) {
     openNormal:function (origin) { return open(origin, null, false, 'normal'); },
     download:function (url, sha) { imageInputs.restoreDownload(url, sha); return imageTransfer.downloadImage(true); }
   });
-  var imagePreparation = evidenceModules.createImagePreparation({
+  var imagePreparation = createImagePreparation({
     request:client.request, watch:client.watchResult, requestId:id,
     canPrepare:function (hasReceipt) { return flow === 'normal' && (!capabilities || capabilities.image_preparation_supported || hasReceipt); },
     selected:preparationSelected, open:function () { return $('flash-dialog').open; },
@@ -121,7 +146,7 @@ function create(options: FlashingOptions) {
     paint:updateControls, status:status,
     completed:function (artifact) { if (workspaceSelection() && packageFile(artifact)) inspectSource(); }
   });
-  var preparationView = evidenceModules.mountImagePreparation({
+  var preparationView = mountImagePreparation({
     byId:$, format:format, timing:progressView.preparationStages, cancel:imagePreparation.cancel,
     recover:imagePreparation.recover,
     retry:function (artifactId) {
@@ -130,14 +155,14 @@ function create(options: FlashingOptions) {
     },
     copy:function (error) { status(options.copyText(error, true) ? '错误详情已复制' : '复制失败，请手动选中错误详情。'); }
   });
-  var selectors = evidenceModules.mountSelectors($, format, function () {
+  var selectors = mountSelectors($, format, function () {
     invalidatePlan();
     if (workspaceSelection()) inspectSource();
   }, function () {
     renderSystemInventory();
     updateControls();
   });
-  var readout = evidenceModules.mountReadout({
+  var readout = mountReadout({
     byId:$, format:format, workspaceSelection:workspaceSelection, norOnly:currentNOROnly,
     fastDisk:selectors.fastDisk,
     showBoot:function (refresh) { eeprom.showBoot(refresh); }, showDestinations:selectors.showDestinations,
@@ -147,10 +172,10 @@ function create(options: FlashingOptions) {
     }
   });
   var {renderBackups, renderCurrentNOR, renderSystemInventory, renderStorages} = readout;
-  var targetView = evidenceModules.mountTargets({
+  var targetView = mountTargets({
     byId:$, select:chooseTarget, discover:discover, bind:function () { if (pageBoard) options.bindControl(pageBoard); }
   });
-  var downloadTargets = evidenceModules.createTargetDiscovery({
+  var downloadTargets = createTargetDiscovery({
     request:client.request, scope:scope, current:same, canRefresh:canWatchUSB,
     view:function () { return {board:board, page:pageBoard, sequence:sequence, epoch:downloadEpoch}; },
     canDiscover:function () {
@@ -164,7 +189,7 @@ function create(options: FlashingOptions) {
     setBusy:function (value) { busy = value; },
     select:selectTarget, draw:renderTarget, controls:updateControls, status:status
   });
-  var downloadControl = evidenceModules.createControlledDownload({
+  var downloadControl = createControlledDownload({
     request:client.request, watch:client.watchResult, query:query,
     clientId:function () { return options.clientId || window.DeckLabUI?.clientId || ''; },
     view:function () { return {pageBoard:pageBoard, board:board, epoch:downloadEpoch,
@@ -174,7 +199,7 @@ function create(options: FlashingOptions) {
     status:status, paint:updateControls, remember:downloadTargets.remember,
     select:function (target, capabilities) { return selectTarget(target, true, {target:target, capabilities:capabilities}); }
   });
-  var downloadPreparation = evidenceModules.createDownloadPreparation({
+  var downloadPreparation = createDownloadPreparation({
     control:downloadControl, targets:downloadTargets, discover:async function () { return !!await discover(); }, hasTarget:hasDownloadTarget,
     select:selectTarget, start:client.start, confirm:showDownloadDialog, confirming:function () { return downloadReview.isOpen(); },
     view:function () { return {page:pageBoard, board:board, sequence:sequence, epoch:downloadEpoch, flow:flow, task:task,
@@ -183,7 +208,7 @@ function create(options: FlashingOptions) {
     canRead:function () { return storage.canRead(); }, readStorage:function (inventoryOnly) { return storage.read(inventoryOnly); },
     requestId:id, preparing:function (value) { preparingBoard = value; }, paint:updateControls, status:status, translate:translate
   });
-  var flashTasks = evidenceModules.createTaskRestore({
+  var flashTasks = createTaskRestore({
     request:client.request, query:query, taskQuery:taskQuery, scope:scope, current:same,
     flow:function () { return flow; }, validURL:function (url) { return fastSource.validURL(url); },
     translate:translate, observe:observe, resumePreview:resumePreview,
@@ -197,7 +222,7 @@ function create(options: FlashingOptions) {
     expectedSerial:function () { return pageBoard?.serial; }
   });
   var {loadHistory, operationReference, preparedStream, retainedTask, streamPreparation} = flashTasks;
-  var targetEntry = evidenceModules.createTargetEntry({
+  var targetEntry = createTargetEntry({
     request:client.request, scope:scope, current:same, loadHistory:loadHistory,
     view:function () { return {page:pageBoard, flow:flow, task:task, busy:busy, preparing:preparingBoard,
       uncertain:submissionUnknown, transferring:imageTransfer.active, open:$('flash-dialog').open}; },
@@ -230,7 +255,7 @@ function create(options: FlashingOptions) {
     },
     status:status, translate:translate
   });
-  var storage = evidenceModules.createStorageInventory({
+  var storage = createStorageInventory({
     view:function () { return {board:board, pageBoard:pageBoard, sequence:sequence, flow:flow, task:task,
       capabilities:capabilities, busy:busy, transferring:imageTransfer.active, submissionUnknown:submissionUnknown}; },
     scope:scope, current:same, request:client.request, operationReference:operationReference, observe:observe,
@@ -249,19 +274,19 @@ function create(options: FlashingOptions) {
     },
     fastDisk:selectors.fastDisk, streamDiskSupported:streamDiskSupported, showFastDisks:selectors.showFastDisks
   });
-  var showStorageControls = evidenceModules.mountStorageControls($, {
+  var showStorageControls = mountStorageControls($, {
     prepare:storage.prepareNormal, readNormal:storage.read, readFast:storage.prepareFast,
     toggleSlots:storage.toggleSlots, lockFastDisk:selectors.lockFastDisk
   });
-  var imageInputs = evidenceModules.mountImageInputs({
+  var imageInputs = mountImageInputs({
     byId:$, upload:imageTransfer.upload, directory:function () { openWorkspace(true); }, download:imageTransfer.downloadImage,
     store:function (local) { chooseSource(local ? {source:'local'} : undefined); },
     cancelDownload:imageTransfer.cancelDownload, clear:clearSource, writeOption:changeWriteOption, writeMode:changeMode,
     format:format, select:selectArtifact, openWorkspace:function () { openWorkspace(false); }
   });
-  var imageDelete = evidenceModules.mountImageDelete({byId:$, format:format,
+  var imageDelete = mountImageDelete({byId:$, format:format,
     begin:function (artifact) { return imageSelection.beginDelete(artifact); }, status:status});
-  var firmwareInputs = evidenceModules.mountFirmwareInputs({
+  var firmwareInputs = mountFirmwareInputs({
     byId:$, scope:firmwarePickScope, store:options.openImageStore, upload:imageTransfer.upload, accept:setFirmware, select:setFirmware,
     selectTable:function () { imageSelection.selectFirmwareTable(); },
     firmwareOnly:selectFirmwareOnly, cancel:imagePreparation.cancel,
@@ -270,7 +295,7 @@ function create(options: FlashingOptions) {
     ecChanged:function () { invalidatePlan(); if (workspaceSelection()) inspectSource(); },
     error:function (message) { status(message, true); }
   });
-  var fastSource = evidenceModules.mountStreamSource({
+  var fastSource = mountStreamSource({
     byId:$, extended:extendedStream, openStore:options.openImageStore, change:updateControls,
     pickScope:function () {
       if (!board || flow !== 'fast') return;
@@ -280,7 +305,7 @@ function create(options: FlashingOptions) {
         current:function () { return draft === board?.fastDraft && pick === draft.pick && epoch === downloadEpoch && flow === 'fast'; }};
     }
   });
-  var eeprom = evidenceModules.mountEEPROM({
+  var eeprom = mountEEPROM({
     byId:$, client:resultClient, requestId:id, scope:scope, current:same, port:targetView.portLabel, observe:observe, status:status,
     context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy,
       identitySupported:(capabilities || board)?.eeprom_identity_supported === true,
@@ -311,7 +336,7 @@ function create(options: FlashingOptions) {
       }
     }
   });
-  var sequences = evidenceModules.mountFastbootSequence({
+  var sequences = mountFastbootSequence({
     host:$('fl-fastboot-sequence') as HTMLDetailsElement, request:client.request, current:same, observe:observe,
     scope:scope, port:targetView.portLabel, requestId:id, clientId:options.clientId,
     upload:imageTransfer.uploadPayload, cancelUpload:imageTransfer.cancelUpload,
@@ -320,7 +345,7 @@ function create(options: FlashingOptions) {
         supported:(capabilities?.custom_fastboot_sequence ?? board?.custom_fastboot_sequence) === true};
     },
   });
-  var writeConfirmation = evidenceModules.createWriteConfirmation({
+  var writeConfirmation = createWriteConfirmation({
     request:client.request, scope:scope, current:same, operationReference:operationReference, requestId:id,
     status:status, observe:observe, inspectSource:inspectSource,
     view:function () {
@@ -361,7 +386,7 @@ function create(options: FlashingOptions) {
     confirmSelection:function (current) { confirmedTaskId = current.id; },
     expireCatalogue:function () { packageSource.expire(); selectionPlan = null; }
   });
-  var deviceLaunch = evidenceModules.createDeviceLaunch({
+  var deviceLaunch = createDeviceLaunch({
     request:client.request, scope:scope, query:query, current:same, requestId:id, clientId:options.clientId || '',
     observe:observe, operationReference:operationReference, preparedStream:preparedStream,
     prepareDevice:prepareDevice, invalidatePlan:invalidatePlan, status:status, translate:translate, ramImageStatus:ramImageStatus,
@@ -385,7 +410,7 @@ function create(options: FlashingOptions) {
     },
     chooseLayout:showDownloadDialog
   });
-  var taskPresentation = evidenceModules.createTaskPresentation({
+  var taskPresentation = createTaskPresentation({
     byId:$, writeOptions:imageInputs, status:status, notice:notices.task, format:format, translate:translate, paint:updateControls,
     view:function () {
       return {board:board, task:task, flow:flow, hasCapabilities:!!capabilities, extendedStream:extendedStream(),
@@ -413,7 +438,7 @@ function create(options: FlashingOptions) {
     progress:progressView, showTask:function (current, layout, blocked) { return evidence.showTask(current, layout, blocked); },
     restorePreparation:fastSource.restorePreparation, restoreFastDisk:selectors.restoreFastDisk
   });
-  var taskObservation = evidenceModules.createTaskObservation({
+  var taskObservation = createTaskObservation({
     view:function () { return {board:board, task:task, preview:previewTask, sequence:sequence, busy:busy,
       flow:flow, open:$('flash-dialog').open, hasCapabilities:!!capabilities, requestId:requestId}; },
     current:same, query:query, scope:scope, request:client.request, operationReference:operationReference,
@@ -433,14 +458,14 @@ function create(options: FlashingOptions) {
       error:function (message) { evidence.error(message); }, rememberStream:progressView.rememberStream
     }
   });
-  var flashWorkspace = evidenceModules.mountWorkspace($, {
+  var flashWorkspace = mountWorkspace($, {
     edit:editPlan, new:newFlash, 'fast-start':deviceLaunch.startFast, 'ram-boot':deviceLaunch.startRam, plan:makePlan, reenter:showReenter,
     'stream-use-builtin':deviceLaunch.useBuiltinLayout, 'stream-use-normal':useNormalFlash, recover:recover,
     'skip-verify':taskObservation.skipVerification, cancel:taskObservation.cancel, select:writeConfirmation.submitSelection, start:writeConfirmation.start
   }, {progress:progressView.showStage, confirmation:imageInputs.showConfirmation});
-  var showRecovery = evidenceModules.mountRecovery($('fl-recovery-field'), taskObservation.release);
-  var downloadReview = evidenceModules.mountDownloadReview($('fl-reenter-dialog'));
-  var partitions = evidenceModules.mountPartitionWorkspace({
+  var showRecovery = mountRecovery($('fl-recovery-field'), taskObservation.release);
+  var downloadReview = mountDownloadReview($('fl-reenter-dialog'));
+  var partitions = mountPartitionWorkspace({
     byId:$, format:format,
     view:function () {
       return {board:board, sequence:sequence, task:task, confirmedTaskId:confirmedTaskId, mode:imageInputs.mode(),
@@ -453,11 +478,11 @@ function create(options: FlashingOptions) {
     openImageStore:options.openImageStore, select:addSource, status:status
   });
   var partitionView = partitions.editor;
-  var evidence = evidenceModules.mount({
+  var evidence = mountFlashTaskRecord({
     byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
     hasLayout:hasBuiltinLayoutOffer, taskError:taskError, resumeLayout:resumeHistoryLayout
   });
-  var workspaceControls = evidenceModules.createWorkspaceControls({
+  var workspaceControls = createWorkspaceControls({
     view:function () {
       return {board:board, pageBoard:pageBoard, capabilities:capabilities, flow:flow, sequence:sequence, artifacts:artifacts,
         task:task, previewTask:previewTask, plan:plan, selectionPlan:selectionPlan, busy:busy, preparingBoard:preparingBoard,
@@ -507,7 +532,7 @@ function create(options: FlashingOptions) {
   var renderedBackup = '';
   var previewTask: Task | null = null, previewRequestId = '';
   var previewProgress: PreviewProgress | null = null, preparingReviewTaskId = '', confirmedTaskId = '';
-  var imageSelection = evidenceModules.createImageSelection({
+  var imageSelection = createImageSelection({
     view:function () {
       return {board:board, sequence:sequence, flow:flow, task:task, open:$('flash-dialog').open,
         selecting:!!workspaceSelection(), reading:storage.isStorageRead(task),
@@ -530,7 +555,7 @@ function create(options: FlashingOptions) {
     busy:function (value) { busy = value; }, paint:updateControls, translate:translate, status:status
   });
   var writeOptions = imageInputs.loadWriteDefaults(imageSelection.saved?.write_options);
-  var connectedTarget = evidenceModules.createConnectedTarget({
+  var connectedTarget = createConnectedTarget({
     byId:$, view:function () {
       return {board:board, page:pageBoard, capabilities:capabilities, flow:flow, sequence:sequence, task:task,
         busy:busy, preparing:preparingBoard, uncertain:submissionUnknown, transferring:imageTransfer.active,
@@ -548,7 +573,7 @@ function create(options: FlashingOptions) {
     clearPackage:packageSource.clear, clearAttachmentEvidence:clearAttachmentEvidence,
     restoreFastDisks:storage.restoreFastDisks, paint:updateControls, status:status
   });
-  var workspaceLifecycle = evidenceModules.createWorkspaceLifecycle({
+  var workspaceLifecycle = createWorkspaceLifecycle({
     byId:$, translate:translate, pageHidden:function () { return !!document.hidden; },
     view:function () {
       return {board:board, page:pageBoard, flow:flow, task:task, sequence:sequence, workspace:workspaceSession,
@@ -691,11 +716,9 @@ function create(options: FlashingOptions) {
   function prepareOnly(value: Plan | null) {
     return planPreview.prepareOnly(value, imageInputs.mode());
   }
-  function needsDevicePreparation(...args: Parameters<Evidence['needsDevicePreparation']>) { return evidenceModules.needsDevicePreparation(...args); }
   function fullConfirmation() { return workspaceControls.fullConfirmation(task); }
   function systemPlan(value: Plan | null) { return workspaceControls.systemPlan(value); }
   function selectionExpired(current: Task | null) { return workspaceControls.selectionExpired(current); }
-  function failedBeforeWriting(current: Task | null) { return evidenceModules.failedBeforeWriting(current); }
   function preparationPending() { return workspaceControls.preparationPending(capabilities); }
   function taskWriteOptions(current: Task): {verify?: FlashImageVerification; reset_after?: boolean} {
     var details = current.flash || {};
@@ -751,7 +774,7 @@ function create(options: FlashingOptions) {
     review.show(value, {observed:task && task.flash || {}, inventory:board?.diskInventory, capabilities:capabilities ?? undefined,
       nor:norContext(), prepareOnly:!!prepareOnly(value), beforeComparison:partitions.beforeComparison});
   }
-  var previewSubmission = evidenceModules.createPreviewSubmission({
+  var previewSubmission = createPreviewSubmission({
     view:function () {
       return {board:board, page:pageBoard, capabilities:capabilities, sequence:sequence, flow:flow,
         allowed:$('flash-dialog').open && !$('fl-plan').disabled && !$('fl-plan').hidden,
@@ -795,7 +818,7 @@ function create(options: FlashingOptions) {
     progressView.resetTask();
     evidence.reset();
   }
-  function appendEvent(event: Parameters<NonNullable<Option<'createTaskObservation'>['trace']['append']>>[0]) {
+  function appendEvent(event: Parameters<NonNullable<OptionsOf<typeof createTaskObservation>['trace']['append']>>[0]) {
     if (event.event === 'firmware-skipped' && event.partition) fastFirmwareTables.add(event.partition);
     const measured = event.usb_link_speed;
     const speed = event.event === 'usb-link' && typeof measured === 'number' && Number.isInteger(measured) && targetView.speedLabel(measured);
@@ -813,7 +836,7 @@ function create(options: FlashingOptions) {
   function showPreparedStream(...args: Parameters<typeof taskPresentation.showPreparedStream>) { taskPresentation.showPreparedStream(...args); }
   function observe(...args: Parameters<typeof taskObservation.observe>) { taskObservation.observe(...args); }
   function adoptNormalInventory(...[target, generation, refreshedCapabilities, current, inventory]:
-    Parameters<Option<'createStorageInventory'>['adoptNormal']>) {
+    Parameters<OptionsOf<typeof createStorageInventory>['adoptNormal']>) {
     if (!board) return;
     Object.assign(board, target, {target_generation:generation, observingTask:false,
       diskInventory:inventory, priorityInventory:inventory.boot_priority_editable ? current : null});
@@ -829,7 +852,7 @@ function create(options: FlashingOptions) {
     packageSource.clear();
     return requestId;
   }
-  var recoveryNavigation = evidenceModules.createRecoveryNavigation({
+  var recoveryNavigation = createRecoveryNavigation({
     view:function () {
       return {board:board, sequence:sequence, busy:busy, flow:flow, requestId:requestId, previewRequestId:previewRequestId};
     },

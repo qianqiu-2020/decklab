@@ -2,7 +2,7 @@ import type {FlashImageArtifact} from './image-inputs';
 import type {FlashWorkspaceFlow} from './workspace';
 
 /* Edit station presets and hand execution over to the existing task observer. */
-export const deckLabFastbootSequence = (function (browser: Window) {
+export const {mountFastbootSequence} = (function (browser: Window) {
   'use strict';
   const {h, render, Fragment} = browser.preact;
   const endpoint = '/api/flash-target';

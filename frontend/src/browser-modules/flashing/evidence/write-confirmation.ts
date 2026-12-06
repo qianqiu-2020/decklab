@@ -1,5 +1,5 @@
 /* Carry the reviewed write scope and original request through normal-flash confirmation. */
-export const deckLabFlashWriteConfirmation = (function (browser: Window) {
+export const {createWriteConfirmation} = (function (browser: Window) {
   'use strict';
 
   interface Target {

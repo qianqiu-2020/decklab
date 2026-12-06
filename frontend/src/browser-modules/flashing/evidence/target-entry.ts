@@ -1,7 +1,7 @@
 import type {FlashImageMode} from './image-inputs';
 
 /* Select a particular USB attachment, or restore the original task before probing it. */
-export const deckLabFlashTargetEntry = (function (browser: Window) {
+export const {createTargetEntry, createConnectedTarget} = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'ram' | 'fast';

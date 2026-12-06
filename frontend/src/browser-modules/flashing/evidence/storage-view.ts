@@ -3,7 +3,7 @@ import type {FlashImageArtifact, FlashImageStoreOpen} from './image-inputs';
 import {DeckLabFlashStorageLayout} from './storage-layout';
 
 /* Present observed storage and collect disk and partition selections. */
-export const deckLabFlashStorageView = (function (global: Window) {
+export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace} = (function (global: Window) {
   'use strict';
 
   const {h, render, Fragment} = global.preact;

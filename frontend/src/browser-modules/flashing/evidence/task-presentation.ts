@@ -1,8 +1,8 @@
-import {deckLabFlashImageInputs} from './image-inputs';
-import {deckLabFlashProgress} from './progress';
+import type {mountImageInputs} from './image-inputs';
+import type {mountProgress} from './progress';
 
 /* Project the admitted flash task into existing progress, review and result views. */
-export const deckLabFlashTaskPresentation = (function (browser: Window) {
+export const {createTaskPresentation, failedBeforeWriting} = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
@@ -26,7 +26,7 @@ export const deckLabFlashTaskPresentation = (function (browser: Window) {
     inspectIfNeeded(): void;
   }
   interface Options {
-    writeOptions: Pick<ReturnType<typeof deckLabFlashImageInputs.mountImageInputs>, 'verify' | 'resetAfter' | 'applyWrite'>;
+    writeOptions: Pick<ReturnType<typeof mountImageInputs>, 'verify' | 'resetAfter' | 'applyWrite'>;
     byId(id: string): HTMLElement;
     view(): View;
     status(message: string, error?: boolean): void;
@@ -53,7 +53,7 @@ export const deckLabFlashTaskPresentation = (function (browser: Window) {
       clear(): void;
       accept(plan: Plan): void;
     };
-    progress: Pick<ReturnType<typeof deckLabFlashProgress.mountProgress>, 'setPhase' | 'showExecution' | 'rememberStream' | 'showStream'>;
+    progress: Pick<ReturnType<typeof mountProgress>, 'setPhase' | 'showExecution' | 'rememberStream' | 'showStream'>;
     showTask(task: Task, waitingLayout: boolean, blocked: boolean): boolean;
     restorePreparation(prepared: FlashStreamPreparationReceipt): void;
     restoreFastDisk(value: string): void;

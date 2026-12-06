@@ -1,5 +1,5 @@
 /* Flash task records and protocol history for all three flashing workflows. */
-export const deckLabFlashTaskRecord = (function (global: Window) {
+export const {mountFlashTaskRecord} = (function (global: Window) {
   'use strict';
 
   const {h, render, Fragment} = global.preact;
@@ -389,7 +389,7 @@ export const deckLabFlashTaskRecord = (function (global: Window) {
     });
   }
 
-  function mount(options: EvidenceOptions) {
+  function mountFlashTaskRecord(options: EvidenceOptions) {
     const results = options.byId('fl-results');
     const record = options.byId('fl-task-details');
     const report: TaskReport = {label:'', fields:[]};
@@ -494,5 +494,5 @@ export const deckLabFlashTaskRecord = (function (global: Window) {
     };
   }
 
-  return {mount};
+  return {mountFlashTaskRecord};
 })(window);

@@ -23,7 +23,7 @@ export interface FlashCataloguePreparation {
 }
 interface FlashCatalogueRevisionResult {artifact?: FlashImageArtifact; preparation_task?: FlashImagePreparationJob}
 
-export const deckLabFlashCatalogue = (function (browser: Window) {
+export const {mountCatalogue, mountInspectedCatalogue} = (function (browser: Window) {
   'use strict';
 
   const {h, render, Fragment} = browser.preact;

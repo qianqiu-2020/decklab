@@ -5,7 +5,7 @@ import type {FlashImagePreparationJob} from './image-preparation';
 import type {FlashWorkspaceFlow, FlashWorkspaceTaskView} from './workspace';
 
 /* Keep the primary image, partition overrides and optional firmware bound to one draft. */
-export const deckLabFlashImageSelection = (function (browser: Window) {
+export const {createImageSelection} = (function (browser: Window) {
   'use strict';
 
   type Mode = FlashImageMode;

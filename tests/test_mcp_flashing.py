@@ -166,9 +166,10 @@ class MCPFlashTests(unittest.TestCase):
                     names = {tool.name for tool in tools}
                     self.assertTrue({'list_flash_targets', 'probe_flash_target', 'read_device_storage',
                         'preview_flash', 'start_flash', 'stream_flash', 'preview_flash_selection', 'confirm_flash_selection',
-                        'set_boot_priority', 'get_flash_events', 'create_flash_artifact', 'append_artifact',
+                        'get_flash_events', 'create_flash_artifact', 'append_artifact',
                         'seal_artifact', 'get_artifact', 'delete_artifact', 'list_images',
                         'list_downloaded_images', 'download_image'}.issubset(names))
+                    self.assertNotIn('set_boot_priority', names)
 
                     async def call(tool_name, **arguments):
                         result = await client.call_tool(tool_name, arguments)

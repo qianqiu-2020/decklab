@@ -30,7 +30,7 @@ export const requireFlashImageArtifact = (item: {id?: string; name?: string}): F
 export type FlashImageVerification = 'none' | 'if-supported' | 'required';
 interface FlashImageWriteDefaults {verify: FlashImageVerification; reset_after: boolean}
 
-export const deckLabFlashImageInputs = (function (browser: Window) {
+export const {mountImageInputs} = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;

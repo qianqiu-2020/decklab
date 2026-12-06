@@ -1,7 +1,7 @@
 /* Read-only projections of a flash task, its archive stream and its preparation stages. */
 export interface FlashTransferView {visible: boolean; canCancel: boolean; cancelling: boolean}
 
-export const deckLabFlashProgress = (function (browser: Window) {
+export const {mountProgress} = (function (browser: Window) {
   'use strict';
 
   const {h, render, Fragment} = browser.preact;

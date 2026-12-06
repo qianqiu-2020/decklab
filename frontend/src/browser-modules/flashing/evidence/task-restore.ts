@@ -1,5 +1,5 @@
 /* Restore observation and confirmation from the original flash task receipts. */
-export const deckLabFlashTaskRestore = (function (browser: Window) {
+export const {createTaskRestore, createRecoveryNavigation} = (function (browser: Window) {
   'use strict';
 
   type Target = FlashBoard;

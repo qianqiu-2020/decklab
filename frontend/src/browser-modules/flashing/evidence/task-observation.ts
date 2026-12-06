@@ -4,7 +4,7 @@ import type {FlashRecoveryBinding} from './workspace';
 const {confirmAttempt} = taskServices;
 
 /* Track the admitted task, its USB scope and the receipts for explicit recovery actions. */
-export const deckLabFlashTaskObservation = (function (browser: Window) {
+export const {createTaskObservation} = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';

@@ -1,5 +1,5 @@
 /* Start URL flashing or RAM boot from the reviewed device and recover the original request. */
-export const deckLabFlashDeviceLaunch = (function (browser: Window) {
+export const {createDeviceLaunch} = (function (browser: Window) {
   'use strict';
 
   type Mode = 'fast' | 'ram';

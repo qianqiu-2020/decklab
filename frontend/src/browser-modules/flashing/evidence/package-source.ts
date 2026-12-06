@@ -2,7 +2,7 @@ import {requireFlashImageArtifact} from './image-inputs';
 import type {FlashImageArtifact, FlashImageStoreOpen} from './image-inputs';
 
 /* Read package contents for the current task and USB attachment before reviewing a write plan. */
-export const deckLabFlashPackageSource = (function (browser: Window) {
+export const {createPackageSource} = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';

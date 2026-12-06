@@ -1,7 +1,7 @@
 import {DeckLabFlashStorageLayout} from './storage-layout';
 
 /* Review the proposed writes and erase ranges against observed media. */
-export const deckLabFlashWriteReview = (function (global: Window) {
+export const {mountReview} = (function (global: Window) {
   'use strict';
 
   const {h, render, Fragment} = global.preact;

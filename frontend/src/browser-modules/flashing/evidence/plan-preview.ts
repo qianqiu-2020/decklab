@@ -1,5 +1,5 @@
 /* Validate the write scope and bind prepared previews to the verified USB loader. */
-export const deckLabFlashPlanPreview = (function (browser: Window) {
+export const {planPreview} = (function (browser: Window) {
   type Draft = FlashDraftReceipt;
   type Artifact = FlashPlanArtifactReceipt;
   type Plan = FlashPlanReceipt;

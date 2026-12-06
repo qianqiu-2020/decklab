@@ -7,6 +7,139 @@
       __defProp(target, name, { get: all[name], enumerable: true });
   };
 
+  // src/browser-modules/device-agent/composer.ts
+  var { h, Fragment, Component, createRef } = window.preact;
+  function defaultPermissions({ target, desktop, commands }) {
+    return { serial: Boolean(target), commands, desktop: desktop ? "interact" : "none", cases: commands };
+  }
+  var Composer = class extends Component {
+    constructor() {
+      super(...arguments);
+      this.state = {
+        text: "",
+        access: this.props.access,
+        permissions: defaultPermissions(this.props.access)
+      };
+      this.field = createRef();
+      this.details = createRef();
+    }
+    static getDerivedStateFromProps({ access }, state) {
+      const previous = state.access;
+      return access.version !== previous.version || access.target !== previous.target || access.desktop !== previous.desktop || access.commands !== previous.commands ? { access, permissions: defaultPermissions(access) } : null;
+    }
+    clear() {
+      this.setState({ text: "" });
+    }
+    focus() {
+      if (!this.props.disabled) this.field.current?.focus();
+    }
+    submit() {
+      const message = this.state.text.trim();
+      if (!message || this.props.unavailable || !this.props.send(message, this.state.access, this.state.permissions)) return;
+      this.clear();
+      if (this.details.current) this.details.current.open = false;
+    }
+    setPermission(change) {
+      this.setState(({ permissions }) => ({ permissions: { ...permissions, ...change } }));
+    }
+    render({ access, unavailable, disabled, note }, { text, permissions }) {
+      const cannotSend = unavailable || !text.trim();
+      return h(
+        Fragment,
+        null,
+        h("label", { className: "sr-only", htmlFor: "device-agent-message" }, "给设备助手发消息"),
+        h("textarea", {
+          id: "device-agent-message",
+          maxLength: 2e3,
+          rows: 2,
+          required: true,
+          ref: this.field,
+          placeholder: "询问设备状态或描述要排查的问题",
+          value: text,
+          disabled,
+          onInput: (event) => this.setState({ text: event.currentTarget.value }),
+          onKeyDown: (event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !cannotSend) {
+              event.preventDefault();
+              this.props.submitForm();
+            }
+          }
+        }),
+        h(
+          "details",
+          { id: "device-agent-permissions", className: "device-agent-permissions", ref: this.details },
+          h("summary", null, "本轮权限"),
+          h(
+            "label",
+            { className: "device-agent-share", title: "命令输出会发送给模型" },
+            h("input", {
+              id: "device-agent-commands",
+              type: "checkbox",
+              checked: permissions.commands,
+              disabled: !access.commands,
+              onChange: (event) => this.setPermission({ commands: event.currentTarget.checked })
+            }),
+            "允许本轮在当前板卡运行命令"
+          ),
+          h(
+            "p",
+            { id: "device-agent-command-upgrade", className: "log-note", hidden: !access.desktop || access.commands },
+            "执行服务升级后可用板端命令"
+          ),
+          h(
+            "label",
+            { className: "device-agent-share" },
+            h("input", {
+              id: "device-agent-serial",
+              type: "checkbox",
+              checked: permissions.serial,
+              disabled: !access.target,
+              onChange: (event) => this.setPermission({ serial: event.currentTarget.checked })
+            }),
+            "允许本轮将所选设备的串口片段发给模型"
+          ),
+          h(
+            "label",
+            { className: "device-agent-desktop", htmlFor: "device-agent-desktop" },
+            "图形操作",
+            h(
+              "select",
+              {
+                id: "device-agent-desktop",
+                value: permissions.desktop,
+                disabled: !access.desktop,
+                onChange: (event) => {
+                  this.setPermission({ desktop: event.currentTarget.value });
+                }
+              },
+              h("option", { value: "none" }, "不使用桌面"),
+              h("option", { value: "observe" }, "允许向模型共享截图"),
+              h("option", { value: "interact" }, "允许截图、点击和按键")
+            )
+          ),
+          h(
+            "label",
+            { className: "device-agent-share" },
+            h("input", {
+              id: "device-agent-cases",
+              type: "checkbox",
+              checked: permissions.cases,
+              disabled: !access.desktop,
+              onChange: (event) => this.setPermission({ cases: event.currentTarget.checked })
+            }),
+            "允许启动用例库中的图形用例"
+          )
+        ),
+        h(
+          "div",
+          { className: "device-agent-controls" },
+          h("span", { id: "device-agent-status", role: "status" }, note),
+          h("button", { id: "device-agent-send", className: "pri", type: "submit", disabled: cannotSend }, "发送")
+        )
+      );
+    }
+  };
+
   // src/browser-modules/device-agent/turn-trace.ts
   var turn_trace_exports = {};
   __export(turn_trace_exports, {
@@ -89,18 +222,18 @@
     return event.replay_frame || event.frame?.id || event.frame_id || "";
   }
   function TraceRows({ steps, turn, action }) {
-    const { h, Fragment } = window.preact;
-    return h(Fragment, null, steps.map((event, index) => {
+    const { h: h2, Fragment: Fragment2 } = window.preact;
+    return h2(Fragment2, null, steps.map((event, index) => {
       const facts = stepFacts(event);
       const button = action(event);
-      return h(
+      return h2(
         "li",
         { key: index },
-        h("strong", null, toolLabel(event.tool)),
-        h("span", { className: "log-note" }, stepOutcome(event, turn)),
-        event.decision && h("p", { "data-i18n-ignore": "" }, event.decision),
-        facts && h("small", { "data-i18n-ignore": "", className: event.error ? "device-agent-warning" : "" }, facts),
-        button && h("button", {
+        h2("strong", null, toolLabel(event.tool)),
+        h2("span", { className: "log-note" }, stepOutcome(event, turn)),
+        event.decision && h2("p", { "data-i18n-ignore": "" }, event.decision),
+        facts && h2("small", { "data-i18n-ignore": "", className: event.error ? "device-agent-warning" : "" }, facts),
+        button && h2("button", {
           type: "button",
           className: "device-agent-replay-link",
           "aria-label": button.description,
@@ -112,8 +245,8 @@
 
   // src/browser-modules/device-agent/replay.ts
   function createReplay(replay, fetch, preact) {
-    const { h, render, Fragment, createRef } = preact;
-    const replayCanvas = createRef();
+    const { h: h2, render, Fragment: Fragment2, createRef: createRef2 } = preact;
+    const replayCanvas = createRef2();
     let playback = null;
     function openReplay(chat, turn, steps, frames, selectedEvent = null, caseRun = null) {
       const { stepFrame: stepFrame2 } = turn_trace_exports;
@@ -161,19 +294,19 @@
       const title = requested && toolLabel(requested.tool);
       const event = displayed?.event;
       const position = (frame) => frame + 1 + " / " + count;
-      render(h(
-        Fragment,
+      render(h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "div",
           { className: "agent-share-head" },
-          h("strong", { id: "device-agent-replay-title" }, "图形执行回放"),
-          h("form", { method: "dialog" }, h("button", { type: "submit" }, "关闭"))
+          h2("strong", { id: "device-agent-replay-title" }, "图形执行回放"),
+          h2("form", { method: "dialog" }, h2("button", { type: "submit" }, "关闭"))
         ),
-        h(
+        h2(
           "div",
           { className: "device-agent-replay-screen" },
-          h("canvas", {
+          h2("canvas", {
             id: "device-agent-replay-image",
             role: "img",
             hidden: !picture,
@@ -182,36 +315,36 @@
             height: picture?.height || 0,
             "aria-label": picture?.label
           }),
-          h("span", {
+          h2("span", {
             id: "device-agent-replay-placeholder",
             className: "log-note",
             role: "status",
             hidden: !state?.placeholder
           }, state?.placeholder || "")
         ),
-        h(
+        h2(
           "div",
           { className: "device-agent-replay-controls" },
-          h("button", {
+          h2("button", {
             id: "device-agent-replay-previous",
             type: "button",
             disabled: index === 0,
             onClick: () => scrubReplay(index - 1)
           }, "上一帧"),
-          h("button", {
+          h2("button", {
             id: "device-agent-replay-play",
             type: "button",
             className: "pri",
             disabled: count < 2,
             onClick: togglePlayback
           }, state?.playing ? "暂停" : "播放"),
-          h("button", {
+          h2("button", {
             id: "device-agent-replay-next",
             type: "button",
             disabled: index >= count - 1,
             onClick: () => scrubReplay(index + 1)
           }, "下一帧"),
-          h("input", {
+          h2("input", {
             id: "device-agent-replay-seek",
             type: "range",
             min: 0,
@@ -222,20 +355,20 @@
             "aria-valuetext": title && position(index) + " · " + title,
             onInput: (input) => scrubReplay(Number(input.currentTarget.value))
           }),
-          h("span", { id: "device-agent-replay-position", "data-i18n-ignore": "" }, displayed ? position(displayed.index) : "")
+          h2("span", { id: "device-agent-replay-position", "data-i18n-ignore": "" }, displayed ? position(displayed.index) : "")
         ),
-        h(
+        h2(
           "section",
           { className: "device-agent-replay-caption", "aria-live": "polite" },
-          h("strong", { id: "device-agent-replay-step" }, state && event ? toolLabel(event.tool) + " · " + stepOutcome(event, state.turn) : ""),
-          h("p", { id: "device-agent-replay-decision", "data-i18n-ignore": "" }, event?.decision || ""),
-          h(
+          h2("strong", { id: "device-agent-replay-step" }, state && event ? toolLabel(event.tool) + " · " + stepOutcome(event, state.turn) : ""),
+          h2("p", { id: "device-agent-replay-decision", "data-i18n-ignore": "" }, event?.decision || ""),
+          h2(
             "p",
             { id: "device-agent-replay-facts", className: "log-note", "data-i18n-ignore": "" },
             event ? stepFacts(event) : ""
           )
         ),
-        h(
+        h2(
           "details",
           {
             id: "device-agent-replay-events",
@@ -249,11 +382,11 @@
               }
             }
           },
-          h("summary", { id: "device-agent-replay-event-count" }, displayed ? "此帧 " + displayed.group.events.length + " 个步骤" : ""),
-          h(
+          h2("summary", { id: "device-agent-replay-event-count" }, displayed ? "此帧 " + displayed.group.events.length + " 个步骤" : ""),
+          h2(
             "ol",
             { id: "device-agent-replay-event-list" },
-            state && displayed && h(TraceRows, {
+            state && displayed && h2(TraceRows, {
               steps: displayed.group.events,
               turn: state.turn,
               action: (step) => framesAvailableForMarker(step, state.frames) ? {
@@ -410,7 +543,7 @@
 
   // src/browser-modules/device-agent/model-settings.ts
   function Settings({ action, configured, available, preparing, status, url, editUrl, save, check, retry }) {
-    const { h, Fragment } = window.preact;
+    const { h: h2, Fragment: Fragment2 } = window.preact;
     const busy = action !== null;
     function submit(event) {
       event.preventDefault();
@@ -421,15 +554,15 @@
       key.value = "";
       save(url2.value.trim(), secret);
     }
-    return h(
-      Fragment,
+    return h2(
+      Fragment2,
       null,
-      h("summary", null, "模型设置"),
-      h(
+      h2("summary", null, "模型设置"),
+      h2(
         "form",
         { id: "device-agent-config-form", onSubmit: submit },
-        h("label", { htmlFor: "device-agent-url" }, "模型 API 地址"),
-        h("input", {
+        h2("label", { htmlFor: "device-agent-url" }, "模型 API 地址"),
+        h2("input", {
           id: "device-agent-url",
           name: "url",
           type: "url",
@@ -440,8 +573,8 @@
           required: true,
           disabled: action === "config"
         }),
-        h("label", { htmlFor: "device-agent-key" }, "API Key"),
-        h("input", {
+        h2("label", { htmlFor: "device-agent-key" }, "API Key"),
+        h2("input", {
           id: "device-agent-key",
           name: "key",
           type: "password",
@@ -451,25 +584,25 @@
           disabled: action === "config",
           placeholder: configured ? "已保存，留空沿用" : ""
         }),
-        h("p", { id: "device-agent-runtime", className: "log-note", role: "status" }, status),
-        h(
+        h2("p", { id: "device-agent-runtime", className: "log-note", role: "status" }, status),
+        h2(
           "div",
           { className: "device-agent-controls" },
-          h("button", {
+          h2("button", {
             id: "device-agent-runtime-retry",
             type: "button",
             disabled: busy,
             hidden: !configured || available || preparing,
             onClick: retry
           }, "重新准备环境"),
-          h("button", { id: "device-agent-check", type: "button", disabled: busy || !available, onClick: check }, "检查图形模型"),
-          h("button", { id: "device-agent-save", type: "submit", className: "pri", disabled: busy }, "保存")
+          h2("button", { id: "device-agent-check", type: "button", disabled: busy || !available, onClick: check }, "检查图形模型"),
+          h2("button", { id: "device-agent-save", type: "submit", className: "pri", disabled: busy }, "保存")
         )
       )
     );
   }
   function createDeviceAgentModelSettings(options) {
-    const { h, render } = window.preact;
+    const { h: h2, render } = window.preact;
     const route = "/api/device-agent";
     const runtimeLabels = {
       ready: "Hermes 容器已就绪",
@@ -485,7 +618,7 @@
     let action = null, generation = 0, preparing;
     const message = (error) => error instanceof Error ? error.message : String(error);
     function paint() {
-      render(h(Settings, {
+      render(h2(Settings, {
         action,
         available: runtime.available === true,
         configured: runtime.configured === true,
@@ -598,10 +731,10 @@
     const global = browser2;
     const { fetch } = global.DeckLabUI;
     const $ = global.DeckLabUI.byId;
-    const { h, render, Fragment, Component, createRef } = global.preact;
+    const { h: h2, render, Fragment: Fragment2, Component: Component2, createRef: createRef2 } = global.preact;
     const pane = $("device-agent"), entry = agentEntry();
     let form, settings, history, log;
-    const composer = createRef();
+    const composer = createRef2();
     const replay = $("device-agent-replay");
     const states = { running: "运行中", failed: "失败", interrupted: "结果待核对" };
     const sources = { web: "设备助手对话", diagnostics: "外部诊断", visual: "图形用例执行" };
@@ -747,22 +880,22 @@
     }
     function AgentShell({ heading, target, readOnly }) {
       const allowed = panelAccess === "allowed", directory = panelMode === "directory";
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "header",
           null,
-          h(
+          h2(
             "div",
             null,
-            h("h2", { id: "device-agent-title" }, heading),
-            h("p", { id: "device-agent-target", className: "log-note", hidden: !allowed }, target)
+            h2("h2", { id: "device-agent-title" }, heading),
+            h2("p", { id: "device-agent-target", className: "log-note", hidden: !allowed }, target)
           ),
-          h(
+          h2(
             "nav",
             { "aria-label": "设备助手会话" },
-            h("button", {
+            h2("button", {
               id: "device-agent-history-toggle",
               type: "button",
               hidden: !allowed,
@@ -770,22 +903,22 @@
               "aria-expanded": allowed && directory,
               onClick: () => showHistory(!directory)
             }, "会话"),
-            h("button", { id: "device-agent-new", type: "button", hidden: !allowed, onClick: () => selectChat("") }, "新建"),
-            h("button", {
+            h2("button", { id: "device-agent-new", type: "button", hidden: !allowed, onClick: () => selectChat("") }, "新建"),
+            h2("button", {
               id: "device-agent-close",
               className: "icon-button",
               type: "button",
               "aria-label": "关闭设备助手",
               onClick: () => open(false)
-            }, h(
+            }, h2(
               "svg",
               { className: "icon", "aria-hidden": "true" },
-              h("use", { href: "/static/icons.svg#i-close" })
+              h2("use", { href: "/static/icons.svg#i-close" })
             ))
           )
         ),
-        h("details", { id: "device-agent-config", className: "device-agent-config", hidden: !allowed }),
-        h(
+        h2("details", { id: "device-agent-config", className: "device-agent-config", hidden: !allowed }),
+        h2(
           "section",
           {
             id: "device-agent-restricted",
@@ -793,22 +926,22 @@
             "aria-label": "设备助手访问权限",
             hidden: allowed
           },
-          h("p", { id: "device-agent-access-message", className: "device-agent-empty", role: "status" }, accessNotice),
-          h("button", {
+          h2("p", { id: "device-agent-access-message", className: "device-agent-empty", role: "status" }, accessNotice),
+          h2("button", {
             id: "device-agent-retry",
             type: "button",
             hidden: panelAccess === "checking",
             onClick: () => model.load(true)
           }, "重新检查")
         ),
-        h("section", {
+        h2("section", {
           id: "device-agent-history",
           className: "device-agent-history",
           "aria-label": "所有会话",
           hidden: !allowed || !directory
         }),
-        h("section", { id: "device-agent-log", className: "device-agent-log", "aria-label": "聊天记录", hidden: !allowed || directory }),
-        h("form", {
+        h2("section", { id: "device-agent-log", className: "device-agent-log", "aria-label": "聊天记录", hidden: !allowed || directory }),
+        h2("form", {
           id: "device-agent-form",
           hidden: !allowed || directory || readOnly,
           onSubmit: (event) => {
@@ -822,8 +955,8 @@
       const { board, chat, readonly } = composerContext();
       const name = chat?.target || liveVisual?.target || board && (board.label || board.hostname || board.key) || "设备概览";
       const heading = panelAccess !== "allowed" ? executors.web : panelMode === "directory" ? "会话" : executors[chat?.source || (liveVisual ? "visual" : "web")] || executors.web;
-      render(h(AgentShell, { heading, target: readonly ? name + " · 只读" : name, readOnly: readonly }), pane);
-      render(h(
+      render(h2(AgentShell, { heading, target: readonly ? name + " · 只读" : name, readOnly: readonly }), pane);
+      render(h2(
         "button",
         {
           id: "b-device-agent",
@@ -833,144 +966,22 @@
           "aria-expanded": panelOpen,
           onClick: () => open(!panelOpen)
         },
-        h("svg", { className: "icon", "aria-hidden": "true" }, h("use", { href: "/static/icons.svg#i-robot" })),
+        h2("svg", { className: "icon", "aria-hidden": "true" }, h2("use", { href: "/static/icons.svg#i-robot" })),
         "设备助手"
       ), entry);
     }
     function refreshComposer() {
       const { access, unavailable, disabled, note } = composerContext();
       paintShell();
-      render(panelAccess === "allowed" ? h(Composer, { ref: composer, access, unavailable, disabled, note }) : null, form);
-    }
-    function defaultPermissions({ target, desktop, commands }) {
-      return { serial: Boolean(target), commands, desktop: desktop ? "interact" : "none", cases: commands };
-    }
-    class Composer extends Component {
-      constructor() {
-        super(...arguments);
-        this.state = {
-          text: "",
-          access: this.props.access,
-          permissions: defaultPermissions(this.props.access)
-        };
-        this.field = createRef();
-        this.details = createRef();
-      }
-      static getDerivedStateFromProps({ access }, state) {
-        const previous2 = state.access;
-        return access.version !== previous2.version || access.target !== previous2.target || access.desktop !== previous2.desktop || access.commands !== previous2.commands ? { access, permissions: defaultPermissions(access) } : null;
-      }
-      clear() {
-        this.setState({ text: "" });
-      }
-      focus() {
-        if (!this.props.disabled) this.field.current?.focus();
-      }
-      submit() {
-        const message = this.state.text.trim();
-        if (!message || this.props.unavailable || !submitTurn(message, this.state.access, this.state.permissions)) return;
-        this.clear();
-        if (this.details.current) this.details.current.open = false;
-      }
-      setPermission(change) {
-        this.setState(({ permissions }) => ({ permissions: { ...permissions, ...change } }));
-      }
-      render({ access, unavailable, disabled, note }, { text, permissions }) {
-        const cannotSend = unavailable || !text.trim();
-        return h(
-          Fragment,
-          null,
-          h("label", { className: "sr-only", htmlFor: "device-agent-message" }, "给设备助手发消息"),
-          h("textarea", {
-            id: "device-agent-message",
-            maxLength: 2e3,
-            rows: 2,
-            required: true,
-            ref: this.field,
-            placeholder: "询问设备状态或描述要排查的问题",
-            value: text,
-            disabled,
-            onInput: (event) => this.setState({ text: event.currentTarget.value }),
-            onKeyDown: (event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !cannotSend) {
-                event.preventDefault();
-                form.requestSubmit();
-              }
-            }
-          }),
-          h(
-            "details",
-            { id: "device-agent-permissions", className: "device-agent-permissions", ref: this.details },
-            h("summary", null, "本轮权限"),
-            h(
-              "label",
-              { className: "device-agent-share", title: "命令输出会发送给模型" },
-              h("input", {
-                id: "device-agent-commands",
-                type: "checkbox",
-                checked: permissions.commands,
-                disabled: !access.commands,
-                onChange: (event) => this.setPermission({ commands: event.currentTarget.checked })
-              }),
-              "允许本轮在当前板卡运行命令"
-            ),
-            h(
-              "p",
-              { id: "device-agent-command-upgrade", className: "log-note", hidden: !access.desktop || access.commands },
-              "执行服务升级后可用板端命令"
-            ),
-            h(
-              "label",
-              { className: "device-agent-share" },
-              h("input", {
-                id: "device-agent-serial",
-                type: "checkbox",
-                checked: permissions.serial,
-                disabled: !access.target,
-                onChange: (event) => this.setPermission({ serial: event.currentTarget.checked })
-              }),
-              "允许本轮将所选设备的串口片段发给模型"
-            ),
-            h(
-              "label",
-              { className: "device-agent-desktop", htmlFor: "device-agent-desktop" },
-              "图形操作",
-              h(
-                "select",
-                {
-                  id: "device-agent-desktop",
-                  value: permissions.desktop,
-                  disabled: !access.desktop,
-                  onChange: (event) => {
-                    this.setPermission({ desktop: event.currentTarget.value });
-                  }
-                },
-                h("option", { value: "none" }, "不使用桌面"),
-                h("option", { value: "observe" }, "允许向模型共享截图"),
-                h("option", { value: "interact" }, "允许截图、点击和按键")
-              )
-            ),
-            h(
-              "label",
-              { className: "device-agent-share" },
-              h("input", {
-                id: "device-agent-cases",
-                type: "checkbox",
-                checked: permissions.cases,
-                disabled: !access.desktop,
-                onChange: (event) => this.setPermission({ cases: event.currentTarget.checked })
-              }),
-              "允许启动用例库中的图形用例"
-            )
-          ),
-          h(
-            "div",
-            { className: "device-agent-controls" },
-            h("span", { id: "device-agent-status", role: "status" }, note),
-            h("button", { id: "device-agent-send", className: "pri", type: "submit", disabled: cannotSend }, "发送")
-          )
-        );
-      }
+      render(panelAccess === "allowed" ? h2(Composer, {
+        ref: composer,
+        access,
+        unavailable,
+        disabled,
+        note,
+        send: submitTurn,
+        submitForm: () => form.requestSubmit()
+      }) : null, form);
     }
     function TurnTrace({ turn }) {
       const { stepFrame: stepFrame2, toolLabel: toolLabel2, TraceRows: TraceRows2 } = turn_trace_exports;
@@ -980,23 +991,23 @@
       const frames = new Map(Object.entries(turn.recorded_frames || {}));
       for (const event of steps.values()) if (event.replay_frame && event.frame) frames.set(event.replay_frame, event.frame);
       const events = [...steps.values()];
-      return h(
+      return h2(
         "details",
         {
           className: "device-agent-trace",
           open: expanded.get(turn.id) ?? turn.state === "running",
           onToggle: (event) => expanded.set(turn.id, event.currentTarget.open)
         },
-        h("summary", null, steps.size + " 个执行步骤"),
-        h(
+        h2("summary", null, steps.size + " 个执行步骤"),
+        h2(
           "div",
           { className: "device-agent-trace-block" },
-          events.some((event) => frames.has(stepFrame2(event))) && h("button", {
+          events.some((event) => frames.has(stepFrame2(event))) && h2("button", {
             type: "button",
             className: "device-agent-replay-link",
             onClick: () => openReplay(active, turn, steps, frames)
           }, "查看回放"),
-          h("ol", null, h(TraceRows2, { steps: events, turn, action: (event) => frames.has(stepFrame2(event)) ? {
+          h2("ol", null, h2(TraceRows2, { steps: events, turn, action: (event) => frames.has(stepFrame2(event)) ? {
             label: "看此步画面",
             description: "看此步画面 · " + toolLabel2(event.tool),
             open: () => openReplay(active, turn, steps, frames, event)
@@ -1006,23 +1017,23 @@
     }
     function TurnAnswer({ text }) {
       const attrs = { className: "device-agent-markdown", "data-i18n-ignore": "" };
-      return markdown ? h("div", { ...attrs, dangerouslySetInnerHTML: { __html: markdown.render(text) } }) : h("div", attrs, text);
+      return markdown ? h2("div", { ...attrs, dangerouslySetInnerHTML: { __html: markdown.render(text) } }) : h2("div", attrs, text);
     }
     function TurnCard({ turn, source }) {
       const executor = turn.events?.some((event) => event.tool === "gnome_login") ? "DeckLab 登录检查" : executors[source] || executors.web;
-      return h(
+      return h2(
         "div",
         { className: "device-agent-turn" },
-        h("article", { className: "device-agent-user" }, h("p", { "data-i18n-ignore": "" }, turn.message)),
-        h(
+        h2("article", { className: "device-agent-user" }, h2("p", { "data-i18n-ignore": "" }, turn.message)),
+        h2(
           "article",
           { className: "device-agent-answer" },
-          h("header", null, h("strong", null, executor), h("time", null, timestamp(turn.completed || turn.started))),
-          h(TurnTrace, { turn }),
-          turn.answer ? h(TurnAnswer, { text: turn.answer }) : null,
-          turn.state === "running" ? h("p", { className: "log-note" }, turn.answer ? "正在生成…" : "正在处理…") : states[turn.state] && !turn.answer && h("p", { className: "device-agent-warning" }, states[turn.state]),
-          turn.verdict && h("p", null, { PASS: "用例通过", FAIL: "用例失败", INCONCLUSIVE: "结果未确认" }[turn.verdict]),
-          turn.desktop_cleanup_confirmed === false && h("p", { className: "device-agent-warning" }, "请在设备页核对桌面会话是否已关闭。")
+          h2("header", null, h2("strong", null, executor), h2("time", null, timestamp(turn.completed || turn.started))),
+          h2(TurnTrace, { turn }),
+          turn.answer ? h2(TurnAnswer, { text: turn.answer }) : null,
+          turn.state === "running" ? h2("p", { className: "log-note" }, turn.answer ? "正在生成…" : "正在处理…") : states[turn.state] && !turn.answer && h2("p", { className: "device-agent-warning" }, states[turn.state]),
+          turn.verdict && h2("p", null, { PASS: "用例通过", FAIL: "用例失败", INCONCLUSIVE: "结果未确认" }[turn.verdict]),
+          turn.desktop_cleanup_confirmed === false && h2("p", { className: "device-agent-warning" }, "请在设备页核对桌面会话是否已关闭。")
         )
       );
     }
@@ -1036,20 +1047,20 @@
       return turns;
     }
     function ChatTimeline({ turns, source, cursor, notice, warnings }) {
-      return h(Fragment, null, notice ? h("p", { className: notice.warning ? "device-agent-warning" : "device-agent-empty" }, notice.text) : [
-        cursor ? h("button", {
+      return h2(Fragment2, null, notice ? h2("p", { className: notice.warning ? "device-agent-warning" : "device-agent-empty" }, notice.text) : [
+        cursor ? h2("button", {
           key: "before:" + cursor,
           type: "button",
           className: "device-agent-earlier",
           disabled: !!earlierRead,
           onClick: loadEarlier
         }, earlierError || "更早的消息") : null,
-        turns.length === 0 && h("p", { className: "device-agent-empty" }, "开始一段新会话，或从「会话」继续。"),
-        ...turns.map((turn) => h(TurnCard, { key: turn.id, turn, source }))
-      ], warnings.map((warning, index) => h("p", { key: index, className: "device-agent-warning" }, warning)));
+        turns.length === 0 && h2("p", { className: "device-agent-empty" }, "开始一段新会话，或从「会话」继续。"),
+        ...turns.map((turn) => h2(TurnCard, { key: turn.id, turn, source }))
+      ], warnings.map((warning, index) => h2("p", { key: index, className: "device-agent-warning" }, warning)));
     }
     function paintTimeline(turns) {
-      render(h(ChatTimeline, {
+      render(h2(ChatTimeline, {
         key: active,
         turns,
         source: conversation?.chat.source || "web",
@@ -1173,11 +1184,11 @@
         }
       }
     }
-    class ChatDirectory extends Component {
+    class ChatDirectory extends Component2 {
       constructor() {
         super(...arguments);
         this.state = { search: "", source: "", chats: [], next: "", error: "", loading: false };
-        this.searchInput = createRef();
+        this.searchInput = createRef2();
         this.request = null;
       }
       componentDidMount() {
@@ -1233,11 +1244,11 @@
       }
       render({ selected: selected2, onSelect }, { search, source, chats, next, loading, error }) {
         const status = loading ? "正在读取会话…" : chats.length ? "" : search.trim() || source ? "没有匹配的会话" : "还没有会话";
-        return h(
-          Fragment,
+        return h2(
+          Fragment2,
           null,
-          h("label", { className: "sr-only", htmlFor: "device-agent-search" }, "搜索会话"),
-          h("input", {
+          h2("label", { className: "sr-only", htmlFor: "device-agent-search" }, "搜索会话"),
+          h2("input", {
             id: "device-agent-search",
             type: "search",
             placeholder: "搜索会话或设备",
@@ -1246,16 +1257,16 @@
             value: search,
             onInput: (event) => this.setState({ search: event.currentTarget.value })
           }),
-          h("label", { className: "sr-only", htmlFor: "device-agent-source" }, "会话类型"),
-          h(
+          h2("label", { className: "sr-only", htmlFor: "device-agent-source" }, "会话类型"),
+          h2(
             "select",
             { id: "device-agent-source", value: source, onChange: (event) => this.setState({ source: event.currentTarget.value }) },
-            h("option", { value: "" }, "全部会话"),
-            h("option", { value: "web" }, sources.web),
-            h("option", { value: "visual" }, sources.visual),
-            h("option", { value: "diagnostics" }, sources.diagnostics)
+            h2("option", { value: "" }, "全部会话"),
+            h2("option", { value: "web" }, sources.web),
+            h2("option", { value: "visual" }, sources.visual),
+            h2("option", { value: "diagnostics" }, sources.diagnostics)
           ),
-          h("div", { id: "device-agent-chat-list", "aria-busy": loading }, chats.map((chat) => h(
+          h2("div", { id: "device-agent-chat-list", "aria-busy": loading }, chats.map((chat) => h2(
             "button",
             {
               key: chat.id,
@@ -1264,30 +1275,30 @@
               "aria-current": String(chat.id === selected2),
               onClick: () => onSelect(chat.id)
             },
-            h("strong", { "data-i18n-ignore": "" }, chat.title),
-            h("time", null, timestamp(chat.updated)),
-            h(
+            h2("strong", { "data-i18n-ignore": "" }, chat.title),
+            h2("time", null, timestamp(chat.updated)),
+            h2(
               "small",
               null,
               sources[chat.source],
               " · ",
-              chat.target ? h("span", { "data-i18n-ignore": "" }, chat.target) : "设备概览",
+              chat.target ? h2("span", { "data-i18n-ignore": "" }, chat.target) : "设备概览",
               states[chat.state] ? " · " + states[chat.state] : ""
             )
           ))),
-          h(
+          h2(
             "p",
             { id: "device-agent-list-status", className: "log-note", role: "status" },
-            error ? h("span", { "data-i18n-ignore": "" }, error) : status
+            error ? h2("span", { "data-i18n-ignore": "" }, error) : status
           ),
-          h("button", { id: "device-agent-more-chats", type: "button", hidden: !next, disabled: loading, onClick: () => {
+          h2("button", { id: "device-agent-more-chats", type: "button", hidden: !next, disabled: loading, onClick: () => {
             if (!this.request && next) this.readPage(next);
           } }, "更多会话")
         );
       }
     }
     function paintDirectory(visible) {
-      render(h(ChatDirectory, { visible, selected: active, onSelect: selectChat }), history);
+      render(h2(ChatDirectory, { visible, selected: active, onSelect: selectChat }), history);
     }
     function showHistory(show, refresh = true) {
       if (panelAccess !== "allowed") return;

@@ -1,7 +1,7 @@
 import type {FlashImageArtifact} from './image-inputs';
 
 /* Open and resume a workspace without carrying a draft to a different connection. */
-export const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
+export const {createWorkspaceLifecycle} = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';

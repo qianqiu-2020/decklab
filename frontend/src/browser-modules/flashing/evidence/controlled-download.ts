@@ -1,5 +1,5 @@
 /* Recover the owner's original board-control task and its verified USB attachment. */
-export const deckLabFlashControlledDownload = (function (browser: Window) {
+export const {createControlledDownload, createDownloadPreparation} = (function (browser: Window) {
   'use strict';
 
   interface Board {key?: string; serial?: string; connection_id?: string; controlled_download_supported?: boolean}

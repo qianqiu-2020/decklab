@@ -1,5 +1,5 @@
 /* Read the attached storage and restore only receipts for the same USB attachment. */
-export const deckLabFlashStorageInventory = (function (browser: Window) {
+export const {createStorageInventory} = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';

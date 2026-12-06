@@ -282,7 +282,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `stream_flash` / `confirm_stream_flash_layout` | 从 URL 边下载边写入选定介质。原任务未写入且提供内置分区表时，可审核后明确选择继续 |
 | `boot_ram` | 使用已上传或下载的原始系统镜像启动 RAM 系统 |
 | `preview_flash_selection` / `confirm_flash_selection` | 在已有任务中预览并确认替换分区 |
-| `set_boot_priority` | 在已有存储读取任务中修改 EEPROM 第二级启动介质优先级，并回读验证 |
+| `set_boot_priority` | 使用已读取的磁盘信息修改 EEPROM 第二级启动介质优先级，并回读验证。需要工位主访问权限 |
 | `get_flash_events` | 按任务编号和游标读取刷机事件。USB 拔出后仍可查原记录，可选填原目标过滤 |
 | `list_images` / `list_downloaded_images` / `download_image` | 浏览镜像商店、查询当前授权可见的镜像、按 URL 后台下载。用 `history=true` 查看近期下载和准备任务 |
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
@@ -547,10 +547,14 @@ USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request
 指定 `artifact_id`；核对新计划后，用 `confirm_flash_selection` 提交这个计划和请求 ID。
 不另起一个任务，也不自动扩大选区。整包任务在 RAM 准备后要求再次确认时，同样走这两个工具。
 
-EEPROM 修改复用这个等待选区的任务。先读取 `storage_inventory.priority_source`：
-例如 `eeprom:UFS` 对应 `expected="UFS"`；RAM 默认策略对应 `expected="-"`。
-用户确认后调用 `set_boot_priority`，`value` 可选 `SSD`、`UFS`、`MMC`、`USB`。
-后端核对旧值、写入并重新读取完整有效 EEPROM，返回 `change.verify_result`；下次启动生效。
+Go 工位使用 `inspect_flash_disks` 读取 K3 存储，完成后保留探盘任务编号与 `result.target_generation`。
+从 `flash.storage_inventory.priority_source` 获取旧值。比如 `eeprom:UFS` 对应
+`expected="UFS"`，内存加载器默认策略对应 `expected="-"`。
+用户确认后，以主访问身份调用 `set_boot_priority`，传入探盘任务编号和该任务返回的 USB 代次。
+`value` 可选 `SSD`、`UFS`、`MMC`、`USB`。工位创建修改任务，核对旧值并在写入后读取确认。
+提交响应丢失时，工具按同一请求编号找回原任务。随后用 `get_task` 读取进度与回读结果。
+`result.verify_result` 为 `verified` 时，新配置将在下次启动生效。
+使用旧采集器时，修改记录保存在等待分区选择的原存储任务中。
 
 下载、读取、刷写和 EEPROM 修改均复用已有请求去重：响应丢失先查原任务，必要时使用**相同参数、
 相同请求 ID**查询原提交，不能换 ID 重放未知写入。设备断连、代次变化和旧布局都会阻止新写入。

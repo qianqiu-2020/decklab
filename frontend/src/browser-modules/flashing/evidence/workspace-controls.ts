@@ -7,7 +7,7 @@ import type {FlashStorageView} from './targets';
 import type {FlashRecoveryBinding, FlashWorkspaceFlow, FlashWorkspaceView} from './workspace';
 
 /* Project the current flash workflow into its existing Preact controls. */
-export const deckLabFlashWorkspaceControls = (function (browser: Window) {
+export const {createWorkspaceControls} = (function (browser: Window) {
   'use strict';
 
   interface PartitionTable {format: string; name?: string; selected?: boolean}

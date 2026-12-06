@@ -14,7 +14,7 @@ export interface FlashImagePreparationJob extends FlashFirmwareJob {
   result?: NonNullable<Attempt['result']> & {preparation?: FlashCataloguePreparation};
 }
 
-export const deckLabFlashImagePreparation = (function (browser: Window) {
+export const {createImagePreparation, mountImagePreparation} = (function (browser: Window) {
   'use strict';
   const {h, Fragment, Component, render} = browser.preact;
   const tr = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;

@@ -4554,6 +4554,79 @@ class InstalledGatewayTests(unittest.TestCase):
             _, web = api_request(fixture.url, '/api/flash-target', fixture.token, payload={'action': 'sequence-list'})
             self.assertEqual(web['presets'], [])
 
+    def test_go_boot_priority_uses_the_web_inventory_and_recovers_its_exact_receipt(self):
+        from test_nor_workspace import NORWorkspaceTests, WorkspaceExecutor
+
+        web = NORWorkspaceTests()
+        with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, base):
+            serial = 'PRIORITY-FIXTURE'
+            executor = WorkspaceExecutor(base)
+            fixture.manager.flash_executor = executor
+            executor._owned_workspace = executor.local._owned_workspace
+            executor.supports_storage_metadata = True
+            candidate = executor.candidates[0]
+            candidate.update(mode='loader', serial=serial, strong_serial=True, serial_source='eeprom')
+            candidate['identity'].update(serialno=serial, **{'eeprom-serial': serial})
+            executor.storage_inventory = lambda *args, **kwargs: {
+                'read_only': True, 'full_backup': False, 'priority_source': 'eeprom:UFS',
+                'boot_priority_editable': True, 'storages': [
+                    {'id': 'scsi:0', 'size': 32 << 30, 'capacity_verified': True},
+                    {'id': 'nvme:0', 'size': 64 << 30, 'capacity_verified': True},
+                ],
+            }
+
+            def save(binding, expected, value, check, on_event):
+                check()
+                self.assertEqual((binding.serial, expected, value), (serial, 'UFS', 'SSD'))
+                return {'ok': True, 'priority_source': 'eeprom:SSD', 'value': value,
+                        'verify_result': 'verified', 'effective': 'next-boot', 'changed': True}
+
+            executor.set_boot_priority = mock.Mock(side_effect=save)
+            device = web.probe(fixture, web.discover(fixture)[0])['target']
+            scope = web.scope(device)
+            status, read = web.request(fixture, '/api/task-start', {**scope, 'kind': 'nor-backup',
+                'binding_revision': 1, 'request_id': 'fixture-boot-inventory', 'read_system': True,
+                'include_versions': True, 'inventory_only': True})
+            self.assertEqual(status, 202, read)
+            inventory = web.terminal(fixture, read['task']['id'])
+            self.assertEqual(inventory['state'], 'completed', inventory)
+            self.assertTrue(inventory['flash']['storage_inventory']['boot_priority_editable'])
+            scope['target_generation'] = inventory['result']['target_generation']
+            arguments = {'target': scope, 'task_id': inventory['id'], 'expected': 'UFS', 'value': 'SSD',
+                         'request_id': 'fixture-boot-priority'}
+            tool = {'name': 'set_boot_priority', 'arguments': arguments}
+            grant, _ = fixture.grants.issue('all')
+            for credential, allowed in ((fixture.token, True), (grant, False)):
+                tools = rpc(credential, 'tools/list', {})['result']['tools']
+                self.assertEqual(any(item['name'] == tool['name'] for item in tools), allowed)
+            self.assertIn('error', rpc(grant, 'tools/call', tool))
+            executor.set_boot_priority.assert_not_called()
+
+            request = mcp.Client.request
+            posts = []
+
+            def lose_reply(client, route, payload=None, **options):
+                reply = request(client, route, payload, **options)
+                if route == '/api/flash-selection':
+                    posts.append(payload)
+                    raise mcp.ClientError('fixture submission reply lost')
+                return reply
+
+            with mock.patch.object(mcp.Client, 'request', lose_reply):
+                result = rpc(fixture.token, 'tools/call', tool)
+            self.assertIn('structuredContent', result.get('result', {}), result)
+            submitted = result['result']['structuredContent']['task']
+            self.assertEqual(len(posts), 1)
+            finished = web.terminal(fixture, submitted['id'])
+            self.assertEqual(finished['outcome'], 'verified', finished)
+            self.assertEqual(finished['result']['priority_source'], 'eeprom:SSD')
+            self.assertEqual(finished['result']['storage_inventory']['default_storage'], 'nvme:0')
+            again = rpc(fixture.token, 'tools/call', tool)['result']['structuredContent']
+            self.assertEqual(again['task']['id'], submitted['id'])
+            other_value = {**tool, 'arguments': {**arguments, 'value': 'USB'}}
+            self.assertTrue(rpc(fixture.token, 'tools/call', other_value)['result']['isError'])
+            executor.set_boot_priority.assert_called_once()
+
     def test_eeprom_round_trips_between_web_and_mcp_under_the_original_physical_usb_port(self):
         from decklab_core.flash_runner import flash_features
         from test_flash_discovery_integration import usb_candidate

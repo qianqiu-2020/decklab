@@ -1,18 +1,18 @@
+import {BootEditor, IdentityEditor, type IdentityAction, type IdentityField} from './eeprom-view';
+
 // EEPROM actions use the selected physical USB attachment and its recorded state.
-export const deckLabFlashEeprom = (function (browser: Window) {
+export const {mountEEPROM} = (function (browser: Window) {
   'use strict';
-  const {h, Fragment, render} = browser.preact;
+  const {h, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   const saving = '正在保存 EEPROM…', verified = '已回读校验，下次启动生效。';
   const uncertain = '保存结果未确认，请重新读取设备存储。', reread = '请重新检测 USB 后读取板载身份。';
-  type Field = 'mac' | 'serial';
-  type IdentityAction = 'eeprom-read' | 'eeprom-save';
   interface USB {port_path?: number[]}
   type Board = FlashBoard;
   interface Reading {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
   interface ReadTask {id: string}
   interface PendingIdentity {request: string; target: string; generation: string; port?: string;
-    action: IdentityAction; field: Field; value: string}
+    action: IdentityAction; field: IdentityField; value: string}
   interface Priority {state: string; verify_result?: string}
   type Task = FlashTaskReceipt;
   interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string;
@@ -36,45 +36,10 @@ export const deckLabFlashEeprom = (function (browser: Window) {
       watch(task: ReadTask, context: {key: string}, update: null, current: () => boolean): Promise<Reading | null>;
     };
   }
-  interface IdentityProps {
-    location: string; disabled: boolean; writeSupported: boolean; pending?: IdentityAction; current?: Reading;
-    field: Field; value: string; hint: string; note: string;
-    input(): void; change(): void; read(): void; save(): void;
-  }
-  function IdentityEditor(p: IdentityProps) {
-    return h(Fragment,null,
-      h('summary',null,p.writeSupported ? '修改板载序列号或 MAC' : '板载序列号与 MAC'),
-      h('p',{id:'fl-identity-location',class:'fl-hint'},p.location),
-      h('button',{type:'button',id:'fl-identity-read',disabled:p.disabled,onClick:p.read},p.pending === 'eeprom-save' ? '查询原修改任务'
-        : p.pending === 'eeprom-read' ? '查询原读取任务' : '读取板载身份'),
-      h('div',{id:'fl-identity-editor',hidden:!p.current},
-        h('p',{id:'fl-identity-current',class:'log-note','data-i18n-ignore':''},p.current ? 'SN '+(p.current.serial||'—')+' · MAC '+(p.current.mac||'—') : ''),
-        h('div',{class:'fl-discovery',hidden:!p.writeSupported},
-          h('label',{class:'ft-field'},'修改字段',h('select',{id:'fl-identity-field',value:p.field,onChange:p.change},
-            h('option',{value:'serial'},'板卡序列号'), h('option',{value:'mac'},'以太网基础 MAC'))),
-          h('label',{class:'ft-field'},'新值',h('input',{id:'fl-identity-value',type:'text',autoComplete:'off',spellcheck:false,maxLength:32,
-            'aria-describedby':'fl-identity-current fl-identity-hint',value:p.value,onInput:p.input}))),
-        h('button',{type:'button',id:'fl-identity-save',class:'pri',hidden:!p.writeSupported,
-          disabled:!p.writeSupported || !p.current || p.disabled || !!p.hint,onClick:p.save},'确认修改'),
-        h('span',{id:'fl-identity-hint',class:'log-note',role:'status',hidden:!p.hint},tr(p.hint))),
-      h('p',{id:'fl-identity-status',class:'log-note',role:'status'},p.note));
-  }
-  interface BootProps {disabled: boolean; value: string; saved: string; note: string; lookup: boolean;
-    change(): void; save(): void}
-  function BootEditor(p: BootProps) {
-    return h(Fragment,null,h('summary',null,'修改板上启动介质'),
-      h('label',{class:'ft-field'},'EEPROM 优先启动介质',h('select',{id:'fl-boot-priority',value:p.value,disabled:p.disabled || p.lookup,onChange:p.change},
-        h('option',{value:''},'请选择'),h('option',{value:'UFS'},'UFS'),h('option',{value:'SSD'},'SSD / NVMe'),
-        h('option',{value:'MMC'},'eMMC / SD'),h('option',{value:'USB'},'USB'))),
-      h('button',{type:'button',id:'fl-boot-save',disabled:p.disabled || !p.lookup && (!p.value || p.saved===p.value),onClick:p.save},
-        p.lookup ? '查询原修改任务' : '保存到 EEPROM'),
-      h('span',{id:'fl-boot-status',class:'log-note',role:'status'},tr(p.note)));
-  }
   function mountEEPROM(options: Options) {
     const $ = options.byId, identity = $('fl-identity'), boot = $('fl-boot-config');
-    const valueOf = (id: string) => ($(id) as HTMLInputElement).value;
     let attachment: Board | null = null, generation: string | undefined;
-    let receipt: {id: string; result: Reading} | undefined, note = '', draft = '', field: Field = 'serial';
+    let receipt: {id: string; result: Reading} | undefined, note = '', draft = '', field: IdentityField = 'serial';
     let pending: PendingIdentity | undefined;
     let bootValue = '', bootSourceId = '';
     let bootRequest: {job: string; value: string; expected: string; request_id: string; lookup?: boolean} | undefined;
@@ -96,8 +61,8 @@ export const deckLabFlashEeprom = (function (browser: Window) {
         : identityWriteSupported ? '修改仅作用于此 USB 口上的板卡。' : '读取此 USB 口上的板载身份。')
         : tr('请让目标板进入下载模式，再按物理 USB 位置选择设备。'),
         disabled, writeSupported:identityWriteSupported, pending:pending?.action, current, field, value:draft, hint, note,
-        input:() => { draft = valueOf('fl-identity-value'); showIdentity(); },
-        change:() => { field = valueOf('fl-identity-field') === 'mac' ? 'mac' : 'serial'; draft=''; showIdentity(); },
+        input:value => { draft = value; showIdentity(); },
+        change:value => { field = value; draft = ''; showIdentity(); },
         read:() => editIdentity(pending?.action === 'eeprom-save'), save:() => editIdentity(true)}), identity);
     }
     async function editIdentity(writing: boolean) {
@@ -181,7 +146,7 @@ export const deckLabFlashEeprom = (function (browser: Window) {
       const bootNote = lookup ? '请查询原修改任务。' : !change ? '下次启动生效。'
         : confirmed ? verified : change.state === 'running' ? saving : uncertain;
       render(h(BootEditor,{disabled,lookup,value:bootValue,saved,note:bootNote,
-        change:() => { bootValue = valueOf('fl-boot-priority'); showBoot(); },save:savePriority}),boot);
+        change:value => { bootValue = value; showBoot(); },save:savePriority}),boot);
       const serial = task?.flash?.resolved_serial || board?.serial;
       const label = $('fl-eeprom-identity'); label.hidden = !serial; label.textContent = serial ? 'SN '+serial : ''; label.dataset.i18nIgnore='';
     }

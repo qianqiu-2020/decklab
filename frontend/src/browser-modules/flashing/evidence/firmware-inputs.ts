@@ -13,7 +13,7 @@ export interface FlashFirmwareInputView {
 export interface FlashFirmwareArtifact {id: string; name: string}
 export interface FlashFirmwareJob {id?: string; state: string; error?: string}
 
-export const deckLabFlashFirmwareInputs = (function (browser: Window) {
+export const {mountFirmwareInputs} = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;

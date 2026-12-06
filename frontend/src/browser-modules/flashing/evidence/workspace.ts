@@ -25,7 +25,7 @@ export interface FlashWorkspaceView {
 }
 export interface FlashRecoveryBinding {taskId: string; attemptId?: string}
 
-export const deckLabFlashWorkspace = (function (browser: Window) {
+export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices} = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;

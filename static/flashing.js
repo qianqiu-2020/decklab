@@ -5,9 +5,9 @@
   var taskServices = window.DeckLabTasks;
 
   // src/browser-modules/flashing/evidence/task-record.ts
-  var deckLabFlashTaskRecord = (function(global) {
+  var { mountFlashTaskRecord } = (function(global) {
     "use strict";
-    const { h, render, Fragment } = global.preact;
+    const { h: h2, render, Fragment: Fragment2 } = global.preact;
     const stages = { loader: "加载临时环境", read: "读取与核对", write: "写入分区", verify: "回读校验", boot: "复位与启动" };
     const outcomes = {
       "not-started": "未开始",
@@ -118,19 +118,19 @@
       ].filter(Boolean).join(" · ");
     }
     function WriteScope({ medium, caption, format }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("dt", null, caption),
-        h(
+        h2("dt", null, caption),
+        h2(
           "dd",
           null,
           medium.target + " · " + medium.partition_table,
-          h(
+          h2(
             "details",
             null,
-            h("summary", null, "查看写入范围"),
-            (medium.writes || []).map((write, index) => h(
+            h2("summary", null, "查看写入范围"),
+            (medium.writes || []).map((write, index) => h2(
               "div",
               { key: index, "data-i18n-ignore": "" },
               write.partition + " · " + (write.extents || []).map((extent) => "0x" + extent.offset.toString(16) + " · " + format(extent.size)).join("、")
@@ -149,84 +149,84 @@
         ["启动结果", result.boot_result || details.boot_result]
       ];
       const written = result.media_written || details.media_written || {};
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        result.layout_source === "builtin" ? h(Fragment, null, h("dt", null, "分区表来源"), h("dd", null, "DeckLab 内置分区表")) : null,
-        task.kind === "ram-boot" && result.handoff === "acknowledged" ? h(
-          Fragment,
+        result.layout_source === "builtin" ? h2(Fragment2, null, h2("dt", null, "分区表来源"), h2("dd", null, "DeckLab 内置分区表")) : null,
+        task.kind === "ram-boot" && result.handoff === "acknowledged" ? h2(
+          Fragment2,
           null,
-          h("dt", null, "内存启动"),
-          h("dd", null, "临时加载器已确认启动命令，请在串口确认系统和根文件系统。")
+          h2("dt", null, "内存启动"),
+          h2("dd", null, "临时加载器已确认启动命令，请在串口确认系统和根文件系统。")
         ) : null,
-        task.kind === "ram-boot" && Array.isArray(ram?.limitations) && ram.limitations.includes("k1-bianbu-rcpu-disabled") ? h(
-          Fragment,
+        task.kind === "ram-boot" && Array.isArray(ram?.limitations) && ram.limitations.includes("k1-bianbu-rcpu-disabled") ? h2(
+          Fragment2,
           null,
-          h("dt", null, "本次内存启动限制"),
-          h("dd", null, "此 Bianbu 镜像在内存启动期间停用 RCPU（远程处理器）及依赖它的功能。")
+          h2("dt", null, "本次内存启动限制"),
+          h2("dd", null, "此 Bianbu 镜像在内存启动期间停用 RCPU（远程处理器）及依赖它的功能。")
         ) : null,
         fields.map(([label, value]) => {
           const state = typeof value === "string" ? value : value?.status;
           if (label === "校验结果" && state === "not-requested" && task.kind === "flash" && task.state === "completed")
-            return h(Fragment, { key: label }, h("dt", null, label), h("dd", null, "未执行"));
+            return h2(Fragment2, { key: label }, h2("dt", null, label), h2("dd", null, "未执行"));
           if (!value || state === "not-requested" || state === "not-started") return null;
-          return h(
-            Fragment,
+          return h2(
+            Fragment2,
             { key: label },
-            h("dt", null, label),
-            h("dd", { "data-result": typeof value === "string" ? value : "" }, reportedOutcome(value))
+            h2("dt", null, label),
+            h2("dd", { "data-result": typeof value === "string" ? value : "" }, reportedOutcome(value))
           );
         }),
-        written.system ? h(WriteScope, { key: "system", medium: written.system, caption: "系统盘", format }) : null,
-        written.nor ? h(WriteScope, { key: "nor", medium: written.nor, caption: "NOR 启动固件", format }) : null
+        written.system ? h2(WriteScope, { key: "system", medium: written.system, caption: "系统盘", format }) : null,
+        written.nor ? h2(WriteScope, { key: "nor", medium: written.nor, caption: "NOR 启动固件", format }) : null
       );
     }
     function TaskRecord({ report, trace, copy }) {
       const summary = Object.entries(stages).filter(([stage]) => trace.counts[stage]);
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("summary", null, "本次任务记录"),
-        h("p", { id: "fl-task-id", className: "fl-task-label", "data-i18n-ignore": "" }, report.label),
-        h(
+        h2("summary", null, "本次任务记录"),
+        h2("p", { id: "fl-task-id", className: "fl-task-label", "data-i18n-ignore": "" }, report.label),
+        h2(
           "dl",
           { id: "fl-verification", className: "fl-connections" },
-          report.fields.map(([label, value]) => h(
-            Fragment,
+          report.fields.map(([label, value]) => h2(
+            Fragment2,
             { key: label },
-            h("dt", null, label),
-            h("dd", { "data-i18n-ignore": label === "回读 / 比较" ? "" : void 0 }, value)
+            h2("dt", null, label),
+            h2("dd", { "data-i18n-ignore": label === "回读 / 比较" ? "" : void 0 }, value)
           ))
         ),
-        h(
+        h2(
           "section",
           { id: "fl-key-commands", className: "fl-key-commands", hidden: !trace.keyCommands.length },
-          h("strong", null, "本次执行命令"),
-          h("ol", { id: "fl-key-command-list" }, trace.keyCommands.map((entry) => h(
+          h2("strong", null, "本次执行命令"),
+          h2("ol", { id: "fl-key-command-list" }, trace.keyCommands.map((entry) => h2(
             "li",
             { key: entry.line },
-            h("code", { "data-i18n-ignore": "" }, entry.command),
-            h("span", { "data-i18n-ignore": "" }, entry.replies.join(" → ") || translate("发送中"))
+            h2("code", { "data-i18n-ignore": "" }, entry.command),
+            h2("span", { "data-i18n-ignore": "" }, entry.replies.join(" → ") || translate("发送中"))
           )))
         ),
-        h(
+        h2(
           "details",
           { id: "fl-event-raw", className: "fl-event-raw" },
-          h("summary", { id: "fl-event-caption" }, translate("完整协议日志") + (trace.commandCount ? " · " + trace.commandCount + " " + translate("条命令") : "")),
-          h(
+          h2("summary", { id: "fl-event-caption" }, translate("完整协议日志") + (trace.commandCount ? " · " + trace.commandCount + " " + translate("条命令") : "")),
+          h2(
             "ul",
             { id: "fl-event-summary", className: "fl-event-summary", hidden: !summary.length },
-            summary.map(([stage, label]) => h(
+            summary.map(([stage, label]) => h2(
               "li",
               { key: stage },
-              h("strong", null, translate(label)),
-              h("span", { "data-i18n-ignore": "" }, translate("命令") + " " + trace.counts[stage])
+              h2("strong", null, translate(label)),
+              h2("span", { "data-i18n-ignore": "" }, translate("命令") + " " + trace.counts[stage])
             ))
           ),
-          h("div", { className: "ft-actions" }, h("button", { id: "fl-copy-events", type: "button", disabled: !trace.raw, onClick: copy }, "复制完整协议日志")),
-          h("pre", { id: "fl-events", "data-i18n-ignore": "" }, trace.raw)
+          h2("div", { className: "ft-actions" }, h2("button", { id: "fl-copy-events", type: "button", disabled: !trace.raw, onClick: copy }, "复制完整协议日志")),
+          h2("pre", { id: "fl-events", "data-i18n-ignore": "" }, trace.raw)
         ),
-        h("p", { id: "fl-event-status", role: "status" }, translate(trace.note))
+        h2("p", { id: "fl-event-status", role: "status" }, translate(trace.note))
       );
     }
     function commandStage(event) {
@@ -252,46 +252,46 @@
         translate(entry.awaitingLayout ? "等待确认分区表" : historyStates[record.state] || record.state),
         boardSerials(record)
       ].filter(Boolean).join(" · ");
-      return h(
+      return h2(
         "details",
         { onToggle: (event) => {
           if (event.currentTarget.open && !entry.loaded) actions.read(entry);
         } },
-        h("summary", null, title),
-        h("small", { "data-i18n-ignore": "" }, record.id),
-        record.error ? h("p", null, entry.problem) : null,
-        entry.awaitingLayout ? h("button", { type: "button", disabled: entry.resuming, onClick: () => actions.resume(entry) }, "继续确认分区表") : null,
-        h("pre", { "data-i18n-ignore": "" }, entry.trace),
-        h(
+        h2("summary", null, title),
+        h2("small", { "data-i18n-ignore": "" }, record.id),
+        record.error ? h2("p", null, entry.problem) : null,
+        entry.awaitingLayout ? h2("button", { type: "button", disabled: entry.resuming, onClick: () => actions.resume(entry) }, "继续确认分区表") : null,
+        h2("pre", { "data-i18n-ignore": "" }, entry.trace),
+        h2(
           "div",
           { className: "ft-actions" },
-          h("button", { type: "button", hidden: !entry.more, disabled: entry.reading, onClick: () => actions.read(entry) }, "更多命令"),
-          h("button", { type: "button", disabled: entry.reading, onClick: () => actions.read(entry, true) }, "复制完整协议日志")
+          h2("button", { type: "button", hidden: !entry.more, disabled: entry.reading, onClick: () => actions.read(entry) }, "更多命令"),
+          h2("button", { type: "button", disabled: entry.reading, onClick: () => actions.read(entry, true) }, "复制完整协议日志")
         )
       );
     }
     function HistoryDialog({ state, actions }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "header",
           { className: "ft-head" },
-          h("strong", { id: "fl-history-title" }, "控制机刷机记录"),
-          h("button", { id: "fl-history-close", type: "button", onClick: actions.close }, "关闭")
+          h2("strong", { id: "fl-history-title" }, "控制机刷机记录"),
+          h2("button", { id: "fl-history-close", type: "button", onClick: actions.close }, "关闭")
         ),
-        h("div", { id: "fl-history-list" }, state.entries.map((entry) => h(HistoryRow, { key: entry.record.id, entry, actions }))),
-        h("p", { id: "fl-history-status", role: "status" }, translate(state.note)),
-        h(
+        h2("div", { id: "fl-history-list" }, state.entries.map((entry) => h2(HistoryRow, { key: entry.record.id, entry, actions }))),
+        h2("p", { id: "fl-history-status", role: "status" }, translate(state.note)),
+        h2(
           "div",
           { className: "ft-actions" },
-          h("button", {
+          h2("button", {
             id: "fl-history-prev",
             type: "button",
             disabled: !state.offset,
             onClick: () => actions.page(Math.max(0, state.offset - 10))
           }, "上一页"),
-          h("button", {
+          h2("button", {
             id: "fl-history-next",
             type: "button",
             disabled: !state.next,
@@ -310,7 +310,7 @@
         return dialog.open && version === generation;
       }
       function draw() {
-        render(h(HistoryDialog, { state, actions }), dialog);
+        render(h2(HistoryDialog, { state, actions }), dialog);
       }
       async function page(offset) {
         const generation = ++version;
@@ -425,7 +425,7 @@
         readPage.abort();
       });
     }
-    function mount(options) {
+    function mountFlashTaskRecord2(options) {
       const results = options.byId("fl-results");
       const record = options.byId("fl-task-details");
       const report = { label: "", fields: [] };
@@ -434,7 +434,7 @@
       const sequenceCommands = /* @__PURE__ */ new Map();
       let lines = [];
       function draw() {
-        render(h(TaskRecord, { report, trace, copy }), record);
+        render(h2(TaskRecord, { report, trace, copy }), record);
       }
       function copy() {
         if (!trace.raw) return;
@@ -520,7 +520,7 @@
           "回读 / 比较",
           options.formatBytes(result.readback_bytes || details.readback_bytes || 0) + " / " + options.formatBytes(result.verified_bytes || details.verified_bytes || 0)
         ]] : [];
-        render(h(WriteResult, { key: task.id, task, format: options.formatBytes }), results);
+        render(h2(WriteResult, { key: task.id, task, format: options.formatBytes }), results);
         draw();
         return results.childElementCount > 0;
       }
@@ -562,7 +562,7 @@
         }
       };
     }
-    return { mount };
+    return { mountFlashTaskRecord: mountFlashTaskRecord2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/image-inputs.ts
@@ -573,19 +573,19 @@
     }
     return { ...item, id: item.id, name: item.name };
   };
-  var deckLabFlashImageInputs = (function(browser) {
+  var { mountImageInputs } = (function(browser) {
     "use strict";
-    const { h, Fragment, render } = browser.preact;
-    const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    const { h: h2, Fragment: Fragment2, render } = browser.preact;
+    const tr2 = (label) => browser.DeckLabI18n?.translate(label) ?? label;
     function SourceMenu({ view, options, urlOpen, toggle }) {
-      const locked = view.sourceLocked, upload = tr("上传镜像文件");
-      return h(
-        Fragment,
+      const locked = view.sourceLocked, upload = tr2("上传镜像文件");
+      return h2(
+        Fragment2,
         null,
-        h("button", { id: "fl-local", type: "button", disabled: locked, onClick: () => {
+        h2("button", { id: "fl-local", type: "button", disabled: locked, onClick: () => {
           if (!locked) options.byId("fl-files").click();
         } }, upload),
-        h("input", {
+        h2("input", {
           id: "fl-files",
           type: "file",
           multiple: view.flow === "normal",
@@ -597,28 +597,28 @@
             if (!locked) options.upload(e.currentTarget);
           }
         }),
-        h("button", { id: "fl-store", type: "button", disabled: locked, onClick: () => {
+        h2("button", { id: "fl-store", type: "button", disabled: locked, onClick: () => {
           if (!locked) options.store(false);
-        } }, tr("镜像商店")),
-        h("button", { id: "fl-cache", type: "button", disabled: locked, onClick: () => {
+        } }, tr2("镜像商店")),
+        h2("button", { id: "fl-cache", type: "button", disabled: locked, onClick: () => {
           if (!locked) options.store(true);
-        } }, tr("已下载")),
-        h(
+        } }, tr2("已下载")),
+        h2(
           "details",
           { id: "fl-other-sources", class: "fl-details fl-more" },
-          h("summary", null, tr("更多来源")),
-          h(
+          h2("summary", null, tr2("更多来源")),
+          h2(
             "div",
             { class: "fl-source-actions" },
-            h("button", {
+            h2("button", {
               id: "fl-directory",
               type: "button",
               disabled: view.directoryLocked,
               onClick: () => {
                 if (!view.directoryLocked) options.directory();
               }
-            }, tr("从控制机导入")),
-            h("button", {
+            }, tr2("从控制机导入")),
+            h2("button", {
               id: "fl-url-toggle",
               type: "button",
               disabled: locked,
@@ -627,7 +627,7 @@
               onClick: () => {
                 if (!locked) toggle();
               }
-            }, tr("从 URL 下载到控制机"))
+            }, tr2("从 URL 下载到控制机"))
           )
         )
       );
@@ -646,17 +646,17 @@
         e.currentTarget.value = value.trim();
         options.download(true);
       }
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "label",
           { class: "ft-field" },
-          tr("镜像 URL"),
-          h("input", {
+          tr2("镜像 URL"),
+          h2("input", {
             id: "fl-url",
             type: "url",
-            placeholder: tr("粘贴链接即下载，手动输入后按回车"),
+            placeholder: tr2("粘贴链接即下载，手动输入后按回车"),
             spellcheck: false,
             disabled,
             onPaste: paste,
@@ -666,18 +666,18 @@
             }
           })
         ),
-        h(
+        h2(
           "details",
           { class: "fl-details" },
-          h("summary", null, tr("校验 SHA-256（可选，请先填写）")),
-          h(
+          h2("summary", null, tr2("校验 SHA-256（可选，请先填写）")),
+          h2(
             "label",
             { class: "ft-field" },
-            tr("预期 SHA-256（可选）"),
-            h("input", { id: "fl-url-sha256", type: "text", maxLength: 64, spellcheck: false, disabled })
+            tr2("预期 SHA-256（可选）"),
+            h2("input", { id: "fl-url-sha256", type: "text", maxLength: 64, spellcheck: false, disabled })
           )
         ),
-        h("button", {
+        h2("button", {
           id: "fl-download",
           type: "button",
           hidden: !view.retry,
@@ -685,15 +685,15 @@
           onClick: () => {
             if (!disabled) options.download(false);
           }
-        }, tr("重试下载"))
+        }, tr2("重试下载"))
       );
     }
     function SourceSelection({ view, options }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("span", { id: "fl-source-summary", role: "status", "data-i18n-ignore": view.source ? "" : void 0 }, view.source || tr("尚未选择镜像")),
-        h("button", {
+        h2("span", { id: "fl-source-summary", role: "status", "data-i18n-ignore": view.source ? "" : void 0 }, view.source || tr2("尚未选择镜像")),
+        h2("button", {
           id: "fl-download-cancel",
           type: "button",
           hidden: !view.downloading,
@@ -701,8 +701,8 @@
           onClick: () => {
             if (view.downloading && !view.cancelPending) options.cancelDownload();
           }
-        }, tr("取消镜像下载")),
-        h("button", {
+        }, tr2("取消镜像下载")),
+        h2("button", {
           id: "fl-source-clear",
           type: "button",
           hidden: !view.clearable,
@@ -710,38 +710,38 @@
           onClick: () => {
             if (view.clearable && !view.clearLocked) options.clear();
           }
-        }, tr("清除选择"))
+        }, tr2("清除选择"))
       );
     }
     function ImageOptions({ artifacts, format }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("option", { value: "" }, tr("选择已准备镜像")),
-        [...artifacts].map(([id, artifact]) => h("option", { key: id, value: id, "data-i18n-ignore": "" }, artifact.name + " · " + format(artifact.size)))
+        h2("option", { value: "" }, tr2("选择已准备镜像")),
+        [...artifacts].map(([id, artifact]) => h2("option", { key: id, value: id, "data-i18n-ignore": "" }, artifact.name + " · " + format(artifact.size)))
       );
     }
     const verifyChoices = { none: "关闭", "if-supported": "能力支持时校验", required: "必须通过" };
     const verifySupported = (value) => typeof value === "string" && Object.prototype.hasOwnProperty.call(verifyChoices, value);
     const writeDefaultsKey = "decklab.flash-options.v1";
     function WriteOptions({ view, verify, resetAfter, changeVerify, changeReset }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("label", null, tr("回读校验") + " ", h(
+        h2("label", null, tr2("回读校验") + " ", h2(
           "select",
           {
             id: "fl-verify",
             value: verify,
             disabled: view.verifyLocked,
-            title: tr(view.verifyTitle),
+            title: tr2(view.verifyTitle),
             onChange: (event) => {
               if (!view.verifyLocked) changeVerify(event.currentTarget.value);
             }
           },
-          Object.keys(verifyChoices).map((value) => h("option", { key: value, value, disabled: value === "required" && !view.requiredSupported }, tr(verifyChoices[value])))
+          Object.keys(verifyChoices).map((value) => h2("option", { key: value, value, disabled: value === "required" && !view.requiredSupported }, tr2(verifyChoices[value])))
         )),
-        h("label", null, h("input", {
+        h2("label", null, h2("input", {
           id: "fl-reset-after",
           type: "checkbox",
           checked: resetAfter,
@@ -749,19 +749,19 @@
           onChange: (event) => {
             if (!view.resetLocked) changeReset(event.currentTarget.checked);
           }
-        }), tr("刷完自动复位"))
+        }), tr2("刷完自动复位"))
       );
     }
     const writeModes = { full: "整包刷写", partitions: "指定分区" };
     function WriteMode({ value, permitted, disabled, change }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        tr("刷写方式"),
-        h("select", { id: "fl-mode", value, disabled, onChange: change }, Object.entries(writeModes).map(([mode, label]) => h("option", { key: mode, value: mode, disabled: !permitted.includes(mode) }, tr(label))))
+        tr2("刷写方式"),
+        h2("select", { id: "fl-mode", value, disabled, onChange: change }, Object.entries(writeModes).map(([mode, label]) => h2("option", { key: mode, value: mode, disabled: !permitted.includes(mode) }, tr2(label))))
       );
     }
-    function mountImageInputs(options) {
+    function mountImageInputs2(options) {
       const $ = options.byId, panel = $("fl-url-panel"), confirmation = $("fl-confirm-options");
       const menu = $("fl-source-menu") || $("fl-local").parentElement;
       const summary = $("fl-source-selection") || $("fl-source-summary").parentElement;
@@ -816,7 +816,7 @@
           if (id && !choices.has(id)) choices.set(id, item);
         }
         selected = choices.has(preferred) ? preferred : "";
-        render(h(ImageOptions, { artifacts: choices, format: options.format }), artifact);
+        render(h2(ImageOptions, { artifacts: choices, format: options.format }), artifact);
         artifact.value = selected;
       }
       function showCompatibility(chip, items) {
@@ -826,19 +826,19 @@
           return declared && declared[1].toLowerCase() !== chip;
         }) : [];
         warning.hidden = !mismatched.length;
-        render(mismatched.length ? h("span", { "data-i18n-ignore": "" }, tr("设备型号") + " " + chip?.toUpperCase() + " · " + tr("请更换型号不匹配的镜像") + "：" + mismatched.map((item) => item.name).join("、")) : null, warning);
+        render(mismatched.length ? h2("span", { "data-i18n-ignore": "" }, tr2("设备型号") + " " + chip?.toUpperCase() + " · " + tr2("请更换型号不匹配的镜像") + "：" + mismatched.map((item) => item.name).join("、")) : null, warning);
         return !mismatched.length;
       }
       function paintMenu() {
         panel.hidden = !urlOpen;
-        render(h(SourceMenu, { view, options, urlOpen, toggle: () => {
+        render(h2(SourceMenu, { view, options, urlOpen, toggle: () => {
           urlOpen = !urlOpen;
           paintMenu();
           if (urlOpen) field("fl-url").focus();
         } }), menu);
       }
       function paintMode(value) {
-        render(h(WriteMode, {
+        render(h2(WriteMode, {
           value,
           permitted: view.allWriteModes ? Object.keys(writeModes) : permittedModes,
           disabled: view.modeLocked,
@@ -876,17 +876,17 @@
         saveWriteDefaults(false);
       }
       function paintWrite() {
-        render(h(WriteOptions, { view, verify, resetAfter, changeVerify, changeReset }), confirmation);
+        render(h2(WriteOptions, { view, verify, resetAfter, changeVerify, changeReset }), confirmation);
       }
       function show(next) {
         view = next;
         paintMenu();
-        render(h(DownloadFields, { view, options }), panel);
-        render(h(SourceSelection, { view, options }), summary);
+        render(h2(DownloadFields, { view, options }), panel);
+        render(h2(SourceSelection, { view, options }), summary);
         paintWrite();
         paintMode(modeField().value);
         artifact.disabled = view.artifactLocked;
-        render(h("button", {
+        render(h2("button", {
           id: "fl-workspace",
           type: "button",
           hidden: !view.workspaceVisible,
@@ -894,7 +894,7 @@
           onClick: () => {
             if (view.workspaceVisible && !view.workspaceLocked) options.openWorkspace();
           }
-        }, tr("打开工作目录")), workspace);
+        }, tr2("打开工作目录")), workspace);
       }
       setArtifacts([]);
       paintMode("full");
@@ -955,15 +955,15 @@
         focusMode: () => modeField().focus()
       };
     }
-    return { mountImageInputs };
+    return { mountImageInputs: mountImageInputs2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/catalogue.ts
-  var deckLabFlashCatalogue = (function(browser) {
+  var { mountCatalogue, mountInspectedCatalogue } = (function(browser) {
     "use strict";
-    const { h, render, Fragment } = browser.preact;
+    const { h: h2, render, Fragment: Fragment2 } = browser.preact;
     const raw = { "data-i18n-ignore": "" };
-    const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    const tr2 = (label) => browser.DeckLabI18n?.translate(label) ?? label;
     function rowFacts(entry, medium) {
       const metadata = entry.prepared.payload_metadata || [];
       return (entry.table.partitions || []).map((part) => {
@@ -974,43 +974,43 @@
       });
     }
     function imageRows(rows, options, ec = false) {
-      return h(
+      return h2(
         "table",
         { class: "fl-image-table" },
-        h(
+        h2(
           "tr",
           null,
-          h("th", null, ec ? "固件文件" : "分区 / 文件"),
-          h("th", null, "载荷大小"),
-          h("th", null, ec ? "版本" : "版本 / 文件系统")
+          h2("th", null, ec ? "固件文件" : "分区 / 文件"),
+          h2("th", null, "载荷大小"),
+          h2("th", null, ec ? "版本" : "版本 / 文件系统")
         ),
         rows.map((row, index) => {
           const size = Number.isSafeInteger(row.payload_size) ? row.payload_size : row.content?.size;
           const version = [row.versionText || row.content?.version, row.content?.filesystem?.type].filter(Boolean).join(" · ");
           const cab = row.firmware?.cab_digests || [];
-          return h(
+          return h2(
             "tr",
             { key: index },
-            h(
+            h2(
               "td",
               null,
-              h("strong", raw, row.name || "镜像文件"),
-              row.payload && h("small", raw, row.payload),
-              row.remaining && h("small", null, "分区延伸到磁盘末尾")
+              h2("strong", raw, row.name || "镜像文件"),
+              row.payload && h2("small", raw, row.payload),
+              row.remaining && h2("small", null, "分区延伸到磁盘末尾")
             ),
-            h("td", null, size !== void 0 && Number.isSafeInteger(size) ? options.format(size) : "—"),
-            h("td", null, row.available === false ? h("span", null, "未附带载荷") : h(
-              Fragment,
+            h2("td", null, size !== void 0 && Number.isSafeInteger(size) ? options.format(size) : "—"),
+            h2("td", null, row.available === false ? h2("span", null, "未附带载荷") : h2(
+              Fragment2,
               null,
-              (version || row.firmware?.version == null) && h("span", raw, version || "—"),
-              row.firmware?.version != null && h("small", raw, tr(cab.length ? "CAB 版本" : "发布版本号") + " " + row.firmware.version),
-              (row.content || cab.length > 0) && h(
+              (version || row.firmware?.version == null) && h2("span", raw, version || "—"),
+              row.firmware?.version != null && h2("small", raw, tr2(cab.length ? "CAB 版本" : "发布版本号") + " " + row.firmware.version),
+              (row.content || cab.length > 0) && h2(
                 "details",
                 null,
-                h("summary", null, "详细信息"),
-                row.content && h("div", null, options.review.imagePayload(row.content)),
-                cab.length > 0 && h("small", null, "CAB SHA-256"),
-                cab.map((digest, i) => h("small", { key: i, class: "fl-hash" }, digest))
+                h2("summary", null, "详细信息"),
+                row.content && h2("div", null, options.review.imagePayload(row.content)),
+                cab.length > 0 && h2("small", null, "CAB SHA-256"),
+                cab.map((digest, i) => h2("small", { key: i, class: "fl-hash" }, digest))
               )
             ))
           );
@@ -1056,7 +1056,7 @@
       if (writable && chosen?.original_id) choices.splice(1, 0, { name: canonical, original: chosen.original_id });
       return { active, writable, chosen, choices };
     }
-    function mountCatalogue(host, details, options) {
+    function mountCatalogue2(host, details, options) {
       let visibleView = null;
       async function revise(active, choice) {
         const revision = options.begin();
@@ -1080,7 +1080,7 @@
               request_id: options.requestId()
             });
             const result = await options.client.watch(response.task, { key: "" }, (job) => {
-              if (revision.current() && job.progress?.total) options.status(tr(message) + " " + options.format(job.progress.done || 0) + " / " + options.format(job.progress.total));
+              if (revision.current() && job.progress?.total) options.status(tr2(message) + " " + options.format(job.progress.done || 0) + " / " + options.format(job.progress.total));
             }, revision.current, {});
             if (!revision.current() || !result) return;
             if (!result.artifact) throw new Error("镜像尚未准备好");
@@ -1125,23 +1125,23 @@
             const duplicate = choices.some((other) => other !== choice && "table" in other && other.table.name === choice.table.name);
             return choice.table.name + (duplicate ? " · " + (choice.source.name || choice.source.id) : "");
           }
-          return h(
+          return h2(
             "section",
             { key: medium },
-            h("h4", null, title),
-            sources.length > 1 && active?.source.name && h("small", raw, active.source.name),
-            choices.length > 1 ? h(
+            h2("h4", null, title),
+            sources.length > 1 && active?.source.name && h2("small", raw, active.source.name),
+            choices.length > 1 ? h2(
               "label",
               null,
               writable ? "刷写分区表" : "查看分区表",
-              h(
+              h2(
                 "select",
                 { value: String(index), disabled: locked, onChange: change },
-                choices.map((choice, i) => h("option", { ...raw, key: i, value: String(i) }, label(choice)))
+                choices.map((choice, i) => h2("option", { ...raw, key: i, value: String(i) }, label(choice)))
               )
-            ) : h("small", raw, label(visible)),
-            !active && h("small", null, "随包附带，本次配置未写入此介质"),
-            h(
+            ) : h2("small", raw, label(visible)),
+            !active && h2("small", null, "随包附带，本次配置未写入此介质"),
+            h2(
               "div",
               { key: visible.source.id + ":" + visible.table.name + ":" + index },
               options.review.imageMap(visible.table.partitions || [], payloads, title),
@@ -1150,12 +1150,12 @@
           );
         }
         function paint() {
-          render(h(
-            Fragment,
+          render(h2(
+            Fragment2,
             null,
-            model.standalone.map((rows, i) => h("section", { key: "source-" + i }, h("h4", null, "镜像分区"), imageRows(rows, options))),
+            model.standalone.map((rows, i) => h2("section", { key: "source-" + i }, h2("h4", null, "镜像分区"), imageRows(rows, options))),
             mediumSection("mtd"),
-            model.ec.length > 0 && h("section", { key: "ec" }, h("h4", null, "EC"), imageRows(model.ec, options, true)),
+            model.ec.length > 0 && h2("section", { key: "ec" }, h2("h4", null, "EC"), imageRows(model.ec, options, true)),
             mediumSection("gpt")
           ), host);
         }
@@ -1176,25 +1176,25 @@
       const selected = entries.filter((table) => table.selected);
       const bundled = entries.filter((table) => !table.selected);
       function group(table, index) {
-        const title = table.selected ? tr(table.format === "mtd" ? "镜像包内 NOR 分区" : "镜像包内系统分区") : table.name;
-        const partitionList = (table.partitions || []).map((part) => part.name + (part.payload ? " ← " + part.payload + (part.available === false ? "（" + tr("未附带载荷") + "）" : "") : "")).join(" · ");
-        return h("div", { key: table.name + ":" + index }, h("strong", raw, title), h("p", raw, partitionList));
+        const title = table.selected ? tr2(table.format === "mtd" ? "镜像包内 NOR 分区" : "镜像包内系统分区") : table.name;
+        const partitionList = (table.partitions || []).map((part) => part.name + (part.payload ? " ← " + part.payload + (part.available === false ? "（" + tr2("未附带载荷") + "）" : "") : "")).join(" · ");
+        return h2("div", { key: table.name + ":" + index }, h2("strong", raw, title), h2("p", raw, partitionList));
       }
-      return h(Fragment, null, selected.map(group), bundled.length > 0 && h(
+      return h2(Fragment2, null, selected.map(group), bundled.length > 0 && h2(
         "details",
         null,
-        h("summary", raw, tr("附带分区表，不在本次刷机配置中")),
+        h2("summary", raw, tr2("附带分区表，不在本次刷机配置中")),
         bundled.map(group)
       ));
     }
-    function mountInspectedCatalogue(host) {
-      return (tables) => render(tables?.length ? h(InspectedCatalogue, { tables }) : null, host);
+    function mountInspectedCatalogue2(host) {
+      return (tables) => render(tables?.length ? h2(InspectedCatalogue, { tables }) : null, host);
     }
-    return { mountCatalogue, mountInspectedCatalogue };
+    return { mountCatalogue: mountCatalogue2, mountInspectedCatalogue: mountInspectedCatalogue2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/controlled-download.ts
-  var deckLabFlashControlledDownload = (function(browser) {
+  var { createControlledDownload, createDownloadPreparation } = (function(browser) {
     "use strict";
     const lostLink = "原 USB 刷机连接已变化，请重新检测设备并提交刷机。";
     const unmatched = "尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。";
@@ -1215,7 +1215,7 @@
       }
       return null;
     }
-    function createControlledDownload(options) {
+    function createControlledDownload2(options) {
       let state = null;
       function pendingTask() {
         return state && typeof state === "object" ? state : null;
@@ -1355,7 +1355,7 @@
     const generationOf = (entry) => entry.target_generation || entry.generation;
     const knowNoWrite = /\b(?:loader-fsbl-timeout|loader-training-mismatch|loader-superspeed-failed|device-ram-unstable)$/;
     const uncertain = (error) => !!(error && typeof error === "object" && "submissionUnknown" in error && error.submissionUnknown);
-    function createDownloadPreparation(options) {
+    function createDownloadPreparation2(options) {
       const { control, targets } = options;
       let offer = null, checkedTask = "";
       function matchesRetry(retry, view) {
@@ -1491,13 +1491,13 @@
         if (recheck) checkedTask = "";
       } };
     }
-    return { createControlledDownload, createDownloadPreparation };
+    return { createControlledDownload: createControlledDownload2, createDownloadPreparation: createDownloadPreparation2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/device-launch.ts
-  var deckLabFlashDeviceLaunch = (function(browser) {
+  var { createDeviceLaunch } = (function(browser) {
     "use strict";
-    function createDeviceLaunch(options) {
+    function createDeviceLaunch2(options) {
       let pending = null;
       const changed = "当前设备或任务状态已变化，请重新选择。";
       function visible(view, mode) {
@@ -1662,85 +1662,97 @@
       }
       return { startRam, startFast, useBuiltinLayout, recover };
     }
-    return { createDeviceLaunch };
+    return { createDeviceLaunch: createDeviceLaunch2 };
   })(window);
 
-  // src/browser-modules/flashing/evidence/eeprom.ts
-  var deckLabFlashEeprom = (function(browser) {
-    "use strict";
-    const { h, Fragment, render } = browser.preact;
-    const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
-    const saving = "正在保存 EEPROM…", verified = "已回读校验，下次启动生效。";
-    const uncertain = "保存结果未确认，请重新读取设备存储。", reread = "请重新检测 USB 后读取板载身份。";
-    function IdentityEditor(p) {
-      return h(
-        Fragment,
-        null,
-        h("summary", null, p.writeSupported ? "修改板载序列号或 MAC" : "板载序列号与 MAC"),
-        h("p", { id: "fl-identity-location", class: "fl-hint" }, p.location),
-        h("button", { type: "button", id: "fl-identity-read", disabled: p.disabled, onClick: p.read }, p.pending === "eeprom-save" ? "查询原修改任务" : p.pending === "eeprom-read" ? "查询原读取任务" : "读取板载身份"),
+  // src/browser-modules/flashing/evidence/eeprom-view.ts
+  var { h, Fragment } = window.preact;
+  var tr = (label) => window.DeckLabI18n?.translate(label) ?? label;
+  function IdentityEditor(p) {
+    return h(
+      Fragment,
+      null,
+      h("summary", null, p.writeSupported ? "修改板载序列号或 MAC" : "板载序列号与 MAC"),
+      h("p", { id: "fl-identity-location", class: "fl-hint" }, p.location),
+      h("button", { type: "button", id: "fl-identity-read", disabled: p.disabled, onClick: p.read }, p.pending === "eeprom-save" ? "查询原修改任务" : p.pending === "eeprom-read" ? "查询原读取任务" : "读取板载身份"),
+      h(
+        "div",
+        { id: "fl-identity-editor", hidden: !p.current },
+        h("p", { id: "fl-identity-current", class: "log-note", "data-i18n-ignore": "" }, p.current ? "SN " + (p.current.serial || "—") + " · MAC " + (p.current.mac || "—") : ""),
         h(
           "div",
-          { id: "fl-identity-editor", hidden: !p.current },
-          h("p", { id: "fl-identity-current", class: "log-note", "data-i18n-ignore": "" }, p.current ? "SN " + (p.current.serial || "—") + " · MAC " + (p.current.mac || "—") : ""),
-          h(
-            "div",
-            { class: "fl-discovery", hidden: !p.writeSupported },
-            h("label", { class: "ft-field" }, "修改字段", h(
-              "select",
-              { id: "fl-identity-field", value: p.field, onChange: p.change },
-              h("option", { value: "serial" }, "板卡序列号"),
-              h("option", { value: "mac" }, "以太网基础 MAC")
-            )),
-            h("label", { class: "ft-field" }, "新值", h("input", {
-              id: "fl-identity-value",
-              type: "text",
-              autoComplete: "off",
-              spellcheck: false,
-              maxLength: 32,
-              "aria-describedby": "fl-identity-current fl-identity-hint",
-              value: p.value,
-              onInput: p.input
-            }))
-          ),
-          h("button", {
-            type: "button",
-            id: "fl-identity-save",
-            class: "pri",
-            hidden: !p.writeSupported,
-            disabled: !p.writeSupported || !p.current || p.disabled || !!p.hint,
-            onClick: p.save
-          }, "确认修改"),
-          h("span", { id: "fl-identity-hint", class: "log-note", role: "status", hidden: !p.hint }, tr(p.hint))
+          { class: "fl-discovery", hidden: !p.writeSupported },
+          h("label", { class: "ft-field" }, "修改字段", h(
+            "select",
+            {
+              id: "fl-identity-field",
+              value: p.field,
+              onChange: (event) => p.change(event.currentTarget.value === "mac" ? "mac" : "serial")
+            },
+            h("option", { value: "serial" }, "板卡序列号"),
+            h("option", { value: "mac" }, "以太网基础 MAC")
+          )),
+          h("label", { class: "ft-field" }, "新值", h("input", {
+            id: "fl-identity-value",
+            type: "text",
+            autoComplete: "off",
+            spellcheck: false,
+            maxLength: 32,
+            "aria-describedby": "fl-identity-current fl-identity-hint",
+            value: p.value,
+            onInput: (event) => p.input(event.currentTarget.value)
+          }))
         ),
-        h("p", { id: "fl-identity-status", class: "log-note", role: "status" }, p.note)
-      );
-    }
-    function BootEditor(p) {
-      return h(
-        Fragment,
-        null,
-        h("summary", null, "修改板上启动介质"),
-        h("label", { class: "ft-field" }, "EEPROM 优先启动介质", h(
-          "select",
-          { id: "fl-boot-priority", value: p.value, disabled: p.disabled || p.lookup, onChange: p.change },
-          h("option", { value: "" }, "请选择"),
-          h("option", { value: "UFS" }, "UFS"),
-          h("option", { value: "SSD" }, "SSD / NVMe"),
-          h("option", { value: "MMC" }, "eMMC / SD"),
-          h("option", { value: "USB" }, "USB")
-        )),
-        h(
-          "button",
-          { type: "button", id: "fl-boot-save", disabled: p.disabled || !p.lookup && (!p.value || p.saved === p.value), onClick: p.save },
-          p.lookup ? "查询原修改任务" : "保存到 EEPROM"
-        ),
-        h("span", { id: "fl-boot-status", class: "log-note", role: "status" }, tr(p.note))
-      );
-    }
-    function mountEEPROM(options) {
+        h("button", {
+          type: "button",
+          id: "fl-identity-save",
+          class: "pri",
+          hidden: !p.writeSupported,
+          disabled: !p.writeSupported || !p.current || p.disabled || !!p.hint,
+          onClick: p.save
+        }, "确认修改"),
+        h("span", { id: "fl-identity-hint", class: "log-note", role: "status", hidden: !p.hint }, tr(p.hint))
+      ),
+      h("p", { id: "fl-identity-status", class: "log-note", role: "status" }, p.note)
+    );
+  }
+  function BootEditor(p) {
+    return h(
+      Fragment,
+      null,
+      h("summary", null, "修改板上启动介质"),
+      h("label", { class: "ft-field" }, "EEPROM 优先启动介质", h(
+        "select",
+        {
+          id: "fl-boot-priority",
+          value: p.value,
+          disabled: p.disabled || p.lookup,
+          onChange: (event) => p.change(event.currentTarget.value)
+        },
+        h("option", { value: "" }, "请选择"),
+        h("option", { value: "UFS" }, "UFS"),
+        h("option", { value: "SSD" }, "SSD / NVMe"),
+        h("option", { value: "MMC" }, "eMMC / SD"),
+        h("option", { value: "USB" }, "USB")
+      )),
+      h(
+        "button",
+        { type: "button", id: "fl-boot-save", disabled: p.disabled || !p.lookup && (!p.value || p.saved === p.value), onClick: p.save },
+        p.lookup ? "查询原修改任务" : "保存到 EEPROM"
+      ),
+      h("span", { id: "fl-boot-status", class: "log-note", role: "status" }, tr(p.note))
+    );
+  }
+
+  // src/browser-modules/flashing/evidence/eeprom.ts
+  var { mountEEPROM } = (function(browser) {
+    "use strict";
+    const { h: h2, render } = browser.preact;
+    const tr2 = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    const saving = "正在保存 EEPROM…", verified = "已回读校验，下次启动生效。";
+    const uncertain = "保存结果未确认，请重新读取设备存储。", reread = "请重新检测 USB 后读取板载身份。";
+    function mountEEPROM2(options) {
       const $ = options.byId, identity = $("fl-identity"), boot = $("fl-boot-config");
-      const valueOf = (id) => $(id).value;
       let attachment = null, generation;
       let receipt, note = "", draft = "", field = "serial";
       let pending;
@@ -1763,8 +1775,8 @@
         const current = receipt?.result, value = draft.trim();
         const unchanged = current && (field === "mac" ? current.mac.toLowerCase() === value.toLowerCase() : current.serial === value);
         const hint = !identityWriteSupported || !current || disabled ? "" : !value ? "请输入新的序列号或 MAC 地址。" : unchanged ? "新值与板上当前值相同，无需写入。" : "";
-        render(h(IdentityEditor, {
-          location: location ? location + " · " + tr(active ? "请先结束当前刷机准备或等待任务完成。" : identityWriteSupported ? "修改仅作用于此 USB 口上的板卡。" : "读取此 USB 口上的板载身份。") : tr("请让目标板进入下载模式，再按物理 USB 位置选择设备。"),
+        render(h2(IdentityEditor, {
+          location: location ? location + " · " + tr2(active ? "请先结束当前刷机准备或等待任务完成。" : identityWriteSupported ? "修改仅作用于此 USB 口上的板卡。" : "读取此 USB 口上的板载身份。") : tr2("请让目标板进入下载模式，再按物理 USB 位置选择设备。"),
           disabled,
           writeSupported: identityWriteSupported,
           pending: pending?.action,
@@ -1773,12 +1785,12 @@
           value: draft,
           hint,
           note,
-          input: () => {
-            draft = valueOf("fl-identity-value");
+          input: (value2) => {
+            draft = value2;
             showIdentity();
           },
-          change: () => {
-            field = valueOf("fl-identity-field") === "mac" ? "mac" : "serial";
+          change: (value2) => {
+            field = value2;
             draft = "";
             showIdentity();
           },
@@ -1794,13 +1806,13 @@
         const port = board.usb?.port_path?.join("."), changedField = original?.field ?? field, value = original?.value ?? draft.trim();
         if (writing && !original) {
           if (!previous || previous.result.target_generation !== before) return;
-          const label = tr(changedField === "serial" ? "板卡序列号" : "以太网基础 MAC");
+          const label = tr2(changedField === "serial" ? "板卡序列号" : "以太网基础 MAC");
           if (!browser.confirm(options.port(board) + "\n" + label + "  " + (previous.result[changedField] || "—") + " → " + value)) return;
           Object.assign(payload, { field: changedField, value, read_id: previous.id });
         }
         if (identityTaskResume && !original) pending = { request: payload.request_id, target, port, action, field: changedField, value, generation: before };
         receipt = void 0;
-        note = tr(original ? writing ? "正在查询原修改任务…" : "正在查询原读取任务…" : writing ? saving : "正在读取板载身份…");
+        note = tr2(original ? writing ? "正在查询原修改任务…" : "正在查询原读取任务…" : writing ? saving : "正在读取板载身份…");
         options.busy(true);
         const current = () => options.current(board, sequence) && board.target_generation === before;
         try {
@@ -1811,10 +1823,10 @@
           const result = await options.client.watch(task, { key: "" }, null, current);
           if (!result || !current()) return;
           if (!task.id || result.operation !== action || result.target_id !== target || !result.target_generation || typeof result.mac !== "string" || typeof result.serial !== "string" || !Array.isArray(result.usb?.port_path) || !result.usb.port_path.length || port && result.usb.port_path.join(".") !== port || writing && (result.verify_result !== "verified" || result[changedField] !== (changedField === "mac" ? value.toLowerCase() : value)))
-            throw new Error(tr(writing ? uncertain : "任务响应与请求不匹配"));
+            throw new Error(tr2(writing ? uncertain : "任务响应与请求不匹配"));
           pending = void 0;
           if (original && original.generation !== before && result.target_generation !== before) {
-            note = tr(writing ? "原修改已校验。请重新读取当前 USB 连接。" : reread);
+            note = tr2(writing ? "原修改已校验。请重新读取当前 USB 连接。" : reread);
             return;
           }
           board.target_generation = generation = result.target_generation;
@@ -1824,12 +1836,12 @@
             board.serial = "";
             options.invalidate();
           }
-          if (writing) note = tr("已回读校验。请重启板卡并重新识别。");
+          if (writing) note = tr2("已回读校验。请重启板卡并重新识别。");
           else {
             receipt = { id: task.id, result };
             note = "";
             if (needsIdentity && !await options.refreshIdentity(board, sequence) && options.current(board, sequence))
-              note = tr("请重新检测下载设备后继续。");
+              note = tr2("请重新检测下载设备后继续。");
           }
         } catch (error) {
           if (current()) {
@@ -1838,7 +1850,7 @@
             const recovery = (identityTaskResume || original) && failure.task?.flash?.recovery_required;
             if (recovery) options.observe(failure.task, board, sequence);
             const next = recovery ? "请先查看原任务并确认恢复。" : pending ? writing ? "请查询原修改任务。" : "请查询原读取任务。" : reread;
-            note = (error instanceof Error ? error.message : String(error)) + " · " + tr(next);
+            note = (error instanceof Error ? error.message : String(error)) + " · " + tr2(next);
           }
         } finally {
           if (options.current(board, sequence)) options.busy(false);
@@ -1867,14 +1879,14 @@
         const lookup = bootRequest?.job === task?.id && bootRequest?.lookup === true;
         const disabled = boot.hidden || busy || !(selecting && (!change || confirmed) || nativeBootSource(task, board));
         const bootNote = lookup ? "请查询原修改任务。" : !change ? "下次启动生效。" : confirmed ? verified : change.state === "running" ? saving : uncertain;
-        render(h(BootEditor, {
+        render(h2(BootEditor, {
           disabled,
           lookup,
           value: bootValue,
           saved,
           note: bootNote,
-          change: () => {
-            bootValue = valueOf("fl-boot-priority");
+          change: (value) => {
+            bootValue = value;
             showBoot();
           },
           save: savePriority
@@ -1904,12 +1916,12 @@
           ));
           if (!current()) return;
           if (!result.task || (native ? result.task.flash?.native_priority !== "native-boot-priority-v1" || result.task.flash?.source_inventory_task_id !== task.id || result.task.flash?.target_id !== board.target_id : result.task.id !== task.id))
-            throw new Error(tr(uncertain));
+            throw new Error(tr2(uncertain));
           const change = result.change || result.task.flash?.boot_priority_change;
           bootRequest = void 0;
           options.observe(result.task, board, sequence);
           if (native && (result.task.state === "queued" || result.task.state === "running")) return;
-          if (change?.state !== "completed" || change.verify_result !== "verified") throw new Error(tr(uncertain));
+          if (change?.state !== "completed" || change.verify_result !== "verified") throw new Error(tr2(uncertain));
           options.status(verified);
         } catch (error) {
           if (current()) {
@@ -1929,15 +1941,15 @@
       }
       return { showIdentity, showBoot, resetBoot };
     }
-    return { mountEEPROM };
+    return { mountEEPROM: mountEEPROM2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/fastboot-sequence.ts
-  var deckLabFastbootSequence = (function(browser) {
+  var { mountFastbootSequence } = (function(browser) {
     "use strict";
-    const { h, render, Fragment } = browser.preact;
+    const { h: h2, render, Fragment: Fragment2 } = browser.preact;
     const endpoint = "/api/flash-target";
-    function mountFastbootSequence(options) {
+    function mountFastbootSequence2(options) {
       const host = options.host;
       let presets = [], selected = null, name = "", script = "", note = "";
       let working = false, uploading = false;
@@ -1985,14 +1997,14 @@
         const reference = requestFor(board?.target_id), disabled = busy || working;
         const dirty = !!selected && (name !== selected.name || script !== selected.script);
         const changed = presetChanged();
-        render(h(
-          Fragment,
+        render(h2(
+          Fragment2,
           null,
-          h("summary", null, "自定义 Fastboot"),
-          h(
+          h2("summary", null, "自定义 Fastboot"),
+          h2(
             "div",
             { class: "ft-actions" },
-            h("label", { class: "ft-field" }, "命令序列", h(
+            h2("label", { class: "ft-field" }, "命令序列", h2(
               "select",
               {
                 id: "fl-sequence-picker",
@@ -2000,12 +2012,12 @@
                 disabled,
                 onChange: (ev) => select(ev.currentTarget.value)
               },
-              h("option", { value: "" }, "新建"),
-              changed && !currentPreset() && h("option", { value: selected?.id }, selected?.name),
-              presets.map((item) => h("option", { key: item.id, value: item.id }, item.name))
+              h2("option", { value: "" }, "新建"),
+              changed && !currentPreset() && h2("option", { value: selected?.id }, selected?.name),
+              presets.map((item) => h2("option", { key: item.id, value: item.id }, item.name))
             )),
-            h("button", { id: "fl-sequence-refresh", type: "button", disabled, onClick: load }, "刷新序列"),
-            h("label", { class: "ft-field" }, "名称", h("input", {
+            h2("button", { id: "fl-sequence-refresh", type: "button", disabled, onClick: load }, "刷新序列"),
+            h2("label", { class: "ft-field" }, "名称", h2("input", {
               type: "text",
               value: name,
               maxLength: 120,
@@ -2016,7 +2028,7 @@
               }
             }))
           ),
-          h("label", { class: "ft-field" }, "每行一个步骤", h("textarea", {
+          h2("label", { class: "ft-field" }, "每行一个步骤", h2("textarea", {
             id: "fl-sequence-script",
             rows: 6,
             spellcheck: false,
@@ -2028,10 +2040,10 @@
               draw();
             }
           })),
-          h(
+          h2(
             "div",
             { class: "ft-actions" },
-            h("label", { class: "ft-field" }, "添加下载文件", h("input", {
+            h2("label", { class: "ft-field" }, "添加下载文件", h2("input", {
               type: "file",
               disabled,
               onChange: (ev) => {
@@ -2040,15 +2052,15 @@
                 if (file) void addFile(file);
               }
             })),
-            uploading ? h("button", { type: "button", onClick: () => options.cancelUpload() }, "取消上传") : null,
-            h("button", { type: "button", disabled: disabled || changed || !name.trim() || !script.trim(), onClick: () => edit(false) }, "保存序列"),
-            h("button", { type: "button", disabled: disabled || changed || !selected, onClick: () => edit(true) }, "删除序列"),
-            h(
+            uploading ? h2("button", { type: "button", onClick: () => options.cancelUpload() }, "取消上传") : null,
+            h2("button", { type: "button", disabled: disabled || changed || !name.trim() || !script.trim(), onClick: () => edit(false) }, "保存序列"),
+            h2("button", { type: "button", disabled: disabled || changed || !selected, onClick: () => edit(true) }, "删除序列"),
+            h2(
               "button",
               { id: "fl-sequence-run", type: "button", class: "pri", disabled: disabled || !reference && (!selected || dirty || changed), onClick: run },
               reference ? "查询原任务" : "运行序列"
             ),
-            reference && board?.target_id && missing.has(board.target_id) ? h("button", {
+            reference && board?.target_id && missing.has(board.target_id) ? h2("button", {
               type: "button",
               disabled,
               onClick: () => {
@@ -2060,19 +2072,19 @@
               }
             }, "清除查询状态") : null
           ),
-          h("p", { class: "fl-hint" }, "换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。"),
-          changed && h(
+          h2("p", { class: "fl-hint" }, "换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。"),
+          changed && h2(
             "div",
             { class: "ft-actions" },
-            h("span", { role: "status" }, "此序列已在工位修改或删除。"),
-            h("button", {
+            h2("span", { role: "status" }, "此序列已在工位修改或删除。"),
+            h2("button", {
               id: "fl-sequence-load-revision",
               type: "button",
               disabled,
               onClick: () => select(currentPreset()?.id || "")
             }, currentPreset() ? "载入工位版本" : "清空已删除序列")
           ),
-          h("p", { class: "log-note", role: "status" }, note)
+          h2("p", { class: "log-note", role: "status" }, note)
         ), host);
       }
       function errorText(error) {
@@ -2170,24 +2182,24 @@
       });
       return { draw };
     }
-    return { mountFastbootSequence };
+    return { mountFastbootSequence: mountFastbootSequence2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/firmware-inputs.ts
-  var deckLabFlashFirmwareInputs = (function(browser) {
+  var { mountFirmwareInputs } = (function(browser) {
     "use strict";
-    const { h, Fragment, render } = browser.preact;
-    const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    const { h: h2, Fragment: Fragment2, render } = browser.preact;
+    const tr2 = (label) => browser.DeckLabI18n?.translate(label) ?? label;
     const accepts = (name) => /\.(?:tar\.gz|tgz|tar|zip|directory)$/i.test(name);
     const loaders = { builtin: "DeckLab 内置", image: "镜像自带" };
     function firmwareStatus(value, job, cancelling) {
       if (!value) return "";
-      if (value.startsWith("table:") || job?.state === "completed") return tr("配套固件已准备");
-      if (job?.state === "cancelled") return tr("已取消配套固件准备，可更换固件。");
-      if (job?.state === "failed" || job?.state === "interrupted") return job.error || tr("配套固件准备失败");
-      return tr(cancelling ? "正在取消配套固件准备…" : "正在准备配套固件…");
+      if (value.startsWith("table:") || job?.state === "completed") return tr2("配套固件已准备");
+      if (job?.state === "cancelled") return tr2("已取消配套固件准备，可更换固件。");
+      if (job?.state === "failed" || job?.state === "interrupted") return job.error || tr2("配套固件准备失败");
+      return tr2(cancelling ? "正在取消配套固件准备…" : "正在准备配套固件…");
     }
-    function mountFirmwareInputs(options) {
+    function mountFirmwareInputs2(options) {
       const $ = options.byId, firmwareField = $("fl-firmware-field"), loaderField = $("fl-loader-field"), ecField = $("fl-ec-field");
       for (const host of [firmwareField, loaderField, ecField]) host.textContent = "";
       let packages = [], tables = [], choice = "", loader = "", ecSource = "", ecChecked = true;
@@ -2195,7 +2207,7 @@
       function startPick() {
         const scope2 = options.scope(), revision = ++pickRevision;
         function validate() {
-          if (revision !== pickRevision || !scope2.current()) throw new Error(tr("当前镜像或板卡已变化，请重新选择配套固件。"));
+          if (revision !== pickRevision || !scope2.current()) throw new Error(tr2("当前镜像或板卡已变化，请重新选择配套固件。"));
         }
         return { scope: scope2, validate, accept: (artifact) => {
           validate();
@@ -2248,40 +2260,40 @@
           else options.select(packages.find((item) => item.id === value));
         }
         firmwareField.hidden = hidden;
-        render(h(
-          Fragment,
+        render(h2(
+          Fragment2,
           null,
-          h("label", { htmlFor: "fl-firmware" }, tr("配套 Firmware（可选）")),
-          h(
+          h2("label", { htmlFor: "fl-firmware" }, tr2("配套 Firmware（可选）")),
+          h2(
             "div",
             { class: "fl-firmware-row" },
-            h(
+            h2(
               "select",
               { id: "fl-firmware", value: choice, disabled: locked, onChange: select },
-              h("option", { value: "" }, tr(tables.length ? "仅刷系统盘" : "仅刷当前镜像")),
-              tables.map((name) => h("option", { key: "table:" + name, value: "table:" + name }, tr("当前 OS 包") + " · " + name)),
-              packages.map((item) => h("option", { key: item.id, value: item.id, "data-i18n-ignore": "" }, item.name))
+              h2("option", { value: "" }, tr2(tables.length ? "仅刷系统盘" : "仅刷当前镜像")),
+              tables.map((name) => h2("option", { key: "table:" + name, value: "table:" + name }, tr2("当前 OS 包") + " · " + name)),
+              packages.map((item) => h2("option", { key: item.id, value: item.id, "data-i18n-ignore": "" }, item.name))
             ),
-            h("button", { id: "fl-firmware-local", type: "button", disabled: locked, onClick: () => {
+            h2("button", { id: "fl-firmware-local", type: "button", disabled: locked, onClick: () => {
               if (!locked) pickLocal();
-            } }, tr("上传配套固件包")),
-            h("input", {
+            } }, tr2("上传配套固件包")),
+            h2("input", {
               id: "fl-firmware-file",
               type: "file",
               accept: ".tar.gz,.tgz,.tar,.zip",
               hidden: true,
-              "aria-label": tr("上传配套固件包"),
+              "aria-label": tr2("上传配套固件包"),
               onChange: pickedLocal
             }),
-            h("button", {
+            h2("button", {
               id: "fl-firmware-choose",
               type: "button",
               disabled: locked || !options.store,
               onClick: () => {
                 if (!locked && options.store) pickStore();
               }
-            }, tr("从镜像库选择")),
-            h("button", {
+            }, tr2("从镜像库选择")),
+            h2("button", {
               id: "fl-firmware-only",
               type: "button",
               hidden: hidden || !companionNor,
@@ -2290,10 +2302,10 @@
                 const firmware = packages.find((item) => item.id === choice);
                 if (!locked && companionNor && firmware) options.firmwareOnly(firmware);
               }
-            }, tr("仅刷配套固件"))
+            }, tr2("仅刷配套固件"))
           ),
-          h("small", { id: "fl-firmware-status", role: "status" }, firmwareStatus(choice, preparation, cancelling)),
-          h("button", {
+          h2("small", { id: "fl-firmware-status", role: "status" }, firmwareStatus(choice, preparation, cancelling)),
+          h2("button", {
             id: "fl-firmware-cancel",
             type: "button",
             hidden: !cancel,
@@ -2301,8 +2313,8 @@
             onClick: () => {
               if (cancel && !cancelling) options.cancel(choice);
             }
-          }, tr("取消固件准备")),
-          h("button", {
+          }, tr2("取消固件准备")),
+          h2("button", {
             id: "fl-firmware-retry",
             type: "button",
             hidden: !retry,
@@ -2310,7 +2322,7 @@
             onClick: () => {
               if (retry && !retryLocked) options.retry(choice);
             }
-          }, tr("重试准备配套固件"))
+          }, tr2("重试准备配套固件"))
         ), firmwareField);
       }
       function show(next) {
@@ -2321,13 +2333,13 @@
         if (!choices.includes(loader)) loader = choices[0] || "";
         const loaderLocked = pending || active || !choices.length;
         loaderField.hidden = !loaderSources.length || active;
-        render(h(Fragment, null, tr("临时刷机加载器"), h("select", { id: "fl-loader-source", value: loader, disabled: loaderLocked, onChange: (event) => {
+        render(h2(Fragment2, null, tr2("临时刷机加载器"), h2("select", { id: "fl-loader-source", value: loader, disabled: loaderLocked, onChange: (event) => {
           const value = event.currentTarget.value;
           if (!loaderLocked && choices.includes(value)) {
             loader = value;
             options.loaderChanged();
           }
-        } }, Object.entries(loaders).map(([id, label]) => h("option", { key: id, value: id, disabled: !choices.includes(id) }, tr(label))))), loaderField);
+        } }, Object.entries(loaders).map(([id, label]) => h2("option", { key: id, value: id, disabled: !choices.includes(id) }, tr2(label))))), loaderField);
         const ec = next.ec && (next.norOnly || choice && mode === "full" || mode === "partitions") ? next.ec : void 0;
         ecField.hidden = flow !== "normal" || !ec;
         if (ec && next.ecSource && ecSource !== next.ecSource) {
@@ -2335,7 +2347,7 @@
           ecChecked = true;
         }
         const ecLocked = pending || active && !selecting;
-        render(h(Fragment, null, h("input", {
+        render(h2(Fragment2, null, h2("input", {
           id: "fl-write-ec",
           type: "checkbox",
           checked: ecChecked,
@@ -2346,11 +2358,11 @@
             ecChecked = event.currentTarget.checked;
             options.ecChanged();
           }
-        }), h("span", { id: "fl-ec-label" }, tr("更新 EC 固件") + (ec?.version_text ? " · " + ec.version_text : ""))), ecField);
+        }), h2("span", { id: "fl-ec-label" }, tr2("更新 EC 固件") + (ec?.version_text ? " · " + ec.version_text : ""))), ecField);
         const limited = mode === "partitions" && next.k1NorUnavailable && (next.norOnly || /^(opensbi|fw_dynamic)(?:[._-][^/]+)?\.itb$/i.test(next.primary?.name || ""));
         const note = $("fl-firmware-only-note");
         note.hidden = !next.norOnly && !limited;
-        render(tr(limited ? "当前 K1 刷机加载器不支持读取 NOR 或只替换其中一个分区。" : "本次只预览和写入 NOR 固件。"), note);
+        render(tr2(limited ? "当前 K1 刷机加载器不支持读取 NOR 或只替换其中一个分区。" : "本次只预览和写入 NOR 固件。"), note);
         return limited;
       }
       return {
@@ -2394,15 +2406,15 @@
         }
       };
     }
-    return { mountFirmwareInputs };
+    return { mountFirmwareInputs: mountFirmwareInputs2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/image-delete.ts
-  var deckLabFlashImageDelete = (function(browser) {
+  var { mountImageDelete } = (function(browser) {
     "use strict";
-    const { h, Fragment, render } = browser.preact;
+    const { h: h2, Fragment: Fragment2, render } = browser.preact;
     const translate = (text) => browser.DeckLabI18n?.translate(text) ?? text;
-    function mountImageDelete({ byId: $, format, begin, status }) {
+    function mountImageDelete2({ byId: $, format, begin, status }) {
       const field = $("fl-delete-field"), tools = $("fl-image-tools");
       let trigger = $("fl-image-delete-trigger");
       if (!trigger) {
@@ -2422,7 +2434,7 @@
       function paint() {
         tools.hidden = !view.visible;
         field.hidden = !confirmation;
-        render(h(
+        render(h2(
           "button",
           {
             id: "fl-delete",
@@ -2436,18 +2448,18 @@
           translate("删除镜像缓存")
         ), trigger);
         const artifact = confirmation?.artifact;
-        render(artifact ? h(
-          Fragment,
+        render(artifact ? h2(
+          Fragment2,
           null,
-          h("legend", null, translate("确认删除镜像")),
-          h(
+          h2("legend", null, translate("确认删除镜像")),
+          h2(
             "p",
             { id: "fl-delete-name", "data-i18n-ignore": "", style: { overflowWrap: "anywhere" } },
             artifact.name + " · " + format(artifact.size) + " · SHA-256 " + artifact.sha256
           ),
-          h("p", null, translate("仅删除服务端保存的这份镜像，不影响开发板内容；任务占用中的镜像不能删除。")),
-          h("button", { id: "fl-delete-confirm", type: "button", onClick: confirm }, translate("确认删除")),
-          h(
+          h2("p", null, translate("仅删除服务端保存的这份镜像，不影响开发板内容；任务占用中的镜像不能删除。")),
+          h2("button", { id: "fl-delete-confirm", type: "button", onClick: confirm }, translate("确认删除")),
+          h2(
             "button",
             { id: "fl-delete-cancel", type: "button", onClick: () => {
               dismiss();
@@ -2511,14 +2523,14 @@
       paint();
       return { show, dismiss };
     }
-    return { mountImageDelete };
+    return { mountImageDelete: mountImageDelete2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/image-preparation.ts
-  var deckLabFlashImagePreparation = (function(browser) {
+  var { createImagePreparation, mountImagePreparation } = (function(browser) {
     "use strict";
-    const { h, Fragment, Component, render } = browser.preact;
-    const tr = (text) => browser.DeckLabI18n?.translate(text) ?? text;
+    const { h: h2, Fragment: Fragment2, Component, render } = browser.preact;
+    const tr2 = (text) => browser.DeckLabI18n?.translate(text) ?? text;
     const active = (job) => job?.state === "queued" || job?.state === "running";
     const recoveryKey = ({ artifactId, job }) => JSON.stringify([artifactId, job.id, job.flash?.attempt_id]);
     function errorText(error) {
@@ -2527,7 +2539,7 @@
     function isJob(value) {
       return typeof value === "object" && !!value && "state" in value && typeof value.state === "string";
     }
-    function createImagePreparation(options) {
+    function createImagePreparation2(options) {
       const jobs = /* @__PURE__ */ new Map(), cancelling = /* @__PURE__ */ new Set();
       function isCancelling(job) {
         return !!job && (!!job.cancel_requested || !!job.id && cancelling.has(job.id));
@@ -2634,28 +2646,28 @@
       const timing = elapsed && presentation.timing(elapsed, phases, "总体", true);
       const total = progress.total || 0, done = progress.done || 0;
       const bytes = running && total ? presentation.format(done) + " / " + presentation.format(total) + (timing ? "" : " · " + Math.floor(100 * done / total) + "%") : "";
-      const receipt = trouble && error ? error : tr(status);
-      return h(
-        Fragment,
+      const receipt = trouble && error ? error : tr2(status);
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "div",
           { class: "fl-preparation-head" },
-          h(
+          h2(
             "div",
             null,
-            h("strong", { id: "fl-image-preparation-status", "data-i18n-ignore": "" }, receipt),
-            h("span", { id: "fl-image-preparation-bytes" }, bytes),
-            h("button", {
+            h2("strong", { id: "fl-image-preparation-status", "data-i18n-ignore": "" }, receipt),
+            h2("span", { id: "fl-image-preparation-bytes" }, bytes),
+            h2("button", {
               id: "fl-image-error-copy",
               type: "button",
               hidden: !copyAvailable,
               onClick: () => {
                 if (copyAvailable) presentation.copy(error);
               }
-            }, tr("复制错误详情"))
+            }, tr2("复制错误详情"))
           ),
-          h("button", {
+          h2("button", {
             id: "fl-image-preparation-cancel",
             type: "button",
             hidden: !running || !job.id,
@@ -2663,8 +2675,8 @@
             onClick: () => {
               if (running && job.id && !cancelling) presentation.cancel(artifactId);
             }
-          }, tr("取消镜像准备")),
-          h(
+          }, tr2("取消镜像准备")),
+          h2(
             "button",
             {
               id: "fl-image-preparation-retry",
@@ -2674,21 +2686,21 @@
                 if (retryable) presentation.retry(artifactId);
               }
             },
-            tr("重新准备镜像")
+            tr2("重新准备镜像")
           )
         ),
-        h("progress", {
+        h2("progress", {
           id: "fl-image-preparation-progress",
           hidden: !running,
           max: timing ? 100 : total || 1,
           value: timing ? timing.percent : total ? Math.min(done, total) : void 0,
           "aria-label": "镜像准备进度"
         }),
-        h(
+        h2(
           "div",
           { id: "fl-image-overall", hidden: !timing },
-          h("p", { id: "fl-image-overall-text" }, timing ? timing.label : ""),
-          h("ol", { id: "fl-image-stages" }, timing ? timing.rows : null)
+          h2("p", { id: "fl-image-overall-text" }, timing ? timing.label : ""),
+          h2("ol", { id: "fl-image-stages" }, timing ? timing.rows : null)
         )
       );
     }
@@ -2698,22 +2710,22 @@
         this.state = { stopped: false, reason: "" };
       }
       render({ busy, submit }, { stopped, reason }) {
-        return h(
-          Fragment,
+        return h2(
+          Fragment2,
           null,
-          h(
+          h2(
             "label",
             null,
-            h("input", {
+            h2("input", {
               id: "fl-image-stopped",
               type: "checkbox",
               checked: stopped,
               disabled: busy,
               onChange: (event) => this.setState({ stopped: event.currentTarget.checked })
             }),
-            tr("已检查并确认原镜像准备进程停止")
+            tr2("已检查并确认原镜像准备进程停止")
           ),
-          h("input", {
+          h2("input", {
             id: "fl-image-recovery-reason",
             type: "text",
             placeholder: "确认依据",
@@ -2722,7 +2734,7 @@
             value: reason,
             onInput: (event) => this.setState({ reason: event.currentTarget.value })
           }),
-          h(
+          h2(
             "button",
             {
               id: "fl-image-recover",
@@ -2732,12 +2744,12 @@
                 if (!busy && stopped && reason.trim()) submit(reason.trim());
               }
             },
-            tr(busy ? "正在释放恢复占用…" : "释放占用")
+            tr2(busy ? "正在释放恢复占用…" : "释放占用")
           )
         );
       }
     }
-    function mountImagePreparation(presentation) {
+    function mountImagePreparation2(presentation) {
       const root = presentation.byId("fl-image-preparation");
       const catalogue = presentation.byId("fl-image-information-details");
       const summary = document.createElement("div"), recovery = document.createElement("div");
@@ -2749,13 +2761,13 @@
       function paint() {
         root.hidden = !current;
         root.dataset.state = current?.job.state || "";
-        render(current ? h(Preparation, { view: current, presentation }) : null, summary);
+        render(current ? h2(Preparation, { view: current, presentation }) : null, summary);
         const view = current, key = view ? recoveryKey(view) : "";
         const action = view && view.job.flash?.recovery_required === true && !!view.job.id && !!view.job.flash.attempt_id;
-        render(h(
+        render(h2(
           "div",
           { id: "fl-image-recovery", hidden: !action },
-          action && h(Recovery, { key, busy: pending.has(key), submit: (reason) => {
+          action && h2(Recovery, { key, busy: pending.has(key), submit: (reason) => {
             void release(view, reason);
           } })
         ), recovery);
@@ -2777,16 +2789,16 @@
         paint();
       };
     }
-    return { createImagePreparation, mountImagePreparation };
+    return { createImagePreparation: createImagePreparation2, mountImagePreparation: mountImagePreparation2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/image-selection.ts
-  var deckLabFlashImageSelection = (function(browser) {
+  var { createImageSelection } = (function(browser) {
     "use strict";
     const storageKey = "decklab-flash-image";
     const running = (task) => task?.state === "queued" || task?.state === "running";
     const generation = (board) => board?.target_generation || board?.generation;
-    function createImageSelection(options) {
+    function createImageSelection2(options) {
       const { image, firmware, preparation, catalogueView } = options;
       const find = (id) => options.artifacts().find((item) => item.id === id);
       const selectedPreparation = () => preparation.get(image.artifactId);
@@ -3061,11 +3073,11 @@
         afterUpload
       };
     }
-    return { createImageSelection };
+    return { createImageSelection: createImageSelection2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/image-transfer.ts
-  var deckLabFlashImageTransfer = (function(browser) {
+  var { createImageTransfer } = (function(browser) {
     "use strict";
     const running = (item) => item?.state === "queued" || item?.state === "running";
     const errorText = (error) => typeof error === "object" && error && "message" in error ? String(error.message) : String(error);
@@ -3081,7 +3093,7 @@
       }
       return null;
     }
-    function createImageTransfer(options) {
+    function createImageTransfer2(options) {
       const { request, translate, status, progress } = options;
       let active = false;
       let uploadAttempt = null;
@@ -3393,11 +3405,11 @@
         }
       };
     }
-    return { createImageTransfer };
+    return { createImageTransfer: createImageTransfer2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/package-source.ts
-  var deckLabFlashPackageSource = (function(browser) {
+  var { createPackageSource } = (function(browser) {
     "use strict";
     const errorText = (error) => error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
     const isPackage = (artifact) => !!artifact && /\.(tar(?:\.(?:gz|xz|bz2|zst))?|tgz|zip|7z|directory)$/i.test(artifact.name || "");
@@ -3423,7 +3435,7 @@
       v.task?.flash?.attempt_id,
       v.task?.flash?.inspection?.layout_digest
     ]);
-    function createPackageSource(options) {
+    function createPackageSource2(options) {
       let inspection = null, catalogue = null;
       let analysed = "", catalogueAuthority = "", revision = 0;
       function destination(view, fields) {
@@ -3605,11 +3617,11 @@
         }
       };
     }
-    return { createPackageSource };
+    return { createPackageSource: createPackageSource2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/plan-preview.ts
-  var deckLabFlashPlanPreview = /* @__PURE__ */ (function(browser) {
+  var { planPreview } = /* @__PURE__ */ (function(browser) {
     const changed = "原 USB 刷机连接已变化，请重新检测设备并提交刷机。";
     function createPreviewRequest(client, selected, query2, requestId, isCurrent, update) {
       const scope2 = { key: selected.key || "", serial: selected.serial || "", targetId: selected.target_id };
@@ -3817,15 +3829,15 @@
   })(window);
 
   // src/browser-modules/flashing/evidence/preview-submission.ts
-  var deckLabFlashPreviewSubmission = (function(browser) {
+  var { createPreviewSubmission, needsDevicePreparation } = (function(browser) {
     "use strict";
-    function needsDevicePreparation(plan, mode) {
+    function needsDevicePreparation2(plan, mode) {
       return mode === "full" && plan.requires_prepare === true && plan.ready === false && plan.confirm_after_prepare === true;
     }
     function errorText(error) {
       return error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : String(error);
     }
-    function createPreviewSubmission(options) {
+    function createPreviewSubmission2(options) {
       const waitMessage = "正在核对镜像和现场布局…";
       const enabled = (view) => view.flow === "normal" && view.allowed;
       async function start() {
@@ -3878,7 +3890,7 @@
           const value = options.normalize(result, { action: "request", mode: fields.mode, preparing }, board);
           if (result.inspection && Array.isArray(result.inspection.storages)) options.inspection(result.inspection);
           options.accept(value);
-          if (needsDevicePreparation(value, fields.mode)) {
+          if (needsDevicePreparation2(value, fields.mode)) {
             await options.prepareForReview(value);
             return;
           }
@@ -3904,13 +3916,13 @@
       }
       return { start };
     }
-    return { createPreviewSubmission, needsDevicePreparation };
+    return { createPreviewSubmission: createPreviewSubmission2, needsDevicePreparation: needsDevicePreparation2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/progress.ts
-  var deckLabFlashProgress = (function(browser) {
+  var { mountProgress } = (function(browser) {
     "use strict";
-    const { h, render, Fragment } = browser.preact;
+    const { h: h2, render, Fragment: Fragment2 } = browser.preact;
     const translate = (label) => browser.DeckLabI18n?.translate(label) ?? label;
     const mib = 1024 ** 2;
     const phaseLabels = {
@@ -4038,11 +4050,11 @@
       return { stages, index, elapsed, confirmed, firmware, overdue, eta };
     }
     function FirmwareSteps({ estimate }) {
-      return h(Fragment, null, estimate.stages.map((stage, i) => {
+      return h2(Fragment2, null, estimate.stages.map((stage, i) => {
         if (stage.medium !== "ec" && (stage.medium !== "nor" || stage.layout)) return null;
         const state = i < estimate.index || i === estimate.index && estimate.confirmed ? "completed" : i === estimate.index ? "running" : "pending";
         const name = stage.name || stage.target;
-        return h("li", {
+        return h2("li", {
           key: i,
           "data-state": state,
           "aria-current": state === "running" ? "step" : void 0,
@@ -4051,16 +4063,16 @@
       }));
     }
     function Partition({ meter }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "div",
           { class: "fl-progress-heading" },
-          h("strong", { id: "fl-write-target" }, meter.title),
-          h("span", { id: "fl-write-count" }, meter.count)
+          h2("strong", { id: "fl-write-target" }, meter.title),
+          h2("span", { id: "fl-write-count" }, meter.count)
         ),
-        h("progress", {
+        h2("progress", {
           id: "fl-partition-progress",
           max: meter.max,
           value: meter.value,
@@ -4090,20 +4102,20 @@
           rateText = left ? translate("平均写入速率") + " " + format(rate) + "/s · " + translate("本分区预计剩余") + " " + roundedDuration(left) : translate("测速中…");
         }
       }
-      return h(Fragment, null, ["read", "write"].map((kind) => {
+      return h2(Fragment2, null, ["read", "write"].map((kind) => {
         const meter = archiveMeter(counters[kind], format), id = "fl-stream-" + kind;
-        return h(
-          Fragment,
+        return h2(
+          Fragment2,
           { key: kind },
-          h(
+          h2(
             "div",
             { class: "fl-progress-heading" },
-            h("strong", { id: kind === "write" ? id + "-title" : void 0 }, kind === "write" ? name : translate("压缩包读取")),
-            h("span", { id: id + "-count" }, meter.count)
+            h2("strong", { id: kind === "write" ? id + "-title" : void 0 }, kind === "write" ? name : translate("压缩包读取")),
+            h2("span", { id: id + "-count" }, meter.count)
           ),
-          h("progress", { id: id + "-bar", max: meter.max, value: meter.value, "aria-label": kind === "read" ? "压缩包读取进度" : "当前分区写入进度" })
+          h2("progress", { id: id + "-bar", max: meter.max, value: meter.value, "aria-label": kind === "read" ? "压缩包读取进度" : "当前分区写入进度" })
         );
-      }), h("span", { id: "fl-stream-write-rate", class: "fl-hint", hidden: !rateText }, rateText));
+      }), h2("span", { id: "fl-stream-write-rate", class: "fl-hint", hidden: !rateText }, rateText));
     }
     function preparationStages(model, names, title, compact = false) {
       let pending = 0, completed = 0;
@@ -4115,7 +4127,7 @@
         pending += step.state === "pending" ? estimate : step.state === "running" ? Math.max(1, estimate - elapsed) : 0;
         completed += ["completed", "skipped"].includes(step.state) ? estimate : step.state === "running" ? Math.min(elapsed, estimate * 0.98) : 0;
         const name = translate(names[step.phase] || step.phase), state = translate(stepLabels[step.state] || step.state);
-        return h(
+        return h2(
           "li",
           {
             key: index,
@@ -4131,20 +4143,20 @@
       return { rows, percent, label };
     }
     function ProgressHeading(props) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        props.preview ? h("strong", { id: "fl-preview-phase", role: "status" }, props.title) : h("h3", { id: "fl-execution-title" }, props.title),
-        h("span", { id: props.preview ? "fl-overall-text" : "fl-progress-text", role: props.preview ? void 0 : "status" }, props.text)
+        props.preview ? h2("strong", { id: "fl-preview-phase", role: "status" }, props.title) : h2("h3", { id: "fl-execution-title" }, props.title),
+        h2("span", { id: props.preview ? "fl-overall-text" : "fl-progress-text", role: props.preview ? void 0 : "status" }, props.text)
       );
     }
     function ExecutionProgress({ view, format }) {
       const { overall, partition, firmware, stream } = view;
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("div", { class: "fl-progress-heading" }, h(ProgressHeading, { title: view.title, text: view.text })),
-        h("progress", {
+        h2("div", { class: "fl-progress-heading" }, h2(ProgressHeading, { title: view.title, text: view.text })),
+        h2("progress", {
           id: "fl-progress",
           hidden: overall.hidden,
           max: overall.max,
@@ -4152,8 +4164,8 @@
           "aria-label": "当前阶段进度",
           "aria-valuetext": overall.label
         }),
-        h("div", { id: "fl-stream-progress", hidden: !stream }, stream && h(Stream, { ...stream, format })),
-        h(
+        h2("div", { id: "fl-stream-progress", hidden: !stream }, stream && h2(Stream, { ...stream, format })),
+        h2(
           "div",
           {
             id: "fl-write-partition",
@@ -4161,12 +4173,12 @@
             "data-estimated": partition ? String(!!firmware && !firmware.confirmed) : void 0,
             title: partition ? translate(firmware ? "按预计耗时显示，完成以板卡应答为准" : "按展开载荷字节计算") : void 0
           },
-          partition && h(Partition, { meter: partition })
+          partition && h2(Partition, { meter: partition })
         ),
-        h(
+        h2(
           "ol",
           { id: "fl-firmware-steps", hidden: !firmware, "aria-label": "固件刷写顺序" },
-          firmware && h(FirmwareSteps, { estimate: firmware })
+          firmware && h2(FirmwareSteps, { estimate: firmware })
         )
       );
     }
@@ -4182,37 +4194,37 @@
       return host;
     }
     function ImageTransfer({ meter, view, cancel }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "div",
           { class: "fl-image-transfer-head" },
-          h("div", { id: "fl-image-transfer-text" }, view.cancelling ? translate("正在取消上传…") : meter.text),
-          h(
+          h2("div", { id: "fl-image-transfer-text" }, view.cancelling ? translate("正在取消上传…") : meter.text),
+          h2(
             "button",
             { id: "fl-upload-cancel", type: "button", hidden: !view.canCancel, disabled: view.cancelling, onClick: cancel },
             translate("取消上传")
           )
         ),
-        h("progress", { id: "fl-image-transfer-progress", "aria-labelledby": "fl-image-transfer-text", max: meter.max, value: meter.value })
+        h2("progress", { id: "fl-image-transfer-progress", "aria-labelledby": "fl-image-transfer-text", max: meter.max, value: meter.value })
       );
     }
     function PreviewProgress({ title, text, timing }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("div", { class: "fl-progress-heading" }, h(ProgressHeading, { title, text, preview: true })),
-        h("progress", { id: "fl-overall-bar", max: 100, value: timing?.percent, "aria-label": "整体预览进度" }),
-        h(
+        h2("div", { class: "fl-progress-heading" }, h2(ProgressHeading, { title, text, preview: true })),
+        h2("progress", { id: "fl-overall-bar", max: 100, value: timing?.percent, "aria-label": "整体预览进度" }),
+        h2(
           "details",
           { id: "fl-stage-timing", hidden: !timing },
-          h("summary", null, translate("查看各阶段耗时")),
-          h("ol", { id: "fl-preview-stages", class: "fl-preview-stages" }, timing?.rows)
+          h2("summary", null, translate("查看各阶段耗时")),
+          h2("ol", { id: "fl-preview-stages", class: "fl-preview-stages" }, timing?.rows)
         )
       );
     }
-    function mountProgress(byId, format, cancelUpload) {
+    function mountProgress2(byId, format, cancelUpload) {
       let sample = null, transfer = null, timing;
       let counters = {};
       let execution = {
@@ -4229,21 +4241,21 @@
       let transferMeter = { text: "", max: 1 };
       previewHost.textContent = transferHost.textContent = "";
       paintExecution(execution);
-      render(h(PreviewProgress, { title: "", text: "" }), previewHost);
+      render(h2(PreviewProgress, { title: "", text: "" }), previewHost);
       paintTransfer();
       function paintExecution(view) {
         execution = view;
-        render(h(ExecutionProgress, { view, format }), executionHost);
+        render(h2(ExecutionProgress, { view, format }), executionHost);
       }
       function showExecution(visible) {
         byId("fl-execution").hidden = !visible;
       }
       function resetPreview() {
         previewHost.hidden = true;
-        render(h(PreviewProgress, { title: "", text: "" }), previewHost);
+        render(h2(PreviewProgress, { title: "", text: "" }), previewHost);
       }
       function paintPreview(title, timing2) {
-        render(h(PreviewProgress, { title, text: timing2?.label ?? "", timing: timing2 }), previewHost);
+        render(h2(PreviewProgress, { title, text: timing2?.label ?? "", timing: timing2 }), previewHost);
         previewHost.hidden = false;
         showExecution(false);
       }
@@ -4284,7 +4296,7 @@
       }
       function paintTransfer() {
         transferHost.hidden = !transferView.visible;
-        render(h(ImageTransfer, { meter: transferMeter, view: transferView, cancel: () => {
+        render(h2(ImageTransfer, { meter: transferMeter, view: transferView, cancel: () => {
           if (!transferView.visible || !transferView.canCancel || transferView.cancelling || !cancelUpload()) return;
           transferView = { ...transferView, cancelling: true };
           paintTransfer();
@@ -4411,11 +4423,11 @@
         }
       };
     }
-    return { mountProgress };
+    return { mountProgress: mountProgress2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/storage-inventory.ts
-  var deckLabFlashStorageInventory = (function(browser) {
+  var { createStorageInventory } = (function(browser) {
     "use strict";
     const active = (task) => task?.state === "queued" || task?.state === "running";
     const editablePriority = (task) => task.flash?.native_priority === "native-boot-priority-v1";
@@ -4425,7 +4437,7 @@
       const details = task?.flash;
       return active(task) && (details?.operation === "nor-workspace" || details?.operation === "storage-inventory") && details.write_result === "not-started" && !details.selection_request && task?.progress?.phase !== "awaiting-selection" && details.phase !== "awaiting-selection";
     };
-    function createStorageInventory(options) {
+    function createStorageInventory2(options) {
       let readSequence = 0;
       function supports(capabilities, mode) {
         return capabilities?.storage_inventory_only === true || !!(capabilities?.nor_workspace_supported && (capabilities.storage_inventory_supported || capabilities.chip === "k1" || mode === "partitions"));
@@ -4611,13 +4623,13 @@
         toggleSlots
       };
     }
-    return { createStorageInventory };
+    return { createStorageInventory: createStorageInventory2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/storage-layout.ts
   var DeckLabFlashStorageLayout;
   ((DeckLabFlashStorageLayout2) => {
-    const { h, Fragment } = window.preact;
+    const { h: h2, Fragment: Fragment2 } = window.preact;
     function translate(value) {
       return window.DeckLabI18n?.translate(value) ?? value;
     }
@@ -4631,23 +4643,23 @@
       return [fs?.type, fs?.label].filter(Boolean).join(" · ");
     }
     function fact(label, value) {
-      return h("small", DeckLabFlashStorageLayout2.unlocalized, translate(label) + " · " + value);
+      return h2("small", DeckLabFlashStorageLayout2.unlocalized, translate(label) + " · " + value);
     }
     function systemFacts(content, format) {
       const kernels = content.kernels || [], boot = content.boot || {}, partitions = content.partitions || [];
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
         content.sparse ? fact("Android sparse，展开后", format(content.expanded_size || 0)) : null,
         content.filesystem ? fact("文件系统", systemSummary(content.filesystem)) : null,
-        kernels.slice(0, 3).map((kernel, index) => h(Fragment, { key: index }, fact("内核", kernel.release))),
+        kernels.slice(0, 3).map((kernel, index) => h2(Fragment2, { key: index }, fact("内核", kernel.release))),
         !kernels.length && content.kernel_modules?.length ? fact("内核模块", content.kernel_modules.join(", ")) : null,
         boot.loader && boot.loader !== content.version ? fact("引导程序", boot.loader) : null,
         boot.entries?.length ? fact("引导项", boot.entries.slice(0, 4).join(" ; ")) : null,
-        partitions.length ? h(
+        partitions.length ? h2(
           "details",
           null,
-          h("summary", DeckLabFlashStorageLayout2.unlocalized, translate("磁盘分区") + " · " + partitions.length),
+          h2("summary", DeckLabFlashStorageLayout2.unlocalized, translate("磁盘分区") + " · " + partitions.length),
           partitions.map((part, index) => {
             const details = [part.name || "#" + part.index, sizeFact(format, part.size)];
             if (part.filesystem) details.push(systemSummary(part.filesystem));
@@ -4655,7 +4667,7 @@
             if (version) details.push(version);
             const kernel = part.kernels?.[0];
             if (kernel) details.push("Linux " + kernel.release);
-            return h("small", { ...DeckLabFlashStorageLayout2.unlocalized, key: index }, details.join(" · "));
+            return h2("small", { ...DeckLabFlashStorageLayout2.unlocalized, key: index }, details.join(" · "));
           })
         ) : null
       );
@@ -4665,25 +4677,25 @@
       const before = comparison.phase === "before";
       const label = before ? comparison.matches ? "与替换文件一致" : "与替换文件不同" : comparison.matches ? "与本次载荷一致" : "与本次载荷不同";
       const size = comparison.size + " " + translate("字节");
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
         fact(label, size),
-        h(
+        h2(
           "details",
           null,
-          h(
+          h2(
             "summary",
             DeckLabFlashStorageLayout2.unlocalized,
             translate(before ? "按替换文件长度 SHA-256" : "载荷范围 SHA-256") + " · " + size
           ),
-          h("small", { class: "fl-hash" }, translate(before ? "板上备份" : "板上回读") + " · " + comparison.sha256),
-          h("small", { class: "fl-hash" }, translate(before ? "替换文件" : "本次载荷") + " · " + comparison.expected_sha256)
+          h2("small", { class: "fl-hash" }, translate(before ? "板上备份" : "板上回读") + " · " + comparison.sha256),
+          h2("small", { class: "fl-hash" }, translate(before ? "替换文件" : "本次载荷") + " · " + comparison.expected_sha256)
         )
       );
     }
     function payloadFacts(content, format, fallback = "", omitSize = false, hashScope) {
-      if (!content) return h("small", null, fallback || "尚未读取");
+      if (!content) return h2("small", null, fallback || "尚未读取");
       const labels = {
         "unknown": content.format === "compressed" ? "压缩镜像，未解析内容" : "版本未知",
         "not-applicable": "配置内容，无软件版本",
@@ -4693,24 +4705,24 @@
       };
       const scope2 = hashScope || content.sha256_scope;
       const hashLabel = scope2 === "partition" ? "整分区 SHA-256" : "载荷 SHA-256";
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "span",
           { class: "fl-content-title", ...content.version ? DeckLabFlashStorageLayout2.unlocalized : {} },
           content.version || labels[content.version_state || ""] || "版本未知"
         ),
-        content.description ? h("small", DeckLabFlashStorageLayout2.unlocalized, content.description) : null,
+        content.description ? h2("small", DeckLabFlashStorageLayout2.unlocalized, content.description) : null,
         content.built_at ? fact("构建时间", content.built_at) : null,
-        !omitSize && content.size !== void 0 ? h("small", DeckLabFlashStorageLayout2.unlocalized, format(content.size)) : null,
+        !omitSize && content.size !== void 0 ? h2("small", DeckLabFlashStorageLayout2.unlocalized, format(content.size)) : null,
         systemFacts(content, format),
         payloadComparison(content.payload_comparison),
-        content.sha256 ? h(
+        content.sha256 ? h2(
           "details",
           null,
-          h("summary", DeckLabFlashStorageLayout2.unlocalized, translate(hashLabel) + (Number.isSafeInteger(content.size) ? " · " + content.size + " " + translate("字节") : "")),
-          h("small", { class: "fl-hash" }, content.sha256)
+          h2("summary", DeckLabFlashStorageLayout2.unlocalized, translate(hashLabel) + (Number.isSafeInteger(content.size) ? " · " + content.size + " " + translate("字节") : "")),
+          h2("small", { class: "fl-hash" }, content.sha256)
         ) : null
       );
     }
@@ -4780,7 +4792,7 @@
           const highlight = (on) => {
             if (block) block.dataset.highlight = String(on);
           };
-          blocks.push(h(
+          blocks.push(h2(
             "span",
             {
               key: index,
@@ -4791,11 +4803,11 @@
                 block = element;
               }
             },
-            part.name && lane.kind !== "erase" ? h("b", DeckLabFlashStorageLayout2.unlocalized, part.name) : null
+            part.name && lane.kind !== "erase" ? h2("b", DeckLabFlashStorageLayout2.unlocalized, part.name) : null
           ));
           edges.add(part.offset);
           edges.add(part.offset + part.size);
-          items.push(h(
+          items.push(h2(
             "li",
             {
               key: index,
@@ -4806,35 +4818,35 @@
               onFocus: () => highlight(true),
               onBlur: () => highlight(false)
             },
-            part.name ? h("strong", DeckLabFlashStorageLayout2.unlocalized, part.name) : null,
-            h("span", DeckLabFlashStorageLayout2.unlocalized, size + " · " + range)
+            part.name ? h2("strong", DeckLabFlashStorageLayout2.unlocalized, part.name) : null,
+            h2("span", DeckLabFlashStorageLayout2.unlocalized, size + " · " + range)
           ));
         }
-        const boundaries = [...edges].filter((offset) => offset > 0 && offset < view.total).map((offset) => h("i", { key: offset, class: "fl-map-boundary", style: { left: 100 * offset / view.total + "%" } }));
-        const track = h("div", { class: "fl-map-track", "aria-hidden": "true" }, blocks, boundaries);
-        tracks.push(h(
+        const boundaries = [...edges].filter((offset) => offset > 0 && offset < view.total).map((offset) => h2("i", { key: offset, class: "fl-map-boundary", style: { left: 100 * offset / view.total + "%" } }));
+        const track = h2("div", { class: "fl-map-track", "aria-hidden": "true" }, blocks, boundaries);
+        tracks.push(h2(
           "div",
           { key: lane.kind, class: "fl-map-lane" },
-          view.review ? h("span", { class: "fl-lane-label" }, lane.label) : null,
+          view.review ? h2("span", { class: "fl-lane-label" }, lane.label) : null,
           track
         ));
-        const legend = h("ul", { class: "fl-map-legend" }, items);
-        if (view.review) legends.push(h(Fragment, { key: lane.kind }, h("strong", null, lane.label), legend));
-        else tracks.push(h(Fragment, { key: lane.kind + "-legend" }, legend));
+        const legend = h2("ul", { class: "fl-map-legend" }, items);
+        if (view.review) legends.push(h2(Fragment2, { key: lane.kind }, h2("strong", null, lane.label), legend));
+        else tracks.push(h2(Fragment2, { key: lane.kind + "-legend" }, legend));
       }
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "div",
           { class: "fl-map-heading" },
-          h("strong", DeckLabFlashStorageLayout2.unlocalized, view.title),
-          h("span", null, (view.capacityKnown ? "" : translate("范围参考") + " · ") + format(view.total))
+          h2("strong", DeckLabFlashStorageLayout2.unlocalized, view.title),
+          h2("span", null, (view.capacityKnown ? "" : translate("范围参考") + " · ") + format(view.total))
         ),
-        view.source ? h("small", { class: "fl-map-source" }, view.source) : null,
-        view.tableAction ? h("p", null, view.tableAction) : null,
+        view.source ? h2("small", { class: "fl-map-source" }, view.source) : null,
+        view.tableAction ? h2("p", null, view.tableAction) : null,
         tracks,
-        view.review ? h("details", null, h("summary", null, "查看范围坐标"), legends) : null
+        view.review ? h2("details", null, h2("summary", null, "查看范围坐标"), legends) : null
       );
     }
     DeckLabFlashStorageLayout2.mapBody = mapBody;
@@ -4845,21 +4857,21 @@
   })(DeckLabFlashStorageLayout || (DeckLabFlashStorageLayout = {}));
 
   // src/browser-modules/flashing/evidence/storage-view.ts
-  var deckLabFlashStorageView = (function(global) {
+  var { mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace } = (function(global) {
     "use strict";
-    const { h, render, Fragment } = global.preact;
+    const { h: h2, render, Fragment: Fragment2 } = global.preact;
     const { translate, sizeFact, payloadFacts, mapModel, mapBody, mapClass, unlocalized } = DeckLabFlashStorageLayout;
     function observedMap(storage, format) {
       const view = mapModel(storage, [], [], "板上已有布局");
-      return view ? h("div", { class: mapClass(view.review) }, mapBody(view, format)) : null;
+      return view ? h2("div", { class: mapClass(view.review) }, mapBody(view, format)) : null;
     }
     function ObservedPartition({ part, format, nor }) {
       const sizes = sizeFact(format, part.size) + (nor ? "" : " · " + translate("偏移") + " " + part.offset);
-      return h(
+      return h2(
         "div",
         { class: "fl-system-part" },
-        h("div", null, h("strong", unlocalized, part.name), h("small", unlocalized, sizes)),
-        h("div", { class: "fl-content" }, payloadFacts(part.content, format, "尚未读取", true, nor ? "partition" : void 0))
+        h2("div", null, h2("strong", unlocalized, part.name), h2("small", unlocalized, sizes)),
+        h2("div", { class: "fl-content" }, payloadFacts(part.content, format, "尚未读取", true, nor ? "partition" : void 0))
       );
     }
     function backupLinks(details, state, serial, format) {
@@ -4869,16 +4881,16 @@
         if (!artifact || before && hideTemporary) return null;
         const id = artifact.id;
         const href = typeof id === "string" && /^[a-f0-9]{24}$/.test(id) ? "/api/artifact-download?id=" + encodeURIComponent(id) + (serial ? "&serial=" + encodeURIComponent(serial) : "") : null;
-        return h(
-          Fragment,
+        return h2(
+          Fragment2,
           { key: stage },
-          h(
+          h2(
             "div",
             { class: "fl-backup-row" },
-            h("span", null, translate(before ? "写前整片备份" : "写后整片回读") + " · " + format(artifact.size)),
-            href ? h("a", { href, download: artifact.name || "nor.bin" }, before ? "下载备份" : "下载回读") : null
+            h2("span", null, translate(before ? "写前整片备份" : "写后整片回读") + " · " + format(artifact.size)),
+            href ? h2("a", { href, download: artifact.name || "nor.bin" }, before ? "下载备份" : "下载回读") : null
           ),
-          h("details", null, h("summary", null, "整片 SHA-256"), h("small", { class: "fl-hash" }, artifact.sha256 || "未知"))
+          h2("details", null, h2("summary", null, "整片 SHA-256"), h2("small", { class: "fl-hash" }, artifact.sha256 || "未知"))
         );
       });
     }
@@ -4894,14 +4906,14 @@
         versions.join(" / "),
         boot ? "优先启动" : ""
       ].filter(Boolean).join(" · ");
-      return h(
+      return h2(
         "details",
         { class: "fl-details fl-disk", key: id, open: preferred === id || fastSelection === id },
-        h("summary", null, heading),
-        disk.size ? [observedMap(disk, format), partitions.length ? partitions.map((part, index) => h(ObservedPartition, { key: part.id || index, part, format })) : h("p", null, disk.error || "未读取到有效的系统盘分区表。")] : h("p", null, disk.error || "未能读取容量")
+        h2("summary", null, heading),
+        disk.size ? [observedMap(disk, format), partitions.length ? partitions.map((part, index) => h2(ObservedPartition, { key: part.id || index, part, format })) : h2("p", null, disk.error || "未读取到有效的系统盘分区表。")] : h2("p", null, disk.error || "未能读取容量")
       );
     }
-    function mountReadout(options) {
+    function mountReadout2(options) {
       const { byId, format } = options;
       const live = byId("fl-live-gpt");
       const backupHost = byId("fl-backups"), norHost = byId("fl-nor-current"), systemHost = byId("fl-system");
@@ -4930,20 +4942,20 @@
         norHost.dataset.signature = signature;
         norHost.hidden = byId("fl-nor-medium").hidden = !backup;
         if (backup) render(["NOR", "启动固件", backup.artifact && format(backup.artifact.size)].filter(Boolean).join(" · "), byId("fl-nor-summary"));
-        render(backup ? h(
-          Fragment,
+        render(backup ? h2(
+          Fragment2,
           null,
           observedMap({ id: "NOR", size: backup.artifact?.size, partitions: backup.partitions }, format),
-          h(
+          h2(
             "details",
             null,
-            h("summary", null, after ? "NOR 写后回读内容" : "NOR 分区与版本"),
-            (backup.partitions || []).map((part, index) => h(ObservedPartition, { key: part.id || index, part, format, nor: true }))
+            h2("summary", null, after ? "NOR 写后回读内容" : "NOR 分区与版本"),
+            (backup.partitions || []).map((part, index) => h2(ObservedPartition, { key: part.id || index, part, format, nor: true }))
           )
         ) : null, norHost);
       }
       function showLive(disks) {
-        render(disks.filter((disk) => ["gpt-header", "primary-gpt-header"].includes(disk.capacity_source || "")).map((disk) => h(Fragment, { key: disk.id }, observedMap(disk, format))), live);
+        render(disks.filter((disk) => ["gpt-header", "primary-gpt-header"].includes(disk.capacity_source || "")).map((disk) => h2(Fragment2, { key: disk.id }, observedMap(disk, format))), live);
         live.hidden = !live.childElementCount;
       }
       function showSystem(inventory, fastSelection) {
@@ -5018,7 +5030,7 @@
         refreshLanguage
       };
     }
-    function mountSelectors(byId, format, changeDestination, changeFastDisk) {
+    function mountSelectors2(byId, format, changeDestination, changeFastDisk) {
       const destination = () => byId("fl-target-storage");
       const field = byId("fl-target-storage-field");
       const fastField = byId("fl-fast-disk-field");
@@ -5029,11 +5041,11 @@
       const diskId = (disk) => disk.physical_device || disk.id;
       const eligible = (disk) => !inspected || !!disk.size && disk.capacity_verified !== false;
       function paintDestination(value) {
-        render(h(
-          Fragment,
+        render(h2(
+          Fragment2,
           null,
           translate("目标系统盘") + " ",
-          h(
+          h2(
             "select",
             {
               id: "fl-target-storage",
@@ -5044,12 +5056,12 @@
                 if (!locked && (!choice || stores.some((disk) => diskId(disk) === choice && eligible(disk)))) changeDestination();
               }
             },
-            h("option", { value: "" }, translate(inspected && stores.length > 1 ? "请选择要覆盖的磁盘" : "预览时核对目标磁盘")),
+            h2("option", { value: "" }, translate(inspected && stores.length > 1 ? "请选择要覆盖的磁盘" : "预览时核对目标磁盘")),
             stores.map((disk) => {
               const id = diskId(disk), medium = diskMedia[id.split(":")[0]];
               const name = disk.label || disk.name || (medium ? medium + " · " + id : id);
               const pending = disk.capacity_verified !== false ? "" : disk.capacity_source ? translate("（GPT 声明，容量待核验）") : " · " + translate("容量尚未独立核验");
-              return h("option", { ...unlocalized, key: id, value: id, disabled: !eligible(disk) }, name + " · " + format(disk.size || 0) + pending);
+              return h2("option", { ...unlocalized, key: id, value: id, disabled: !eligible(disk) }, name + " · " + format(disk.size || 0) + pending);
             })
           )
         ), field);
@@ -5076,25 +5088,25 @@
           }
         }
         const showPrepared = preparedDisk && preparedDisk !== "auto" && !fastDisks.some((disk) => disk.id === preparedDisk) && !manualSlots.some((slot) => slot.id === preparedDisk);
-        render(h(
-          Fragment,
+        render(h2(
+          Fragment2,
           null,
           translate("目标系统盘"),
-          h(
+          h2(
             "select",
             { id: "fl-fast-storage", value: fastChoice, disabled: fastLocked, onInput: choose, onChange: choose },
-            h("option", { value: "auto", disabled: requireChoice }, translate("自动选择（仅在只有一块盘时）")),
-            requireChoice ? h("option", { value: "" }, translate("请选择要覆盖的磁盘")) : null,
+            h2("option", { value: "auto", disabled: requireChoice }, translate("自动选择（仅在只有一块盘时）")),
+            requireChoice ? h2("option", { value: "" }, translate("请选择要覆盖的磁盘")) : null,
             fastDisks.map((disk) => {
               const medium = disk.id.split(":")[0];
-              return h(
+              return h2(
                 "option",
                 { ...unlocalized, key: disk.id, value: disk.id, disabled: !fastUsable.includes(disk) },
                 (diskMedia[medium] || medium) + " · " + disk.id + " · " + (disk.size ? format(disk.size) : translate("未能读取容量"))
               );
             }),
-            fastManual ? h("optgroup", { label: translate("手动槽位（尚未探测）") }, manualSlots.map(({ id, label }) => h("option", { ...unlocalized, key: id, value: id }, label + " · " + id))) : null,
-            showPrepared ? h("option", { ...unlocalized, value: preparedDisk }, preparedDisk) : null
+            fastManual ? h2("optgroup", { label: translate("手动槽位（尚未探测）") }, manualSlots.map(({ id, label }) => h2("option", { ...unlocalized, key: id, value: id }, label + " · " + id))) : null,
+            showPrepared ? h2("option", { ...unlocalized, value: preparedDisk }, preparedDisk) : null
           )
         ), fastField);
         render(translate(fastInspected ? fastUsable.length ? "请确认要覆盖的磁盘。" : "未发现容量已核验的系统盘。" : "有多块盘时，先读取磁盘列表再选择。"), byId("fl-fast-disk-status"));
@@ -5145,7 +5157,7 @@
         refreshFastDisk: paintFastDisk
       };
     }
-    function mountPartitionWorkspace(options) {
+    function mountPartitionWorkspace2(options) {
       const { byId, format, view, isPackage } = options;
       let preview;
       const source = () => {
@@ -5184,7 +5196,7 @@
           options.status("已选择分区文件；请预览写入范围。");
         }, { fileOnly: true, partition: row.partitionName, serial: board?.serial || "" });
       }
-      const editor = mountPartitions(byId, format, {
+      const editor = mountPartitions2(byId, format, {
         controls,
         beforeComparison,
         source() {
@@ -5277,13 +5289,13 @@
     }
     function PartitionChoice({ row, format }) {
       const size = (row.size === void 0 ? "—" : format(row.size)) + (row.offset === void 0 ? "" : " · " + translate("偏移") + " " + row.offset);
-      return h(
+      return h2(
         "div",
         { class: "fl-partition", "data-storage-id": row.storageId, "data-partition-id": row.partitionId },
-        h(
+        h2(
           "label",
           null,
-          h("input", {
+          h2("input", {
             type: "checkbox",
             "aria-label": row.accessibleName,
             hidden: row.wholePackage,
@@ -5291,17 +5303,17 @@
             disabled: row.checkboxDisabled,
             onChange: (event) => row.select(event.currentTarget.checked)
           }),
-          h("span", unlocalized, row.name, h("small", unlocalized, size))
+          h2("span", unlocalized, row.name, h2("small", unlocalized, size))
         ),
-        h(
+        h2(
           "div",
           { class: "fl-content", "data-label": row.currentLabel },
           payloadFacts(row.current, format, "尚未读取", true, row.currentHashScope)
         ),
-        h(
+        h2(
           "div",
           { class: "fl-content", "data-label": translate("将写入的文件"), "data-empty": row.replacementEmpty ? "true" : "" },
-          h(
+          h2(
             "select",
             {
               "aria-label": translate("替换文件") + " · " + row.partitionName,
@@ -5310,12 +5322,12 @@
               value: row.artifact,
               onChange: (event) => row.selectArtifact(event.currentTarget.value)
             },
-            h("option", { value: "" }, "选择分区内容"),
-            row.choices.map(({ id, label }) => h("option", { ...unlocalized, key: id, value: id }, label))
+            h2("option", { value: "" }, "选择分区内容"),
+            row.choices.map(({ id, label }) => h2("option", { ...unlocalized, key: id, value: id }, label))
           ),
-          h("div", { class: "fl-partition-payload" }, row.replacement ? payloadFacts(row.replacement, format) : null),
-          h("strong", { ...unlocalized, class: "fl-partition-source", hidden: !row.wholePackage }, row.sourceName),
-          row.chooseFile ? h("button", {
+          h2("div", { class: "fl-partition-payload" }, row.replacement ? payloadFacts(row.replacement, format) : null),
+          h2("strong", { ...unlocalized, class: "fl-partition-source", hidden: !row.wholePackage }, row.sourceName),
+          row.chooseFile ? h2("button", {
             type: "button",
             class: "fl-choose-file",
             hidden: row.wholePackage,
@@ -5325,7 +5337,7 @@
         )
       );
     }
-    function mountPartitions(byId, format, editor) {
+    function mountPartitions2(byId, format, editor) {
       const tools = byId("fl-partition-tools");
       tools.textContent = "";
       let entries = [], selections = /* @__PURE__ */ new Map();
@@ -5378,10 +5390,10 @@
         const state = editor.controls(), selectable = entries.filter((row) => mapped(row, state));
         const all = selectable.length > 0 && selectable.every((row) => selected(row).checked);
         tools.hidden = state.wholePackage;
-        render(h(
+        render(h2(
           "label",
           null,
-          h("input", {
+          h2("input", {
             id: "fl-all-partitions",
             type: "checkbox",
             checked: all,
@@ -5389,7 +5401,7 @@
             disabled: locked(state) || !selectable.length,
             onChange: (event) => toggleAll(event.currentTarget.checked)
           }),
-          h("span", { id: "fl-all-label" }, translate(state.nor ? "全选 NOR 分区" : "全选分区"))
+          h2("span", { id: "fl-all-label" }, translate(state.nor ? "全选 NOR 分区" : "全选分区"))
         ), tools);
         render(entries.map((row) => {
           const selection = selected(row);
@@ -5411,7 +5423,7 @@
             select: (checked) => toggle(row, checked),
             selectArtifact: (id) => selectArtifact(row, id)
           };
-          return h(PartitionChoice, { key: row.key, row: view, format });
+          return h2(PartitionChoice, { key: row.key, row: view, format });
         }), byId("fl-partitions"));
       }
       return {
@@ -5445,19 +5457,19 @@
         layout(storages, title) {
           render(storages.map((storage, index) => {
             const view = mapModel(storage, [], [], title);
-            return view ? h("div", { key: storage.id ?? index, class: mapClass(view.review) }, mapBody(view, format)) : null;
+            return view ? h2("div", { key: storage.id ?? index, class: mapClass(view.review) }, mapBody(view, format)) : null;
           }), byId("fl-current-layout"));
         }
       };
     }
-    return { mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace };
+    return { mountReadout: mountReadout2, mountSelectors: mountSelectors2, mountPartitions: mountPartitions2, mountPartitionWorkspace: mountPartitionWorkspace2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/stream-source.ts
-  var deckLabFlashStreamSource = (function(browser) {
+  var { mountStreamSource } = (function(browser) {
     "use strict";
-    const { h, Fragment, render } = browser.preact;
-    const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    const { h: h2, Fragment: Fragment2, render } = browser.preact;
+    const tr2 = (label) => browser.DeckLabI18n?.translate(label) ?? label;
     const archiveHint = "当前刷机工具仅支持从 TAR 包写入系统盘。请调整选择或打开普通刷机。";
     function validURL(value) {
       if (value.length > 8192 || /[\s\\]/.test(value) || !/^https?:\/\//i.test(value)) return false;
@@ -5477,16 +5489,16 @@
       const inputURL = (event) => props.changeURL(event.currentTarget.value);
       const checkbox = (field, id, hidden = false) => {
         const change = (event) => props.changeCheck(field, event.currentTarget.checked);
-        return h("input", { id, type: "checkbox", checked: draft[field], disabled: locked || hidden, onInput: change, onChange: change });
+        return h2("input", { id, type: "checkbox", checked: draft[field], disabled: locked || hidden, onInput: change, onChange: change });
       };
       const hideNOR = !extended && !draft.nor, hideVerify = !extended && !draft.verify;
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "div",
           { class: "fl-discovery" },
-          h("label", { class: "ft-field" }, "镜像包 URL", h("input", {
+          h2("label", { class: "ft-field" }, "镜像包 URL", h2("input", {
             id: "fl-fast-url",
             type: "url",
             value: draft.url,
@@ -5496,21 +5508,21 @@
             onInput: inputURL,
             onChange: inputURL
           })),
-          h("button", { id: "fl-fast-store", type: "button", disabled: locked || !props.catalogue, onClick: props.pick }, "镜像商店")
+          h2("button", { id: "fl-fast-store", type: "button", disabled: locked || !props.catalogue, onClick: props.pick }, "镜像商店")
         ),
-        h(
+        h2(
           "div",
           { class: "ft-actions", role: "group", "aria-label": "写入介质" },
-          h(
+          h2(
             "label",
             { class: "ft-check" },
             checkbox("system", "fl-fast-system"),
-            h("span", { id: "fl-fast-system-label" }, extended ? "系统盘和启动区" : "系统盘")
+            h2("span", { id: "fl-fast-system-label" }, extended ? "系统盘和启动区" : "系统盘")
           ),
-          h("label", { id: "fl-fast-nor-field", class: "ft-check", hidden: hideNOR }, checkbox("nor", "fl-fast-nor", hideNOR), "NOR 启动固件")
+          h2("label", { id: "fl-fast-nor-field", class: "ft-check", hidden: hideNOR }, checkbox("nor", "fl-fast-nor", hideNOR), "NOR 启动固件")
         ),
-        h("p", { id: "fl-fast-media-hint", class: "fl-hint", role: "status" }, props.hint),
-        h(
+        h2("p", { id: "fl-fast-media-hint", class: "fl-hint", role: "status" }, props.hint),
+        h2(
           "label",
           { id: "fl-fast-checksum-field", class: "ft-check", hidden: hideVerify },
           checkbox("verify", "fl-fast-verify-archive", hideVerify),
@@ -5518,7 +5530,7 @@
         )
       );
     }
-    function mountStreamSource(options) {
+    function mountStreamSource2(options) {
       const host = options.byId("fl-fast");
       let draft = emptyDraft(), view;
       let previousURL = "", previousFirmware = false, selectedFirmwareURL = "";
@@ -5562,9 +5574,9 @@
         if (!scope2) return;
         options.openStore((item) => {
           if (!scope2.current() || view?.locked)
-            throw new Error(tr("当前设备或任务状态已变化，请重新选择。"));
+            throw new Error(tr2("当前设备或任务状态已变化，请重新选择。"));
           if (!item.url || !supports(item.url) || item.norFirmware && !options.extended())
-            throw new Error(tr("请选择支持 URL 极速刷机的镜像包。"));
+            throw new Error(tr2("请选择支持 URL 极速刷机的镜像包。"));
           selectedFirmwareURL = item.norFirmware ? item.url : "";
           if (item.norFirmware) {
             draft = { ...draft, system: false, nor: true };
@@ -5580,7 +5592,7 @@
         const hint = extended ? "系统盘和 NOR 都从当前 URL 的包读取分区表与载荷。可用固件包单刷 NOR，或用混合包同时写入两种介质。" : reason || (next.chipKnown ? "当前刷机工具支持从 TAR 包写入系统盘。" : "选择目标板后可查看支持的镜像和写入介质。");
         if (!painted || painted.draft !== draft || painted.locked !== next.locked || painted.extended !== extended || painted.hint !== hint) {
           painted = { draft, locked: next.locked, extended, catalogue: !!options.openStore, hint, changeCheck, changeURL, pick };
-          render(h(DraftControls, painted), host);
+          render(h2(DraftControls, painted), host);
         }
         return { system: draft.system, ready: current.media.length > 0 && validURL(current.url) && !reason };
       }
@@ -5602,11 +5614,11 @@
       }
       return { show, reset, restoreURL, restorePreparation, values, limitation, validURL };
     }
-    return { mountStreamSource };
+    return { mountStreamSource: mountStreamSource2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/target-entry.ts
-  var deckLabFlashTargetEntry = (function(browser) {
+  var { createTargetEntry, createConnectedTarget } = (function(browser) {
     "use strict";
     const idOf = (target) => target.target_id || target.id;
     const generationOf = (target) => target.target_generation || target.generation;
@@ -5627,7 +5639,7 @@
       "live-layout-invalid": "现场存储布局校验失败，不能生成写入计划。",
       "live-gpt-unavailable": "尚未读取到有效的现场 GPT，不能指定分区刷写。"
     };
-    function createTargetEntry(options) {
+    function createTargetEntry2(options) {
       const { translate, status } = options;
       function capabilityReason(capabilities) {
         const reason = capabilities?.reason;
@@ -5781,7 +5793,7 @@
       }
       return { select, choose, loadOpened, capabilityReason };
     }
-    function createConnectedTarget(options) {
+    function createConnectedTarget2(options) {
       const { image, firmware, targets, status } = options;
       function hasAttachment(view = options.view()) {
         return !!view.board?.target_id && view.board.present !== false && !!view.capabilities;
@@ -5859,14 +5871,14 @@
       }
       return { hasAttachment, renderTarget, showAttachment, renderCapabilities, beginSelection };
     }
-    return { createTargetEntry, createConnectedTarget };
+    return { createTargetEntry: createTargetEntry2, createConnectedTarget: createConnectedTarget2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/targets.ts
-  var deckLabFlashTargets = (function(browser) {
+  var { mountTargets, mountStorageControls, createTargetDiscovery } = (function(browser) {
     "use strict";
-    const { h, Fragment, render } = browser.preact;
-    const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    const { h: h2, Fragment: Fragment2, render } = browser.preact;
+    const tr2 = (label) => browser.DeckLabI18n?.translate(label) ?? label;
     const speeds = {
       1: "USB Low Speed · 1.5 Mb/s",
       2: "USB Full Speed · 12 Mb/s",
@@ -5884,19 +5896,19 @@
     }
     function portLabel(target) {
       const port = portOf(target);
-      return port ? tr("USB 端口") + " " + port : "";
+      return port ? tr2("USB 端口") + " " + port : "";
     }
     function targetName(target, withSpeed = false) {
       const link = target.console_link;
-      const serial = target.serial ? "SN " + target.serial : link?.state === "linked" && link.serial ? "SN " + link.serial + " · " + tr("串口已配对") : tr("序列号待识别");
+      const serial = target.serial ? "SN " + target.serial : link?.state === "linked" && link.serial ? "SN " + link.serial + " · " + tr2("串口已配对") : tr2("序列号待识别");
       return [
-        target.label || target.product || tr("下载模式设备"),
+        target.label || target.product || tr2("下载模式设备"),
         chipLabel(target.chip),
         serial,
-        target.mode === "unknown" ? tr("模式待确认") : target.mode,
+        target.mode === "unknown" ? tr2("模式待确认") : target.mode,
         portLabel(target),
         withSpeed && target.present !== false && speedLabel(target.usb_link_speed),
-        target.present === false && tr("设备未连接，原任务待处理")
+        target.present === false && tr2("设备未连接，原任务待处理")
       ].filter(Boolean).join(" · ");
     }
     function linkedSerial(target) {
@@ -5924,7 +5936,7 @@
       ])).sort());
     }
     const generationOf = (target) => target.target_generation || target.generation;
-    function createTargetDiscovery(options) {
+    function createTargetDiscovery2(options) {
       let targets = [], preferred = "", reason = "", manual = false;
       let refresh = null;
       function resetHints() {
@@ -5962,11 +5974,11 @@
           const link = target.console_link;
           return (link?.state === "mismatch" || link?.state === "ambiguous") && [target.serial, link.serial, link.usb_serial].includes(context.serial);
         }
-        const identityConflict = () => new Error(tr("USB 与串口身份冲突，请核对当前开发板接线。"));
+        const identityConflict = () => new Error(tr2("USB 与串口身份冲突，请核对当前开发板接线。"));
         if (candidates.some(conflicts)) throw identityConflict();
         const matched = candidates.filter((target) => linkedSerial(target) === context.serial);
         if (matched.length === 1) return { target: matched[0], probe: void 0 };
-        if (matched.length > 1) throw new Error(tr("同一序列号对应多个 USB 设备，请检查接线。"));
+        if (matched.length > 1) throw new Error(tr2("同一序列号对应多个 USB 设备，请检查接线。"));
         for (const candidate of candidates) {
           if (!stillWaiting() || options.view().page !== context) return null;
           const state = candidate.console_link?.state;
@@ -5985,7 +5997,7 @@
           if (!stillWaiting() || options.view().page !== context) return null;
           if (!probe.target) continue;
           if (idOf(probe.target) !== id || generationOf(probe.target) !== generation)
-            throw new Error(tr("原 USB 刷机连接已变化，请重新检测设备并提交刷机。"));
+            throw new Error(tr2("原 USB 刷机连接已变化，请重新检测设备并提交刷机。"));
           if (conflicts(probe.target)) throw identityConflict();
           if (linkedSerial(probe.target) === context.serial) return { target: probe.target, probe };
           Object.assign(candidate, probe.target);
@@ -6132,21 +6144,21 @@
         if (id && !target || pageBoard && (!target || !eligible(target, pageBoard))) return;
         select(target);
       }
-      return h(
+      return h2(
         "label",
         { class: "ft-field" },
-        tr("下载模式设备"),
-        h(
+        tr2("下载模式设备"),
+        h2(
           "select",
           {
             id: "fl-device",
-            "aria-label": tr("选择下载模式设备"),
+            "aria-label": tr2("选择下载模式设备"),
             value: board?.target_id || "",
             disabled: view.locked,
             onChange: change
           },
-          h("option", { value: "" }, tr("选择下载模式设备")),
-          choices.map((t) => h("option", {
+          h2("option", { value: "" }, tr2("选择下载模式设备")),
+          choices.map((t) => h2("option", {
             key: JSON.stringify([idOf(t), t.target_generation || t.generation]),
             value: idOf(t),
             "data-i18n-ignore": ""
@@ -6158,31 +6170,31 @@
       const page = view.pageBoard;
       const chip = chipLabel(view.chip || view.board?.chip || page?.chip);
       const state = view.linked ? "已连接刷机 USB" : view.preparing ? "正在准备开发板…" : view.busy ? "正在核对刷机 USB…" : "等待刷机 USB 连接";
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("strong", { id: "fl-board-name", "data-i18n-ignore": "" }, page?.label || page?.key || ""),
-        h("small", { id: "fl-board-identity", "data-i18n-ignore": "" }, [chip, page?.serial ? "SN " + page.serial : tr("序列号待识别")].filter(Boolean).join(" · ")),
-        h("span", { id: "fl-board-link", role: "status", "data-connected": view.linked ? "true" : "" }, tr(state))
+        h2("strong", { id: "fl-board-name", "data-i18n-ignore": "" }, page?.label || page?.key || ""),
+        h2("small", { id: "fl-board-identity", "data-i18n-ignore": "" }, [chip, page?.serial ? "SN " + page.serial : tr2("序列号待识别")].filter(Boolean).join(" · ")),
+        h2("span", { id: "fl-board-link", role: "status", "data-connected": view.linked ? "true" : "" }, tr2(state))
       );
     }
     function Link({ view }) {
       const initial = view.loaderSpeed == null && view.board?.mode === "bootrom";
       const speed = view.loaderSpeed ?? view.board?.usb_link_speed;
       const fast = !initial && !view.ram && speed != null && speed >= 4 && speed <= 6;
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h("span", { id: "fl-usb-speed" }, tr(speedLabel(speed) || "USB 速率待确认")),
-        h("span", { id: "fl-usb-fast", hidden: !fast || !linkVisible(view) }, tr("不压缩传输")),
-        h("span", { id: "fl-usb-hint" }, [initial && "BootROM", view.pageBoard && portLabel(view.board)].filter(Boolean).join(" · "))
+        h2("span", { id: "fl-usb-speed" }, tr2(speedLabel(speed) || "USB 速率待确认")),
+        h2("span", { id: "fl-usb-fast", hidden: !fast || !linkVisible(view) }, tr2("不压缩传输")),
+        h2("span", { id: "fl-usb-hint" }, [initial && "BootROM", view.pageBoard && portLabel(view.board)].filter(Boolean).join(" · "))
       );
     }
     function linkVisible(v) {
       return v.loaderSpeed != null || !!v.board?.target_id && v.board.present !== false;
     }
     function icon(name) {
-      return h("svg", { class: "icon", "aria-hidden": "true" }, h("use", { href: "/static/icons.svg#i-" + name }));
+      return h2("svg", { class: "icon", "aria-hidden": "true" }, h2("use", { href: "/static/icons.svg#i-" + name }));
     }
     function buttonSlot($, id) {
       const slot = $(id + "-slot");
@@ -6193,7 +6205,7 @@
       original.remove();
       return host;
     }
-    function mountTargets(options) {
+    function mountTargets2(options) {
       const $ = options.byId, picker = $("fl-target-picker"), link = $("fl-usb-link"), binding = $("fl-fast-connect");
       const identity = $("fl-board-details") || $("fl-board-name").parentElement;
       picker.textContent = "";
@@ -6204,16 +6216,16 @@
       function show(v) {
         const page = v.pageBoard;
         picker.hidden = !!page && !v.manual;
-        render(h(Picker, { view: v, select: options.select }), picker);
+        render(h2(Picker, { view: v, select: options.select }), picker);
         $("fl-board-context").hidden = !page;
-        render(h(Identity, { view: v }), identity);
-        const header = v.board?.target_id ? targetName(v.board) : page ? (page.label || page.key) + " · SN " + (page.serial || tr("序列号待识别")) : tr("尚未选择刷机设备");
+        render(h2(Identity, { view: v }), identity);
+        const header = v.board?.target_id ? targetName(v.board) : page ? (page.label || page.key) + " · SN " + (page.serial || tr2("序列号待识别")) : tr2("尚未选择刷机设备");
         render(header, $("fl-board"));
         link.hidden = !linkVisible(v);
-        render(h(Link, { view: v }), link);
+        render(h2(Link, { view: v }), link);
         $("fl-fast-attach-hint").hidden = !page || !v.manual;
         binding.hidden = !v.offerBinding || v.linked;
-        render(h(
+        render(h2(
           "button",
           {
             id: "fl-fast-bind",
@@ -6225,14 +6237,14 @@
             }
           },
           icon("device-usb"),
-          tr("绑定控制槽位")
+          tr2("绑定控制槽位")
         ), binding);
-        render(h("button", {
+        render(h2("button", {
           id: "fl-discover",
           type: "button",
           class: "icon-button",
-          title: tr("重新检测 USB"),
-          "aria-label": tr("重新检测 USB"),
+          title: tr2("重新检测 USB"),
+          "aria-label": tr2("重新检测 USB"),
           hidden: !v.canDiscover,
           disabled: v.locked,
           onClick: () => {
@@ -6253,7 +6265,7 @@
         return "USB 连接尚未就绪，尚未读取存储和分区；请先恢复连接并重新检测。";
       return v.preparable ? "选择待刷镜像后，点「预览刷机准备步骤」读取现场分区布局。" : "当前下载环境无法读取分区布局。";
     }
-    function mountStorageControls($, actions) {
+    function mountStorageControls2($, actions) {
       const ids = ["fl-prepare-board", "fl-partition-read", "fl-read-nor", "fl-fast-read-disks", "fl-fast-manual-disks"];
       const slots = new Map(ids.map((id) => [id, buttonSlot($, id)]));
       const partition = $("fl-partition-setup"), note = $("fl-partition-setup-note");
@@ -6264,7 +6276,7 @@
         const header = id === "fl-prepare-board";
         const primary = header || id === "fl-partition-read";
         const mustBeVisible = primary || id === "fl-fast-manual-disks";
-        render(h(
+        render(h2(
           "button",
           {
             id,
@@ -6278,7 +6290,7 @@
               if (!disabled && (!mustBeVisible || !hidden)) run();
             }
           },
-          header ? [icon("device-usb"), h("span", { id: "fl-prepare-label" }, tr(label))] : tr(label)
+          header ? [icon("device-usb"), h2("span", { id: "fl-prepare-label" }, tr2(label))] : tr2(label)
         ), slots.get(id));
       }
       return function show(v) {
@@ -6326,20 +6338,20 @@
         actions.lockFastDisk(v.fast.locked);
         fastDisk.hidden = $("fl-fast-disk-status").hidden = disksHidden;
         details.hidden = fast ? !v.fast.readout : readHidden && !v.normal.readout;
-        render(tr(fast ? "板上分区与系统版本" : "板上已有内容与备份"), summary);
+        render(tr2(fast ? "板上分区与系统版本" : "板上已有内容与备份"), summary);
         limit.hidden = !normal || !v.norUnavailable;
-        render(tr("当前 K1 加载器不支持此处的设备存储读取和 NOR 单分区替换。"), limit);
+        render(tr2("当前 K1 加载器不支持此处的设备存储读取和 NOR 单分区替换。"), limit);
         partition.hidden = !v.partitionSetup;
         $("fl-partition-list").hidden = v.partitionSetup;
-        if (v.partitionSetup) render(tr(partitionNote(v)), note);
+        if (v.partitionSetup) render(tr2(partitionNote(v)), note);
       };
     }
-    return { mountTargets, mountStorageControls, createTargetDiscovery };
+    return { mountTargets: mountTargets2, mountStorageControls: mountStorageControls2, createTargetDiscovery: createTargetDiscovery2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/task-observation.ts
   var { confirmAttempt } = taskServices;
-  var deckLabFlashTaskObservation = (function(browser) {
+  var { createTaskObservation } = (function(browser) {
     "use strict";
     const active = (task) => task.state === "queued" || task.state === "running";
     const errorText = (error) => error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
@@ -6364,7 +6376,7 @@
       board.observingTask = true;
       return adopted;
     }
-    function createTaskObservation(options) {
+    function createTaskObservation2(options) {
       let cursor = 0, pollRevision = 0;
       let eventRead = null;
       let pollTimer;
@@ -6608,11 +6620,11 @@
         }
       };
     }
-    return { createTaskObservation };
+    return { createTaskObservation: createTaskObservation2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/task-presentation.ts
-  var deckLabFlashTaskPresentation = (function(browser) {
+  var { createTaskPresentation, failedBeforeWriting } = (function(browser) {
     "use strict";
     const active = (task) => task?.state === "queued" || task?.state === "running";
     const generationOf = (board) => board?.target_generation || board?.generation;
@@ -6628,11 +6640,11 @@
       "verifying-nor": "回读 NOR 时失去原 USB 刷机连接。",
       "verifying-system": "回读系统盘时失去原 USB 刷机连接。"
     };
-    function failedBeforeWriting(task) {
+    function failedBeforeWriting2(task) {
       const result = writeOutcome(task?.result?.write_result);
       return task?.state === "failed" && writeOutcome(task.flash?.write_result) === "not-started" && !task.flash?.recovery_required && (!result || result === "not-started");
     }
-    function createTaskPresentation(options) {
+    function createTaskPresentation2(options) {
       const { translate, packageSource, readout, review, progress, writeOptions } = options;
       function taskError(task) {
         const error = task.error || "", evidence = task.flash, phase = task.progress?.phase;
@@ -6647,7 +6659,7 @@
           else if (written === "completed") messages.push(translate("写入已完成，请重新连接后核对校验或启动结果。"));
           else messages.push(translate("写入结果需要核对，请查看原任务后再操作。"));
           if (evidence?.recovery_required) messages.push(translate("请先处理恢复占用。"));
-          else if (failedBeforeWriting(task)) messages.push(translate("请检查刷机 USB 连接，然后点击「重新检测设备」。"));
+          else if (failedBeforeWriting2(task)) messages.push(translate("请检查刷机 USB 连接，然后点击「重新检测设备」。"));
           if (diagnostic) messages.push(diagnostic);
           return messages.join(" ");
         }
@@ -6656,7 +6668,7 @@
         return error;
       }
       function failedStream(task) {
-        return task?.flash?.operation === "stream" && failedBeforeWriting(task) ? task : null;
+        return task?.flash?.operation === "stream" && failedBeforeWriting2(task) ? task : null;
       }
       function streamLayoutFallback() {
         const view = options.view(), failed = failedStream(view.task);
@@ -6786,11 +6798,11 @@
         showPreparedStream
       };
     }
-    return { createTaskPresentation, failedBeforeWriting };
+    return { createTaskPresentation: createTaskPresentation2, failedBeforeWriting: failedBeforeWriting2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/task-restore.ts
-  var deckLabFlashTaskRestore = (function(browser) {
+  var { createTaskRestore, createRecoveryNavigation } = (function(browser) {
     "use strict";
     const retainedKinds = ["flash", "flash-inspect", "flash-preview", "ram-boot"];
     const dispatchedKinds = ["flash", "flash-inspect", "ram-boot"];
@@ -6812,7 +6824,7 @@
       const { media, system_storage, source_sha256, reset_after, memory_budget, verify_archive, binding_revision } = receipt;
       return Array.isArray(media) && (media.length === 1 && (media[0] === "system" || media[0] === "nor") || media.length === 2 && media[0] === "system" && media[1] === "nor") && typeof system_storage === "string" && system_storage.length > 0 && typeof source_sha256 === "string" && typeof reset_after === "boolean" && typeof verify_archive === "boolean" && Number.isSafeInteger(memory_budget) && memory_budget > 0 && Number.isSafeInteger(binding_revision) && binding_revision > 0;
     }
-    function createTaskRestore(options) {
+    function createTaskRestore2(options) {
       function preparedStream(task, target) {
         const receipt = task?.result?.stream_preparation, details = task?.flash;
         if (!target || task?.state !== "completed" || details?.operation !== "stream-prepare" || details.recovery_required || task.result?.write_result !== "not-started" || !receipt || receipt.target_id !== target.target_id || receipt.serial !== target.serial || receipt.target_generation !== details.prepared_target_generation || receipt.target_generation === details.target_generation || !/^[0-9a-f]{24}$/.test(receipt.target_generation) || target.discoveryGeneration && ![details.target_generation, receipt.target_generation].includes(target.discoveryGeneration) || typeof receipt.source_url !== "string" || !options.validURL(receipt.source_url) || !recordedStreamOptions(receipt)) return null;
@@ -6901,7 +6913,7 @@
       }
       return { loadHistory, operationReference, preparedStream, reconnectInventory, retainedTask, streamPreparation };
     }
-    function createRecoveryNavigation(options) {
+    function createRecoveryNavigation2(options) {
       async function recover() {
         const { board, busy, sequence, flow, requestId, previewRequestId } = options.view();
         if (!board || busy) return;
@@ -6944,11 +6956,11 @@
       }
       return { recover, resumeHistoryLayout, showDownloadDialog, closeDownloadConfirmation };
     }
-    return { createTaskRestore, createRecoveryNavigation };
+    return { createTaskRestore: createTaskRestore2, createRecoveryNavigation: createRecoveryNavigation2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/workspace-controls.ts
-  var deckLabFlashWorkspaceControls = (function(browser) {
+  var { createWorkspaceControls } = (function(browser) {
     "use strict";
     const activeTask = (task) => task?.state === "queued" || task?.state === "running";
     const awaitingSelection = (task) => task?.progress?.phase === "awaiting-selection" || task?.flash?.phase === "awaiting-selection";
@@ -6960,7 +6972,7 @@
     const preparationPending = (capabilities) => capabilities?.can_prepare_from_image === true || capabilities?.preparable === true;
     const norContext = (task, capabilities) => !!(capabilities?.nor_workspace_supported || task?.flash?.nor_before || task?.flash?.operation === "nor-workspace");
     const systemPlan = (plan) => !!(plan?.catalogue?.some((table) => table.selected && table.format === "gpt") || plan?.components?.some((component) => component.label === "OS"));
-    function createWorkspaceControls(options) {
+    function createWorkspaceControls2(options) {
       const { byId: $, storage, streamSource, image, firmware, preparation, packages, transfer, eeprom } = options;
       function imageReady() {
         if (!options.view().capabilities?.image_preparation_supported) return true;
@@ -7206,11 +7218,11 @@
         systemPlan
       };
     }
-    return { createWorkspaceControls };
+    return { createWorkspaceControls: createWorkspaceControls2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/workspace-lifecycle.ts
-  var deckLabFlashWorkspaceLifecycle = (function(browser) {
+  var { createWorkspaceLifecycle } = (function(browser) {
     "use strict";
     const identity = (board) => board?.target_id || board?.serial || board?.key;
     const generation = (board) => board?.target_generation || board?.generation;
@@ -7223,7 +7235,7 @@
       const currentConnection = requested.target_id ? view.board.connection_id : view.page?.connection_id || view.board.connection_id;
       return !requested.connection_id || !currentConnection || requested.connection_id === currentConnection;
     }
-    function createWorkspaceLifecycle(options) {
+    function createWorkspaceLifecycle2(options) {
       const { byId, translate, reset } = options;
       const { state, targets, observation, packageSource, prepareDownload, imageInputs, writeOptions, readout, evidence } = reset;
       const dialog = byId("flash-dialog");
@@ -7380,14 +7392,14 @@
       }
       return { open, setFlow, canWatchUSB, openImageWorkspace, resetDiscovery, resetCancelled, clearTargetSelection };
     }
-    return { createWorkspaceLifecycle };
+    return { createWorkspaceLifecycle: createWorkspaceLifecycle2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/workspace.ts
-  var deckLabFlashWorkspace = (function(browser) {
+  var { mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices } = (function(browser) {
     "use strict";
-    const { h, Fragment, render } = browser.preact;
-    const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    const { h: h2, Fragment: Fragment2, render } = browser.preact;
+    const tr2 = (label) => browser.DeckLabI18n?.translate(label) ?? label;
     function workspacePhase(v) {
       const { task, active, selecting } = v, flash = task?.flash;
       const notStarted = !flash?.write_result || flash.write_result === "not-started";
@@ -7492,12 +7504,12 @@
     }
     const steps = { setup: "准备镜像与设备", review: "核对写入范围", run: "执行与结果" };
     function StageSteps({ stage }) {
-      return h(Fragment, null, Object.keys(steps).map((key) => h("li", { key, id: "fl-step-" + key, "aria-current": key === stage ? "step" : void 0 }, tr(steps[key]))));
+      return h2(Fragment2, null, Object.keys(steps).map((key) => h2("li", { key, id: "fl-step-" + key, "aria-current": key === stage ? "step" : void 0 }, tr2(steps[key]))));
     }
     function Buttons(props) {
-      return h(Fragment, null, props.actions.map((action) => {
+      return h2(Fragment2, null, props.actions.map((action) => {
         const button = props.state[action];
-        return h("button", {
+        return h2("button", {
           key: action,
           id: "fl-" + action,
           type: "button",
@@ -7508,230 +7520,230 @@
           onClick: () => {
             if (!button.hidden && !button.disabled) props.handlers[action]();
           }
-        }, tr(button.label));
+        }, tr2(button.label));
       }));
     }
     function ImageSection() {
-      return h(
+      return h2(
         "section",
         { id: "fl-image-section", class: "fl-section", "aria-labelledby": "fl-image-title" },
-        h("h3", { id: "fl-image-title" }, "待刷镜像"),
-        h(
+        h2("h3", { id: "fl-image-title" }, "待刷镜像"),
+        h2(
           "div",
           { id: "fl-sources", class: "fl-sources" },
-          h("div", { id: "fl-source-menu", class: "fl-source-actions", role: "group", "aria-label": "选择镜像来源" }),
-          h("div", { id: "fl-url-panel", hidden: true }),
-          h("div", { id: "fl-source-selection", class: "fl-current-source" }),
-          h("div", { id: "fl-image-transfer", hidden: true }),
-          h(
+          h2("div", { id: "fl-source-menu", class: "fl-source-actions", role: "group", "aria-label": "选择镜像来源" }),
+          h2("div", { id: "fl-url-panel", hidden: true }),
+          h2("div", { id: "fl-source-selection", class: "fl-current-source" }),
+          h2("div", { id: "fl-image-transfer", hidden: true }),
+          h2(
             "details",
             { id: "fl-image-tools", class: "fl-details fl-more", hidden: true },
-            h("summary", null, "镜像文件管理"),
-            h(
+            h2("summary", null, "镜像文件管理"),
+            h2(
               "div",
               { class: "fl-source-actions" },
-              h("span", { id: "fl-workspace-action", style: "display:contents" }),
-              h("span", { id: "fl-image-delete-trigger", style: "display:contents" })
+              h2("span", { id: "fl-workspace-action", style: "display:contents" }),
+              h2("span", { id: "fl-image-delete-trigger", style: "display:contents" })
             )
           ),
-          h("fieldset", { id: "fl-delete-field", class: "fl-alert", hidden: true }),
-          h("p", { id: "fl-firmware-only-note", class: "fl-hint", hidden: true }, "本次只预览和写入 NOR 固件。"),
-          h("select", { id: "fl-artifact", hidden: true, "aria-label": "当前镜像来源" }),
-          h("div", { id: "fl-firmware-field", class: "ft-field", hidden: true }),
-          h("p", { id: "fl-chip-warning", role: "status", hidden: true }),
-          h(
+          h2("fieldset", { id: "fl-delete-field", class: "fl-alert", hidden: true }),
+          h2("p", { id: "fl-firmware-only-note", class: "fl-hint", hidden: true }, "本次只预览和写入 NOR 固件。"),
+          h2("select", { id: "fl-artifact", hidden: true, "aria-label": "当前镜像来源" }),
+          h2("div", { id: "fl-firmware-field", class: "ft-field", hidden: true }),
+          h2("p", { id: "fl-chip-warning", role: "status", hidden: true }),
+          h2(
             "section",
             { id: "fl-image-preparation", hidden: true, "aria-live": "polite" },
-            h(
+            h2(
               "details",
               { id: "fl-image-information-details", class: "fl-details", hidden: true },
-              h("summary", null, "镜像布局"),
-              h("div", { id: "fl-image-information" })
+              h2("summary", null, "镜像布局"),
+              h2("div", { id: "fl-image-information" })
             )
           ),
-          h("div", { id: "fl-package-contents", "aria-live": "polite" })
+          h2("div", { id: "fl-package-contents", "aria-live": "polite" })
         )
       );
     }
     function BoardStorage() {
-      return h(
+      return h2(
         "details",
         { id: "fl-storage-details", class: "fl-details" },
-        h("summary", { id: "fl-storage-summary" }, "板上已有内容与备份"),
-        h("span", { id: "fl-read-status", role: "status", hidden: true }),
-        h("div", { id: "fl-live-gpt", hidden: true }),
-        h(
+        h2("summary", { id: "fl-storage-summary" }, "板上已有内容与备份"),
+        h2("span", { id: "fl-read-status", role: "status", hidden: true }),
+        h2("div", { id: "fl-live-gpt", hidden: true }),
+        h2(
           "div",
           { class: "fl-board-media", "aria-label": "板上介质" },
-          h(
+          h2(
             "details",
             { id: "fl-nor-medium", class: "fl-details fl-disk", hidden: true },
-            h("summary", { id: "fl-nor-summary" }, "NOR · 启动固件"),
-            h("div", { id: "fl-nor-current", class: "fl-system-parts", hidden: true })
+            h2("summary", { id: "fl-nor-summary" }, "NOR · 启动固件"),
+            h2("div", { id: "fl-nor-current", class: "fl-system-parts", hidden: true })
           ),
-          h("div", { id: "fl-ec-running", class: "fl-disk fl-ec-medium", hidden: true }),
-          h("div", { id: "fl-system-parts" })
+          h2("div", { id: "fl-ec-running", class: "fl-disk fl-ec-medium", hidden: true }),
+          h2("div", { id: "fl-system-parts" })
         ),
-        h("div", { id: "fl-board-backup" }, h(
+        h2("div", { id: "fl-board-backup" }, h2(
           "details",
           { id: "fl-backup-files", hidden: true },
-          h("summary", null, "NOR 备份下载"),
-          h("div", { id: "fl-backups", class: "fl-backups" })
+          h2("summary", null, "NOR 备份下载"),
+          h2("div", { id: "fl-backups", class: "fl-backups" })
         )),
-        h(
+        h2(
           "div",
           { id: "fl-system", hidden: true },
-          h("p", { id: "fl-eeprom-identity", class: "log-note", hidden: true }),
-          h("p", { id: "fl-system-origin", class: "log-note", role: "status" }),
-          h("details", { id: "fl-boot-config", class: "fl-details", hidden: true })
+          h2("p", { id: "fl-eeprom-identity", class: "log-note", hidden: true }),
+          h2("p", { id: "fl-system-origin", class: "log-note", role: "status" }),
+          h2("details", { id: "fl-boot-config", class: "fl-details", hidden: true })
         )
       );
     }
     function BoardSection() {
-      return h(
+      return h2(
         "section",
         { id: "fl-connect", class: "fl-section", "aria-labelledby": "fl-connect-title" },
-        h("h3", { id: "fl-connect-title" }, "目标开发板"),
-        h(
+        h2("h3", { id: "fl-connect-title" }, "目标开发板"),
+        h2(
           "div",
           { id: "fl-board-context", class: "fl-board-context", hidden: true },
-          h("div", { id: "fl-board-details" }),
-          h("span", { id: "fl-prepare-board-slot", style: "display:contents" }),
-          h("p", { id: "fl-storage-limit", class: "fl-hint", hidden: true })
+          h2("div", { id: "fl-board-details" }),
+          h2("span", { id: "fl-prepare-board-slot", style: "display:contents" }),
+          h2("p", { id: "fl-storage-limit", class: "fl-hint", hidden: true })
         ),
-        h("div", { id: "fl-target-picker", class: "fl-discovery" }),
-        h("details", { id: "fl-identity", class: "fl-details", hidden: true }),
-        h("details", { id: "fl-fastboot-sequence", class: "fl-details", hidden: true }),
-        h("div", { id: "fl-fast-connect", class: "ft-actions", hidden: true }),
-        h(
+        h2("div", { id: "fl-target-picker", class: "fl-discovery" }),
+        h2("details", { id: "fl-identity", class: "fl-details", hidden: true }),
+        h2("details", { id: "fl-fastboot-sequence", class: "fl-details", hidden: true }),
+        h2("div", { id: "fl-fast-connect", class: "ft-actions", hidden: true }),
+        h2(
           "p",
           { id: "fl-fast-attach-hint", class: "fl-hint", hidden: true },
           "请按物理 USB 位置确认本次目标。选择 USB 设备用于本次刷机。"
         ),
-        h(
+        h2(
           "div",
           { id: "fl-fast-disk", class: "fl-discovery", hidden: true },
-          h("label", { id: "fl-fast-disk-field", class: "ft-field" }),
-          h("span", { id: "fl-fast-read-disks-slot", style: "display:contents" })
+          h2("label", { id: "fl-fast-disk-field", class: "ft-field" }),
+          h2("span", { id: "fl-fast-read-disks-slot", style: "display:contents" })
         ),
-        h("span", { id: "fl-fast-manual-disks-slot", style: "display:contents" }),
-        h("p", { id: "fl-fast-disk-status", class: "fl-hint", role: "status", hidden: true }),
-        h("div", { id: "fl-read-nor-slot", class: "fl-read-action" }),
-        h(BoardStorage, null),
-        h("span", { id: "fl-discover-slot", style: "display:contents" })
+        h2("span", { id: "fl-fast-manual-disks-slot", style: "display:contents" }),
+        h2("p", { id: "fl-fast-disk-status", class: "fl-hint", role: "status", hidden: true }),
+        h2("div", { id: "fl-read-nor-slot", class: "fl-read-action" }),
+        h2(BoardStorage, null),
+        h2("span", { id: "fl-discover-slot", style: "display:contents" })
       );
     }
     function WriteSection() {
-      return h(
+      return h2(
         "section",
         { id: "fl-write-section", class: "fl-section", "aria-labelledby": "fl-replace-title" },
-        h("h3", { id: "fl-replace-title" }, "写入目标与方式"),
-        h(
+        h2("h3", { id: "fl-replace-title" }, "写入目标与方式"),
+        h2(
           "div",
           { class: "fl-inputs" },
-          h("label", { id: "fl-mode-field", class: "ft-field fl-mode-field" }),
-          h("label", { id: "fl-loader-field", class: "ft-field", hidden: true })
+          h2("label", { id: "fl-mode-field", class: "ft-field fl-mode-field" }),
+          h2("label", { id: "fl-loader-field", class: "ft-field", hidden: true })
         ),
-        h("label", { id: "fl-ec-field", class: "ft-check", hidden: true }),
-        h(
+        h2("label", { id: "fl-ec-field", class: "ft-check", hidden: true }),
+        h2(
           "fieldset",
           { id: "fl-partitions-field", hidden: true },
-          h("legend", { class: "visually-hidden" }, "分区内容与替换文件"),
-          h(
+          h2("legend", { class: "visually-hidden" }, "分区内容与替换文件"),
+          h2(
             "div",
             { id: "fl-partition-setup", class: "fl-partition-setup", hidden: true },
-            h("p", { id: "fl-partition-setup-note", class: "fl-hint", role: "status" }),
-            h("span", { id: "fl-partition-read-slot", style: "display:contents" })
+            h2("p", { id: "fl-partition-setup-note", class: "fl-hint", role: "status" }),
+            h2("span", { id: "fl-partition-read-slot", style: "display:contents" })
           ),
-          h(
+          h2(
             "div",
             { id: "fl-partition-list" },
-            h("div", { id: "fl-partition-tools", class: "fl-partition-tools" }),
-            h(
+            h2("div", { id: "fl-partition-tools", class: "fl-partition-tools" }),
+            h2(
               "div",
               { class: "fl-partition-heading", "aria-hidden": "true" },
-              h("span", null, "分区"),
-              h("span", { id: "fl-current-heading" }, "板上现有内容"),
-              h("span", null, "将写入的文件")
+              h2("span", null, "分区"),
+              h2("span", { id: "fl-current-heading" }, "板上现有内容"),
+              h2("span", null, "将写入的文件")
             ),
-            h("div", { id: "fl-current-layout" }),
-            h("div", { id: "fl-partitions" })
+            h2("div", { id: "fl-current-layout" }),
+            h2("div", { id: "fl-partitions" })
           )
         )
       );
     }
     function WorkspaceFrame({ close }) {
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        h(
+        h2(
           "div",
           { id: "fl-heading", class: "fl-head" },
-          h(
+          h2(
             "div",
             null,
-            h("strong", { id: "fl-title" }),
-            h("small", { id: "fl-board", "data-i18n-ignore": "" }),
-            h("div", { id: "fl-usb-link", class: "fl-usb-link", hidden: true, "aria-live": "polite" })
+            h2("strong", { id: "fl-title" }),
+            h2("small", { id: "fl-board", "data-i18n-ignore": "" }),
+            h2("div", { id: "fl-usb-link", class: "fl-usb-link", hidden: true, "aria-live": "polite" })
           ),
-          h(
+          h2(
             "div",
             null,
-            h("button", { id: "fl-history", type: "button" }, "刷机记录"),
+            h2("button", { id: "fl-history", type: "button" }, "刷机记录"),
             " ",
-            h("button", { id: "fl-close", type: "button", onClick: close }, "关闭")
+            h2("button", { id: "fl-close", type: "button", onClick: close }, "关闭")
           )
         ),
-        h("ol", { id: "fl-stage-navigation", class: "fl-stage-list", "aria-label": "刷机阶段" }),
-        h(
+        h2("ol", { id: "fl-stage-navigation", class: "fl-stage-list", "aria-label": "刷机阶段" }),
+        h2(
           "div",
           { id: "fl-stage-body", tabIndex: -1 },
-          h(
+          h2(
             "div",
             { id: "fl-setup" },
-            h("section", { id: "fl-preview-overall", class: "fl-section", hidden: true, "aria-label": "正在预览写入范围" }),
-            h(ImageSection, null),
-            h(BoardSection, null),
-            h("section", { id: "fl-fast", class: "fl-section", "aria-label": "镜像包 URL", hidden: true }),
-            h(WriteSection, null)
+            h2("section", { id: "fl-preview-overall", class: "fl-section", hidden: true, "aria-label": "正在预览写入范围" }),
+            h2(ImageSection, null),
+            h2(BoardSection, null),
+            h2("section", { id: "fl-fast", class: "fl-section", "aria-label": "镜像包 URL", hidden: true }),
+            h2(WriteSection, null)
           ),
-          h(
+          h2(
             "section",
             { id: "fl-review", class: "fl-section", "aria-labelledby": "fl-review-title", hidden: true },
-            h("h3", { id: "fl-review-title" }, "预计写入后布局"),
-            h("div", { id: "fl-preview", class: "fl-preview" }),
-            h("label", { id: "fl-keep-field", class: "ft-check", hidden: true }),
-            h("div", { id: "fl-review-backup" })
+            h2("h3", { id: "fl-review-title" }, "预计写入后布局"),
+            h2("div", { id: "fl-preview", class: "fl-preview" }),
+            h2("label", { id: "fl-keep-field", class: "ft-check", hidden: true }),
+            h2("div", { id: "fl-review-backup" })
           ),
-          h(
+          h2(
             "section",
             { id: "fl-execution", class: "fl-section fl-execution", "aria-labelledby": "fl-execution-title", hidden: true },
-            h("div", { id: "fl-execution-meters" }),
-            h("dl", { id: "fl-results", class: "fl-connections" }),
-            h("p", { id: "fl-result-firmware", class: "fl-hint", "data-i18n-ignore": "", hidden: true }),
-            h("div", { id: "fl-result-backup" })
+            h2("div", { id: "fl-execution-meters" }),
+            h2("dl", { id: "fl-results", class: "fl-connections" }),
+            h2("p", { id: "fl-result-firmware", class: "fl-hint", "data-i18n-ignore": "", hidden: true }),
+            h2("div", { id: "fl-result-backup" })
           ),
-          h("fieldset", { id: "fl-recovery-field", class: "fl-alert", hidden: true }),
-          h("details", { id: "fl-task-details", class: "fl-details", hidden: true })
+          h2("fieldset", { id: "fl-recovery-field", class: "fl-alert", hidden: true }),
+          h2("details", { id: "fl-task-details", class: "fl-details", hidden: true })
         ),
-        h(
+        h2(
           "div",
           { id: "fl-footer", class: "ft-actions fl-actions" },
-          h(
+          h2(
             "div",
             { class: "fl-messages" },
-            h("p", { id: "fl-status", role: "status" }),
-            h("p", { id: "fl-task-status", role: "status" })
+            h2("p", { id: "fl-status", role: "status" }),
+            h2("p", { id: "fl-task-status", role: "status" })
           ),
-          h("span", { id: "fl-edit-actions", style: "display:contents" }),
-          h("label", { id: "fl-target-storage-field", hidden: true }),
-          h("div", { id: "fl-confirm-options" }),
-          h("span", { id: "fl-run-actions", style: "display:contents" })
+          h2("span", { id: "fl-edit-actions", style: "display:contents" }),
+          h2("label", { id: "fl-target-storage-field", hidden: true }),
+          h2("div", { id: "fl-confirm-options" }),
+          h2("span", { id: "fl-run-actions", style: "display:contents" })
         )
       );
     }
-    function mountWorkspaceFrame(byId, close) {
-      render(h(WorkspaceFrame, { close }), byId("flash-dialog"));
+    function mountWorkspaceFrame2(byId, close) {
+      render(h2(WorkspaceFrame, { close }), byId("flash-dialog"));
       const title = byId("fl-title");
       function setTitle(flow) {
         render(titles[flow], title);
@@ -7739,7 +7751,7 @@
       setTitle("normal");
       return setTitle;
     }
-    function mountWorkspace(byId, handlers, panels) {
+    function mountWorkspace2(byId, handlers, panels) {
       const edit = byId("fl-edit-actions"), run = byId("fl-run-actions"), navigation = byId("fl-stage-navigation");
       const backupSlots = { setup: byId("fl-board-backup"), review: byId("fl-review-backup"), run: byId("fl-result-backup") };
       const links = byId("fl-backup-files"), backupField = byId("fl-keep-field");
@@ -7761,7 +7773,7 @@
         backupVisible = stage === "review" && !!(v.selecting && flash?.temporary_snapshot && flash.nor_before || candidate?.can_backup_nor && !flash?.nor_before && v.norBackupSupported);
         backupField.hidden = !backupVisible;
         const backupLocked = v.busy || v.submissionUnknown;
-        render(h(Fragment, null, h("input", {
+        render(h2(Fragment2, null, h2("input", {
           id: "fl-keep-backup",
           type: "checkbox",
           checked: retainBackup,
@@ -7769,7 +7781,7 @@
           onChange: (event) => {
             if (backupVisible && !backupLocked) retainBackup = event.currentTarget.checked;
           }
-        }), tr("保留写前 NOR 备份供下载")), backupField);
+        }), tr2("保留写前 NOR 备份供下载")), backupField);
         panels.confirmation(v.flow !== "ram" && stage !== "run" && !reading && !v.otherPreparation);
         panels.progress({
           ...phase,
@@ -7790,60 +7802,60 @@
           dialog.dataset.stage = phase.stage;
           byId("fl-stage-body").scrollTop = 0;
         }
-        render(h(StageSteps, { stage: phase.stage }), navigation);
-        render(h(Buttons, { actions: editActions, state: buttons, handlers }), edit);
-        render(h(Buttons, { actions: runActions, state: buttons, handlers }), run);
+        render(h2(StageSteps, { stage: phase.stage }), navigation);
+        render(h2(Buttons, { actions: editActions, state: buttons, handlers }), edit);
+        render(h2(Buttons, { actions: runActions, state: buttons, handlers }), run);
         showPanels(v, phase);
       }
       return { show, retainBackup: () => backupVisible && retainBackup };
     }
-    function mountFlashNotices($) {
+    function mountFlashNotices2($) {
       const status = $("fl-status"), task = $("fl-task-status"), skipped = $("fl-result-firmware");
       for (const host of [status, task, skipped]) host.textContent = "";
       return {
         status(message, failed = false) {
           status.dataset.error = failed ? "true" : "";
-          render(tr(message), status);
+          render(tr2(message), status);
         },
         task(message) {
-          render(tr(message), task);
+          render(tr2(message), task);
         },
         skippedFirmware(tables) {
           skipped.hidden = !tables.size;
-          render(tables.size > 0 ? tr("包内 NOR 固件已跳过") + " · " + [...tables].join("、") : null, skipped);
+          render(tables.size > 0 ? tr2("包内 NOR 固件已跳过") + " · " + [...tables].join("、") : null, skipped);
         }
       };
     }
-    function mountRecovery(root, release) {
+    function mountRecovery2(root, release) {
       root.textContent = "";
       let binding = null;
       let locked = false;
       let reason = "";
       function paint() {
         root.hidden = !binding;
-        render(h(
-          Fragment,
+        render(h2(
+          Fragment2,
           null,
-          h("legend", null, tr("恢复占用待处理")),
-          h("p", null, tr("执行器退出尚未确认。仅在你已确认外部刷机进程停止后释放占用；释放不表示写入成功，也不改变原任务结果。")),
-          h(
+          h2("legend", null, tr2("恢复占用待处理")),
+          h2("p", null, tr2("执行器退出尚未确认。仅在你已确认外部刷机进程停止后释放占用；释放不表示写入成功，也不改变原任务结果。")),
+          h2(
             "label",
             { class: "ft-field" },
-            tr("确认依据"),
-            h("input", {
+            tr2("确认依据"),
+            h2("input", {
               id: "fl-recovery-reason",
               type: "text",
               maxLength: 1e3,
               disabled: locked,
               value: reason,
-              placeholder: tr("填写已确认进程停止的检查方式和结果"),
+              placeholder: tr2("填写已确认进程停止的检查方式和结果"),
               onInput: (event) => {
                 reason = event.currentTarget.value;
                 paint();
               }
             })
           ),
-          h(
+          h2(
             "button",
             {
               id: "fl-release",
@@ -7853,7 +7865,7 @@
                 if (binding?.attemptId && !locked && reason.trim()) release(binding, reason.trim());
               }
             },
-            tr("确认外部刷机进程已停止，释放占用")
+            tr2("确认外部刷机进程已停止，释放占用")
           )
         ), root);
       }
@@ -7864,7 +7876,7 @@
         paint();
       };
     }
-    function mountDownloadReview(root) {
+    function mountDownloadReview2(root) {
       root.textContent = "";
       let pending = null;
       let choice = "";
@@ -7876,32 +7888,32 @@
         resolve(confirmed ? choice : null);
       }
       function paint(view) {
-        render(h(
-          Fragment,
+        render(h2(
+          Fragment2,
           null,
-          h("div", { class: "agent-share-head" }, h("strong", { id: "fl-reenter-title" }, tr(view.title))),
-          h("p", { id: "fl-reenter-board", "data-i18n-ignore": "" }, view.board),
-          h("p", { id: "fl-reenter-description" }, tr(view.description)),
-          h(
+          h2("div", { class: "agent-share-head" }, h2("strong", { id: "fl-reenter-title" }, tr2(view.title))),
+          h2("p", { id: "fl-reenter-board", "data-i18n-ignore": "" }, view.board),
+          h2("p", { id: "fl-reenter-description" }, tr2(view.description)),
+          h2(
             "label",
             { id: "fl-builtin-layout-field", class: "ft-field", hidden: !view.choices },
-            tr("内置分区表"),
-            h("select", { id: "fl-builtin-layout-choice", value: choice, onChange: (event) => {
+            tr2("内置分区表"),
+            h2("select", { id: "fl-builtin-layout-choice", value: choice, onChange: (event) => {
               choice = event.currentTarget.value;
               paint(view);
-            } }, view.choices?.map((item) => h("option", { key: item.value, value: item.value }, item.text)))
+            } }, view.choices?.map((item) => h2("option", { key: item.value, value: item.value }, item.text)))
           ),
-          h(
+          h2(
             "div",
             { class: "ft-actions" },
-            h("button", { id: "fl-reenter-cancel", type: "button", autofocus: true, onClick: () => finish(false) }, tr("稍后")),
-            h("button", {
+            h2("button", { id: "fl-reenter-cancel", type: "button", autofocus: true, onClick: () => finish(false) }, tr2("稍后")),
+            h2("button", {
               id: "fl-reenter-submit",
               type: "button",
               class: "pri",
               disabled: !!view.choices && !choice,
               onClick: () => finish(true)
-            }, tr(view.label))
+            }, tr2(view.label))
           )
         ), root);
       }
@@ -7923,13 +7935,13 @@
         }
       };
     }
-    return { mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices };
+    return { mountWorkspaceFrame: mountWorkspaceFrame2, mountWorkspace: mountWorkspace2, mountRecovery: mountRecovery2, mountDownloadReview: mountDownloadReview2, mountFlashNotices: mountFlashNotices2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/write-confirmation.ts
-  var deckLabFlashWriteConfirmation = (function(browser) {
+  var { createWriteConfirmation } = (function(browser) {
     "use strict";
-    function createWriteConfirmation(options) {
+    function createWriteConfirmation2(options) {
       async function start() {
         const view = options.view();
         if (view.busy || !view.board || !view.plan || view.submissionUnknown) return;
@@ -8048,13 +8060,13 @@
       }
       return { start, submitPlan, submitSelection };
     }
-    return { createWriteConfirmation };
+    return { createWriteConfirmation: createWriteConfirmation2 };
   })(window);
 
   // src/browser-modules/flashing/evidence/write-review.ts
-  var deckLabFlashWriteReview = (function(global) {
+  var { mountReview } = (function(global) {
     "use strict";
-    const { h, render, Fragment } = global.preact;
+    const { h: h2, render, Fragment: Fragment2 } = global.preact;
     const { translate, sizeFact, payloadFacts, mapModel, mapBody, mapClass, unlocalized } = DeckLabFlashStorageLayout;
     const riskMessages = {
       "NOR 使用预备刷机环境的标准分区映射；映射仅在内存中建立，请核对分区偏移与板卡固件布局。": ["Firmware", "按加载器的临时映射定位 NOR 分区，请核对偏移。"],
@@ -8197,31 +8209,31 @@
       return { projections, outside, details };
     }
     function projectionView(item, format) {
-      const header = item.status ? h("div", { class: "fl-map-heading" }, h("strong", null, item.title), h("span", null, item.status)) : item.scope ? h("div", { class: mapClass(true) }, mapBody(item.scope, format)) : h(
-        Fragment,
+      const header = item.status ? h2("div", { class: "fl-map-heading" }, h2("strong", null, item.title), h2("span", null, item.status)) : item.scope ? h2("div", { class: mapClass(true) }, mapBody(item.scope, format)) : h2(
+        Fragment2,
         null,
-        h("h4", null, item.title),
-        item.source ? h("small", { class: "fl-map-source" }, item.source) : null,
-        item.tableAction ? h("p", null, item.tableAction) : null
+        h2("h4", null, item.title),
+        item.source ? h2("small", { class: "fl-map-source" }, item.source) : null,
+        item.tableAction ? h2("p", null, item.tableAction) : null
       );
-      return h(
+      return h2(
         "section",
         { key: item.key, class: "fl-projection" },
         header,
-        item.versions ? h("small", { class: "fl-map-source" }, item.versions) : null,
-        item.changes?.length ? h("table", { class: "fl-scope-table", "data-compact": "true" }, h(
+        item.versions ? h2("small", { class: "fl-map-source" }, item.versions) : null,
+        item.changes?.length ? h2("table", { class: "fl-scope-table", "data-compact": "true" }, h2(
           "tbody",
           null,
-          h("tr", null, ["分区", "分区容量", "写入量", "写入版本"].map((label) => h("th", { key: label }, label))),
-          item.changes.map((cells, index) => h(
+          h2("tr", null, ["分区", "分区容量", "写入量", "写入版本"].map((label) => h2("th", { key: label }, label))),
+          item.changes.map((cells, index) => h2(
             "tr",
             { key: index },
-            cells.map((value, col) => h("td", { ...unlocalized, key: col }, value))
+            cells.map((value, col) => h2("td", { ...unlocalized, key: col }, value))
           ))
         )) : null,
-        item.erased?.length ? h("p", null, translate("涉及擦除") + " · " + item.erased.join("、")) : null,
-        item.preserved?.length ? h("p", null, translate("保留") + " · " + item.preserved.join("、")) : null,
-        item.warnings?.map((warning) => h("p", { key: warning, class: "fl-risk-summary" }, warning))
+        item.erased?.length ? h2("p", null, translate("涉及擦除") + " · " + item.erased.join("、")) : null,
+        item.preserved?.length ? h2("p", null, translate("保留") + " · " + item.preserved.join("、")) : null,
+        item.warnings?.map((warning) => h2("p", { key: warning, class: "fl-risk-summary" }, warning))
       );
     }
     function writeDetails(value, context, format, notes) {
@@ -8232,7 +8244,7 @@
       if (showRanges) columns.push("偏移 / 容量");
       if (!compact) columns.push("写入范围 SHA-256");
       function extraRow(content, className) {
-        return h("tr", null, h("td", { colSpan: columns.length, class: className }, content));
+        return h2("tr", null, h2("td", { colSpan: columns.length, class: className }, content));
       }
       const rows = writes.map((write, index) => {
         const cells = [partitionName(write), format(write.write_size || write.size || write.bytes || 0)];
@@ -8243,69 +8255,69 @@
         const facts = found ? payloadFacts({ ...found.content, sha256: "", payload_comparison: context.beforeComparison(found) || void 0 }, format, "", true) : null;
         const padding = write.write_size && write.size !== void 0 && write.write_size > write.size ? "载荷 " + write.size + " 字节，扇区尾部补零 " + (write.write_size - write.size) + " 字节" : "";
         const alternate = !compact && write.write_sha256 && write.sha256 && write.write_sha256 !== write.sha256;
-        return h(
-          Fragment,
+        return h2(
+          Fragment2,
           { key: index },
-          h("tr", null, cells.map((cell, col) => h("td", { key: col }, cell))),
+          h2("tr", null, cells.map((cell, col) => h2("td", { key: col }, cell))),
           facts ? extraRow(facts, "fl-content fl-write-content") : null,
           padding ? extraRow(padding) : null,
           alternate ? extraRow("载荷 SHA-256: " + write.sha256) : null
         );
       });
-      return h(
+      return h2(
         "details",
         { class: "fl-details" },
-        h("summary", null, "逐项写入明细"),
-        h("table", { "data-compact": String(compact) }, h("tbody", null, h("tr", null, columns.map((label) => h("th", { key: label }, label))), rows)),
-        compact ? writes.map((write, index) => h(
-          Fragment,
+        h2("summary", null, "逐项写入明细"),
+        h2("table", { "data-compact": String(compact) }, h2("tbody", null, h2("tr", null, columns.map((label) => h2("th", { key: label }, label))), rows)),
+        compact ? writes.map((write, index) => h2(
+          Fragment2,
           { key: index },
-          h("p", unlocalized, (write.partition || write.target) + " · " + translate("写入范围 SHA-256")),
-          h("small", { class: "fl-hash" }, write.write_sha256 || write.sha256 || "未知"),
-          write.write_sha256 && write.sha256 && write.write_sha256 !== write.sha256 ? h("p", unlocalized, "载荷 SHA-256: " + write.sha256) : null
+          h2("p", unlocalized, (write.partition || write.target) + " · " + translate("写入范围 SHA-256")),
+          h2("small", { class: "fl-hash" }, write.write_sha256 || write.sha256 || "未知"),
+          write.write_sha256 && write.sha256 && write.write_sha256 !== write.sha256 ? h2("p", unlocalized, "载荷 SHA-256: " + write.sha256) : null
         )) : null,
-        erases.length ? h(
-          Fragment,
+        erases.length ? h2(
+          Fragment2,
           null,
-          h("strong", null, "擦除风险范围（保守上限）"),
-          erases.map((range, index) => h("p", { ...unlocalized, key: index }, range.storage + " · " + range.offset + " + " + format(range.size)))
+          h2("strong", null, "擦除风险范围（保守上限）"),
+          erases.map((range, index) => h2("p", { ...unlocalized, key: index }, range.storage + " · " + range.offset + " + " + format(range.size)))
         ) : null,
-        notes.map((note) => h("small", { key: note }, note))
+        notes.map((note) => h2("small", { key: note }, note))
       );
     }
     function PlanReview({ value, context, format }) {
       const scope2 = writeScope(value, context, format);
       const sources = { builtin: "DeckLab 内置", image: "镜像自带" };
       const source = sources[value.loader_source || ""];
-      return h(
-        Fragment,
+      return h2(
+        Fragment2,
         null,
-        !value.writes?.length ? value.components?.map((component) => h("p", { ...unlocalized, key: component.label }, component.label + " · " + component.name)) : null,
-        value.ram_loaders?.length ? h(
+        !value.writes?.length ? value.components?.map((component) => h2("p", { ...unlocalized, key: component.label }, component.label + " · " + component.name)) : null,
+        value.ram_loaders?.length ? h2(
           "details",
           { class: "fl-details" },
-          h(
+          h2(
             "summary",
             unlocalized,
             translate("临时刷机环境（仅内存）") + (source ? " · " + translate(source) : "")
           ),
-          value.ram_loaders.map((loader) => h(
+          value.ram_loaders.map((loader) => h2(
             "p",
             { ...unlocalized, key: loader.name },
             loader.name + " · " + format(loader.size) + " · SHA-256 " + loader.sha256
           ))
         ) : null,
-        context.prepareOnly ? h("p", null, "此步骤不写入存储。") : null,
+        context.prepareOnly ? h2("p", null, "此步骤不写入存储。") : null,
         scope2.projections.map((item) => projectionView(item, format)),
         writeDetails(value, context, format, scope2.details),
-        scope2.outside.map((warning) => h("p", { key: warning, class: "fl-risk-summary" }, warning))
+        scope2.outside.map((warning) => h2("p", { key: warning, class: "fl-risk-summary" }, warning))
       );
     }
-    function mountReview(host, format) {
+    function mountReview2(host, format) {
       let available = false;
       return {
         show(value, context) {
-          render(h(PlanReview, { key: value.id || value.plan_id, value, context, format }), host);
+          render(h2(PlanReview, { key: value.id || value.plan_id, value, context, format }), host);
           available = true;
         },
         reset() {
@@ -8317,48 +8329,15 @@
         },
         imageMap(partitions, payloads, title) {
           const view = mapModel({ partitions }, payloads, [], title, { image: true });
-          return view ? h("div", { class: mapClass(view.review) }, mapBody(view, format)) : null;
+          return view ? h2("div", { class: mapClass(view.review) }, mapBody(view, format)) : null;
         },
         imagePayload(content) {
           return payloadFacts(content, format, "", true);
         }
       };
     }
-    return { mountReview };
+    return { mountReview: mountReview2 };
   })(window);
-
-  // src/browser-modules/flashing/evidence/index.ts
-  var flashEvidence = {
-    ...deckLabFlashTaskRecord,
-    ...deckLabFlashStorageView,
-    ...deckLabFlashWriteReview,
-    ...deckLabFlashCatalogue,
-    ...deckLabFlashControlledDownload,
-    ...deckLabFlashDeviceLaunch,
-    ...deckLabFlashEeprom,
-    ...deckLabFastbootSequence,
-    ...deckLabFlashFirmwareInputs,
-    ...deckLabFlashImageDelete,
-    ...deckLabFlashImageInputs,
-    ...deckLabFlashImagePreparation,
-    ...deckLabFlashImageSelection,
-    ...deckLabFlashImageTransfer,
-    ...deckLabFlashPackageSource,
-    ...deckLabFlashPlanPreview,
-    ...deckLabFlashPreviewSubmission,
-    ...deckLabFlashProgress,
-    ...deckLabFlashStorageInventory,
-    ...deckLabFlashStreamSource,
-    ...deckLabFlashTargetEntry,
-    ...deckLabFlashTargets,
-    ...deckLabFlashTaskObservation,
-    ...deckLabFlashTaskPresentation,
-    ...deckLabFlashTaskRestore,
-    ...deckLabFlashWorkspaceControls,
-    ...deckLabFlashWorkspaceLifecycle,
-    ...deckLabFlashWorkspace,
-    ...deckLabFlashWriteConfirmation
-  };
 
   // src/browser-modules/flashing/target-scope.ts
   function scope(selected) {
@@ -8390,18 +8369,17 @@
     function $(id2) {
       return options.byId(id2);
     }
-    const evidenceModules = flashEvidence;
-    const setWorkspaceTitle = evidenceModules.mountWorkspaceFrame($, () => {
+    const setWorkspaceTitle = mountWorkspaceFrame($, () => {
       closeDownloadConfirmation();
       $("flash-dialog").close();
     });
     const client = createClient(options.fetch);
     const resultClient = { request: client.request, watch: client.watchResult };
-    var progressView = evidenceModules.mountProgress($, format, function() {
+    var progressView = mountProgress($, format, function() {
       return imageTransfer.cancelUpload();
     });
-    var notices = evidenceModules.mountFlashNotices($), status = notices.status;
-    var imageTransfer = evidenceModules.createImageTransfer({
+    var notices = mountFlashNotices($), status = notices.status;
+    var imageTransfer = createImageTransfer({
       request: client.request,
       current: same,
       scope,
@@ -8459,9 +8437,8 @@
         imageInputs.setArtifacts(artifacts, imageInputs.artifactId);
       }
     });
-    var review = evidenceModules.mountReview($("fl-preview"), format);
-    var planPreview = evidenceModules.planPreview;
-    var catalogueView = evidenceModules.mountCatalogue($("fl-image-information"), $("fl-image-information-details"), {
+    var review = mountReview($("fl-preview"), format);
+    var catalogueView = mountCatalogue($("fl-image-information"), $("fl-image-information-details"), {
       format,
       review,
       client: resultClient,
@@ -8475,8 +8452,8 @@
         });
       }
     });
-    var showInspectedCatalogue = evidenceModules.mountInspectedCatalogue($("fl-package-contents"));
-    var packageSource = evidenceModules.createPackageSource({
+    var showInspectedCatalogue = mountInspectedCatalogue($("fl-package-contents"));
+    var packageSource = createPackageSource({
       request: client.request,
       scope,
       current: same,
@@ -8551,7 +8528,7 @@
         return imageTransfer.downloadImage(true);
       }
     });
-    var imagePreparation = evidenceModules.createImagePreparation({
+    var imagePreparation = createImagePreparation({
       request: client.request,
       watch: client.watchResult,
       requestId: id,
@@ -8577,7 +8554,7 @@
         if (workspaceSelection() && packageFile(artifact)) inspectSource();
       }
     });
-    var preparationView = evidenceModules.mountImagePreparation({
+    var preparationView = mountImagePreparation({
       byId: $,
       format,
       timing: progressView.preparationStages,
@@ -8593,14 +8570,14 @@
         status(options.copyText(error, true) ? "错误详情已复制" : "复制失败，请手动选中错误详情。");
       }
     });
-    var selectors = evidenceModules.mountSelectors($, format, function() {
+    var selectors = mountSelectors($, format, function() {
       invalidatePlan();
       if (workspaceSelection()) inspectSource();
     }, function() {
       renderSystemInventory();
       updateControls();
     });
-    var readout = evidenceModules.mountReadout({
+    var readout = mountReadout({
       byId: $,
       format,
       workspaceSelection,
@@ -8622,7 +8599,7 @@
       }
     });
     var { renderBackups, renderCurrentNOR, renderSystemInventory, renderStorages } = readout;
-    var targetView = evidenceModules.mountTargets({
+    var targetView = mountTargets({
       byId: $,
       select: chooseTarget,
       discover,
@@ -8630,7 +8607,7 @@
         if (pageBoard) options.bindControl(pageBoard);
       }
     });
-    var downloadTargets = evidenceModules.createTargetDiscovery({
+    var downloadTargets = createTargetDiscovery({
       request: client.request,
       scope,
       current: same,
@@ -8663,7 +8640,7 @@
       controls: updateControls,
       status
     });
-    var downloadControl = evidenceModules.createControlledDownload({
+    var downloadControl = createControlledDownload({
       request: client.request,
       watch: client.watchResult,
       query,
@@ -8695,7 +8672,7 @@
         return selectTarget(target, true, { target, capabilities: capabilities2 });
       }
     });
-    var downloadPreparation = evidenceModules.createDownloadPreparation({
+    var downloadPreparation = createDownloadPreparation({
       control: downloadControl,
       targets: downloadTargets,
       discover: async function() {
@@ -8739,7 +8716,7 @@
       status,
       translate
     });
-    var flashTasks = evidenceModules.createTaskRestore({
+    var flashTasks = createTaskRestore({
       request: client.request,
       query,
       taskQuery,
@@ -8769,7 +8746,7 @@
       }
     });
     var { loadHistory, operationReference, preparedStream, retainedTask, streamPreparation } = flashTasks;
-    var targetEntry = evidenceModules.createTargetEntry({
+    var targetEntry = createTargetEntry({
       request: client.request,
       scope,
       current: same,
@@ -8856,7 +8833,7 @@
       status,
       translate
     });
-    var storage = evidenceModules.createStorageInventory({
+    var storage = createStorageInventory({
       view: function() {
         return {
           board,
@@ -8917,14 +8894,14 @@
       streamDiskSupported,
       showFastDisks: selectors.showFastDisks
     });
-    var showStorageControls = evidenceModules.mountStorageControls($, {
+    var showStorageControls = mountStorageControls($, {
       prepare: storage.prepareNormal,
       readNormal: storage.read,
       readFast: storage.prepareFast,
       toggleSlots: storage.toggleSlots,
       lockFastDisk: selectors.lockFastDisk
     });
-    var imageInputs = evidenceModules.mountImageInputs({
+    var imageInputs = mountImageInputs({
       byId: $,
       upload: imageTransfer.upload,
       directory: function() {
@@ -8944,7 +8921,7 @@
         openWorkspace(false);
       }
     });
-    var imageDelete = evidenceModules.mountImageDelete({
+    var imageDelete = mountImageDelete({
       byId: $,
       format,
       begin: function(artifact) {
@@ -8952,7 +8929,7 @@
       },
       status
     });
-    var firmwareInputs = evidenceModules.mountFirmwareInputs({
+    var firmwareInputs = mountFirmwareInputs({
       byId: $,
       scope: firmwarePickScope,
       store: options.openImageStore,
@@ -8982,7 +8959,7 @@
         status(message, true);
       }
     });
-    var fastSource = evidenceModules.mountStreamSource({
+    var fastSource = mountStreamSource({
       byId: $,
       extended: extendedStream,
       openStore: options.openImageStore,
@@ -8999,7 +8976,7 @@
         };
       }
     });
-    var eeprom = evidenceModules.mountEEPROM({
+    var eeprom = mountEEPROM({
       byId: $,
       client: resultClient,
       requestId: id,
@@ -9051,7 +9028,7 @@
         }
       }
     });
-    var sequences = evidenceModules.mountFastbootSequence({
+    var sequences = mountFastbootSequence({
       host: $("fl-fastboot-sequence"),
       request: client.request,
       current: same,
@@ -9072,7 +9049,7 @@
         };
       }
     });
-    var writeConfirmation = evidenceModules.createWriteConfirmation({
+    var writeConfirmation = createWriteConfirmation({
       request: client.request,
       scope,
       current: same,
@@ -9157,7 +9134,7 @@
         selectionPlan = null;
       }
     });
-    var deviceLaunch = evidenceModules.createDeviceLaunch({
+    var deviceLaunch = createDeviceLaunch({
       request: client.request,
       scope,
       query,
@@ -9218,7 +9195,7 @@
       },
       chooseLayout: showDownloadDialog
     });
-    var taskPresentation = evidenceModules.createTaskPresentation({
+    var taskPresentation = createTaskPresentation({
       byId: $,
       writeOptions: imageInputs,
       status,
@@ -9294,7 +9271,7 @@
       restorePreparation: fastSource.restorePreparation,
       restoreFastDisk: selectors.restoreFastDisk
     });
-    var taskObservation = evidenceModules.createTaskObservation({
+    var taskObservation = createTaskObservation({
       view: function() {
         return {
           board,
@@ -9359,7 +9336,7 @@
         rememberStream: progressView.rememberStream
       }
     });
-    var flashWorkspace = evidenceModules.mountWorkspace($, {
+    var flashWorkspace = mountWorkspace($, {
       edit: editPlan,
       new: newFlash,
       "fast-start": deviceLaunch.startFast,
@@ -9374,9 +9351,9 @@
       select: writeConfirmation.submitSelection,
       start: writeConfirmation.start
     }, { progress: progressView.showStage, confirmation: imageInputs.showConfirmation });
-    var showRecovery = evidenceModules.mountRecovery($("fl-recovery-field"), taskObservation.release);
-    var downloadReview = evidenceModules.mountDownloadReview($("fl-reenter-dialog"));
-    var partitions = evidenceModules.mountPartitionWorkspace({
+    var showRecovery = mountRecovery($("fl-recovery-field"), taskObservation.release);
+    var downloadReview = mountDownloadReview($("fl-reenter-dialog"));
+    var partitions = mountPartitionWorkspace({
       byId: $,
       format,
       view: function() {
@@ -9409,7 +9386,7 @@
       status
     });
     var partitionView = partitions.editor;
-    var evidence = evidenceModules.mount({
+    var evidence = mountFlashTaskRecord({
       byId: $,
       request: client.request,
       formatBytes: options.formatBytes,
@@ -9418,7 +9395,7 @@
       taskError,
       resumeLayout: resumeHistoryLayout
     });
-    var workspaceControls = evidenceModules.createWorkspaceControls({
+    var workspaceControls = createWorkspaceControls({
       view: function() {
         return {
           board,
@@ -9532,7 +9509,7 @@
     var renderedBackup = "";
     var previewTask = null, previewRequestId = "";
     var previewProgress = null, preparingReviewTaskId = "", confirmedTaskId = "";
-    var imageSelection = evidenceModules.createImageSelection({
+    var imageSelection = createImageSelection({
       view: function() {
         return {
           board,
@@ -9609,7 +9586,7 @@
       status
     });
     var writeOptions = imageInputs.loadWriteDefaults(imageSelection.saved?.write_options);
-    var connectedTarget = evidenceModules.createConnectedTarget({
+    var connectedTarget = createConnectedTarget({
       byId: $,
       view: function() {
         return {
@@ -9668,7 +9645,7 @@
       paint: updateControls,
       status
     });
-    var workspaceLifecycle = evidenceModules.createWorkspaceLifecycle({
+    var workspaceLifecycle = createWorkspaceLifecycle({
       byId: $,
       translate,
       pageHidden: function() {
@@ -9979,9 +9956,6 @@
     function prepareOnly(value) {
       return planPreview.prepareOnly(value, imageInputs.mode());
     }
-    function needsDevicePreparation(...args) {
-      return evidenceModules.needsDevicePreparation(...args);
-    }
     function fullConfirmation() {
       return workspaceControls.fullConfirmation(task);
     }
@@ -9990,9 +9964,6 @@
     }
     function selectionExpired(current) {
       return workspaceControls.selectionExpired(current);
-    }
-    function failedBeforeWriting(current) {
-      return evidenceModules.failedBeforeWriting(current);
     }
     function preparationPending() {
       return workspaceControls.preparationPending(capabilities);
@@ -10110,7 +10081,7 @@
         beforeComparison: partitions.beforeComparison
       });
     }
-    var previewSubmission = evidenceModules.createPreviewSubmission({
+    var previewSubmission = createPreviewSubmission({
       view: function() {
         return {
           board,
@@ -10272,7 +10243,7 @@
       packageSource.clear();
       return requestId;
     }
-    var recoveryNavigation = evidenceModules.createRecoveryNavigation({
+    var recoveryNavigation = createRecoveryNavigation({
       view: function() {
         return { board, sequence, busy, flow, requestId, previewRequestId };
       },

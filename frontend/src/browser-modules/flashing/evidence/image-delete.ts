@@ -11,7 +11,7 @@ export interface FlashImageRemoval {
   finish(): void;
 }
 
-export const deckLabFlashImageDelete = (function (browser: Window) {
+export const {mountImageDelete} = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const translate = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
