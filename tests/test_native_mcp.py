@@ -598,6 +598,65 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(tool(name, fixture.token, **args)['isError'])
             fixture.send.assert_not_called()
 
+    def test_serial_diagnostics_match_web_with_board_and_task_scope(self):
+        from test_flash_discovery_integration import automatic_flashing
+
+        serial, key = 'FIXTURE-DIAGNOSTICS-A', 'diagnostics-a'
+        previous = 'previous-uart'
+        known = [(serial, key), ('FIXTURE-DIAGNOSTICS-B', 'diagnostics-b')]
+        with self.https_owner_gateway(automatic_flashing(known)) as (fixture, _, rpc, base), \
+                mock.patch('decklab_core.device.LOG_ROOT', base), tempfile.TemporaryFile() as port:
+            device = fixture.manager.resolve(key)
+            device.board.attach(device)
+            connection = device.connection_id
+            grant, details = fixture.grants.issue('device', serial)
+            other, _ = fixture.grants.issue('device', known[1][0])
+            attachment, _ = fixture.grants.issue('connection', key=key, connection_id=connection)
+            old_event = {'at': 10, 'connection_id': previous, 'event': 'serial-archive-write-failed', 'received': 31}
+            current_event = {'at': 12, 'connection_id': connection, 'event': 'serial-capture-started', 'received': 0}
+            fixture.store.event(serial, 'collector', old_event['event'], json.dumps(old_event))
+            with device.capture_lock:
+                device.capture_events.extend([old_event, current_event])
+
+            def tool(name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': {
+                    'device': key, **arguments}})['result']
+
+            activity = '/api/activity'
+            scope = {'key': key, 'serial': serial, 'connection_id': connection, 'capture': 1}
+            name = 'get_serial_capture_events'
+            with mock.patch.object(device, 'present', True), mock.patch.object(device, 'fd', port.fileno()):
+                code, web = api_request(fixture.url, activity, fixture.token, query=scope)
+                self.assertEqual((code, web['capture_events']), (200, [current_event, old_event]))
+                self.assertEqual(tool(name, grant, connection_id=connection)['structuredContent'], web)
+                self.assertEqual(tool(name, attachment)['structuredContent']['capture_events'], [current_event])
+                devices = rpc(attachment, 'tools/call', {'name': 'list_devices', 'arguments': {}})
+                self.assertEqual(devices['result']['structuredContent']['devices'][0]['capture_events'], [current_event])
+                self.assertTrue(tool(name, grant, connection_id=previous)['isError'])
+                self.assertEqual(api_request(fixture.url, activity, grant, query={
+                    **scope, 'connection_id': previous})[0], 404)
+
+                store = fixture.manager.tasks.store
+                target = [{'serial': serial, 'connection_id': previous}]
+                task = store.create('serial-command', details['actor'], '', target)
+                owner_task = store.create('serial-command', 'web', '', target)
+                start = time.mktime((2026, 10, 1, 12, 0, 0, 0, 0, -1))
+                with fixture.store.lock, fixture.store.db:
+                    fixture.store.db.executemany("UPDATE tasks SET state='completed',created=?,updated=? WHERE id=?",
+                                                 [(start, start + 20, item) for item in (task, owner_task)])
+                (Path(device.stable_dir()) / 'serial-20261001.log').write_text(
+                    '2026-10-01 11:59:58  before\n2026-10-01 12:00:11  serial evidence\n'
+                    '2026-10-01 12:00:21  after\n', encoding='utf-8')
+                code, excerpt = api_request(fixture.url, '/api/logs', fixture.token,
+                                            query={'key': key, 'serial': serial, 'task_window': task})
+                self.assertEqual((code, excerpt['data']), (200, '2026-10-01 12:00:11  serial evidence\n'))
+                name = 'read_task_serial_log'
+                self.assertEqual(tool(name, grant, task_id=task)['structuredContent'], excerpt)
+                self.assertTrue(tool(name, grant, task_id=owner_task)['isError'])
+                self.assertTrue(tool(name, other, task_id=task)['isError'])
+                self.assertTrue(tool(name, attachment, task_id=task)['isError'])
+                self.assertTrue(tool(name, device=known[1][1], task_id=task)['isError'])
+
     def test_boot_comparison_reuses_web_result_and_respects_board_scope(self):
         from test_flash_discovery_integration import automatic_flashing
 

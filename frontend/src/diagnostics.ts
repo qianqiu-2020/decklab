@@ -2,10 +2,10 @@
 const deckLabDiagnostics = (function (global: Window) {
   'use strict';
 
-  const {h, render, Fragment} = global.preact;
-  type Value = string | number | boolean | null | undefined;
-  type Field = readonly [label: string | undefined, value: Value];
-  type Section = {title: string; fields: Field[]};
+  type Field = deckLabDiagnosticReport.Field;
+  type Section = deckLabDiagnosticReport.Section;
+  type Report = deckLabDiagnosticReport.Report;
+  type WindowLog = deckLabDiagnosticReport.WindowLog;
   type AddSection = (title: string, fields: Field[]) => void;
 
   interface CaptureGap {at: number; from: number; to: number}
@@ -132,20 +132,6 @@ const deckLabDiagnostics = (function (global: Window) {
       recovery_confirmation?: DeckLabTaskRecovery.Confirmation;
     };
   }
-  interface WindowLog {from?: number; to?: number; data?: string; limited?: boolean}
-  interface TaskActions {
-    id: string;
-    running: boolean;
-    summary: string;
-    serialUrl?: string;
-    recovery?: DeckLabTaskRecovery.Snapshot & {submitted?: boolean};
-  }
-  interface Report {
-    sections: Section[];
-    task?: TaskActions;
-    readingWindow?: boolean;
-    windowLog?: WindowLog;
-  }
   interface DiagnosticsOptions {
     byId: (id: string) => HTMLElement;
     fetch: typeof fetch;
@@ -156,20 +142,10 @@ const deckLabDiagnostics = (function (global: Window) {
     controllerName: (controller?: Controller | null) => string;
     canRecover: () => boolean;
   }
-  interface OpenReport {
-    label: string;
+  interface OpenReport extends deckLabDiagnosticReport.View {
     context: DeviceContext | null;
     load: () => Promise<Report>;
     revision: number;
-    status: string;
-    busy: boolean;
-    report: Report | null;
-  }
-  interface ReportProps {
-    report: Report;
-    copyText: DiagnosticsOptions['copyText'];
-    loadSerial: (report: Report) => void;
-    recoverTask: (report: Report) => void;
   }
 
   const taskStates = {queued:'等待执行', running:'执行中', completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断'};
@@ -192,10 +168,6 @@ const deckLabDiagnostics = (function (global: Window) {
 
   function translate(value: string): string {
     return global.DeckLabI18n ? global.DeckLabI18n.translate(value) : value;
-  }
-
-  function time(value?: number): string {
-    return value != null && value > 0 ? new Date(value * 1000).toLocaleString() : '';
   }
 
   function known(table: Record<string, string>, value?: string): string | undefined {
@@ -221,68 +193,8 @@ const deckLabDiagnostics = (function (global: Window) {
     };
   }
 
-  function ReportSection({title, fields}: Section) {
-    return h(Fragment, null, h('h3', null, title), h('dl', null,
-      fields.map(([label, value], index) => h(Fragment, {key: index},
-        h('dt', null, label), h('dd', {'data-i18n-ignore':''}, String(value))))));
-  }
-
-  function downloadSerial(id: string, data: string) {
-    const url = URL.createObjectURL(new Blob([data], {type:'text/plain;charset=utf-8'}));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'serial-' + id + '.log';
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  function TaskReportActions({task, report, copyText, loadSerial, recoverTask}: ReportProps & {task: TaskActions}) {
-    const log = report.windowLog;
-    const raw = log?.data;
-    return h(Fragment, null,
-      h('div', {className:'ft-actions'},
-        h('button', {type:'button', onClick: () => copyText(task.summary)}, '复制脱敏摘要'),
-        task.serialUrl ? h('button', {type:'button', disabled:report.readingWindow || !!log,
-          onClick: () => loadSerial(report)}, '查看任务时段串口') : null,
-        raw ? h('button', {type:'button', onClick: () => downloadSerial(task.id, raw)}, '下载串口片段') : null,
-        task.recovery ? h('button', {type:'button', disabled:task.recovery.submitted,
-          onClick: () => recoverTask(report)}, task.recovery.kind === 'serial-rescue'
-          ? '确认停止并释放板卡' : task.recovery.kind === 'identify'
-            ? '确认停止并释放串口' : '确认停止并释放控制槽位') : null),
-      log ? h(Fragment, null,
-        h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
-          .filter(Boolean).join(' · ')),
-        h('pre', {className:'diagnostics-serial', 'data-i18n-ignore':''},
-          raw || translate('这个时段没有可用串口归档'))) : null);
-  }
-
-  function ReportContent(props: ReportProps) {
-    const {sections, task} = props.report;
-    return h(Fragment, null, sections.map(section => h(ReportSection, {...section, key:section.title})),
-      task ? h(TaskReportActions, {...props, task}) : null);
-  }
-
-  function DiagnosticsDialog({view, close, refresh, copy, copyText, loadSerial, recoverTask}: {
-    view: OpenReport | null;
-    close: () => void;
-    refresh: (view: OpenReport) => void;
-    copy: (view: OpenReport) => void;
-  } & Omit<ReportProps, 'report'>) {
-    const report = view?.report;
-    return h(Fragment, null,
-      h('div', {className:'agent-share-head'},
-        h('strong', {id:'diagnostics-title'}, view?.label || '诊断详情'),
-        h('button', {id:'diagnostics-close', type:'button', onClick:close}, '关闭')),
-      h('p', {id:'diagnostics-status', role:'status'}, view?.status || ''),
-      h('div', {id:'diagnostics-body'}, report ? h(ReportContent, {report, copyText, loadSerial, recoverTask}) : null),
-      h('div', {className:'agent-share-actions'},
-        h('button', {id:'diagnostics-refresh', type:'button', disabled:!view || view.busy,
-          onClick:() => { if (view) refresh(view); }}, '刷新详情'),
-        h('button', {id:'diagnostics-copy', type:'button', disabled:!!view?.busy || !report?.sections.length,
-          onClick:() => { if (view) copy(view); }}, '复制详情')));
-  }
-
   function create(options: DiagnosticsOptions) {
+    const {time} = deckLabDiagnosticReport;
     const dialog = options.byId('diagnostics-dialog') as HTMLDialogElement;
     const tasks = (global as Window & {DeckLabTasks: {
       phaseLabel(phase?: string): string | undefined;
@@ -513,10 +425,12 @@ const deckLabDiagnostics = (function (global: Window) {
 
     function draw() {
       const view = active, report = view?.report;
-      render(h(DiagnosticsDialog, {view, close, refresh, copy:copyReport, loadSerial, recoverTask,
+      deckLabDiagnosticReport.draw(dialog, view, {close, loadSerial, recoverTask,
+        refresh:() => { if (view) void refresh(view); },
+        copy:() => { if (view) copyReport(view); },
         copyText:text => {
           if (view && current(view) && view.report === report) options.copyText(text);
-        }}), dialog);
+        }});
     }
 
     async function recoverTask(view: Report) {

@@ -1662,7 +1662,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         return self._json(403, {'error': '查询 ADB 接线需要已登记板卡范围的授权'})
                     if binding and [v for k, v in query if k == 'serial'] != [grant['serial']]:
                         return self._json(403, {'error': '板号与授权范围不符'})
-                    strip = ('serial',) if binding or route == '/api/team-test-cases' else ('serial', 'connection_id')
+                    capture = route == '/api/activity' and ('capture', '1') in query
+                    verify_attachment = binding or route == '/api/team-test-cases' or (
+                        capture and grant['scope'] == 'device')
+                    strip = ('serial',) if verify_attachment else ('serial', 'connection_id')
                     query = [(name, value) for name, value in query if name not in strip]
                     if grant['scope'] == 'device':
                         query.append(('serial', grant['serial']))
@@ -1719,6 +1722,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         item.get('connection_id') == grant['connection_id'] and item.get('alive') is True)]
                 # Connection grants reveal their current attachment, not unrelated host storage/path data.
                 if grant['scope'] == 'connection':
+                    for item in devices_payload['devices']:
+                        if 'capture_events' in item:
+                            item['capture_events'] = [event for event in item['capture_events']
+                                                      if event.get('connection_id') == grant['connection_id']]
                     devices_payload = {'devices': devices_payload['devices'],
                                        'server_time': devices_payload.get('server_time')}
                 return self._json(200, devices_payload)

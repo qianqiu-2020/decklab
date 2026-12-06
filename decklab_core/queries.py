@@ -156,7 +156,8 @@ class ArchiveQueries:
                 saved = (journal.serial_capture_events(d.serial)
                          if d.serial and allow_connection_history else [])
                 with d.capture_lock:
-                    current = list(d.capture_events)
+                    current = [event for event in d.capture_events if allow_connection_history
+                               or event['connection_id'] == d.connection_id]
                 events = {(event['at'], event['connection_id'], event['event']): event for event in saved + current}
                 return response(200, {'capture_events': sorted(
                     events.values(), key=lambda event: event['at'], reverse=True)[:24]})

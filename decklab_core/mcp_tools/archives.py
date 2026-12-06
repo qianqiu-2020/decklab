@@ -60,6 +60,11 @@ class ArchiveAccess:
         scope = {'archive_connection': archive_connection} if archive_connection else {}
         return self.client(token, device).get('/api/log', file=file, view='lines', off=offset, **scope)
 
+    def task_serial_log(self, device, task_id, token=None):
+        if not task_id:
+            raise ClientError('Use the original task ID from get_task or list_tasks')
+        return self.client(token, device).get('/api/logs', task_window=task_id)
+
     def log_download(self, device, file, token=None, *, archive_connection=''):
         client = self.client(token, device)
         scope = {'archive_connection': archive_connection} if archive_connection else {}
@@ -144,6 +149,11 @@ def register_archive_tools(server, access, Context, read_only, write, call, owne
         """Read original serial, SSH or ADB lines around a file byte offset. Use the filename and any selected archive_connection from the original search or listing."""
         return call(ctx, access.read_archive_log, device=device, file=file, offset=offset,
                     archive_connection=archive_connection)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def read_task_serial_log(device: str, task_id: str, ctx: Context) -> dict[str, Any]:
+        """Read the same archived serial excerpt as Web Task Details, using its original task ID and an identified board involved in that task. Returns collector timestamps, text and whether the window was limited. This is the board's serial log during the task, separate from command stdout. Agent grants can read only their own tasks."""
+        return call(ctx, access.task_serial_log, device=device, task_id=task_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_log_download(device: str, file: str, ctx: Context, archive_connection: str = '') -> dict[str, Any]:

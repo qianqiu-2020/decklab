@@ -26,6 +26,9 @@ class BoardInformation:
             raise ClientError('ADB wiring receipt does not match the selected board attachment', code='stale')
         return reply
 
+    def serial_capture_events(self, device, connection_id='', token=None):
+        return self.client(token, device, connection_id=connection_id).get('/api/activity', capture=1)
+
     def board_usage_history(self, device, window='hour', offset=0, limit=120, token=None):
         bounded(offset, 0, 2 ** 31 - 1, 'offset')
         bounded(limit, 1, 500, 'limit')
@@ -54,6 +57,11 @@ def register_board_information_tools(server, access, Context, read_only, write, 
     def verify_adb_wiring(device: str, connection_id: str, ctx: Context) -> dict[str, Any]:
         """Verify and record the current USB ADB port, like Verify ADB in Web device information. Requires the current attachment from list_devices and the owner credential or a grant for that identified board. Returns the physical USB port and observed boot ID."""
         return call(ctx, access.verify_adb_wiring, device=device, connection_id=connection_id)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_serial_capture_events(device: str, ctx: Context, connection_id: str = '') -> dict[str, Any]:
+        """Read serial capture starts, stops and archive failures from Web Device Diagnostics. Pass the current connection_id to verify the attachment. With board access the timeline includes older captures of that board. A connection grant sees only its live attachment."""
+        return call(ctx, access.serial_capture_events, device=device, connection_id=connection_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_board_usage_history(device: str, ctx: Context, window: Literal['hour', 'day', 'week'] = 'hour',

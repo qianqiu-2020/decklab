@@ -436,11 +436,11 @@ limited to the current UART connection cannot read these earlier captures.
 
 | GET route | Additional parameters / result |
 | --- | --- |
-| `/api/logs` | File list and detected boots with stable IDs and their saved aliases. With `task_window=<task ID>`, reads a bounded raw-serial excerpt from up to five minutes before the referenced task's last update, for a board that belongs to the task. |
+| `/api/logs` | File list and detected boots with stable IDs and their saved aliases. With `task_window=<task ID>`, reads up to five minutes of board serial archive within the original task's time range. The identified board must belong to the task. Agent grants may select their own tasks, excluding grants limited to a single attachment. |
 | `/api/log` | `file`; default last 64 KiB, or `off` for 64 KiB pages; `full=1` reads the full snapshot, `download=1` streams attachment. With `view=lines`, return a bounded window around `off`. With `view=preview`, return at most 128 rows from a bounded byte window, and provide `previous` and `next` cursors. |
 | `/api/boot-log` | `id` from the boots list; complete currently archived boot, including cross-day parts. With `view=preview`, page through parts using the returned `file`, `off`, and optional `before` cursor fields. |
 | `/api/boot-search` | `q` (1–200 characters after trimming), `offset=0`, `limit=20` (1–50), optional `since`, `until`, `recent=1`, `count=1`, `anchor_file`, `anchor_off`; case-insensitive search across archived boots |
-| `/api/activity` | `session_offset=0`, `event_offset=0`, `limit=50` (1–50); independent history pages. With `capture=1`, return recent serial capture and archive boundaries. |
+| `/api/activity` | `session_offset=0`, `event_offset=0`, `limit=50` (1–50); independent history pages. With `capture=1`, return recent serial capture and archive boundaries. Pass `connection_id` to verify the selected attachment. A connection grant receives boundaries for its own attachment only. |
 | `/api/commands` | Recorded commands by default. `view=frequent` includes commands found in retained serial, SSH and ADB logs. `view=history` returns recognized user shell echoes with `file`, byte `off`, `kind`, `at` and `repeat_count`, newest first. Repeats in the same file are grouped before pagination; `total` counts groups and `off` points to the most recent echo. Use `offset=0` and `limit=20` (1–50) for history pages. |
 | `/api/boot-compare` | `left_key`, `left_serial`, `left_id`, `right_key`, `right_serial`, `right_id` |
 

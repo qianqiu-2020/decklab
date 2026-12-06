@@ -242,6 +242,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `resize_terminal` | 通过网页使用的同一接口调整终端尺寸，遵守当前会话的输入控制权 |
 | `send_input` | 向当前终端发送原始文本或控制字符，可选追加回车；不要求特定操作系统 |
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
+| `execute_adb_command` | 通过已核实的 USB ADB 执行板端命令。按原任务编号读取输出、退出码和串口游标 |
 | `start_task` | 提交设备识别、建立终端或板卡控制。控制动作有复位、上电、断电、唤醒和进入下载模式，按目标的授权和能力启用 |
 | `hardware_actions` | 查询当前授权可用的控制动作、配置的通路、接线版本和已保存的管理控制器观测 |
 | `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
@@ -250,11 +251,13 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `compare_boots` | 返回网页「启动对比」同一份变化与线索。两块板都须在当前授权范围内 |
 | `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「复制此行链接」的定位路径。收件人使用自己的网页访问权限打开 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
+| `read_task_serial_log` | 读取网页任务详情中同一个任务时段的串口归档。传原任务编号和实际参与的板卡。Agent 令牌只可读取由该令牌发起的任务 |
+| `get_serial_capture_events` | 查看设备诊断中的采集开始、停止及归档异常。可核对当前连接编号，单连接授权只返回该连接的事件 |
 | `get_log_download` | 获取网页归档里同一个完整日志文件的下载路径，使用原 MCP 令牌向工位下载 |
 | `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
 | `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率 |
 | `get_activity` | 查询会话与操作记录。`session_kind=adb` 或 `ssh` 沿用网页的连接方式筛选 |
-| `close_ssh` | 关闭自己拥有的 SSH 会话 |
+| `close_ssh` / `close_adb` | 关闭自己控制的共享终端会话 |
 | `list_desktop_sessions` / `open_desktop` / `close_desktop` | 查询并管理管理员绑定的远程桌面连接 |
 | `capture_desktop` | 直接返回 MCP 图片内容及设备、显示器、尺寸、缩放和采集时间 |
 | `desktop_input` | 基于观察画面点击、拖动、按键、输入文本或滚动，可附带操作后截图 |
@@ -270,6 +273,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
 | `get_artifact` / `delete_artifact` | 查询上传位置或备份下载地址，删除无活动引用的文件 |
 | `list_visual_cases` / `start_visual_case_run` / `get_visual_case_run` | 查询用例目录、发起执行并按运行编号跟踪 |
+| `diagnose_board` / `check_board_visual_agent` | 分别发起设备授权范围内的只读诊断，或用内置样图检查已配置的图形模型 |
 | `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
 
