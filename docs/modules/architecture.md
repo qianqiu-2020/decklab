@@ -142,9 +142,13 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 设备信息、性能历史和 USB 诊断的 MCP 工具集中在 `mcp_tools/board_information.py`。设备信息中的「核实 ADB」和远程 MCP `verify_adb_wiring` 共用采集服务的接线核实接口。采集服务根据板号、当前串口连接及 USB 观测保存实际位置。网页和远程 MCP 按原运行与用例读取已保存的最终截图，也可按帧编号或输入前截图的序号取原图。
 
-诊断页由 `frontend/src/diagnostics/report-view.ts` 渲染。诊断控制器负责读取报告、跟踪选中的设备和任务，以及切换设备时丢弃旧响应。网页与远程 MCP 共用采集事件和任务时段归档接口。读取任务时段前，采集器核对授权和该任务的目标板。
+诊断页由 `frontend/src/diagnostics/report-view.ts` 渲染，`report-model.ts` 定义页面和复制报告使用的数据。工位状态由 `station-report.ts` 分别读取 Web 服务和采集器。远程 MCP 的 `get_station_diagnostics` 读取相同的状态接口，并用 `read_errors` 标记读取失败的一端。诊断控制器跟踪选中的设备和任务，在切换设备后丢弃旧响应。读取任务时段归档前，采集器核对授权和任务的目标板。
+
+电源与启动由 `frontend/src/board-control/view.ts` 渲染。控制器固定选中的连接和接线版本，提交任务后用回执显示实际通路。主访问 MCP 用 `hardware_actions` 和同一个连接编号核对可用动作与配置通路，再用 `start_task` 和 `get_task` 提交和回读。
 
 工位的更新弹窗和刷新提示由 `frontend/src/web-update/view.ts` 渲染。更新控制器负责发布渠道查询、安装回执轮询和本机回滚确认。网页和远程 MCP 从控制服务读取同一份更新回执，远程主访问可以独立于发布渠道查看当前版本、进度及可回滚版本。工位配置和升级查询工具集中在 `decklab_core/mcp_tools/station.py`。 [工位 MCP 工具](mcp.md#主访问工具)
+
+桌面会话的连接、输入与画面由桌面控制器负责。可选桌面组件的下载信息和安装进度由 `frontend/src/desktop/component.ts` 管理。远程 MCP 可以从同一接口获取同版组件的下载地址和 SHA-256，并查看工位更新回执。安装从采集器所在工位发起。
 
 团队用例的搜索、结果列表和复测详情由 `frontend/src/board-tests/team-catalogue.ts` 渲染。用例库控制器负责读取目录、处理过期响应和提交板卡任务。网页和远程 MCP 共用团队用例接口。读取目录分组、核对失败记录和提交复测均校验工位主访问权限。复测由采集服务核对原计划、用例和板卡，通过现有任务接口保存新任务与原失败轮次的关联。 [团队用例的 MCP 工具](mcp.md#在板卡上运行-titanx-团队用例)
 

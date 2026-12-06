@@ -153,11 +153,14 @@ def main():
                             collector.update_installing = True
                             manager.tasks._closing = True
 
-                    def wait_for_setup(setup, version):
+                    def wait_for_setup(setup, version, desktop):
                         try:
                             code = setup.wait()
                             if code:
-                                control.update_install_failure = {'version': version, 'exit_code': code}
+                                failure = {'version': version, 'exit_code': code}
+                                if desktop:
+                                    failure['component'] = 'desktop'
+                                control.update_install_failure = failure
                         finally:
                             # Setup can be cancelled while this instance is still running.
                             with collector.configuration_gate, manager.tasks._lock:
@@ -193,7 +196,7 @@ def main():
                         except BaseException:
                             update_lock.release()
                             raise
-                        threading.Thread(target=wait_for_setup, args=(setup, version), daemon=True).start()
+                        threading.Thread(target=wait_for_setup, args=(setup, version, desktop), daemon=True).start()
 
                     control.open_update_installer = open_update_installer
                 control.settings_revision = collector.settings_revision

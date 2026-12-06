@@ -1983,6 +1983,11 @@ class InstalledGatewayTests(unittest.TestCase):
                 'listeners': {'http_port': web_health['listeners']['http_port'],
                               'https': {'state': 'failed', 'port': 8444, 'phase': 'certificate'}},
             })
+            status, collector = api_request(fixture.url, '/api/health', fixture.owner_token)
+            self.assertEqual(status, 200, collector)
+            for name in ('version', 'online', 'pending', 'offline', 'logging_ok'):
+                self.assertEqual(report['collector_health'][name], collector[name])
+            self.assertEqual(report['read_errors'], {})
             self.assertNotIn(device.key, json.dumps(report))
 
             stale = tool('rename_device', **dict(target, connection_id='stale-connection'), label='wrong')
@@ -2001,6 +2006,92 @@ class InstalledGatewayTests(unittest.TestCase):
                 swap.assert_not_called()
                 rescue.assert_not_called()
             fixture.send.assert_not_called()
+
+    def test_station_diagnostics_keep_web_status_when_the_collector_is_unavailable(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            handler = fixture.control.RequestHandlerClass
+            original_get = handler.do_GET
+
+            def collector_unavailable(request):
+                if urlsplit(request.path).path in ('/api/health', '/api/diagnostics'):
+                    return request._json(502, {'error': 'private backend detail'})
+                return original_get(request)
+
+            with mock.patch.object(handler, 'do_GET', collector_unavailable):
+                response = rpc(fixture.owner_token, 'tools/call',
+                               {'name': 'get_station_diagnostics', 'arguments': {}})
+                report = response['result']['structuredContent']
+                self.assertEqual(report['web']['backend_transport'], 'local')
+                self.assertTrue(report['web']['version'])
+                self.assertEqual(report['collector_health'], {})
+                self.assertEqual(report['read_errors'], {
+                    'collector': {'http_status': 502}, 'summary': {'http_status': 502},
+                })
+                self.assertNotIn('private backend detail', json.dumps(response))
+
+    def test_desktop_component_can_resolve_the_same_package_as_the_web(self):
+        package = {'name': 'desktop-fixture.deb', 'url': 'https://example.test/desktop-fixture.deb',
+                   'sha256': 'b' * 64}
+        with self.https_owner_gateway() as (fixture, _, rpc, _), \
+                mock.patch('decklab_core.updates.station_profile', return_value=True), \
+                mock.patch('decklab_core.updates.desktop_installed', return_value=False), \
+                mock.patch('decklab_core.updates.desktop_package', return_value=package) as resolve, \
+                mock.patch.object(fixture.control.RequestHandlerClass, '_local_package_install_available', return_value=True):
+            def component(token=fixture.owner_token, **arguments):
+                return rpc(token, 'tools/call', {'name': 'get_desktop_component', 'arguments': arguments})
+
+            self.assertIn('error', component(fixture.token, include_package=True))
+            status = component()['result']['structuredContent']
+            self.assertTrue(status['needed'])
+            self.assertNotIn('package', status)
+            resolve.assert_not_called()
+            _, web = api_request(fixture.url, '/api/components/desktop', fixture.owner_token)
+            self.assertTrue(web['local_install'])
+            self.assertEqual(web['package'], package)
+            actual = component(include_package=True)['result']['structuredContent']
+            self.assertEqual(actual, dict(web, local_install=False))
+
+    def test_hardware_actions_read_the_web_control_routes_for_the_selected_attachment(self):
+        from test_flash_discovery_integration import automatic_flashing
+
+        station = automatic_flashing([('CONTROL-FIXTURE', 'control-board')])
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            device = fixture.manager.resolve('control-board')
+            device.present = True
+            device.board.attach(device)
+            wiring = {'name': 'Fixture controller', 'number': 0, 'revision': 'a' * 64}
+            capabilities = {'supported': True, 'actions': ['power-on'],
+                            'providers': {'power-on': 'esphome-board'},
+                            'routes': {'power-on': ['esphome-board', 'home-assistant']}}
+            target = {'device': device.key, 'connection_id': device.connection_id}
+            handler = fixture.control.RequestHandlerClass
+            original_get = handler.do_GET
+            hardware_queries = []
+
+            def record_hardware(request):
+                if urlsplit(request.path).path == '/api/hardware':
+                    hardware_queries.append(request.path)
+                return original_get(request)
+
+            def hardware(arguments):
+                return rpc(fixture.token, 'tools/call', {'name': 'hardware_actions', 'arguments': arguments})
+
+            with mock.patch.object(handler, 'do_GET', record_hardware), \
+                    mock.patch.object(fixture.manager.hardware, 'available', return_value=capabilities), \
+                    mock.patch.object(fixture.manager.hardware, 'wiring', return_value=wiring):
+                status, web = api_request(fixture.url, '/api/hardware', fixture.token, query={
+                    'key': device.key, 'serial': device.serial, 'connection_id': device.connection_id,
+                })
+                self.assertEqual(status, 200, web)
+                response = hardware(target)
+                self.assertIn('structuredContent', response['result'], response)
+                actual = response['result']['structuredContent']
+                self.assertEqual(actual, dict(web, connection_id=device.connection_id))
+                self.assertEqual(len(hardware_queries), 2)
+                stale = hardware(dict(target, connection_id='previous-attachment'))
+                self.assertTrue(stale['result']['isError'], stale)
+                self.assertIn('stale', json.dumps(stale))
+                self.assertEqual(len(hardware_queries), 2)
 
     def test_share_tools_use_the_same_grants_and_links_as_web(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):

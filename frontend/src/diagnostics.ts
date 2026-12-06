@@ -6,7 +6,6 @@ const deckLabDiagnostics = (function (global: Window) {
   type Section = deckLabDiagnosticReport.Section;
   type Report = deckLabDiagnosticReport.Report;
   type WindowLog = deckLabDiagnosticReport.WindowLog;
-  type AddSection = (title: string, fields: Field[]) => void;
 
   interface CaptureGap {at: number; from: number; to: number}
   interface DeviceContext {
@@ -66,21 +65,6 @@ const deckLabDiagnostics = (function (global: Window) {
     kind: string;
     sid: string;
     terminal_state?: {controller?: Controller | null};
-  }
-  interface WebHealth {
-    version?: string;
-    backend_transport?: string;
-    listeners?: {http_port?: number; https?: {state?: string; port?: number; certificate?: string; phase?: string}};
-  }
-  interface CollectorHealth {
-    version?: string;
-    started?: number;
-    online?: number;
-    pending?: number;
-    offline?: number;
-    logging_ok?: boolean;
-    storage?: {free?: number; total?: number};
-    log_errors?: unknown[];
   }
   interface Activation {
     revision?: string;
@@ -166,35 +150,12 @@ const deckLabDiagnostics = (function (global: Window) {
     'restarting-backend':'重启硬件后端', 'restarting-windows':'重启 Windows 服务',
     'revision-active':'已确认加载目标配置'};
 
-  function translate(value: string): string {
-    return global.DeckLabI18n ? global.DeckLabI18n.translate(value) : value;
-  }
-
-  function known(table: Record<string, string>, value?: string): string | undefined {
-    return value !== undefined && Object.prototype.hasOwnProperty.call(table, value) ? translate(table[value]) : value;
-  }
-
-  function errorText(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-  }
-
   function accessDenied(error: unknown): boolean {
     return error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403);
   }
 
-  function sideError(result: PromiseSettledResult<unknown>): string {
-    return result.status === 'rejected' ? errorText(result.reason) : '';
-  }
-
-  function addTo(sections: Section[]): AddSection {
-    return (title, rows) => {
-      const fields = rows.filter(([, value]) => value !== '' && value != null);
-      if (fields.length) sections.push({title, fields});
-    };
-  }
-
   function create(options: DiagnosticsOptions) {
-    const {time} = deckLabDiagnosticReport;
+    const {time, translate, known, errorText, sideError, addTo} = deckLabDiagnosticReport;
     const dialog = options.byId('diagnostics-dialog') as HTMLDialogElement;
     const tasks = (global as Window & {DeckLabTasks: {
       phaseLabel(phase?: string): string | undefined;
@@ -214,32 +175,6 @@ const deckLabDiagnostics = (function (global: Window) {
 
     function size(value?: number): string {
       return value != null && Number.isFinite(value) ? options.formatBytes(value) : '';
-    }
-
-    async function system(): Promise<Report> {
-      const results = await Promise.allSettled([
-        request<WebHealth>('/healthz'), request<CollectorHealth>('/api/health'),
-      ]);
-      const web = results[0].status === 'fulfilled' ? results[0].value || {} : {};
-      const collector = results[1].status === 'fulfilled' ? results[1].value || {} : {};
-      const storage = collector.storage || {};
-      const listeners = web.listeners || {}, https = listeners.https || {};
-      const sections: Section[] = [], section = addTo(sections);
-      section('网页服务', [['当前版本', web.version], ['访问地址', global.location.origin],
-        ['硬件连接', known({local:'本机采集器', https:'远程硬件后端'}, web.backend_transport)],
-        ['HTTP 监听端口', listeners.http_port],
-        ['内置 HTTPS', known({disabled:'未启用', active:'监听中', failed:'启动失败'}, https.state)],
-        ['HTTPS 端口', https.port || null],
-        ['证书来源', known({'decklab-local':'DeckLab 本地证书', provided:'指定的证书'}, https.certificate)],
-        ['失败阶段', known({configuration:'读取 HTTPS 配置', bind:'绑定端口', certificate:'加载或签发证书'}, https.phase)],
-        ['读取失败', sideError(results[0])]]);
-      section('采集与归档', [['当前版本', collector.version], ['启动时间', time(collector.started)],
-        ['在线设备', collector.online], ['待识别串口', collector.pending], ['历史设备', collector.offline],
-        ['日志写入', collector.logging_ok == null ? '' : translate(collector.logging_ok ? '正常' : '有写入错误')],
-        ['日志磁盘剩余', size(storage.free)], ['日志磁盘容量', size(storage.total)],
-        ['日志错误数', Array.isArray(collector.log_errors) ? collector.log_errors.length : ''],
-        ['读取失败', sideError(results[1])]]);
-      return {sections};
     }
 
     async function activation(target: string): Promise<Report> {
@@ -561,7 +496,7 @@ const deckLabDiagnostics = (function (global: Window) {
     dialog.textContent = '';
     draw();
     return {
-      system: () => open('运行状态', null, system),
+      system: () => open('运行状态', null, () => DeckLabStationDiagnostics.load(request, global.location.origin, options.formatBytes)),
       activation: (target: string) => open('配置应用详情', null, () => activation(target)),
       device: (ctx: DeviceContext | null) => { if (ctx) open('设备诊断', ctx, () => device(ctx)); },
       task: (ctx: DeviceContext | null, id: string) => open('任务详情', ctx, () => task(ctx, id)),

@@ -3,43 +3,14 @@
 /* Board power and boot controls. Capabilities and wiring revisions come from the station. */
 const deckLabBoardControl = (function (browser) {
     'use strict';
-    const buttons = [
-        { action: 'reset', label: '复位板子', icon: 'refresh' },
-        { action: 'enter-download', label: '进入下载模式', icon: 'device-usb' },
-        { action: 'power-on', label: '上电', icon: 'power' },
-        { action: 'power-off', label: '断电', icon: 'power-off' },
-        { action: 'wake', label: '唤醒', icon: 'bolt' },
-    ];
     const global = browser;
-    const { h, Fragment, render } = global.preact;
-    const glyph = (name) => h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
-    function BmcObservation({ status }) {
-        if (status.reachable === undefined)
-            return h('p', { id: 'board-control-management' }, '等待 BMC 观测');
-        const controller = !status.reachable ? '未确认 BMC 可达'
-            : status.identity_verified ? 'BMC 可达，管理记录已匹配' : 'BMC 可达，未能匹配管理记录';
-        const availability = status.availability === 'online' ? '管理代理在线'
-            : status.availability === 'offline' ? '管理代理离线' : '管理代理状态未知';
-        return h('p', { id: 'board-control-management' }, h('span', null, controller), ' · ', h('span', null, availability), status.checked_at ? h('span', { 'data-i18n-ignore': '' }, ' · ' + new Date(status.checked_at * 1000).toLocaleString()) : null);
-    }
-    function ControlForm({ selection, actions, showDetails }) {
-        const { capability, view, phase, status } = selection;
-        const wiring = capability.wiring;
-        return h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'board-control-title' }, '板卡控制'), h('button', { id: 'board-control-close', type: 'button', onClick: () => actions.close(selection) }, '关闭')), h('p', { id: 'board-control-target', 'data-i18n-ignore': '' }, (view.serial || view.key) + (wiring ? ' · ' + wiring.name + ' / ' + wiring.number : '')), capability.management?.provider === 'bmc' ? h(BmcObservation, { status: capability.management }) : null, h('button', { id: 'board-slot-bind', type: 'button', hidden: !capability.owner,
-            onClick: () => actions.bind(selection) }, capability.handoff ? '确认换板接线' : '绑定控制槽位'), h('div', { id: 'board-control-actions', role: 'group', 'aria-label': '电源与启动' }, buttons.map(({ action, label, icon }) => {
-            const id = 'board-control-' + action;
-            const route = global.DeckLabTasks.configuredControlRoute?.(capability.routes?.[action]);
-            return h('button', { key: action, id, type: 'button', 'aria-labelledby': id + '-label',
-                'aria-describedby': route ? id + '-route' : undefined,
-                hidden: !capability.actions.includes(action), disabled: phase !== 'ready', onClick: () => actions.submit(selection, action) }, glyph(icon), h('span', { id: id + '-label' }, label), route ? h('small', { id: id + '-route', class: 'board-control-route' }, route) : null);
-        })), h('p', { id: 'board-control-status', role: 'status' }, selection.transport ? h('span', { id: 'board-control-used-route' }, '实际通路 · ' + selection.transport + ' · ') : null, status, phase === 'failed' && selection.taskId && showDetails ? h('button', { type: 'button',
-            onClick: () => actions.details(selection) }, '任务详情') : null));
-    }
     function scope(view) {
         return view?.connectionId ? JSON.stringify([view.key, view.serial || '', view.connectionId]) : '';
     }
     function create(options) {
         const $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
+        const { actions: supportedActions } = DeckLabBoardControlModel;
+        const { draw: drawControls, launchers } = DeckLabBoardControlView;
         const dialog = $('board-control-dialog');
         const powerLauncher = $('board-power-launcher'), slotLauncher = $('board-slot-launcher');
         const pending = new Set();
@@ -57,7 +28,7 @@ const deckLabBoardControl = (function (browser) {
             if (active?.phase === 'failed')
                 retryCapabilities = true;
             active = null;
-            render(null, dialog);
+            draw(null);
         }
         function close() {
             if (active)
@@ -66,19 +37,14 @@ const deckLabBoardControl = (function (browser) {
                 dialog.close();
         }
         function draw(selection) {
-            render(h(ControlForm, { selection, actions, showDetails: !!options.openTaskDetails }), dialog);
+            drawControls(dialog, selection, actions, !!options.openTaskDetails, providers => global.DeckLabTasks.configuredControlRoute?.(providers) || '');
         }
         function readHardware(view) {
             const query = new URLSearchParams({ key: view.key, serial: view.serial || '', connection_id: view.connectionId || '' });
             return client.request('/api/hardware?' + query);
         }
         function drawLaunchers(capability, loaded = false) {
-            const canBind = !!(capability?.scope && capability.owner);
-            const showPower = loaded && (!!capability?.actions.length || canBind);
-            render(h('button', { id: 'b-board-control', type: 'button', hidden: !showPower, title: '电源与启动',
-                'aria-label': '电源与启动', onClick: open }, glyph('power'), '电源与启动'), powerLauncher);
-            render(h('button', { id: 'b-board-slot-bind', type: 'button', hidden: !canBind || !!capability?.wiring && !capability.handoff,
-                onClick: () => bind(options.getView()) }, glyph('device-usb'), '绑定控制槽位'), slotLauncher);
+            launchers(powerLauncher, slotLauncher, capability, loaded, open, () => bind(options.getView()));
         }
         function refresh(view) {
             const key = scope(view), canBind = owner();
@@ -98,7 +64,7 @@ const deckLabBoardControl = (function (browser) {
                 capability.handoff = data.slot_handoff;
                 capability.management = data.management;
                 capability.routes = data.routes;
-                capability.actions = data.supported ? buttons.map(item => item.action).filter(action => data.actions?.includes(action)) : [];
+                capability.actions = data.supported ? supportedActions.filter(action => data.actions?.includes(action)) : [];
                 drawLaunchers(capability, true);
             }).catch(() => { if (observed === capability)
                 retryCapabilities = true; });
@@ -193,3 +159,61 @@ const deckLabBoardControl = (function (browser) {
     Object.assign(global, { DeckLabBoardControl: api });
     return api;
 })(window);
+
+"use strict";
+/* Board control intent, capabilities and dialog state. */
+var DeckLabBoardControlModel;
+(function (DeckLabBoardControlModel) {
+    DeckLabBoardControlModel.actions = ['reset', 'enter-download', 'power-on', 'power-off', 'wake'];
+})(DeckLabBoardControlModel || (DeckLabBoardControlModel = {}));
+
+"use strict";
+/* Preact views for the board control dialog and its workbench buttons. */
+var DeckLabBoardControlView;
+(function (DeckLabBoardControlView) {
+    const labels = {
+        'reset': { label: '复位板子', icon: 'refresh' },
+        'enter-download': { label: '进入下载模式', icon: 'device-usb' },
+        'power-on': { label: '上电', icon: 'power' },
+        'power-off': { label: '断电', icon: 'power-off' },
+        'wake': { label: '唤醒', icon: 'bolt' },
+    };
+    const { h, Fragment, render } = window.preact;
+    const glyph = (name) => h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
+    function BmcObservation({ status }) {
+        if (status.reachable === undefined)
+            return h('p', { id: 'board-control-management' }, '等待 BMC 观测');
+        const controller = !status.reachable ? '未确认 BMC 可达'
+            : status.identity_verified ? 'BMC 可达，管理记录已匹配' : 'BMC 可达，未能匹配管理记录';
+        const availability = status.availability === 'online' ? '管理代理在线'
+            : status.availability === 'offline' ? '管理代理离线' : '管理代理状态未知';
+        return h('p', { id: 'board-control-management' }, h('span', null, controller), ' · ', h('span', null, availability), status.checked_at ? h('span', { 'data-i18n-ignore': '' }, ' · ' + new Date(status.checked_at * 1000).toLocaleString()) : null);
+    }
+    function ControlForm({ selection, actions, showDetails, routeLabel }) {
+        const { capability, view, phase, status } = selection;
+        const wiring = capability.wiring;
+        return h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'board-control-title' }, '板卡控制'), h('button', { id: 'board-control-close', type: 'button', onClick: () => actions.close(selection) }, '关闭')), h('p', { id: 'board-control-target', 'data-i18n-ignore': '' }, (view.serial || view.key) + (wiring ? ' · ' + wiring.name + ' / ' + wiring.number : '')), capability.management?.provider === 'bmc' ? h(BmcObservation, { status: capability.management }) : null, h('button', { id: 'board-slot-bind', type: 'button', hidden: !capability.owner,
+            onClick: () => actions.bind(selection) }, capability.handoff ? '确认换板接线' : '绑定控制槽位'), h('div', { id: 'board-control-actions', role: 'group', 'aria-label': '电源与启动' }, DeckLabBoardControlModel.actions.map(action => {
+            const { label, icon } = labels[action];
+            const id = 'board-control-' + action;
+            const route = routeLabel(capability.routes?.[action]);
+            return h('button', { key: action, id, type: 'button', 'aria-labelledby': id + '-label',
+                'aria-describedby': route ? id + '-route' : undefined,
+                hidden: !capability.actions.includes(action), disabled: phase !== 'ready', onClick: () => actions.submit(selection, action) }, glyph(icon), h('span', { id: id + '-label' }, label), route ? h('small', { id: id + '-route', class: 'board-control-route' }, route) : null);
+        })), h('p', { id: 'board-control-status', role: 'status' }, selection.transport ? h('span', { id: 'board-control-used-route' }, '实际通路 · ' + selection.transport + ' · ') : null, status, phase === 'failed' && selection.taskId && showDetails ? h('button', { type: 'button',
+            onClick: () => actions.details(selection) }, '任务详情') : null));
+    }
+    function draw(host, selection, actions, showDetails, routeLabel) {
+        render(selection ? h(ControlForm, { selection, actions, showDetails, routeLabel }) : null, host);
+    }
+    DeckLabBoardControlView.draw = draw;
+    function launchers(power, slot, capability, loaded, open, bind) {
+        const canBind = !!(capability?.scope && capability.owner);
+        const showPower = loaded && (!!capability?.actions.length || canBind);
+        render(h('button', { id: 'b-board-control', type: 'button', hidden: !showPower, title: '电源与启动',
+            'aria-label': '电源与启动', onClick: open }, glyph('power'), '电源与启动'), power);
+        render(h('button', { id: 'b-board-slot-bind', type: 'button', hidden: !canBind || !!capability?.wiring && !capability.handoff,
+            onClick: bind }, glyph('device-usb'), '绑定控制槽位'), slot);
+    }
+    DeckLabBoardControlView.launchers = launchers;
+})(DeckLabBoardControlView || (DeckLabBoardControlView = {}));

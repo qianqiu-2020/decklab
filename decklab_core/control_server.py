@@ -584,7 +584,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if read_status is not None:
             receipt = read_status()
             if receipt.get('state') == 'failed':
-                failure = {key: receipt[key] for key in ('version', 'exit_code', 'error', 'component') if key in receipt}
+                # Windows records Web updates on disk and Setup failures in
+                # the live process. An older Web failure can remain on disk.
+                if not failure or (failure.get('component'), failure.get('version')) == (
+                        receipt.get('component'), receipt.get('version')):
+                    failure = {key: receipt[key] for key in ('version', 'exit_code', 'error', 'component') if key in receipt}
             elif receipt:
                 receipts['update_install_status'] = {
                     key: receipt[key] for key in ('version', 'state', 'component') if key in receipt}

@@ -1,32 +1,6 @@
 /* Render the shared diagnostics dialog from an already loaded report. */
 namespace deckLabDiagnosticReport {
   const {h, render, Fragment} = window.preact;
-  const translate = (value: string) => window.DeckLabI18n?.translate(value) ?? value;
-
-  type Value = string | number | boolean | null | undefined;
-  export type Field = readonly [label: string | undefined, value: Value];
-  export type Section = {title: string; fields: Field[]};
-  export interface WindowLog {from?: number; to?: number; data?: string; limited?: boolean}
-  interface TaskActions {
-    id: string;
-    running: boolean;
-    summary: string;
-    serialUrl?: string;
-    recovery?: DeckLabTaskRecovery.Snapshot & {submitted?: boolean};
-  }
-  export interface Report {
-    sections: Section[];
-    task?: TaskActions;
-    readingWindow?: boolean;
-    windowLog?: WindowLog;
-  }
-  export interface View {
-    label: string;
-    status: string;
-    busy: boolean;
-    report: Report | null;
-  }
-
   interface ReportProps {
     report: Report;
     copyText(text: string): void;
@@ -38,10 +12,6 @@ namespace deckLabDiagnosticReport {
     close(): void;
     refresh(): void;
     copy(): void;
-  }
-
-  export function time(value?: number): string {
-    return value != null && value > 0 ? new Date(value * 1000).toLocaleString() : '';
   }
 
   function ReportSection({title, fields}: Section) {

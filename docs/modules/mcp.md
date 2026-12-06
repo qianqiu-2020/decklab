@@ -244,7 +244,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
 | `execute_adb_command` | 通过已核实的 USB ADB 执行板端命令。按原任务编号读取输出、退出码和串口游标 |
 | `start_task` | 提交设备识别、建立终端或板卡控制。控制动作有复位、上电、断电、唤醒和进入下载模式，按目标的授权和能力启用 |
-| `hardware_actions` | 查询当前授权可用的控制动作、配置的通路、接线版本和已保存的管理控制器观测 |
+| `hardware_actions` | 查询当前授权可用的控制动作、配置的通路、接线版本和已保存的管理控制器观测。传入 `list_devices` 返回的 `connection_id` 核对原设备连接 |
 | `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
 | `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务。`category=flashing` 使用网页刷机记录的筛选，`target_id` 可限定为记录中指定的 USB 目标。`category=file-transfer` 查询文件传输 |
 | `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |
@@ -307,7 +307,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
 | `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
-| `get_station_diagnostics` | 查看网页版本、后端通路和监听状态，以及脱敏后的采集时长、日志状态、磁盘占用和设备在线情况 |
+| `get_station_diagnostics` | 查看网页版本、后端通路和监听状态，以及脱敏后的采集时长、日志状态、磁盘占用和设备在线情况。工位局部失联时，`read_errors` 提供失败的部分及 HTTP 状态，仍可读取其余状态 |
 | `rename_device` | 修改设备或待识别串口的显示名称。使用设备列表中的连接编号，保留日志历史 |
 | `prepare_device_replacement` | 操作者确认目标后解除原板的串口、刷机 USB 和控制槽位绑定，保留原板的历史 |
 | `reconnect_serial` | 在支持后台重连任务的 Linux 工位，对指定连接申请 USB 软重连。用 `get_task` 和原请求编号查询回执 |
@@ -317,7 +317,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `activate_station_settings` | 应用已保存的版本。该操作可能重启工位服务，通过当前生效版本和应用状态核对结果 |
 | `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
 | `get_station_update_status` | 查看安装包版本、当前 Web 版本、升级或回滚进度、失败退出码和可回滚版本。发布渠道离线时仍可查询。安装和回滚从工位本机网页发起 |
-| `get_desktop_component` | 查询工位是否需要安装同版桌面组件 |
+| `get_desktop_component` | 查询工位是否需要安装同版桌面组件。设 `include_package=true` 可读取网页提供的下载信息和 SHA-256。安装后用 `get_station_update_status` 查回执 |
 | `get_titanx_station` / `list_titanx_labs` | 查看组件、登记进度、槽位和当前配置版本。实验室列表使用工位保存的凭据 |
 | `add_titanx_board` / `set_titanx_board_participation` | 按已核对的槽位、COM 和板号添加、暂停或恢复板卡，沿用工位与 TitanX 的空闲检查 |
 | `configure_titanx_station` / `retry_titanx_registration` | 按当前版本更新项目类型、调度选项和非密钥连接字段，或核对原登记。新凭据和初次接入从网页设置 |

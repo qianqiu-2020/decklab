@@ -10,8 +10,12 @@ class BoardInformation:
     def __init__(self, client):
         self.client = client
 
-    def hardware(self, device, token=None):
-        return self.client(token, device).get('/api/hardware')
+    def hardware(self, device, connection_id='', token=None):
+        client = self.client(token, device, connection_id=connection_id)
+        result = client.get('/api/hardware')
+        if client.connection_id:
+            result['connection_id'] = client.connection_id
+        return result
 
     def verify_adb_wiring(self, device, connection_id, token=None):
         if not connection_id:
@@ -49,9 +53,9 @@ class BoardInformation:
 
 def register_board_information_tools(server, access, Context, read_only, write, call, owner_call):
     @server.tool(annotations=read_only, structured_output=True)
-    def hardware_actions(device: str, ctx: Context) -> dict[str, Any]:
-        """Read allowed board control actions and the latest stored management observation. Does not trigger hardware calls."""
-        return call(ctx, access.hardware, device=device)
+    def hardware_actions(device: str, ctx: Context, connection_id: str = '') -> dict[str, Any]:
+        """Read board control actions, configured routes, wiring revision and the latest stored management observation. Pass connection_id from list_devices to check the same attachment before starting a task. Does not trigger hardware calls."""
+        return call(ctx, access.hardware, device=device, connection_id=connection_id)
 
     @server.tool(annotations=write, structured_output=True)
     def verify_adb_wiring(device: str, connection_id: str, ctx: Context) -> dict[str, Any]:

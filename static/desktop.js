@@ -39,8 +39,6 @@ const deckLabDesktop = (function (browser) {
         let pendingIntent = null;
         let sessionStage = '', seatRetry, seatRetried = false, reconnecting = false;
         let handoverAttempts = 0, sessionConnection = '', sessionDimensions = '';
-        let componentView = null, installingComponent = '', componentPoll, componentDeadline = 0;
-        const componentClient = global.DeckLabTasks.createClient(function (url, init) { return global.fetch(url, init); });
         const ackTimeout = options.ackTimeout || 8000;
         const updateVisibility = global.DeckLabDesktopUI.mountPanel($('desktop-panel'));
         const chrome = global.DeckLabDesktopUI.mount($, {
@@ -49,7 +47,7 @@ const deckLabDesktop = (function (browser) {
             fullscreen: toggleFullscreen, scale: function (value) { if (surface)
                 surface.scale(value); },
             moveWizard: function () { toolbarIntent({ codes: ['MetaLeft', 'ShiftLeft', 'ArrowRight'] }); },
-            install: installComponent, reconnectComponent: function () { open(true); },
+            install: function () { void desktopComponent.install(); }, reconnectComponent: function () { open(true); },
             copyError: function (text) { if (options.copyText && options.copyText(text, true))
                 status('错误详情已复制'); },
             reconnectWithoutPin: function () { if (chrome.canReconnectWithoutPin())
@@ -94,6 +92,12 @@ const deckLabDesktop = (function (browser) {
         });
         const connectionLabel = global.DeckLabDesktopUI.transportLabel;
         const desktopMeta = presentation.setMetadata, status = presentation.status, overlay = presentation.overlay;
+        const componentClient = global.DeckLabTasks.createClient((url, init) => global.fetch(url, init));
+        const desktopComponent = DeckLabDesktopComponent.create({
+            request: componentClient.request, isOwner: options.isOwner,
+            component: chrome.component, clearComponent: chrome.clearComponent,
+            ready: () => overlay(''),
+        });
         const configuration = global.DeckLabDesktopConnection.create({
             editor: chrome.connection, request: client.request,
             getView: () => {
@@ -135,131 +139,6 @@ const deckLabDesktop = (function (browser) {
                 'desktop-authentication-failed': '远程桌面拒绝了入口凭据，请在连接设置中更新账号和密码。' };
             overlay(summaries[result.code || ''] || error.message);
             status('');
-        }
-        function clearComponent() {
-            componentView = null;
-            clearTimeout(componentPoll);
-            chrome.clearComponent();
-        }
-        function componentMessage(text) { chrome.component({ message: text }); }
-        function componentReady() {
-            installingComponent = '';
-            chrome.component({ install: false, reconnect: true, download: undefined, command: undefined });
-            componentMessage('桌面组件已就绪，可以重新连接。');
-            overlay('');
-        }
-        async function observeComponent(view) {
-            if (componentView !== view || !installingComponent)
-                return;
-            try {
-                const state = await componentClient.request('/api/components/desktop?status=1');
-                if (componentView !== view || !installingComponent)
-                    return;
-                if (state.needed === false) {
-                    componentReady();
-                    return;
-                }
-                const access = await componentClient.request('/api/access');
-                if (componentView !== view || !installingComponent)
-                    return;
-                if (access.update_install_failure?.version === installingComponent) {
-                    installingComponent = '';
-                    chrome.component({ install: view.local });
-                    componentMessage(access.update_install_failure.error || '桌面组件安装失败，可重试或在工位手动安装。');
-                    return;
-                }
-            }
-            catch (_) { /* The workstation can briefly go offline while the installer runs. */ }
-            if (componentView !== view)
-                return;
-            if (Date.now() >= componentDeadline) {
-                installingComponent = '';
-                componentMessage('安装结果尚未确认，请在工位核对后重新连接。');
-                chrome.component({ reconnect: true });
-            }
-            else
-                componentPoll = setTimeout(function () { observeComponent(view); }, 3000);
-        }
-        async function showComponent() {
-            clearComponent();
-            const view = componentView = {};
-            chrome.component({ visible: true });
-            if (!options.isOwner()) {
-                componentMessage('请联系工位管理员安装桌面组件。');
-                return;
-            }
-            componentMessage('正在查找同版本桌面组件…');
-            try {
-                const state = await componentClient.request('/api/components/desktop');
-                if (componentView !== view)
-                    return;
-                if (state.needed === false) {
-                    componentReady();
-                    return;
-                }
-                const pkg = state.package;
-                if (!pkg || !/^https:\/\//i.test(pkg.url) || !/^[a-z0-9_.+-]+$/i.test(pkg.name) ||
-                    !/^[a-f0-9]{64}$/i.test(pkg.sha256) || !state.version) {
-                    componentMessage('请在运行采集器的工位，使用同渠道、同版本的离线安装包补装桌面组件。');
-                    return;
-                }
-                view.version = state.version;
-                view.local = state.local_install === true;
-                chrome.component({ download: pkg });
-                if (installingComponent) {
-                    componentMessage('正在检查桌面组件安装结果…');
-                    observeComponent(view);
-                    return;
-                }
-                chrome.component({ install: view.local });
-                if (view.local) {
-                    componentMessage(/\.exe$/i.test(pkg.name) ? '完整安装器将补装桌面组件并重启 DeckLab。' :
-                        '可下载并安装与工位版本匹配的桌面组件。');
-                }
-                else if (/\.deb$/i.test(pkg.name) || /\.zip$/i.test(pkg.name)) {
-                    const windows = /\.zip$/i.test(pkg.name);
-                    componentMessage(windows ? '在工位把 ZIP 下载到 DeckLab 安装目录，在该目录执行。' :
-                        '在工位下载组件，核对 SHA-256 后，在下载目录执行。');
-                    chrome.component({ command: windows ? '.\\decklab.exe update --desktop-archive ".\\' + pkg.name + '" --sha256 ' + pkg.sha256 :
-                            'sudo apt install ./' + pkg.name });
-                }
-                else
-                    componentMessage('在运行采集器的工位下载此文件，核对 SHA-256 后运行安装器。');
-            }
-            catch (error) {
-                const problem = failure(error);
-                if (componentView === view)
-                    componentMessage(problem.status === 409 || problem.status === 403 ?
-                        problem.message : '请在运行采集器的工位，使用同渠道、同版本的离线安装包补装桌面组件。');
-            }
-        }
-        async function installComponent() {
-            const view = componentView;
-            if (!view?.local || !view.version || installingComponent)
-                return;
-            installingComponent = view.version;
-            componentDeadline = Date.now() + 15 * 60 * 1000;
-            chrome.component({ install: false });
-            componentMessage('正在下载并校验安装包…');
-            try {
-                await componentClient.request('/api/components/desktop/install', { version: view.version });
-            }
-            catch (error) {
-                const problem = failure(error);
-                if (problem.result) {
-                    installingComponent = '';
-                    if (componentView?.local && componentView.version === view.version) {
-                        chrome.component({ install: true });
-                        componentMessage(problem.message);
-                    }
-                    return;
-                }
-                // A service restart can drop the receipt after the installer was launched.
-            }
-            if (componentView !== view)
-                return;
-            componentMessage('正在检查桌面组件安装结果…');
-            observeComponent(view);
         }
         function fullscreenLabel() {
             chrome.controls({ fullscreen: !!(global.document && global.document.fullscreenElement === $('desktop-panel')) });
@@ -475,7 +354,7 @@ const deckLabDesktop = (function (browser) {
             presentation.observe(ctx);
         }
         function hidePanel() {
-            clearComponent();
+            desktopComponent.clear();
             clearTimeout(seatRetry);
             seatRetry = undefined;
             handoverAttempts = 0;
@@ -816,7 +695,7 @@ const deckLabDesktop = (function (browser) {
             }
             showPanel();
             const generation = ++version;
-            clearComponent();
+            desktopComponent.clear();
             const openingTarget = { key: ctx.key, serial: ctx.serial, connectionId: ctx.connectionId };
             target = openingTarget;
             previousSession = null;
@@ -857,7 +736,7 @@ const deckLabDesktop = (function (browser) {
                     handoverAttempts = 0;
                     connectionError(error);
                     if ((error.result || {}).code === 'desktop-component-missing')
-                        showComponent();
+                        void desktopComponent.show();
                     return false;
                 },
                 previous: function (session) { previousSession = session ?? null; chrome.controls({ replace: !!session }); }
@@ -1024,3 +903,140 @@ const deckLabDesktop = (function (browser) {
     Object.assign(global, { DeckLabDesktop: registered });
     return registered;
 })(window);
+
+"use strict";
+/* Workstation desktop component installation, independent of the active desktop session. */
+var DeckLabDesktopComponent;
+(function (DeckLabDesktopComponent) {
+    function create(options) {
+        let componentView = null, installingComponent = '', componentPoll, componentDeadline = 0;
+        function clearComponent() {
+            componentView = null;
+            clearTimeout(componentPoll);
+            options.clearComponent();
+        }
+        function componentMessage(text) { options.component({ message: text }); }
+        function componentReady() {
+            installingComponent = '';
+            options.component({ install: false, reconnect: true, download: undefined, command: undefined });
+            componentMessage('桌面组件已就绪，可以重新连接。');
+            options.ready();
+        }
+        async function observeComponent(view) {
+            if (componentView !== view || !installingComponent)
+                return;
+            try {
+                const state = await options.request('/api/components/desktop?status=1');
+                if (componentView !== view || !installingComponent)
+                    return;
+                if (state.needed === false) {
+                    componentReady();
+                    return;
+                }
+                const access = await options.request('/api/access');
+                if (componentView !== view || !installingComponent)
+                    return;
+                const receipt = access.update_install_failure;
+                if (receipt?.component === 'desktop' && receipt.version === installingComponent) {
+                    installingComponent = '';
+                    options.component({ install: view.local });
+                    componentMessage(receipt.error || '桌面组件安装失败，可重试或在工位手动安装。');
+                    return;
+                }
+            }
+            catch (_) { /* The workstation can briefly go offline while the installer runs. */ }
+            if (componentView !== view)
+                return;
+            if (Date.now() >= componentDeadline) {
+                installingComponent = '';
+                componentMessage('安装结果尚未确认，请在工位核对后重新连接。');
+                options.component({ reconnect: true });
+            }
+            else
+                componentPoll = setTimeout(function () { observeComponent(view); }, 3000);
+        }
+        async function showComponent() {
+            clearComponent();
+            const view = componentView = {};
+            options.component({ visible: true });
+            if (!options.isOwner()) {
+                componentMessage('请联系工位管理员安装桌面组件。');
+                return;
+            }
+            componentMessage('正在查找同版本桌面组件…');
+            try {
+                const state = await options.request('/api/components/desktop');
+                if (componentView !== view)
+                    return;
+                if (state.needed === false) {
+                    componentReady();
+                    return;
+                }
+                const pkg = state.package;
+                if (!pkg || !/^https:\/\//i.test(pkg.url) || !/^[a-z0-9_.+-]+$/i.test(pkg.name) ||
+                    !/^[a-f0-9]{64}$/i.test(pkg.sha256) || !state.version) {
+                    componentMessage('请在运行采集器的工位，使用同渠道、同版本的离线安装包补装桌面组件。');
+                    return;
+                }
+                view.version = state.version;
+                view.local = state.local_install === true;
+                options.component({ download: pkg });
+                if (installingComponent) {
+                    componentMessage('正在检查桌面组件安装结果…');
+                    observeComponent(view);
+                    return;
+                }
+                options.component({ install: view.local });
+                if (view.local) {
+                    componentMessage(/\.exe$/i.test(pkg.name) ? '完整安装器将补装桌面组件并重启 DeckLab。' :
+                        '可下载并安装与工位版本匹配的桌面组件。');
+                }
+                else if (/\.deb$/i.test(pkg.name) || /\.zip$/i.test(pkg.name)) {
+                    const windows = /\.zip$/i.test(pkg.name);
+                    componentMessage(windows ? '在工位把 ZIP 下载到 DeckLab 安装目录，在该目录执行。' :
+                        '在工位下载组件，核对 SHA-256 后，在下载目录执行。');
+                    options.component({ command: windows ? '.\\decklab.exe update --desktop-archive ".\\' + pkg.name + '" --sha256 ' + pkg.sha256 :
+                            'sudo apt install ./' + pkg.name });
+                }
+                else
+                    componentMessage('在运行采集器的工位下载此文件，核对 SHA-256 后运行安装器。');
+            }
+            catch (error) {
+                const problem = error;
+                if (componentView === view)
+                    componentMessage(problem?.status === 409 || problem?.status === 403 ?
+                        (problem.message || String(error)) : '请在运行采集器的工位，使用同渠道、同版本的离线安装包补装桌面组件。');
+            }
+        }
+        async function installComponent() {
+            const view = componentView;
+            if (!view?.local || !view.version || installingComponent)
+                return;
+            installingComponent = view.version;
+            componentDeadline = Date.now() + 15 * 60 * 1000;
+            options.component({ install: false });
+            componentMessage('正在下载并校验安装包…');
+            try {
+                await options.request('/api/components/desktop/install', { version: view.version });
+            }
+            catch (error) {
+                const problem = error;
+                if (problem?.result) {
+                    installingComponent = '';
+                    if (componentView?.local && componentView.version === view.version) {
+                        options.component({ install: true });
+                        componentMessage((problem.message || String(error)));
+                    }
+                    return;
+                }
+                // A service restart can drop the receipt after the installer was launched.
+            }
+            if (componentView !== view)
+                return;
+            componentMessage('正在检查桌面组件安装结果…');
+            observeComponent(view);
+        }
+        return { show: showComponent, clear: clearComponent, install: installComponent };
+    }
+    DeckLabDesktopComponent.create = create;
+})(DeckLabDesktopComponent || (DeckLabDesktopComponent = {}));

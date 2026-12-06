@@ -20,30 +20,11 @@ const deckLabDiagnostics = (function (global) {
         'collector-revision-active': '采集器已加载配置', 'restarting-web': '重启网页服务',
         'restarting-backend': '重启硬件后端', 'restarting-windows': '重启 Windows 服务',
         'revision-active': '已确认加载目标配置' };
-    function translate(value) {
-        return global.DeckLabI18n ? global.DeckLabI18n.translate(value) : value;
-    }
-    function known(table, value) {
-        return value !== undefined && Object.prototype.hasOwnProperty.call(table, value) ? translate(table[value]) : value;
-    }
-    function errorText(error) {
-        return error instanceof Error ? error.message : String(error);
-    }
     function accessDenied(error) {
         return error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403);
     }
-    function sideError(result) {
-        return result.status === 'rejected' ? errorText(result.reason) : '';
-    }
-    function addTo(sections) {
-        return (title, rows) => {
-            const fields = rows.filter(([, value]) => value !== '' && value != null);
-            if (fields.length)
-                sections.push({ title, fields });
-        };
-    }
     function create(options) {
-        const { time } = deckLabDiagnosticReport;
+        const { time, translate, known, errorText, sideError, addTo } = deckLabDiagnosticReport;
         const dialog = options.byId('diagnostics-dialog');
         const tasks = global.DeckLabTasks;
         const taskClient = tasks.createClient(options.fetch);
@@ -57,31 +38,6 @@ const deckLabDiagnostics = (function (global) {
         }
         function size(value) {
             return value != null && Number.isFinite(value) ? options.formatBytes(value) : '';
-        }
-        async function system() {
-            const results = await Promise.allSettled([
-                request('/healthz'), request('/api/health'),
-            ]);
-            const web = results[0].status === 'fulfilled' ? results[0].value || {} : {};
-            const collector = results[1].status === 'fulfilled' ? results[1].value || {} : {};
-            const storage = collector.storage || {};
-            const listeners = web.listeners || {}, https = listeners.https || {};
-            const sections = [], section = addTo(sections);
-            section('网页服务', [['当前版本', web.version], ['访问地址', global.location.origin],
-                ['硬件连接', known({ local: '本机采集器', https: '远程硬件后端' }, web.backend_transport)],
-                ['HTTP 监听端口', listeners.http_port],
-                ['内置 HTTPS', known({ disabled: '未启用', active: '监听中', failed: '启动失败' }, https.state)],
-                ['HTTPS 端口', https.port || null],
-                ['证书来源', known({ 'decklab-local': 'DeckLab 本地证书', provided: '指定的证书' }, https.certificate)],
-                ['失败阶段', known({ configuration: '读取 HTTPS 配置', bind: '绑定端口', certificate: '加载或签发证书' }, https.phase)],
-                ['读取失败', sideError(results[0])]]);
-            section('采集与归档', [['当前版本', collector.version], ['启动时间', time(collector.started)],
-                ['在线设备', collector.online], ['待识别串口', collector.pending], ['历史设备', collector.offline],
-                ['日志写入', collector.logging_ok == null ? '' : translate(collector.logging_ok ? '正常' : '有写入错误')],
-                ['日志磁盘剩余', size(storage.free)], ['日志磁盘容量', size(storage.total)],
-                ['日志错误数', Array.isArray(collector.log_errors) ? collector.log_errors.length : ''],
-                ['读取失败', sideError(results[1])]]);
-            return { sections };
         }
         async function activation(target) {
             const snapshot = await request('/api/settings' + (target === 'backend' ? '?target=backend' : ''));
@@ -417,7 +373,7 @@ const deckLabDiagnostics = (function (global) {
         dialog.textContent = '';
         draw();
         return {
-            system: () => open('运行状态', null, system),
+            system: () => open('运行状态', null, () => DeckLabStationDiagnostics.load(request, global.location.origin, options.formatBytes)),
             activation: (target) => open('配置应用详情', null, () => activation(target)),
             device: (ctx) => { if (ctx)
                 open('设备诊断', ctx, () => device(ctx)); },
@@ -432,15 +388,41 @@ const deckLabDiagnostics = (function (global) {
 })(window);
 
 "use strict";
-/* Render the shared diagnostics dialog from an already loaded report. */
+/* Display-independent report data and formatting shared by the diagnostics. */
 var deckLabDiagnosticReport;
 (function (deckLabDiagnosticReport) {
-    const { h, render, Fragment } = window.preact;
-    const translate = (value) => window.DeckLabI18n?.translate(value) ?? value;
+    deckLabDiagnosticReport.translate = (value) => window.DeckLabI18n?.translate(value) ?? value;
     function time(value) {
         return value != null && value > 0 ? new Date(value * 1000).toLocaleString() : '';
     }
     deckLabDiagnosticReport.time = time;
+    function known(labels, value) {
+        return value !== undefined && Object.prototype.hasOwnProperty.call(labels, value) ? deckLabDiagnosticReport.translate(labels[value]) : value;
+    }
+    deckLabDiagnosticReport.known = known;
+    function errorText(error) {
+        return error instanceof Error ? error.message : String(error);
+    }
+    deckLabDiagnosticReport.errorText = errorText;
+    function sideError(result) {
+        return result.status === 'rejected' ? errorText(result.reason) : '';
+    }
+    deckLabDiagnosticReport.sideError = sideError;
+    function addTo(sections) {
+        return (title, rows) => {
+            const fields = rows.filter(([, value]) => value !== '' && value != null);
+            if (fields.length)
+                sections.push({ title, fields });
+        };
+    }
+    deckLabDiagnosticReport.addTo = addTo;
+})(deckLabDiagnosticReport || (deckLabDiagnosticReport = {}));
+
+"use strict";
+/* Render the shared diagnostics dialog from an already loaded report. */
+var deckLabDiagnosticReport;
+(function (deckLabDiagnosticReport) {
+    const { h, render, Fragment } = window.preact;
     function ReportSection({ title, fields }) {
         return h(Fragment, null, h('h3', null, title), h('dl', null, fields.map(([label, value], index) => h(Fragment, { key: index }, h('dt', null, label), h('dd', { 'data-i18n-ignore': '' }, String(value))))));
     }
@@ -459,8 +441,8 @@ var deckLabDiagnosticReport;
             onClick: () => loadSerial(report) }, '查看任务时段串口') : null, raw ? h('button', { type: 'button', onClick: () => downloadSerial(task.id, raw) }, '下载串口片段') : null, task.recovery ? h('button', { type: 'button', disabled: task.recovery.submitted,
             onClick: () => recoverTask(report) }, task.recovery.kind === 'serial-rescue'
             ? '确认停止并释放板卡' : task.recovery.kind === 'identify'
-            ? '确认停止并释放串口' : '确认停止并释放控制槽位') : null), log ? h(Fragment, null, h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
-            .filter(Boolean).join(' · ')), h('pre', { className: 'diagnostics-serial', 'data-i18n-ignore': '' }, raw || translate('这个时段没有可用串口归档'))) : null);
+            ? '确认停止并释放串口' : '确认停止并释放控制槽位') : null), log ? h(Fragment, null, h('p', null, [deckLabDiagnosticReport.time(log.from), deckLabDiagnosticReport.time(log.to), log.limited ? deckLabDiagnosticReport.translate('只显示可读取的末段日志') : '']
+            .filter(Boolean).join(' · ')), h('pre', { className: 'diagnostics-serial', 'data-i18n-ignore': '' }, raw || deckLabDiagnosticReport.translate('这个时段没有可用串口归档'))) : null);
     }
     function ReportContent(props) {
         const { sections, task } = props.report;
@@ -477,6 +459,40 @@ var deckLabDiagnosticReport;
     }
     deckLabDiagnosticReport.draw = draw;
 })(deckLabDiagnosticReport || (deckLabDiagnosticReport = {}));
+
+"use strict";
+/* Station diagnostics can read the Web and collector independently. */
+var DeckLabStationDiagnostics;
+(function (DeckLabStationDiagnostics) {
+    async function load(request, origin, formatBytes) {
+        const results = await Promise.allSettled([
+            request('/healthz'), request('/api/health'),
+        ]);
+        const web = results[0].status === 'fulfilled' ? results[0].value || {} : {};
+        const collector = results[1].status === 'fulfilled' ? results[1].value || {} : {};
+        const storage = collector.storage || {};
+        const listeners = web.listeners || {}, https = listeners.https || {};
+        const { time, addTo, translate, known, sideError } = deckLabDiagnosticReport;
+        const sections = [], section = addTo(sections);
+        const size = (value) => value != null && Number.isFinite(value) ? formatBytes(value) : '';
+        section('网页服务', [['当前版本', web.version], ['访问地址', origin],
+            ['硬件连接', known({ local: '本机采集器', https: '远程硬件后端' }, web.backend_transport)],
+            ['HTTP 监听端口', listeners.http_port],
+            ['内置 HTTPS', known({ disabled: '未启用', active: '监听中', failed: '启动失败' }, https.state)],
+            ['HTTPS 端口', https.port || null],
+            ['证书来源', known({ 'decklab-local': 'DeckLab 本地证书', provided: '指定的证书' }, https.certificate)],
+            ['失败阶段', known({ configuration: '读取 HTTPS 配置', bind: '绑定端口', certificate: '加载或签发证书' }, https.phase)],
+            ['读取失败', sideError(results[0])]]);
+        section('采集与归档', [['当前版本', collector.version], ['启动时间', time(collector.started)],
+            ['在线设备', collector.online], ['待识别串口', collector.pending], ['历史设备', collector.offline],
+            ['日志写入', collector.logging_ok == null ? '' : translate(collector.logging_ok ? '正常' : '有写入错误')],
+            ['日志磁盘剩余', size(storage.free)], ['日志磁盘容量', size(storage.total)],
+            ['日志错误数', Array.isArray(collector.log_errors) ? collector.log_errors.length : ''],
+            ['读取失败', sideError(results[1])]]);
+        return { sections };
+    }
+    DeckLabStationDiagnostics.load = load;
+})(DeckLabStationDiagnostics || (DeckLabStationDiagnostics = {}));
 
 "use strict";
 /* Per-port probe preferences share the existing diagnostics Web asset. */

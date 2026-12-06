@@ -195,9 +195,12 @@ class _LocalStationWeb:
                 try:
                     code = setup.wait()
                     if code:
-                        server.update_install_failure = {'version': version, 'exit_code': code}
+                        failure = {'version': version, 'exit_code': code}
                         if web:
-                            server.update_install_failure['component'] = 'web-rollback' if launch_rollback else 'web'
+                            failure['component'] = 'web-rollback' if launch_rollback else 'web'
+                        if desktop:
+                            failure['component'] = 'desktop'
+                        server.update_install_failure = failure
                 finally:
                     lease.close()
                     update_lock.release()

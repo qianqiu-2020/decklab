@@ -1,6 +1,8 @@
 """Owner tools for station configuration and local software maintenance."""
 from typing import Any, Literal
 
+from decklabctl import ClientError
+
 
 OWNER_TOOLS = frozenset({
     'get_station_settings', 'preview_station_settings', 'save_station_settings', 'activate_station_settings',
@@ -32,23 +34,47 @@ class StationAccess:
     def update_status(self, token=None):
         return self.client(token).request('/api/update-status')
 
-    def desktop_component(self, token=None):
-        return self.client(token).request('/api/components/desktop', query={'status': 1})
+    def desktop_component(self, include_package=False, token=None):
+        query = None if include_package else {'status': 1}
+        result = self.client(token).request('/api/components/desktop', query=query)
+        if 'local_install' in result:
+            result['local_install'] = False
+        return result
 
     def diagnostics(self, token=None):
         client = self.client(token)
-        report = client.request('/api/diagnostics')
-        health = client.request('/healthz')
+        errors = {}
+
+        def read(name, path):
+            try:
+                return client.request(path)
+            except ClientError as error:
+                if error.status in (401, 403):
+                    raise
+                errors[name] = {'http_status': error.status}
+                return {}
+
+        health = read('web', '/healthz')
         listeners = health.get('listeners') or {}
         https = listeners.get('https') or {}
-        return {**report, 'web': {
-            'version': health.get('version'),
-            'backend_transport': health.get('backend_transport'),
+        web = {
+            'version': health.get('version'), 'backend_transport': health.get('backend_transport'),
             'listeners': {
                 'http_port': listeners.get('http_port'),
                 'https': {key: https[key] for key in ('state', 'port', 'certificate', 'phase') if key in https},
             },
-        }}
+        } if 'web' not in errors else {}
+        collector = read('collector', '/api/health')
+        collector_health = {key: collector[key] for key in (
+            'version', 'started', 'uptime', 'registry_owner', 'online', 'pending', 'offline', 'logging_ok'
+        ) if key in collector}
+        if isinstance(collector.get('storage'), dict):
+            collector_health['storage'] = {key: collector['storage'][key]
+                                           for key in ('free', 'total') if key in collector['storage']}
+        if isinstance(collector.get('log_errors'), list):
+            collector_health['log_error_count'] = len(collector['log_errors'])
+        report = read('summary', '/api/diagnostics')
+        return {**report, 'web': web, 'collector_health': collector_health, 'read_errors': errors}
 
 
 def register_station_tools(server, access, Context, read_only, write, owner_call):
@@ -89,11 +115,11 @@ def register_station_tools(server, access, Context, read_only, write, owner_call
         return owner_call(ctx, access.update_status)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def get_desktop_component(ctx: Context) -> dict[str, Any]:
-        """Check whether the same-version desktop component needs to be installed on this workstation. Start installation in the station's local Web page."""
-        return owner_call(ctx, access.desktop_component)
+    def get_desktop_component(ctx: Context, include_package: bool = False) -> dict[str, Any]:
+        """Owner only. Check whether the workstation needs the matching desktop component. Set include_package to resolve the Web download and its SHA-256 from the release channel. Start installation on the workstation and read its receipt with get_station_update_status."""
+        return owner_call(ctx, access.desktop_component, include_package=include_package)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_station_diagnostics(ctx: Context) -> dict[str, Any]:
-        """Owner only. Read Web version, listener and backend connection status, plus the sanitized collector report with uptime, logging, disk usage and board status."""
+        """Owner only. Read Web version and listeners, collector health and the sanitized board summary. If a route is unavailable, read_errors reports which part failed and the others remain available."""
         return owner_call(ctx, access.diagnostics)

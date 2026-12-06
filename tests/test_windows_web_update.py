@@ -126,6 +126,24 @@ class WindowsWebUpdateTests(unittest.TestCase):
             launch.assert_called_once_with('1.19.118')
             lease.assert_not_called()
 
+    def test_windows_desktop_setup_failure_keeps_the_component_in_the_receipt(self):
+        server = SimpleNamespace()
+        process = Mock()
+        process.wait.return_value = 2
+        station = _LocalStationWeb(object(), object())
+        version = '1.19.118'
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch('decklab_core.updates.interactive_windows_desktop', return_value=True),
+              patch('decklab_core.updates.desktop_package', return_value={'name': 'fixture.exe'}),
+              patch('decklab_core.updates.install_windows', return_value=process),
+              patch('decklab_core.windows_station.threading.Thread') as thread):
+            station.configure_updates(server)
+            server.open_update_installer(version, desktop=True)
+            thread.call_args.kwargs['target']()
+            self.assertEqual(server.update_install_failure, {
+                'version': version, 'exit_code': 2, 'component': 'desktop',
+            })
+
     def test_browser_rollback_uses_the_split_station_update_lock_but_no_collector_lease(self):
         from threading import Event
         from decklab_core.web_settings import SettingsError

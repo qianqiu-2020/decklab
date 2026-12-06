@@ -55,7 +55,12 @@ window.fetch = async (url, options) => {
     return {ok:true,json:async()=>({needed:true,version:'1.2.3',local_install:!!fixture.localInstall,
       package:{name:'desktop-1.2.3.zip',url:'https://example.test/desktop-1.2.3.zip',sha256:'5'.repeat(64)}})};
   }
-  if (url === '/api/components/desktop?status=1') return {ok:true,json:async()=>({needed:false})};
+  if (url === '/api/components/desktop?status=1')
+    return {ok:true,json:async()=>({needed:!!fixture.componentInstallPending})};
+  if (url === '/api/access' && fixture.componentInstallPending) {
+    fixture.componentReceiptReads = (fixture.componentReceiptReads || 0) + 1;
+    return {ok:true,json:async()=>({update_install_failure:{version:'1.2.3',component:'titanx',error:'unrelated failure'}})};
+  }
   if (url === '/api/components/desktop/install') return {ok:true,json:async()=>({state:'installed'})};
   const setup = () => ({revision:'fixture-revision',connection:fixture.connection,quick_connect:fixture.quick,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
   let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured, sessions: [],setup:setup()} :
@@ -354,7 +359,10 @@ let chrome, ws;
   assert.equal(await evaluate("fixture.posts.filter(p=>p.url==='/api/components/desktop/install').length"), 0);
   await evaluate(`$('desktop-close').click(); fixture.localInstall=true; $('b-desktop').click()`);
   await until("!$('desktop-component-install').hidden && !$('desktop-component').hidden", 'local desktop component installation option');
-  await evaluate("$('desktop-component-install').click(); $('desktop-component-install').click()");
+  await evaluate("fixture.componentInstallPending=true; $('desktop-component-install').click(); $('desktop-component-install').click()");
+  await until("fixture.componentReceiptReads === 1", 'separate component installation receipts');
+  assert.ok(await evaluate("$('desktop-component-install').hidden && !$('desktop-component-status').textContent.includes('unrelated failure')"));
+  await evaluate("fixture.componentInstallPending=false");
   await until("!$('desktop-component-reconnect').hidden", 'local desktop component installed');
   assert.deepEqual(await evaluate("fixture.posts.filter(p=>p.url==='/api/components/desktop/install').map(p=>p.body)"), [{version:'1.2.3'}]);
   await evaluate("fixture.openError=''; $('desktop-component-reconnect').click()");

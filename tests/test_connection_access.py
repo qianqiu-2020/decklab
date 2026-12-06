@@ -325,6 +325,12 @@ class ConnectionAccessTests(unittest.TestCase):
                 })
                 local = api_request(fixture.url, '/api/access', fixture.owner_token)[1]
                 self.assertEqual(local['update_install_failure']['error'], 'local installer detail')
+                desktop_failure = {'version': '1.19.136', 'exit_code': 2, 'component': 'desktop'}
+                fixture.control.update_install_failure = desktop_failure
+                local = api_request(fixture.url, '/api/access', fixture.owner_token)[1]
+                remote = api_request(fixture.url, route, fixture.owner_token, headers=headers)[1]
+                self.assertEqual(local['update_install_failure'], desktop_failure)
+                self.assertEqual(remote['update_install_failure'], desktop_failure)
             self.assertEqual(api_request(fixture.url, '/api/update-web-rollback', fixture.owner_token,
                                          headers=headers)[0], 403)
             fixture.control.open_update_installer.assert_not_called()
