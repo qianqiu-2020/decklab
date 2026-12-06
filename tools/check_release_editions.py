@@ -63,7 +63,8 @@ def build_public_center(repository, commit, version):
         root = Path(folder)
         archive = root / 'source.zip'
         git = ['git', '-C', str(repository)]
-        inputs = ['tools/build_fleet_center.py', 'decklab_fleet', 'decklab_core/version.py', 'LICENSE', 'NOTICE']
+        # The pinned recipe selects which shared modules enter the zipapp.
+        inputs = ['tools/build_fleet_center.py', 'decklab_fleet', 'decklab_core', 'LICENSE', 'NOTICE']
         preact = 'vendor/preact'
         if subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', preact]).strip():
             inputs.append(preact)

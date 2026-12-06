@@ -22,6 +22,16 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_pinned_release_center_includes_shared_tool_dispatch(self):
+        from decklab_core.version import __version__
+        from tools.build_fleet_center import build
+        from tools.check_release_editions import build_public_center
+
+        center = self.root / f'decklab-center-{__version__}.pyz'
+        build(center)
+        rebuilt = build_public_center(ROOT, 'HEAD', __version__)
+        self.assertEqual(rebuilt['sha256'], hashlib.sha256(center.read_bytes()).hexdigest())
+
     def test_local_windows_build_retains_only_verified_installer_receipt(self):
         from tools import build_local_release
         from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, worker_name
