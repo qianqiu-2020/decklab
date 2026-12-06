@@ -1,22 +1,14 @@
 // Owner-only host file inspection. Edited bytes become a new reviewed image.
 const deckLabImageWorkspaces = (function (browser: Window) {
   'use strict';
-  interface FileEntry {name: string; size: number}
+  type FileEntry = deckLabImageDocument.FileEntry
   type HostDirectory = deckLabImageSources.Directory;
   type ImageArtifact = FlashImageArtifact;
   interface WorkspaceTask extends FlashImagePreparationJob {id: string; request_id?: string}
   interface WorkspaceResult {artifact?: ImageArtifact; task?: WorkspaceTask; preparation_task?: WorkspaceTask}
   interface EditableWorkspace {directory: string; revision: string; files?: FileEntry[]; editable: boolean}
-  interface FilePreview {file: FileEntry; mode: 'loading' | 'binary' | 'ace' | 'text' | 'failed'}
-  interface ImageFileRequest {
-    action: 'list' | 'read' | 'save' | 'replace';
-    id?: string;
-    path: string;
-    revision: string;
-    text?: string;
-    replacement_id?: string;
-    request_id?: string;
-  }
+  type WorkspaceChange = {action: 'fork'} | {action: 'save'; path: string; text: string}
+    | {action: 'replace'; path: string; replacement_id: string};
   interface PendingRequest {signature: string; id: string}
   interface WorkspaceClient {
     request<T>(path: string, payload: object): Promise<T>;
@@ -52,9 +44,6 @@ const deckLabImageWorkspaces = (function (browser: Window) {
     return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
       ? error.message : String(error);
   }
-  function finalError(error: unknown) {
-    return error && typeof error === 'object' && (('permanent' in error && error.permanent) || ('result' in error && error.result));
-  }
   function requestKey(prefix: string) {
     return prefix + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   }
@@ -68,47 +57,19 @@ const deckLabImageWorkspaces = (function (browser: Window) {
     let choose: ((item: ImageArtifact) => void) | null = null;
     let files: FileEntry[] = [], directory: HostDirectory | null = null;
     let member = '', revision = '', generation = 0, readRevision = 0, browseRevision = 0;
-    let filePreview: FilePreview | null = null;
+    let filePreview: deckLabImageDocument.Preview | null = null;
     let feedback = '', cancellingTask = '';
     let busy = false, reading = false, archiveOnly = false;
     let activeTask: WorkspaceTask | null = null;
     let pendingEdit: PendingRequest | null = null, pendingImport: PendingRequest | null = null;
     let codeEditor: Editor | null = null, editorLoad: Promise<Editor | null> | null = null;
 
-    function WorkspaceFile({file}: {file: FileEntry}) {
-      return h('button', {type:'button', class:'iw-file-row', 'data-i18n-ignore':'',
-        title:file.name, disabled:busy, 'aria-pressed':String(file.name === member),
-        onClick:() => { if (!busy) selectFile(file); }},
-        h('span', null, file.name.split('/').pop()), h('small', null, options.formatBytes(file.size)));
-    }
-    function WorkspaceFiles() {
-      const folders = new Map<string, {name: string; files: FileEntry[]}>();
-      const ordered: (FileEntry | {name: string; files: FileEntry[]})[] = [];
-      files.forEach(file => {
-        const parent = file.name.slice(0, Math.max(0, file.name.lastIndexOf('/')));
-        if (!parent) { ordered.push(file); return; }
-        let folder = folders.get(parent);
-        if (!folder) {
-          folder = {name:parent, files:[]};
-          folders.set(parent, folder);
-          ordered.push(folder);
-        }
-        folder.files.push(file);
-      });
-      return h(Fragment, null, ordered.map(entry => 'files' in entry ?
-        h('details', {key:'folder:' + entry.name, class:'iw-folder', open:true},
-          h('summary', {'data-i18n-ignore':''}, entry.name + '/'),
-          entry.files.map(file => h(WorkspaceFile, {key:file.name, file}))) :
-        h(WorkspaceFile, {key:entry.name, file:entry})));
-    }
     function status(value: string) {
       feedback = value;
       controls();
     }
 
     function WorkspaceDialog() {
-      const ready = filePreview?.mode === 'ace' || filePreview?.mode === 'text';
-      const savingAllowed = ready && !busy && !reading;
       const cancelling = !!activeTask && activeTask.id === cancellingTask;
       return h(Fragment, null,
         h('header', null,
@@ -142,30 +103,9 @@ const deckLabImageWorkspaces = (function (browser: Window) {
           h('p', {id:'iw-status', role:'status'}, feedback),
           h('button', {id:'iw-cancel', type:'button', hidden:!activeTask, disabled:cancelling, onClick:cancelTask},
             cancelling ? '正在取消…' : '取消准备')),
-        h('div', {id:'iw-workspace', class:'iw-workspace', hidden:!artifact},
-          h('section', {class:'iw-file-panel', 'aria-label':'镜像文件'},
-            h('div', {class:'iw-file-head'}, h('strong', null, '镜像文件'),
-              h('button', {id:'iw-refresh', type:'button', disabled:busy, title:'刷新文件列表', 'aria-label':'刷新文件列表', onClick:load},
-              h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-refresh'})))),
-            h('div', {id:'iw-files', class:'iw-files'}, h(WorkspaceFiles, null))),
-          h('section', {class:'iw-preview', 'aria-label':'文件预览'},
-            h('div', {id:'iw-placeholder', class:'iw-placeholder', hidden:!!filePreview}, '选择左侧文件查看内容'),
-            h('section', {id:'iw-editor', hidden:!filePreview},
-              h('div', {class:'iw-editor-head'},
-                h('strong', {id:'iw-name', 'data-i18n-ignore':''}, filePreview?.file.name || ''),
-                h('span', {id:'iw-meta', class:'log-note', 'data-i18n-ignore':''},
-                  filePreview ? options.formatBytes(filePreview.file.size) : '')),
-              h('p', {id:'iw-binary', class:'iw-placeholder', hidden:filePreview?.mode !== 'binary'}, '二进制文件。可上传文件替换。'),
-              h('div', {id:'iw-code', class:'iw-code', hidden:filePreview?.mode !== 'ace'}),
-              h('textarea', {id:'iw-text', rows:14, spellcheck:false, 'aria-label':'文件内容',
-                hidden:filePreview?.mode !== 'text', readOnly:busy || reading}),
-              h('div', {class:'fl-source-actions iw-edit-actions'},
-                h('button', {id:'iw-replace', type:'button', disabled:busy, onClick:() => {
-                  if (!busy) fileInput.click();
-                }}, '上传并替换文件'),
-                h('button', {id:'iw-save', class:'pri', type:'button',
-                  hidden:!ready && filePreview?.mode !== 'loading', disabled:!savingAllowed, onClick:() => save('save')}, '保存为新镜像版本'),
-                h('input', {id:'iw-upload', type:'file', hidden:true, onChange:replace}))))),
+        h(deckLabImageDocument.DocumentView, {files, member, preview:filePreview, visible:!!artifact, busy, reading,
+          formatBytes:options.formatBytes, refresh:load, select:selectFile, save:saveText,
+          chooseReplacement:() => fileInput.click(), replace}),
         h('div', {class:'iw-footer'}, h('button', {id:'iw-fork', type:'button', disabled:busy, hidden:!artifact, onClick:fork},
           '创建可编辑副本')));
     }
@@ -209,9 +149,6 @@ const deckLabImageWorkspaces = (function (browser: Window) {
       filePreview = null;
       ++readRevision; member = ''; reading = false;
     }
-    function payload(action: ImageFileRequest['action']): ImageFileRequest {
-      return {action, id:artifact?.id, path:member, revision};
-    }
     async function browse() {
       if (busy || !dialog.open) return;
       const seq = generation, visit = ++browseRevision, value = directoryInput.value.trim();
@@ -231,7 +168,7 @@ const deckLabImageWorkspaces = (function (browser: Window) {
       const seq = ++generation;
       busy = true; controls();
       try {
-        const result = await client.request<EditableWorkspace>(endpoint, payload('list'));
+        const result = await client.request<EditableWorkspace>(endpoint, {action:'list', id:artifact.id});
         if (seq !== generation) return;
         revision = result.revision; directoryInput.value = result.directory;
         resetPreview(); files = result.files || [];
@@ -243,6 +180,7 @@ const deckLabImageWorkspaces = (function (browser: Window) {
       }
     }
     async function selectFile(file: FileEntry) {
+      if (busy || !artifact) return;
       const seq = generation, selected = ++readRevision;
       const current = () => seq === generation && selected === readRevision && dialog.open;
       member = file.name;
@@ -252,7 +190,8 @@ const deckLabImageWorkspaces = (function (browser: Window) {
       reading = textual; controls();
       if (!textual) return;
       try {
-        const result = await client.request<{text: string}>(endpoint, payload('read'));
+        const result = await client.request<{text: string}>(endpoint,
+          {action:'read', id:artifact.id, path:file.name, revision});
         if (!current()) return;
         textInput.value = result.text;
         const native = await editor();
@@ -291,24 +230,26 @@ const deckLabImageWorkspaces = (function (browser: Window) {
       if (keepOpen) await load();
       else dialog.close();
     }
-    async function save(action: 'save' | 'replace', replacement?: string) {
-      if (busy || !member || action === 'save' && (reading || !filePreview || !['ace', 'text'].includes(filePreview.mode))) return;
-      const seq = generation;
+    function saveText() {
+      if (busy || reading || !member || !filePreview || !['ace', 'text'].includes(filePreview.mode)) return;
+      void edit({action:'save', path:member, text:textInput.value});
+    }
+    async function edit(change: WorkspaceChange) {
+      if (busy || !artifact || !revision) return;
       busy = true; controls();
       try {
-        const data = payload(action);
-        if (action === 'save') data.text = textInput.value;
-        else data.replacement_id = replacement;
+        const data = {...change, id:artifact.id, revision};
         const signature = JSON.stringify(data);
         if (pendingEdit?.signature !== signature) pendingEdit = {signature, id:requestKey('image-edit-')};
-        data.request_id = pendingEdit.id;
-        const result = await client.request<WorkspaceResult>(endpoint, data);
-        if (seq === generation) { await use(result); pendingEdit = null; }
+        const request = {...data, request_id:pendingEdit.id};
+        const result = await deckLabWorkspaceRequests.editImage<WorkspaceResult>(client, endpoint, request);
+        await use(result, change.action === 'fork');
+        pendingEdit = null;
       } catch (error) {
-        if (finalError(error)) pendingEdit = null;
-        if (seq === generation) status(message(error));
+        if (deckLabWorkspaceRequests.isDefinitiveFailure(error)) pendingEdit = null;
+        status(message(error));
       } finally {
-        if (seq === generation) { busy = false; controls(); }
+        busy = false; controls();
       }
     }
     async function importPath(path: string) {
@@ -321,24 +262,18 @@ const deckLabImageWorkspaces = (function (browser: Window) {
       busy = true; controls(); status('正在导入镜像…');
       try {
         const request = {...data, request_id:pendingImport.id};
-        const result = await deckLabImageSources.submit<WorkspaceResult>(client, endpoint, request);
+        const result = await deckLabWorkspaceRequests.importImage<WorkspaceResult>(client, endpoint, request);
         await use(result, false, '正在导入镜像…');
         pendingImport = null;
       } catch (error) {
-        if (deckLabImageSources.definitiveError(error)) pendingImport = null;
+        if (deckLabWorkspaceRequests.isDefinitiveFailure(error)) pendingImport = null;
         status(message(error));
       } finally { busy = false; controls(); }
     }
-    async function fork() {
-      if (busy || !artifact) return;
-      busy = true; controls();
-      try { await use(await client.request<WorkspaceResult>(endpoint, {action:'fork', id:artifact.id}), true); }
-      catch (error) { status(message(error)); }
-      finally { busy = false; controls(); }
-    }
+    function fork() { void edit({action:'fork'}); }
     async function replace() {
       const file = fileInput.files?.[0];
-      if (!file || busy) return;
+      if (!file || busy || !member || !revision) return;
       busy = true; controls();
       try {
         const {artifact: staged} = await client.request<{artifact: ImageArtifact}>(endpoint, {action:'stage', name:file.name, size:file.size});
@@ -351,7 +286,7 @@ const deckLabImageWorkspaces = (function (browser: Window) {
           status('上传替换文件 · ' + options.formatBytes(offset) + ' / ' + options.formatBytes(file.size));
         }
         await client.request('/api/artifact-seal', {id:staged.id});
-        busy = false; await save('replace', staged.id);
+        busy = false; await edit({action:'replace', path:member, replacement_id:staged.id});
       } catch (error) { status(message(error)); }
       finally { busy = false; fileInput.value = ''; controls(); }
     }
@@ -374,7 +309,7 @@ const deckLabImageWorkspaces = (function (browser: Window) {
     function open(selected?: ImageArtifact | null, onChoose?: (item: ImageArtifact) => void, settings?: {archiveOnly?: boolean}) {
       if (busy) return;
       artifact = selected || null; choose = onChoose || null; archiveOnly = !!settings?.archiveOnly;
-      ++generation; files = []; directory = null; resetPreview();
+      ++generation; files = []; revision = ''; directory = null; resetPreview();
       location.open = !artifact;
       directoryInput.value = ''; status(''); dialog.showModal();
       if (artifact) load(); else browse();

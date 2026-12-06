@@ -167,6 +167,28 @@ class RegistryTests(unittest.TestCase):
                 adapter.select_image_partition_table(*table_args)
             self.assertEqual(client.request.call_count, 2)
 
+    def test_workspace_edit_queries_exact_inputs_after_lost_response(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        args = {'artifact_id': 'a' * 24, 'revision': 'revision', 'request_id': 'image-edit-loss-fixture',
+                'action': 'save', 'path': 'fastboot.yaml', 'text': 'fixture text'}
+        receipt = {'task': {'id': 'original-task', 'kind': 'image-prepare', 'state': 'running',
+                            'request_id': args['request_id'],
+                            'targets': [{'connection_id': 'image-workspace:' + args['artifact_id']}]}}
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.token = 'fixture-token'
+            client.negotiate.return_value = {'features': {'image_workspace_edit_lookup': True}}
+            client.request.side_effect = [mcp.ClientError('disconnected'), receipt]
+            self.assertEqual(adapter.edit_image_workspace(**args), receipt)
+            sent, lookup = (call.kwargs for call in client.request.call_args_list)
+            self.assertEqual(lookup, {**sent, 'payload': {**sent['payload'], 'lookup_only': True}})
+            client.task_by_request.assert_not_called()
+            client.request.reset_mock()
+            client.negotiate.return_value = {'features': {}}
+            with self.assertRaisesRegex(mcp.ClientError, 'does not support'):
+                adapter.edit_image_workspace(**args)
+            client.request.assert_not_called()
+
     def test_control_slot_identification_recovers_only_the_original_task(self):
         adapter = mcp.Adapter(mcp.Settings())
         receipt = {'task': {'id': 'original-slot-task', 'request_id': 'slot-fixture-1',
@@ -1011,6 +1033,7 @@ class InstalledGatewayTests(unittest.TestCase):
                 mock.patch('decklab_core.device_agent.configuration', return_value=('', '', '', model_url, model_key)), \
                 mock.patch('decklab_core.device_agent.model_settings', return_value=(model_url, model_key)), \
                 mock.patch('decklab_core.device_agent.runtime_state', return_value='ready') as runtime, \
+                mock.patch('decklab_core.device_agent.check_visual_model') as check_model, \
                 mock.patch('decklab_core.device_agent.run', side_effect=model) as agent, \
                 ThreadPoolExecutor(max_workers=1) as pool:
             selected = fixture.device
@@ -1027,6 +1050,13 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertNotIn(model_key, json.dumps(status))
             self.assertEqual(tool('retry_device_agent_runtime', {})['result']['structuredContent'], status)
             self.assertTrue(runtime.call_args.args[1])
+            self.assertIn('error', tool('check_device_agent_model', {}, token=fixture.token))
+            tested = tool('check_device_agent_model', {})['result']['structuredContent']
+            self.assertTrue(tested['ready'])
+            self.assertNotIn(model_key, json.dumps(tested))
+            self.assertEqual(api_request(fixture.url, '/api/device-agent/check', fixture.owner_token, payload={}),
+                             (200, tested))
+            self.assertEqual(check_model.call_count, 2)
             reply = pool.submit(tool, send, arguments)
             try:
                 self.assertTrue(started.wait(3))
@@ -2256,10 +2286,14 @@ class InstalledGatewayTests(unittest.TestCase):
 
     def test_controller_image_import_shares_web_tasks_and_recovers_a_lost_reply(self):
         from zipfile import ZipFile
+        from decklab_core.flash_runner import LocalFlashExecutor
         from test_image_workspaces import WorkspaceTests
 
         route = '/api/image-workspace'
         with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, base):
+            runner = LocalFlashExecutor(Path(fixture.manager.artifacts.root).parent / 'flashing')
+            runner.supports_image_preparation = False
+            fixture.manager.flash_executor = runner
             directory = WorkspaceTests().directory(base)
             archive = Path(base) / 'system.zip'
             with ZipFile(archive, 'w') as package:
@@ -2267,11 +2301,11 @@ class InstalledGatewayTests(unittest.TestCase):
                     package.write(file, file.name)
             grant, _ = fixture.grants.issue('all')
 
-            def tool(name, token=fixture.token, **arguments):
-                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+            def tool(tool_name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': tool_name, 'arguments': arguments})
 
-            def success(name, **arguments):
-                result = tool(name, **arguments)['result']
+            def success(tool_name, **arguments):
+                result = tool(tool_name, **arguments)['result']
                 self.assertFalse(result.get('isError'), result)
                 return result['structuredContent']
 
@@ -2315,6 +2349,43 @@ class InstalledGatewayTests(unittest.TestCase):
                                                    payload={'action': 'list', 'id': image['id']})[1])
             self.assertEqual({row['name'] for row in workspace['files']}, {file.name for file in directory.iterdir()})
             self.assertEqual(success('get_task', request_id=args['request_id'])['task']['id'], listing_task['id'])
+
+            source = {'artifact_id': image['id'], 'revision': workspace['revision'], 'path': 'fastboot.yaml'}
+            original_text = (directory / source['path']).read_text()
+            self.assertEqual(success('read_image_workspace_text', **source)['text'], original_text)
+            for name in ('read_image_workspace_text', 'stage_image_workspace_file', 'edit_image_workspace'):
+                self.assertIn('error', tool(name, token=grant))
+
+            task = success('edit_image_workspace', artifact_id=image['id'], revision=workspace['revision'],
+                           action='fork', request_id='mcp-image-fork')['task']
+            forked = finished(task['id'])['result']['artifact']
+            self.assertNotEqual(forked['id'], image['id'])
+            forked_revision = success('list_image_workspace', artifact_id=forked['id'])['revision']
+            edit = {**source, 'artifact_id': forked['id'], 'revision': forked_revision, 'action': 'save',
+                    'request_id': 'mcp-image-edit', 'text': original_text + '\n# edited\n'}
+            edit_task = success('edit_image_workspace', **edit)['task']
+            payload = {key: value for key, value in edit.items() if key != 'artifact_id'}
+            payload.update(id=forked['id'], lookup_only=True)
+            code, lookup = api_request(fixture.url, route, fixture.token, payload=payload)
+            self.assertEqual((code, lookup['task']['id']), (200, edit_task['id']))
+            for changes in ({'text': 'different edit'}, {'request_id': 'unsubmitted-edit'}):
+                code, _ = api_request(fixture.url, route, fixture.token, payload={**payload, **changes})
+                self.assertIn(code, (404, 409))
+            edited = finished(edit_task['id'])['result']['artifact']
+            edited_source = dict(source, artifact_id=edited['id'],
+                                 revision=success('list_image_workspace', artifact_id=edited['id'])['revision'])
+            self.assertEqual(success('read_image_workspace_text', **edited_source)['text'], edit['text'])
+            self.assertEqual(success('read_image_workspace_text', **source)['text'], original_text)
+
+            replacement = success('stage_image_workspace_file', name='rootfs.ext4', size=3)['artifact']['id']
+            success('append_artifact', artifact_id=replacement, offset=0, data_b64='bmV3')
+            success('seal_artifact', artifact_id=replacement)
+            task = success('edit_image_workspace', **dict(edited_source, path='rootfs.ext4'), action='replace',
+                           request_id='mcp-image-replace', replacement_id=replacement)['task']
+            replaced = finished(task['id'])['result']['artifact']
+            replaced_root = Path(success('list_image_workspace', artifact_id=replaced['id'])['directory'])
+            self.assertEqual((replaced_root / 'rootfs.ext4').read_bytes(), b'new')
+            self.assertEqual((directory / 'rootfs.ext4').read_bytes(), b'fixture root filesystem')
 
             moved = directory.rename(directory.with_name('moved'))
             code, web_replay = api_request(fixture.url, route, fixture.token, payload={'action': 'import', **args})

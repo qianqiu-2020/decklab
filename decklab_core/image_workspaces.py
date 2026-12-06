@@ -296,7 +296,7 @@ class ImageWorkspaces:
         try:
             if actor != 'web':
                 raise TaskError('只有网页所有者可以访问控制机镜像目录', 403)
-            if not isinstance(payload, dict) or set(payload) - {'action','id','directory','name','size','path','text','replacement_id','table_id','table','revision','actor','client_id','request_id'}:
+            if not isinstance(payload, dict) or set(payload) - {'action','id','directory','name','size','path','text','replacement_id','table_id','table','revision','actor','client_id','request_id','lookup_only'}:
                 raise TaskError('invalid image workspace request')
             action = payload.get('action', 'list')
             if not isinstance(payload.get('text', ''), str):
@@ -304,10 +304,14 @@ class ImageWorkspaces:
             runtime = self.manager.tasks
             owner = runtime.registry_owner
             request_id = payload.get('request_id')
+            lookup_only = payload.get('lookup_only', False)
+            edits = ('save', 'replace', 'fork', 'select-table')
+            if type(lookup_only) is not bool or lookup_only and (not request_id or action not in edits):
+                raise TaskError('invalid image workspace lookup')
             digest = None
-            if action in ('save', 'replace', 'fork', 'select-table'):
+            if action in edits:
                 if owner is not None or request_id:
-                    digest = runtime.store.request_digest({**{key: value for key, value in payload.items() if key != 'text'},
+                    digest = runtime.store.request_digest({**{key: value for key, value in payload.items() if key not in ('text', 'lookup_only')},
                         'text_sha256': hashlib.sha256(payload.get('text', '').encode()).hexdigest()})
                 if request_id:
                     if owner is None:
@@ -317,9 +321,11 @@ class ImageWorkspaces:
                         previous = image_preparation(owner, 'match-workspace', 'web', artifact_id=payload.get('id'),
                                                      request_id=request_id, input_digest=digest).get('task_id')
                     if previous:
-                        return response(202, {'ok': True, 'task': runtime.store.get(previous)})
+                        return response(200 if lookup_only else 202, {'ok': True, 'task': runtime.store.get(previous)})
                 elif owner is not None:
                     request_id = 'image-workspace-' + secrets.token_hex(12)
+            if lookup_only:
+                raise TaskError('找不到与镜像编辑参数和请求编号匹配的任务', 404)
             if action == 'directories':
                 value = payload.get('directory') or str(Path(self.manager.artifacts.root).parent)
                 root = Path(value)
@@ -377,7 +383,7 @@ class ImageWorkspaces:
                 with open_archive(path) as source:
                     content = source.read(1024 ** 2 + 1).decode('utf-8')
                 return response(200, {'ok':True, 'text':content})
-            if action not in ('save', 'replace', 'fork', 'select-table'):
+            if action not in edits:
                 raise TaskError('invalid image workspace action')
             table_choice = None
             if action == 'select-table':

@@ -47,27 +47,4 @@ namespace deckLabImageSources {
           h('small', null, formatBytes(item.size)))),
         !directories.length && !archives.length && !files.length && h('p', {class:'iw-placeholder'}, '此目录为空。')));
   }
-
-  interface Client {request<T>(endpoint: string, payload: object): Promise<T>}
-  interface Submission {action: string; path: string; request_id: string}
-  interface ImportResult {task?: {id: string; request_id?: string}}
-
-  export function definitiveError(error: unknown) {
-    if (!(error instanceof Error)) return false;
-    if ('permanent' in error && error.permanent === true) return true;
-    const status = 'status' in error ? error.status : undefined;
-    return typeof status === 'number' && status >= 400 && status < 500 && status !== 408;
-  }
-
-  export async function submit<T extends ImportResult>(client: Client, endpoint: string, request: Submission) {
-    try {
-      return await client.request<T>(endpoint, request);
-    } catch (error) {
-      if (definitiveError(error)) throw error;
-      // The lookup validates the path against the saved request without queueing another import.
-      const original = await client.request<T>(endpoint, {...request, action:'import-status'}).catch(() => null);
-      if (original?.task?.id && original.task.request_id === request.request_id) return original;
-      throw error;
-    }
-  }
 }

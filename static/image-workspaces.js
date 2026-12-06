@@ -12,9 +12,6 @@ const deckLabImageWorkspaces = (function (browser) {
         return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
             ? error.message : String(error);
     }
-    function finalError(error) {
-        return error && typeof error === 'object' && (('permanent' in error && error.permanent) || ('result' in error && error.result));
-    }
     function requestKey(prefix) {
         return prefix + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     }
@@ -34,40 +31,11 @@ const deckLabImageWorkspaces = (function (browser) {
         let activeTask = null;
         let pendingEdit = null, pendingImport = null;
         let codeEditor = null, editorLoad = null;
-        function WorkspaceFile({ file }) {
-            return h('button', { type: 'button', class: 'iw-file-row', 'data-i18n-ignore': '',
-                title: file.name, disabled: busy, 'aria-pressed': String(file.name === member),
-                onClick: () => { if (!busy)
-                    selectFile(file); } }, h('span', null, file.name.split('/').pop()), h('small', null, options.formatBytes(file.size)));
-        }
-        function WorkspaceFiles() {
-            const folders = new Map();
-            const ordered = [];
-            files.forEach(file => {
-                const parent = file.name.slice(0, Math.max(0, file.name.lastIndexOf('/')));
-                if (!parent) {
-                    ordered.push(file);
-                    return;
-                }
-                let folder = folders.get(parent);
-                if (!folder) {
-                    folder = { name: parent, files: [] };
-                    folders.set(parent, folder);
-                    ordered.push(folder);
-                }
-                folder.files.push(file);
-            });
-            return h(Fragment, null, ordered.map(entry => 'files' in entry ?
-                h('details', { key: 'folder:' + entry.name, class: 'iw-folder', open: true }, h('summary', { 'data-i18n-ignore': '' }, entry.name + '/'), entry.files.map(file => h(WorkspaceFile, { key: file.name, file }))) :
-                h(WorkspaceFile, { key: entry.name, file: entry })));
-        }
         function status(value) {
             feedback = value;
             controls();
         }
         function WorkspaceDialog() {
-            const ready = filePreview?.mode === 'ace' || filePreview?.mode === 'text';
-            const savingAllowed = ready && !busy && !reading;
             const cancelling = !!activeTask && activeTask.id === cancellingTask;
             return h(Fragment, null, h('header', null, h('div', null, h('h2', { id: 'iw-title' }, artifact ? '镜像工作目录' : '从控制机导入镜像'), h('p', { id: 'iw-image-name', class: 'log-note', 'data-i18n-ignore': '' }, artifact?.name || '')), h('button', { id: 'iw-close', type: 'button', disabled: busy, onClick: () => {
                     if (!busy)
@@ -86,12 +54,9 @@ const deckLabImageWorkspaces = (function (browser) {
                 } })), h('div', { class: 'fl-source-actions' }, h('button', { id: 'iw-browse', type: 'button', disabled: busy, onClick: browse }, '浏览控制机'), h('button', { id: 'iw-copy', type: 'button', onClick: () => options.copyText(directoryInput.value) }, '复制路径'), h('button', { id: 'iw-import', type: 'button', hidden: !!artifact, disabled: busy,
                 onClick: () => importPath(directoryInput.value.trim()) }, '导入路径')), h('p', { id: 'iw-import-hint', class: 'log-note', hidden: !!artifact || !archiveOnly }, '内存启动请选择原始镜像包。'), h('div', { id: 'iw-directories', class: 'iw-directories', hidden: !directory }, directory && h(deckLabImageSources.DirectoryBrowser, { result: directory, busy,
                 canChooseDirectory: !artifact && !archiveOnly, showArchives: !artifact, formatBytes: options.formatBytes,
-                browse: (path) => { directoryInput.value = path; void browse(); }, choose: importPath }))), h('div', { id: 'iw-status-row', class: 'iw-status-row' }, h('p', { id: 'iw-status', role: 'status' }, feedback), h('button', { id: 'iw-cancel', type: 'button', hidden: !activeTask, disabled: cancelling, onClick: cancelTask }, cancelling ? '正在取消…' : '取消准备')), h('div', { id: 'iw-workspace', class: 'iw-workspace', hidden: !artifact }, h('section', { class: 'iw-file-panel', 'aria-label': '镜像文件' }, h('div', { class: 'iw-file-head' }, h('strong', null, '镜像文件'), h('button', { id: 'iw-refresh', type: 'button', disabled: busy, title: '刷新文件列表', 'aria-label': '刷新文件列表', onClick: load }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-refresh' })))), h('div', { id: 'iw-files', class: 'iw-files' }, h(WorkspaceFiles, null))), h('section', { class: 'iw-preview', 'aria-label': '文件预览' }, h('div', { id: 'iw-placeholder', class: 'iw-placeholder', hidden: !!filePreview }, '选择左侧文件查看内容'), h('section', { id: 'iw-editor', hidden: !filePreview }, h('div', { class: 'iw-editor-head' }, h('strong', { id: 'iw-name', 'data-i18n-ignore': '' }, filePreview?.file.name || ''), h('span', { id: 'iw-meta', class: 'log-note', 'data-i18n-ignore': '' }, filePreview ? options.formatBytes(filePreview.file.size) : '')), h('p', { id: 'iw-binary', class: 'iw-placeholder', hidden: filePreview?.mode !== 'binary' }, '二进制文件。可上传文件替换。'), h('div', { id: 'iw-code', class: 'iw-code', hidden: filePreview?.mode !== 'ace' }), h('textarea', { id: 'iw-text', rows: 14, spellcheck: false, 'aria-label': '文件内容',
-                hidden: filePreview?.mode !== 'text', readOnly: busy || reading }), h('div', { class: 'fl-source-actions iw-edit-actions' }, h('button', { id: 'iw-replace', type: 'button', disabled: busy, onClick: () => {
-                    if (!busy)
-                        fileInput.click();
-                } }, '上传并替换文件'), h('button', { id: 'iw-save', class: 'pri', type: 'button',
-                hidden: !ready && filePreview?.mode !== 'loading', disabled: !savingAllowed, onClick: () => save('save') }, '保存为新镜像版本'), h('input', { id: 'iw-upload', type: 'file', hidden: true, onChange: replace }))))), h('div', { class: 'iw-footer' }, h('button', { id: 'iw-fork', type: 'button', disabled: busy, hidden: !artifact, onClick: fork }, '创建可编辑副本')));
+                browse: (path) => { directoryInput.value = path; void browse(); }, choose: importPath }))), h('div', { id: 'iw-status-row', class: 'iw-status-row' }, h('p', { id: 'iw-status', role: 'status' }, feedback), h('button', { id: 'iw-cancel', type: 'button', hidden: !activeTask, disabled: cancelling, onClick: cancelTask }, cancelling ? '正在取消…' : '取消准备')), h(deckLabImageDocument.DocumentView, { files, member, preview: filePreview, visible: !!artifact, busy, reading,
+                formatBytes: options.formatBytes, refresh: load, select: selectFile, save: saveText,
+                chooseReplacement: () => fileInput.click(), replace }), h('div', { class: 'iw-footer' }, h('button', { id: 'iw-fork', type: 'button', disabled: busy, hidden: !artifact, onClick: fork }, '创建可编辑副本')));
         }
         function controls() {
             render(h(WorkspaceDialog, null), dialog);
@@ -133,9 +98,6 @@ const deckLabImageWorkspaces = (function (browser) {
             member = '';
             reading = false;
         }
-        function payload(action) {
-            return { action, id: artifact?.id, path: member, revision };
-        }
         async function browse() {
             if (busy || !dialog.open)
                 return;
@@ -162,7 +124,7 @@ const deckLabImageWorkspaces = (function (browser) {
             busy = true;
             controls();
             try {
-                const result = await client.request(endpoint, payload('list'));
+                const result = await client.request(endpoint, { action: 'list', id: artifact.id });
                 if (seq !== generation)
                     return;
                 revision = result.revision;
@@ -183,6 +145,8 @@ const deckLabImageWorkspaces = (function (browser) {
             }
         }
         async function selectFile(file) {
+            if (busy || !artifact)
+                return;
             const seq = generation, selected = ++readRevision;
             const current = () => seq === generation && selected === readRevision && dialog.open;
             member = file.name;
@@ -194,7 +158,7 @@ const deckLabImageWorkspaces = (function (browser) {
             if (!textual)
                 return;
             try {
-                const result = await client.request(endpoint, payload('read'));
+                const result = await client.request(endpoint, { action: 'read', id: artifact.id, path: file.name, revision });
                 if (!current())
                     return;
                 textInput.value = result.text;
@@ -253,39 +217,34 @@ const deckLabImageWorkspaces = (function (browser) {
             else
                 dialog.close();
         }
-        async function save(action, replacement) {
-            if (busy || !member || action === 'save' && (reading || !filePreview || !['ace', 'text'].includes(filePreview.mode)))
+        function saveText() {
+            if (busy || reading || !member || !filePreview || !['ace', 'text'].includes(filePreview.mode))
                 return;
-            const seq = generation;
+            void edit({ action: 'save', path: member, text: textInput.value });
+        }
+        async function edit(change) {
+            if (busy || !artifact || !revision)
+                return;
             busy = true;
             controls();
             try {
-                const data = payload(action);
-                if (action === 'save')
-                    data.text = textInput.value;
-                else
-                    data.replacement_id = replacement;
+                const data = { ...change, id: artifact.id, revision };
                 const signature = JSON.stringify(data);
                 if (pendingEdit?.signature !== signature)
                     pendingEdit = { signature, id: requestKey('image-edit-') };
-                data.request_id = pendingEdit.id;
-                const result = await client.request(endpoint, data);
-                if (seq === generation) {
-                    await use(result);
-                    pendingEdit = null;
-                }
+                const request = { ...data, request_id: pendingEdit.id };
+                const result = await deckLabWorkspaceRequests.editImage(client, endpoint, request);
+                await use(result, change.action === 'fork');
+                pendingEdit = null;
             }
             catch (error) {
-                if (finalError(error))
+                if (deckLabWorkspaceRequests.isDefinitiveFailure(error))
                     pendingEdit = null;
-                if (seq === generation)
-                    status(message(error));
+                status(message(error));
             }
             finally {
-                if (seq === generation) {
-                    busy = false;
-                    controls();
-                }
+                busy = false;
+                controls();
             }
         }
         async function importPath(path) {
@@ -305,12 +264,12 @@ const deckLabImageWorkspaces = (function (browser) {
             status('正在导入镜像…');
             try {
                 const request = { ...data, request_id: pendingImport.id };
-                const result = await deckLabImageSources.submit(client, endpoint, request);
+                const result = await deckLabWorkspaceRequests.importImage(client, endpoint, request);
                 await use(result, false, '正在导入镜像…');
                 pendingImport = null;
             }
             catch (error) {
-                if (deckLabImageSources.definitiveError(error))
+                if (deckLabWorkspaceRequests.isDefinitiveFailure(error))
                     pendingImport = null;
                 status(message(error));
             }
@@ -319,25 +278,10 @@ const deckLabImageWorkspaces = (function (browser) {
                 controls();
             }
         }
-        async function fork() {
-            if (busy || !artifact)
-                return;
-            busy = true;
-            controls();
-            try {
-                await use(await client.request(endpoint, { action: 'fork', id: artifact.id }), true);
-            }
-            catch (error) {
-                status(message(error));
-            }
-            finally {
-                busy = false;
-                controls();
-            }
-        }
+        function fork() { void edit({ action: 'fork' }); }
         async function replace() {
             const file = fileInput.files?.[0];
-            if (!file || busy)
+            if (!file || busy || !member || !revision)
                 return;
             busy = true;
             controls();
@@ -354,7 +298,7 @@ const deckLabImageWorkspaces = (function (browser) {
                 }
                 await client.request('/api/artifact-seal', { id: staged.id });
                 busy = false;
-                await save('replace', staged.id);
+                await edit({ action: 'replace', path: member, replacement_id: staged.id });
             }
             catch (error) {
                 status(message(error));
@@ -393,6 +337,7 @@ const deckLabImageWorkspaces = (function (browser) {
             archiveOnly = !!settings?.archiveOnly;
             ++generation;
             files = [];
+            revision = '';
             directory = null;
             resetPreview();
             location.open = !artifact;
@@ -434,7 +379,50 @@ var deckLabImageSources;
                 choose(result.directory); } }, '选择当前目录')), h('div', { class: 'iw-directory-list' }, directories.map(item => row(item, true)), archives.map(item => row(item, false)), files.map(item => h('div', { key: 'file:' + item.name, class: 'iw-directory-row iw-directory-file' }, h('span', { title: item.name, 'data-i18n-ignore': '' }, item.name), h('small', null, formatBytes(item.size)))), !directories.length && !archives.length && !files.length && h('p', { class: 'iw-placeholder' }, '此目录为空。')));
     }
     deckLabImageSources.DirectoryBrowser = DirectoryBrowser;
-    function definitiveError(error) {
+})(deckLabImageSources || (deckLabImageSources = {}));
+
+"use strict";
+var deckLabImageDocument;
+(function (deckLabImageDocument) {
+    function fileGroups(files) {
+        const groups = new Map();
+        const ordered = [];
+        for (const file of files) {
+            const parent = file.name.slice(0, Math.max(0, file.name.lastIndexOf('/')));
+            if (!parent) {
+                ordered.push(file);
+                continue;
+            }
+            let group = groups.get(parent);
+            if (!group) {
+                group = { name: parent, files: [] };
+                groups.set(parent, group);
+                ordered.push(group);
+            }
+            group.files.push(file);
+        }
+        return ordered;
+    }
+    function DocumentView({ files, member, preview, visible, busy, reading, formatBytes, refresh, select, save, chooseReplacement, replace }) {
+        const { h } = window.preact;
+        const ready = preview?.mode === 'ace' || preview?.mode === 'text';
+        const fileButton = (file) => h('button', { key: file.name, type: 'button', class: 'iw-file-row',
+            'data-i18n-ignore': '', title: file.name, disabled: busy, 'aria-pressed': String(file.name === member),
+            onClick: () => select(file) }, h('span', null, file.name.split('/').pop()), h('small', null, formatBytes(file.size)));
+        return h('div', { id: 'iw-workspace', class: 'iw-workspace', hidden: !visible }, h('section', { class: 'iw-file-panel', 'aria-label': '镜像文件' }, h('div', { class: 'iw-file-head' }, h('strong', null, '镜像文件'), h('button', { id: 'iw-refresh', type: 'button', disabled: busy, title: '刷新文件列表', 'aria-label': '刷新文件列表',
+            onClick: refresh }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-refresh' })))), h('div', { id: 'iw-files', class: 'iw-files' }, fileGroups(files).map(entry => 'files' in entry
+            ? h('details', { key: 'folder:' + entry.name, class: 'iw-folder', open: true }, h('summary', { 'data-i18n-ignore': '' }, entry.name + '/'), entry.files.map(fileButton))
+            : fileButton(entry)))), h('section', { class: 'iw-preview', 'aria-label': '文件预览' }, h('div', { id: 'iw-placeholder', class: 'iw-placeholder', hidden: !!preview }, '选择左侧文件查看内容'), h('section', { id: 'iw-editor', hidden: !preview }, h('div', { class: 'iw-editor-head' }, h('strong', { id: 'iw-name', 'data-i18n-ignore': '' }, preview?.file.name || ''), h('span', { id: 'iw-meta', class: 'log-note', 'data-i18n-ignore': '' }, preview ? formatBytes(preview.file.size) : '')), h('p', { id: 'iw-binary', class: 'iw-placeholder', hidden: preview?.mode !== 'binary' }, '二进制文件。可上传文件替换。'), h('div', { id: 'iw-code', class: 'iw-code', hidden: preview?.mode !== 'ace' }), h('textarea', { id: 'iw-text', rows: 14, spellcheck: false, 'aria-label': '文件内容',
+            hidden: preview?.mode !== 'text', readOnly: busy || reading }), h('div', { class: 'fl-source-actions iw-edit-actions' }, h('button', { id: 'iw-replace', type: 'button', disabled: busy, onClick: chooseReplacement }, '上传并替换文件'), h('button', { id: 'iw-save', class: 'pri', type: 'button', hidden: !ready && preview?.mode !== 'loading',
+            disabled: !ready || busy || reading, onClick: save }, '保存为新镜像版本'), h('input', { id: 'iw-upload', type: 'file', hidden: true, onChange: replace })))));
+    }
+    deckLabImageDocument.DocumentView = DocumentView;
+})(deckLabImageDocument || (deckLabImageDocument = {}));
+
+"use strict";
+var deckLabWorkspaceRequests;
+(function (deckLabWorkspaceRequests) {
+    function isDefinitiveFailure(error) {
         if (!(error instanceof Error))
             return false;
         if ('permanent' in error && error.permanent === true)
@@ -442,13 +430,13 @@ var deckLabImageSources;
         const status = 'status' in error ? error.status : undefined;
         return typeof status === 'number' && status >= 400 && status < 500 && status !== 408;
     }
-    deckLabImageSources.definitiveError = definitiveError;
-    async function submit(client, endpoint, request) {
+    deckLabWorkspaceRequests.isDefinitiveFailure = isDefinitiveFailure;
+    async function importImage(client, endpoint, request) {
         try {
             return await client.request(endpoint, request);
         }
         catch (error) {
-            if (definitiveError(error))
+            if (isDefinitiveFailure(error))
                 throw error;
             // The lookup validates the path against the saved request without queueing another import.
             const original = await client.request(endpoint, { ...request, action: 'import-status' }).catch(() => null);
@@ -457,5 +445,22 @@ var deckLabImageSources;
             throw error;
         }
     }
-    deckLabImageSources.submit = submit;
-})(deckLabImageSources || (deckLabImageSources = {}));
+    deckLabWorkspaceRequests.importImage = importImage;
+    async function editImage(client, endpoint, request) {
+        try {
+            const reply = await client.request(endpoint, request);
+            if (reply.task?.id && reply.task.request_id === request.request_id)
+                return reply;
+            throw new Error('镜像编辑回执不匹配。');
+        }
+        catch (error) {
+            if (isDefinitiveFailure(error))
+                throw error;
+            const original = await client.request(endpoint, { ...request, lookup_only: true }).catch(() => null);
+            if (original?.task?.id && original.task.request_id === request.request_id)
+                return original;
+            throw error;
+        }
+    }
+    deckLabWorkspaceRequests.editImage = editImage;
+})(deckLabWorkspaceRequests || (deckLabWorkspaceRequests = {}));

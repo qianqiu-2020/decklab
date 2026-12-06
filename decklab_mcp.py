@@ -47,9 +47,11 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'add_titanx_board', 'set_titanx_board_participation', 'configure_titanx_station',
                          'retry_titanx_registration', 'list_device_agent_chats', 'read_device_agent_chat',
                          'get_device_agent_frame', 'get_device_agent_runtime', 'retry_device_agent_runtime',
+                         'check_device_agent_model',
                          'send_device_agent_message', 'read_device_agent_turn', 'get_station_diagnostics', 'rename_device',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
-                         'import_controller_image', 'list_image_workspace', 'list_team_test_groups',
+                         'import_controller_image', 'list_image_workspace', 'read_image_workspace_text',
+                         'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
                          'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery'})
 FileChannel = Literal['serial', 'adb', 'ssh']
@@ -320,6 +322,9 @@ class Adapter:
         if retry:
             return client.request('/api/device-agent/runtime', payload={}, exact_payload=True)
         return client.request('/api/device-agent')
+
+    def check_device_agent_model(self, token=None):
+        return self.client(token).request('/api/device-agent/check', timeout=35, payload={}, exact_payload=True)
 
     def send_device_agent_message(self, chat_id, request_id, message, device='', connection_id='',
                                   share_serial=False, desktop='none', allow_visual_cases=False,
@@ -1230,6 +1235,31 @@ class Adapter:
     def image_workspace(self, artifact_id, token=None):
         return self.client(token).request('/api/image-workspace', payload={'action': 'list', 'id': artifact_id})
 
+    def image_workspace_text(self, artifact_id, path, revision, token=None):
+        if not revision:
+            raise ClientError('Supply the workspace revision from list_image_workspace')
+        return self.client(token).request('/api/image-workspace', payload={
+            'action': 'read', 'id': artifact_id, 'path': path, 'revision': revision})
+
+    def stage_image_workspace_file(self, name, size, token=None):
+        return self.client(token).request('/api/image-workspace', payload={
+            'action': 'stage', 'name': name, 'size': size})
+
+    def edit_image_workspace(self, artifact_id, revision, request_id, action, path='', text=None,
+                             replacement_id='', token=None):
+        if not revision:
+            raise ClientError('Supply the workspace revision from list_image_workspace')
+        fields = {'action': action, 'revision': revision}
+        if action == 'save' and path and isinstance(text, str) and not replacement_id:
+            fields.update(path=path, text=text)
+        elif action == 'replace' and path and replacement_id and text is None:
+            fields.update(path=path, replacement_id=replacement_id)
+        elif action != 'fork' or path or text is not None or replacement_id:
+            raise ClientError('Save requires a path and text, replace requires a path and sealed artifact, '
+                              'and fork takes no file arguments')
+        return self._submit_image_preparation('/api/image-workspace', artifact_id, request_id, 'image-workspace',
+                                              token, exact_lookup=True, **fields)
+
     def import_controller_image(self, path, request_id, token=None):
         request_id = validate_request_id(request_id)
         client = self.client(token)
@@ -1263,15 +1293,23 @@ class Adapter:
             raise ClientError('Receipt does not belong to the requested image operation')
         return result
 
-    def _submit_image_preparation(self, route, artifact_id, request_id, connection_kind, token, **fields):
+    def _submit_image_preparation(self, route, artifact_id, request_id, connection_kind, token, *,
+                                  exact_lookup=False, **fields):
         validate_request_id(request_id)
         client = self.client(token)
-        client.negotiate('image-prepare')
+        features = client.negotiate('image-prepare').get('features', {})
+        supports_lookup = features.get('image_workspace_edit_lookup') is True
+        if exact_lookup and not supports_lookup:
+            raise ClientError('The collector does not support exact image workspace edit lookup',
+                              code='unsupported-contract')
         attachment = connection_kind + ':' + artifact_id
+        payload = {'id': artifact_id, 'request_id': request_id, **fields}
+        # Workspace edits share the browser's exact submission fields.
+        options = {'exact_payload': True} if exact_lookup else {}
 
         with self.writing(client, identity=artifact_id):
             try:
-                result = client.request(route, payload={'id': artifact_id, 'request_id': request_id, **fields})
+                result = client.request(route, payload=payload, **options)
             except ClientError as error:
                 if error.status is not None and error.status < 500 and error.status != 408:
                     raise
@@ -1281,7 +1319,11 @@ class Adapter:
                 except ClientError:
                     pass
             try:
-                return self._checked_image_task(client.task_by_request(request_id), request_id, attachment)
+                if connection_kind == 'image-workspace' and supports_lookup:
+                    result = client.request(route, payload={**payload, 'lookup_only': True}, **options)
+                else:
+                    result = client.task_by_request(request_id)
+                return self._checked_image_task(result, request_id, attachment)
             except ClientError as error:
                 raise SubmissionUnconfirmed(request_id, error) from error
 
@@ -1671,6 +1713,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def retry_device_agent_runtime(ctx: Context) -> dict[str, Any]:
         """Request preparation again using the station's saved device assistant configuration, as in the Web panel."""
         return owner_call(ctx, adapter.device_agent_runtime, retry=True)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def check_device_agent_model(ctx: Context) -> dict[str, Any]:
+        """Owner only. Test image understanding and tool calling using the station's saved device assistant model and a built-in sample. The check calls the configured provider and uses no board data."""
+        return owner_call(ctx, adapter.check_device_agent_model)
 
     @server.tool(annotations=write, structured_output=True)
     def send_device_agent_message(chat_id: str, request_id: str, message: str, ctx: Context,
@@ -2304,6 +2351,24 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def list_image_workspace(artifact_id: str, ctx: Context) -> dict[str, Any]:
         """Owner only. List the files and current revision of an imported directory or prepared archive, using the same workspace as the Web."""
         return owner_call(ctx, adapter.image_workspace, artifact_id=artifact_id)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def read_image_workspace_text(artifact_id: str, path: str, revision: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. Read a UTF-8 file up to 1 MiB from the selected image revision. Use the relative path and revision returned by list_image_workspace."""
+        return owner_call(ctx, adapter.image_workspace_text, artifact_id=artifact_id, path=path, revision=revision)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def stage_image_workspace_file(name: str, size: int, ctx: Context) -> dict[str, Any]:
+        """Owner only. Reserve an upload for an image workspace member. Append file bytes with append_artifact, then seal_artifact and pass the resulting ID to edit_image_workspace."""
+        return owner_call(ctx, adapter.stage_image_workspace_file, name=name, size=size)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def edit_image_workspace(artifact_id: str, revision: str, request_id: str,
+                             action: Literal['save', 'replace', 'fork'], ctx: Context,
+                             path: str = '', text: str | None = None, replacement_id: str = '') -> dict[str, Any]:
+        """Owner only. Save UTF-8 text with path and text, replace a path with a sealed upload ID, or fork the workspace as-is. Edits to an imported directory update its working files and seal a new revision. Fork first to keep those files intact. To replace a large text file use a sealed upload. Use get_task with the original request ID and read the resulting image artifact."""
+        return owner_call(ctx, adapter.edit_image_workspace, artifact_id=artifact_id, revision=revision,
+                          request_id=request_id, action=action, path=path, text=text, replacement_id=replacement_id)
 
     @server.tool(annotations=staging, structured_output=True)
     def prepare_cached_image(artifact_id: str, request_id: str, ctx: Context) -> dict[str, Any]:

@@ -55,9 +55,18 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
    }
    return json({ok:true,text:'{"format":"gpt","partitions":[{"name":"rootfs","offset":"1M"}]}'});
   }
-  if(p.action==='save'){edits.push(p);assert.equal(JSON.parse(p.text).partitions[0].offset,'2M');assert.equal(p.revision,'fixture-revision');return json({task:{id:'edit-directory',state:'completed',result:{artifact:directory,preparation_task:prepared(directory)}}});}
+  if(p.action==='save'){
+   if(!p.lookup_only){
+    assert.equal(edits.length,0,'submit the edit once even when the reply is lost');
+    edits.push(p);assert.equal(JSON.parse(p.text).partitions[0].offset,'2M');assert.equal(p.revision,'fixture-revision');
+    res.statusCode=502;return json({error:'模拟网关丢失已提交的编辑回执'});
+   }
+   assert.deepEqual(p,{...edits[0],lookup_only:true});
+   return json({task:{id:'edit-directory',request_id:p.request_id,state:'completed',
+     result:{artifact:directory,preparation_task:prepared(directory)}}});
+  }
   if(p.action==='stage'){staged=Buffer.alloc(0);return json({artifact:{id:'replacement-file'}});}
-  if(p.action==='replace'){edits.push(p);assert.equal(p.replacement_id,'replacement-file');assert.equal(staged.toString(),'replacement payload');return json({task:{id:'replace-directory',state:'completed',result:{artifact:directory,preparation_task:prepared(directory)}}});}
+  if(p.action==='replace'){edits.push(p);assert.equal(p.replacement_id,'replacement-file');assert.equal(staged.toString(),'replacement payload');return json({task:{id:'replace-directory',request_id:p.request_id,state:'completed',result:{artifact:directory,preparation_task:prepared(directory)}}});}
   if(p.action==='import'){
    assert.match(p.request_id,/^image-import-/);
    if(p.path==='/data/simulated/cancel-test.tar.gz')return json({task:importTask()});

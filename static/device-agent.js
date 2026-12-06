@@ -970,17 +970,11 @@
             refreshLater();
         }
     }
-    function ModelSettings() {
-        const busy = modelAction !== null;
-        return h(Fragment, null, h('summary', null, '模型设置'), h('form', { id: 'device-agent-config-form', onSubmit: (event) => {
-                event.preventDefault();
-                void updateModel('config', { url: $('device-agent-url').value.trim(), key: $('device-agent-key').value.trim() });
-            } }, h('label', { htmlFor: 'device-agent-url' }, 'DeepSeek API 地址'), h('input', { id: 'device-agent-url', type: 'url', placeholder: 'https://api.deepseek.com', autoComplete: 'off',
-            required: true, disabled: modelAction === 'config' }), h('label', { htmlFor: 'device-agent-key' }, 'API Key'), h('input', { id: 'device-agent-key', type: 'password', autoComplete: 'new-password', maxLength: 4096, required: !configured,
-            disabled: modelAction === 'config', placeholder: configured ? '已保存，留空沿用' : '' }), h('p', { id: 'device-agent-runtime', className: 'log-note', role: 'status' }, modelStatus), h('div', { className: 'device-agent-controls' }, h('button', { id: 'device-agent-runtime-retry', type: 'button', disabled: busy,
-            hidden: !configured || available || runtimeState === 'preparing', onClick: () => updateModel('runtime') }, '重新准备环境'), h('button', { id: 'device-agent-check', type: 'button', disabled: busy || !available, onClick: () => updateModel('check') }, '检查图形模型'), h('button', { id: 'device-agent-save', type: 'submit', className: 'pri', disabled: busy }, '保存'))));
+    function paintModelSettings() {
+        render(h(deckLabAgentModel.Settings, { action: modelAction, available, configured, preparing: runtimeState === 'preparing',
+            status: modelStatus, save: (url, key) => updateModel('config', { url, key }),
+            check: () => updateModel('check'), retry: () => updateModel('runtime') }), settings);
     }
-    function paintModelSettings() { render(h(ModelSettings, null), settings); }
     function showRuntime(data, fill) {
         const firstAllowed = panelAccess !== 'allowed';
         panelAccess = 'allowed';
@@ -1107,3 +1101,25 @@
     log = $('device-agent-log');
     void loadSettings(true);
 })(window);
+
+"use strict";
+var deckLabAgentModel;
+(function (deckLabAgentModel) {
+    function Settings({ action, configured, available, preparing, status, save, check, retry }) {
+        const { h, Fragment } = window.preact;
+        const busy = action !== null;
+        function submit(event) {
+            event.preventDefault();
+            if (busy)
+                return;
+            const url = event.currentTarget.elements.namedItem('url');
+            const key = event.currentTarget.elements.namedItem('key');
+            save(url.value.trim(), key.value.trim());
+        }
+        return h(Fragment, null, h('summary', null, '模型设置'), h('form', { id: 'device-agent-config-form', onSubmit: submit }, h('label', { htmlFor: 'device-agent-url' }, 'DeepSeek API 地址'), h('input', { id: 'device-agent-url', name: 'url', type: 'url', placeholder: 'https://api.deepseek.com',
+            autoComplete: 'off', required: true, disabled: action === 'config' }), h('label', { htmlFor: 'device-agent-key' }, 'API Key'), h('input', { id: 'device-agent-key', name: 'key', type: 'password', autoComplete: 'new-password',
+            maxLength: 4096, required: !configured, disabled: action === 'config', placeholder: configured ? '已保存，留空沿用' : '' }), h('p', { id: 'device-agent-runtime', className: 'log-note', role: 'status' }, status), h('div', { className: 'device-agent-controls' }, h('button', { id: 'device-agent-runtime-retry', type: 'button', disabled: busy,
+            hidden: !configured || available || preparing, onClick: retry }, '重新准备环境'), h('button', { id: 'device-agent-check', type: 'button', disabled: busy || !available, onClick: check }, '检查图形模型'), h('button', { id: 'device-agent-save', type: 'submit', className: 'pri', disabled: busy }, '保存'))));
+    }
+    deckLabAgentModel.Settings = Settings;
+})(deckLabAgentModel || (deckLabAgentModel = {}));

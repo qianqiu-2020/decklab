@@ -71,6 +71,7 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
             'desktop': True, 'flashing': True, 'nor_workspace': True,
             'image_catalog': True, 'managed_artifacts': True, 'durable_controller_image_import': True,
             'durable_controller_image_download': True,
+            'image_workspace_edit_lookup': True,
         },
         'tasks': {
             # Keep kinds as the accepted /api/task-start values for old clients.

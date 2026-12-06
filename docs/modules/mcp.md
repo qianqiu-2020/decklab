@@ -308,6 +308,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `configure_titanx_station` / `retry_titanx_registration` | 按当前版本更新项目类型、调度选项和非密钥连接字段，或核对原登记。新凭据和初次接入从网页设置 |
 | `list_device_agent_chats` / `read_device_agent_chat` / `get_device_agent_frame` | 搜索设备助手会话，按网页相同的游标读取消息和工具回执，通过原回放编号读取截图 |
 | `get_device_agent_runtime` / `retry_device_agent_runtime` | 查看网页模型设置中的运行状态，或按已保存的配置重新准备运行环境。模型密钥在网页设置中填写 |
+| `check_device_agent_model` | 用内置样图检查已保存模型的读图和工具调用能力，与网页「检查图形模型」结果一致 |
 | `send_device_agent_message` / `read_device_agent_turn` | 在网页设备助手的同一会话中发消息，按原消息编号读取流式文字、工具步骤和最终回执 |
 | `get_fleet_station` / `enroll_fleet_station` | 查询工位注册与同步状态，使用一次性码登记到中心 |
 | `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对中心确认的版本 |
@@ -329,6 +330,11 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |
 | `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录，选择压缩包或已解压的镜像目录，以后台任务导入网页共用的镜像库 |
 | `list_image_workspace` | 读取已导入的目录或已准备的镜像中的文件、大小和当前目录版本 |
+| `read_image_workspace_text` | 按目录版本读取一个 UTF-8 文件，使用列表返回的相对路径 |
+| `edit_image_workspace` | 按目录版本保存文本、替换文件或创建副本。后台任务生成新的镜像编号 |
+| `stage_image_workspace_file` | 为替换文件创建上传条目，复用 `append_artifact` 和 `seal_artifact` 上传并封存 |
+
+编辑已导入的目录会更新该目录中的工作文件。需要保留这些文件时，先用 `fork` 创建副本。为每次修改保留一个 `request_id`。若提交响应丢失，工具会用同一镜像、目录版本、文件及编辑内容查询收下的任务。也可以从网页任务记录或 `get_task` 查看进度和回执。任务完成后，用结果中的新镜像编号生成刷机预览。
 
 用例库网页和 MCP 共用定义和任务记录。先用 `list_local_test_cases` 查看定义，再从 `list_devices` 取目标设备的 `connection_id`。运行自定义用例需要传 `case_revision`，并且只填写 `rounds` 或 `seconds` 之一。通过 `get_task(request_id=原编号)` 取原任务，跟踪进度、轮次和回执。Shell 用例在指定板卡上以 root 执行。
 

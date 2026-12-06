@@ -666,6 +666,14 @@ partition bytes in `progress.stream.write`. The write sample includes
 | POST `/api/task-start`, `kind=flash` | `key`, `serial`, `plan_id`, `binding_revision` and unique `request_id`; creates or retrieves the same durable task |
 | POST `/api/task-start`, `kind=nor-backup` | Human-only K3 NOR workspace: `target_id`, `target_generation`, `binding_revision` and unique `request_id`; no image or write scope. Loads pinned RAM materials, backs up the entire NOR, then waits for selection in the same `flash` task |
 
+Use `list` to obtain the current workspace revision and member paths.
+`read` accepts the artifact ID, revision, and relative member path and returns UTF-8 text.
+`save` takes text, `replace` takes the ID of a sealed replacement from `stage`, and
+`fork` takes the workspace ID and revision. Each edit returns an image preparation task.
+On collectors advertising `features.image_workspace_edit_lookup`, add `lookup_only: true`
+to the original edit payload to read its task. The collector checks the original workspace
+and input digest and returns HTTP 200 for a match. A lookup never starts an edit.
+
 Go 工位支持通过 `POST /api/flash-selection` 的 `action=boot-priority` 修改 K3 的优先启动介质。`id` 指向已完成的设备存储读取任务，`target_generation` 使用该任务结果所给的连接代号。`expected` 和 `value` 使用 `SSD`、`UFS`、`MMC` 或 `USB`，原值为空时 `expected` 使用 `-`。返回 202 及独立修改任务，相同 `request_id` 和内容返回原任务。通过 `GET /api/task` 查看回读和执行状态。
 
 For the URL flashing disk picker, `kind=nor-backup` accepts `read_system: true` and

@@ -171,7 +171,7 @@
   }
   const pending = new Map<string, ChatTurn>(), expanded = new Map<string, boolean>();
   let available = false, configured = false, settingsRead: object | null = null, preparing: number | undefined;
-  type ModelAction = 'config' | 'check' | 'runtime';
+  type ModelAction = deckLabAgentModel.Action;
   let modelAction: ModelAction | null = null, runtimeState = '', modelStatus = '';
   let modelGeneration = 0;
   let boardCommandSupport = false;
@@ -1097,29 +1097,11 @@
     }
   }
 
-  function ModelSettings() {
-    const busy = modelAction !== null;
-    return h(Fragment, null,
-      h('summary', null, '模型设置'),
-      h('form', {id:'device-agent-config-form', onSubmit:(event: import('preact').TargetedEvent<HTMLFormElement>) => {
-        event.preventDefault();
-        void updateModel('config', {url:$('device-agent-url').value.trim(), key:$('device-agent-key').value.trim()});
-      }},
-      h('label', {htmlFor:'device-agent-url'}, 'DeepSeek API 地址'),
-      h('input', {id:'device-agent-url', type:'url', placeholder:'https://api.deepseek.com', autoComplete:'off',
-        required:true, disabled:modelAction === 'config'}),
-      h('label', {htmlFor:'device-agent-key'}, 'API Key'),
-      h('input', {id:'device-agent-key', type:'password', autoComplete:'new-password', maxLength:4096, required:!configured,
-        disabled:modelAction === 'config', placeholder:configured ? '已保存，留空沿用' : ''}),
-      h('p', {id:'device-agent-runtime', className:'log-note', role:'status'}, modelStatus),
-      h('div', {className:'device-agent-controls'},
-        h('button', {id:'device-agent-runtime-retry', type:'button', disabled:busy,
-          hidden:!configured || available || runtimeState === 'preparing', onClick:() => updateModel('runtime')}, '重新准备环境'),
-        h('button', {id:'device-agent-check', type:'button', disabled:busy || !available, onClick:() => updateModel('check')}, '检查图形模型'),
-        h('button', {id:'device-agent-save', type:'submit', className:'pri', disabled:busy}, '保存'))));
+  function paintModelSettings() {
+    render(h(deckLabAgentModel.Settings, {action:modelAction, available, configured, preparing:runtimeState === 'preparing',
+      status:modelStatus, save:(url: string, key: string) => updateModel('config', {url, key}),
+      check:() => updateModel('check'), retry:() => updateModel('runtime')}), settings);
   }
-
-  function paintModelSettings() { render(h(ModelSettings, null), settings); }
 
   function showRuntime(data: RuntimeSettings, fill: boolean) {
     const firstAllowed = panelAccess !== 'allowed';
