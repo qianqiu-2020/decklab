@@ -91,6 +91,10 @@ class ToolRegistry:
             if parameter is None:
                 continue
             kind = parameter.annotation
+            variants = get_args(kind)
+            if (value is not None and get_origin(kind) in (UnionType, Union)
+                    and len(variants) == 2 and type(None) in variants):
+                kind = next(variant for variant in variants if variant is not type(None))
             if is_dataclass(kind):
                 value = kind(**{field.name: value[field.name] for field in fields(kind) if field.name in value})
             elif type(value) is float and value.is_integer() and (kind is int or int in get_args(kind)):

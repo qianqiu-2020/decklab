@@ -1690,6 +1690,32 @@ test('event cursors resume without replay and untrusted event text remains text'
   assert.match(h.take('/api/flash-events').url, /after=2/);
 });
 
+test('slow event pages keep their cursor when task polling reaches the terminal state', async () => {
+  const h = harness();
+  const current = {id:'slow-events', kind:'flash', state:'running', progress:{phase:'writing'}, flash:{}};
+  h.api.open(board, current);
+  h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+  const first = h.take('/api/flash-events?id=slow-events&after=0');
+  for (const state of ['running', 'completed']) {
+    const poll = [...h.timers.values()][0];
+    h.timers.clear(); poll();
+    h.take('/api/task?id=slow-events').resolve({task:{...current, state}}); await drain();
+    assert.equal(h.requests.some(request => request.url.startsWith('/api/flash-events')), false);
+  }
+  first.resolve({events:[{cursor:1, event:'executor-start', invocation:'slow-executor'}], next_after:1, has_more:true});
+  await drain();
+  h.take('/api/flash-events?id=slow-events&after=1').resolve({
+    events:[{cursor:2, event:'executor-end', invocation:'slow-executor'}], next_after:2,
+  }); await drain();
+  h.take('/api/flash-events?id=slow-events&after=2').resolve({
+    events:[{cursor:3, event:'executor-error', invocation:'final-check'}], next_after:3,
+  }); await drain();
+  const shown = h.get('fl-events').textContent;
+  assert.match(shown, /executor-start[\s\S]*executor-end[\s\S]*final-check/);
+  assert.equal((shown.match(/executor-start/g) || []).length, 1);
+  assert.equal(h.requests.some(request => request.url.startsWith('/api/flash-events')), false);
+});
+
 test('URL flash retains independent archive and partition progress through interleaved events', async () => {
   const h = harness();
   const current = {id:'active-stream',kind:'flash',state:'running',

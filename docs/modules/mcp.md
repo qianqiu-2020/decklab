@@ -263,7 +263,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `boot_ram` | 使用已上传或下载的原始系统镜像启动 RAM 系统 |
 | `preview_flash_selection` / `confirm_flash_selection` | 在已有任务中预览并确认替换分区 |
 | `set_boot_priority` | 在已有存储读取任务中修改 EEPROM 第二级启动介质优先级，并回读验证 |
-| `get_flash_events` | 按游标读取刷机进度和结果 |
+| `get_flash_events` | 按任务编号和游标读取刷机事件。USB 拔出后仍可查原记录，可选填原目标过滤 |
 | `list_images` / `list_downloaded_images` / `download_image` | 浏览镜像商店、查询当前授权可见的镜像、按 URL 后台下载。用 `history=true` 查看近期下载和准备任务 |
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
 | `get_artifact` / `delete_artifact` | 查询上传位置或备份下载地址，删除无活动引用的文件 |

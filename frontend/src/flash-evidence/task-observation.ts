@@ -73,7 +73,8 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
   }
 
   function createTaskObservation(options: Options) {
-    let cursor = 0, traceRevision = 0, pollRevision = 0;
+    let cursor = 0, pollRevision = 0;
+    let eventRead: {board: Board; sequence: number; taskId: string; refresh: boolean} | null = null;
     let pollTimer: number | undefined;
     let pendingCancel: {board: Board | null; sequence: number; id: string} | null = null;
 
@@ -84,7 +85,7 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
 
     function resetTrace() {
       cursor = 0;
-      ++traceRevision;
+      eventRead = null;
       options.trace.reset();
     }
 
@@ -94,8 +95,15 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
     }
 
     async function loadEvents(board: Board, sequence: number, task: Task) {
-      const revision = ++traceRevision, stream = task.flash?.operation === 'stream';
-      const current = () => revision === traceRevision && matches(board, sequence, task.id);
+      if (eventRead?.board === board && eventRead.sequence === sequence && eventRead.taskId === task.id) {
+        // A newer snapshot may be terminal. Fetch its remaining events after the current pages finish.
+        eventRead.refresh = true;
+        return;
+      }
+      const reading = {board, sequence, taskId:task.id, refresh:false};
+      eventRead = reading;
+      const stream = task.flash?.operation === 'stream';
+      const current = () => eventRead === reading && matches(board, sequence, task.id);
       try {
         let page: EventPage;
         do {
@@ -115,6 +123,12 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
         options.paint();
       } catch (error) {
         if (current()) options.trace.error(errorText(error));
+      } finally {
+        if (eventRead === reading) {
+          const latest = current() ? options.view().task : null;
+          eventRead = null;
+          if (reading.refresh && latest) void loadEvents(board, sequence, latest);
+        }
       }
     }
 

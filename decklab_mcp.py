@@ -1133,7 +1133,10 @@ class Adapter:
 
     def flash_events(self, target, task_id, after=0, token=None):
         bounded(after, 0, 2 ** 63 - 1, 'after')
-        return self.flash_api(target, '/api/flash-events', dict(id=task_id, after=after), token=token)
+        query = {'id': task_id, 'after': after}
+        if target is None:
+            return self.client(token).request('/api/flash-events', query=query)
+        return self.flash_api(target, '/api/flash-events', query, token=token)
 
     def confirm_flash_recovery(self, target, task_id, attempt_id, confirm_stopped, reason, token=None):
         reason = self._recovery_reason(confirm_stopped, reason)
@@ -2162,8 +2165,8 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                     expected=expected, value=value, request_id=request_id, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def get_flash_events(target: FlashTarget, task_id: str, ctx: Context, after: int = 0) -> dict[str, Any]:
-        """Read owned flash-task events and details. Continue with next_after; inspect truncated_before for a gap. Uses the task's target, not a new USB attachment."""
+    def get_flash_events(task_id: str, ctx: Context, after: int = 0, target: FlashTarget | None = None) -> dict[str, Any]:
+        """Read an authorized flash task's events by ID, including after its USB device is unplugged. Continue with next_after and check truncated_before for a gap. An optional target filters by the recorded task attachment."""
         return call(ctx, adapter.flash_events, target=target, task_id=task_id, after=after)
 
     @server.tool(annotations=write, structured_output=True)

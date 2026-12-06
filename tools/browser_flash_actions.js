@@ -22,7 +22,7 @@ function fixture() {
   function serve(req,res,url,json) {
     const r=url.pathname;
     if (req.method==='GET') {
-      if (['/api/tasks','/api/task','/api/flash-discover'].includes(r)) reads.push(req.url);
+      if (['/api/tasks','/api/task','/api/flash-discover','/api/flash-events'].includes(r)) reads.push(req.url);
       if (r==='/api/flash-discover') json({targets,available:true});
       else if (r==='/api/image-library') json({artifacts:images,tasks:[]});
       else if (r==='/api/tasks') {
@@ -30,7 +30,13 @@ function fixture() {
         json({tasks:[...tasks.values()].filter(task=>(!target || task.flash.target_id===target)
           && (!gen || task.flash.target_generation===gen))});
       }
-      else if (r==='/api/flash-events') json({events:[],next_after:0});
+      else if (r==='/api/flash-events') {
+        const gate = waiting.get(r);
+        if (gate) {
+          waiting.delete(r);
+          gate.release = page => json(page);
+        } else json({events:[],next_after:Number(url.searchParams.get('after') || 0)});
+      }
       else if (r==='/api/task') {
         const task=tasks.get(url.searchParams.get('id')) || [...tasks.values()].find(t=>t.request_id===url.searchParams.get('request_id'));
         if(task) json({task}); else {res.statusCode=404;json({error:'No such fixture task'});}
@@ -236,6 +242,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await evaluate(`document.querySelector('#fl-partitions input').click();const part=document.querySelector('#fl-partitions select');part.value=${JSON.stringify(imageId)};part.dispatchEvent(new Event('change',{bubbles:true}));`);
   await click('fl-plan');
   await stage('normal','review');
+  const slowEvidence = mock.hold('/api/flash-events');
   await evaluate(el('fl-start')+'.click();'+el('fl-start')+'.click()');
   await stage('normal','run');
   const normal=hits('/api/task-start')[1];
@@ -243,6 +250,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.equal(normal.kind,'flash');assert.equal(normal.target_id,'usb-3');assert.equal(normal.binding_revision,17);
   assert.match(normal.request_id,/^[a-f0-9]{32}$/);
   assert.ok(normal.plan_id);
+  await until(() => !!slowEvidence.release, 'first protocol page remains in flight');
   await capture('06-normal-confirmed');
   const normalTask=[...mock.tasks.values()].find(t=>t.flash.request_id===normal.request_id);
   Object.assign(normalTask.progress,{phase:'verifying-nor'});
@@ -262,6 +270,11 @@ async function run({evaluate,rpc,out,mock,posts}) {
     'finished receipt hides skip-verification');
   assert.equal(hits('/api/task-start').length,2);
   assert.match(await evaluate(el('fl-results')+'.textContent'),/用户跳过，校验未完成/);
+  const eventReads = () => mock.reads.filter(url => url.startsWith('/api/flash-events?id='+normalTask.id+'&'));
+  assert.equal(eventReads().length, 1, 'status updates do not restart the same pending event read');
+  slowEvidence.release({events:[{cursor:1,event:'executor-start',invocation:'slow-flash-event'}],next_after:1});
+  await wait(el('fl-events')+'.textContent.includes("slow-flash-event")','delayed protocol page stays visible after task completion');
+  await until(() => eventReads().some(url => url.includes('&after=1&')), 'final event read resumes at the new cursor');
   await capture('07-readback-skipped');
   await click('fl-close');
   mock.tasks.clear();

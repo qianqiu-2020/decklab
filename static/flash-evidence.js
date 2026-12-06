@@ -5411,7 +5411,8 @@ const deckLabFlashTaskObservation = (function (browser) {
         return adopted;
     }
     function createTaskObservation(options) {
-        let cursor = 0, traceRevision = 0, pollRevision = 0;
+        let cursor = 0, pollRevision = 0;
+        let eventRead = null;
         let pollTimer;
         let pendingCancel = null;
         function stopPolling() {
@@ -5420,7 +5421,7 @@ const deckLabFlashTaskObservation = (function (browser) {
         }
         function resetTrace() {
             cursor = 0;
-            ++traceRevision;
+            eventRead = null;
             options.trace.reset();
         }
         function matches(board, sequence, id, preview = false) {
@@ -5428,8 +5429,15 @@ const deckLabFlashTaskObservation = (function (browser) {
             return options.current(board, sequence) && (preview ? view.preview : view.task)?.id === id;
         }
         async function loadEvents(board, sequence, task) {
-            const revision = ++traceRevision, stream = task.flash?.operation === 'stream';
-            const current = () => revision === traceRevision && matches(board, sequence, task.id);
+            if (eventRead?.board === board && eventRead.sequence === sequence && eventRead.taskId === task.id) {
+                // A newer snapshot may be terminal. Fetch its remaining events after the current pages finish.
+                eventRead.refresh = true;
+                return;
+            }
+            const reading = { board, sequence, taskId: task.id, refresh: false };
+            eventRead = reading;
+            const stream = task.flash?.operation === 'stream';
+            const current = () => eventRead === reading && matches(board, sequence, task.id);
             try {
                 let page;
                 do {
@@ -5455,6 +5463,14 @@ const deckLabFlashTaskObservation = (function (browser) {
             catch (error) {
                 if (current())
                     options.trace.error(errorText(error));
+            }
+            finally {
+                if (eventRead === reading) {
+                    const latest = current() ? options.view().task : null;
+                    eventRead = null;
+                    if (reading.refresh && latest)
+                        void loadEvents(board, sequence, latest);
+                }
             }
         }
         async function restoreCachedCapabilities(task, board, sequence) {

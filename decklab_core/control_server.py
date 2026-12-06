@@ -1645,7 +1645,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         return self._json(403, {'error': '此令牌只能比较同一授权设备的启动日志'})
                 else:
                     if (not any(name == 'key' and value for name, value in query)
-                            and not (route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download',
+                            and not (route in ('/api/tasks', '/api/task', '/api/flash-events', '/api/artifact', '/api/artifact-download',
                                               '/api/image-catalog', '/api/image-library')
                                      or grant['scope'] == 'device' and any(name == 'target_id' and value for name, value in query))):
                         return self._json(403, {'error': '此令牌需要指定设备 key'})

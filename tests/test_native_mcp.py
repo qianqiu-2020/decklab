@@ -333,9 +333,11 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.send.assert_not_called()
 
     def test_flash_history_tool_filters_the_same_records_as_web(self):
+        from decklab_core.flash_store import FlashStore
         from test_flash_discovery_integration import automatic_flashing
 
-        with self.https_owner_gateway(automatic_flashing([('FIXTURE-BOARD', 'board-a')])) as (fixture, _, rpc, _):
+        known = [('FIXTURE-BOARD', 'board-a'), ('FIXTURE-OTHER', 'board-b')]
+        with self.https_owner_gateway(automatic_flashing(known)) as (fixture, _, rpc, _):
             store = fixture.manager.tasks.store
             target, generation = 'a' * 24, 'b' * 24
             offline = store.create('flash', 'web', '', [{'serial': '', 'connection_id': 'original-usb'}])
@@ -360,8 +362,36 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual([task['id'] for task in web['tasks']], [ram])
             self.assertEqual([task['id'] for task in records(target_id=target)['tasks']], [offline])
             self.assertEqual(records(target_id='c' * 24)['tasks'], [])
-            scoped, _ = fixture.grants.issue('device', serial='FIXTURE-BOARD')
+            scoped, grant = fixture.grants.issue('device', serial='FIXTURE-BOARD')
             self.assertEqual(records(scoped, target_id=target)['tasks'], [])
+
+            flash = FlashStore(fixture.store)
+            flash.initialize_details(offline, {'operation': 'flash'})
+            for index in range(101):
+                flash.append_event(offline, {'event': 'command', 'command': f'fixture {index}'})
+
+            def events(task_id, token=fixture.token, **extra):
+                return rpc(token, 'tools/call', {'name': 'get_flash_events',
+                    'arguments': {'task_id': task_id, **extra}})['result']
+
+            status, web_page = api_request(fixture.url, '/api/flash-events', fixture.token, query={'id': offline})
+            self.assertEqual(status, 200, web_page)
+            self.assertEqual(events(offline)['structuredContent'], web_page)
+            self.assertEqual(events(offline, target={'target_id': target, 'target_generation': generation})
+                             ['structuredContent'], web_page)
+            self.assertTrue(web_page['has_more'])
+            last = events(offline, after=web_page['next_after'])['structuredContent']
+            self.assertEqual([row['cursor'] for row in last['events']], [101])
+            self.assertFalse(last['has_more'])
+            self.assertTrue(events(offline, scoped)['isError'])
+
+            own, wrong = (store.create('flash', grant['actor'], '', [{'serial': serial, 'connection_id': 'previous'}])
+                          for serial in ('FIXTURE-BOARD', 'FIXTURE-OTHER'))
+            for task_id in (own, wrong):
+                flash.initialize_details(task_id, {'operation': 'flash'})
+                flash.append_event(task_id, {'event': 'command', 'command': 'scoped command'})
+            self.assertEqual(events(own, scoped)['structuredContent']['events'][0]['command'], 'scoped command')
+            self.assertTrue(events(wrong, scoped)['isError'])
 
     @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
                          'the production registry fixture needs Linux pidfd support')
@@ -2855,6 +2885,7 @@ class InstalledGatewayTests(unittest.TestCase):
             executor.assert_called_once()
             events = success('get_flash_events', target=scope, task_id=task['id'])['events']
             self.assertTrue(any(event.get('reply') == 'fixture reply' for event in events), events)
+            self.assertEqual(success('get_flash_events', task_id=task['id'])['events'], events)
             success('delete_fastboot_sequence', preset_id=updated['id'], revision=updated['revision'])
             _, web = api_request(fixture.url, '/api/flash-target', fixture.token, payload={'action': 'sequence-list'})
             self.assertEqual(web['presets'], [])
