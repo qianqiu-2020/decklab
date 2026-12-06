@@ -1,6 +1,6 @@
 /* Workbench launchers share the existing page toolbar and native share popover. */
 const {h, Fragment, render} = window.preact;
-const byId = (id: string) => document.getElementById(id);
+const {byId} = window.DeckLabUI;
 
 interface Actions {
   openImages(): void;
@@ -36,29 +36,11 @@ function Language({locale}: {locale: DeckLabLocale}) {
     h('option', {value:'zh-CN'}, '中文'), h('option', {value:'en'}, 'English'));
 }
 
-function slot(id: string, findLegacy: () => (HTMLElement | null)[]) {
-  const current = byId(id);
-  if (current) return current;
-  const legacy = findLegacy(), anchor = legacy[0];
-  const parent = anchor?.parentNode;
-  if (!parent) return null;
-  const node = document.createElement('span');
-  node.id = id;
-  node.style.display = 'contents';
-  parent.insertBefore(node, anchor);
-  for (const child of legacy) child?.remove();
-  return node;
-}
-
 export function mountWorkbenchToolbar(actions: Actions) {
-  // Older installed pages still ship the original buttons. Leave the share
-  // popover host in place because its permission-scoped actions own that DOM.
-  const launchers = slot('workbench-actions', () => [byId('b-image-store'),
-    document.querySelector<HTMLElement>('[popovertarget="platform-menu"]'), byId('b-shortcuts'), byId('b-settings')]);
-  const language = slot('workbench-language', () => [byId('language-select')]);
+  const launchers = byId('workbench-actions'), language = byId('workbench-language');
   let settingsOpening = false;
   const paintActions = () => {
-    if (launchers) render(h(Launchers, {actions, settingsOpening, settings:openSettings}), launchers);
+    render(h(Launchers, {actions, settingsOpening, settings:openSettings}), launchers);
   };
   async function openSettings() {
     if (settingsOpening) return;
@@ -71,7 +53,7 @@ export function mountWorkbenchToolbar(actions: Actions) {
     }
   }
   const paintLanguage = () => {
-    if (language && window.DeckLabI18n) render(h(Language, {locale:window.DeckLabI18n.locale}), language);
+    if (window.DeckLabI18n) render(h(Language, {locale:window.DeckLabI18n.locale}), language);
   };
   window.addEventListener('decklab-language-change', paintLanguage);
   paintActions();

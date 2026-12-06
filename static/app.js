@@ -892,12 +892,12 @@
     const current = document.getElementById(id);
     if (current) return current;
     const old = legacyIds.map((name) => document.getElementById(name));
-    const slot2 = document.createElement("span");
-    slot2.id = id;
-    slot2.style.display = "contents";
-    old[0].parentNode?.insertBefore(slot2, old[0]);
+    const slot = document.createElement("span");
+    slot.id = id;
+    slot.style.display = "contents";
+    old[0].parentNode?.insertBefore(slot, old[0]);
     old.forEach((button) => button.remove());
-    return slot2;
+    return slot;
   }
   function createPageSharing(access, accessLoaded, selected, openAgent) {
     const { h: h37, render: render26, Fragment: Fragment35 } = window.preact;
@@ -1960,12 +1960,12 @@
       const host = $7("device-agent-entry");
       if (host) return host;
       const button = $7("b-device-agent");
-      const slot2 = document.createElement("span");
-      slot2.id = "device-agent-entry";
-      slot2.style.display = "contents";
-      button.before(slot2);
+      const slot = document.createElement("span");
+      slot.id = "device-agent-entry";
+      slot.style.display = "contents";
+      button.before(slot);
       button.remove();
-      return slot2;
+      return slot;
     }
     function chatVisible() {
       return panelOpen && panelAccess === "allowed" && panelMode === "conversation";
@@ -5983,7 +5983,7 @@
   function draw(host, selection, actions3, showDetails, routeLabel) {
     render5(selection ? h8(ControlForm, { selection, actions: actions3, showDetails, routeLabel }) : null, host);
   }
-  function launchers(power, slot2, capability, loaded, open, bind2) {
+  function launchers(power, slot, capability, loaded, open, bind2) {
     const canBind = !!(capability?.scope && capability.owner);
     const showPower = loaded && (!!capability?.actions.length || canBind);
     render5(h8("button", {
@@ -5999,7 +5999,7 @@
       type: "button",
       hidden: !canBind || !!capability?.wiring && !capability.handoff,
       onClick: bind2
-    }, glyph("device-usb"), "绑定控制槽位"), slot2);
+    }, glyph("device-usb"), "绑定控制槽位"), slot);
   }
 
   // src/browser-modules/board-control/index.ts
@@ -6204,8 +6204,8 @@
     const matches2 = inventory2.bindings.filter((binding) => binding.serial === draft.serial && !binding.suspended_on);
     return matches2.length === 1 ? matches2[0] : null;
   }
-  function localSlotAvailable(inventory2, draft, slot2) {
-    return !inventory2.serial_bindings?.some((binding) => binding.controller_key === draft.controller && binding.slot === slot2 && binding.serial !== draft.serial);
+  function localSlotAvailable(inventory2, draft, slot) {
+    return !inventory2.serial_bindings?.some((binding) => binding.controller_key === draft.controller && binding.slot === slot && binding.serial !== draft.serial);
   }
   function canUseLocalSlot(inventory2, draft) {
     const controller = inventory2.serial_controllers?.find((item) => item.key === draft.controller);
@@ -6426,11 +6426,11 @@
               },
               h9("option", { value: "" }, "请选择槽位"),
               !controller && draft.slot !== null ? h9("option", { value: String(draft.slot) }, "槽位 " + draft.slot) : null,
-              (controller?.slots || []).map((slot2) => h9("option", {
-                key: slot2,
-                value: String(slot2),
-                disabled: !localSlotAvailable(inventory2, draft, slot2)
-              }, "槽位 " + slot2))
+              (controller?.slots || []).map((slot) => h9("option", {
+                key: slot,
+                value: String(slot),
+                disabled: !localSlotAvailable(inventory2, draft, slot)
+              }, "槽位 " + slot))
             )
           )
         ),
@@ -13468,14 +13468,6 @@
       )))
     );
   }
-  function flashLaunchHost(discover) {
-    const id = discover ? "directory-flash-actions" : "board-flash-actions";
-    const existing = $2(id);
-    if (existing) return existing;
-    const menuId = discover ? "home-flash-menu" : "flash-menu";
-    $2(menuId).parentElement?.querySelector('[popovertarget="' + menuId + '"]')?.remove();
-    return controlHost(id, menuId);
-  }
   function DevicePaneButton({ collapsed, toggle }) {
     const label2 = collapsed ? "展开设备列表" : "收起设备列表";
     return h21(
@@ -13515,17 +13507,6 @@
         "DeckLab"
       ) : icon3("close")
     );
-  }
-  function controlHost(id, legacyId) {
-    const host = $2(id);
-    if (host) return host;
-    const legacy = $2(legacyId);
-    const slot2 = document.createElement("span");
-    slot2.id = id;
-    slot2.style.display = "contents";
-    legacy.parentNode?.insertBefore(slot2, legacy);
-    legacy.remove();
-    return slot2;
   }
   function SearchControls({ draft, status: status2, search, searchBoots, setDraft, clearSearch }) {
     function handleKey(event) {
@@ -13729,31 +13710,17 @@
       )
     );
   }
-  function displayHost() {
-    const host = $2("terminal-view-tools");
-    if (host) return host;
-    const legacy = $2("terminal-tools-trigger");
-    const slot2 = document.createElement("span");
-    slot2.id = "terminal-view-tools";
-    slot2.style.display = "contents";
-    legacy.parentNode?.insertBefore(slot2, legacy);
-    legacy.remove();
-    $2("terminal-view-menu").remove();
-    $2("b-expand").remove();
-    return slot2;
-  }
   function create11(options2) {
-    const workspace2 = $2("workspace"), detail2 = $2("detail"), tools = displayHost();
-    const paneHost = controlHost("device-pane-toggle", "b-device-pane");
-    for (const discover of [true, false]) {
-      render15(h21(FlashLaunchers, { discover, open: options2.openFlash }), flashLaunchHost(discover));
-    }
+    const workspace2 = $2("workspace"), detail2 = $2("detail"), tools = $2("terminal-view-tools");
+    const paneHost = $2("device-pane-toggle");
+    render15(h21(FlashLaunchers, { discover: true, open: options2.openFlash }), $2("directory-flash-actions"));
+    render15(h21(FlashLaunchers, { discover: false, open: options2.openFlash }), $2("board-flash-actions"));
     render15(h21("button", {
       id: "b-file-transfer",
       type: "button",
       title: "上传、下载或在开发板之间复制文件",
       onClick: options2.openTransfer
-    }, icon3("transfer"), "文件传输"), controlHost("terminal-transfer-action", "b-file-transfer"));
+    }, icon3("transfer"), "文件传输"), $2("terminal-transfer-action"));
     const storageKey2 = "decklab-pane-collapsed";
     const layout = {
       detailOpen: !detail2.hidden,
@@ -13819,11 +13786,11 @@
     function bindDirectoryNavigation(returnToDirectory) {
       render15(
         h21(ReturnToDirectory, { brand: true, activate: returnToDirectory }),
-        controlHost("device-directory-home", "b-home")
+        $2("device-directory-home")
       );
       render15(
         h21(ReturnToDirectory, { brand: false, activate: returnToDirectory }),
-        controlHost("device-directory-close", "b-close")
+        $2("device-directory-close")
       );
     }
     return {
@@ -16355,13 +16322,13 @@
       const ports = [];
       for (let port = 1; port <= (branches[0]?.hub_ports ?? 0); port++) {
         const paths = branches.map((item) => item.path + "." + port);
-        const slot2 = slots.get(paths[0]);
-        if (slot2) {
-          const node = nodes.get(slot2.device_path);
+        const slot = slots.get(paths[0]);
+        if (slot) {
+          const node = nodes.get(slot.device_path);
           const hasRecord = paths.some((path) => recordedByPath.has(path));
           if (node && (!onlyManaged || hasRecord || managed(node))) {
             ports.push(nodeLine("li", node, { port, recordedPaths: paths }));
-          } else if (!slot2.device_path && (!onlyManaged || hasRecord)) {
+          } else if (!slot.device_path && (!onlyManaged || hasRecord)) {
             ports.push(emptyPort(port, "", paths));
           }
           continue;
@@ -16429,7 +16396,7 @@
         const meta = [];
         if (group.downstream_ports) meta.push(group.downstream_ports + " " + translate10("个下游端口"));
         if (group.slots && !onlyManaged) {
-          meta.push(group.slots.filter((slot2) => !slot2.device_path).length + " " + translate10("个空闲端口"));
+          meta.push(group.slots.filter((slot) => !slot.device_path).length + " " + translate10("个空闲端口"));
         }
         const uplinks = /* @__PURE__ */ new Map();
         for (const node of branches) {
@@ -16450,7 +16417,7 @@
           ) : null,
           group.slots && group.connector ? h37("code", raw, paths) : null
         );
-        const body = group.slots ? physicalPorts(branches, new Map(group.slots.map((slot2) => [slot2.paths[0], slot2])), byPath) : direct ? nodeLine("li", branches[0], { hidePath: true }) : visibleBranches.map((node) => branch(node));
+        const body = group.slots ? physicalPorts(branches, new Map(group.slots.map((slot) => [slot.paths[0], slot])), byPath) : direct ? nodeLine("li", branches[0], { hidePath: true }) : visibleBranches.map((node) => branch(node));
         return [h37(
           "li",
           { key: branches[0].path, class: "usb-topology-card", "data-tone": groupTones.get(branches[0].path) },
@@ -16499,9 +16466,9 @@
           const root = roots.get(path);
           return root?.hub_ports && (root.speed_mbps ?? 0) >= 5e3;
         })) group.paths.forEach((path) => activeHubCompanions.add(path));
-        for (const slot2 of group.slots || []) {
-          const rate = portRate(slot2.paths);
-          if (rate > 0) slot2.paths.forEach((path) => pairedPortRates.set(path, rate));
+        for (const slot of group.slots || []) {
+          const rate = portRate(slot.paths);
+          if (rate > 0) slot.paths.forEach((path) => pairedPortRates.set(path, rate));
         }
       }
       const serials = /* @__PURE__ */ new Set(), liveAdb = /* @__PURE__ */ new Set();
@@ -17421,12 +17388,12 @@
     const existing = window.DeckLabUI.byId(id);
     if (existing) return existing;
     const legacy = legacyNodes();
-    const slot2 = window.document.createElement("span");
-    slot2.id = id;
-    slot2.style.display = "contents";
-    legacy[0].before(slot2);
+    const slot = window.document.createElement("span");
+    slot.id = id;
+    slot.style.display = "contents";
+    legacy[0].before(slot);
     legacy.forEach((control) => control.remove());
-    return slot2;
+    return slot;
   }
   function KeyboardControl({ active: active2, readonly, change }) {
     return h28(
@@ -19141,12 +19108,12 @@
     function attachLegacyComposer() {
       const controls = ["d-in", "b-send", "b-cr", "b-ctrlc"].map((id) => $7(id));
       if (!controls[0]?.parentNode) return;
-      const slot2 = document.createElement("span");
-      slot2.id = "terminal-composer";
-      slot2.style.display = "contents";
-      controls[0].parentNode.insertBefore(slot2, controls[0]);
+      const slot = document.createElement("span");
+      slot.id = "terminal-composer";
+      slot.style.display = "contents";
+      controls[0].parentNode.insertBefore(slot, controls[0]);
       controls.forEach((control) => control.remove());
-      mountInput(slot2);
+      mountInput(slot);
     }
     const inputHost = $7("terminal-composer");
     if (inputHost) mountInput(inputHost);
@@ -21440,8 +21407,8 @@
       let line = 0;
       const rows = status2.boards.map((candidate) => {
         const chosen = view.picks.has(candidate.serial);
-        const slot2 = chosen ? ++line : 0;
-        const com = firstCom + slot2 - 1;
+        const slot = chosen ? ++line : 0;
+        const com = firstCom + slot - 1;
         return h37(
           "div",
           { key: candidate.serial, className: "tx-pick-board" },
@@ -21451,7 +21418,7 @@
             else picks.delete(candidate.serial);
             actions3.updateDraft(view, { picks });
           } }), " " + candidateLabel(candidate)),
-          h37("span", null, chosen ? validCom(firstCom, slot2) ? "槽位 " + slot2 + " · COM " + com : "请调整起始 COM" : ""),
+          h37("span", null, chosen ? validCom(firstCom, slot) ? "槽位 " + slot + " · COM " + com : "请调整起始 COM" : ""),
           field("", {
             name: "project:" + candidate.serial,
             defaultValue: candidate.project || "",
@@ -21564,12 +21531,12 @@
         }, "初始化并登记"))
       );
     }
-    function Registration2({ view, station, slot: slot2, serial }) {
+    function Registration2({ view, station, slot, serial }) {
       const label2 = view.board?.label || view.board?.key || serial;
       const registered = station.registered?.includes(serial);
-      const pending = station.enrollment?.slot === slot2 ? station.enrollment.state : null;
-      const text = registered ? "已登记" : pending === "permission-denied" ? "登记权限不足" : pending === "awaiting-readback" ? "登记结果待确认" : !station.registered || station.platform_error ? "待回查" : station.reported_slots?.includes(slot2) ? "已上报，待建档" : station.reported_slots ? "等待 TitanX 上报" : "待登记";
-      const paused = (station.paused_slots || []).includes(slot2), applied = station.applied_slots?.[slot2] === serial;
+      const pending = station.enrollment?.slot === slot ? station.enrollment.state : null;
+      const text = registered ? "已登记" : pending === "permission-denied" ? "登记权限不足" : pending === "awaiting-readback" ? "登记结果待确认" : !station.registered || station.platform_error ? "待回查" : station.reported_slots?.includes(slot) ? "已上报，待建档" : station.reported_slots ? "等待 TitanX 上报" : "待登记";
+      const paused = (station.paused_slots || []).includes(slot), applied = station.applied_slots?.[slot] === serial;
       const remote = station.board_states?.[serial] || "";
       const activity = paused ? applied ? "正在暂停" : "已暂停" : applied ? boardStates2[remote] || remote : "等待执行器应用";
       return h37(
@@ -21581,7 +21548,7 @@
           h37("strong", { "data-i18n-ignore": "" }, label2),
           label2 !== serial && h37("small", { "data-i18n-ignore": "" }, serial)
         ),
-        h37("span", { className: "tx-mapping" }, "槽位 " + slot2 + " · COM " + (station.first_com + Number(slot2) - 1)),
+        h37("span", { className: "tx-mapping" }, "槽位 " + slot + " · COM " + (station.first_com + Number(slot) - 1)),
         h37(
           "div",
           { className: "tx-states" },
@@ -21589,7 +21556,7 @@
           station.revision && activity && h37("small", null, activity)
         ),
         station.revision && h37("button", { type: "button", onClick: () => {
-          actions3.setParticipation(view, station, slot2, serial, paused);
+          actions3.setParticipation(view, station, slot, serial, paused);
         } }, paused ? "恢复接入" : "暂停接入")
       );
     }
@@ -21597,8 +21564,8 @@
       const choices = availableBoards(view, station);
       const next = station.next_slot || 0, minimum = station.first_com + next - 1;
       const selected = choices.find((item) => item.serial === view.addSerial);
-      const com = Number(view.addCom), slot2 = com - station.first_com + 1;
-      const valid = !!selected && !!next && slot2 >= next && validCom(com, 1);
+      const com = Number(view.addCom), slot = com - station.first_com + 1;
+      const valid = !!selected && !!next && slot >= next && validCom(com, 1);
       const hidden = view.loading || !choices.length || !next;
       return h37(
         "details",
@@ -21626,7 +21593,7 @@
               lab_id: station.lab_id,
               serial: selected.serial,
               project,
-              slot: slot2,
+              slot,
               com
             }, "板卡配置已保存。执行器重新连接后自动登记，离线板将在上线后登记。");
           } },
@@ -21671,7 +21638,7 @@
               }
             })
           ),
-          h37("p", { id: "titanx-add-preview" }, valid ? "槽位 " + slot2 + " · COM " + com + " · 服务器 100" : ""),
+          h37("p", { id: "titanx-add-preview" }, valid ? "槽位 " + slot + " · COM " + com + " · 服务器 100" : ""),
           h37("p", { className: "log-note" }, "添加时会重新连接工位执行器。请在工位空闲时操作。"),
           h37("button", { className: "pri", type: "submit", id: "titanx-add-submit", disabled: !valid }, "接入当前实验室")
         )
@@ -21791,7 +21758,7 @@
             h37(
               "ul",
               { id: "titanx-registered", className: "tx-board-list" },
-              visible.map(([slot2, serial]) => h37(Registration2, { key: slot2, view, station, slot: slot2, serial }))
+              visible.map(([slot, serial]) => h37(Registration2, { key: slot, view, station, slot, serial }))
             )
           ),
           h37(AddBoard, { view, station })
@@ -22048,13 +22015,13 @@
           panel.open = true;
         }
       },
-      setParticipation(view, station, slot2, serial, paused) {
+      setParticipation(view, station, slot, serial, paused) {
         if (!live(view) || view.status !== station || view.saving) return;
         if (!paused && !browser6.confirm("暂停 " + serial + " 的 TitanX 接入？档案和测试历史将保留。")) return;
         void apply(
           view,
           station,
-          { action: "maintain", operation: paused ? "resume" : "pause", slot: slot2, serial },
+          { action: "maintain", operation: paused ? "resume" : "pause", slot, serial },
           paused ? "已请求按原槽位和 COM 恢复接入。" : "已保存暂停设置，档案和历史已保留。"
         );
       },
@@ -22769,7 +22736,7 @@
 
   // src/browser-modules/workbench/toolbar.ts
   var { h: h36, Fragment: Fragment34, render: render25 } = window.preact;
-  var byId2 = (id) => document.getElementById(id);
+  var { byId: byId2 } = window.DeckLabUI;
   function icon4(name) {
     return h36("svg", { class: "icon", "aria-hidden": "true" }, h36("use", { href: "/static/icons.svg#i-" + name }));
   }
@@ -22828,30 +22795,11 @@
       h36("option", { value: "en" }, "English")
     );
   }
-  function slot(id, findLegacy) {
-    const current = byId2(id);
-    if (current) return current;
-    const legacy = findLegacy(), anchor = legacy[0];
-    const parent = anchor?.parentNode;
-    if (!parent) return null;
-    const node = document.createElement("span");
-    node.id = id;
-    node.style.display = "contents";
-    parent.insertBefore(node, anchor);
-    for (const child of legacy) child?.remove();
-    return node;
-  }
   function mountWorkbenchToolbar(actions3) {
-    const launchers2 = slot("workbench-actions", () => [
-      byId2("b-image-store"),
-      document.querySelector('[popovertarget="platform-menu"]'),
-      byId2("b-shortcuts"),
-      byId2("b-settings")
-    ]);
-    const language = slot("workbench-language", () => [byId2("language-select")]);
+    const launchers2 = byId2("workbench-actions"), language = byId2("workbench-language");
     let settingsOpening = false;
     const paintActions = () => {
-      if (launchers2) render25(h36(Launchers, { actions: actions3, settingsOpening, settings: openSettings2 }), launchers2);
+      render25(h36(Launchers, { actions: actions3, settingsOpening, settings: openSettings2 }), launchers2);
     };
     async function openSettings2() {
       if (settingsOpening) return;
@@ -22865,7 +22813,7 @@
       }
     }
     const paintLanguage = () => {
-      if (language && window.DeckLabI18n) render25(h36(Language, { locale: window.DeckLabI18n.locale }), language);
+      if (window.DeckLabI18n) render25(h36(Language, { locale: window.DeckLabI18n.locale }), language);
     };
     window.addEventListener("decklab-language-change", paintLanguage);
     paintActions();

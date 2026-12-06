@@ -115,15 +115,6 @@ function FlashLaunchers({discover, open}: {discover: boolean; open(flow: FlashFl
         discover && 'homeLabel' in tool ? tool.homeLabel : tool.label))));
 }
 
-function flashLaunchHost(discover: boolean) {
-  const id = discover ? 'directory-flash-actions' : 'board-flash-actions';
-  const existing = $(id);
-  if (existing) return existing;
-  const menuId = discover ? 'home-flash-menu' : 'flash-menu';
-  $(menuId).parentElement?.querySelector('[popovertarget="' + menuId + '"]')?.remove();
-  return controlHost(id, menuId);
-}
-
 function DevicePaneButton({collapsed, toggle}: {collapsed: boolean; toggle(): void}) {
   const label = collapsed ? '展开设备列表' : '收起设备列表';
   return h('button', {id:'b-device-pane', class:'icon-button', type:'button', 'aria-controls':'device-pane',
@@ -138,19 +129,6 @@ function ReturnToDirectory({brand, activate}: {brand: boolean; activate(): void}
     type:'button', 'aria-label':label, title:label, onClick:activate},
     brand ? h(Fragment, null, h('img', {class:'brand-logo', src:'/static/decklab.svg', width:32, height:32, alt:''}),
       'DeckLab') : icon('close'));
-}
-
-function controlHost(id: string, legacyId: string) {
-  const host = $(id);
-  if (host) return host;
-  // Adopt the existing control when updating only the Web assets of a station.
-  const legacy = $(legacyId);
-  const slot = document.createElement('span');
-  slot.id = id;
-  slot.style.display = 'contents';
-  legacy.parentNode?.insertBefore(slot, legacy);
-  legacy.remove();
-  return slot;
 }
 
 function SearchControls({draft, status, search, searchBoots, setDraft, clearSearch}: SearchActions) {
@@ -265,28 +243,13 @@ function TerminalTools({options, display, expanded, toggle, setFont}: {
       h('span', {id:'b-expand-label'}, expanded ? '还原' : '放大')));
 }
 
-function displayHost() {
-  const host = $('terminal-view-tools');
-  if (host) return host;
-  const legacy = $('terminal-tools-trigger');
-  const slot = document.createElement('span');
-  slot.id = 'terminal-view-tools';
-  slot.style.display = 'contents';
-  legacy.parentNode?.insertBefore(slot, legacy);
-  legacy.remove();
-  $('terminal-view-menu').remove();
-  $('b-expand').remove();
-  return slot;
-}
-
 function create(options: Options) {
-  const workspace = $('workspace'), detail = $('detail'), tools = displayHost();
-  const paneHost = controlHost('device-pane-toggle', 'b-device-pane');
-  for (const discover of [true, false]) {
-    render(h(FlashLaunchers, {discover, open:options.openFlash}), flashLaunchHost(discover));
-  }
+  const workspace = $('workspace'), detail = $('detail'), tools = $('terminal-view-tools');
+  const paneHost = $('device-pane-toggle');
+  render(h(FlashLaunchers, {discover:true, open:options.openFlash}), $('directory-flash-actions'));
+  render(h(FlashLaunchers, {discover:false, open:options.openFlash}), $('board-flash-actions'));
   render(h('button', {id:'b-file-transfer', type:'button', title:'上传、下载或在开发板之间复制文件',
-    onClick:options.openTransfer}, icon('transfer'), '文件传输'), controlHost('terminal-transfer-action', 'b-file-transfer'));
+    onClick:options.openTransfer}, icon('transfer'), '文件传输'), $('terminal-transfer-action'));
   const storageKey = 'decklab-pane-collapsed';
   const layout: LayoutState = {detailOpen:!detail.hidden, paneCollapsed:workspace.classList.contains('pane-collapsed'),
     infoOpen:detail.classList.contains('info-open'), expanded:false};
@@ -347,9 +310,9 @@ function create(options: Options) {
 
   function bindDirectoryNavigation(returnToDirectory: () => void) {
     render(h(ReturnToDirectory, {brand:true, activate:returnToDirectory}),
-      controlHost('device-directory-home', 'b-home'));
+      $('device-directory-home'));
     render(h(ReturnToDirectory, {brand:false, activate:returnToDirectory}),
-      controlHost('device-directory-close', 'b-close'));
+      $('device-directory-close'));
   }
 
   return {showDetail, detailVisible:() => layout.detailOpen, bindDirectoryNavigation, toggleInfo,
