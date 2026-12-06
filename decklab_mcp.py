@@ -50,6 +50,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case
                          'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
                          'delete_fastboot_sequence', 'run_fastboot_sequence', 'read_board_eeprom', 'save_board_eeprom',
                          'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
+                         'get_local_test_round',
                          'prepare_cached_image',
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
@@ -771,6 +772,13 @@ class Adapter:
             library.update({name: hardware[name] for name in
                             ('test_cases', 'test_cases_reason', 'test_case_connection') if name in hardware})
         return library
+
+    def local_test_round(self, device, task_id, round_number, token=None):
+        client = self.client(token, device)
+        if not client.serial:
+            raise ClientError('Local test history requires an identified board')
+        return client.get('/api/board-test-cases', view='round', serial=client.serial,
+                          task_id=task_id, round=round_number)
 
     def save_local_test_case(self, name, commands, timeout, case_id=None, revision=None, token=None):
         fields = {'name': name, 'commands': commands, 'timeout': timeout}
@@ -1886,6 +1894,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def list_local_test_cases(ctx: Context, device: str = '') -> dict[str, Any]:
         """List the station's built-in and saved Shell cases with their definitions and revisions. Supply a device to check which built-in cases its current test connection supports."""
         return owner_call(ctx, adapter.local_test_cases, device=device)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_local_test_round(device: str, task_id: str, round_number: int, ctx: Context) -> dict[str, Any]:
+        """Read a completed round of a local Shell or built-in board test by original task ID, even after its definition is deleted. When serial_artifact is present, pass its artifact_id and byte offset to read_download_artifact and stop at offset + size. Owner only."""
+        return owner_call(ctx, adapter.local_test_round, device=device, task_id=task_id, round_number=round_number)
 
     @server.tool(annotations=write, structured_output=True)
     def save_local_test_case(name: str, commands: list[dict[str, str]], timeout: int, ctx: Context,

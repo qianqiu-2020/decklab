@@ -171,6 +171,11 @@ route. The response gives the removed ID and revision under `deleted`. A missing
 case or changed revision returns 409. Built-in cases and past task records are preserved.
 Start a saved case through `/api/task-start` using `kind:"board-test"`, the
 case ID in `case`, and its revision in `case_revision`.
+Use `GET /api/board-test-cases?view=round` with `key`, `serial`, `task_id` and
+`round` to read a local run's original round summary, including rounds outside
+the recent task list. `serial_artifact`, when present, gives the original
+download artifact ID, byte offset, size of this round's segment and whole-file
+SHA-256. The report and serial artifact must belong to the same task and board.
 
 `POST /api/desktop/login-stage` lets the owner of an active Debian setup viewer check whether the greeter has finished, using the same device, session and client identifiers. Send the active `connection_id` to reject a replaced attachment before the probe. It returns only the login stage.
 

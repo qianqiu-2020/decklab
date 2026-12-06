@@ -37,16 +37,13 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       platform_device:'fixture-target',platform_task_id:19,completed_rounds:1,recent_rounds:[{round:1,status:'passed'}]}};
     const missing = {id:missingId, kind:'board-test', state:'completed', result:{case_name:'Expired fixture'}};
     const raw = round => '\u001b[31mDECKLAB-CASE ' + localId + ' ' + round + ' raw ' + round + '\r\nsecond line\r\n';
-    const report = () => {
-      const old = JSON.stringify({round:2,status:'passed',serial_offset:5,serial_size:11});
-      const chunks = ['{"round":1,"status":"passed"}\n' + old.slice(0,20), old.slice(20) + '\n'];
-      return new Response(new ReadableStream({start(controller) {
-        chunks.forEach(chunk => controller.enqueue(new TextEncoder().encode(chunk)));
-        controller.close();
-      }}));
-    };
     window.fetch = (resource, init) => {
       const url = new URL(resource, location.href), query = Object.fromEntries(url.searchParams);
+      if (url.pathname === '/api/board-test-cases' && query.view === 'round') {
+        fixture.requests.push({path:url.pathname, ...query});
+        return Promise.resolve(Response.json({task_id:localId, serial:query.serial,
+          round:{round:2,status:'passed'}, serial_artifact:{artifact_id:'fixture-aggregate',offset:5,size:11}}));
+      }
       if (url.pathname === '/api/board-test-cases') return Promise.resolve(Response.json({cases:[]}));
       if (url.pathname === '/api/hardware' && query.test_cases) return Promise.resolve(Response.json({test_cases:['rtc-wake']}));
       if (url.pathname === '/api/tasks' && query.target_serial) return Promise.resolve(Response.json({tasks:[local, team, missing]}));
@@ -62,7 +59,6 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       if (url.pathname === '/api/artifact-download') {
         const range = new Headers(init?.headers).get('Range');
         fixture.requests.push({path:url.pathname, ...query, range});
-        if (query.id === 'fixture-report') return Promise.resolve(report());
         if (query.id === 'fixture-aggregate') return Promise.resolve(new Response(raw(range === 'bytes=24-54' ? 30 : 2),{status:206}));
         if (query.id === 'fixture-one') return new Promise(resolve => {
           fixture.localRead = {signal:init.signal, finish:() => resolve(new Response(raw(29)))};
@@ -113,7 +109,10 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     await show('#board-tests-log-title','第 2 轮');
     await show('#board-tests-log','raw 2');
     assert.deepEqual(await inPage(() => boardRoundFixture.requests.filter(request => request.id).map(request => [request.id, request.range])),
-      [['fixture-aggregate','bytes=24-54'],['fixture-report',null],['fixture-aggregate','bytes=5-15']]);
+      [['fixture-aggregate','bytes=24-54'],['fixture-aggregate','bytes=5-15']]);
+    const older = await evaluate("boardRoundFixture.requests.find(row => row.path === '/api/board-test-cases')");
+    assert.deepEqual(older, {path:'/api/board-test-cases', key:boardKey, serial, connection_id:connection,
+      view:'round', task_id:localId, round:'2'});
 
     await click('#board-tests-rounds button[data-round="29"]');
     await until(() => evaluate('!!boardRoundFixture.localRead'), 'held independent round artifact');
@@ -140,7 +139,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       return [link.href, link.target, link.rel];
     });
     assert.deepEqual(links,['https://example.test/team/plan.sh','_blank','noopener noreferrer']);
-    assert.deepEqual(await inPage(() => boardRoundFixture.requests.filter(request => request.view)
+    assert.deepEqual(await inPage(() => boardRoundFixture.requests.filter(request => request.path === '/api/team-test-cases')
       .map(request => [request.key,request.serial,request.connection_id,request.task_id,request.round])),
       Array.from({length:2}, () => [boardKey,serial,connection,teamId,'1']));
     assert.equal(await evaluate("document.querySelector('#board-tests-rounds button[data-round=\"1\"]').getAttribute('aria-pressed')"), 'true');
@@ -155,7 +154,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     await until(() => inPage(() => [...document.querySelectorAll('#d-tasks button')].some(button => button.textContent === '查看轮次')), 'background task evidence link');
     await inPage(() => [...document.querySelectorAll('#d-tasks button')].find(button => button.textContent === '查看轮次').click());
     await show('#board-tests-log','raw 30');
-    return {localRange:true, independentArtifact:true, rawCopy:true, streamedReport:true, staleRunResponseIgnored:true,
+    return {localRange:true, independentArtifact:true, rawCopy:true, olderRoundThroughStation:true, staleRunResponseIgnored:true,
       teamReceiptsAndChannels:true, safeScriptLink:true, teamRetry:true, expiredRunRecovery:true, taskDrawerEntry:true};
   } catch (error) {
     const state = await inPage(() => ({

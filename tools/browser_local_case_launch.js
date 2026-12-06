@@ -11,7 +11,7 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
     const completed = (id, name) => ({id,kind:'board-test',state:'completed',result:{case_name:name}});
     const previous = completed('previous-run','较新的旧任务');
     const older = completed('older-run','更早的旧任务');
-    const fixture = window.localCaseFixture = {starts:[], requests:[], cancellations:[], artifacts:[], confirmations:[]};
+    const fixture = window.localCaseFixture = {starts:[], requests:[], cancellations:[], lookups:[], artifacts:[], confirmations:[]};
     window.confirm = message => { fixture.confirmations.push(message); return true; };
     const active = () => ({id:'new-run',kind:'board-test',state:fixture.cancelled ? 'cancelled' : 'running',
       progress:{total:30},result:{case:custom.id,case_name:custom.name,completed_rounds:27,
@@ -23,7 +23,17 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
       if (url.pathname === '/api/hardware' && url.searchParams.has('test_cases')) {
         return Promise.resolve(Response.json({test_cases:[builtin.id],test_case_connection:{usb_port:'2-3.1',uart:'ttyS0'}}));
       }
-      if (url.pathname === '/api/board-test-cases') return Promise.resolve(Response.json({cases:[builtin,custom]}));
+      if (url.pathname === '/api/board-test-cases') {
+        if (url.searchParams.get('view') === 'round') {
+          const query = Object.fromEntries(url.searchParams);
+          fixture.lookups.push(query);
+          return Promise.resolve(Response.json({task_id:'new-run', serial:query.serial,
+            round:{round:5,status:'passed',reason:'较早样本',
+              command_results:[{index:1,status:'passed',expected_matched:true}]},
+            serial_artifact:{artifact_id:'fixture-serial',offset:12,size:10}}));
+        }
+        return Promise.resolve(Response.json({cases:[builtin,custom]}));
+      }
       if (url.pathname === '/api/tasks' && url.searchParams.get('limit') === '100') {
         return Promise.resolve(Response.json({tasks:[previous,older]}));
       }
@@ -51,11 +61,6 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
         const {id,key,serial} = Object.fromEntries(url.searchParams);
         const range = new Headers(options?.headers).get('range');
         fixture.artifacts.push({id,key,serial,range});
-        if (id === 'fixture-report') {
-          const row = {round:5,status:'passed',reason:'较早样本',serial_offset:12,serial_size:10,
-            command_results:[{index:1,status:'passed',expected_matched:true}]};
-          return Promise.resolve(new Response(JSON.stringify(row)+'\\n'));
-        }
         if (id === 'fixture-serial') return Promise.resolve(new Response('ready log\\n',{status:206}));
       }
       return fetch(input, options);
@@ -112,8 +117,11 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
   await evaluate(`caseNode('round-number').value = '5'; caseNode('jump').requestSubmit();`);
   await until(() => evaluate(`caseNode('log').textContent.includes('ready log') &&
     caseNode('command-results').textContent.includes('匹配串口')`), 'earlier round serial receipt');
+  assert.deepEqual(await evaluate('localCaseFixture.lookups'), [
+    {view:'round',task_id:'new-run',round:'5',key:boardKey,serial,connection_id:connection},
+  ]);
   assert.deepEqual(await evaluate('localCaseFixture.artifacts'), [
-    {id:'fixture-report',key:boardKey,serial,range:null}, {id:'fixture-serial',key:boardKey,serial,range:'bytes=12-21'},
+    {id:'fixture-serial',key:boardKey,serial,range:'bytes=12-21'},
   ]);
   return {scoped_shell_launch:true, unknown_request_survives_history:true, lookup_deduplicated:true,
     cancellation_deduplicated:true, previous_round_wire_receipt:true, stable_form_draft:true};

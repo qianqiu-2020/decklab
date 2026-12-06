@@ -2291,15 +2291,18 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(len(dispatches), 1)
 
     def test_local_cases_share_definitions_and_run_receipts_with_web(self):
+        from io import BytesIO
         from decklab_core.models import Board
+        from decklab_core.transfer_artifacts import TransferArtifacts
 
-        with self.https_owner_gateway() as (fixture, _, rpc, _):
+        with self.https_owner_gateway() as (fixture, _, rpc, base):
             device = fixture.device
             record = fixture.manager.store.bind({'serial': 'CASE-FIXTURE', 'identity_status': 'confirmed',
                                                  'serial_source': 'device-tree'}, device.by_path, device.dev)
             board = Board(record)
             fixture.manager.boards[board.serial] = board
             board.attach(device)
+            fixture.manager.artifacts = TransferArtifacts(fixture.manager.store, Path(base) / 'board-case-downloads')
             grant, _ = fixture.grant_store.issue('all')
             route = '/api/board-test-cases'
 
@@ -2331,11 +2334,24 @@ class InstalledGatewayTests(unittest.TestCase):
             run = {'device': device.key, 'connection_id': device.connection_id, 'case_id': updated['id'],
                    'case_revision': updated['revision'], 'request_id': 'test-local-case-run-01', 'rounds': 2}
             wiring = {'usb_port': '1-2', 'uart': device.dev, 'cases': ['rtc-wake']}
+            raw = b'older round\r\nrecent round\r\n'
+            archived = {'round': 1, 'status': 'passed', 'serial_offset': 0, 'serial_size': len(b'older round\r\n'),
+                        'commands': [{'index': 1, 'status': 'passed', 'expected_matched': True, 'stdout': 'ready'}]}
+            recent = {'round': 2, 'status': 'passed', 'serial_offset': archived['serial_size'],
+                      'serial_size': len(b'recent round\r\n')}
 
             def observe_case(operation, context):
                 context.check()
+                def archive(name, content):
+                    with BytesIO(content) as stream:
+                        stream.seek(len(content))
+                        return operation.artifact(context, name, stream)
+
+                report = b''.join(json.dumps(row).encode() + b'\n' for row in (archived, recent))
                 return {'case': operation.case, 'case_revision': operation.custom['revision'],
-                        'completed_rounds': operation.rounds}
+                        'completed_rounds': operation.rounds, 'recent_rounds': [recent],
+                        'report_artifact_id': archive('fixture-rounds.jsonl', report),
+                        'serial_artifact_id': archive('fixture-serial.log', raw)}
 
             with mock.patch('decklab_core.board_cases.platform_tools.adb_executable', return_value='fixture-adb'), \
                     mock.patch('decklab_core.board_cases.resolve_connection', return_value=wiring), \
@@ -2365,6 +2381,30 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(result['deleted']['id'], updated['id'])
             self.assertNotIn(updated, api_request(fixture.url, route, fixture.owner_token)[1]['cases'])
             self.assertEqual(success('get_task', task_id=task_id)['task']['id'], task_id)
+            query = {'view': 'round', 'key': device.key, 'serial': board.serial, 'task_id': task_id}
+            args = {'device': device.key, 'task_id': task_id}
+            for row in (archived, recent):
+                number = row['round']
+                status, web = api_request(fixture.url, route, fixture.owner_token, query={**query, 'round': number})
+                self.assertEqual(status, 200, web)
+                self.assertEqual(success('get_local_test_round', **args, round_number=number), web)
+                self.assertEqual(web['round']['round'], number)
+                if number == 1:
+                    self.assertEqual(web['round']['command_results'], [
+                        {'index': 1, 'status': 'passed', 'expected_matched': True}])
+                    self.assertNotIn('commands', web['round'])
+                serial_artifact = web['serial_artifact']
+                size, offset = serial_artifact['size'], serial_artifact['offset']
+                self.assertEqual((size, offset), (row['serial_size'], row['serial_offset']))
+                serial_page = success('read_download_artifact', device=device.key,
+                    artifact_id=serial_artifact['artifact_id'], offset=offset, limit=size)
+                self.assertEqual(base64.b64decode(serial_page['data_b64']), raw[offset:offset + size])
+                self.assertEqual(serial_page['sha256'], serial_artifact['sha256'])
+            failure(tool('get_local_test_round', **args, round_number=3), '404')
+            failure(tool('get_local_test_round', **args, round_number=0), '400')
+            self.assertIn('error', tool('get_local_test_round', token=grant, **args, round_number=1))
+            self.assertEqual(api_request(fixture.url, route, fixture.owner_token,
+                query={**query, 'serial': 'NOT-THE-BOARD', 'round': 1})[0], 404)
 
     def test_device_preferences_share_preview_and_revision_with_web(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):

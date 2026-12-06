@@ -15,6 +15,7 @@ import threading
 import time
 
 from . import platform_tools
+from .board_case_rounds import round_summary
 from .board_maintenance import maintenance_for
 from .board_ownership import ownership_for
 from .flash_store import FlashStore, validate_request
@@ -932,12 +933,7 @@ class BoardCase:
                 else:
                     first_issue = row
                 report.write((json.dumps(row, ensure_ascii=False) + '\n').encode())
-                summary = {key: value for key, value in row.items()
-                           if key not in ('preflight', 'submit', 'last_readback', 'commands')}
-                if row.get('commands'):
-                    summary['command_results'] = [
-                        {key: command[key] for key in ('index', 'status', 'expected_matched') if key in command}
-                        for command in row['commands']]
+                summary = round_summary(row)
                 if first_issue:
                     result['first_issue'] = summary
                 recent.append(summary)

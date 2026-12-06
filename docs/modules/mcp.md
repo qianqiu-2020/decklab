@@ -25,6 +25,8 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
    结束后用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮执行通道、脚本、标准输出和同期串口。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后可读取 `result.platform_task_id` 和 `result.recent_rounds` 核对 TitanX 计划和逐轮结果。
 
+本地 Shell 和内置用例的历史轮次由主访问工具 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。
+
 工位主访问凭据可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
 `list_team_test_group_members(group_id)` 读取组内用例、执行顺序和各自配置的轮次。
 

@@ -1,6 +1,14 @@
 import type {Round} from './run-model';
 import type {Receipt, ReceiptKind} from './team-catalogue';
 
+export interface LocalRoundEvidence {
+  task_id: string;
+  serial: string;
+  round: Round;
+  serial_artifact: {artifact_id: string; offset: number; size: number} | null;
+  serial_error?: string;
+}
+
 export interface TeamCommand extends Receipt {
   scope?: string;
   phase?: string;

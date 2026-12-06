@@ -302,16 +302,24 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(error.status, {'error': str(error)})
 
         if route == '/api/board-test-cases':
-            from .board_cases import library
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
                 return self._json(403, {'error': '用例库仅限主访问身份'})
             try:
+                if q.get('view') == ['round']:
+                    from .board_case_rounds import local_round_evidence
+                    device = self._dev(q)
+                    if not device or not device.serial or q.get('serial') != [device.serial]:
+                        raise TaskError('请选择原任务的板卡', 404)
+                    evidence = local_round_evidence(self.manager, device.serial,
+                        (q.get('task_id') or [''])[0], (q.get('round') or [''])[0])
+                    return self._json(200, evidence)
+                from .board_cases import library
                 owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
                 return self._json(200, library(self.manager.store, registry_owner=owner))
             except TaskError as error:
                 return self._json(error.status, {'error': str(error)})
-            except sqlite3.Error:
-                return self._json(503, {'error': '读取用例库失败'})
+            except (OSError, sqlite3.Error):
+                return self._json(503, {'error': '读取用例或轮次归档失败'})
 
         if route == '/api/device-preferences':
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':

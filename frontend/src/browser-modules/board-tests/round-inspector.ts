@@ -1,5 +1,5 @@
 import {taskError} from '../tasks/client';
-import type {RoundInspection, TeamRound} from './round-evidence-model';
+import type {LocalRoundEvidence, RoundInspection, TeamRound} from './round-evidence-model';
 import {RoundEvidence, RoundList} from './round-evidence-view';
 import {roundStates, type BoardResult, type BoardTask, type Round} from './run-model';
 
@@ -20,6 +20,7 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
   const roundsHost = byId('board-tests-rounds'), inspectorHost = byId('board-tests-inspector');
   let task: BoardTask | null = null;
   let round: Round | undefined;
+  let archived: LocalRoundEvidence | undefined;
   let inspection: RoundInspection | null = null;
   let logRequest: AbortController | null = null;
   const active = () => task?.state === 'running' || task?.state === 'queued';
@@ -38,6 +39,7 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
   function clear(note?: string) {
     task = null;
     round = undefined;
+    archived = undefined;
     mount(null, roundsHost);
     resetInspector(note ? {note} : null);
   }
@@ -95,10 +97,12 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
 
   async function inspectRound(row?: Round | null, retry = false) {
     round = row || undefined;
+    if (archived?.round.round !== row?.round) archived = undefined;
     const result = task?.result || {};
-    const archive = result.serial_artifact_id;
-    const id = row?.serial_artifact_id || (row?.serial_size ? archive : '');
-    const signature = JSON.stringify([task?.id, row, id, active(), result.serial_artifact_error]);
+    const verified = archived?.serial_artifact;
+    const id = archived ? verified?.artifact_id
+      : row?.serial_artifact_id || (row?.serial_size ? result.serial_artifact_id : '');
+    const signature = JSON.stringify([task?.id, row, id, active(), archived?.serial_error, result.serial_artifact_error]);
     if (!retry && inspection?.signature === signature) return;
     const view: RoundInspection = {row:row || undefined, signature, note:''};
     if (task) paintRounds(task.id, recentRounds(result));
@@ -121,7 +125,7 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
       return inspectTeamRound(view, row, taskId, summary);
     }
     if (!id) {
-      const missing = row.serial_artifact_error || result.serial_artifact_error
+      const missing = archived?.serial_error || row.serial_artifact_error || result.serial_artifact_error
         || (active() && row.serial_size ? '本次任务结束后可查看串口归档。' : '这轮没有保存串口日志。');
       view.note = [summary, missing].filter(Boolean).join(' · ');
       resetInspector(view);
@@ -133,8 +137,9 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
     const request = logRequest = new AbortController();
     const options: RequestInit = {signal:request.signal};
     if (!row.serial_artifact_id) {
-      const offset = row.serial_offset ?? 0;
-      options.headers = {Range:'bytes=' + offset + '-' + (offset + (row.serial_size ?? 0) - 1)};
+      const offset = verified?.offset ?? row.serial_offset ?? 0;
+      const size = verified?.size ?? row.serial_size ?? 0;
+      options.headers = {Range:'bytes=' + offset + '-' + (offset + size - 1)};
     }
     try {
       const response = await fetch(view.download.url, options);
@@ -157,27 +162,18 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
     }
   }
   async function findRound(number: number, signal: AbortSignal) {
-    const id = task?.result?.report_artifact_id;
-    if (!id) return null;
-    const response = await fetch(artifactURL(id), {signal});
-    if (!response.ok || !response.body) throw new Error('轮次记录暂不可用或已过期。');
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let tail = '';
-    try {
-      while (true) {
-        const {value, done} = await reader.read();
-        const lines = (tail + decoder.decode(value,{stream:!done})).split('\n');
-        tail = done ? '' : (lines.pop() || '');
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const row: Round = JSON.parse(line);
-          if (row.round === number) return row;
-          if (row.round > number) return null;
-        }
-        if (done) return null;
-      }
-    } finally { await reader.cancel().catch(()=>{}); }
+    if (!task?.result?.report_artifact_id) return null;
+    const {id} = task;
+    const board = scope();
+    const query = new URLSearchParams({...board, view:'round', task_id:id, round:String(number)});
+    const response = await fetch('/api/board-test-cases?' + query, {signal, cache:'no-store'});
+    const evidence: LocalRoundEvidence & {error?: string} = await response.json();
+    if (response.status === 404 && evidence.error === '该任务尚无此轮回执') return null;
+    if (!response.ok) throw new Error(evidence.error || '轮次记录暂不可用或已过期。');
+    if (evidence.task_id !== id || evidence.serial !== board.serial || evidence.round?.round !== number) {
+      throw new Error('回执与所选轮次不匹配');
+    }
+    return evidence;
   }
 
   async function jump(number: number) {
@@ -188,10 +184,12 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
     resetInspector(view);
     const request = logRequest = new AbortController();
     try {
-      const row = await findRound(number, request.signal);
+      const evidence = await findRound(number, request.signal);
       if (!currentInspection(view, request)) return;
-      if (row) void inspectRound(row, true);
-      else {
+      if (evidence) {
+        archived = evidence;
+        void inspectRound(evidence.round, true);
+      } else {
         view.note = '没有找到这一轮。';
         paintInspector();
       }
