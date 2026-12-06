@@ -97,6 +97,22 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual([Path(path).name for path in run.call_args.args[0][2:]],
                                  [entries[name]['name'] for name in ('linux-titanx', 'linux-station', 'linux-desktop')])
 
+    def test_linux_single_package_update_can_install_new_dependencies(self):
+        version = '1.90.1'
+        package = {'name': f'decklab_{version}_amd64.deb'}
+        with patch.object(updates, 'station_profile', return_value=False), \
+                patch.object(updates, 'packaged_update_base', return_value=None), \
+                patch.object(updates, 'download_package') as download, \
+                patch.object(updates.subprocess, 'check_output',
+                             side_effect=['1.90.0', 'decklab', version, 'amd64', 'community']), \
+                patch.object(updates.subprocess, 'run') as run:
+            updates.install_linux(package, version)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:-1], ['/usr/bin/apt-get', '-y', '--no-remove', '--no-install-recommends',
+                                       '-o', 'Dpkg::Options::=--force-confold', 'install'])
+        self.assertEqual(Path(command[-1]), download.call_args.args[1])
+        self.assertEqual(run.call_args.kwargs['env']['DEBIAN_FRONTEND'], 'noninteractive')
+
     def test_titanx_component_install_checks_the_channel_before_downloading(self):
         with patch.object(updates, 'packaged_update_base', return_value=None), \
                 patch.object(updates, 'station_profile', return_value=True), \

@@ -465,7 +465,14 @@ def install_linux(package, version, *, install_context=nullcontext(), desktop_on
                     raise UpdateError('Debian 包名、版本、架构或发行渠道与所选更新不符')
             files.append(str(destination))
         with install_context:
-            subprocess.run(['/usr/bin/dpkg', '-i', *files], check=True)
+            if len(files) == 1:
+                subprocess.run(
+                    ['/usr/bin/apt-get', '-y', '--no-remove', '--no-install-recommends',
+                     '-o', 'Dpkg::Options::=--force-confold', 'install', files[0]],
+                    check=True, env={**os.environ, 'DEBIAN_FRONTEND': 'noninteractive'})
+            else:
+                # A TitanX addon can need to take ownership of files before the station preinst.
+                subprocess.run(['/usr/bin/dpkg', '-i', *files], check=True)
 
 
 def install_windows_desktop(package, version):
