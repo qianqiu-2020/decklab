@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$InstallDir,
     [Parameter(Mandatory)][string]$Scope,
     [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedManifestSHA256,
+    [string]$IncomingManifest,
     [string]$FailureNote,
     [switch]$RetirePillowAvif,
     [switch]$NativeTerminalWorker
@@ -57,6 +58,15 @@ function Remove-Record([string]$Path) {
 }
 function Slot([int]$Number) { return Join-Path $journal ('f{0:D4}' -f $Number) }
 
+function Convert-Inventory([byte[]]$Data) {
+    $inventory = $utf8.GetString($Data).TrimStart([char]0xfeff) | ConvertFrom-Json
+    if ($inventory.schema -ne 1 -or $inventory.scope -cne 'complete-distribution-files' -or
+        $null -eq $inventory.files) {
+        throw 'Cannot establish package ownership from its manifest'
+    }
+    return $inventory.files
+}
+
 Assert-Dir $root
 $allow = Read-Object $Scope
 if ($allow.schema -ne 1 -or $null -eq $allow.files) { throw 'Invalid installer retirement scope' }
@@ -69,22 +79,39 @@ foreach ($entry in $allow.files.PSObject.Properties) {
     }
     $approved.Add($entry.Name, [string]$entry.Value)
 }
+function Get-ApprovedFiles([string]$OldManifestSHA256) {
+    $reviewed = if ($null -ne $allow.predecessors) {
+        $allow.predecessors.PSObject.Properties[$OldManifestSHA256]
+    }
+    if ($null -eq $reviewed) { return ,$approved }
+    $result = New-Object 'System.Collections.Generic.Dictionary[string,string]' ($approved, [StringComparer]::Ordinal)
+    foreach ($entry in $reviewed.Value.PSObject.Properties) {
+        if ($entry.Name -cnotmatch '^(?:_internal/(?:[A-Za-z0-9_+.-]+/)*[A-Za-z0-9_+.-]+|skills/decklab-board/SKILL(?:[.]zh-CN)?[.]md)$' -or
+            $entry.Name -match '(?:^|/)[.]{1,2}(?:/|$)' -or $entry.Value -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Invalid reviewed predecessor retirement member'
+        }
+        $result.Add($entry.Name, [string]$entry.Value)
+    }
+    return ,$result
+}
 function Read-Plan {
     Assert-Dir $journal
     $p = Read-Object $planFile
     if ($p.schema -ne 1 -or $p.owner -cne 'decklab-legacy-retirement-v1' -or $p.root -ine $root -or
         $p.old_manifest -cnotmatch '^[a-f0-9]{64}$' -or $p.new_manifest -cnotmatch '^[a-f0-9]{64}$' -or
-        $null -eq $p.rows -or $p.rows.Count -gt $approved.Count) {
+        $null -eq $p.rows) {
         throw 'Unrecognized retirement journal; existing files were preserved'
     }
+    $allowedFiles = Get-ApprovedFiles $p.old_manifest
+    if ($p.rows.Count -gt $allowedFiles.Count) { throw 'Journal exceeds package-owned migration scope' }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     [void]$names.Add('plan.json'); [void]$names.Add('accepted.json')
     for ($i=0; $i -lt $p.rows.Count; $i++) {
         $r = $p.rows[$i]
-        if (!$approved.ContainsKey([string]$r.name) -or !$seen.Add($r.name) -or
+        if (!$allowedFiles.ContainsKey([string]$r.name) -or !$seen.Add($r.name) -or
             $r.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
-            ($approved[$r.name] -ne '' -and $approved[$r.name] -cne $r.sha256)) {
+            ($allowedFiles[$r.name] -ne '' -and $allowedFiles[$r.name] -cne $r.sha256)) {
             throw 'Journal exceeds package-owned migration scope'
         }
         [void]$names.Add(('f{0:D4}' -f $i))
@@ -96,20 +123,19 @@ function Read-Plan {
     }
     return $p
 }
-function Get-OwnedFiles([byte[]]$Data) {
-    $old = $utf8.GetString($Data).TrimStart([char]0xfeff) | ConvertFrom-Json
-    if ($old.schema -ne 1 -or $old.scope -cne 'complete-distribution-files' -or $null -eq $old.files) {
-        throw 'Cannot establish previous package ownership'
-    }
-    foreach ($entry in $old.files.PSObject.Properties) {
-        if (!$approved.ContainsKey($entry.Name) -or $entry.Name -cin $retainedTerminalFiles) { continue }
+function Get-OwnedFiles([byte[]]$Data, [string]$OldManifestSHA256, $IncomingFiles) {
+    $oldFiles = Convert-Inventory $Data
+    $allowedFiles = Get-ApprovedFiles $OldManifestSHA256
+    foreach ($entry in $oldFiles.PSObject.Properties) {
+        if (!$allowedFiles.ContainsKey($entry.Name) -or $entry.Name -cin $retainedTerminalFiles -or
+            ($null -ne $IncomingFiles -and $IncomingFiles.PSObject.Properties[$entry.Name])) { continue }
         $digest = [string]$entry.Value.sha256
         # Some packages still ship this codec. Retire only the known old payload when Setup omits it.
-        if ($entry.Name -ceq $pillowAvif -and (!$RetirePillowAvif -or $approved[$entry.Name] -cne $digest)) {
+        if ($entry.Name -ceq $pillowAvif -and (!$RetirePillowAvif -or $allowedFiles[$entry.Name] -cne $digest)) {
             continue
         }
         if ($digest -cnotmatch '^[a-f0-9]{64}$' -or
-            ($approved[$entry.Name] -ne '' -and $approved[$entry.Name] -cne $digest)) {
+            ($allowedFiles[$entry.Name] -ne '' -and $allowedFiles[$entry.Name] -cne $digest)) {
             throw "Old package checksum outside reviewed scope: $($entry.Name)"
         }
         [pscustomobject]@{name=$entry.Name; sha256=$digest}
@@ -217,13 +243,24 @@ try {
         if (!$plan) {
             if (!(Exists $packageManifest)) { exit 0 }
             $oldBytes = [MigrationFile]::Read($packageManifest)
-            $rows = @(Get-OwnedFiles $oldBytes | Sort-Object -Property name)
+            $oldHash = Hash-Bytes $oldBytes
+            $incomingFiles = $null
+            if ($IncomingManifest) {
+                $incomingBytes = [MigrationFile]::Read($IncomingManifest)
+                if ((Hash-Bytes $incomingBytes) -ine $ExpectedManifestSHA256) {
+                    throw 'Incoming inventory differs from the compiled manifest'
+                }
+                $incomingFiles = Convert-Inventory $incomingBytes
+            } elseif ($null -ne $allow.predecessors -and $allow.predecessors.PSObject.Properties[$oldHash]) {
+                throw 'Reviewed predecessor migration requires the incoming inventory'
+            }
+            $rows = @(Get-OwnedFiles $oldBytes $oldHash $incomingFiles | Sort-Object -Property name)
             if (!$rows.Count) { exit 0 }
             # No file moves until every old member has passed read/write-delete
             # sharing, regular-file, ownership and checksum checks.
             foreach ($row in $rows) { [MigrationFile]::Check((Join-Path $root $row.name), $row.sha256) }
             $plan = [pscustomobject]@{schema=1; owner='decklab-legacy-retirement-v1'; root=$root
-                old_manifest=(Hash-Bytes $oldBytes); new_manifest=$ExpectedManifestSHA256.ToLowerInvariant(); rows=$rows}
+                old_manifest=$oldHash; new_manifest=$ExpectedManifestSHA256.ToLowerInvariant(); rows=$rows}
             Publish-Plan $plan
         }
         try {

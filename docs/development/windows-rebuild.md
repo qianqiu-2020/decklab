@@ -58,3 +58,19 @@ build does not automatically upgrade or restart the production application.
 The normal build requires reviewed frozen native-provider hashes. Changing
 cryptography, bcrypt or CFFI requires updating their attribution catalog too;
 Paramiko replacement alone does not change those native providers.
+
+## Verify in-place upgrades
+
+Compare an installation of the exact previous release with the incoming bundle
+manifest. If obsolete runtime files remain, review their installed paths and
+hashes before adding them under the old manifest's SHA-256 in
+`packaging/windows-retirement-scope.json`. Setup checks the incoming manifest
+against the hash compiled into the installer and keeps paths it will install.
+The retirement transaction moves verified files into its recovery journal
+until Setup accepts the new manifest. If an obsolete file was modified locally,
+preflight stops before moving the original files.
+
+Run `tools/test_windows_retirement.ps1` on Windows for the transaction checks.
+Then install the previous release and upgrade it using the new Setup EXE.
+Check the installed bundle with `tools/bundle_manifest.py --verify --installed`
+and compare saved settings and logs before and after the upgrade.

@@ -94,6 +94,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path)
     parser.add_argument('--verify', action='store_true')
+    parser.add_argument('--installed', action='store_true', help='Verify an installed bundle, ignoring runtime data and the uninstaller')
     args = parser.parse_args()
-    result = verify(args.bundle) if args.verify else create(args.bundle)
+    if args.installed and not args.verify:
+        parser.error('--installed requires --verify')
+    result = verify(args.bundle, installed=args.installed) if args.verify else create(args.bundle)
     print('Bundle %s: %d files' % ('verified' if args.verify else 'inventoried', len(result['files'])))

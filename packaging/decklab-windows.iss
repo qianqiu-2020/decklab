@@ -86,10 +86,11 @@ Source: "windows-transaction-file.cs"; Flags: dontcopy
 Source: "{#RetirementScopeSource}"; Flags: dontcopy
 Source: "windows-install-edition.ps1"; Flags: dontcopy
 Source: "windows-upgrade-mode.ps1"; Flags: dontcopy
+Source: "{#BundleDir}\bundle-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
 Source: "{#BundleDir}\Install-decklab-USB-Driver.ps1"; Flags: dontcopy
 #endif
-Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "data\*,\bundle-manifest.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\desktop-component"
@@ -301,6 +302,7 @@ begin
       ExtractTemporaryFile('windows-upgrade-transaction.ps1');
       ExtractTemporaryFile('windows-transaction-file.cs');
       ExtractTemporaryFile('windows-retirement-scope.json');
+      ExtractTemporaryFile('bundle-manifest.json');
       RetirementToolsReady := True;
     end;
     Code := -1;
@@ -311,6 +313,7 @@ begin
       ExpandConstant('{tmp}\windows-upgrade-transaction.ps1') + '" -Phase ' + Phase +
       ' -InstallDir "' + RetirementRoot + '" -Scope "' +
       ExpandConstant('{tmp}\windows-retirement-scope.json') + '" -ExpectedManifestSHA256 {#RetirementManifest}' +
+      ' -IncomingManifest "' + ExpandConstant('{tmp}\bundle-manifest.json') + '"' +
 #ifdef RetirePillowAvif
       ' -RetirePillowAvif' +
 #endif

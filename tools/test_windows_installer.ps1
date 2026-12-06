@@ -7,6 +7,7 @@ if ($BuildWebComponent -and -not $Station) { throw 'Build the Web component from
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
 if (Test-Path $key) { throw 'Use a clean test account; an existing decklab installation is registered.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+& (Join-Path $PSScriptRoot 'test_windows_retirement.ps1')
 $versionSource = Get-Content -LiteralPath (Join-Path $root 'decklab_core\version.py') -Raw
 if ($versionSource -notmatch "__version__\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'") { throw 'Version missing.' }
 $version = $Matches[1]

@@ -83,6 +83,24 @@ class BundleManifestTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'runtime data'):
                     operation(root)
 
+    def test_installed_cli_preserves_runtime_data_but_rejects_stale_package_files(self):
+        tool = Path(__file__).resolve().parents[1] / 'tools/bundle_manifest.py'
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.fixture(directory)
+            create(root)
+            (root / 'data').mkdir()
+            (root / 'data/capture.log').write_text('fixture log')
+            (root / 'unins000.exe').write_bytes(b'fixture uninstaller')
+            command = [sys.executable, str(tool), str(root)]
+            subprocess.run([*command, '--verify', '--installed'], check=True, capture_output=True)
+            refused = subprocess.run([*command, '--installed'], capture_output=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b'--installed requires --verify', refused.stderr)
+            (root / '_internal/obsolete.pyd').write_bytes(b'stale runtime')
+            rejected = subprocess.run([*command, '--verify', '--installed'], capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(b'bundle file set changed', rejected.stderr)
+
     def test_redirected_files_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = self.fixture(directory)
