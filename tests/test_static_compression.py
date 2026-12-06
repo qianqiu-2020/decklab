@@ -151,12 +151,20 @@ class StaticCompressionTests(unittest.TestCase):
         self.handler.static_root = Path(__file__).resolve().parents[1]
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
+        lazy_scripts = {'static/flash-evidence.js', 'static/flashing.js'}
+        entry_status, _, entry = self.read('/static/app.js', 'identity')
+        self.assertEqual(entry_status, 200)
         for relative in FRONTEND_COMPONENT_FILES:
             if not relative.endswith('.js'):
                 continue
             with self.subTest(relative=relative):
                 route = '/' + relative
-                self.assertIn(('src="' + route + '"').encode(), page)
+                script_tag = ('src="' + route + '"').encode()
+                if relative in lazy_scripts:
+                    self.assertNotIn(script_tag, page)
+                    self.assertIn(route.encode(), entry)
+                else:
+                    self.assertIn(script_tag, page)
                 code, headers, body = self.read(route, 'identity')
                 self.assertEqual(code, 200)
                 self.assertIn('javascript', headers['Content-Type'])
