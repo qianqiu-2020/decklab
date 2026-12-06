@@ -1,0 +1,197 @@
+import {connection, localOrigin, shareOrigin} from './address';
+import {AgentSharing} from './agent-view';
+import type {Access, Board, Grant, GrantRequest, LocationMode, Scope, SelectedBoard} from './model';
+import {copyShareText, errorText, reply} from './transport';
+
+interface View {
+  board: Board | null;
+  scope: Scope;
+  mode: LocationMode;
+  address: string;
+  notice: string;
+  grants: Grant[] | null;
+  listError: string;
+  grantRequest: number;
+  revoking: Set<string>;
+  creating: boolean;
+  issued: {token: string; id: string} | null;
+  endpointField?: HTMLInputElement | null;
+  configField?: HTMLTextAreaElement | null;
+}
+
+export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => Access, selected: SelectedBoard) {
+  const {h, render} = window.preact;
+  let view: View | null = null;
+  dialog.textContent = '';
+
+  function configText(current: View, endpoint: string) {
+    return current.issued && endpoint ? JSON.stringify({mcpServers:{decklab:{
+      type:'http', url:endpoint, headers:{Authorization:'Bearer ' + current.issued.token},
+    }}}, null, 2) : '';
+  }
+
+  function deviceGrant(board: Board | null): GrantRequest | undefined {
+    if (board?.serial) return {scope:'device', serial:board.serial};
+    if (board?.alive && board.key && board.connection_id)
+      return {scope:'connection', key:board.key, connection_id:board.connection_id};
+  }
+
+  function grantHint(current: View) {
+    const board = current.board;
+    let text = '允许访问当前和今后接入的全部设备。';
+    if (current.scope === 'device') {
+      text = board?.serial ? '仅允许访问 ' + board.label + '（SN ' + board.serial + '）；设备改标签后仍绑定此序列号。'
+        : board?.alive && board.connection_id ? '仅允许访问当前串口连接 ' + (board.label || board.dev || board.key)
+          + '；无需识别设备。拔插、准备换板或采集器重启后须重新授权。'
+          : '请选择一个已识别设备或在线串口连接。';
+    }
+    return text + (access().open_access ? ' 当前网页允许免登录访问，MCP 调用仍需令牌。' : '');
+  }
+
+  function visible(current: View) { return view === current && dialog.open; }
+
+  function paint(current: View) {
+    if (view !== current) return;
+    const {endpoint, error} = connection(access(), current);
+    const {scope, mode, address, notice, grants, listError, revoking, creating, issued} = current;
+    render(h(AgentSharing, {
+      current:{scope, mode, address, notice, grants, listError, revoking, creating, issued:!!issued},
+      endpoint, error, config:configText(current, endpoint), hint:grantHint(current),
+      publicOrigin:!!access().public_origin, fixedOrigin:!!(access().public_origin || access().dedicated_https),
+      canCreate:scope === 'all' || !!deviceGrant(current.board),
+      close:() => { dismiss(); dialog.close(); },
+      setScope:value => { current.scope = value; current.issued = null; announce(current, ''); },
+      setMode:value => chooseAddress(current, value),
+      setAddress:value => { current.address = value; paint(current); },
+      setEndpointField:node => { current.endpointField = node; },
+      setConfigField:node => { current.configField = node; },
+      copy:config => { void copyAgent(current, config); }, issue:() => { void issue(current); },
+      refresh:() => { void loadGrants(current); }, revoke:grant => { void revoke(current, grant); },
+    }), dialog);
+  }
+
+  function announce(current: View, text: string) {
+    if (!visible(current)) return;
+    current.notice = text;
+    paint(current);
+  }
+
+  function chooseAddress(current: View, mode: LocationMode) {
+    current.mode = mode;
+    current.address = mode === 'lan' ? shareOrigin(access()) : localOrigin(access());
+    current.notice = current.address ? '' : access().dedicated_https ? '请先配置工位对外 HTTPS 地址'
+      : '未发现局域网地址，请在下方填写上位机 IP。';
+    paint(current);
+  }
+
+  async function loadGrants(current: View) {
+    if (!visible(current)) return;
+    const id = ++current.grantRequest;
+    const active = () => visible(current) && id === current.grantRequest;
+    try {
+      const result = await reply<{grants: Grant[]}>(
+        await window.fetch('/api/agent-grants', {cache:'no-store'}), '读取授权失败');
+      if (!active()) return;
+      current.grants = result.grants;
+      current.listError = '';
+      paint(current);
+    } catch (error) {
+      if (!active()) return;
+      current.listError = '读取授权失败：' + errorText(error);
+      paint(current);
+    }
+  }
+
+  async function revoke(current: View, grant: Grant) {
+    if (!visible(current) || grant.revoked || current.revoking.has(grant.id)) return;
+    current.revoking.add(grant.id);
+    paint(current);
+    try {
+      const response = await window.fetch('/api/agent-revoke', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:grant.id})});
+      const result = await reply<{sessions_closed: boolean}>(response, '撤销失败');
+      if (!visible(current)) return;
+      if (current.issued?.id === grant.id) current.issued = null;
+      announce(current, result.sessions_closed ? '授权已撤销，相关终端会话已关闭'
+        : '授权已撤销；若 collector 暂不可用，请稍后关闭遗留终端会话');
+      await loadGrants(current);
+    } catch (error) {
+      announce(current, errorText(error));
+    } finally {
+      current.revoking.delete(grant.id);
+      paint(current);
+    }
+  }
+
+  async function issue(current: View) {
+    const request = current.scope === 'all' ? {scope:'all', serial:''} : deviceGrant(current.board);
+    if (!visible(current) || !request || !connection(access(), current).endpoint || current.creating || current.issued) return;
+    current.creating = true;
+    announce(current, '正在生成授权…');
+    try {
+      const response = await window.fetch('/api/agent-share', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify(request)});
+      const result = await reply<{token: string; grant: Grant}>(response, '授权失败');
+      if (!visible(current)) return;
+      if (!result.token || !result.grant?.id) throw new Error('授权失败');
+      current.issued = {token:result.token, id:result.grant.id};
+      paint(current);
+      const text = configText(current, connection(access(), current).endpoint);
+      if (text) {
+        const active = () => visible(current) && configText(current, connection(access(), current).endpoint) === text;
+        try {
+          await copyShareText(text, active, current.configField);
+          if (active()) announce(current, '已复制接入配置；令牌只显示这一次');
+        } catch (_) {
+          if (active()) announce(current, '已生成；请点击“再次复制”或手动复制下方文本');
+        }
+      } else announce(current, '授权已生成；请修正连接地址后复制配置。');
+      await loadGrants(current);
+    } catch (error) {
+      announce(current, '生成失败：' + errorText(error));
+    } finally {
+      current.creating = false;
+      paint(current);
+    }
+  }
+
+  async function copyAgent(current: View, config: boolean) {
+    const endpoint = connection(access(), current).endpoint;
+    const value = config ? configText(current, endpoint) : endpoint;
+    if (!visible(current) || !value) return;
+    const field = config ? current.configField : current.endpointField;
+    const active = () => visible(current) && (config ? current.configField : current.endpointField)?.value === value;
+    try {
+      await copyShareText(value, active, field);
+      if (active()) announce(current, config ? '接入配置已复制' : 'MCP 地址已复制');
+    } catch (_) {
+      if (!active()) return;
+      field?.focus();
+      field?.select();
+      announce(current, config ? '请手动复制选中的接入配置' : '请手动复制选中的 MCP 地址');
+    }
+  }
+
+  function dismiss() {
+    if (!view) return;
+    view.issued = null;
+    if (view.configField) view.configField.value = '';
+    view = null;
+    render(null, dialog);
+  }
+
+  function openAgent(scope: Scope) {
+    if (dialog.open || !access().agent_share_enabled) return;
+    dismiss();
+    const board = selected();
+    const current: View = {board:board ? {...board} : null, scope, mode:'local', address:'', notice:'',
+      grants:null, listError:'', grantRequest:0, revoking:new Set(), creating:false, issued:null};
+    view = current;
+    chooseAddress(current, access().dedicated_https || shareOrigin(access()) ? 'lan' : 'local');
+    dialog.showModal();
+    void loadGrants(current);
+  }
+
+  dialog.addEventListener('close', () => { if (!dialog.open) dismiss(); });
+  return {open:openAgent, update:() => { if (view) paint(view); }};
+}

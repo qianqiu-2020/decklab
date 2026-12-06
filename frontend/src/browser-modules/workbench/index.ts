@@ -1,4 +1,5 @@
 import type {webUpdate as webUpdateModule} from '../web-update';
+import type {Sharing} from '../sharing';
 import type {desktop as desktopModule} from '../desktop';
 import type {boardControl as boardControlModule} from '../board-control';
 import type {boardActions as boardActionsModule, diagnostics as diagnosticsModule,
@@ -51,7 +52,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
     DeckLabProbeSettings: typeof probeSettingsModule;
     DeckLabSettings?: typeof stationSettings;
-    DeckLabSharing?: typeof deckLabSharing;
+    DeckLabSharing?: Sharing;
     DeckLabTasks: typeof taskModule;
     DeckLabTerminalNavigation: typeof terminalNavigationModule;
     DeckLabTerminalRecords: typeof terminalRecordsModule;
