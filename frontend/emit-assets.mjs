@@ -7,6 +7,7 @@ const companionModules = new Map([
   ['device-card.js', ['device-card/order.js']],
   ['device-agent.js', ['device-agent/model-settings.js', 'device-agent/turn-trace.js']],
   ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
+  ['file-transfer.js', ['file-transfer/view.js']],
   ['image-store.js', ['image-store/downloads.js']],
   ['image-workspaces.js', ['image-workspaces/controller-sources.js', 'image-workspaces/document-view.js',
     'image-workspaces/workspace-requests.js']],

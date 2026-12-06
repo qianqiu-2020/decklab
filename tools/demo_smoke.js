@@ -754,7 +754,27 @@ async function until(check, description) {
     ['serial', 'adb', 'ssh']);
   assert.equal(await evaluate('document.querySelector("#ft-destination-channel-field").hidden'), true);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
-  await evaluate(`document.querySelector('#ft-mode').value='copy';
+  await evaluate(`{
+    const originalFetch = window.fetch.bind(window);
+    window.copyAdmission = {requestId:'', submissions:0, lookups:0, restore:() => { window.fetch = originalFetch; }};
+    window.fetch = async (input, options) => {
+      const url = new URL(input, location.href);
+      if (url.pathname === '/api/task-start' && options?.method === 'POST') {
+        const task = JSON.parse(options.body);
+        if (task.kind === 'file-copy') {
+          const response = await originalFetch(input, options);
+          if (!response.ok) return response;
+          copyAdmission.requestId = task.request_id;
+          copyAdmission.submissions++;
+          throw new TypeError('Lost response after the collector accepted the copy');
+        }
+      }
+      if (url.pathname === '/api/task' && url.searchParams.get('request_id') === copyAdmission.requestId)
+        copyAdmission.lookups++;
+      return originalFetch(input, options);
+    };
+    }
+    document.querySelector('#ft-mode').value='copy';
     document.querySelector('#ft-mode').dispatchEvent(new Event('change'));
     document.querySelector('#ft-target-device').value='demo-k3';
     document.querySelector('#ft-target-device').dispatchEvent(new Event('change'));
@@ -765,9 +785,18 @@ async function until(check, description) {
     document.querySelector('#ft-start').click();`);
   assert.equal(await evaluate('document.querySelector("#ft-destination-channel-field").hidden'), false);
   await until(() => evaluate('document.querySelector("#ft-status").textContent.includes("板间复制完成")'), 'collector-owned browser copy');
+  const recoveredRequest = await evaluate(`(() => {
+    const {requestId, submissions, lookups, restore} = copyAdmission;
+    restore();
+    return {requestId, submissions, lookups};
+  })()`);
+  assert.match(recoveredRequest.requestId, /^[a-f0-9]{32}$/);
+  assert.equal(recoveredRequest.submissions, 1);
+  assert.equal(recoveredRequest.lookups, 1);
   const copied = (await (await fetch(address + 'api/tasks?category=file-transfer&target_serial=DEMO-001')).json()).tasks
     .find(task => task.kind === 'file-copy');
   assert.equal(copied.state, 'completed');
+  assert.equal(copied.request_id, recoveredRequest.requestId);
   assert.equal(copied.targets.length, 2);
   const expected = Buffer.from(('[    0.000000] Linux version 6.18.0-demo\n[    1.234000] mmc0: initialized\n').repeat(512));
   assert.equal(copied.result.sha256, require('node:crypto').createHash('sha256').update(expected).digest('hex'));

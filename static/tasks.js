@@ -235,7 +235,7 @@ const deckLabTasks = (function (browser) {
         function watch(task, ctx, onUpdate, stillWatching) {
             return watchResult(task, ctx, onUpdate, stillWatching, { ok: true });
         }
-        function start(payload, onUpdate, ctx) {
+        function start(payload, onUpdate, ctx, recovery) {
             // Never retry a start whose response was lost: execution may already exist.
             // Keep credentials out of the watcher that can survive for a long task.
             const { kind, request_id: requestId, connection_id: connectionId } = payload;
@@ -243,13 +243,15 @@ const deckLabTasks = (function (browser) {
             return request('/api/task-start', payload).catch(async function (error) {
                 // A missing start response cannot tell us whether execution began.
                 const failure = taskError(error);
-                if (kind === 'ssh-connect' && requestId && (!failure.result || (failure.status || 0) >= 500)) {
-                    const query = new URLSearchParams({ request_id: requestId });
-                    if (connectionId)
+                if (requestId && (kind === 'ssh-connect' || recovery) && (!failure.result || (failure.status || 0) >= 500)) {
+                    const query = new URLSearchParams(recovery?.query);
+                    query.set('request_id', requestId);
+                    if (!recovery && connectionId)
                         query.set('connection_id', connectionId);
                     try {
                         const original = await request('/api/task?' + query);
-                        if (original.task?.request_id === requestId && original.task.kind === kind)
+                        if (original.task?.request_id === requestId && original.task.kind === kind
+                            && (!recovery || recovery.matches(original.task)))
                             return original;
                     }
                     catch {

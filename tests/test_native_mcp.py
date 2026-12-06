@@ -814,12 +814,9 @@ class InstalledGatewayTests(unittest.TestCase):
                 result.pop('file_transfer', None)
             return result
 
-        with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
-                mock.patch.object(MCPHost, '_native_gateway', return_value=gateway), \
-                mock.patch('decklab_core.board_links.file_transfer_port', side_effect=port), \
-                automatic_flashing([('FIXTURE-A', 'board-a'), ('FIXTURE-B', 'board-b')],
-                                   open_registry=open_registry) as f, MCPHost(f.url) as host:
-            f.control.mcp_host = host
+        station = automatic_flashing([('FIXTURE-A', 'board-a'), ('FIXTURE-B', 'board-b')], open_registry=open_registry)
+        with mock.patch('decklab_core.board_links.file_transfer_port', side_effect=port), \
+                self.https_owner_gateway(station) as (f, host, remote, _):
             self.assertTrue(host.snapshot()['mcp_enabled'], host.snapshot())
             self.assertTrue(f.manager.tasks.registry_owner.supports_transfer)
             a, b = [f.manager.resolve(key) for key in ('board-a', 'board-b')]
@@ -835,12 +832,7 @@ class InstalledGatewayTests(unittest.TestCase):
             uart_token, _ = f.grants.issue('connection', key=uart.key, connection_id=uart.connection_id)
 
             def rpc(token, method, **params):
-                status, response = api_request(f.url, '/mcp', token, payload={
-                    'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params},
-                    headers={'MCP-Protocol-Version': '2025-11-25',
-                             'Accept': 'application/json, text/event-stream'})
-                self.assertEqual(status, 200, response)
-                return response['result']
+                return remote(token, method, params)['result']
 
             def tool(token, tool_name, **args):
                 called = rpc(token, 'tools/call', name=tool_name, arguments=args)
@@ -906,6 +898,28 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual((copied['result']['source_channel'], copied['result']['destination_channel']), ('ssh', 'adb'))
                 self.assertIn(copied['id'], {task['id'] for task in tool(all_token, 'list_tasks', device=b.key,
                                                                       category='file-transfer')['tasks']})
+
+                web_request_id = 'fixture-web-transfer'
+                status, web_copy = api_request(f.url, '/api/task-start', f.token, {
+                    'kind': 'file-copy', 'key': a.key, 'serial': a.serial, 'connection_id': a.connection_id,
+                    'path': '/tmp/from-web', 'to_path': '/tmp/web-target', 'to_key': b.key, 'to_serial': b.serial,
+                    'to_connection_id': b.connection_id, 'source_channel': 'ssh', 'destination_channel': 'adb',
+                    'request_id': web_request_id,
+                })
+                self.assertEqual(status, 202, web_copy)
+                status, original = api_request(f.url, '/api/task', f.token, query={'request_id': web_request_id})
+                self.assertEqual(status, 200, original)
+                lookup = tool(f.token, 'get_task', request_id=web_request_id)['task']
+                self.assertEqual(lookup['id'], web_copy['task']['id'])
+                self.assertEqual(lookup['targets'], original['task']['targets'])
+                self.assertEqual({target['connection_id'] for target in lookup['targets']},
+                                 {a.connection_id, b.connection_id})
+                isolated = rpc(all_token, 'tools/call', name='get_task', arguments={'request_id': web_request_id})
+                self.assertTrue(isolated.get('isError'), isolated)
+                finished = wait_for_task(f.token, lookup['id'])
+                self.assertEqual((finished['state'], finished['result']['sha256']), ('completed', checksum))
+                self.assertEqual([row for row in observations if row[3] == '/tmp/web-target'],
+                                 [(b.key, 'adb', 'upload', '/tmp/web-target')])
 
                 connection_scope = {'device': uart.key, 'connection_id': uart.connection_id, 'path': '/tmp/serial'}
                 args = dict(connection_scope, request_id='fixture-connection-transfer')

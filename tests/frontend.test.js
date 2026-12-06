@@ -4644,6 +4644,8 @@ function completedCopy() {
   return {id: 'copy-task', state: 'completed', progress: {done: 100, total: 100},
     result: {ok: true, size: 100, sha256: 'digest', rate_diagnostics: {effective_kib_s: 8, source_kib_s: 13, destination_kib_s: 8}}};
 }
+const transferContract = {channels: ['serial', 'adb', 'ssh'], automatic_fallback: false, channel_parameter: 'channel',
+  copy_channel_parameters: ['source_channel', 'destination_channel']};
 
 test('transfer history shows two endpoints, durable progress and the final outcome without opening a shell', async () => {
   const h = copyHarness();
@@ -4778,7 +4780,7 @@ test('browser preserves explicit ADB upload selection until staged data is submi
   h.get('ft-channel').value = 'adb'; h.get('ft-channel').emit('change');
   h.get('ft-start').click();
   assert.equal(h.get('ft-channel').disabled, true);
-  h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
+  h.take('/api/capabilities').resolve({file_transfer: transferContract});
   await drain();
   await stageBrowserUpload(h);
   const start = h.take('/api/task-start');
@@ -4817,7 +4819,7 @@ test('browser dispatches mixed-channel copy with independent source and destinat
   h.get('ft-channel').value = 'ssh'; h.get('ft-channel').emit('change');
   h.get('ft-destination-channel').value = 'adb'; h.get('ft-destination-channel').emit('change');
   h.get('ft-start').click();
-  h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
+  h.take('/api/capabilities').resolve({file_transfer: transferContract});
   await drain();
   const start = h.take('/api/task-start');
   assert.equal(start.body.source_channel, 'ssh');
@@ -4837,7 +4839,7 @@ test('browser downloads over explicit SSH and keeps the resulting link board-sco
   h.get('ft-channel').value = 'ssh'; h.get('ft-channel').emit('change');
   assert.equal(h.get('ft-destination-channel-field').hidden, true);
   h.get('ft-start').click();
-  h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
+  h.take('/api/capabilities').resolve({file_transfer: transferContract});
   await drain();
   const start = h.take('/api/task-start');
   assert.equal(start.body.kind, 'file-download');
@@ -4851,15 +4853,22 @@ test('browser downloads over explicit SSH and keeps the resulting link board-sco
   assert.equal(new URL(status.children.find(child => child.tagName === 'a').href, 'http://fixture').searchParams.get('serial'), 'SN-A');
 });
 
-test('browser rejects a nonserial transfer on an older collector without falling back', async () => {
-  const h = uploadHarness();
-  h.get('ft-channel').value = 'ssh'; h.get('ft-channel').emit('change');
-  h.get('ft-start').click();
-  h.take('/api/capabilities').resolve({file_transfer: {transport: 'serial'}});
-  await drain();
-  assert.ok(h.get('ft-status').textContent.includes('当前采集器不支持所选传输通路'));
-  assert.equal(h.requests.some(r => r.url === '/api/artifact-create' || r.url === '/api/task-start'), false);
-  assert.equal(h.get('ft-start').disabled, false);
+test('browser rejects routes unless the collector guarantees explicit channel parameters and no fallback', async () => {
+  for (const [makeHarness, advertised] of [
+    [uploadHarness, {transport: 'serial'}],
+    [uploadHarness, {...transferContract, automatic_fallback: true}],
+    [uploadHarness, {...transferContract, channel_parameter: 'transport'}],
+    [copyHarness, {...transferContract, copy_channel_parameters: ['channel']}],
+  ]) {
+    const h = makeHarness();
+    h.get('ft-channel').value = 'ssh'; h.get('ft-channel').emit('change');
+    h.get('ft-start').click();
+    h.take('/api/capabilities').resolve({file_transfer: advertised});
+    await drain();
+    assert.ok(h.get('ft-status').textContent.includes('当前采集器不支持所选传输通路'));
+    assert.equal(h.requests.some(r => r.url === '/api/artifact-create' || r.url === '/api/task-start'), false);
+    assert.equal(h.get('ft-start').disabled, false);
+  }
 });
 
 test('browser upload cancellation during staging deletes staging without writing UART', async () => {
@@ -4875,10 +4884,41 @@ test('browser upload cancellation during staging deletes staging without writing
 
 test('lost upload submission is neither replayed nor allowed to delete a potentially claimed file', async () => {
   const h = uploadHarness(); h.get('ft-start').click(); await stageBrowserUpload(h);
-  h.take('/api/task-start').reject(new Error('offline')); await drain();
+  const start = h.take('/api/task-start');
+  start.reject(new Error('offline')); await drain();
+  const lookup = h.take('/api/task');
+  assert.equal(new URL(lookup.url, 'http://fixture').searchParams.get('connection_id'), 'connection-A');
+  lookup.resolve({error:'task not found'}, 404); await drain();
   assert.ok(h.get('ft-status').textContent.includes('提交结果未确认'));
+  assert.ok(h.get('ft-status').textContent.includes(start.body.request_id));
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
   assert.equal(h.requests.filter(r => r.url === '/api/artifact-delete').length, 0);
+});
+
+test('lost copy admission looks up the original request, checks both endpoints and follows the same task', async () => {
+  for (const targetConnection of ['connection-B', 'replaced-connection-B']) {
+    const h = copyHarness();
+    h.get('ft-start').click();
+    const start = h.take('/api/task-start');
+    assert.match(start.body.request_id, /^[a-f0-9]{32}$/);
+    start.reject(new Error('response lost')); await drain();
+    const lookup = h.take('/api/task');
+    const query = new URL(lookup.url, 'http://fixture').searchParams;
+    assert.equal(query.get('request_id'), start.body.request_id);
+    assert.equal(query.has('connection_id'), false);
+    lookup.resolve({task: {...runningCopy(), request_id:start.body.request_id, targets:[
+      {serial:'SN-A', connection_id:'connection-A'}, {serial:'SN-B', connection_id:targetConnection},
+    ]}}); await drain();
+    if (targetConnection === 'connection-B') {
+      const follow = h.take('/api/task');
+      assert.equal(new URL(follow.url, 'http://fixture').searchParams.get('id'), 'copy-task');
+      follow.resolve({task: completedCopy()}); await drain();
+      assert.match(h.get('ft-status').textContent, /板间复制完成/);
+    } else {
+      assert.match(h.get('ft-status').textContent, /提交结果未确认/);
+    }
+    assert.equal(h.requests.filter(request => request.url === '/api/task-start').length, 1);
+  }
 });
 
 test('browser download uses a durable task and streams a scoped save link without a Blob limit', async () => {
@@ -4936,8 +4976,11 @@ test('copy cancellation during submission waits for its ID and cancels exactly o
 
 test('lost copy submission response is not replayed and asks users to inspect task history', async () => {
   const h = copyHarness(); h.get('ft-start').click();
-  h.take('/api/task-start').reject(new Error('connection lost')); await drain();
+  const start = h.take('/api/task-start');
+  start.reject(new Error('connection lost')); await drain();
+  h.take('/api/task').resolve({error:'task not found'}, 404); await drain();
   assert.ok(h.get('ft-status').textContent.includes('提交结果未确认'));
+  assert.ok(h.get('ft-status').textContent.includes(start.body.request_id));
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
   assert.equal(h.get('ft-start').disabled, false);
 });

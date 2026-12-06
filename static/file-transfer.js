@@ -25,10 +25,15 @@ const deckLabFileTransfer = (function (browser) {
         var route = global.DeckLabTasks.fileTransferRoute(record);
         return route ? ' · ' + route : '';
     }
-    async function checkChannels(channels) {
-        var capabilities = await taskClient.request('/api/capabilities');
-        const supported = capabilities.file_transfer?.channels;
-        if (!Array.isArray(supported) || channels.some(function (channel) { return !supported.includes(channel); }))
+    async function checkChannels(mode, channels) {
+        const { file_transfer: contract } = await taskClient.request('/api/capabilities');
+        const exactParameters = mode === 'copy'
+            ? Array.isArray(contract?.copy_channel_parameters) && contract.copy_channel_parameters.length === 2
+                && contract.copy_channel_parameters[0] === 'source_channel' && contract.copy_channel_parameters[1] === 'destination_channel'
+            : contract?.channel_parameter === 'channel';
+        const supported = contract?.channels;
+        if (contract?.automatic_fallback !== false || !exactParameters || !Array.isArray(supported)
+            || !channels.every(channel => supported.includes(channel)))
             throw new Error('当前采集器不支持所选传输通路。');
         checkCancelled();
     }
@@ -360,12 +365,22 @@ const deckLabFileTransfer = (function (browser) {
             .finally(function () { entry.cancelPending = false; });
     }
     async function runTask(payload, ctx) {
+        const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+        const targets = [{ connectionId: payload.connection_id, serial: payload.serial }];
+        if (payload.kind === 'file-copy')
+            targets.push({ connectionId: payload.to_connection_id, serial: payload.to_serial });
+        const query = new URLSearchParams();
+        // The connection filter selects single-board tasks. Check both captured endpoints for a copy.
+        if (targets.length === 1 && payload.connection_id)
+            query.set('connection_id', payload.connection_id);
+        const matches = ({ targets: actual }) => Array.isArray(actual) && actual.length === targets.length
+            && targets.every(target => target.connectionId && actual.some(endpoint => endpoint.connection_id === target.connectionId && (endpoint.serial || '') === target.serial));
         taskStarting = true;
         activeTask = null;
         beginProgress();
         status('正在提交后台传输；提交后关闭面板或刷新页面不会取消。');
         try {
-            return await taskClient.start(payload, function (task) {
+            return await taskClient.start({ ...payload, request_id: requestId }, function (task) {
                 var first = !activeTask;
                 if (first)
                     activeTask = { id: task.id, key: payload.key };
@@ -387,12 +402,12 @@ const deckLabFileTransfer = (function (browser) {
                 }
                 else
                     status('后台传输 ' + task.id + route + ' · 可关闭面板，在任务列表中查看。');
-            }, ctx);
+            }, ctx, { query, matches });
         }
         catch (error) {
             const code = statusCode(error);
             if (!activeTask && (!code || code >= 500))
-                throw new Error(errorMessage(error) + '；提交结果未确认，请在任务列表中核实后再重试。');
+                throw new Error(errorMessage(error) + '。提交结果未确认，请在任务列表中核实后再重试。请求编号 ' + requestId);
             throw error;
         }
         finally {
@@ -413,35 +428,16 @@ const deckLabFileTransfer = (function (browser) {
             + ' · 目标写入 ' + rateText((rates.destination_kib_s || 0) * 1024)
             + routeSuffix(done) + ' · ' + destination.key + ':' + target + ' · SHA-256 ' + done.sha256);
     }
-    function channelOptions() {
-        return [h('option', { value: 'serial' }, '串口'), h('option', { value: 'adb' }, 'USB ADB'), h('option', { value: 'ssh' }, 'SSH')];
-    }
     function updateDraft(change) {
         draft = { ...draft, ...change };
         paintTransfer();
     }
-    function TransferFields() {
-        const { mode, channel, destinationKey, destinationChannel, source, target, overwrite } = draft;
-        return h(Fragment, null, h('label', { class: 'ft-field' }, '操作', h('select', { id: 'ft-mode', value: mode, disabled: busy, onChange: (event) => {
-                const value = event.currentTarget.value;
-                if (value === 'upload' || value === 'download' || value === 'copy')
-                    updateDraft({ mode: value });
-            } }, h('option', { value: 'upload' }, '本地上传到板子'), h('option', { value: 'download' }, '从板子下载到本地'), h('option', { value: 'copy' }, '复制到另一块板子'))), h('label', { class: 'ft-field' }, h('span', { id: 'ft-channel-label' }, mode === 'copy' ? '源通路' : '传输通路'), h('select', { id: 'ft-channel', disabled: busy, value: channel,
-            onChange: (event) => updateDraft({ channel: event.currentTarget.value }) }, channelOptions())), h('label', { id: 'ft-local-field', class: 'ft-field', hidden: mode !== 'upload' }, '本地文件', h('input', { id: 'ft-file', type: 'file', onChange: event => {
-                const file = event.currentTarget.files?.[0];
-                updateDraft({ file, target: !draft.target && file ? '/tmp/' + file.name : draft.target });
-            } })), h('label', { id: 'ft-source-field', class: 'ft-field', hidden: mode === 'upload' }, '板端源路径', h('input', { id: 'ft-source', type: 'text', placeholder: '/home/ubuntu/file.bin', spellcheck: false, value: source,
-            onInput: event => updateDraft({ source: event.currentTarget.value }) })), h('label', { id: 'ft-target-device-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标开发板', h('select', { id: 'ft-target-device', value: destinationKey, disabled: busy || mode !== 'copy',
-            onChange: (event) => updateDraft({ destinationKey: event.currentTarget.value }) }, devices.map(item => h('option', { value: item.key, key: item.key }, item.serial ? item.key + ' · SN ' + item.serial : item.key)))), h('label', { id: 'ft-destination-channel-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标通路', h('select', { id: 'ft-destination-channel', value: destinationChannel, disabled: busy || mode !== 'copy',
-            onChange: (event) => updateDraft({ destinationChannel: event.currentTarget.value }) }, channelOptions())), h('label', { id: 'ft-target-field', class: 'ft-field', hidden: mode === 'download' }, '板端目标路径', h('input', { id: 'ft-target', type: 'text', placeholder: '/tmp/file.bin', spellcheck: false, value: target,
-            onInput: event => updateDraft({ target: event.currentTarget.value }) })), h('label', { id: 'ft-overwrite-field', class: 'ft-check', hidden: mode === 'download' }, h('input', { id: 'ft-overwrite', type: 'checkbox', checked: overwrite,
-            onChange: event => updateDraft({ overwrite: event.currentTarget.checked }) }), '允许覆盖已存在的目标文件'));
-    }
     function paintTransfer() {
-        renderComponent(h(Fragment, null, h('div', { class: 'ft-head', title: '拖动标题可移动窗口', onPointerDown: beginDrag, onPointerMove: moveDrag,
-            onPointerUp: endDrag, onPointerCancel: endDrag }, h('div', null, h('strong', { id: 'ft-title' }, '文件传输'), h('small', { id: 'ft-board' }, board && (board.serial ? board.key + ' · SN ' + board.serial : board.key))), h('div', { class: 'ft-head-actions' }, h('button', { id: 'ft-history', type: 'button', 'aria-haspopup': 'dialog',
-            onClick: () => openReview(board) }, '传输记录'), h('button', { id: 'ft-close', type: 'button', onClick: () => dialog.close() }, '关闭'))), h('p', { class: 'ft-intro' }, '串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。'), h(TransferFields, { key: formVersion }), h('progress', { id: 'ft-progress', max: 100, value: percent }), h('div', { id: 'ft-status', role: 'status' }, feedback, downloadLink && h('a', { class: 'log-download', href: downloadLink.href, download: downloadLink.name }, '保存到本地')), h('div', { class: 'ft-actions' }, h('button', { id: 'ft-cancel', type: 'button', disabled: !busy, onClick: cancel }, '取消传输'), h('button', { id: 'ft-start', type: 'button', class: 'pri', disabled: busy || (draft.mode === 'copy' && !draft.destinationKey),
-            onClick: startTransfer }, '开始传输'))), dialog);
+        renderComponent(h(deckLabTransferView.TransferDialog, {
+            draft, busy, devices, updateDraft, formVersion, board, percent, feedback, downloadLink,
+            beginDrag, moveDrag, endDrag, openHistory: () => openReview(board),
+            close: () => dialog.close(), cancel, startTransfer,
+        }), dialog);
     }
     function open(selected, available) {
         if (busy) {
@@ -522,7 +518,7 @@ const deckLabFileTransfer = (function (browser) {
         status('正在准备传输…');
         try {
             if (channel !== 'serial' || (selectedMode === 'copy' && destinationChannel !== 'serial'))
-                await checkChannels(selectedMode === 'copy' ? [channel, destinationChannel] : [channel]);
+                await checkChannels(selectedMode, selectedMode === 'copy' ? [channel, destinationChannel] : [channel]);
             if (selectedMode === 'upload' && file)
                 await upload(selected, file, target, overwrite, channel);
             else if (selectedMode === 'download')
@@ -543,3 +539,39 @@ const deckLabFileTransfer = (function (browser) {
     Object.assign(global, { DeckLabFileTransfer: registered });
     return registered;
 })(window);
+
+"use strict";
+// Present the transfer form without starting tasks or choosing board connections.
+var deckLabTransferView;
+(function (deckLabTransferView) {
+    function channelOptions() {
+        const { h } = window.preact;
+        return [h('option', { value: 'serial' }, '串口'), h('option', { value: 'adb' }, 'USB ADB'), h('option', { value: 'ssh' }, 'SSH')];
+    }
+    function TransferFields({ draft, busy, devices, updateDraft }) {
+        const { h, Fragment } = window.preact;
+        const { mode, channel, destinationKey, destinationChannel, source, target, overwrite } = draft;
+        return h(Fragment, null, h('label', { class: 'ft-field' }, '操作', h('select', { id: 'ft-mode', value: mode, disabled: busy, onChange: (event) => {
+                const value = event.currentTarget.value;
+                if (value === 'upload' || value === 'download' || value === 'copy')
+                    updateDraft({ mode: value });
+            } }, h('option', { value: 'upload' }, '本地上传到板子'), h('option', { value: 'download' }, '从板子下载到本地'), h('option', { value: 'copy' }, '复制到另一块板子'))), h('label', { class: 'ft-field' }, h('span', { id: 'ft-channel-label' }, mode === 'copy' ? '源通路' : '传输通路'), h('select', { id: 'ft-channel', disabled: busy, value: channel,
+            onChange: (event) => updateDraft({ channel: event.currentTarget.value }) }, channelOptions())), h('label', { id: 'ft-local-field', class: 'ft-field', hidden: mode !== 'upload' }, '本地文件', h('input', { id: 'ft-file', type: 'file', onChange: event => {
+                const file = event.currentTarget.files?.[0];
+                updateDraft({ file, target: !draft.target && file ? '/tmp/' + file.name : draft.target });
+            } })), h('label', { id: 'ft-source-field', class: 'ft-field', hidden: mode === 'upload' }, '板端源路径', h('input', { id: 'ft-source', type: 'text', placeholder: '/home/ubuntu/file.bin', spellcheck: false, value: source,
+            onInput: event => updateDraft({ source: event.currentTarget.value }) })), h('label', { id: 'ft-target-device-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标开发板', h('select', { id: 'ft-target-device', value: destinationKey, disabled: busy || mode !== 'copy',
+            onChange: (event) => updateDraft({ destinationKey: event.currentTarget.value }) }, devices.map(item => h('option', { value: item.key, key: item.key }, item.serial ? item.key + ' · SN ' + item.serial : item.key)))), h('label', { id: 'ft-destination-channel-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标通路', h('select', { id: 'ft-destination-channel', value: destinationChannel, disabled: busy || mode !== 'copy',
+            onChange: (event) => updateDraft({ destinationChannel: event.currentTarget.value }) }, channelOptions())), h('label', { id: 'ft-target-field', class: 'ft-field', hidden: mode === 'download' }, '板端目标路径', h('input', { id: 'ft-target', type: 'text', placeholder: '/tmp/file.bin', spellcheck: false, value: target,
+            onInput: event => updateDraft({ target: event.currentTarget.value }) })), h('label', { id: 'ft-overwrite-field', class: 'ft-check', hidden: mode === 'download' }, h('input', { id: 'ft-overwrite', type: 'checkbox', checked: overwrite,
+            onChange: event => updateDraft({ overwrite: event.currentTarget.checked }) }), '允许覆盖已存在的目标文件'));
+    }
+    function TransferDialog({ draft, busy, devices, updateDraft, formVersion, board, percent, feedback, downloadLink, beginDrag, moveDrag, endDrag, openHistory, close, cancel, startTransfer, }) {
+        const { h, Fragment } = window.preact;
+        return h(Fragment, null, h('div', { class: 'ft-head', title: '拖动标题可移动窗口', onPointerDown: beginDrag, onPointerMove: moveDrag,
+            onPointerUp: endDrag, onPointerCancel: endDrag }, h('div', null, h('strong', { id: 'ft-title' }, '文件传输'), h('small', { id: 'ft-board' }, board && (board.serial ? board.key + ' · SN ' + board.serial : board.key))), h('div', { class: 'ft-head-actions' }, h('button', { id: 'ft-history', type: 'button', 'aria-haspopup': 'dialog',
+            onClick: openHistory }, '传输记录'), h('button', { id: 'ft-close', type: 'button', onClick: close }, '关闭'))), h('p', { class: 'ft-intro' }, '串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。'), h(TransferFields, { key: formVersion, draft, busy, devices, updateDraft }), h('progress', { id: 'ft-progress', max: 100, value: percent }), h('div', { id: 'ft-status', role: 'status' }, feedback, downloadLink && h('a', { class: 'log-download', href: downloadLink.href, download: downloadLink.name }, '保存到本地')), h('div', { class: 'ft-actions' }, h('button', { id: 'ft-cancel', type: 'button', disabled: !busy, onClick: cancel }, '取消传输'), h('button', { id: 'ft-start', type: 'button', class: 'pri', disabled: busy || (draft.mode === 'copy' && !draft.destinationKey),
+            onClick: startTransfer }, '开始传输')));
+    }
+    deckLabTransferView.TransferDialog = TransferDialog;
+})(deckLabTransferView || (deckLabTransferView = {}));
