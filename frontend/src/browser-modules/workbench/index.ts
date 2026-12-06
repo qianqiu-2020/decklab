@@ -1,7 +1,10 @@
+import type {taskModule} from '../tasks';
 import type {boardTestsUI} from '../board-tests';
+import type {deviceDirectory as deviceDirectoryModule} from '../device-directory';
 import type {terminalSessions as sessionModules} from '../terminal-sessions';
 import type {stationSettings} from '../settings';
 import {createWorkbenchFlashEntry} from './flashing';
+import {mountWorkbenchToolbar} from './toolbar';
 
 /* Compose the workbench controllers and connect their component events. */
 (function (browser: Window) {
@@ -9,13 +12,13 @@ import {createWorkbenchFlashEntry} from './flashing';
 
   type Terminal = ReturnType<typeof deckLabTerminalView.create>;
   type View = NonNullable<Terminal['current']>;
-  type Directory = ReturnType<typeof deckLabDevices.create>;
+  type Directory = ReturnType<typeof deviceDirectoryModule.create>;
   type Board = NonNullable<ReturnType<Directory['find']>>;
   type SessionList = ReturnType<typeof sessionModules.createSessionList>;
   type Sessions = ReturnType<typeof sessionModules.create>;
   type Archive = ReturnType<ReturnType<typeof sessionModules.createArchiveTabs>['make']>;
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
-  type TaskUI = ReturnType<typeof deckLabTasks.create>;
+  type TaskUI = ReturnType<typeof taskModule.create>;
   type Access = Parameters<ReturnType<typeof deckLabWebUpdate.create>['observeAccess']>[0] & {
     board_recovery_authorized?: boolean;
     desktop_preview_enabled?: boolean;
@@ -28,7 +31,7 @@ import {createWorkbenchFlashEntry} from './flashing';
     DeckLabBoardLinks: typeof deckLabBoardLinks;
     DeckLabBoardTests?: typeof boardTestsUI;
     DeckLabDesktop?: typeof deckLabDesktop;
-    DeckLabDevices: typeof deckLabDevices;
+    DeckLabDevices: typeof deviceDirectoryModule;
     DeckLabDiagnostics: typeof deckLabDiagnostics;
     DeckLabFileTransfer?: typeof deckLabFileTransfer;
     DeckLabIdentityAssociation: typeof deckLabIdentityAssociation;
@@ -37,14 +40,13 @@ import {createWorkbenchFlashEntry} from './flashing';
     DeckLabProbeSettings: typeof deckLabProbeSettings;
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: typeof deckLabSharing;
-    DeckLabTasks: typeof deckLabTasks;
+    DeckLabTasks: typeof taskModule;
     DeckLabTerminalNavigation: typeof deckLabTerminalNavigation;
     DeckLabTerminalRecords: typeof deckLabTerminalRecords;
     DeckLabTerminalSessions: typeof sessionModules;
     DeckLabTerminalView: typeof deckLabTerminalView & typeof deckLabTerminalClipboard;
     DeckLabTerminalWorkspace: typeof deckLabTerminalWorkspace;
     DeckLabWebUpdate: typeof deckLabWebUpdate;
-    DeckLabWorkbenchActions: typeof deckLabWorkbenchActions;
     DeckLabControlSlots?: object;
     DeckLabDeviceAgent?: {selectionChanged(): void};
     DeckLabShareSelection?: () => Board | null;
@@ -309,7 +311,7 @@ import {createWorkbenchFlashEntry} from './flashing';
       ssh.open(terminalView.current, task.result?.ssh_user);
     },
     openBoardTest: function (task) { if (boardTests) boardTests.open(task); },
-    openAdbReceipt: function (task) { if (adbUI) adbUI.open(task); },
+    openCommandReceipt: function (task) { if (commandReceipt) commandReceipt.open(task); },
     openTransfer: function (ctx, task) { window.DeckLabFileTransfer?.review(ctx, task); },
     openDetails: function (ctx, id) { diagnostics.task(ctx, id); },
     openFlash: function (task) {
@@ -323,7 +325,7 @@ import {createWorkbenchFlashEntry} from './flashing';
       if (selected) flashing.open(selectedBoardStillCurrent(selected), selected, task);
     }
   });
-  const adbUI = window.DeckLabTasks.createAdb({
+  const commandReceipt = window.DeckLabTasks.createCommandReceipt({
     byId: $, fetch: fetch,
     getView: function () { return terminalView.current; },
     boardLabel: function (ctx) { return deviceDirectory.find(ctx.key)?.label || ctx.key; },
@@ -333,7 +335,7 @@ import {createWorkbenchFlashEntry} from './flashing';
     canRecover: function () { return boardRecoveryAuthorized; }
   });
   const boardTests = window.DeckLabBoardTests && window.DeckLabBoardTests.create({
-    openAdbReceipt: function (task) { adbUI.open(task); },
+    openCommandReceipt: function (task) { commandReceipt.open(task); },
     byId:$, fetch:fetch, copyText:copyText, getView:function () {
       const ctx = terminalView.current;
       return ctx?.serial ? {key:ctx.key, serial:ctx.serial, connectionId:ctx.connectionId,
@@ -496,7 +498,7 @@ import {createWorkbenchFlashEntry} from './flashing';
   const openShortcuts = window.DeckLabDevices.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
-  window.DeckLabWorkbenchActions.mount({
+  mountWorkbenchToolbar({
     openImages: () => imageStore?.open(),
     openShortcuts,
     openSettings: () => window.DeckLabSettings?.open?.()

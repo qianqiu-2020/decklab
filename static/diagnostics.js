@@ -245,7 +245,7 @@ const deckLabDiagnostics = (function (global) {
             state.busy = true;
             draw();
             try {
-                const receipt = await DeckLabTaskRecovery.confirm(taskClient.request, recovery, reason);
+                const receipt = await window.DeckLabTaskRecovery.confirm(taskClient.request, recovery, reason);
                 if (!latest())
                     return;
                 state.report = { ...describeTask(state.context, receipt), windowLog: view.windowLog };

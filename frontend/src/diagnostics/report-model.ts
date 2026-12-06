@@ -11,7 +11,7 @@ namespace deckLabDiagnosticReport {
     running: boolean;
     summary: string;
     serialUrl?: string;
-    recovery?: DeckLabTaskRecovery.Snapshot & {submitted?: boolean};
+    recovery?: import('../browser-modules/tasks/recovery').Snapshot & {submitted?: boolean};
   }
   export interface Report {
     sections: Section[];

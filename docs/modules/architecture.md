@@ -146,6 +146,10 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 设备菜单通过组件事件打开设备信息、识别、探测设置和诊断。启动日志搜索独立管理筛选、页码和取消请求，选中结果时由归档模块定位到同一次启动的原始日志。`frontend/src/` 保存 TypeScript 源码，`frontend/emit-assets.mjs` 按功能生成供网页加载的脚本。开发时直接更新源码，发布时检查生成的脚本与源码一致。 [开发和验证](../operations/demo.md)
 
+设备列表源码集中在 `frontend/src/browser-modules/device-directory/`。数据模型定义板卡和连接身份。排序模块保存本机顺序并处理待识别串口转为具名板卡时的位置继承。控制器拉取设备并跟踪选中连接。Preact 卡片、筛选和使用率视图接收状态和回调。工作台入口负责连接工具栏动作。
+
+后台任务源码位于 `frontend/src/browser-modules/tasks/`。任务列表和命令回执复用同一个请求客户端，读取原任务的结果，并在用户切换设备后丢弃旧响应。命令回执中的「查看本次串口」和 MCP `read_command_serial` 都按原回执的连接编号和起始字节位置调用 `/api/session`。采集器分页返回原始字节和下一位置。原缓冲已经覆盖的输出可通过任务串口归档查询。 [MCP 工具](mcp.md#工具与终端行为)
+
 工位设置由 `frontend/src/browser-modules/settings/` 提供。字段目录定义工位页面，草稿模块负责合并导入值、保留已保存的密码和生成配置改动，HTTP 客户端负责读取、预览和提交。远程 MCP 的工位设置与设备偏好工具使用相同的接口和版本检查。MCP 导出的脱敏配置可附带设备标签与端口探测偏好，用户可在网页导入、预览并确认保存。浏览器语言和排序由网页处理。 [工位设置工具](mcp.md#主访问工具)
 
 工位接线由 `frontend/src/browser-modules/control-slots/` 提供。Preact 显示串口与 Home Assistant 槽位，控制器保留当前接线草稿、扫描编号和配置版本。网页与工位 MCP 都可发现新控制器、核对槽位并保存接线。Home Assistant 令牌随经确认的接线提交，只保存在工位。 [工位接线](hardware-control.md)

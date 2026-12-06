@@ -255,6 +255,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「复制此行链接」的定位路径。收件人使用自己的网页访问权限打开 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
 | `read_task_serial_log` | 读取网页任务详情中同一个任务时段的串口归档。传原任务编号和实际参与的板卡。Agent 令牌只可读取由该令牌发起的任务 |
+| `read_command_serial` | 对应命令回执中的「查看本次串口」。根据原命令任务定位串口连接，从命令开始时保存的字节位置分页读取。需要具备原任务的访问权限 |
 | `get_serial_capture_events` | 查看设备诊断中的采集开始、停止及归档异常。可核对当前连接编号，单连接授权只返回该连接的事件 |
 | `get_log_download` | 获取网页归档里同一个完整日志文件的下载路径，使用原 MCP 令牌向工位下载 |
 | `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
@@ -379,6 +380,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 设备范围授权按正式序列号固定；当前连接授权按连接代次固定，不会扩展到替换开发板。
 
 `read_terminal` 默认用 `tail` 返回最新的最多 16 KiB。需要逐段追踪时，用 `mode=page`，从返回的 `off` 继续读取，并沿用原 `connection_id`。`page` 带 `data_b64`，可精确拼接原始字节。`head_off` 表示采集器当时已经读到的位置。
+
+从串口、ADB 或 SSH 的命令回执追踪串口时，把 `get_task` 的原任务编号交给 `read_command_serial`。首次调用可省略 `offset`。续读时用返回的 `off` 作为 `offset`，并沿用返回的 `connection_id`。读取范围会随串口后续输出增长。若返回 `gap` 或原连接已被替换，可用 `read_task_serial_log` 查询任务时段内已归档的输出。
 
 旁观已有会话时，先调用 `list_terminal_sessions`，再用其中的 `sid` 读取输出。确需输入时，主访问客户端为自己生成一个随机的 32 位小写十六进制字符串作为 `control_id`。接管时传当前 `connection_id`，并把 ADB 或 SSH 的 `terminal_state.control_revision` 填入 `observed`。串口使用 `serial_input_owner.id`，空闲时传空字符串。后续读、写、关闭及交还沿用同一个 `control_id`。交还使用接管后返回的版本或串口占用编号。接管应答丢失后，工具读回原会话并核对连接、控制者和版本。返回 `confirmation: observed` 时，使用回读到的版本或编号。若结果仍待核对，先重新读取会话状态。分享令牌沿用原授权范围，可以旁观该范围内的终端。
 

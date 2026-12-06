@@ -398,6 +398,57 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertTrue(read(connection_id='previous-attachment')['isError'])
             fixture.send.assert_not_called()
 
+    def test_command_serial_reuses_web_capture_and_rejects_other_task_owners(self):
+        from test_flash_discovery_integration import automatic_flashing
+
+        boards = [('SERIAL-A', 'board-a'), ('SERIAL-B', 'board-b')]
+        with self.https_owner_gateway(automatic_flashing(boards)) as (fixture, _, rpc, _):
+            serial, key = boards[0]
+            device = fixture.manager.resolve(key)
+            device.board.attach(device)
+            connection = device.connection_id
+            grant, details = fixture.grants.issue('device', serial)
+            other, _ = fixture.grants.issue('device', boards[1][0])
+            attachment, _ = fixture.grants.issue('connection', key=key, connection_id=connection)
+            with device.cv:
+                device.history_loaded = True
+                device.base = 10
+                device.buf[:] = b'captured output\xff'
+            store = fixture.manager.tasks.store
+            targets = [{'serial': serial, 'connection_id': connection}]
+            receipt = {'adb_receipt': {'serial_window': {'start_off': 8, 'connection_id': connection}}}
+            task = store.create('adb-command', details['actor'], '', targets)
+            owner_task = store.create('adb-command', 'web', '', targets)
+            for task_id in (task, owner_task):
+                store.update(task_id, result=receipt)
+
+            def read(token, **changes):
+                return rpc(token, 'tools/call', {'name': 'read_command_serial', 'arguments': {
+                    'device': key, 'task_id': task, 'limit': 8, **changes}})['result']
+
+            with mock.patch.object(device, 'present', True), mock.patch.object(device, 'fd', 98765):
+                status, web = api_request(fixture.url, '/api/session', fixture.token, query={
+                    'key': key, 'serial': serial, 'connection_id': connection, 'sid': 'serial', 'window': 'page',
+                    'off': 8, 'wait': 0, 'max_bytes': 8})
+                self.assertEqual(status, 200, web)
+                result = read(grant)['structuredContent']
+                self.assertEqual(result, {**web, 'task_id': task, 'connection_id': connection, 'command_start_off': 8})
+                self.assertEqual((result['task_id'], result['connection_id'], result['command_start_off'],
+                                  result['gap']), (task, connection, 8, True))
+                next_page = read(fixture.token, offset=result['off'],
+                                 connection_id=result['connection_id'])['structuredContent']
+                self.assertEqual(base64.b64decode(result['data_b64']) + base64.b64decode(next_page['data_b64']),
+                                 b'captured output\xff')
+                self.assertFalse(next_page['more'])
+                self.assertTrue(read(grant, task_id=owner_task)['isError'])
+                self.assertTrue(read(other)['isError'])
+                self.assertTrue(read(attachment)['isError'])
+                self.assertTrue(read(fixture.token, device=boards[1][1])['isError'])
+                self.assertTrue(read(grant, offset=7, connection_id=connection)['isError'])
+                self.assertTrue(read(grant, offset=result['off'])['isError'])
+                with mock.patch.object(device, 'connection_id', 'replacement-serial'):
+                    self.assertTrue(read(fixture.token)['isError'])
+
     def test_terminal_screen_matches_web_for_owner_and_attachment_grant(self):
         from decklab_core.terminal_backend import SharedTerminal
 

@@ -1,0 +1,426 @@
+import type {Board, BrowserFetch, ById, DeviceReply, Filter, Info, Overview, SerialWarning, TerminalView} from './model';
+import type {DirectoryRow} from './card';
+import {mountOrder} from './order';
+import {createDirectoryOrder} from './directory-order';
+import {bindDeviceShortcuts} from './shortcuts';
+import {SerialWarningContent} from './serial-warning';
+
+interface Options {
+  byId: ById;
+  fetch: BrowserFetch;
+  age(timestamp: number | undefined): string;
+  open(key: string, followLink?: boolean): void;
+  getView(): TerminalView | null;
+  isCurrent(view: TerminalView | null): boolean;
+  followArchive?(view: TerminalView | null, board: Board): void;
+  updateBoardHeading?(view: TerminalView, board: Board): void;
+  updateInputOwner?(view: TerminalView, owner: TerminalInputLease | null | undefined): void;
+  renderInfo(info: Info | undefined, board: Board | undefined): void;
+  showUsage?(key: string): void;
+  updateUsageHistory?(board: Board | undefined): void;
+  loadSessions(): void;
+  loadActivity(): void;
+}
+
+interface RowView {
+  node: HTMLDivElement | null;
+  connection?: string;
+  identity?: string;
+  props?: DirectoryRow;
+  ref(card: HTMLDivElement | null): void;
+  showUsage(event: MouseEvent): void;
+}
+interface WiringCheck {pending?: boolean; error?: string}
+type Jump = (direction: number, position: number | null) => void;
+
+function create(options: Options) {
+  const {byId: $, fetch, age: ago} = options;
+  const translate = window.DeckLabI18n?.translate ?? ((value: string) => value);
+  const warningPanel = $('serial-warning') as HTMLDetailsElement | null;
+  // A web-only update can run inside an older page with pre-rendered warning children.
+  if (warningPanel) warningPanel.textContent = '';
+  let selKey: string | null = null;
+  let lastDevices: Board[] = [], lastInfoIdentity = '';
+  let ownershipRevision = 0, pollSeq = 0, requestedDevice = '';
+  let visibleOrder: string[] = [], directoryOrder: string[] = [];
+  let rowViews = new Map<string, RowView>(), emptyMessage = '';
+  const order = createDirectoryOrder(() => window.localStorage);
+  const {orderId} = order;
+  const wiringExpanded = new Set<string>(), wiringChecks = new Map<string | undefined, WiringCheck>();
+  const {DeckLabDeviceOverview: overview, DeckLabDeviceCard: card} = window;
+  const renderConnection = overview.mountConnection($('b-system-diagnostics'));
+  const renderUsageHistory = overview.mountUsageHistory($('d-usage-history'), fetch);
+  const grid = $('grid'), renderDirectory = card.mountDirectory(grid);
+  const reorder = mountOrder(grid, {
+    order: () => visibleOrder,
+    card: cardAt,
+    paint: paintDirectory,
+    commit: applyVisibleOrder,
+    refresh(id) {
+      renderDevices(lastDevices);
+      if (id) focusOrder(id);
+    },
+  });
+
+  function readDeviceLink() {
+    try {
+      const match = /^#device=([^&]*)/.exec(window.location?.hash || '');
+      requestedDevice = match ? decodeURIComponent(match[1]) : '';
+    } catch { requestedDevice = ''; }
+  }
+
+  function openLinkedDevice() {
+    if (!requestedDevice) return;
+    const matches = lastDevices.filter(item => item.serial === requestedDevice);
+    const board = matches.length === 1 ? matches[0] : lastDevices.find(item => item.key === requestedDevice);
+    if (board && order.keyCount(board.key) === 1) options.open(board.key, true);
+  }
+
+  readDeviceLink();
+  window.addEventListener?.('hashchange', () => {
+    readDeviceLink();
+    openLinkedDevice();
+  });
+  let searchText = '', statusFilter: Filter = 'all';
+  const renderOverview = overview.mount($, changes => {
+    if (changes.query !== undefined) searchText = changes.query;
+    if (changes.filter !== undefined) statusFilter = changes.filter;
+    if (changes.sort !== undefined) order.setManual(changes.sort === 'manual');
+    renderDevices(lastDevices);
+  });
+
+  function updateOverview(list: Board[]) {
+    const view: Overview = {query: searchText, filter: statusFilter, sort: order.manual ? 'manual' : 'status',
+      online: 0, offline: 0, pending: 0};
+    for (const device of list) {
+      if (device.serial || device.controller) {
+        if (reachable(device)) view.online++;
+        else view.offline++;
+      }
+      if (device.state === 'pending') view.pending++;
+    }
+    renderOverview(view);
+  }
+
+  updateOverview([]);
+
+  function cardAt(id: string) { return rowViews.get(id)?.node ?? undefined; }
+
+  function paintDirectory() {
+    const rows: DirectoryRow[] = [];
+    for (const id of reorder.order()) {
+      const row = rowViews.get(id)?.props;
+      if (row) rows.push(row);
+    }
+    renderDirectory(rows, emptyMessage, selKey, reorder.dragging());
+  }
+
+  function focusOrder(id: string) { cardAt(id)?.focus(); }
+
+  function applyVisibleOrder(next: readonly string[], id: string) {
+    order.moveVisible(next, visibleOrder, directoryOrder);
+    renderDevices(lastDevices);
+    focusOrder(id);
+  }
+
+  function describeWiring(device: Board | null | undefined) {
+    const rows = device?.usb_wiring;
+    if (!device || (!rows?.serial && !rows?.adb && !rows?.flash)) return;
+    const id = orderId(device), {serial, connection_id: connection} = device;
+    return {id, rows, expanded: wiringExpanded.has(id), translate,
+      setExpanded(open: boolean) { if (open) wiringExpanded.add(id); else wiringExpanded.delete(id); },
+      check: wiringChecks.get(connection),
+      verify: rows.adb && serial && connection ? () => checkAdbWiring(device.key, serial, connection) : undefined,
+    };
+  }
+
+  function checkAdbWiring(key: string, serial: string, connection: string) {
+    if (wiringChecks.get(connection)?.pending) return;
+    function redraw() {
+      const selected = lastDevices.find(row => row.key === selKey && row.connection_id === connection);
+      if (selected) options.renderInfo(selected.info, selected);
+    }
+    wiringChecks.set(connection, {pending: true});
+    redraw();
+    void fetch('/api/hardware?key=' + encodeURIComponent(key) + '&serial=' + encodeURIComponent(serial)
+      + '&connection_id=' + encodeURIComponent(connection) + '&adb_binding=1', {cache: 'no-store'})
+      .then(async response => {
+        const data: {error?: string; adb_binding?: {connection_id: string}} = await response.json();
+        if (!response.ok || data.adb_binding?.connection_id !== connection) {
+          throw new Error(data.error || '未能核实 ADB');
+        }
+        wiringChecks.delete(connection);
+        redraw();
+        pollDevices();
+      }).catch((error: unknown) => {
+        if (!lastDevices.some(row => row.connection_id === connection && row.serial === serial)) return;
+        wiringChecks.set(connection, {error: error instanceof Error ? error.message : String(error)});
+        redraw();
+      });
+  }
+
+  function reachable(device: Board) { return !!(device.alive || device.management?.reachable); }
+
+  function currentCardBoard(element: HTMLElement) {
+    // A held pointer can defer rendering while the current snapshot changes.
+    const id = element.dataset.orderId || '', view = rowViews.get(id);
+    if (view?.node !== element) return;
+    const current = lastDevices.find(board => orderId(board) === id);
+    if (!current || order.keyCount(current.key) > 1) return;
+    if (!current.serial && current.connection_id !== view.connection) return;
+    return current;
+  }
+
+  function bindCard(element: HTMLDivElement, id: string) {
+    element.addEventListener('click', event => {
+      if (reorder.ignoreClick(event)) return;
+      const selection = window.getSelection?.(), target = event.target as Element | null;
+      if (event.detail && target?.closest?.('.device-output-line') && selection && !selection.isCollapsed &&
+          element.contains(selection.anchorNode)) return;
+      const board = currentCardBoard(element);
+      if (board) options.open(board.key);
+    });
+    element.addEventListener('keydown', event => {
+      if (reorder.pressed() || (event.target && event.target !== element)) return;
+      if (reorder.handleKey(event, id)) return;
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); element.click(); }
+    });
+    reorder.bind(element);
+  }
+
+  function createRow(id: string): RowView {
+    const view: RowView = {
+      node: null,
+      ref(element) {
+        view.node = element;
+        if (element) bindCard(element, id);
+      },
+      showUsage(event) {
+        event.stopPropagation();
+        const board = view.node && currentCardBoard(view.node);
+        if (board) options.showUsage?.(board.key);
+      },
+    };
+    return view;
+  }
+
+  function updateRow(view: RowView, id: string, device: Board, now: number, language?: string, lightTheme?: boolean) {
+    const health = device.serial_health || {}, info = device.info || {};
+    const healthFailed = !!device.alive && health.status === 'error';
+    const flashWire = device.usb_wiring?.flash;
+    const flashOnly = !!(device.serial && device.flash_connected && !device.alive
+      && (!flashWire || flashWire.state === 'verified'));
+    view.connection = device.connection_id;
+    const ambiguous = order.keyCount(device.key) > 1;
+    let title = (device.by_path || device.last_path || '') + (device.alive ? '\n采集检查：' + ago(device.last_health_check)
+      + '\n串口收发验证：' + ago(health.last_success) + (health.reason ? '\n' + health.reason : '') : '');
+    if (ambiguous) title += '\n' + translate('设备标识重复，请重新识别设备');
+    const flashAge = device.serial && !device.alive && !flashOnly && device.flash_last_seen ? ago(device.flash_last_seen) : '';
+    const identity = JSON.stringify([language, device.key, device.label, device.attachment_label, device.hostname,
+      device.state, device.alive, device.serial, device.dev, device.last_dev, device.by_path,
+      !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
+      device.management_observation?.reachable, device.management_observation?.identity_verified,
+      device.management_observation?.availability,
+      device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed,
+      device.identity_error, device.reported_serial, device.needs_provisioning && Object.keys(info).length > 0,
+      device.controller?.provider,
+      info.identity_status, info.serial_source, info.ips]);
+    let content = view.props?.content, dragLabel = view.props?.dragLabel ?? '';
+    if (!content || view.identity !== identity) {
+      view.identity = identity;
+      const pending = device.state === 'pending' && !device.attachment_label;
+      const name = (pending ? device.hostname || (device.dev || '').split('/').pop() : device.attachment_label || device.label) ?? '';
+      dragLabel = pending ? translate('待识别 · ') + name : name;
+      content = card.cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, translate});
+    }
+    const telemetry = card.cardTelemetry(device, view.props?.telemetry, {
+      now, language, lightTheme, ambiguous, onHistory: view.showUsage, translate,
+    });
+    view.props = {id, deviceKey: device.key, reachable: reachable(device), title, ambiguous,
+      dragLabel, ref: view.ref, content, telemetry};
+  }
+
+  function renderDevices(list: Board[]) {
+    updateOverview(list);
+    if (reorder.deferRefresh()) return;
+    order.reconcileOrder(list);
+    const query = searchText.trim().toLowerCase(), filter = statusFilter;
+    function state(device: Board) { return device.management?.reachable ? 'online' : device.state; }
+    function priority(device: Board) { return device.state === 'pending' ? 0 : state(device) === 'online' ? 1 : 2; }
+    const sorted = order.sort(list, priority);
+    directoryOrder = sorted.map(orderId);
+    const visible = sorted.filter(device => {
+      if (filter !== 'all' && state(device) !== filter && !(filter === 'active' && priority(device) < 2)) return false;
+      if (!query) return true;
+      const usbPaths = Object.values(device.usb_wiring || {}).map(row => row.path);
+      return [device.attachment_label, device.label, device.key, device.serial, device.hostname,
+        device.by_path, device.last_path, device.dev, device.last_dev, ...usbPaths].join(' ').toLowerCase().includes(query);
+    });
+    visibleOrder = visible.map(orderId);
+    emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' : '等待连接开发板串口。';
+    const now = Date.now(), language = window.DeckLabI18n?.locale;
+    const lightTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches;
+    const previous = rowViews;
+    rowViews = new Map();
+    for (const [index, device] of visible.entries()) {
+      const id = visibleOrder[index], view = previous.get(id) || createRow(id);
+      updateRow(view, id, device, now, language, lightTheme);
+      rowViews.set(id, view);
+    }
+    paintDirectory();
+  }
+
+  function showSerialWarnings(rows: SerialWarning[]) {
+    if (!warningPanel) return;
+    const {h, render} = window.preact;
+    // Keep the native disclosure and the user's choice through polling.
+    warningPanel.hidden = !rows.length;
+    if (warningPanel.hidden) warningPanel.open = false;
+    render(rows.length ? h(SerialWarningContent, {rows}) : null, warningPanel);
+  }
+
+  function refreshSelection(ownerRevision: number) {
+    let view = options.getView();
+    const {serial, key, connectionId, byPath} = view || {};
+    let current = lastDevices.find(board => serial ? board.serial === serial &&
+      (order.primaryCount('board:' + serial) === 1 ||
+        (board.key === key && order.keyCount(board.key) === 1 && (!connectionId || board.connection_id === connectionId)))
+      : connectionId ? board.connection_id === connectionId : board.key === selKey);
+    // A pending attachment may be promoted while the collector restarts.
+    if (!current && !serial && byPath) {
+      const samePath = lastDevices.filter(board => board.alive && board.by_path === byPath);
+      if (samePath.length === 1) current = samePath[0];
+    }
+    if (current && current.key !== selKey) {
+      if (options.followArchive) options.followArchive(view, current);
+      else adoptKey(view, current.key, current.serial);
+    }
+    view = options.getView(); // Identity adoption can replace the terminal.
+    if (current && view && options.isCurrent(view)) {
+      if (options.updateBoardHeading) options.updateBoardHeading(view, current);
+      else if (current.state === 'pending') $('d-name').textContent = current.label || current.key;
+      if (ownerRevision === ownershipRevision && !view.ownerPending) options.updateInputOwner?.(view, current.input_owner);
+      else current.input_owner = view.inputOwner;
+    }
+    // Do not recreate the details (and its text selection) on an unchanged poll.
+    const identity = infoFingerprint(current);
+    if (identity !== lastInfoIdentity) {
+      lastInfoIdentity = identity;
+      options.renderInfo(current?.info, current);
+    }
+    options.updateUsageHistory?.(current);
+  }
+
+  function pollDevices() {
+    const seq = ++pollSeq, ownerRevision = ownershipRevision;
+    void fetch('/api/devices', {cache: 'no-store'}).then(response => {
+      if (!response.ok) throw new Error('inventory unavailable');
+      return response.json();
+    }).then((reply: DeviceReply) => {
+      if (seq !== pollSeq) return;
+      const list = reply.devices || [];
+      const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
+      renderConnection({kind:'connected', devices:list.length, checkedAt:Date.now(), storage});
+      showSerialWarnings(reply.usb_serial_warnings || []);
+      lastDevices = list;
+      order.indexAttachments(list);
+      const liveConnections = new Set(list.map(device => device.connection_id));
+      for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
+      renderDevices(list);
+      openLinkedDevice();
+      if (selKey) refreshSelection(ownerRevision);
+      options.loadSessions();
+      options.loadActivity();
+    }).catch(() => {
+      if (seq !== pollSeq) return;
+      renderConnection({kind:'unreachable'});
+      showSerialWarnings([]);
+    });
+  }
+
+  function markSelected() {
+    // Update the highlight without waiting for the next device poll.
+    if (rowViews.size) paintDirectory();
+  }
+
+  function adoptKey(view: TerminalView | null, key: string, serial?: string, connectionId?: string) {
+    if (!view || !options.isCurrent(view) || !key || key === view.key) return;
+    // A confirmation can beat discovery. Preserve the live connection and the archive label.
+    const pending = serial && !view.serial && lastDevices.find(device =>
+      device.key === view.key && device.alive && device.connection_id === view.connectionId);
+    const archive = pending && lastDevices.find(device => device.key === key && device.serial === serial && !device.alive);
+    if (archive) lastDevices = lastDevices.filter(device => device !== archive);
+    for (const device of lastDevices) {
+      if (device.key !== view.key) continue;
+      device.key = key;
+      device.label = device === pending && archive && archive.label || key;
+      device.serial = serial;
+      if (connectionId) device.connection_id = connectionId;
+      if (!serial) {
+        // Switch-board detaches the previous board immediately.
+        device.info = {};
+        device.hostname = '';
+        device.reported_serial = '';
+        device.identity_error = '';
+        device.needs_provisioning = true;
+        device.flash_connected = false;
+        device.flash_mode = '';
+        device.flash_last_seen = 0;
+        device.usb_wiring = {};
+        device.links = {};
+        device.state = 'pending';
+      }
+    }
+    options.open(key);
+  }
+
+  function infoFingerprint(board: Board | null | undefined) {
+    return board ? [board.key, board.connection_id, board.info?.ts || 0,
+      board.info?.serial_source || '', board.info?.identity_status || '',
+      JSON.stringify(board.usb_wiring), JSON.stringify(board.links)].join('|') : '';
+  }
+
+  window.addEventListener('decklab-language-change', () => {
+    if (lastDevices.length) renderDevices(lastDevices);
+  });
+
+  function jump(direction: number, position: number | null) {
+    if (reorder.dragging() || !visibleOrder.length) return false;
+    const current = visibleOrder.findIndex(id => cardAt(id)?.dataset.key === selKey);
+    const count = visibleOrder.length;
+    const index = position ?? (current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count);
+    if (index < 0 || index >= count || index === current) return false;
+    const element = cardAt(visibleOrder[index]);
+    const board = element && currentCardBoard(element);
+    if (!element || !board) return false;
+    options.open(board.key);
+    element.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
+    return true;
+  }
+
+  const controller = {
+    jump, poll: pollDevices, markSelected, adopt: adoptKey,
+    selectionChanged(key: string | null) { selKey = key; requestedDevice = ''; },
+    rememberInfo(board: Board | null | undefined) { lastInfoIdentity = infoFingerprint(board); },
+    renderUsageHistory, describeWiring,
+    advanceOwnership() { ownershipRevision++; },
+    find(key: string | null) { return lastDevices.find(board => board.key === key); },
+    get items() { return lastDevices; },
+    get selected() { return selKey; },
+  };
+  return Object.defineProperties(controller, {
+    items: {enumerable:false, configurable:false},
+    selected: {enumerable:false, configurable:false},
+  });
+}
+
+function bindUsbTopology(byId: ById, fetch: BrowserFetch, openDevice: (key: string) => void) {
+  return deckLabBoardLinks.bindUsbTopology(byId, fetch, openDevice);
+}
+
+function bindShortcuts(byId: ById, jump: Jump) {
+  return bindDeviceShortcuts(byId, jump);
+}
+
+export const deviceDirectory = {create, bindShortcuts, bindUsbTopology};
+Object.assign(window, {DeckLabDevices: deviceDirectory});

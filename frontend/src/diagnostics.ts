@@ -114,7 +114,7 @@ const deckLabDiagnostics = (function (global: Window) {
       identity_task_id?: string;
       note?: string;
       cleanup_confirmed?: boolean;
-      recovery_confirmation?: DeckLabTaskRecovery.Confirmation;
+      recovery_confirmation?: import('./browser-modules/tasks/recovery').Confirmation;
     };
   }
   interface DiagnosticsOptions {
@@ -383,7 +383,7 @@ const deckLabDiagnostics = (function (global: Window) {
       state.busy = true;
       draw();
       try {
-        const receipt = await DeckLabTaskRecovery.confirm<Task>(taskClient.request, recovery, reason);
+        const receipt = await window.DeckLabTaskRecovery.confirm<Task>(taskClient.request, recovery, reason);
         if (!latest()) return;
         state.report = {...describeTask(state.context, receipt), windowLog:view.windowLog};
         state.status = translate('已人工恢复执行占用；原任务结果保持不变');

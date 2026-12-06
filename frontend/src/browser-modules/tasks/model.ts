@@ -1,0 +1,114 @@
+import type {Confirmation} from './recovery';
+
+export interface TaskContext {key: string; serial?: string; connectionId?: string; targetId?: string}
+export interface BoardContext extends TaskContext {serial: string}
+export interface TransferRoute {channel?: string; source_channel?: string; destination_channel?: string}
+interface TransferLeg {channel?: string; started_at?: number}
+interface TransferProgress extends TransferRoute {transfer?: {source?: TransferLeg; destination?: TransferLeg}}
+export interface ControlRoute {provider?: string; transport?: string; acknowledged?: boolean; serial_written?: boolean}
+interface TransportStage {phase: string; endpoint?: string}
+export interface TransportTask {
+  kind: string;
+  outcome?: string;
+  progress?: TransferProgress & {stages?: TransportStage[]};
+  flash_targets?: unknown[];
+  result?: TransferRoute & {
+    control?: ControlRoute;
+    control_result?: string;
+    provider?: string;
+    serial_receipt?: {state?: string};
+    adb_receipt?: {state?: string};
+    ssh_receipt?: {state?: string};
+    ssh_enable_receipt?: {state?: string};
+    sid?: string;
+    desktop_route?: string;
+  };
+}
+export interface SerialWindow {connection_id: string; start_off: number}
+export interface CommandReceipt {
+  command?: string;
+  stdout?: string;
+  stderr?: string;
+  stdout_truncated_bytes?: number;
+  stderr_truncated_bytes?: number;
+  state?: string;
+  started_at?: number;
+  round?: number;
+  exit_code?: number;
+  ssh_exit_code?: number;
+  adb_exit_code?: number;
+  serial_window?: SerialWindow;
+}
+export interface TaskResult extends TransferRoute {
+  action?: string;
+  artifact?: {name: string; size: number};
+  artifact_id?: string;
+  name?: string;
+  sid?: string;
+  serial?: string;
+  ip?: string;
+  ssh_user?: string;
+  ssh_credentials_saved?: boolean;
+  ssh_credentials_note?: string;
+  device_key?: string;
+  ips?: string[];
+  identified?: boolean;
+  sshd?: string;
+  path?: string;
+  size?: number;
+  written_bytes?: number;
+  payload_bytes?: number;
+  code?: string;
+  ok?: boolean;
+  adb_receipt?: CommandReceipt;
+  ssh_receipt?: CommandReceipt;
+  serial_receipt?: CommandReceipt;
+  ssh_enable_receipt?: CommandReceipt;
+  control?: ControlRoute;
+  provider?: string;
+  desktop_route?: string;
+  serial_artifact_id?: string;
+  cleanup_confirmed?: boolean;
+  recovery_confirmation?: Confirmation;
+}
+interface TaskProgress extends TransferProgress {
+  phase?: string;
+  total?: number;
+  done?: number;
+  stages?: TransportStage[];
+}
+export interface Task {
+  id: string;
+  kind: string;
+  state: string;
+  outcome?: string;
+  actor?: string;
+  request_id?: string;
+  created?: number;
+  updated?: number;
+  error?: string;
+  cancel_requested?: boolean;
+  progress?: TaskProgress;
+  result?: TaskResult;
+  targets?: {serial?: string; resolved_serial?: string; connection_id?: string}[];
+  flash_targets?: {target_id: string; generation?: string; target_generation?: string}[];
+}
+export interface TaskFailure extends Error {
+  status?: number;
+  result?: object;
+  taskId?: string;
+  task?: WatchedTask;
+  permanent?: boolean;
+  submissionUnknown?: boolean;
+}
+export interface ConnectionOptions {association?: object; recover_from?: string; ssh_user?: string; ssh_password?: string}
+export interface TaskStart extends ConnectionOptions {
+  key?: string;
+  kind: string;
+  actor: string;
+  serial?: string;
+  connection_id?: string;
+  request_id?: string;
+}
+export interface RequestResponse {error?: string; ok?: boolean}
+export interface WatchedTask {id?: string; state?: string; error?: string; kind?: string; request_id?: string}

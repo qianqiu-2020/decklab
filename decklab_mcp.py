@@ -34,6 +34,7 @@ from decklab_core.mcp_tools.device_agent_model import DeviceAgentModelAccess, re
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.mcp_tools.terminal import OWNER_TOOLS as TERMINAL_OWNER_TOOLS, register_terminal_tools
+from decklab_core.mcp_tools.terminal import command_serial_page, read_output
 from decklab_core.mcp_tools.titanx import OWNER_TOOLS as TITANX_OWNER_TOOLS, TitanXAccess, register_titanx_tools
 from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
                                           TerminalHandoffUnconfirmed, adb_recovery_request_id, terminal_channel)
@@ -677,14 +678,15 @@ class Adapter:
         if not terminal_channel(sid) or mode not in ('tail', 'page'):
             raise ClientError('Use a listed terminal and either tail or page')
         client = self.client(token, device, connection_id)
-        terminal = TerminalAccess(client.get)
-        try:
-            result = terminal.output(client.key, sid, offset, limit, mode=mode, **self._control_client(control_id))
-        except InvalidTerminalOutput as error:
-            raise ClientError(str(error), code='terminal-output-invalid') from error
+        result = read_output(client, sid, offset, limit, mode=mode, **self._control_client(control_id))
         if mode == 'tail':
             result.pop('data_b64', None)
         return result
+
+    def read_command_serial(self, device, task_id, offset=None, limit=16384, connection_id='', token=None):
+        if offset is not None and not connection_id:
+            raise ClientError('Continue with the connection_id returned by the original serial page')
+        return command_serial_page(self.client(token, device, connection_id), task_id, offset, limit)
 
     def read_terminal_screen(self, device, sid, connection_id, control_id='', token=None):
         if not connection_id or not terminal_channel(sid):

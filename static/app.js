@@ -53,6 +53,111 @@
     }, refreshWiring: () => controller?.refreshWiring() };
   }
 
+  // src/browser-modules/workbench/toolbar.ts
+  var { h, Fragment, render } = window.preact;
+  var byId = (id) => document.getElementById(id);
+  function icon(name) {
+    return h("svg", { class: "icon", "aria-hidden": "true" }, h("use", { href: "/static/icons.svg#i-" + name }));
+  }
+  function Launchers({ actions, settingsOpening, settings }) {
+    return h(
+      Fragment,
+      null,
+      h(
+        "button",
+        { id: "b-image-store", type: "button", "aria-haspopup": "dialog", onClick: actions.openImages },
+        icon("building-store"),
+        "镜像商店"
+      ),
+      h("button", {
+        type: "button",
+        class: "menu-trigger",
+        popovertarget: "platform-menu",
+        "aria-controls": "platform-menu",
+        "aria-expanded": "false"
+      }, icon("share"), "全站分享"),
+      h("button", {
+        id: "b-shortcuts",
+        type: "button",
+        "aria-haspopup": "dialog",
+        "aria-controls": "device-shortcuts",
+        onClick: actions.openShortcuts
+      }, icon("keyboard"), "快捷键"),
+      h(
+        "button",
+        {
+          id: "b-settings",
+          type: "button",
+          "aria-haspopup": "dialog",
+          "aria-disabled": String(settingsOpening),
+          onClick: settings
+        },
+        icon("settings"),
+        "系统配置"
+      )
+    );
+  }
+  function Language({ locale }) {
+    const label = "Language / 语言";
+    return h(
+      "select",
+      {
+        id: "language-select",
+        "aria-label": label,
+        title: label,
+        "data-language-select": "",
+        "data-i18n-ignore": "",
+        value: locale,
+        onChange: (event) => window.DeckLabI18n.setLocale(event.currentTarget.value)
+      },
+      h("option", { value: "zh-CN" }, "中文"),
+      h("option", { value: "en" }, "English")
+    );
+  }
+  function slot(id, findLegacy) {
+    const current = byId(id);
+    if (current) return current;
+    const legacy = findLegacy(), anchor = legacy[0];
+    const parent = anchor?.parentNode;
+    if (!parent) return null;
+    const node = document.createElement("span");
+    node.id = id;
+    node.style.display = "contents";
+    parent.insertBefore(node, anchor);
+    for (const child of legacy) child?.remove();
+    return node;
+  }
+  function mountWorkbenchToolbar(actions) {
+    const launchers = slot("workbench-actions", () => [
+      byId("b-image-store"),
+      document.querySelector('[popovertarget="platform-menu"]'),
+      byId("b-shortcuts"),
+      byId("b-settings")
+    ]);
+    const language = slot("workbench-language", () => [byId("language-select")]);
+    let settingsOpening = false;
+    const paintActions = () => {
+      if (launchers) render(h(Launchers, { actions, settingsOpening, settings: openSettings }), launchers);
+    };
+    async function openSettings() {
+      if (settingsOpening) return;
+      settingsOpening = true;
+      paintActions();
+      try {
+        await actions.openSettings();
+      } finally {
+        settingsOpening = false;
+        paintActions();
+      }
+    }
+    const paintLanguage = () => {
+      if (language && window.DeckLabI18n) render(h(Language, { locale: window.DeckLabI18n.locale }), language);
+    };
+    window.addEventListener("decklab-language-change", paintLanguage);
+    paintActions();
+    paintLanguage();
+  }
+
   // src/browser-modules/workbench/index.ts
   (function(browser) {
     "use strict";
@@ -525,8 +630,8 @@
       openBoardTest: function(task) {
         if (boardTests) boardTests.open(task);
       },
-      openAdbReceipt: function(task) {
-        if (adbUI) adbUI.open(task);
+      openCommandReceipt: function(task) {
+        if (commandReceipt) commandReceipt.open(task);
       },
       openTransfer: function(ctx, task) {
         window2.DeckLabFileTransfer?.review(ctx, task);
@@ -548,7 +653,7 @@
         if (selected) flashing.open(selectedBoardStillCurrent(selected), selected, task);
       }
     });
-    const adbUI = window2.DeckLabTasks.createAdb({
+    const commandReceipt = window2.DeckLabTasks.createCommandReceipt({
       byId: $,
       fetch,
       getView: function() {
@@ -569,8 +674,8 @@
       }
     });
     const boardTests = window2.DeckLabBoardTests && window2.DeckLabBoardTests.create({
-      openAdbReceipt: function(task) {
-        adbUI.open(task);
+      openCommandReceipt: function(task) {
+        commandReceipt.open(task);
       },
       byId: $,
       fetch,
@@ -841,7 +946,7 @@
     const openShortcuts = window2.DeckLabDevices.bindShortcuts($, function(direction, position) {
       if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
     });
-    window2.DeckLabWorkbenchActions.mount({
+    mountWorkbenchToolbar({
       openImages: () => imageStore?.open(),
       openShortcuts,
       openSettings: () => window2.DeckLabSettings?.open?.()

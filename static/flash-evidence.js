@@ -5612,7 +5612,7 @@ const deckLabFlashTaskObservation = (function (browser) {
             options.status('正在核对并释放恢复占用…');
             try {
                 const url = '/api/task?id=' + encodeURIComponent(task.id) + options.query(board);
-                const receipt = await DeckLabTaskRecovery.confirmAttempt(options.request, task, options.scope(board), url, reason);
+                const receipt = await window.DeckLabTaskRecovery.confirmAttempt(options.request, task, options.scope(board), url, reason);
                 if (!current())
                     return;
                 observe(receipt, board, sequence);

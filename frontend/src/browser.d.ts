@@ -20,10 +20,9 @@ interface Window {
     setDefaultLocale(locale?: string): void;
   };
   DeckLabPageShareOrigin?: () => string;
-  DeckLabDeviceOverview: {
-    usageMetrics: (usage: DeviceUsage) => DeviceUsageMetric[];
-    usageValue: (point: DeviceUsagePoint, key: DeviceUsageKey) => DeviceUsageNumber;
-  };
+  DeckLabDeviceOverview: import('./browser-modules/device-directory/overview').DeviceOverviewView;
+  DeckLabDeviceCard: import('./browser-modules/device-directory/card').DeviceCardView;
+  DeckLabTaskRecovery: typeof import('./browser-modules/tasks/recovery');
   DeckLabShellHighlight: {
     render(node: HTMLElement, text: string, query?: string): void;
     terminalRanges(line: TerminalTextLine, columns: number): TerminalColorRange[];

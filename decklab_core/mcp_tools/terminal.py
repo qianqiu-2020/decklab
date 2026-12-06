@@ -3,8 +3,47 @@ import re
 from typing import Any, Literal
 
 from decklabctl import ClientError
+from decklab_core.tasks import TASK_ID
+from decklab_core.terminal_access import InvalidTerminalOutput, TerminalAccess
+
+from . import bounded
 
 OWNER_TOOLS = frozenset({'manage_terminal_input'})
+
+COMMAND_RECEIPTS = {'serial-command': 'serial_receipt', 'adb-command': 'adb_receipt', 'ssh-command': 'ssh_receipt'}
+
+
+def read_output(client, sid, offset, limit, *, mode, **caller):
+    try:
+        return TerminalAccess(client.get).output(client.key, sid, offset, limit, mode=mode, **caller)
+    except InvalidTerminalOutput as error:
+        raise ClientError(str(error), code='terminal-output-invalid') from error
+
+
+def command_serial_page(client, task_id, offset, limit):
+    if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+        raise ClientError('Use the original command task ID from get_task')
+    bounded(limit, 1, 65536, 'limit')
+    task = client.get('/api/task', id=task_id, serial=client.serial).get('task') or {}
+    receipt_key = COMMAND_RECEIPTS.get(task.get('kind'))
+    if task.get('id') != task_id or not receipt_key:
+        raise ClientError('Use a serial, ADB or SSH command task', code='command-serial-unavailable')
+    receipt = (task.get('result') or {}).get(receipt_key) or {}
+    window = receipt.get('serial_window') or {}
+    start = window.get('start_off')
+    connection = window.get('connection_id')
+    if type(start) is not int or not 0 <= start < 2 ** 63 or not connection:
+        raise ClientError('This command receipt has no saved serial cursor', code='command-serial-unavailable')
+    if connection != client.connection_id or not any(
+            row.get('connection_id') == connection and row.get('serial') == client.serial
+            for row in task.get('targets') or []):
+        raise ClientError('The original capture is unavailable. Use read_task_serial_log for its archive.',
+                          status=409, code='stale')
+    if offset is None:
+        offset = start
+    bounded(offset, start, 2 ** 63 - 1, 'offset')
+    result = read_output(client, 'serial', offset, limit, mode='page')
+    return {**result, 'task_id': task_id, 'connection_id': connection, 'command_start_off': start}
 
 
 def register_terminal_tools(server, adapter, Context, read_only, write, call, owner_call):
@@ -27,6 +66,14 @@ def register_terminal_tools(server, adapter, Context, read_only, write, call, ow
         """Read captured terminal output without sending input. Tail returns the latest bytes since offset and reports skipped bytes as truncated_bytes. Page returns the next consecutive bytes, including lossless data_b64. Continue from off while more is true; gap means the requested bytes already left the capture buffer. Pass the original connection_id on every read to prevent crossing attachments. Owners may pass control_id to check shared input control."""
         return call(ctx, adapter.read, device=device, sid=sid, offset=offset, limit=limit, control_id=control_id,
                     mode=mode, connection_id=connection_id)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def read_command_serial(device: str, task_id: str, ctx: Context,
+                            offset: int | None = None, limit: int = 16384,
+                            connection_id: str = '') -> dict[str, Any]:
+        """Read serial output from the saved cursor of a serial, ADB or SSH command task, as in the Web command receipt. Use the original task ID from get_task. To continue, pass the previous off as offset and reuse the returned connection_id. Output may include later serial activity. If gap is true or the capture was replaced, use read_task_serial_log for archived output."""
+        return call(ctx, adapter.read_command_serial, device=device, task_id=task_id, offset=offset, limit=limit,
+                    connection_id=connection_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_terminal_screen(device: str, connection_id: str, ctx: Context,

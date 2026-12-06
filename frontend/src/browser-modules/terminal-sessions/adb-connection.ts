@@ -1,6 +1,7 @@
+import type {taskModule} from '../tasks';
 import type {Session, View} from './model';
 
-type AdbTask = NonNullable<Parameters<typeof deckLabTasks.adbRecoverable>[0]>;
+type AdbTask = NonNullable<Parameters<typeof taskModule.adbRecoverable>[0]>;
 interface AdbFailure extends Error {taskId?: string; task?: AdbTask; submissionUnknown?: boolean}
 interface AdbResult {ok?: boolean; sid?: string; ip?: string; error?: string}
 interface AdbOptions {

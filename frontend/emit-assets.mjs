@@ -9,7 +9,11 @@ const moduleEntries = new Map([
   ['boot-compare.js', 'boot-compare/index.ts'],
   ['control-slots.js', 'control-slots/index.ts'],
   ['device-agent.js', 'device-agent/index.ts'],
+  ['device-card.js', 'device-directory/card.ts'],
+  ['device-overview.js', 'device-directory/overview.ts'],
+  ['devices.js', 'device-directory/index.ts'],
   ['settings.js', 'settings/index.ts'],
+  ['tasks.js', 'tasks/index.ts'],
   ['terminal-sessions.js', 'terminal-sessions/index.ts'],
   ['titanx-setup.js', 'titanx-setup/index.ts'],
 ]);
@@ -18,8 +22,6 @@ const moduleEntries = new Map([
 const companionModules = new Map([
   ['archives.js', ['archives/preview-view.js', 'archives/boot-search-view.js', 'archives/boot-search.js']],
   ['board-control.js', ['board-control/model.js', 'board-control/view.js']],
-  ['device-card.js', ['device-card/order.js']],
-  ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
   ['file-transfer.js', ['file-transfer/view.js']],
   ['image-store.js', ['image-store/downloads.js']],
   ['image-workspaces.js', ['image-workspaces/controller-sources.js', 'image-workspaces/document-view.js',
@@ -42,7 +44,6 @@ const companionModules = new Map([
   ['diagnostics.js', ['diagnostics/report-model.js', 'diagnostics/report-view.js', 'diagnostics/station-report.js', 'diagnostics/probe-settings.js',
     'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
   ['share.js', ['share/agent-dialog.js']],
-  ['tasks.js', ['tasks/recovery.js']],
   ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js', 'terminal-view/output-stream.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js', 'terminal-navigation/workspace.js']],
   ['web-update.js', ['web-update/view.js']],

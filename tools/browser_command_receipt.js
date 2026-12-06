@@ -30,7 +30,8 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
           fixture.completeAdb = () => resolve(Response.json({task:completed}));
         });
       }
-      if (url.pathname === '/api/serial' && url.searchParams.get('wait') === '0' &&
+      if (url.pathname === '/api/session' && url.searchParams.get('sid') === 'serial' &&
+          url.searchParams.get('window') === 'page' && url.searchParams.get('wait') === '0' &&
           ['old-capture','new-capture'].includes(url.searchParams.get('connection_id'))) {
         const params = Object.fromEntries(url.searchParams);
         fixture.serialReads.push(params);

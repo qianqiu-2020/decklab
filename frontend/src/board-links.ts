@@ -20,7 +20,7 @@ const deckLabBoardLinks = (function () {
   }
 
   function controlDetails(link: BoardLink) {
-    const taskUi = (window as Window & {DeckLabTasks?: Pick<typeof deckLabTasks, 'configuredControlRoute'>}).DeckLabTasks;
+    const taskUi = (window as Window & {DeckLabTasks?: Pick<typeof import('./browser-modules/tasks').taskModule, 'configuredControlRoute'>}).DeckLabTasks;
     if (!link.routes || !taskUi?.configuredControlRoute) return [];
     const groups = new Map<string, string[]>();
     for (const capability of link.capabilities || []) {

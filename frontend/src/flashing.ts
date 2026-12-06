@@ -34,7 +34,7 @@ const deckLabFlashing = (function (browser: Window) {
     openImageStore: ImageStore['open'];
     openImageWorkspace?: ImageWorkspaces['open'];
   }
-  const global = browser as Window & {DeckLabTasks: typeof deckLabTasks; DeckLabFlashing?: {create: typeof create}};
+  const global = browser as Window & {DeckLabTasks: typeof import('./browser-modules/tasks').taskModule; DeckLabFlashing?: {create: typeof create}};
 
   function create(options: FlashingOptions) {
     function $(id: FormField): HTMLInputElement;

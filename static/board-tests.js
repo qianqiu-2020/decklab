@@ -826,7 +826,7 @@
     function options(host, entries) {
       mount2(h5(Fragment5, null, entries.map((entry) => h5("option", { key: entry.id, value: entry.id }, entry.title))), host);
     }
-    function create3({ byId, fetch, getView, copyText, openAdbReceipt }) {
+    function create3({ byId, fetch, getView, copyText, openCommandReceipt }) {
       const $ = byId;
       const client = global.DeckLabTasks.createClient(fetch);
       const catalog = global.DeckLabTasks.createClient((url, options2) => browser.fetch(url, options2));
@@ -896,7 +896,7 @@
         return plan && job && record ? { plan_id: plan, job_id: job, record_id: record } : null;
       }
       async function openOriginalReceipt(id, kind, button, gen, request) {
-        if (!openAdbReceipt) return;
+        if (!openCommandReceipt) return;
         button.disabled = true;
         try {
           const result = await client.request("/api/task?id=" + encodeURIComponent(id) + query());
@@ -905,7 +905,7 @@
             throw new Error("回执与选择的任务不符");
           }
           dialog.close();
-          openAdbReceipt(result.task);
+          openCommandReceipt(result.task);
         } catch (error) {
           if (current(gen) && request === detailRequest) message(failure(error).message);
         } finally {
@@ -956,7 +956,7 @@
           run(rounds) {
             if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
           },
-          openReceipt: openAdbReceipt && view ? (id, kind, button) => openOriginalReceipt(id, kind, button, view.generation, view.request) : void 0
+          openReceipt: openCommandReceipt && view ? (id, kind, button) => openOriginalReceipt(id, kind, button, view.generation, view.request) : void 0
         }), teamCaseHost);
       }
       async function showTeamCase(id, retry) {
@@ -2235,7 +2235,7 @@
         renderLocalControls();
         try {
           const url = "/api/task?id=" + encodeURIComponent(original.id) + query();
-          await DeckLabTaskRecovery.confirmAttempt(
+          await window.DeckLabTaskRecovery.confirmAttempt(
             client.request,
             original,
             { key: selected.key, serial: selected.serial },

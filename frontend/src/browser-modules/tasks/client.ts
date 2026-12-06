@@ -1,0 +1,127 @@
+import type {BoardContext, RequestResponse, Task, TaskContext, TaskFailure, TaskResult, TaskStart, WatchedTask} from './model';
+
+export function taskError(error: unknown): TaskFailure {
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    return error as TaskFailure;
+  }
+  return new Error(String(error));
+}
+export function lookup(labels: Record<string, string>, name?: string) {
+  return name && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : '';
+}
+export function opensTerminal(kind: string) {
+  return kind === 'adb-connect' || kind === 'ssh-connect';
+}
+
+const states = { queued: '等待执行', running: '执行中', completed: '已完成', failed: '失败',
+               cancelled: '已取消', interrupted: '已中断' };
+
+export function stateLabel(state?: string) { return lookup(states, state); }
+export function active(task: {state?: string}) { return task.state === 'queued' || task.state === 'running'; }
+export function errorMessage(message?: string) {
+  if (message === 'artifact quota exceeded') {
+    return '控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。';
+  }
+  return message;
+}
+export function createClient(fetch: typeof window.fetch) {
+  async function request<T>(url: string, payload?: object, options?: RequestInit): Promise<T> {
+    const response = await fetch(url, {...options, ...(payload ? {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+    } : {cache: 'no-store'})});
+    const data: T & RequestResponse = await response.json();
+    if (data.error || data.ok === false || response.ok === false) {
+      const error: TaskFailure = new Error(errorMessage(data.error) || '任务请求失败');
+      error.status = response.status;
+      error.result = data;
+      throw error;
+    }
+    return data;
+  }
+  function watchResult<T extends WatchedTask, Result extends object>(task: T & {result?: Result}, ctx: TaskContext,
+      onUpdate?: ((task: T) => void) | null, stillWatching?: () => boolean, missingResult?: Result) {
+    return new Promise<Result | null>(function (resolve, reject) {
+      const id = task?.id || '';
+      function dismissed() {
+        if (!stillWatching || stillWatching()) return false;
+        resolve(null);
+        return true;
+      }
+      function inspect(current: T & {result?: Result}) {
+        if (!id || !current || current.id !== id || !current.state || !stateLabel(current.state)) {
+          const error: TaskFailure = new Error('任务响应与请求不匹配');
+          error.permanent = true;
+          throw error;
+        }
+        if (onUpdate) {
+          try { onUpdate(current); }
+          catch (error) { const failure = taskError(error); failure.permanent = true; throw failure; }
+        }
+        if (active(current)) return false;
+        if (current.state === 'completed') resolve(current.result || missingResult || null);
+        else {
+          var failure: TaskFailure = new Error(errorMessage(current.error) || stateLabel(current.state) || '任务失败');
+          failure.result = current.result; failure.taskId = id; failure.task = current; failure.permanent = true; reject(failure);
+        }
+        return true;
+      }
+      function monitor() {
+        if (dismissed()) return;
+        request<{task: T & {result?: Result}}>('/api/task?id=' + encodeURIComponent(id) + '&key=' + encodeURIComponent(ctx.key)
+          + (ctx.serial ? '&serial=' + encodeURIComponent(ctx.serial) : '')
+          + (ctx.targetId ? '&target_id=' + encodeURIComponent(ctx.targetId) : '')).then(function (data) {
+          if (!dismissed() && !inspect(data.task)) setTimeout(monitor, 1000);
+        }).catch(function (error: unknown) {
+          if (dismissed()) return;
+          const failure = taskError(error);
+          if (failure.permanent || [401, 403, 404].includes(failure.status || 0)) { reject(failure); return; }
+          // Losing a network response does not stop the collector or justify replay.
+          setTimeout(monitor, 2000);
+        });
+      }
+      try { if (!dismissed() && !inspect(task)) monitor(); } catch (error) { reject(error); }
+    });
+  }
+  function watch(task: Task, ctx: TaskContext, onUpdate?: (task: Task) => void, stillWatching?: () => boolean) {
+    return watchResult<Task, TaskResult>(task, ctx, onUpdate, stillWatching, {ok:true});
+  }
+  function start<T extends WatchedTask = Task>(payload: TaskStart, onUpdate?: (task: T) => void, ctx?: TaskContext,
+      recovery?: {query: URLSearchParams; matches(task: T): boolean}) {
+    // Never retry a start whose response was lost: execution may already exist.
+    // Keep credentials out of the watcher that can survive for a long task.
+    const {kind, request_id: requestId, connection_id: connectionId} = payload;
+    var watchContext = ctx || { key: String(payload.key), serial: payload.serial };
+    return request<{task: T & {result?: TaskResult}}>('/api/task-start', payload).catch(async function (error: unknown) {
+      // A missing start response cannot tell us whether execution began.
+      const failure = taskError(error);
+      if (requestId && (opensTerminal(kind) || recovery)
+          && (!failure.result || failure.status === 408 || (failure.status || 0) >= 500)) {
+        const query = new URLSearchParams(recovery?.query);
+        query.set('request_id', requestId);
+        if (!recovery && connectionId) query.set('connection_id', connectionId);
+        try {
+          const original = await request<{task: T & {result?: TaskResult}}>('/api/task?' + query);
+          if (original.task?.request_id === requestId && original.task.kind === kind
+              && (!recovery || recovery.matches(original.task))) return original;
+        } catch {
+          // Leave an unconfirmed submission in the task history.
+        }
+        failure.submissionUnknown = true;
+      }
+      if (!failure.result) failure.submissionUnknown = true;
+      throw failure;
+    }).then(function (data) {
+      return watchResult<T, TaskResult>(data.task, watchContext, onUpdate, undefined, {ok:true});
+    });
+  }
+  function readSerialPage(board: BoardContext, connectionId: string, offset: number) {
+    const query = new URLSearchParams({
+      sid:'serial', window:'page', off:String(offset), wait:'0', max_bytes:'65536',
+      connection_id:connectionId, key:board.key, serial:board.serial,
+    });
+    return request<{data_b64: string; off: number; alive: boolean; more: boolean; gap?: boolean}>(
+      '/api/session?' + query);
+  }
+
+  return {request, watch, watchResult, start, readSerialPage};
+}

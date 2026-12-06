@@ -3,6 +3,7 @@ import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import * as visualLogin from './visual-login';
 import * as visualRuns from './visual-runs';
+import type {Attempt, Confirmation} from '../tasks/recovery';
 
 // Board test controls observe durable collector-side tasks.
 export const boardTestsUI = (function (browser: Window) {
@@ -14,7 +15,7 @@ export const boardTestsUI = (function (browser: Window) {
     fetch: typeof fetch;
     getView(): BoardSelection | null;
     copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
-    openAdbReceipt?(task: BoardTask): void;
+    openCommandReceipt?(task: BoardTask): void;
   }
   interface RequestClient {request<T extends object>(endpoint: string, body?: object): Promise<T>}
   type CaseCommand = localDefinition.Command;
@@ -53,7 +54,7 @@ export const boardTestsUI = (function (browser: Window) {
     serial_artifact_id?: string;
     serial_artifact_error?: string;
   }
-  interface BoardTask extends DeckLabTaskRecovery.Attempt {
+  interface BoardTask extends Attempt {
     id: string;
     kind: string;
     state: string;
@@ -61,7 +62,7 @@ export const boardTestsUI = (function (browser: Window) {
     error?: string;
     created?: number;
     progress?: {total?: number};
-    result?: BoardResult & {recovery_confirmation?: DeckLabTaskRecovery.Confirmation};
+    result?: BoardResult & {recovery_confirmation?: Confirmation};
   }
   interface TaskReply {task: BoardTask}
   interface HardwareReply {
@@ -179,7 +180,7 @@ export const boardTestsUI = (function (browser: Window) {
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
-  function create({byId,fetch,getView,copyText,openAdbReceipt}: UIOptions) {
+  function create({byId,fetch,getView,copyText,openCommandReceipt}: UIOptions) {
     const $ = byId as Elements;
     const client = global.DeckLabTasks.createClient(fetch);
     // Catalogue writes don't carry a terminal client ID.
@@ -239,7 +240,7 @@ export const boardTestsUI = (function (browser: Window) {
     }
     async function openOriginalReceipt(id: string, kind: ReceiptKind, button: HTMLButtonElement,
         gen: number, request: number) {
-      if (!openAdbReceipt) return;
+      if (!openCommandReceipt) return;
       button.disabled = true;
       try {
         const result = await client.request<TaskReply>('/api/task?id=' + encodeURIComponent(id) + query());
@@ -248,7 +249,7 @@ export const boardTestsUI = (function (browser: Window) {
           throw new Error('回执与选择的任务不符');
         }
         dialog.close();
-        openAdbReceipt(result.task);
+        openCommandReceipt(result.task);
       } catch (error) {
         if (current(gen) && request === detailRequest) message(failure(error).message);
       } finally {
@@ -287,7 +288,7 @@ export const boardTestsUI = (function (browser: Window) {
         run(rounds) {
           if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
         },
-        openReceipt: openAdbReceipt && view ? (id, kind, button) =>
+        openReceipt: openCommandReceipt && view ? (id, kind, button) =>
           openOriginalReceipt(id, kind, button, view.generation, view.request) : undefined,
       }), teamCaseHost);
     }
@@ -1280,7 +1281,7 @@ export const boardTestsUI = (function (browser: Window) {
       renderLocalControls();
       try {
         const url = '/api/task?id=' + encodeURIComponent(original.id) + query();
-        await DeckLabTaskRecovery.confirmAttempt(client.request, original,
+        await window.DeckLabTaskRecovery.confirmAttempt(client.request, original,
           {key:selected.key, serial:selected.serial}, url, reason.trim());
         if(current(gen)) await follow(original.id);
       } catch(error) { if(current(gen)) message(failure(error).message); }

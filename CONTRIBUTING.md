@@ -18,11 +18,12 @@ lists current guides; Git history retains completed plans and old investigations
   HTTP collectors receive their Manager through `server.manager`; importing
   `web.py` must not initialize runtime state or read board profile files.
 - `decklab.py` / `decklab_windows.py`: Linux control and Windows host entry points.
-- `index.html`, `static/`: UI layout, behavior and original assets.
-  `devices.js`, `terminal-view.js`, `archives.js` and `terminal-navigation.js`
-  own directory, terminal lifetime, archive selection and buffer navigation;
-  `app.js` connects them through injected callbacks. Keep stale-view/request
-  checks when adding asynchronous work.
+- `frontend/src/`: Web behavior and Preact views. The workbench entry connects
+  the device directory, terminal lifetime, archive selection and navigation
+  through typed callbacks. Keep stale-view and stale-request checks when adding
+  asynchronous work. Use `tools/dev.py` for source development and
+  `npm --prefix frontend run build` to regenerate the scripts in `static/`.
+  `index.html` provides the page layout and mount points.
 - `vendor/`: bundled terminal libraries; do not patch them for application changes.
 - `decklabctl.py` provides the command-line client. AI clients use the control host's Streamable HTTP endpoint, documented in [MCP access](docs/modules/mcp.md).
 - `tests/`, `tools/`, `packaging/`: regression checks and release tooling.

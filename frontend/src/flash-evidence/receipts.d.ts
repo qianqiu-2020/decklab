@@ -190,7 +190,7 @@ interface FlashRunReceipt {
 }
 
 interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['flash']>, Omit<FlashRunReceipt, 'write_result'> {
-  recovery_confirmation?: DeckLabTaskRecovery.Confirmation;
+  recovery_confirmation?: import('../browser-modules/tasks/recovery').Confirmation;
   request_id?: string;
   request_serial?: string;
   phase?: string;
@@ -248,7 +248,7 @@ interface FlashTaskReceipt extends FlashWorkspaceTaskView {
   progress?: FlashTaskProgressReceipt;
   result?: FlashPreviewReceipt & NonNullable<FlashWorkspaceTaskView['result']> & FlashRunReceipt & {
     target_generation?: string; stream_preparation?: FlashStreamPreparationReceipt;
-    recovery_confirmation?: DeckLabTaskRecovery.Confirmation};
+    recovery_confirmation?: import('../browser-modules/tasks/recovery').Confirmation};
   flash?: FlashTaskDetailsReceipt;
   flash_targets?: {target_id?: string; generation?: string; target_generation?: string}[];
 }
