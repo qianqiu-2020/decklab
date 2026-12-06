@@ -66,6 +66,9 @@ SolidCompression=yes
 #endif
 WizardStyle=modern
 CloseApplications=yes
+; The registry and MCP workers exit with their host. Restart Manager must
+; close the host first instead of trying to shut down its headless workers.
+CloseApplicationsFilterExcludes=decklab-mcp-gateway.exe
 RestartApplications=no
 SetupIconFile=decklab.ico
 UninstallDisplayIcon={app}\{#AppIcon}

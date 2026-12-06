@@ -48,9 +48,11 @@ function Test-RunningUpgrade {
     try {
         $before = Get-RunningHost 0
         if ($before.ProcessId -ne $hostProcess.Id) { throw 'The running installation was not the test host.' }
+        $access = Invoke-RestMethod "http://127.0.0.1:$port/api/access" -TimeoutSec 20
+        if (!$access.mcp_enabled) { throw 'The running installation did not start its MCP gateway.' }
         $log = Join-Path $target 'data\running-upgrade.log'
         $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DECKLABUPDATE=1',
-            '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
+            '/LOGCLOSEAPPLICATIONS', '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
         # Only wait for Setup. Its restarted DeckLab process must stay running.
         $installer = Start-Process -FilePath $setup -ArgumentList $options -PassThru
         if (!$installer.WaitForExit(90000)) {
@@ -63,6 +65,9 @@ function Test-RunningUpgrade {
         }
         $after = Get-RunningHost $before.ProcessId
         if (!$hostProcess.HasExited) { throw 'The previous DeckLab host is still running.' }
+        if (Select-String -LiteralPath $log -Pattern 'RestartManager found an application using one of our files: decklab-mcp-gateway\.exe\s*$' -Quiet) {
+            throw 'Restart Manager registered a gateway worker instead of letting the DeckLab host close it.'
+        }
         if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'logs and configuration must survive') {
             throw 'Automatic upgrade changed the runtime data.'
         }
