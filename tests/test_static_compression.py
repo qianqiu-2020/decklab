@@ -155,6 +155,7 @@ class StaticCompressionTests(unittest.TestCase):
         compatibility_scripts = {'static/archives.js', 'static/boot-compare.js', 'static/diagnostics.js', 'static/terminal-navigation.js',
                                  'static/desktop-ui.js', 'static/device-card.js',
                                  'static/device-overview.js', 'static/fleet-sharing.js',
+                                 'static/board-links.js', 'static/devices.js',
                                  'static/terminal-sessions.js', 'static/terminal-view.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')
         self.assertEqual(entry_status, 200)

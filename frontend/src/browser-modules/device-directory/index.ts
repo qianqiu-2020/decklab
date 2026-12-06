@@ -415,13 +415,8 @@ function create(options: Options) {
   });
 }
 
-function bindUsbTopology(byId: ById, fetch: BrowserFetch, openDevice: (key: string) => void) {
-  return deckLabBoardLinks.bindUsbTopology(byId, fetch, openDevice);
-}
-
 function bindShortcuts(byId: ById, jump: Jump) {
   return bindDeviceShortcuts(byId, jump);
 }
 
-export const deviceDirectory = {create, bindShortcuts, bindUsbTopology};
-Object.assign(window, {DeckLabDevices: deviceDirectory});
+export const deviceDirectory = {create, bindShortcuts};

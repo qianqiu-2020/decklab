@@ -7,6 +7,7 @@ const moduleDirectory = 'browser-modules/';
 const moduleEntries = new Map([
   ['app.js', 'workbench/index.ts'],
   ['archives.js', 'legacy-asset.ts'],
+  ['board-links.js', 'board-links/browser-compat.ts'],
   ['board-control.js', 'board-control/index.ts'],
   ['diagnostics.js', 'legacy-asset.ts'],
   ['board-tests.js', 'board-tests/index.ts'],
@@ -22,7 +23,7 @@ const moduleEntries = new Map([
   ['image-workspaces.js', 'image-workspaces/index.ts'],
   ['flash-evidence.js', 'flashing/evidence-compat.ts'],
   ['flashing.js', 'flashing/index.ts'],
-  ['devices.js', 'device-directory/index.ts'],
+  ['devices.js', 'device-directory/browser-compat.ts'],
   ['fleet-sharing.js', 'legacy-asset.ts'],
   ['settings.js', 'settings/index.ts'],
   ['share.js', 'sharing/index.ts'],

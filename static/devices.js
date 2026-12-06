@@ -1870,12 +1870,15 @@
       selected: { enumerable: false, configurable: false }
     });
   }
-  function bindUsbTopology(byId, fetch, openDevice) {
-    return deckLabBoardLinks.bindUsbTopology(byId, fetch, openDevice);
-  }
   function bindShortcuts(byId, jump) {
     return bindDeviceShortcuts(byId, jump);
   }
-  var deviceDirectory = { create, bindShortcuts, bindUsbTopology };
-  Object.assign(window, { DeckLabDevices: deviceDirectory });
+  var deviceDirectory = { create, bindShortcuts };
+
+  // src/browser-modules/device-directory/browser-compat.ts
+  var browser = window;
+  Object.assign(browser, { DeckLabDevices: {
+    ...deviceDirectory,
+    bindUsbTopology: (...args) => browser.DeckLabBoardLinks?.bindUsbTopology(...args)
+  } });
 })();

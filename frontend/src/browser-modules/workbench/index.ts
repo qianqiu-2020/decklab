@@ -10,7 +10,9 @@ import {createArchives} from '../archives';
 import {createBootComparison} from '../boot-compare/controller';
 import {navigation, records as terminalRecords, workspace as terminalWorkspace} from '../terminal-navigation';
 import {taskServices} from '../tasks/browser';
-import type {deviceDirectory as deviceDirectoryModule} from '../device-directory';
+import {deviceDirectory as deviceDirectoryModule} from '../device-directory';
+import {renderDeviceInfo} from '../board-links/device-info';
+import {bindUsbTopology} from '../board-links/usb-topology';
 import {terminalSessions as sessionModules} from '../terminal-sessions';
 import {terminalViewModule} from '../terminal-view';
 import type {stationSettings} from '../settings';
@@ -36,9 +38,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
   type TaskUI = ReturnType<typeof createTaskDrawer>;
   interface WorkbenchModules {
     DeckLabBoardControl?: typeof boardControlModule;
-    DeckLabBoardLinks: typeof deckLabBoardLinks;
     DeckLabDesktop?: typeof desktopModule;
-    DeckLabDevices: typeof deviceDirectoryModule;
     DeckLabFileTransfer?: typeof fileTransferModule;
     DeckLabImageStore?: typeof imageStoreModule;
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
@@ -170,7 +170,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     },
     openArchive: function (ctx, file, label) { if (isCurrent(ctx)) archiveTabs.open(ctx, file, label); }
   });
-  const deviceDirectory: Directory = window.DeckLabDevices.create({
+  const deviceDirectory: Directory = deviceDirectoryModule.create({
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
@@ -209,7 +209,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
     updateInputOwner: inputMode.fromStream
   });
-  window.DeckLabDevices.bindUsbTopology($, fetch, select);
+  bindUsbTopology($, fetch, select);
   const isCurrent = terminalView.isCurrent;
   const serialInputOwner = sessionModules.serialInput.create({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
@@ -451,7 +451,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     if (desktop) desktop.refresh(terminalView.current);
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
-    const visible = window.DeckLabBoardLinks.renderDeviceInfo(box, info || {}, selected?.links, deviceDirectory.describeWiring(selected));
+    const visible = renderDeviceInfo(box, info || {}, selected?.links, deviceDirectory.describeWiring(selected));
     deviceMenu.setInfoAvailable(visible);
   }
   const identity = identityAssociation.create({
@@ -484,7 +484,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     notifyAgent: function () { window.DeckLabDeviceAgent?.selectionChanged(); }
   });
 
-  const openShortcuts = window.DeckLabDevices.bindShortcuts($, function (direction, position) {
+  const openShortcuts = deviceDirectoryModule.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
   mountWorkbenchToolbar({
