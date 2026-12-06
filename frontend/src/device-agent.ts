@@ -41,10 +41,6 @@
     share_serial: boolean; desktop: DesktopPermission; allow_visual_cases: boolean;
     allow_board_commands: boolean; share_terminal: boolean; stream_answer: boolean;
   }
-  interface RuntimeSettings {
-    available?: boolean; configured?: boolean; board_commands?: boolean; terminal_observe?: boolean;
-    url?: string; runtime?: string;
-  }
   interface CaseRun {run_id: string; case_id: string}
   interface CaseReplay {run_state: string; steps: ReplayStep[]; frames: Record<string, ReplayFrame>}
   interface FrameGroup {id: string; at?: number; events: ReplayStep[]}
@@ -84,11 +80,10 @@
   }
   type PanelAccess = 'checking' | 'allowed' | 'restricted';
   type PanelMode = 'directory' | 'conversation';
-  type InputId = 'device-agent-url' | 'device-agent-key';
   interface AgentElement {
-    (id: InputId): HTMLInputElement;
+    (id: 'device-agent-url'): HTMLInputElement;
     (id: 'device-agent-config'): HTMLDetailsElement;
-    (id: 'device-agent-form' | 'device-agent-config-form'): HTMLFormElement;
+    (id: 'device-agent-form'): HTMLFormElement;
     (id: 'device-agent-replay'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
@@ -137,12 +132,6 @@
     });
   }
   const pending = new Map<string, ChatTurn>(), expanded = new Map<string, boolean>();
-  let available = false, configured = false, settingsRead: object | null = null, preparing: number | undefined;
-  type ModelAction = deckLabAgentModel.Action;
-  let modelAction: ModelAction | null = null, runtimeState = '', modelStatus = '';
-  let modelGeneration = 0;
-  let boardCommandSupport = false;
-  let terminalObserveSupport = false;
   let active = '', conversation: ChatHistory | null = null, olderTurns: ChatTurn[] = [], previous = '', lastDisplay = '';
   let chatNotice: ChatNotice | null = null, chatWarnings: string[] = [];
   let composerVersion = 0;
@@ -241,11 +230,12 @@
     const hidden = panelAccess !== 'allowed' || panelMode === 'directory' || readonly;
     const loading = Boolean(active && !conversation && !pending.has(active));
     const working = running();
+    const {available, board_commands} = model.runtime;
     const target = available ? approval(board) : null;
     const desktop = Boolean(target && board?.serial);
     return {
       board, chat, readonly, hidden,
-      access:{version:composerVersion, target, desktop, commands:desktop && boardCommandSupport},
+      access:{version:composerVersion, target, desktop, commands:desktop && board_commands === true},
       disabled:readonly || wrongBoard, unavailable:hidden || loading || working || !available || wrongBoard,
       note:wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : '',
     };
@@ -270,7 +260,7 @@
         'aria-label':'设备助手访问权限', hidden:allowed},
         h('p', {id:'device-agent-access-message', className:'device-agent-empty', role:'status'}, accessNotice),
         h('button', {id:'device-agent-retry', type:'button', hidden:panelAccess === 'checking',
-          onClick:() => loadSettings(true)}, '重新检查')),
+          onClick:() => model.load(true)}, '重新检查')),
       h('section', {id:'device-agent-history', className:'device-agent-history', 'aria-label':'所有会话',
         hidden:!allowed || !directory}),
       h('section', {id:'device-agent-log', className:'device-agent-log', 'aria-label':'聊天记录', hidden:!allowed || directory}),
@@ -920,6 +910,7 @@
       return;
     }
     loadMarkdown();
+    const {available, configured, board_commands} = model.runtime;
     settings.open = !available && (!conversation || conversation.chat.source === 'web');
     if (pendingArchive) {
       const {id, live} = pendingArchive;
@@ -933,7 +924,7 @@
       void loadChat(active);
     }
     if (!available && !configured) $('device-agent-url').focus();
-    if (available && !boardCommandSupport) void loadSettings(false);
+    if (available && !board_commands) void model.load(false);
   }
 
   Object.assign(global, {DeckLabDeviceAgent: {
@@ -974,9 +965,9 @@
     renderChat(true); refreshLater();
     void sendTurn({chat_id:id, request_id:request, message:text, key:board?.key || '',
       connection_id:board?.connection_id || '', share_serial:granted && permissions.serial,
-      desktop:allowCases && !boardCommandSupport ? 'none' : mode, allow_visual_cases:allowCases,
+      desktop:allowCases && !model.runtime.board_commands ? 'none' : mode, allow_visual_cases:allowCases,
       allow_board_commands:granted && current.commands && permissions.commands,
-      share_terminal:terminalObserveSupport && granted && current.desktop, stream_answer:true});
+      share_terminal:model.runtime.terminal_observe === true && granted && current.desktop, stream_answer:true});
     return true;
   }
 
@@ -1004,47 +995,11 @@
     }
   }
 
-  function paintModelSettings() {
-    render(h(deckLabAgentModel.Settings, {action:modelAction, available, configured, preparing:runtimeState === 'preparing',
-      status:modelStatus, save:(url: string, key: string) => updateModel('config', {url, key}),
-      check:() => updateModel('check'), retry:() => updateModel('runtime')}), settings);
-  }
-
-  function showRuntime(data: RuntimeSettings, fill: boolean) {
-    const firstAllowed = panelAccess !== 'allowed';
-    panelAccess = 'allowed';
-    accessNotice = '';
-    clearTimeout(preparing);
-    available = data.available === true; configured = data.configured === true;
-    boardCommandSupport = data.board_commands === true;
-    terminalObserveSupport = data.terminal_observe === true;
-    const runtimeLabels: Record<string, string> = {ready: 'Hermes 容器已就绪', unconfigured: '填写模型地址和 API Key 后即可启用',
-      'docker-missing': '请在控制机安装 Docker，再重新准备环境。',
-      'docker-unavailable': '无法连接控制机的 Docker 引擎，启动后重新准备环境。',
-      'docker-permission-denied': '设备助手没有访问 Docker 引擎的权限，请联系控制机管理员。',
-      'docker-linux-required': '请将 Docker 切换到 Linux 容器模式，再重新准备环境。',
-      'image-unavailable': 'Hermes 镜像准备失败。请核对镜像来源，或导入同版离线镜像后重新准备环境。',
-      preparing: '正在准备 Hermes 容器，首次启用需要下载镜像…'};
-    runtimeState = data.runtime || '';
-    modelStatus = runtimeLabels[runtimeState] || '';
-    paintModelSettings();
-    if (fill) $('device-agent-url').value = data.url || '';
-    if (data.runtime === 'preparing') preparing = setTimeout(() => loadSettings(false), 1500);
-    refreshComposer();
-    if (firstAllowed && panelOpen) open(true);
-  }
-
   function showRestricted(reason?: string) {
-    clearTimeout(preparing);
     clearTimeout(pollTimer);
-    available = configured = boardCommandSupport = terminalObserveSupport = false;
-    settingsRead = null;
-    ++modelGeneration;
-    modelAction = null;
+    model.clear();
     active = ''; conversation = null; olderTurns = []; previous = ''; lastDisplay = '';
     pending.clear();
-    runtimeState = modelStatus = '';
-    render(null, settings);
     cancelChatReads();
     pendingArchive = liveVisual = null;
     panelAccess = 'restricted';
@@ -1057,56 +1012,23 @@
     if (panelOpen) $('device-agent-close').focus();
   }
 
-  async function loadSettings(fill: boolean) {
-    if (modelAction) return;
-    const request = {};
-    settingsRead = request;
-    try {
-      const data = await api<RuntimeSettings>('/api/device-agent');
-      if (settingsRead === request) showRuntime(data, fill);
-    } catch (error) {
-      if (settingsRead !== request) return;
-      if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403)) showRestricted();
-      else showRestricted(error instanceof AgentRequestError && error.status === 503 ? error.message : '暂时无法读取设备助手状态，请重新检查。');
-    }
-  }
-
-  async function updateModel(action: ModelAction, payload: object = {}) {
-    if (modelAction || panelAccess !== 'allowed' || action === 'check' && !available ||
-        action === 'runtime' && (!configured || available || runtimeState === 'preparing')) return;
-    modelAction = action;
-    const generation = ++modelGeneration;
-    settingsRead = null;
-    clearTimeout(preparing);
-    if (action === 'check') modelStatus = '正在用样图检查已保存的模型…';
-    paintModelSettings();
-    try {
-      if (action === 'check') {
-        const result = await api<{answer: string}>('/api/device-agent/check', payload);
-        if (generation === modelGeneration) modelStatus = result.answer;
-      } else {
-        const data = await api<RuntimeSettings>('/api/device-agent/' + action, payload);
-        if (generation !== modelGeneration) return;
-        showRuntime(data, action === 'config');
-        if (action === 'config' && data.available) settings.open = false;
-      }
-    } catch (error) {
-      if (generation !== modelGeneration) return;
-      if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403)) showRestricted();
-      else modelStatus = errorMessage(error);
-    } finally {
-      if (generation === modelGeneration) {
-        modelAction = null;
-        if (action === 'config') $('device-agent-key').value = '';
-        paintModelSettings();
-      }
-    }
-  }
+  const model = createDeviceAgentModelSettings({
+    host:() => settings, api, isAllowed:() => panelAccess === 'allowed',
+    onRuntime() {
+      const firstAllowed = panelAccess !== 'allowed';
+      panelAccess = 'allowed';
+      accessNotice = '';
+      refreshComposer();
+      if (firstAllowed && panelOpen) open(true);
+    },
+    onRestricted:showRestricted,
+    statusOf:error => error instanceof AgentRequestError ? error.status : undefined,
+  });
 
   paintShell();
   form = $('device-agent-form');
   settings = $('device-agent-config');
   history = $('device-agent-history');
   log = $('device-agent-log');
-  void loadSettings(true);
+  void model.load(true);
 })(window);

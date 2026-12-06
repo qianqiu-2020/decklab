@@ -1328,6 +1328,69 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(removed, {'username': '', 'password_saved': False, 'allow_mcp': False})
             self.assertEqual(api_request(fixture.url, path, fixture.token, query=scope), (200, removed))
 
+    def test_device_assistant_endpoint_uses_web_guard_and_saved_credential(self):
+        from decklabctl import Client, ClientError
+
+        original = 'https://model.example.test/v1/chat/completions'
+        changed = 'https://model.example.test/v2/chat/completions'
+        final = 'https://model.example.test/v3/chat/completions'
+        secret = 'fixture-model-key'
+        route = '/api/device-agent/config'
+        with self.https_owner_gateway() as (fixture, _, rpc, base):
+            path = Path(base) / 'agent.json'
+            with mock.patch('decklab_core.device_agent.settings_path', return_value=path), \
+                    mock.patch('decklab_core.device_agent.configuration', return_value=None), \
+                    mock.patch('decklab_core.device_agent.runtime_state', return_value='ready'):
+                status, saved = api_request(fixture.url, route, fixture.owner_token,
+                                            payload={'url': original, 'key': secret})
+                self.assertEqual((status, saved['url'], saved['model_url_guard']), (200, original, True))
+                arguments = {'url': changed, 'expected_url': original}
+
+                def set_endpoint(token=fixture.owner_token, **extra):
+                    return rpc(token, 'tools/call', {'name': 'configure_device_agent_model_endpoint',
+                                                   'arguments': {**arguments, **extra}})
+
+                self.assertIn('error', set_endpoint(fixture.token))
+                self.assertTrue(set_endpoint(url='https://other.example.test')['result']['isError'])
+                self.assertEqual(json.loads(path.read_bytes()), {'url': original, 'key': secret})
+                result = set_endpoint()['result']['structuredContent']
+                self.assertNotIn(secret, json.dumps(result))
+                self.assertEqual(result['url'], changed)
+                self.assertEqual(api_request(fixture.url, '/api/device-agent', fixture.owner_token), (200, result))
+                self.assertIn('model-endpoint-changed', set_endpoint(url=final)['result']['content'][0]['text'])
+                self.assertEqual(api_request(fixture.url, route, fixture.owner_token,
+                                             payload={'url': final, 'expected_url': original})[0], 409)
+                self.assertEqual(json.loads(path.read_bytes()), {'url': changed, 'key': secret})
+                attempts = []
+                request = Client.request
+
+                def lose_reply(client, requested_route, *args, **kwargs):
+                    reply = request(client, requested_route, *args, **kwargs)
+                    if requested_route == route:
+                        attempts.append(kwargs['payload'])
+                        raise ClientError('reply timed out')
+                    return reply
+
+                with mock.patch.object(Client, 'request', lose_reply):
+                    recovered = set_endpoint(url=final, expected_url=changed)['result']['structuredContent']
+                self.assertEqual(attempts, [{'url': final, 'expected_url': changed}])
+                self.assertEqual(recovered['url'], final)
+                self.assertEqual(json.loads(path.read_bytes()), {'url': final, 'key': secret})
+
+                def race_web():
+                    return api_request(fixture.url, route, fixture.owner_token,
+                                       payload={'url': original, 'expected_url': final})
+
+                with ThreadPoolExecutor(max_workers=2) as clients:
+                    web_request = clients.submit(race_web)
+                    mcp_request = clients.submit(set_endpoint, url=changed, expected_url=final)
+                    web_status, _ = web_request.result()
+                    mcp_result = mcp_request.result()['result']
+                self.assertIn(web_status, (200, 409))
+                self.assertEqual(bool(mcp_result.get('isError')), web_status == 200)
+                self.assertEqual(json.loads(path.read_bytes()), {
+                    'url': original if web_status == 200 else changed, 'key': secret})
+
     def test_device_assistant_message_uses_the_web_turn_and_checks_replayed_permissions(self):
         chat, turn = 'b' * 32, 'c' * 32
         started, finish = threading.Event(), threading.Event()

@@ -100,6 +100,10 @@ def model_key(value):
     return isinstance(value, str) and re.fullmatch(r'[!-~]{1,4096}', value) is not None
 
 
+class ModelEndpointChanged(ValueError):
+    pass
+
+
 def settings_path():
     from .config import BASE
     return Path(BASE) / 'device-agent.json'
@@ -121,13 +125,17 @@ def model_settings():
 
 def save_model_settings(payload):
     from .web_settings import _atomic
-    if set(payload) - {'url', 'key', 'client_id'}:
+    if set(payload) - {'url', 'expected_url', 'key', 'client_id'}:
         raise ValueError('invalid device assistant settings')
     url = model_url(payload.get('url'))
+    expected = model_url(payload['expected_url']) if 'expected_url' in payload else None
     key = payload.get('key', '')
     with _settings_lock:
+        previous, saved_key = model_settings()
+        if expected is not None and expected != previous:
+            raise ModelEndpointChanged('模型地址已变化，请核对当前地址后再保存')
         if key == '':
-            previous, key = model_settings()
+            key = saved_key
             origins = [(parts.hostname, parts.port or 443) for parts in map(urlsplit, (previous, url))]
             if not key or origins[0] != origins[1]:
                 raise ValueError('model key required')
@@ -204,7 +212,8 @@ def runtime_state(config, retry=False, *, wait=0):
 def configuration_status(config, retry=False):
     url, key = model_settings()
     state = runtime_state(config, retry) if key else 'unconfigured'
-    return {'available': state == 'ready', 'configured': bool(key), 'url': url, 'runtime': state}
+    return {'available': state == 'ready', 'configured': bool(key), 'url': url, 'runtime': state,
+            'model_url_guard': True}
 
 
 class NoRedirect(HTTPRedirectHandler):

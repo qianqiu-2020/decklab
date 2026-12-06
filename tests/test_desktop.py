@@ -247,7 +247,8 @@ class DesktopTests(unittest.TestCase):
                 code, status = self.request(f, route, body)
                 self.assertEqual(code, 200, status)
                 self.assertEqual(status, {'available': False, 'configured': True, 'runtime': 'preparing',
-                                          'url': url + '/chat/completions', 'board_commands': True, 'terminal_observe': True})
+                                          'url': url + '/chat/completions', 'model_url_guard': True,
+                                          'board_commands': True, 'terminal_observe': True})
                 self.assertEqual(self.request(f, '/api/device-agent'), (200, status))
                 code, _ = self.request(f, route, {'url': 'https://other.example.test'})
                 self.assertEqual(code, 400)

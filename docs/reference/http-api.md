@@ -818,6 +818,9 @@ terminal line limit. Task-based clients handle this adaptation automatically.
 the Hermes container's `runtime` state. `POST /api/device-agent/config`
 accepts a model service `url` and `key`. A blank `key` retains the credential
 only for the same HTTPS origin. Responses never include the API key.
+When status includes `model_url_guard=true`, clients can supply the last
+saved URL as `expected_url`. A different saved URL returns HTTP 409 with
+`code="model-endpoint-changed"` and leaves the saved settings intact.
 These endpoints require the main Web credential, or loopback access on an
 instance that has no access credential set. DeckLab prepares the local Linux
 container after configuration.

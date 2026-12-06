@@ -4,21 +4,30 @@ const assert = require('node:assert/strict');
 module.exports = async function agentModel({evaluate, rpc, until}) {
   const check = '#device-agent-check', retry = '#device-agent-runtime-retry', save = '#device-agent-save';
   const status = '#device-agent-runtime', form = '#device-agent-config-form', key = '#device-agent-key';
+  const url = '#device-agent-url', origin = 'https://model.example.test';
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source:`(() => {
     const original = window.fetch;
-    const mock = window.modelFixture = {requests:[], replies:[], authorized:true};
-    const ready = {available:true,configured:true,url:'https://model.example.test',runtime:'ready',board_commands:true};
+    const mock = window.modelFixture = {requests:[], replies:[], authorized:true, available:false,
+      url:'https://model.example.test/v1/chat/completions'};
+    const ready = () => ({available:true,configured:true,url:mock.url,runtime:'ready',board_commands:true,model_url_guard:true});
     window.fetch = (input, options) => {
       const path = new URL(typeof input === 'string' ? input : input.url, location.origin).pathname;
       if (!path.startsWith('/api/device-agent')) return original(input, options);
       if (!mock.authorized) return Promise.resolve(Response.json({error:'需要主访问凭证'}, {status:403}));
       if (path === '/api/device-agent/chats') return Promise.resolve(Response.json({chats:[],next:''}));
-      if (path === '/api/device-agent') return Promise.resolve(Response.json({...ready,available:false,runtime:'docker-missing'}));
-      mock.requests.push({path, data:JSON.parse(options.body)});
+      if (path === '/api/device-agent')
+        return Promise.resolve(Response.json(mock.available ? ready() : {...ready(),available:false,runtime:'docker-missing'}));
+      const request = JSON.parse(options.body);
+      mock.requests.push({path, data:request});
       return new Promise(resolve => mock.replies.push((status=200) => {
-        const data = status === 200 ? path.endsWith('/check') ? {answer:'模型样图检查通过'} : ready
-          : {error:status === 403 ? '需要主访问凭证' : '模拟模型检查失败'};
+        if (status === 200 && path.endsWith('/runtime')) mock.available = true;
+        if (status === 200 && path.endsWith('/config')) {
+          if (request.expected_url !== mock.url) status = 409;
+          else mock.url = request.url;
+        }
+        const data = status === 200 ? path.endsWith('/check') ? {answer:'模型样图检查通过'} : ready()
+          : {error:status === 403 ? '需要主访问凭证' : status === 409 ? '模型地址已变化，请核对当前地址后再保存' : '模拟模型检查失败'};
         resolve(Response.json(data, {status}));
       }));
     };
@@ -46,10 +55,32 @@ module.exports = async function agentModel({evaluate, rpc, until}) {
   await evaluate('modelFixture.replies.shift()()');
   await until(() => evaluate(`document.querySelector('${key}').value === '' &&
     !document.querySelector('#device-agent-config').open`), 'saving clears the credential');
+  await evaluate(`(() => {
+    document.querySelector('#device-agent-config').open = true;
+    const field = document.querySelector('${url}');
+    field.value = '${origin}/v3/chat/completions';
+    field.dispatchEvent(new Event('input', {bubbles:true}));
+    modelFixture.url = '${origin}/v2/chat/completions';
+    document.querySelector('${form}').requestSubmit();
+  })()`);
+  await until(() => evaluate('modelFixture.replies.length === 1'), 'stale save submitted');
+  assert.equal(await evaluate('modelFixture.requests.at(-1).data.expected_url'), origin + '/v1/chat/completions');
+  await evaluate('modelFixture.replies.shift()()');
+  await until(() => evaluate(`!document.querySelector('${save}').disabled &&
+    document.querySelector('${status}').textContent.includes('/v2/chat/completions') &&
+    document.querySelector('${url}').value.includes('/v3/chat/completions')`),
+  'conflict rereads the saved address and preserves the draft');
+  await evaluate(`document.querySelector('${form}').requestSubmit()`);
+  await until(() => evaluate('modelFixture.replies.length === 1'), 'reviewed save submitted');
+  assert.equal(await evaluate('modelFixture.requests.at(-1).data.expected_url'), origin + '/v2/chat/completions');
+  await evaluate('modelFixture.replies.shift()()');
+  await until(() => evaluate("modelFixture.url.endsWith('/v3/chat/completions') && !document.querySelector('#device-agent-config').open"),
+    'reviewed model endpoint saved');
   await evaluate('document.querySelector("#device-agent-config").open = true');
   await click(check);
   await evaluate('modelFixture.replies.shift()(403)');
   await until(() => evaluate('document.querySelector("#device-agent-restricted").checkVisibility()'), 'expired authorization hides settings');
   assert.equal(await evaluate(`document.querySelector('${key}') === null`), true);
-  return {preparation_and_save_serialized:true, model_check_retry:true, saved_key_cleared:true, denied_form_unmounted:true};
+  return {preparation_and_save_serialized:true, model_check_retry:true, saved_key_cleared:true,
+    stale_save_preserves_draft:true, denied_form_unmounted:true};
 };

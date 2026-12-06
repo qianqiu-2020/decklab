@@ -26,6 +26,8 @@ from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_F
 from decklab_core.mcp_tools import bounded
 from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
 from decklab_core.mcp_tools.board_information import BoardInformation, register_board_information_tools
+from decklab_core.mcp_tools.device_agent_model import OWNER_TOOLS as DEVICE_AGENT_MODEL_OWNER_TOOLS
+from decklab_core.mcp_tools.device_agent_model import DeviceAgentModelAccess, register_device_agent_model_tools
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
@@ -50,15 +52,14 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'get_probe_settings', 'set_probe_settings', 'get_titanx_station', 'list_titanx_labs',
                          'add_titanx_board', 'set_titanx_board_participation', 'configure_titanx_station',
                          'retry_titanx_registration', 'list_device_agent_chats', 'read_device_agent_chat',
-                         'get_device_agent_frame', 'get_device_agent_runtime', 'retry_device_agent_runtime',
-                         'check_device_agent_model',
+                         'get_device_agent_frame',
                          'send_device_agent_message', 'read_device_agent_turn', 'rename_device',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_image_workspace', 'read_image_workspace_text',
                          'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
                          'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery',
-                         'skip_flash_verification'}) | STATION_OWNER_TOOLS
+                         'skip_flash_verification'}) | STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -115,6 +116,7 @@ class Adapter:
         self.settings, self.client_factory = settings, client_factory
         self.archives = ArchiveAccess(self.client)
         self.board_information = BoardInformation(self.client)
+        self.device_agent_model = DeviceAgentModelAccess(self.client)
         self.station = StationAccess(self.client)
         # Locks live only while an invocation holds a reference. Token hashes are
         # keys, so credentials never appear in lock diagnostics or dictionaries.
@@ -324,15 +326,6 @@ class Adapter:
 
     def device_agent_turn(self, chat_id, turn_id, token=None):
         return self.client(token).request('/api/device-agent/chats', query={'chat_id': chat_id, 'turn_id': turn_id})
-
-    def device_agent_runtime(self, retry=False, token=None):
-        client = self.client(token)
-        if retry:
-            return client.request('/api/device-agent/runtime', payload={}, exact_payload=True)
-        return client.request('/api/device-agent')
-
-    def check_device_agent_model(self, token=None):
-        return self.client(token).request('/api/device-agent/check', timeout=35, payload={}, exact_payload=True)
 
     def send_device_agent_message(self, chat_id, request_id, message, device='', connection_id='',
                                   share_serial=False, desktop='none', allow_visual_cases=False,
@@ -1649,20 +1642,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Read one device assistant turn, including live answer text and tool steps, by its chat ID and turn ID. The original request ID is the turn ID."""
         return owner_call(ctx, adapter.device_agent_turn, chat_id=chat_id, turn_id=turn_id)
 
-    @server.tool(annotations=staging, structured_output=True)
-    def get_device_agent_runtime(ctx: Context) -> dict[str, Any]:
-        """Read the station's device assistant configuration and status, as opening its Web panel does. This may prepare the configured runtime. The API key is never returned."""
-        return owner_call(ctx, adapter.device_agent_runtime)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def retry_device_agent_runtime(ctx: Context) -> dict[str, Any]:
-        """Request preparation again using the station's saved device assistant configuration, as in the Web panel."""
-        return owner_call(ctx, adapter.device_agent_runtime, retry=True)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def check_device_agent_model(ctx: Context) -> dict[str, Any]:
-        """Owner only. Test image understanding and tool calling using the station's saved device assistant model and a built-in sample. The check calls the configured provider and uses no board data."""
-        return owner_call(ctx, adapter.check_device_agent_model)
+    register_device_agent_model_tools(server, adapter.device_agent_model, Context, write, staging, owner_call)
 
     @server.tool(annotations=write, structured_output=True)
     def send_device_agent_message(chat_id: str, request_id: str, message: str, ctx: Context,

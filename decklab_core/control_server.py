@@ -1042,7 +1042,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         return self._json(200, {'ready': True, 'runtime': 'ready', 'answer': '已验证图片读取和工具调用'})
 
     def _device_agent_request(self, write=False, *, scope='owner', configure=False, retry=False):
-        from .device_agent import (AgentError, BoardTools, DESKTOP_MODES, DesktopTurn, ModelServiceError,
+        from .device_agent import (AgentError, BoardTools, DESKTOP_MODES, DesktopTurn, ModelEndpointChanged, ModelServiceError,
                                    checked_input_limits, configuration, configuration_status, run, runtime_state,
                                    save_model_settings)
 
@@ -1065,6 +1065,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if configure:
             try:
                 save_model_settings(self._small_json_body(8192))
+            except ModelEndpointChanged as error:
+                return self._json(409, {'error': str(error), 'code': 'model-endpoint-changed'})
             except (ValueError, UnicodeDecodeError):
                 return self._json(400, {'error': '请填写有效的 HTTPS 模型地址和 API Key。更换服务时请重新填写 Key。'})
             except OSError:

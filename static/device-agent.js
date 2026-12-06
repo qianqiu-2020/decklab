@@ -50,11 +50,6 @@
         });
     }
     const pending = new Map(), expanded = new Map();
-    let available = false, configured = false, settingsRead = null, preparing;
-    let modelAction = null, runtimeState = '', modelStatus = '';
-    let modelGeneration = 0;
-    let boardCommandSupport = false;
-    let terminalObserveSupport = false;
     let active = '', conversation = null, olderTurns = [], previous = '', lastDisplay = '';
     let chatNotice = null, chatWarnings = [];
     let composerVersion = 0;
@@ -151,11 +146,12 @@
         const hidden = panelAccess !== 'allowed' || panelMode === 'directory' || readonly;
         const loading = Boolean(active && !conversation && !pending.has(active));
         const working = running();
+        const { available, board_commands } = model.runtime;
         const target = available ? approval(board) : null;
         const desktop = Boolean(target && board?.serial);
         return {
             board, chat, readonly, hidden,
-            access: { version: composerVersion, target, desktop, commands: desktop && boardCommandSupport },
+            access: { version: composerVersion, target, desktop, commands: desktop && board_commands === true },
             disabled: readonly || wrongBoard, unavailable: hidden || loading || working || !available || wrongBoard,
             note: wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : '',
         };
@@ -167,7 +163,7 @@
             onClick: () => showHistory(!directory) }, '会话'), h('button', { id: 'device-agent-new', type: 'button', hidden: !allowed, onClick: () => selectChat('') }, '新建'), h('button', { id: 'device-agent-close', className: 'icon-button', type: 'button', 'aria-label': '关闭设备助手',
             onClick: () => open(false) }, h('svg', { className: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-close' }))))), h('details', { id: 'device-agent-config', className: 'device-agent-config', hidden: !allowed }), h('section', { id: 'device-agent-restricted', className: 'device-agent-history',
             'aria-label': '设备助手访问权限', hidden: allowed }, h('p', { id: 'device-agent-access-message', className: 'device-agent-empty', role: 'status' }, accessNotice), h('button', { id: 'device-agent-retry', type: 'button', hidden: panelAccess === 'checking',
-            onClick: () => loadSettings(true) }, '重新检查')), h('section', { id: 'device-agent-history', className: 'device-agent-history', 'aria-label': '所有会话',
+            onClick: () => model.load(true) }, '重新检查')), h('section', { id: 'device-agent-history', className: 'device-agent-history', 'aria-label': '所有会话',
             hidden: !allowed || !directory }), h('section', { id: 'device-agent-log', className: 'device-agent-log', 'aria-label': '聊天记录', hidden: !allowed || directory }), h('form', { id: 'device-agent-form', hidden: !allowed || directory || readOnly,
             onSubmit: (event) => {
                 event.preventDefault();
@@ -792,6 +788,7 @@
             return;
         }
         loadMarkdown();
+        const { available, configured, board_commands } = model.runtime;
         settings.open = !available && (!conversation || conversation.chat.source === 'web');
         if (pendingArchive) {
             const { id, live } = pendingArchive;
@@ -810,8 +807,8 @@
         }
         if (!available && !configured)
             $('device-agent-url').focus();
-        if (available && !boardCommandSupport)
-            void loadSettings(false);
+        if (available && !board_commands)
+            void model.load(false);
     }
     Object.assign(global, { DeckLabDeviceAgent: {
             selectionChanged: refreshComposer,
@@ -860,9 +857,9 @@
         refreshLater();
         void sendTurn({ chat_id: id, request_id: request, message: text, key: board?.key || '',
             connection_id: board?.connection_id || '', share_serial: granted && permissions.serial,
-            desktop: allowCases && !boardCommandSupport ? 'none' : mode, allow_visual_cases: allowCases,
+            desktop: allowCases && !model.runtime.board_commands ? 'none' : mode, allow_visual_cases: allowCases,
             allow_board_commands: granted && current.commands && permissions.commands,
-            share_terminal: terminalObserveSupport && granted && current.desktop, stream_answer: true });
+            share_terminal: model.runtime.terminal_observe === true && granted && current.desktop, stream_answer: true });
         return true;
     }
     async function sendTurn(payload) {
@@ -896,53 +893,15 @@
             refreshLater();
         }
     }
-    function paintModelSettings() {
-        render(h(deckLabAgentModel.Settings, { action: modelAction, available, configured, preparing: runtimeState === 'preparing',
-            status: modelStatus, save: (url, key) => updateModel('config', { url, key }),
-            check: () => updateModel('check'), retry: () => updateModel('runtime') }), settings);
-    }
-    function showRuntime(data, fill) {
-        const firstAllowed = panelAccess !== 'allowed';
-        panelAccess = 'allowed';
-        accessNotice = '';
-        clearTimeout(preparing);
-        available = data.available === true;
-        configured = data.configured === true;
-        boardCommandSupport = data.board_commands === true;
-        terminalObserveSupport = data.terminal_observe === true;
-        const runtimeLabels = { ready: 'Hermes 容器已就绪', unconfigured: '填写模型地址和 API Key 后即可启用',
-            'docker-missing': '请在控制机安装 Docker，再重新准备环境。',
-            'docker-unavailable': '无法连接控制机的 Docker 引擎，启动后重新准备环境。',
-            'docker-permission-denied': '设备助手没有访问 Docker 引擎的权限，请联系控制机管理员。',
-            'docker-linux-required': '请将 Docker 切换到 Linux 容器模式，再重新准备环境。',
-            'image-unavailable': 'Hermes 镜像准备失败。请核对镜像来源，或导入同版离线镜像后重新准备环境。',
-            preparing: '正在准备 Hermes 容器，首次启用需要下载镜像…' };
-        runtimeState = data.runtime || '';
-        modelStatus = runtimeLabels[runtimeState] || '';
-        paintModelSettings();
-        if (fill)
-            $('device-agent-url').value = data.url || '';
-        if (data.runtime === 'preparing')
-            preparing = setTimeout(() => loadSettings(false), 1500);
-        refreshComposer();
-        if (firstAllowed && panelOpen)
-            open(true);
-    }
     function showRestricted(reason) {
-        clearTimeout(preparing);
         clearTimeout(pollTimer);
-        available = configured = boardCommandSupport = terminalObserveSupport = false;
-        settingsRead = null;
-        ++modelGeneration;
-        modelAction = null;
+        model.clear();
         active = '';
         conversation = null;
         olderTurns = [];
         previous = '';
         lastDisplay = '';
         pending.clear();
-        runtimeState = modelStatus = '';
-        render(null, settings);
         cancelChatReads();
         pendingArchive = liveVisual = null;
         panelAccess = 'restricted';
@@ -958,80 +917,31 @@
         if (panelOpen)
             $('device-agent-close').focus();
     }
-    async function loadSettings(fill) {
-        if (modelAction)
-            return;
-        const request = {};
-        settingsRead = request;
-        try {
-            const data = await api('/api/device-agent');
-            if (settingsRead === request)
-                showRuntime(data, fill);
-        }
-        catch (error) {
-            if (settingsRead !== request)
-                return;
-            if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403))
-                showRestricted();
-            else
-                showRestricted(error instanceof AgentRequestError && error.status === 503 ? error.message : '暂时无法读取设备助手状态，请重新检查。');
-        }
-    }
-    async function updateModel(action, payload = {}) {
-        if (modelAction || panelAccess !== 'allowed' || action === 'check' && !available ||
-            action === 'runtime' && (!configured || available || runtimeState === 'preparing'))
-            return;
-        modelAction = action;
-        const generation = ++modelGeneration;
-        settingsRead = null;
-        clearTimeout(preparing);
-        if (action === 'check')
-            modelStatus = '正在用样图检查已保存的模型…';
-        paintModelSettings();
-        try {
-            if (action === 'check') {
-                const result = await api('/api/device-agent/check', payload);
-                if (generation === modelGeneration)
-                    modelStatus = result.answer;
-            }
-            else {
-                const data = await api('/api/device-agent/' + action, payload);
-                if (generation !== modelGeneration)
-                    return;
-                showRuntime(data, action === 'config');
-                if (action === 'config' && data.available)
-                    settings.open = false;
-            }
-        }
-        catch (error) {
-            if (generation !== modelGeneration)
-                return;
-            if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403))
-                showRestricted();
-            else
-                modelStatus = errorMessage(error);
-        }
-        finally {
-            if (generation === modelGeneration) {
-                modelAction = null;
-                if (action === 'config')
-                    $('device-agent-key').value = '';
-                paintModelSettings();
-            }
-        }
-    }
+    const model = createDeviceAgentModelSettings({
+        host: () => settings, api, isAllowed: () => panelAccess === 'allowed',
+        onRuntime() {
+            const firstAllowed = panelAccess !== 'allowed';
+            panelAccess = 'allowed';
+            accessNotice = '';
+            refreshComposer();
+            if (firstAllowed && panelOpen)
+                open(true);
+        },
+        onRestricted: showRestricted,
+        statusOf: error => error instanceof AgentRequestError ? error.status : undefined,
+    });
     paintShell();
     form = $('device-agent-form');
     settings = $('device-agent-config');
     history = $('device-agent-history');
     log = $('device-agent-log');
-    void loadSettings(true);
+    void model.load(true);
 })(window);
 
 "use strict";
 var deckLabAgentModel;
 (function (deckLabAgentModel) {
-    function Settings({ action, configured, available, preparing, status, save, check, retry }) {
+    function Settings({ action, configured, available, preparing, status, url, editUrl, save, check, retry }) {
         const { h, Fragment } = window.preact;
         const busy = action !== null;
         function submit(event) {
@@ -1040,15 +950,137 @@ var deckLabAgentModel;
                 return;
             const url = event.currentTarget.elements.namedItem('url');
             const key = event.currentTarget.elements.namedItem('key');
-            save(url.value.trim(), key.value.trim());
+            const secret = key.value.trim();
+            key.value = '';
+            save(url.value.trim(), secret);
         }
-        return h(Fragment, null, h('summary', null, '模型设置'), h('form', { id: 'device-agent-config-form', onSubmit: submit }, h('label', { htmlFor: 'device-agent-url' }, 'DeepSeek API 地址'), h('input', { id: 'device-agent-url', name: 'url', type: 'url', placeholder: 'https://api.deepseek.com',
+        return h(Fragment, null, h('summary', null, '模型设置'), h('form', { id: 'device-agent-config-form', onSubmit: submit }, h('label', { htmlFor: 'device-agent-url' }, '模型 API 地址'), h('input', { id: 'device-agent-url', name: 'url', type: 'url', placeholder: 'https://api.deepseek.com', value: url,
+            onInput: (event) => editUrl(event.currentTarget.value),
             autoComplete: 'off', required: true, disabled: action === 'config' }), h('label', { htmlFor: 'device-agent-key' }, 'API Key'), h('input', { id: 'device-agent-key', name: 'key', type: 'password', autoComplete: 'new-password',
             maxLength: 4096, required: !configured, disabled: action === 'config', placeholder: configured ? '已保存，留空沿用' : '' }), h('p', { id: 'device-agent-runtime', className: 'log-note', role: 'status' }, status), h('div', { className: 'device-agent-controls' }, h('button', { id: 'device-agent-runtime-retry', type: 'button', disabled: busy,
             hidden: !configured || available || preparing, onClick: retry }, '重新准备环境'), h('button', { id: 'device-agent-check', type: 'button', disabled: busy || !available, onClick: check }, '检查图形模型'), h('button', { id: 'device-agent-save', type: 'submit', className: 'pri', disabled: busy }, '保存'))));
     }
     deckLabAgentModel.Settings = Settings;
 })(deckLabAgentModel || (deckLabAgentModel = {}));
+function createDeviceAgentModelSettings(options) {
+    const { h, render } = window.preact;
+    const route = '/api/device-agent';
+    const runtimeLabels = {
+        ready: 'Hermes 容器已就绪', unconfigured: '填写模型地址和 API Key 后即可启用',
+        'docker-missing': '请在控制机安装 Docker，再重新准备环境。',
+        'docker-unavailable': '无法连接控制机的 Docker 引擎，启动后重新准备环境。',
+        'docker-permission-denied': '设备助手没有访问 Docker 引擎的权限，请联系控制机管理员。',
+        'docker-linux-required': '请将 Docker 切换到 Linux 容器模式，再重新准备环境。',
+        'image-unavailable': 'Hermes 镜像准备失败。请核对镜像来源，或导入同版离线镜像后重新准备环境。',
+        preparing: '正在准备 Hermes 容器，首次启用需要下载镜像…',
+    };
+    let runtime = {}, draft = '', status = '';
+    let action = null, generation = 0, preparing;
+    const message = (error) => error instanceof Error ? error.message : String(error);
+    function paint() {
+        render(h(deckLabAgentModel.Settings, { action, available: runtime.available === true,
+            configured: runtime.configured === true, preparing: runtime.runtime === 'preparing', status, url: draft,
+            editUrl: url => { draft = url; }, save, check: () => update('check'), retry: () => update('runtime') }), options.host());
+    }
+    function show(data, fill, notice) {
+        runtime = data;
+        clearTimeout(preparing);
+        if (fill)
+            draft = data.url || '';
+        status = notice || runtimeLabels[data.runtime || ''] || '';
+        paint();
+        options.onRuntime();
+        if (runtime.runtime === 'preparing')
+            preparing = window.setTimeout(() => load(false), 1500);
+    }
+    function clear() {
+        clearTimeout(preparing);
+        ++generation;
+        action = null;
+        runtime = {};
+        draft = status = '';
+        render(null, options.host());
+    }
+    function denied(error) {
+        const code = options.statusOf(error);
+        if (code !== 401 && code !== 403)
+            return false;
+        options.onRestricted();
+        return true;
+    }
+    async function load(fill) {
+        if (action)
+            return;
+        const request = ++generation;
+        try {
+            const data = await options.api(route);
+            if (request === generation)
+                show(data, fill);
+        }
+        catch (error) {
+            if (request !== generation || denied(error))
+                return;
+            options.onRestricted(options.statusOf(error) === 503 ? message(error) : '暂时无法读取设备助手状态，请重新检查。');
+        }
+    }
+    function save(url, key) {
+        draft = url;
+        const expected = runtime.model_url_guard && runtime.url ? { expected_url: runtime.url } : {};
+        return update('config', { url, key, ...expected });
+    }
+    async function update(next, payload = {}) {
+        if (action || !options.isAllowed() || next === 'check' && !runtime.available ||
+            next === 'runtime' && (!runtime.configured || runtime.available || runtime.runtime === 'preparing'))
+            return;
+        action = next;
+        const request = ++generation;
+        clearTimeout(preparing);
+        if (next === 'check')
+            status = '正在用样图检查已保存的模型…';
+        paint();
+        try {
+            if (next === 'check') {
+                const result = await options.api(route + '/check', payload);
+                if (request === generation)
+                    status = result.answer;
+            }
+            else {
+                const data = await options.api(route + '/' + next, payload);
+                if (request !== generation)
+                    return;
+                show(data, next === 'config');
+                if (next === 'config' && data.available)
+                    options.host().open = false;
+            }
+        }
+        catch (error) {
+            if (request !== generation || denied(error))
+                return;
+            status = message(error);
+            if (next === 'config' && options.statusOf(error) === 409) {
+                // Preserve the draft while refreshing the saved address for review.
+                try {
+                    const saved = await options.api(route);
+                    if (request === generation) {
+                        const notice = window.DeckLabI18n?.translate(status) ?? status;
+                        show(saved, false, [notice, saved.url].filter(Boolean).join(' · '));
+                    }
+                }
+                catch (readError) {
+                    if (request === generation)
+                        denied(readError);
+                }
+            }
+        }
+        finally {
+            if (request === generation) {
+                action = null;
+                paint();
+            }
+        }
+    }
+    return { get runtime() { return runtime; }, load, clear };
+}
 
 "use strict";
 var deckLabAgentTrace;
