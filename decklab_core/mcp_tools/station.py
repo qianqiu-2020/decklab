@@ -21,18 +21,20 @@ class StationAccess:
         # local update receipts, and other fields that remote clients do not need.
         fields = {
             'station_settings': 'settings_enabled',
-            'web_sharing': 'share_enabled',
             'agent_grant_management': 'agent_share_enabled',
             'usb_topology': 'usb_topology_enabled',
             'desktop_sidebar_preview': 'desktop_preview_enabled',
             'board_recovery': 'board_recovery_authorized',
         }
+        actions = {name: access[field] for name, field in fields.items() if field in access}
+        if 'open_access' in access or 'share_enabled' in access:
+            actions['web_sharing'] = bool(access.get('open_access') or access.get('share_enabled'))
         return {
             'version': access.get('version'),
             'web_component_version': access.get('web_component_version'),
             'grant_scope': access.get('grant_scope'),
             'grant_expires': access.get('grant_expires'),
-            'workbench_actions': {name: access[field] for name, field in fields.items() if field in access},
+            'workbench_actions': actions,
         }
 
     def station_settings(self, target, token=None):
