@@ -178,7 +178,7 @@ def register_station_tools(server, access, Context, read_only, write, call, owne
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_station_update_status(ctx: Context) -> dict[str, Any]:
-        """Owner only. Read the running Web and package versions, install or rollback progress, and the retained Web rollback version. Uses local state, including during a release-channel outage. Start updates from the station's local Web page."""
+        """Owner only. Read the running Web and package versions, install or rollback progress, and the retained Web rollback version. local_web_actions reports which package, Web, rollback, desktop and TitanX actions can be offered on the station's local Web page. null means unknown. This status uses local state; check_station_update can check the release channel separately. Installation and rollback require the station's local Web page."""
         return owner_call(ctx, access.update_status)
 
     @server.tool(annotations=read_only, structured_output=True)

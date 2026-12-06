@@ -727,9 +727,25 @@ async function until(check, description) {
     + ' && peerPage.contentDocument.querySelector("#d-in").disabled'
     + ' && !peerPage.contentDocument.querySelector("#d-status").textContent.includes("已接管 SSH 输入")'),
     'first page takes back SSH and the peer no longer sees its earlier takeover message');
+  await evaluate(`document.querySelector('#d-tabs [data-kind="serial"]').click();
+    document.querySelector('#b-tasks').click()`);
+  const openTaskSession = `Array.from(document.querySelectorAll('#d-tasks .task-card'))
+    .find(row => row.textContent.includes(${JSON.stringify(ssh.sid)}))
+    ?.querySelectorAll('button')`;
+  const openTaskButton = `Array.from(${openTaskSession} || []).find(button => button.textContent === '打开会话')`;
+  await until(() => evaluate(`!!(${openTaskButton})`), 'SSH connection receipt');
+  await evaluate(`(${openTaskButton}).click()`);
+  await until(() => evaluate('!!document.querySelector(`#d-tabs .on[data-kind="ssh"]`)'),
+    'original live session opened from its receipt');
   await evaluate(`document.querySelector('#d-tabs .on[data-kind="ssh"] + button.x').click()`);
   await until(() => evaluate('!!document.querySelector(`#d-tabs .on[data-kind="serial"]`)'
     + ' && !document.querySelector(`#d-tabs [data-kind="ssh"]`)'), 'closing SSH returns to serial');
+  await until(() => evaluate(`!!(${openTaskButton})`), 'closed session retains its original receipt');
+  await evaluate(`(${openTaskButton}).click()`);
+  await until(() => evaluate('document.querySelector("#d-status").textContent.includes("原终端当前不可用。")'),
+    'closed session receipt explains unavailability');
+  assert.equal(await evaluate('!!document.querySelector(`#d-tabs [data-kind="ssh"]`)'), false);
+  await evaluate('document.querySelector("#b-tasks").click()');
   console.log('ok - shared SSH tabs, live spectator output, read-only enforcement, and two-way control');
   await evaluate('peerPage.remove()');
   // Use the production copy task API through the actual file-transfer dialog.

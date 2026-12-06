@@ -316,14 +316,18 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     share_seconds = SHARE_SECONDS
     default_language = ''
     settings = None
-    allowed_static = frozenset(('/static/i18n.js', '/static/app.js', '/static/settings.js', '/static/titanx-setup.js', '/static/file-transfer.js', '/static/flash-evidence.js', '/static/flashing.js', '/static/image-store.js', '/static/image-workspaces.js', '/static/boot-compare.js', '/static/share.js', '/static/ui-common.js', '/static/terminal-policy.js', '/static/serial-progress.js', '/static/shell-highlight.js', '/static/terminal-navigation.js', '/static/terminal-view.js', '/static/archives.js', '/static/board-links.js', '/static/devices.js', '/static/tasks.js', '/static/diagnostics.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js', '/static/desktop-ui.js', '/static/desktop.js',
-                                '/static/device-agent.js', '/static/terminal-sessions.js', '/static/web-update.js', '/vendor/markdown-it/markdown-it.min.js',
-                                '/static/fleet-sharing.js', '/static/device-overview.js', '/static/device-card.js',
-                                '/vendor/preact/preact.umd.js',
-                                '/static/root-ssh-policy.sh', '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg', '/static/icons-LICENSE.txt', '/vendor/xterm.js',
-                                '/vendor/xterm.css', '/vendor/addon-fit.js', '/vendor/ace/ace.js',
-                                '/vendor/ace/mode-json.js', '/vendor/ace/mode-yaml.js',
-                                '/vendor/ace/theme-github.js', '/vendor/ace/theme-tomorrow_night.js'))
+    allowed_static = frozenset((
+        '/static/app.js', '/static/i18n.js', '/static/ui-common.js', '/static/settings.js', '/static/titanx-setup.js',
+        '/static/file-transfer.js', '/static/flashing.js', '/static/flash-evidence.js', '/static/image-store.js',
+        '/static/image-workspaces.js', '/static/share.js', '/static/terminal-policy.js', '/static/serial-progress.js',
+        '/static/shell-highlight.js', '/static/terminal-view.js', '/static/board-links.js', '/static/devices.js',
+        '/static/tasks.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js',
+        '/static/desktop.js', '/static/device-agent.js', '/static/web-update.js', '/static/root-ssh-policy.sh',
+        '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg', '/static/icons-LICENSE.txt',
+        '/vendor/markdown-it/markdown-it.min.js', '/vendor/preact/preact.umd.js', '/vendor/xterm.js',
+        '/vendor/xterm.css', '/vendor/addon-fit.js', '/vendor/ace/ace.js', '/vendor/ace/mode-json.js',
+        '/vendor/ace/mode-yaml.js', '/vendor/ace/theme-github.js', '/vendor/ace/theme-tomorrow_night.js',
+    ))
     try:
         _novnc_manifest = json.loads((Path(__file__).resolve().parents[1] / 'vendor/novnc/source.json').read_text())
         allowed_static |= frozenset('/vendor/novnc/' + name for name in _novnc_manifest['files']
@@ -624,7 +628,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _station_update_status(self):
         if not self._owner_authorized():
             return self._json(403, {'error': '需要主访问凭证才能读取更新状态'})
-        readiness = self._web_update_readiness(self._update_installer_available())
+        installer = self._update_installer_available()
+        readiness = self._web_update_readiness(installer)
         try:
             _, offer = self._web_rollback_offer(readiness)
         except ValueError:
@@ -636,7 +641,24 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                 'web_component_version': self.web_assets.version if self.web_assets else None,
                                 'web_update_status': readiness,
                                 'web_rollback_version': offer['version'] if offer else None,
+                                'local_web_actions': self._local_update_actions(installer, readiness, bool(offer)),
                                 **self._update_receipts(include_error=False)})
+
+    def _local_update_actions(self, installer, readiness, rollback_available):
+        from .updates import UpdateError, desktop_installed, platform_name, station_profile, titanx_installed
+
+        platform = platform_name()
+        package = bool(installer and platform and not getattr(self.server, 'web_update_only', False))
+        components = package and not self.collector_link
+        desktop = titanx = False
+        if components:
+            try:
+                desktop = station_profile() and not desktop_installed(platform)
+                titanx = self._titanx_component_pending() and not titanx_installed(platform)
+            except (OSError, UpdateError):
+                desktop = titanx = None
+        return {'install_package': package, 'update_web': readiness == 'ready', 'rollback_web': rollback_available,
+                'install_desktop': desktop, 'install_titanx': titanx}
 
     def _web_rollback(self, *, write=False):
         origin = self._local_update_origin()

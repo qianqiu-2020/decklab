@@ -11,9 +11,7 @@ import {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
 import {createArchives} from '../archives';
 import {createBootComparison} from '../boot-compare/controller';
 import {navigation, records as terminalRecords, workspace as terminalWorkspace} from '../terminal-navigation';
-import {createTaskDrawer} from '../tasks/drawer';
 import {adbRecoverable} from '../tasks/recovery';
-import {createCommandReceipt} from '../tasks/command-receipt';
 import {deviceDirectory as deviceDirectoryModule} from '../device-directory';
 import {renderDeviceInfo} from '../board-links/device-info';
 import {bindUsbTopology} from '../board-links/usb-topology';
@@ -24,6 +22,7 @@ import {mountTitanXSetup} from '../titanx-setup/controller';
 import {createUseCaseLibraryEntry} from './board-tests';
 import {createWorkbenchFlashEntry} from './flashing';
 import {stationAccess} from './station-access';
+import {mountWorkbenchTasks} from './task-navigation';
 import {mountWorkbenchToolbar} from './toolbar';
 
 
@@ -39,7 +38,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   type Sessions = ReturnType<typeof sessionModules.create>;
   type Archive = ReturnType<ReturnType<typeof sessionModules.createArchiveTabs>['make']>;
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
-  type TaskUI = ReturnType<typeof createTaskDrawer>;
+  type TaskUI = ReturnType<typeof mountWorkbenchTasks>;
   const window = browser;
   const UI = window.DeckLabUI;
   const {formatBytes:fmt, age:ago, copyText} = UI;
@@ -233,11 +232,12 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   const selectedBoard = () => deviceDirectory.find(deviceDirectory.selected) || null;
   const sharing = mountSharing($('agent-share-dialog') as HTMLDialogElement, selectedBoard);
-  const deviceAgent = browser.document.getElementById('device-agent') ? mountDeviceAgent(browser, selectedBoard,
-    async (sid, connectionId) => {
-      if (await sessionList.openObserved(sid, connectionId)) desktop.showTerminal();
-      else if (terminalView.current?.connectionId === connectionId) showTaskStatus(terminalView.current, '原终端当前不可用。');
-    }) : undefined;
+  async function observeSession(sid: string, connectionId: string) {
+    if (await sessionList.openObserved(sid, connectionId)) desktop.showTerminal();
+    else if (terminalView.current?.connectionId === connectionId) showTaskStatus(terminalView.current, '原终端当前不可用。');
+  }
+  const deviceAgent = browser.document.getElementById('device-agent')
+    ? mountDeviceAgent(browser, selectedBoard, observeSession) : undefined;
   const archives = createArchives({
     byId: $, formatBytes: fmt, fetch: fetch, isCurrent: isCurrent,
     shareOrigin: sharing.origin,
@@ -280,52 +280,27 @@ import {mountWorkbenchToolbar} from './toolbar';
     controllerName:terminalControllerName, canRecover: function () { return boardRecoveryAuthorized; }
   });
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
-  const taskUI: TaskUI = createTaskDrawer({
-    byId: $, fetch: fetch, age: ago,
-    getView: function () { return terminalView.current; },
-    visible: function () { return records.visible('tasks'); },
-    openSession: function (task) {
-      const result = task.result;
-      if (!result?.sid) return;
-      if (!sessionList.find(result.sid)) {
-        sessionList.sessions().push({ sid: result.sid, kind: task.kind === 'adb-connect' ? 'adb' : 'ssh', ip: result.ip, actor: task.actor });
-      }
-      switchSession(result.sid);
+  const taskUI: TaskUI = mountWorkbenchTasks({
+    byId:$, fetch, age:ago, current:() => terminalView.current,
+    visible:() => records.visible('tasks'), notice:UI.showTerminalStatus,
+    boardLabel:ctx => deviceDirectory.find(ctx.key)?.label || ctx.key,
+    selectedFlashBoard:() => {
+      const board = selectedBoard();
+      return board ? {board, current:selectedBoardStillCurrent(board)} : null;
     },
-    retryADB: function (task) { adbConnection.recover(terminalView.current, task); },
-    retrySSH: function (task) {
-      ssh.open(terminalView.current, task.result?.ssh_user);
-    },
-    openBoardTest: function (task) { void boardTests.open(task); },
-    openCommandReceipt: function (task) { if (commandReceipt) commandReceipt.open(task); },
-    openTransfer: fileTransfer.review,
-    openDetails: function (ctx, id) { diagnostics.task(ctx, id); },
-    openFlash: function (task) {
-      const target = task.flash_targets && task.flash_targets[0];
-      if (target) {
-        flashing.open(() => true, { target_id: target.target_id, target_generation: target.generation || target.target_generation,
-          label: '刷机任务 · ' + task.id }, task);
-        return;
-      }
-      const selected = deviceDirectory.find(deviceDirectory.selected);
-      if (selected) flashing.open(selectedBoardStillCurrent(selected), selected, task);
-    }
-  });
-  const commandReceipt = createCommandReceipt({
-    byId: $, fetch: fetch,
-    getView: function () { return terminalView.current; },
-    boardLabel: function (ctx) { return deviceDirectory.find(ctx.key)?.label || ctx.key; },
-    notice: UI.showTerminalStatus,
-    refresh: function () { taskUI.refresh(); },
-    openLogs: function () { records.open('logs'); },
-    canRecover: function () { return boardRecoveryAuthorized; }
+    openFlash:(...args) => flashing.open(...args), observeSession,
+    retryADB:task => adbConnection.recover(terminalView.current, task),
+    retrySSH:user => { void ssh.open(terminalView.current, user); },
+    openBoardTest:task => { void boardTests.open(task); }, openTransfer:fileTransfer.review,
+    openDetails:(ctx, id) => diagnostics.task(ctx, id), openLogs:() => { records.open('logs'); },
+    canRecover:() => boardRecoveryAuthorized,
   });
   const titanxDialog = browser.document.getElementById('titanx-setup') as HTMLDialogElement | null;
   const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser) : undefined;
   const boardTests = createUseCaseLibraryEntry(window, {
     openTitanX: titanx?.open,
     replayAgent: deviceAgent,
-    openCommandReceipt: function (task) { commandReceipt.open(task); },
+    openCommandReceipt: taskUI.openCommandReceipt,
     byId:$, fetch:fetch, copyText:copyText, getView:function () {
       const ctx = terminalView.current;
       return ctx?.serial ? {key:ctx.key, serial:ctx.serial, connectionId:ctx.connectionId,

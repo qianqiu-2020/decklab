@@ -3149,7 +3149,12 @@ class InstalledGatewayTests(unittest.TestCase):
 
     def test_update_status_matches_owner_http_and_does_not_check_the_release_channel(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _), \
-                mock.patch('decklab_core.updates.check_update', side_effect=AssertionError('network access')):
+                mock.patch('decklab_core.updates.check_update', side_effect=AssertionError('network access')), \
+                mock.patch('decklab_core.updates.platform_name', return_value='windows'), \
+                mock.patch('decklab_core.updates.station_profile', return_value=True), \
+                mock.patch('decklab_core.updates.desktop_installed', return_value=False), \
+                mock.patch('decklab_core.updates.titanx_installed', return_value=True), \
+                mock.patch('decklab_core.updates.packaged_update_base', return_value='https://releases.example.test'):
             handler = fixture.control.RequestHandlerClass
             handler.web_assets_enabled = True
             handler.web_runtime_supported = True
@@ -3172,6 +3177,10 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(status, 200, web)
             self.assertEqual(web['update_install_status'], receipt.return_value)
             self.assertEqual(web['web_rollback_version'], '1.19.135')
+            self.assertEqual(web['local_web_actions'], {
+                'install_package': True, 'update_web': True, 'rollback_web': True,
+                'install_desktop': True, 'install_titanx': False,
+            })
             self.assertNotIn('b' * 64, json.dumps(web))
             reply = rpc(fixture.owner_token, 'tools/call', arguments)
             self.assertEqual(reply['result']['structuredContent'], web)
@@ -3179,6 +3188,13 @@ class InstalledGatewayTests(unittest.TestCase):
             status = rpc(fixture.owner_token, 'tools/call', arguments)['result']['structuredContent']
             self.assertEqual(status['web_update_status'], 'single-process')
             self.assertIsNone(status['web_rollback_version'])
+            self.assertFalse(status['local_web_actions']['update_web'])
+            self.assertFalse(status['local_web_actions']['rollback_web'])
+            fixture.control.web_update_only = True
+            status = rpc(fixture.owner_token, 'tools/call', arguments)['result']['structuredContent']
+            self.assertFalse(status['local_web_actions']['install_package'])
+            self.assertFalse(status['local_web_actions']['install_desktop'])
+            self.assertFalse(status['local_web_actions']['install_titanx'])
             self.assertEqual(fixture.control.web_rollback_offer.call_count, 2)
             fixture.control.open_update_installer.assert_not_called()
             fixture.control.open_web_rollback.assert_not_called()

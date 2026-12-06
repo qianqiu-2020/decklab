@@ -454,7 +454,8 @@ test('assistant timeline retains each turn and its trace while streaming and loa
     events:[{step:1, tool:'capture_desktop', phase:'tool-start'},
       {step:1, tool:'capture_desktop', phase:'tool-end', ok:true, replay_frame:frame.id, frame}]});
   const archive = (before = false) => h.take('/api/device-agent/chats', request =>
-    request.url.includes('chat_id=fixture-chat') && request.url.includes('before=') === before);
+    request.url.includes('chat_id=fixture-chat') && !request.url.includes('turn_id=')
+    && request.url.includes('before=') === before);
   h.agent.openArchive(chat.id);
   archive().resolve({chat, previous:'older-cursor', turns:[at('A **partial** reply')]});
   await drain();
@@ -469,6 +470,9 @@ test('assistant timeline retains each turn and its trace while streaming and loa
   const [poll] = h.timer(850);
   h.fire(poll);
   const final = '## Result\n\n<em>raw</em> ![unsafe](https://example.test/track.png) [bad](javascript:probe) [good](https://example.test/)';
+  h.take('/api/device-agent/chats', request => request.url.includes('turn_id=fixture-turn'))
+    .resolve({chat_id:chat.id, turn:at(final, 'completed')});
+  await drain();
   archive().resolve({chat, previous:'older-cursor', turns:[at(final, 'completed')]});
   await drain();
   assert.equal(descendants(log, 'device-agent-turn')[0], turn);

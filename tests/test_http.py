@@ -270,7 +270,7 @@ class HandlerTests(unittest.TestCase):
 
     def test_page_responses_forbid_heuristic_caching(self):
         # end_headers 里的判断按 self.path 走,两个入口都必须带上 no-cache。
-        for path in ('/', '', '/index.html', '/static/terminal-navigation.js', '/static/terminal-sessions.js',
+        for path in ('/', '', '/index.html', '/static/app.js', '/static/flashing.js',
                      '/static/shell-highlight.js', '/static/web-update.js', '/static/icons.svg', '/static/decklab.svg',
                      '/static/decklab.png'):
             handler = self.control_handler(path)

@@ -178,6 +178,8 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 后台任务源码位于 `frontend/src/browser-modules/tasks/`。工作台挂载 `drawer.ts` 的 Preact 任务列表，`client.ts` 提交原请求并跟踪回执，`presentation.ts` 解释阶段和通路，`recovery.ts` 核对恢复依据。诊断、板控、文件传输、刷机和用例直接导入所需函数，刷机和用例工作区在打开时加载。命令回执的「查看本次串口」和 MCP `read_command_serial` 都按原回执的连接编号和起始字节位置调用 `/api/session`。原缓冲已经覆盖的输出可通过任务串口归档查询。 [MCP 工具](mcp.md#工具与终端行为)
 
+工作台的 `workbench/task-navigation.ts` 根据原任务回执打开终端、刷机工作区或命令记录。任务列表和设备助手都通过会话目录核对原终端仍在线，再打开共享标签页。板卡已换到新连接时，旧任务仍可从操作记录中查看。
+
 工位设置由 `frontend/src/browser-modules/settings/` 提供。字段目录定义工位页面，草稿模块负责合并导入值、保留已保存的密码和生成配置改动，HTTP 客户端负责读取、预览和提交。远程 MCP 的工位设置与设备偏好工具使用相同的接口和版本检查。MCP 导出的脱敏配置可附带设备标签与端口探测偏好，用户可在网页导入、预览并确认保存。浏览器语言和排序由网页处理。 [工位设置工具](mcp.md#主访问工具)
 
 工位接线由 `frontend/src/browser-modules/control-slots/` 提供。Preact 显示串口与 Home Assistant 槽位，控制器保留当前接线草稿、扫描编号和配置版本。网页与工位 MCP 都可发现新控制器、核对槽位并保存接线。Home Assistant 令牌随经确认的接线提交，只保存在工位。 [工位接线](hardware-control.md)
@@ -186,9 +188,9 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 调度中心网页位于 `frontend/src/browser-modules/fleet-dashboard/`。Preact 视图接收项目和分配状态，控制器把操作提交给中心，旁观模块独立管理原终端会话和已确认的读取位置。中心网页的 HTTP API 与 Streamable HTTP MCP 使用同一套项目权限和操作记录。从 MCP 打开的终端可在网页按原操作回执旁观、关闭，并释放同一笔分配。 [中心调度](fleet.md)
 
-工位的资源共享设置由 `frontend/src/browser-modules/settings/fleet-sharing/` 提供，作为系统配置的 Preact 子组件加载。此页可见时读取工位的共享版本和中心确认状态。网页和工位 MCP 使用同一份配置版本，若其他客户端更新时网页有未保存的草稿，页面会保留草稿，待用户确认刷新后再开放保存。安装包保留旧版更新器要求的 `fleet-sharing.js` 兼容文件。 [工位注册和共享](fleet.md#注册和使用)
+工位的资源共享设置由 `frontend/src/browser-modules/settings/fleet-sharing/` 提供，作为系统配置的 Preact 子组件加载。此页可见时读取工位的共享版本和中心确认状态。网页和工位 MCP 使用同一份配置版本，若其他客户端更新时网页有未保存的草稿，页面会保留草稿，待用户确认刷新后再开放保存。[工位注册和共享](fleet.md#注册和使用)
 
-启动日志对比的入口、控制器和 Preact 视图位于 `frontend/src/browser-modules/boot-compare/`，用 TypeScript 导入声明依赖。控制器读取归档和比较结果，切换对象或关闭时取消旧请求。视图接收选择状态和操作回调。开发和发布构建都将模块合并到现有的 `boot-compare.js`。网页和远程 MCP 使用同一个比较接口。
+启动日志对比的入口、控制器和 Preact 视图位于 `frontend/src/browser-modules/boot-compare/`，用 TypeScript 导入声明依赖。控制器读取归档和比较结果，切换对象或关闭时取消旧请求。视图接收选择状态和操作回调。工作台直接导入比较控制器。网页和远程 MCP 使用同一个比较接口。
 
 刷机工作区按职责拆分。任务记录负责协议事件、历史和执行回执，存储视图负责已读介质、目标盘和分区选择，写入预览负责展示计划中的写入和擦除范围。存储视图、镜像目录和写入预览共用分区图及载荷信息组件。三个刷机入口继续加载同一个工作区资源。
 
