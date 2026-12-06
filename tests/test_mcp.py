@@ -507,11 +507,14 @@ class MCPTransportTests(APICase):
                                 schemas = {tool.name: tool.input_schema['properties'] for tool in tools.tools}
                                 self.assertIn('discover', schemas['list_desktop_sessions'])
                                 for name in ('execute_command', 'execute_adb_command', 'desktop_input',
-                                             'start_flash', 'confirm_flash_selection', 'set_boot_priority'):
+                                             'start_flash', 'confirm_flash_selection'):
                                     self.assertIn('execution_lease', schemas[name])
                                 for preview in ('preview_flash', 'preview_flash_selection'):
                                     self.assertIn('none', schemas[preview]['verify']['enum'])
                                     self.assertEqual(schemas[preview]['reset_after']['default'], False)
+                            if owner:
+                                boot_tool = next(tool for tool in tools.tools if tool.name == 'set_boot_priority')
+                                self.assertIn('execution_lease', boot_tool.input_schema['properties'])
                             self.assertEqual(decklab_mcp.OWNER_TOOLS & names,
                                              decklab_mcp.OWNER_TOOLS if owner else set())
                             usb = await client.call_tool('get_usb_diagnostics', {'view': 'topology'})

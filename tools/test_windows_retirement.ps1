@@ -23,7 +23,8 @@ function Run-Phase([string]$Phase, [bool]$Succeeds = $true) {
         '-File', ('"' + $script + '"'), '-Phase', $Phase, '-InstallDir', ('"' + $app + '"'),
         '-Scope', ('"' + $scope + '"'), '-ExpectedManifestSHA256', $incomingHash,
         '-IncomingManifest', ('"' + $incoming + '"'), '-FailureNote', ('"' + $note + '"'))
-    $process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arguments -Wait -PassThru
+    $hostExecutable = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $process = Start-Process -FilePath $hostExecutable -ArgumentList $arguments -Wait -PassThru
     if (($process.ExitCode -eq 0) -ne $Succeeds) {
         throw ('Unexpected ' + $Phase + ' result: ' + (Get-Content -LiteralPath $note -Raw -ErrorAction SilentlyContinue))
     }

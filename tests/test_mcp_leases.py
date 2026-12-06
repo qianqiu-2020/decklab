@@ -122,6 +122,8 @@ class FakeClient:
     def request(self, route, payload=None, query=None, timeout=None):
         if route == '/api/input-owner':
             return self.input_owner()
+        if route == '/api/access':
+            return {'grant_scope': 'all'}
         self.factory.calls.append({'action': 'request', 'route': route, 'token': self.token,
             'serial': self.serial, 'proof': copy.deepcopy(self.execution_lease),
             'payload': copy.deepcopy(payload), 'query': copy.deepcopy(query)})
