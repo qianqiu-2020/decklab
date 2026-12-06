@@ -151,8 +151,7 @@ class StaticCompressionTests(unittest.TestCase):
         self.handler.static_root = Path(__file__).resolve().parents[1]
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
-        initial_scripts = {'static/app.js', 'static/i18n.js',
-                           'static/tasks.js', 'static/ui-common.js',
+        initial_scripts = {'static/app.js', 'static/i18n.js', 'static/ui-common.js',
                            'vendor/preact/preact.umd.js'}
         lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')
@@ -176,17 +175,24 @@ class StaticCompressionTests(unittest.TestCase):
                 self.assertIn('javascript', headers['Content-Type'])
                 self.assertEqual(body, (self.handler.static_root / relative).read_bytes())
 
-    def test_station_bundles_share_one_task_implementation(self):
+    def test_station_entries_bundle_task_modules_without_the_legacy_global(self):
         self.handler.static_root = Path(__file__).resolve().parents[1]
         _, _, page = self.read('/')
-        entry = b'<script src="/static/tasks.js"'
-        self.assertEqual(page.count(entry), 1)
-        self.assertLess(page.index(entry), page.index(b'<script src="/static/app.js"'))
-        for name in ('client', 'presentation', 'recovery'):
-            marker = f'// src/browser-modules/tasks/{name}.ts'.encode()
-            containing = [path for path in FRONTEND_COMPONENT_FILES if path.endswith('.js')
-                          and marker in (self.handler.static_root / path).read_bytes()]
-            self.assertEqual(containing, ['static/tasks.js'])
+        self.assertNotIn(b'<script src="/static/tasks.js"', page)
+        for entry, modules in {
+            'app.js': ('client', 'presentation', 'recovery'),
+            'flashing.js': ('client', 'presentation', 'recovery'),
+            'board-tests.js': ('client', 'recovery'),
+        }.items():
+            with self.subTest(entry=entry):
+                _, _, bundle = self.read('/static/' + entry)
+                self.assertNotIn(b'DeckLabTasks', bundle)
+                for name in modules:
+                    marker = f'// src/browser-modules/tasks/{name}.ts'.encode()
+                    self.assertEqual(bundle.count(marker), 1, name)
+        status, _, legacy = self.read('/static/tasks.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'DeckLabTasks', legacy)
 
     def test_large_asset_streams_identity_and_revalidates_same_timestamp(self):
         path = self.root / 'static/app.js'
