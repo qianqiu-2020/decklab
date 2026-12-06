@@ -24,6 +24,7 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
     await rpc('Input.dispatchKeyEvent',{...params,type:'keyUp'});
   }
   async function checkToolsPosition(label) {
+    await wait(id('terminal-tools-trigger') + '.getAttribute("aria-expanded") === "true"');
     const bounds = await evaluate(`(() => {
       const trigger = ${id('terminal-tools-trigger')};
       const menu = ${id('terminal-view-menu')};
@@ -86,7 +87,8 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   await key('Escape');
   await wait('!' + id('device-menu') + '.matches(":popover-open")');
   assert.equal(await evaluate('document.activeElement.id'), 'b-device-menu');
-  assert.equal(await attr('b-device-menu','aria-expanded'),'false');
+  // Chromium dispatches the toggle event separately from closing the native popover.
+  await wait(id('b-device-menu') + '.getAttribute("aria-expanded") === "false"');
   assert.equal(await evaluate(id('b-board-control') + '.closest(".board-operations") !== null'), true);
   assert.equal(await evaluate('document.querySelectorAll("[role=search] #terminal-search").length'),1);
   // The workbench shortcut bubbles from its controls. xterm owns terminal control keys.

@@ -716,11 +716,61 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIn('saved output', tool('read_boot', boot_id=match['id'])['structuredContent']['data'])
             page = tool('read_archive_log', file=file, offset=match['file_off'])['structuredContent']
             self.assertIn('saved output', json.dumps(page))
+            status, preview = api_request(fixture.url, '/api/boot-log', fixture.owner_token, query={
+                'key': device.key, 'archive_connection': old_capture, 'id': match['id'],
+                'view': 'preview', 'file': file, 'off': match['file_off'], 'complete': 'auto'})
+            self.assertEqual(status, 200, preview)
+            result = tool('read_log_preview', boot_id=match['id'], complete_small=True,
+                          cursor={'file': file, 'off': match['file_off']})['structuredContent']
+            self.assertEqual(result, preview)
+            self.assertTrue(result['complete'])
             self.assertEqual(tool('list_archived_commands')['structuredContent']['commands'], [])
             for name, args in [('list_logs', {}), ('search_boots', {'query': 'saved'}),
                                ('read_boot', {'boot_id': match['id']}), ('read_archive_log', {'file': file}),
+                               ('read_log_preview', {'boot_id': match['id']}),
                                ('list_archived_commands', {})]:
                 self.assertTrue(tool(name, fixture.token, **args)['isError'])
+            fixture.send.assert_not_called()
+
+    def test_log_preview_reuses_web_cursors_and_follows_appended_output(self):
+        from test_archive_connections import NAME, write_capture
+
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            root = Path(device.stable_dir())
+            write_capture(root.parent, device.connection_id, '串口输出 000')
+            log = root / NAME
+            with log.open('a', encoding='utf-8') as output:
+                for index in range(1, 300):
+                    output.write(f'2026-11-16 10:00:02  串口输出 {index:03d}\n')
+
+            def call(**arguments):
+                return rpc(fixture.token, 'tools/call', {'name': 'read_log_preview', 'arguments': {
+                    'device': device.key, 'file': NAME, **arguments}})['result']
+
+            def preview(cursor=None):
+                status, web = api_request(fixture.url, '/api/log', fixture.token, query={
+                    'key': device.key, 'file': NAME, 'view': 'preview', **(cursor or {})})
+                self.assertEqual(status, 200, web)
+                self.assertEqual(call(cursor=cursor)['structuredContent'], web)
+                return web
+
+            first = preview()
+            second = preview(first['next'])
+            self.assertEqual(second['range']['start'], first['range']['end'])
+            self.assertEqual(preview(second['previous']), first)
+            target = second['lines'][8]
+            self.assertEqual(preview({'seek': target['off'] + 25})['lines'][0], target)
+            tail = preview({'tail': 1})
+            self.assertIn('串口输出 299', tail['lines'][-1]['text'])
+            with log.open('a', encoding='utf-8') as output:
+                output.write('2026-11-16 10:00:03  新输出\n')
+            appended, = preview({'after': tail['range']['end']})['lines']
+            self.assertEqual(appended['off'], tail['range']['end'])
+            self.assertIn('新输出', appended['text'])
+            self.assertTrue(call(cursor={'tail': 1, 'seek': 0})['isError'])
+            self.assertTrue(call(cursor={'file': 'another.log', 'off': 0})['isError'])
+            self.assertTrue(call(boot_id='also-requested')['isError'])
             fixture.send.assert_not_called()
 
     def test_serial_diagnostics_match_web_with_board_and_task_scope(self):

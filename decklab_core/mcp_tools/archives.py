@@ -60,6 +60,46 @@ class ArchiveAccess:
         scope = {'archive_connection': archive_connection} if archive_connection else {}
         return self.client(token, device).get('/api/log', file=file, view='lines', off=offset, **scope)
 
+    def read_log_preview(self, device, file='', boot_id='', cursor=None, token=None, *,
+                         archive_connection='', complete_small=False):
+        if bool(file) == bool(boot_id):
+            raise ClientError('Choose one archive file or boot ID from list_logs')
+        parameters = {'view': 'preview'}
+        if boot_id:
+            route = '/api/boot-log'
+            parameters['id'] = boot_id
+        else:
+            route = '/api/log'
+            parameters['file'] = file
+        if cursor is None:
+            cursor = {}
+        if not isinstance(cursor, dict):
+            raise ClientError('Use the archive cursor object from the previous response')
+        fields = set(cursor)
+        if fields in ({'seek'}, {'after'}):
+            name, = fields
+            bounded(cursor[name], 0, 2 ** 53 - 1, name)
+            parameters[name] = cursor[name]
+        elif fields == {'tail'} and type(cursor['tail']) in (int, str) and cursor['tail'] in (1, '1'):
+            parameters['tail'] = '1'
+        elif fields in ({'file', 'off'}, {'file', 'off', 'before'}):
+            name = cursor['file']
+            if not isinstance(name, str) or not name or (file and file != name):
+                raise ClientError('The cursor must refer to a file in this archive')
+            bounded(cursor['off'], 0, 2 ** 53 - 1, 'off')
+            parameters.update(file=name, off=cursor['off'])
+            if 'before' in fields:
+                if type(cursor['before']) not in (int, str) or cursor['before'] not in (1, '1'):
+                    raise ClientError('Use before=1 from the previous cursor')
+                parameters['before'] = '1'
+        elif fields:
+            raise ClientError('Use a previous/next cursor, one seek or after byte position, or tail=1')
+        if complete_small:
+            parameters['complete'] = 'auto'
+        if archive_connection:
+            parameters['archive_connection'] = archive_connection
+        return self.client(token, device).get(route, **parameters)
+
     def task_serial_log(self, device, task_id, token=None):
         if not task_id:
             raise ClientError('Use the original task ID from get_task or list_tasks')
@@ -93,7 +133,8 @@ class ArchiveAccess:
             raise ClientError('Log position must be the start of an existing line')
         if boot_id:
             boot = client.get('/api/boot-log', id=boot_id, view='preview', **read)
-            if not boot.get('lines'):
+            if not any(line.get('file', boot.get('file')) == file and line.get('off') == offset
+                       for line in boot.get('lines', [])):
                 raise ClientError('Log position is outside the requested boot')
             location['boot'] = boot_id
         target = quote(client.serial or client.key, safe='')
@@ -151,6 +192,14 @@ def register_archive_tools(server, access, Context, read_only, write, call, owne
                     archive_connection=archive_connection)
 
     @server.tool(annotations=read_only, structured_output=True)
+    def read_log_preview(device: str, ctx: Context, file: str = '', boot_id: str = '',
+                         cursor: dict[str, Any] | None = None, archive_connection: str = '',
+                         complete_small: bool = False) -> dict[str, Any]:
+        """Read the same paged archive preview as Web. Choose one file or boot_id from list_logs and keep the original archive_connection. Pass previous or next back unchanged as cursor. Use cursor {file, off} for an exact search hit, {seek} for a byte position in the whole preview, {tail: 1} for the latest page, or {after: range.end} to follow its appended output. Lines include original file offsets for share links. complete_small allows the Web's bounded complete view for small logs."""
+        return call(ctx, access.read_log_preview, device=device, file=file, boot_id=boot_id, cursor=cursor,
+                    archive_connection=archive_connection, complete_small=complete_small)
+
+    @server.tool(annotations=read_only, structured_output=True)
     def read_task_serial_log(device: str, task_id: str, ctx: Context) -> dict[str, Any]:
         """Read the same archived serial excerpt as Web Task Details, using its original task ID and an identified board involved in that task. Returns collector timestamps, text and whether the window was limited. This is the board's serial log during the task, separate from command stdout. Agent grants can read only their own tasks."""
         return call(ctx, access.task_serial_log, device=device, task_id=task_id)
@@ -163,7 +212,7 @@ def register_archive_tools(server, access, Context, read_only, write, call, owne
     @server.tool(annotations=read_only, structured_output=True)
     def create_log_line_link(device: str, file: str, offset: int, ctx: Context, boot_id: str = '',
                              archive_connection: str = '') -> dict[str, Any]:
-        """Validate an archived line and return its path relative to the Web station origin. The recipient needs existing Web access. Use a literal byte offset from read_archive_log or search_boots."""
+        """Validate an archived line and return its path relative to the Web station origin. The recipient needs existing Web access. Use a literal byte offset from read_log_preview, read_archive_log, or search_boots."""
         return call(ctx, access.archive_line_link, device=device, file=file, offset=offset, boot_id=boot_id,
                     archive_connection=archive_connection)
 

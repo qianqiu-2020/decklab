@@ -1,3 +1,6 @@
+import type {navigation as terminalNavigationModule, records as terminalRecordsModule,
+  workspace as terminalWorkspaceModule} from '../terminal-navigation';
+import type {archives as archiveModule} from '../archives';
 import type {taskModule} from '../tasks';
 import type {boardTestsUI} from '../board-tests';
 import type {deviceDirectory as deviceDirectoryModule} from '../device-directory';
@@ -26,7 +29,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     usb_topology_enabled?: boolean;
   };
   interface WorkbenchModules {
-    DeckLabArchives: typeof deckLabArchives;
+    DeckLabArchives: typeof archiveModule;
     DeckLabBoardActions: typeof deckLabBoardActions;
     DeckLabBoardControl?: typeof deckLabBoardControl;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
@@ -42,11 +45,11 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: typeof deckLabSharing;
     DeckLabTasks: typeof taskModule;
-    DeckLabTerminalNavigation: typeof deckLabTerminalNavigation;
-    DeckLabTerminalRecords: typeof deckLabTerminalRecords;
+    DeckLabTerminalNavigation: typeof terminalNavigationModule;
+    DeckLabTerminalRecords: typeof terminalRecordsModule;
     DeckLabTerminalSessions: typeof sessionModules;
     DeckLabTerminalView: typeof terminalViewModule;
-    DeckLabTerminalWorkspace: typeof deckLabTerminalWorkspace;
+    DeckLabTerminalWorkspace: typeof terminalWorkspaceModule;
     DeckLabWebUpdate: typeof deckLabWebUpdate;
     DeckLabControlSlots?: object;
     DeckLabDeviceAgent?: {selectionChanged(): void};

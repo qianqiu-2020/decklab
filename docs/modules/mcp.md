@@ -254,6 +254,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `compare_boots` | 返回网页「启动对比」同一份变化与线索。两块板都须在当前授权范围内 |
 | `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「复制此行链接」的定位路径。收件人使用自己的网页访问权限打开 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
+| `read_log_preview` | 使用与网页相同的归档预览，支持前后翻页、按字节跳转和跟随新增输出 |
 | `read_task_serial_log` | 读取网页任务详情中同一个任务时段的串口归档。传原任务编号和实际参与的板卡。Agent 令牌只可读取由该令牌发起的任务 |
 | `read_command_serial` | 对应命令回执中的「查看本次串口」。根据原命令任务定位串口连接，从命令开始时保存的字节位置分页读取。需要具备原任务的访问权限 |
 | `get_serial_capture_events` | 查看设备诊断中的采集开始、停止及归档异常。可核对当前连接编号，单连接授权只返回该连接的事件 |
@@ -290,6 +291,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 `search_boots` 的 `since` 和 `until` 使用采集器本地时间，格式为 `YYYY-MM-DDTHH:MM[:SS]`。两者留空时正常搜索全部时间，传入 `recent=true` 则搜索最近 24 小时。
 先读取第一页。从返回的 `anchor` 取 `file` 和 `file_off`，分别作为 `anchor_file` 和 `anchor_off` 传回。翻页沿用这个位置、原关键词和时间范围，并使用 `next_offset`。如果首请求选了 `recent=true`，后续请求使用回执 `bounds` 里的固定范围。需要精确总数时沿用同一位置和范围，传入 `count=true`。
 将命中的 `file` 和 `file_off` 传给 `read_archive_log` 的 `file` 和 `offset`，即可读原行。归档命令返回 `file` 和 `off`，用相同方式定位。
+用 `read_log_preview` 时选择一个 `file` 或 `boot_id`。翻页时把返回的 `previous` 或 `next` 原样传入 `cursor`。用 `{"file":"文件名","off":字节偏移}` 跳到搜索结果所在页，或用 `{"seek":字节偏移}` 按整个预览的范围跳转。用 `{"tail":1}` 打开末页，再用 `{"after":上一页的 range.end}` 读取后续输出。一段启动日志跨多个文件时，翻页游标会给出下一个文件。
 待识别串口的旧连接由主访问身份从 `list_logs` 的 `connections` 选择。搜索、读文件、读启动日志和生成分享链接均传入同一个 `archive_connection`。只授权当前串口连接的令牌仍只读这次采集。
 命令历史把同一归档中的连续重复合为一项，`repeat_count` 为次数，偏移指向该组最近一次。常用命令仍统计各次使用。
 
