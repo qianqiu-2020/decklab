@@ -2,7 +2,9 @@ import type {BoardCaption} from './library-view';
 import {InputEditor, InputSummary, inputDraft, inputPolicy, type InputDraft} from './visual-input';
 import * as visualLogin from './visual-login';
 import * as visualRuns from './visual-runs';
-import {taskError} from '../tasks/client';
+import {taskServices} from '../tasks/browser';
+
+const {taskError} = taskServices;
 
 type ControlEvent<T extends HTMLElement> = import('preact').TargetedEvent<T>;
 type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;

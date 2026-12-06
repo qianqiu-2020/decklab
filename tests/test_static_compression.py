@@ -176,6 +176,19 @@ class StaticCompressionTests(unittest.TestCase):
                 self.assertIn('javascript', headers['Content-Type'])
                 self.assertEqual(body, (self.handler.static_root / relative).read_bytes())
 
+    def test_station_bundles_share_one_task_implementation(self):
+        self.handler.static_root = Path(__file__).resolve().parents[1]
+        _, _, page = self.read('/')
+        entry = b'<script src="/static/tasks.js"'
+        self.assertEqual(page.count(entry), 1)
+        for name in ('app', 'board-control', 'desktop', 'file-transfer', 'image-store', 'image-workspaces'):
+            self.assertLess(page.index(entry), page.index(f'<script src="/static/{name}.js"'.encode()))
+        for name in ('client', 'presentation', 'recovery'):
+            marker = f'// src/browser-modules/tasks/{name}.ts'.encode()
+            containing = [path for path in FRONTEND_COMPONENT_FILES if path.endswith('.js')
+                          and marker in (self.handler.static_root / path).read_bytes()]
+            self.assertEqual(containing, ['static/tasks.js'])
+
     def test_large_asset_streams_identity_and_revalidates_same_timestamp(self):
         path = self.root / 'static/app.js'
         original = b'a' * (static_assets.MAX_ASSET_BYTES + 1)

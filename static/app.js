@@ -515,204 +515,11 @@
     return { sections };
   }
 
-  // src/browser-modules/tasks/client.ts
-  function lookup(labels, name) {
-    return name && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : "";
-  }
-  function errorMessage(message) {
-    if (message === "artifact quota exceeded") {
-      return "控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。";
-    }
-    return message;
-  }
-  function createRequest(fetch2) {
-    return async function request(url, payload, options) {
-      const response = await fetch2(url, { ...options, ...payload ? {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      } : { cache: "no-store" } });
-      const data = await response.json();
-      if (data.error || data.ok === false || response.ok === false) {
-        const error = new Error(errorMessage(data.error) || "任务请求失败");
-        error.status = response.status;
-        error.result = data;
-        throw error;
-      }
-      return data;
-    };
-  }
-
-  // src/browser-modules/tasks/recovery.ts
-  async function confirm(request, original, reason) {
-    if (!Number.isFinite(original.updated)) throw new Error("原任务版本不可用，请刷新任务详情");
-    const { task } = await request("/api/task-recovery", {
-      id: original.id,
-      expected_updated: original.updated,
-      process_stopped_confirmed: true,
-      reason
-    });
-    const confirmation = task?.result?.recovery_confirmation;
-    if (task?.id !== original.id || task.kind !== original.kind || task.state !== original.state || task.outcome !== original.outcome || task.result?.cleanup_confirmed !== false || confirmation?.confirmed_stopped !== true || confirmation.previous_updated !== original.updated || confirmation.reason !== reason) throw new Error("任务响应与请求不匹配");
-    return task;
-  }
-
-  // src/browser-modules/tasks/presentation.ts
-  var stages = {
-    "checking-probe-settings": "检查探测设置",
-    "acquiring-console": "获取串口输入权限",
-    "sending-slot-reset": "通过串口控制器发送复位",
-    "waiting-slot-boot": "复位已确认，等待原串口启动",
-    "checking-shell": "确认 shell 提示符或自动登录",
-    "sending-probe": "发送探测命令",
-    "waiting-probe-response": "等待探测命令完整响应",
-    "reading-probe-result": "解析探测结果",
-    "applying-probe-result": "核对身份并保存结果",
-    "probe-finished": "探测结束",
-    "checking-session-target": "核对当前板卡和会话目标",
-    "selecting-ssh-address": "选择板卡的 SSH 地址",
-    "reading-ssh-address-from-console": "通过串口读取 IP 地址",
-    "found-ssh-address": "选定 SSH 地址",
-    "reusing-ssh-session": "复用已有 SSH 会话",
-    "reading-ssh-settings": "读取 SSH 连接设置",
-    "ssh-credentials-needed": "等待用户提供 SSH 凭据",
-    "authenticating-ssh-explicit": "使用本次填写的账号验证 SSH",
-    "authenticating-ssh-saved": "使用已保存的账号验证 SSH",
-    "authenticating-ssh-default": "使用默认连接设置验证 SSH",
-    "opening-ssh-terminal": "打开 SSH 终端",
-    "listing-adb-usb": "枚举 ADB 连接（显示登记端口）",
-    "matching-adb-board": "从 ADB 回读板卡序列号和启动编号",
-    "verified-adb-port": "确认 ADB 端口",
-    "verified-moved-adb-port": "核实板卡已换到新 USB 端口",
-    "opening-adb-terminal": "打开 ADB 终端",
-    "checking-adbd-over-serial": "通过串口检查板端 ADB 服务",
-    "adb-serial-evidence-unavailable": "未取得板端 ADB 诊断证据",
-    "adbd-running": "板端 adbd 正在运行",
-    "adbd-not-running": "板端 adbd 服务未运行",
-    "adb-gadget-configured": "板端 USB 设备控制器已完成配置",
-    "adb-gadget-detached": "板端 USB 设备控制器未连接",
-    "adb-usb-transport-closed": "本次启动最近的 ADB USB 日志显示连接关闭",
-    "restarting-adbd-over-serial": "通过串口请求重启板端 adbd",
-    "adbd-restart-acknowledged": "板端已接受重启 adbd 请求",
-    "adbd-restart-unconfirmed": "串口未确认重启结果，正在回查 USB",
-    "waiting-adb-recovery": "等待原板卡的 ADB 连接",
-    "session-ready": "终端会话已建立",
-    "resolving-image-host": "解析镜像服务器",
-    "connecting-image-server": "连接镜像服务器",
-    "checking-image-tls": "验证服务器证书",
-    "connecting-organization-tls": "连接组织镜像服务器",
-    "waiting-image-response": "等待镜像服务器响应",
-    "following-image-redirect": "跟随镜像重定向",
-    "reserving-image-cache": "预留镜像缓存",
-    "image-download": "接收镜像文件",
-    "sealing-image-cache": "计算 SHA-256 并保存镜像",
-    "image-ready": "镜像已缓存",
-    "checking-image-sha256": "校验镜像",
-    "expanding-image": "解压镜像",
-    "checking-payloads": "校验包内文件",
-    "reading-payload-metadata": "读取基本信息",
-    "sealing-preview": "DeckLab 保存预览",
-    "reclaiming-image-cache": "回收镜像准备缓存",
-    "image-preparation-ready": "镜像准备完成",
-    "checking-board-control-target": "核对板卡和控制权限",
-    "preparing-board-controller": "准备控制器",
-    "sending-board-control": "交付控制请求",
-    "board-controller-acknowledged": "收到控制器回执",
-    "board-control-finished": "控制请求结束",
-    "recording-existing-usb-targets": "记录操作前的 USB 设备",
-    "checking-usb-identity": "等待新 USB 连接并核对串口关联",
-    "reading-board-serial": "读取板载序列号",
-    "slot-usb-observation-stopped": "已结束 USB 匹配",
-    "board-usb-identity-verified": "已核对板卡的 USB 和串口",
-    "board-test-round": "正在执行用例轮次",
-    "board-test-completed": "用例轮次已结束"
-  };
-  function phaseLabel(phase) {
-    return lookup(stages, phase);
-  }
-  var transferNames = { "file-upload": "上传文件", "file-download": "下载文件", "file-copy": "板间复制" };
-  function fileTransferRoute(record) {
-    const labels = { serial: "串口", adb: "USB ADB", ssh: "SSH" };
-    return [record.channel || record.source_channel, record.destination_channel].map((channel) => lookup(labels, channel)).filter(Boolean).map((label) => window.DeckLabI18n?.translate(label) || label).join(" → ");
-  }
-  function controlTransportLabel(control) {
-    if (control?.transport === "serial") return "USB 串口";
-    if (control?.transport === "home-assistant" || control?.provider === "home-assistant") return "Home Assistant（网络）";
-    return lookup({
-      "serial-relay": "串口（Modbus）",
-      bmc: "BMC（网络）",
-      redfish: "Redfish（网络）",
-      external: "外置板控驱动",
-      command: "控制机程序"
-    }, control?.provider);
-  }
-  function taskControlTransport(task) {
-    const result = task.result || {}, control = result.control;
-    const dispatched = ["issued", "acknowledged", "observed", "verified"].includes(task.outcome || "") || task.outcome === "unknown" && task.progress?.stages?.some((step) => step.phase === "sending-board-control");
-    const confirmed = control?.serial_written || control?.acknowledged || result.control_result === "acknowledged";
-    return dispatched || confirmed ? controlTransportLabel(control || { provider: result.provider }) : "";
-  }
-  var stageTransports = {
-    "sending-probe": "串口",
-    "waiting-probe-response": "串口",
-    "adbd-running": "串口",
-    "adbd-not-running": "串口",
-    "adb-gadget-detached": "串口",
-    "adb-gadget-configured": "串口",
-    "adb-usb-transport-closed": "串口",
-    "adbd-restart-acknowledged": "串口",
-    "adbd-restart-unconfirmed": "串口",
-    "authenticating-ssh-explicit": "SSH",
-    "authenticating-ssh-saved": "SSH",
-    "authenticating-ssh-default": "SSH",
-    "opening-ssh-terminal": "SSH",
-    "reusing-ssh-session": "SSH",
-    "verified-adb-port": "USB ADB",
-    "verified-moved-adb-port": "USB ADB",
-    "opening-adb-terminal": "USB ADB",
-    "reading-board-serial": "USB Fastboot",
-    "board-usb-identity-verified": "USB Fastboot",
-    "waiting-slot-boot": "USB 串口"
-  };
-  function taskStageTransport(task, phase) {
-    if (["sending-board-control", "board-controller-acknowledged"].includes(phase)) return taskControlTransport(task);
-    return lookup(stageTransports, phase);
-  }
-  function taskTransportRoute(task) {
-    const result = task.result || {};
-    if (lookup(transferNames, task.kind)) {
-      const transfer = task.progress?.transfer;
-      if (transfer) return fileTransferRoute({
-        source_channel: transfer.source?.started_at ? transfer.source.channel : "",
-        destination_channel: transfer.destination?.started_at ? transfer.destination.channel : ""
-      });
-      return task.outcome === "not-issued" ? "" : fileTransferRoute(result) || fileTransferRoute(task.progress || {});
-    }
-    const desktop = lookup({
-      "rdp-usb": "RDP（USB）",
-      "rdp-network": "RDP（网络）",
-      "vnc-usb": "WayVNC（USB）",
-      "vnc-network": "VNC（网络）",
-      helper: "桌面辅助程序"
-    }, result.desktop_route);
-    if (desktop && task.outcome !== "not-issued") return desktop;
-    const coveredCommand = (receipt) => receipt && (["issued", "unknown", "observed", "verified"].includes(task.outcome || "") || receipt.state === "exited") && !["checking", "unavailable", "auth-failed"].includes(receipt.state || "");
-    const route = (task.progress?.stages || []).map((step) => taskStageTransport(task, step.phase)).filter(Boolean);
-    const recorded = [
-      taskControlTransport(task),
-      coveredCommand(result.adb_receipt) || result.sid && task.kind === "adb-connect" ? "USB ADB" : "",
-      coveredCommand(result.ssh_receipt) || result.sid && task.kind === "ssh-connect" ? "SSH" : "",
-      coveredCommand(result.serial_receipt) || coveredCommand(result.ssh_enable_receipt) ? "串口" : "",
-      task.flash_targets?.length && ["issued", "acknowledged", "observed", "verified"].includes(task.outcome || "") && ["flash", "ram-boot", "flash-inspect", "flash-preview"].includes(task.kind) ? "USB Fastboot" : ""
-    ];
-    for (const label of recorded) if (label && !route.includes(label)) route.push(label);
-    return route.filter((label, index) => index === 0 || label !== route[index - 1]).map((label) => window.DeckLabI18n?.translate(label) || label).join(" → ");
-  }
-  function desktopActionLabel(task) {
-    return task.kind === "desktop-input" && task.result?.action === "clipboard" ? "写入桌面剪贴板" : "";
-  }
+  // src/browser-modules/tasks/browser.ts
+  var taskServices = window.DeckLabTasks;
 
   // src/browser-modules/diagnostics/task-report.ts
+  var { desktopActionLabel, phaseLabel, taskStageTransport, taskTransportRoute } = taskServices;
   var taskStates = { queued: "等待执行", running: "执行中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
   var outcomes = { "not-issued": "尚未发出", issued: "请求已发出", acknowledged: "执行方已确认", observed: "已观察到结果", verified: "已校验", unknown: "结果未知" };
   function describeTask(ctx, t, size, allowRecovery) {
@@ -827,6 +634,7 @@
   }
 
   // src/browser-modules/diagnostics/controller.ts
+  var { createRequest, confirmRecovery: confirm } = taskServices;
   var boardStates = { online: "在线", pending: "待识别", offline: "离线" };
   var probeModes = { linux: "内置 Linux 探测", custom: "自定义 shell 命令", manual: "仅使用终端" };
   var healthStates = { pending: "等待首次检查", waiting: "等待空闲控制台", ok: "往返检查通过", error: "往返检查异常" };
@@ -1880,7 +1688,7 @@
   }
 
   // src/browser-modules/archives/model.ts
-  function errorMessage2(error) {
+  function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
   }
   function revealRow(element, block) {
@@ -2294,7 +2102,7 @@
       } catch (error) {
         if (lineView === view && view.controller === controller && isCurrent(view.ctx)) {
           view.followError = appending;
-          showTerminalStatus2("读取日志失败：" + errorMessage2(error));
+          showTerminalStatus2("读取日志失败：" + errorMessage(error));
         }
       } finally {
         if (lineView === view && view.controller === controller) {
@@ -2556,7 +2364,7 @@
         if (current()) closeAlias();
         if (options.getView()?.serial === edit.serial) loadLogs();
       } catch (error) {
-        if (current()) edit.error = errorMessage2(error);
+        if (current()) edit.error = errorMessage(error);
       } finally {
         pendingAliases.delete(key);
         const reopened = aliasEdit;
@@ -2829,7 +2637,7 @@
         paintCatalogControls(ctx);
         renderArchive(ctx);
       }).catch(function(e) {
-        if (currentRequest()) showCatalogMessage("读取日志列表失败：" + errorMessage2(e));
+        if (currentRequest()) showCatalogMessage("读取日志列表失败：" + errorMessage(e));
       });
     }
     paintCatalogControls(null);
@@ -4472,6 +4280,7 @@
   }
 
   // src/browser-modules/workbench/index.ts
+  var { adbRecoverable, createCommandReceipt, create: createTaskDrawer } = taskServices;
   (function(browser) {
     "use strict";
     const window2 = browser;
@@ -4625,7 +4434,7 @@
       canRecover: function() {
         return boardRecoveryAuthorized;
       },
-      recoverable: window2.DeckLabTasks.adbRecoverable,
+      recoverable: adbRecoverable,
       run: function(ctx, recovery) {
         return taskUI.run("adb-connect", ctx, recovery);
       },
@@ -4903,7 +4712,7 @@
     });
     $3("b-system-diagnostics").addEventListener("click", diagnostics2.system);
     window2.DeckLabSettings?.setActivationDetails(diagnostics2.activation);
-    const taskUI = window2.DeckLabTasks.create({
+    const taskUI = createTaskDrawer({
       byId: $3,
       fetch: fetch2,
       age: ago,
@@ -4953,7 +4762,7 @@
         if (selected) flashing.open(selectedBoardStillCurrent(selected), selected, task);
       }
     });
-    const commandReceipt = window2.DeckLabTasks.createCommandReceipt({
+    const commandReceipt = createCommandReceipt({
       byId: $3,
       fetch: fetch2,
       getView: function() {

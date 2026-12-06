@@ -1,8 +1,9 @@
-import {active, createClient, stateLabel} from '../tasks/client';
-import {fileTransferName, fileTransferRoute} from '../tasks/presentation';
+import {taskServices} from '../tasks/browser';
 import type {TaskContext} from '../tasks/model';
 import {duration, errorMessage, hasTask, labelFor, number, type Endpoint,
   type TransferContext, type TransferReceipt, type TransferResult, type TransferTask} from './model';
+
+const {isActive: active, createClient, stateLabel, fileTransferName, fileTransferRoute} = taskServices;
 
 export function createReview(taskClient: ReturnType<typeof createClient>) {
   const {h, render: renderComponent, Fragment} = window.preact;
@@ -221,4 +222,3 @@ export function createReview(taskClient: ReturnType<typeof createClient>) {
     else load(0);
   };
 }
-import type {taskModule} from '../tasks';

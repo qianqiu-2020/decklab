@@ -166,6 +166,8 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 后台任务源码位于 `frontend/src/browser-modules/tasks/`。`client.ts` 提交原请求并跟踪回执，`presentation.ts` 从回执生成阶段和通路说明，`recovery.ts` 核对恢复依据。诊断、板控、文件传输、刷机和用例直接导入各自需要的函数。命令回执中的「查看本次串口」和 MCP `read_command_serial` 都按原回执的连接编号和起始字节位置调用 `/api/session`。采集器分页返回原始字节和下一位置。原缓冲已经覆盖的输出可通过任务串口归档查询。 [MCP 工具](mcp.md#工具与终端行为)
 
+工作台先加载 `tasks.js`。功能模块从 `tasks/browser.ts` 引用它提供的服务，安装包只保存一份任务实现。按需打开刷机或用例时，使用已加载的服务。开发模式修改任务实现后只需更新对应的浏览器资源。
+
 工位设置由 `frontend/src/browser-modules/settings/` 提供。字段目录定义工位页面，草稿模块负责合并导入值、保留已保存的密码和生成配置改动，HTTP 客户端负责读取、预览和提交。远程 MCP 的工位设置与设备偏好工具使用相同的接口和版本检查。MCP 导出的脱敏配置可附带设备标签与端口探测偏好，用户可在网页导入、预览并确认保存。浏览器语言和排序由网页处理。 [工位设置工具](mcp.md#主访问工具)
 
 工位接线由 `frontend/src/browser-modules/control-slots/` 提供。Preact 显示串口与 Home Assistant 槽位，控制器保留当前接线草稿、扫描编号和配置版本。网页与工位 MCP 都可发现新控制器、核对槽位并保存接线。Home Assistant 令牌随经确认的接线提交，只保存在工位。 [工位接线](hardware-control.md)

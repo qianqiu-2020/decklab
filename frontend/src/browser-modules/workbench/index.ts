@@ -9,7 +9,7 @@ import type {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces
 import {createArchives} from '../archives';
 import {createBootComparison} from '../boot-compare/controller';
 import {navigation, records as terminalRecords, workspace as terminalWorkspace} from '../terminal-navigation';
-import type {taskModule} from '../tasks';
+import {taskServices} from '../tasks/browser';
 import type {deviceDirectory as deviceDirectoryModule} from '../device-directory';
 import type {terminalSessions as sessionModules} from '../terminal-sessions';
 import type {terminalViewModule} from '../terminal-view';
@@ -18,6 +18,8 @@ import {createUseCaseLibraryEntry} from './board-tests';
 import {createWorkbenchFlashEntry} from './flashing';
 import {stationAccess} from './station-access';
 import {mountWorkbenchToolbar} from './toolbar';
+
+const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskServices;
 
 /* Compose the workbench controllers and connect their component events. */
 (function (browser: Window) {
@@ -31,7 +33,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   type Sessions = ReturnType<typeof sessionModules.create>;
   type Archive = ReturnType<ReturnType<typeof sessionModules.createArchiveTabs>['make']>;
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
-  type TaskUI = ReturnType<typeof taskModule.create>;
+  type TaskUI = ReturnType<typeof createTaskDrawer>;
   interface WorkbenchModules {
     DeckLabBoardControl?: typeof boardControlModule;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
@@ -42,7 +44,6 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: Sharing;
-    DeckLabTasks: typeof taskModule;
     DeckLabTerminalSessions: typeof sessionModules;
     DeckLabTerminalView: typeof terminalViewModule;
     DeckLabWebUpdate: typeof webUpdateModule;
@@ -143,7 +144,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   const adbConnection = window.DeckLabTerminalSessions.createAdbConnection({
     current: function () { return terminalView.current; }, currentConnection: connectionCurrent,
-    canRecover: function () { return boardRecoveryAuthorized; }, recoverable: window.DeckLabTasks.adbRecoverable,
+    canRecover: function () { return boardRecoveryAuthorized; }, recoverable: adbRecoverable,
     run: function (ctx, recovery) { return taskUI.run('adb-connect', ctx, recovery); },
     sessions: sessionList.sessions, open: switchSession,
     refreshTabs: function () { renderTabs(); }, showStatus: showTaskStatus
@@ -281,7 +282,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
   window.DeckLabSettings?.setActivationDetails(diagnostics.activation);
-  const taskUI: TaskUI = window.DeckLabTasks.create({
+  const taskUI: TaskUI = createTaskDrawer({
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
     visible: function () { return records.visible('tasks'); },
@@ -312,7 +313,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       if (selected) flashing.open(selectedBoardStillCurrent(selected), selected, task);
     }
   });
-  const commandReceipt = window.DeckLabTasks.createCommandReceipt({
+  const commandReceipt = createCommandReceipt({
     byId: $, fetch: fetch,
     getView: function () { return terminalView.current; },
     boardLabel: function (ctx) { return deviceDirectory.find(ctx.key)?.label || ctx.key; },

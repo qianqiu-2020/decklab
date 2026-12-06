@@ -1,7 +1,10 @@
+import {taskServices} from '../tasks/browser';
 import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots,
   type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions} from './model';
 import {requestWiring} from './client';
 import {WiringDialog} from './view';
+
+const {createClient} = taskServices;
 
 /* Owner-only wiring editor. A draft belongs to a single scan and controller origin. */
 (function (browser: Window) {
@@ -11,13 +14,7 @@ import {WiringDialog} from './view';
     state: string;
     progress?: {phase?: string};
   }
-  interface TaskClient {
-    request<T>(url: string): Promise<T>;
-    watch(task: Task, context: {key: string}, onUpdate: (task: Task) => void,
-      stillWatching: () => boolean): Promise<{serial?: string} | null>;
-  }
   const global = browser as Window & {
-    DeckLabTasks: {createClient(fetch: typeof browser.fetch): TaskClient};
     DeckLabControlSlots: {open: typeof open};
   };
   const {h, render} = global.preact;
@@ -121,7 +118,7 @@ import {WiringDialog} from './view';
         confirmation = '确认让 ' + (controller.label || controller.key) + ' · 槽位 ' + draft.slot + ' 进入下载模式？板卡会复位。';
       }
       if (!global.confirm(confirmation + (targetPort ? '\n目标板串口：' + targetPort : ''))) return;
-      const client = global.DeckLabTasks.createClient(global.DeckLabUI.fetch);
+      const client = createClient(global.DeckLabUI.fetch);
       const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
         byte => byte.toString(16).padStart(2, '0')).join('');
       state.busy = true;
@@ -140,7 +137,7 @@ import {WiringDialog} from './view';
             .catch(() => { throw new Error('控制回执未收到，请查看原任务和板卡状态。'); });
         }
         id = started.task?.id;
-        const result = await client.watch(started.task, {key:''}, task => {
+        const result = await client.watchResult<Task, {serial?: string}>(started.task, {key:''}, task => {
           if (task.progress?.phase === 'reading-board-serial') {
             state.status = 'USB 和串口已核对，正在读取板载序列号…';
             draw();

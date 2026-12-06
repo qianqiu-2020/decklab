@@ -1,5 +1,6 @@
 interface Window {
   preact: typeof import('preact');
+  DeckLabTasks: typeof import('./browser-modules/tasks').taskModule;
   DeckLabUI: {
     byId(id: string): HTMLElement;
     fetch: typeof fetch;

@@ -1,5 +1,6 @@
-import {active, createClient, errorMessage, lookup, opensTerminal, stateLabel, taskError} from './client';
+import {active, createClient, createRequest, errorMessage, lookup, opensTerminal, stateLabel, taskError} from './client';
 import {createCommandReceipt} from './command-receipt';
+import {confirm as confirmRecovery, confirmAttempt} from './recovery';
 import type {ConnectionOptions, Task, TaskContext, TaskStart} from './model';
 import {phaseLabel, fileTransferName, fileTransferRoute, controlTransportLabel, configuredControlRoute,
   taskControlTransport, taskStageTransport, taskTransportRoute, desktopActionLabel} from './presentation';
@@ -229,8 +230,11 @@ function create(options: TaskUIOptions) {
   setInterval(function () { if (options.visible()) refresh(); }, 5000);
   return { run: run, refresh: refresh };
 }
-export const taskModule = { create: create, createClient: createClient, createCommandReceipt, errorMessage: errorMessage,
-  phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
-  controlTransportLabel, configuredControlRoute, taskControlTransport, taskStageTransport, taskTransportRoute, desktopActionLabel,
-  fileTransferName: fileTransferName, stateLabel, isActive: active };
+export const taskModule = {
+  create, createClient, createRequest, createCommandReceipt, adbRecoverable,
+  errorMessage, taskError, stateLabel, isActive: active,
+  phaseLabel, fileTransferName, fileTransferRoute, configuredControlRoute, controlTransportLabel,
+  taskControlTransport, taskStageTransport, taskTransportRoute, desktopActionLabel,
+  confirmRecovery, confirmAttempt,
+};
 Object.assign(window, {DeckLabTasks: taskModule});

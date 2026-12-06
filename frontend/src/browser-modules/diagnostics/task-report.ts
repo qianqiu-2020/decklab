@@ -1,6 +1,8 @@
-import {desktopActionLabel, phaseLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
+import {taskServices} from '../tasks/browser';
 import type {TaskContext} from '../tasks/model';
 import {time, translate, known, addTo, type Field, type Report, type Section} from './report-model';
+
+const {desktopActionLabel, phaseLabel, taskStageTransport, taskTransportRoute} = taskServices;
 
 export interface Task {
   id: string;

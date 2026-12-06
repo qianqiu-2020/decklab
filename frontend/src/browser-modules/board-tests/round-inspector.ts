@@ -1,7 +1,9 @@
-import {taskError} from '../tasks/client';
+import {taskServices} from '../tasks/browser';
 import type {LocalRoundEvidence, RoundInspection, TeamRound} from './round-evidence-model';
 import {RoundEvidence, RoundList} from './round-evidence-view';
 import {roundStates, type BoardResult, type BoardTask, type Round} from './run-model';
+
+const {taskError} = taskServices;
 
 interface InspectorOptions {
   byId(id: string): HTMLElement;

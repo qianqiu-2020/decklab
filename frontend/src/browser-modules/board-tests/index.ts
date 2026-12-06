@@ -2,11 +2,12 @@ import {CaseLibrary, type BoardCaption, type LibrarySource} from './library-view
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createVisualPanel} from './visual-panel';
-import {active as isRunning, createClient} from '../tasks/client';
-import {confirmAttempt} from '../tasks/recovery';
+import {taskServices} from '../tasks/browser';
 import {createRoundInspector} from './round-inspector';
 import {createRunMonitor} from './run-monitor';
 import {roundStates, type BoardTask} from './run-model';
+
+const {isActive: isRunning, createClient, confirmAttempt} = taskServices;
 
 // Board test controls observe durable collector-side tasks.
 export const boardTestsUI = (function (browser: Window) {

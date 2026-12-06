@@ -1,11 +1,13 @@
 // Repository browsing and durable cache downloads. No board write is submitted.
-import type {taskModule} from '../tasks';
+import {taskServices} from '../tasks/browser';
 import {browseCatalog, type CatalogUpdate} from './catalog';
 import {History, Progress, lookupDownload, submit, taskName, UnconfirmedDownload,
   type DownloadIntent, type ProgressRow as DownloadRow} from './downloads';
 import {details, firmwareItem, isSource, osId, osNames, packageFile, supported, type CatalogPage, type Chip,
   type Choice, type DownloadResult, type FolderChoice, type ImageLibrary, type ImageTask, type LibraryField,
   type Picker, type SavedView, type ScrollPosition, type Source, type StoreImage} from './model';
+
+const {createClient, phaseLabel} = taskServices;
 
 interface Options {
   byId(id: string): HTMLElement;
@@ -15,7 +17,7 @@ interface Options {
 }
 type SelectEvent = import('preact').TargetedEvent<HTMLSelectElement>;
 const browser: Window = window;
-const global = browser as Window & {DeckLabTasks: typeof taskModule};
+const global = browser;
 const {h, render, Fragment} = global.preact;
 function errorMessage(error: unknown) {
   return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
@@ -26,7 +28,7 @@ function create(options: Options) {
   const dialog = $('image-store-dialog') as HTMLDialogElement;
   // Previously installed pages supply the former inline controls.
   dialog.textContent = '';
-  const client = global.DeckLabTasks.createClient(options.fetch);
+  const client = createClient(options.fetch);
   let source: Source = 'public', path = '', generation = 0, entries: StoreImage[] = [];
   let choose: ((item: StoreImage) => void) | null = null;
   const jobs = new Map<string, Promise<DownloadResult | undefined>>();
@@ -426,7 +428,7 @@ function create(options: Options) {
     let complete = false;
     const watcher = client.watchResult<ImageTask, DownloadResult>(task, {key:''}, current => {
       const {phase, done = 0, total = 0} = current.progress || {};
-      row.text = name + ' · ' + (global.DeckLabTasks.phaseLabel?.(phase) || (preparing ? '准备镜像' : '控制机下载'))
+      row.text = name + ' · ' + (phaseLabel?.(phase) || (preparing ? '准备镜像' : '控制机下载'))
         + (done > 0 || total > 0 ? '：' + options.formatBytes(done) + (total ? ' / ' + options.formatBytes(total) : '') : '');
       drawDownloads();
     }).then(result => {
