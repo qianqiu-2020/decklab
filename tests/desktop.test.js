@@ -118,6 +118,11 @@ function fixture(configuration = {}) {
     else if (url === '/api/desktop/quick-open' && configuration.quickFailure) {
       return {ok:false,status:502,json:async()=>configuration.quickFailure};
     }
+    else if (url === '/api/desktop/quick-open' && configuration.lostOpen) {
+      configuration.previous = {id:'session-'+serial, serial, actor:'web', client_id:body.client_id,
+        connection_id:body.connection_id, ...configuration.lostOpen};
+      throw new Error('open response lost');
+    }
     else if (url === '/api/desktop/quick-open') data = {session:{id:'session-'+serial, serial, login_stage:configuration.stage || 'initial'}};
     else if (url === '/api/desktop/open') {
       if (configuration.previous) return {ok:false,status:409,json:async()=>({error:'another client owns the desktop'})};
@@ -134,7 +139,7 @@ function fixture(configuration = {}) {
   const context = {window, document, AbortController, URLSearchParams, setTimeout, clearTimeout, setInterval(fn, ms) { intervals.push({fn, ms}); return setInterval(fn, ms); }, clearInterval, console, Date, Math, Promise, Map, Uint8Array};
   vm.createContext(context);
   loadPreact(context); window.preact = context.preact;
-  for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop-ui.js', 'static/desktop.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+  for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
   const desktop = window.DeckLabDesktop.create({byId: $, fetch: window.DeckLabUI.fetch,
     getView: () => view, canPreview: () => false, isOwner: () => !!configuration.quick, clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
     stageCheckDelay: configuration.stageCheckDelay, seatRetryDelay: 10, ackTimeout: configuration.ackTimeout, settingsTimeout: configuration.settingsTimeout,
@@ -178,6 +183,23 @@ function fixture(configuration = {}) {
   await tick(); await tick();
   assert.equal(attempts, 2);
   assert.equal(delayed.calls.filter(x => x.url === '/api/desktop/quick-open').length, 1);
+  for (const [description, published, matches] of [
+    ['current owner and attachment', {}, true],
+    ['other controller', {client_id:'another-client'}, false],
+    ['old attachment', {connection_id:'old-attachment'}, false],
+    ['missing attachment', {connection_id:undefined}, false],
+  ]) {
+    const recovered = fixture({setup:true, quick:true, connectionId:'original-attachment', lostOpen:published});
+    recovered.desktop.refresh({key:'board-a', serial:'SERIAL-A', connectionId:'original-attachment'});
+    recovered.$('b-desktop').fire('click');
+    await tick(); await tick();
+    assert.equal(recovered.sockets.length, matches ? 1 : 0, description);
+    assert.equal(recovered.$('desktop-replace').hidden, matches);
+    assert.equal(recovered.calls.filter(x => x.url === '/api/desktop/quick-open').length, 1);
+    assert.equal(recovered.calls.filter(x => x.url.startsWith('/api/desktop/sessions?')).length, 2);
+    assert.equal(recovered.calls.filter(x => x.url === '/api/desktop/close').length, 0);
+    recovered.desktop.close();
+  }
   for (const switchBoard of [false, true]) {
     const greeter = fixture({setup:true, quick:true, stage:'lxqt-greeter'});
     const login = await greeter.open();

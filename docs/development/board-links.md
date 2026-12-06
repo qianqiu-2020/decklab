@@ -73,7 +73,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 工位和设备的网页分享、Agent 授权与撤销由 `frontend/src/share.ts` 渲染。组件沿用工位配置的分享地址和原授权范围。网页分享的有效期使用服务端返回值。浏览器无法写入剪贴板时，可在原菜单中手动复制链接。
 
-远程桌面的连接、画面更新和输入回执由 `frontend/src/desktop.ts` 管理，沿用 `/static/desktop.js` 资源路径。Preact 画布从当前连接状态渲染只读标签，键盘操作和剪贴板由 `frontend/src/desktop-ui/input-tools.ts` 渲染。无浏览器剪贴板权限时仍可在面板内手动复制和粘贴。输入与回执沿用桌面连接的顺序和帧编号，切换设备或重新枚举后，旧连接返回的剪贴板内容不进入新会话。连接表单在 `frontend/src/desktop-ui.ts` 渲染，初始值和提交字段由 `frontend/src/desktop-ui/settings-model.ts` 生成。保存和连接请求由 `frontend/src/desktop-ui/connection.ts` 按当前会话管理。
+远程桌面的源码集中在 `frontend/src/browser-modules/desktop/`，浏览器加载 `/static/desktop.js`。连接由 `connection.ts` 管理，表单由 `controls.ts` 渲染，`settings-model.ts` 生成提交字段。`presentation.ts` 管理窗口和画面区域，`input-tools.ts` 渲染键盘和剪贴板操作。输入与回执按当前会话和帧编号关联，切换设备或重新枚举后会丢弃旧连接的剪贴板响应。浏览器剪贴板权限不可用时，仍可在面板中手动复制和粘贴。
 
 `frontend/src/browser-modules/flashing/evidence/workspace.ts` 挂载完整的刷机工作区。普通刷机、URL 极速刷机和内存启动复用工作区节点。镜像、设备、写入范围和结果各自更新，切换阶段时保留页面控件。测试可以从只含空对话框的 HTML 开始。
 

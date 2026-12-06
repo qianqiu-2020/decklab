@@ -47,6 +47,12 @@ window.fetch = async (url, options) => {
   const body = options && options.body ? JSON.parse(options.body) : null;
   if (body) fixture.posts.push({url, body});
   const desktopOpen = url === '/api/desktop/open' || url === '/api/desktop/quick-open';
+  if (desktopOpen && fixture.loseOpenReply) {
+    fixture.loseOpenReply = false;
+    fixture.previousSession = {id:fixture.sessionId, serial:body.serial, actor:'web',
+      client_id:body.client_id, connection_id:body.connection_id};
+    throw new Error('fixture lost desktop open acknowledgment');
+  }
   if (desktopOpen && fixture.openError)
     return {ok:false, status:409, json:async()=>({code:fixture.openError, error:'fixture open error'})};
   if (url === '/api/components/desktop') {
@@ -208,7 +214,7 @@ fixture.ready = true;
 const markdownRoute = '/vendor/markdown-it/markdown-it.min.js';
 const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/preact/preact.umd.js',
   'static/i18n.js', 'static/ui-common.js', 'static/tasks.js', 'static/diagnostics.js',
-  'static/terminal-policy.js', 'static/serial-progress.js', 'static/terminal-view.js', 'static/desktop-ui.js', 'static/desktop.js'];
+  'static/terminal-policy.js', 'static/serial-progress.js', 'static/terminal-view.js', 'static/desktop.js'];
 const htmlSource = fs.readFileSync(process.env.DECKLAB_DESKTOP_TEST_HTML || path.join(root, 'index.html'), 'utf8');
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://fixture').pathname; requests.push(route);
@@ -302,10 +308,11 @@ let chrome, ws;
     await evaluate('fixture.settingsReads[0].finish()');
     await delay(100);
     assert.equal(await evaluate("$('desktop-host').value"), '192.0.2.11');
-    await evaluate(`$('desktop-setup-close').click(); fixture.connection={}; fixture.configured=true; fixture.quick=true;
+    await evaluate(`$('desktop-setup-close').click(); fixture.connection={}; fixture.configured=true; fixture.quick=true; fixture.loseOpenReply=true;
       $('b-desktop').click(); $('b-desktop').click();`);
-    await until("fixture.sent.some(message => message.type === 'observed')", 'owner quick-opens one session');
+    await until("fixture.sent.some(message => message.type === 'observed')", 'owner resumes the original session after a lost reply');
     assert.equal(await evaluate("fixture.posts.filter(post => post.url === '/api/desktop/quick-open').length"), 1);
+    assert.equal(await evaluate("$('desktop-replace').hidden"), true);
     await evaluate(`fixture.sessionCanvas=$('desktop-image'); fixture.sessionControls=$('desktop-controls');
       $('desktop-settings').click(); fixture.holdDiscovery=true;
       fixture.discovered=[{id:'previous',provider:'vnc',host:'192.0.2.12',port:5900}]; $('desktop-detect').click();`);
@@ -346,7 +353,7 @@ let chrome, ws;
       'desktop reopens only after the original close is confirmed');
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, oneCapabilityRead:true,
-      preservesSessionScope:true, cancelledSettingsIgnored:true, oneQuickOpen:true, reopenedDiscovery:true,
+      preservesSessionScope:true, cancelledSettingsIgnored:true, oneQuickOpen:true, recoveredOriginalSession:true, reopenedDiscovery:true,
       staleDiscoveryIgnored:true, duplicateSaveBlocked:true, staleReleaseCannotConfigure:true,
       previousSessionClosedBeforeOpen:true}));
     return;

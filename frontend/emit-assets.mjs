@@ -12,6 +12,7 @@ const moduleEntries = new Map([
   ['boot-compare.js', 'boot-compare/index.ts'],
   ['control-slots.js', 'control-slots/index.ts'],
   ['device-agent.js', 'device-agent/index.ts'],
+  ['desktop.js', 'desktop/index.ts'],
   ['device-card.js', 'device-directory/card.ts'],
   ['device-overview.js', 'device-directory/overview.ts'],
   ['file-transfer.js', 'file-transfer/index.ts'],
@@ -30,10 +31,6 @@ const moduleEntries = new Map([
 
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
-  ['desktop.js', ['desktop/component.js']],
-  ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js',
-    'desktop-ui/connection.js', 'desktop-ui/settings-model.js', 'desktop-ui/observation.js',
-    'desktop-ui/setup-progress.js']],
   ['share.js', ['share/agent-dialog.js']],
   ['web-update.js', ['web-update/view.js']],
 ]);

@@ -1,3 +1,4 @@
+import type {desktop as desktopModule} from '../desktop';
 import type {boardControl as boardControlModule} from '../board-control';
 import type {boardActions as boardActionsModule, diagnostics as diagnosticsModule,
   identityAssociation as identityAssociationModule, probeSettings as probeSettingsModule} from '../diagnostics';
@@ -40,7 +41,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabBoardControl?: typeof boardControlModule;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
     DeckLabBoardTests?: typeof boardTestsUI;
-    DeckLabDesktop?: typeof deckLabDesktop;
+    DeckLabDesktop?: typeof desktopModule;
     DeckLabDevices: typeof deviceDirectoryModule;
     DeckLabDiagnostics: typeof diagnosticsModule;
     DeckLabFileTransfer?: typeof fileTransferModule;
