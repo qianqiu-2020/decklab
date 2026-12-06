@@ -1,6 +1,6 @@
 """Supervise Windows Web and hardware hosts with an authenticated loopback link."""
 import argparse
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 import hashlib
 import http.client
 import ipaddress
@@ -142,7 +142,7 @@ class _LocalStationWeb:
 
     def configure_updates(self, server):
         from . import updates
-        from .config import BASE, read_ui_language
+        from .config import BASE, SETTINGS, read_ui_language
         from .windows_web_update import browser_status, launch_browser_rollback, launch_browser_update, windows_assets
 
         if not getattr(sys, 'frozen', False):
@@ -163,7 +163,6 @@ class _LocalStationWeb:
                 raise SettingsError('已有更新正在下载或安装', 409)
             if not update_lock.acquire(blocking=False):
                 raise SettingsError('已有更新正在下载或安装', 409)
-            lease = ExitStack()
             try:
                 server.update_install_failure = None
                 if titanx:
@@ -180,14 +179,17 @@ class _LocalStationWeb:
                         update_lock.release()
                         return 'installed'
 
-                    def hold_collector():
-                        lease.enter_context(_update_lease(self.link))
-                        return nullcontext()
+                    @contextmanager
+                    def check_collector():
+                        # The installer asks the supervisor to stop. Keeping this
+                        # lease open in Web would prevent the supervisor acquiring it.
+                        with _update_lease(self.link):
+                            pass
+                        yield
 
                     setup = updates.install_windows(package, install_dir=install_root, language=read_ui_language(BASE),
-                                                    launch_context=hold_collector)
+                                                    launch_context=check_collector, station_base=SETTINGS.path.parent)
             except BaseException:
-                lease.close()
                 update_lock.release()
                 raise
 
@@ -202,7 +204,6 @@ class _LocalStationWeb:
                             failure['component'] = 'desktop'
                         server.update_install_failure = failure
                 finally:
-                    lease.close()
                     update_lock.release()
 
             threading.Thread(target=wait_for_setup, daemon=True).start()

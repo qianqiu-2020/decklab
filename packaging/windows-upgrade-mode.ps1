@@ -1,6 +1,6 @@
-# The old installation may predate this installer. Inspect its running launcher
-# before Restart Manager closes it. Return only a known mode and numeric port.
-param([Parameter(Mandatory=$true)][string]$InstallDir)
+# Inspect the running launcher before replacing package files. For split stations
+# the installer requests a coordinated stop. A mode of 5–8 records that stop.
+param([Parameter(Mandatory=$true)][string]$InstallDir, [switch]$StopSplitStation)
 $ErrorActionPreference = 'Stop'
 $executables = @('decklab.exe','seriald.exe') | ForEach-Object { Join-Path $InstallDir $_ }
 $session = (Get-Process -Id $PID).SessionId
@@ -26,15 +26,48 @@ function Read-Launch($Process) {
     if ($useCim) { return $Process }
     $launch = [DeckLab.Setup.ProcessLaunch]::Read($Process)
     if ($launch) {
-        [pscustomobject]@{CommandLine=$launch.CommandLine; ParentProcessId=$launch.ParentProcessId;
+        [pscustomobject]@{ProcessId=$Process.Id; CommandLine=$launch.CommandLine; ParentProcessId=$launch.ParentProcessId;
                          CreationDate=$Process.StartTime; Name=$Process.ProcessName + '.exe'}
     }
 }
 
+function Stop-Station($Launch) {
+    $base = if ($env:DECKLAB_BASE) { $env:DECKLAB_BASE } else { Join-Path $InstallDir 'data' }
+    $settings = Join-Path $base 'web-settings.json'
+    if (Test-Path -LiteralPath $settings) {
+        $saved = Get-Content -LiteralPath $settings -Encoding UTF8 -Raw | ConvertFrom-Json
+        if ($saved.environment.BASE) { $base = $saved.environment.BASE }
+    }
+    $receiptPath = Join-Path $base 'station-processes.json'
+    $receipt = Get-Content -LiteralPath $receiptPath -Encoding UTF8 -Raw | ConvertFrom-Json
+    if ($receipt.supervisor_pid -ne $Launch.pid -or $receipt.backend_pid -ne $Launch.backend -or
+        $receipt.run_id -notmatch '^[a-f0-9]{32}$' -or
+        $receipt.state -notin @('running','web-exited')) { return $false }
+
+    $shutdown = Start-Process -FilePath (Join-Path $InstallDir 'decklab.exe') -ArgumentList 'station-stop' `
+        -WorkingDirectory $InstallDir -WindowStyle Hidden -PassThru
+    try {
+        if (!$shutdown.WaitForExit(55000) -or $shutdown.ExitCode -ne 0) { return $false }
+    } finally { $shutdown.Dispose() }
+    $stopped = Get-Content -LiteralPath $receiptPath -Encoding UTF8 -Raw | ConvertFrom-Json
+    if ($stopped.run_id -ne $receipt.run_id -or $stopped.state -ne 'stopped') { return $false }
+
+    $paths = @($executables) + (Join-Path $InstallDir 'decklab-mcp-gateway.exe')
+    for ($attempt = 0; $attempt -lt 50; $attempt++) {
+        $found = Get-Process -Name decklab,seriald,decklab-mcp-gateway -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -in $paths }
+        if (!$found) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+
+$processes = @($hostsFound | ForEach-Object { Read-Launch $_ })
+$backends = @($processes | Where-Object {
+    $_.CommandLine -match '^\s*(?:"[^"]+"|\S+)\s+station-child\s+backend\s*$'
+})
 $launches = @()
-foreach ($process in $hostsFound) {
-    $proc = Read-Launch $process
-    if (!$proc) { continue }
+foreach ($proc in $processes) {
     $argsText = $proc.CommandLine -replace '^\s*(?:"[^"]+"|\S+)\s*', ''
     if ($argsText -notmatch '^(?:station\s+|--legacy-single-process\s+)?(?<quietFirst>--no-browser\s+)?--bind\s+(?<bind>127\.0\.0\.1|0\.0\.0\.0)(?:\s+--port\s+(?<port>\d{1,5}))?(?<quietLast>\s+--no-browser)?\s*$') { continue }
     $bind = $Matches['bind']
@@ -55,7 +88,18 @@ foreach ($process in $hostsFound) {
         if ($parent.CommandLine -notmatch ('(?i)\s-File\s+"?' + $prefix + '(-Open)?\.ps1"?(?:\s|$)')) { continue }
         $mode = if ($Matches[1]) { 3 } else { 2 }
     }
-    $launches += $mode * 65536 + $port
+    $backend = $backends | Where-Object ParentProcessId -eq $proc.ProcessId | Select-Object -First 1
+    $launches += [pscustomobject]@{mode=$mode; port=$port; pid=$proc.ProcessId; backend=$backend.ProcessId;
+                                  split=([bool]$backend -or $argsText -match '^station\s+')}
 }
-if ($launches.Count -eq 1) { exit $launches[0] }
+if ($launches.Count -eq 1) {
+    $launch = $launches[0]
+    if ($StopSplitStation -and $launch.split) {
+        try { if (!(Stop-Station $launch)) { exit 5 } }
+        catch { exit 5 }
+        exit (($launch.mode + 4) * 65536 + $launch.port)
+    }
+    exit ($launch.mode * 65536 + $launch.port)
+}
+if ($StopSplitStation -and $backends.Count) { exit 5 }
 exit 0

@@ -144,6 +144,36 @@ class WindowsWebUpdateTests(unittest.TestCase):
                 'version': version, 'exit_code': 2, 'component': 'desktop', 'updated': ANY,
             })
 
+    def test_full_update_releases_the_preflight_lease_before_starting_setup(self):
+        server = SimpleNamespace()
+        station = _LocalStationWeb(object())
+        events = []
+
+        @contextmanager
+        def lease(link):
+            self.assertIs(link, station.link)
+            events.append('held')
+            try:
+                yield
+            finally:
+                events.append('released')
+
+        def launch(_package, *, launch_context, **_options):
+            with launch_context():
+                events.append('setup')
+            return Mock()
+
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch('decklab_core.updates.interactive_windows_desktop', return_value=True),
+              patch('decklab_core.updates.check_update'),
+              patch('decklab_core.updates.package_for_version', return_value={'name': 'fixture.exe'}),
+              patch('decklab_core.updates.install_windows', side_effect=launch),
+              patch('decklab_core.windows_station._update_lease', side_effect=lease),
+              patch('decklab_core.windows_station.threading.Thread')):
+            station.configure_updates(server)
+            server.open_update_installer('1.19.146')
+        self.assertEqual(events, ['held', 'released', 'setup'])
+
     def test_browser_rollback_uses_the_split_station_update_lock_but_no_collector_lease(self):
         from threading import Event
         from decklab_core.web_settings import SettingsError

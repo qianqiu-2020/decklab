@@ -166,6 +166,8 @@ english.CloseOtherSession=DeckLab is running from this directory in another Wind
 chinesesimplified.CloseOtherSession=另一个 Windows 登录会话正在从此目录运行 DeckLab。请关闭那个 DeckLab 窗口，再运行安装器。
 english.UnknownUpdateLauncher=Setup could not identify how to restart the current DeckLab. Open DeckLab from its Start menu shortcut and retry.
 chinesesimplified.UnknownUpdateLauncher=无法识别当前 DeckLab 的启动方式。请通过开始菜单的 DeckLab 快捷方式启动后再更新。
+english.StationStillRunning=DeckLab could not confirm that the workstation and its workers stopped. Check running tasks and board ownership before retrying.
+chinesesimplified.StationStillRunning=安装器未确认工位和后台程序都已停止。请检查在途任务和板卡占用后再试。
 #ifdef PrivateStation
 #ifdef StationDockerInstaller
 english.InstallDockerDesktop=Run the company Docker Desktop installer (optional)
@@ -191,7 +193,7 @@ Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoP
 var
   PreviousMode, PreviousPort, RetirementExitCode: Integer;
   RetirementRoot: String;
-  RetirementToolsReady, NativeInstallDone, RetirementAccepted: Boolean;
+  RetirementToolsReady, NativeInstallStarted, NativeInstallDone, RetirementAccepted, PreviousSplit: Boolean;
 
 function IsAutomaticUpdate: Boolean;
 begin
@@ -264,7 +266,7 @@ begin
   ExtractTemporaryFile('windows-process-launch.cs');
   if Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
-    ExpandConstant('{tmp}\windows-upgrade-mode.ps1') + '" -InstallDir "' + ExpandConstant('{app}') + '"',
+    ExpandConstant('{tmp}\windows-upgrade-mode.ps1') + '" -InstallDir "' + ExpandConstant('{app}') + '" -StopSplitStation',
     ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
     if Code = 4 then
@@ -273,9 +275,21 @@ begin
       Log(Result);
       Exit;
     end;
-    if (Code div 65536 >= 1) and (Code div 65536 <= 4) and (Code mod 65536 > 0) then
+    if Code = 5 then
+    begin
+      Result := ExpandConstant('{cm:StationStillRunning}');
+      Log(Result);
+      Exit;
+    end;
+    if (Code div 65536 >= 1) and (Code div 65536 <= 8) and (Code mod 65536 > 0) then
     begin
       PreviousMode := Code div 65536;
+      PreviousSplit := PreviousMode > 4;
+      if PreviousSplit then
+      begin
+        PreviousMode := PreviousMode - 4;
+        Log('Previous DeckLab station and its workers stopped.');
+      end;
       PreviousPort := Code mod 65536;
       Log('Will resume the installed DeckLab host on port ' + IntToStr(PreviousPort));
     end;
@@ -412,18 +426,9 @@ begin
   Result := RetirementExitCode;
 end;
 
-procedure DeinitializeSetup;
-var
-  Error: String;
-begin
-  if (RetirementRoot = '') or NativeInstallDone then Exit;
-  Error := UndoRetirement;
-  if Error <> '' then Log(Error);
-end;
-
 function ResumeHost: Boolean;
 begin
-  Result := PreviousMode <> 0;
+  Result := (PreviousMode <> 0) and (RetirementExitCode = 0);
 end;
 
 function OfferDefaultStart: Boolean;
@@ -451,7 +456,21 @@ begin
   end else begin
     Result := '--bind 127.0.0.1 --port ' + IntToStr(PreviousPort);
     if PreviousMode = 4 then Result := Result + ' --no-browser';
+    if PreviousSplit then Result := 'station ' + Result;
   end;
+end;
+
+procedure DeinitializeSetup;
+var
+  Error: String;
+  Code: Integer;
+begin
+  if NativeInstallDone then Exit;
+  Error := UndoRetirement;
+  if Error <> '' then Log(Error)
+  else if PreviousSplit and not NativeInstallStarted then
+    if not ExecAsOriginalUser(HostProgram(''), HostArguments(''), ExpandConstant('{app}'),
+      SW_SHOW, ewNoWait, Code) then Log('Failed to resume the prior station after cancelling setup: ' + IntToStr(Code));
 end;
 
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
@@ -563,6 +582,7 @@ var
   LanguageFile, LanguageCode: String;
   DriverResult: Integer;
 begin
+  if CurStep = ssInstall then NativeInstallStarted := True;
   if CurStep = ssDone then CollectRetirement;
   if CurStep = ssPostInstall then
   begin

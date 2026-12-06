@@ -534,7 +534,7 @@ def package_for_version(result, version):
     return result['package']
 
 
-def install_windows(package, *, install_dir=None, language='en', launch_context=nullcontext):
+def install_windows(package, *, install_dir=None, language='en', launch_context=nullcontext, station_base=None):
     # The downloaded installer must survive replacement of the running host.
     directory = Path(tempfile.mkdtemp(prefix='decklab-update-'))
     destination = directory / package['name']
@@ -545,11 +545,14 @@ def install_windows(package, *, install_dir=None, language='en', launch_context=
                 os.startfile(str(destination), 'runas')
                 return
             setup_language = 'chinesesimplified' if language == 'zh-CN' else 'english'
+            environment = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1')
+            if station_base is not None:
+                environment['DECKLAB_BASE'] = str(station_base)
             return subprocess.Popen([
                 str(destination), '/SILENT', '/SP-', '/NORESTART',
                 '/MERGETASKS=!usbdriver', '/DECKLABUPDATE=1',
                 '/DIR=' + str(install_dir), '/LANG=' + setup_language,
-            ], cwd=directory, env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1'))
+            ], cwd=directory, env=environment)
     except BaseException:
         destination.unlink(missing_ok=True)
         directory.rmdir()
