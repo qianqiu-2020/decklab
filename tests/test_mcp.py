@@ -50,7 +50,8 @@ class FakeAPI(BaseHTTPRequestHandler):
         if path.path == '/api/access':
             return self.reply(200, {
                 'version': 'fixture', 'open_access': False, 'share_enabled': token == OWNER,
-                'usb_topology_enabled': token == OWNER, 'grant_scope': 'connection' if token == TOKEN_A else None,
+                'usb_topology_enabled': token == OWNER,
+                'grant_scope': {TOKEN_A: 'connection', TOKEN_B: 'device'}.get(token),
                 'local_origin': 'http://127.0.0.1:8898', 'lan_hosts': ['192.0.2.7'],
             })
         if path.path == '/api/usb-topology' and token == OWNER:
@@ -410,23 +411,18 @@ class MCPTransportTests(APICase):
                 tools = await client.list_tools()
                 names = {tool.name for tool in tools.tools}
                 self.assertTrue({'get_capabilities', 'get_input_owner', 'claim_board', 'renew_board', 'release_board',
-                                 'list_devices', 'read_terminal', 'send_input', 'execute_command', 'execute_adb_command', 'start_task',
-                                 'get_task', 'cancel_task', 'read_boot', 'hardware_actions', 'list_team_test_cases',
-                                 'get_team_test_case', 'run_team_test_case', 'get_team_test_round',
-                                 'diagnose_board', 'run_board_visual_test'}.issubset(names))
+                                 'list_devices', 'read_terminal', 'send_input', 'start_task',
+                                 'get_task', 'cancel_task', 'read_boot', 'hardware_actions'}.issubset(names))
+                self.assertFalse(names & {'list_desktop_sessions', 'get_board_usage_history', 'list_images',
+                                          'list_team_test_cases', 'get_board_visual_test', 'execute_adb_command'})
+                denied = await client.call_tool('list_desktop_sessions', {'device': 'raw-A'})
+                self.assertTrue(denied.is_error)
                 schemas = {tool.name: tool.input_schema['properties'] for tool in tools.tools}
-                self.assertTrue({'read_archive_log', 'list_archived_commands', 'get_board_usage_history',
-                                 'close_terminal_sessions',
-                                 'list_visual_case_runs', 'confirm_stream_flash_layout'}.issubset(names))
+                self.assertTrue({'read_archive_log', 'list_archived_commands', 'close_terminal_sessions'}.issubset(names))
                 self.assertTrue({'since', 'until', 'count', 'recent', 'anchor_file', 'anchor_off',
                                  'archive_connection'}.issubset(schemas['search_boots']))
-                for name in ('send_input', 'execute_command', 'execute_adb_command', 'start_task', 'desktop_input',
-                             'start_flash', 'confirm_flash_selection', 'set_boot_priority'):
+                for name in ('send_input', 'start_task'):
                     self.assertIn('execution_lease', schemas[name])
-                self.assertIn('discover', schemas['list_desktop_sessions'])
-                for preview in ('preview_flash', 'preview_flash_selection'):
-                    self.assertIn('none', schemas[preview]['verify']['enum'])
-                    self.assertEqual(schemas[preview]['reset_after']['default'], False)
                 self.assertIn('request_id', schemas['start_task'])
                 self.assertIn('request_id', schemas['get_task'])
                 self.assertNotIn('execution_lease', schemas['get_capabilities'])
@@ -501,7 +497,19 @@ class MCPTransportTests(APICase):
                         async with MCPClient(transport, mode=mode) as client:
                             tools = await client.list_tools()
                             names = {tool.name for tool in tools.tools}
-                            self.assertTrue({'send_input', 'list_archived_commands', 'list_visual_case_runs'}.issubset(names))
+                            self.assertTrue({'send_input', 'list_archived_commands'}.issubset(names))
+                            self.assertEqual('list_visual_case_runs' in names, token != TOKEN_A)
+                            self.assertEqual('get_board_visual_test' in names, token == TOKEN_B)
+                            self.assertEqual('list_flash_targets' in names, owner)
+                            if token == TOKEN_B:
+                                schemas = {tool.name: tool.input_schema['properties'] for tool in tools.tools}
+                                self.assertIn('discover', schemas['list_desktop_sessions'])
+                                for name in ('execute_command', 'execute_adb_command', 'desktop_input',
+                                             'start_flash', 'confirm_flash_selection', 'set_boot_priority'):
+                                    self.assertIn('execution_lease', schemas[name])
+                                for preview in ('preview_flash', 'preview_flash_selection'):
+                                    self.assertIn('none', schemas[preview]['verify']['enum'])
+                                    self.assertEqual(schemas[preview]['reset_after']['default'], False)
                             self.assertEqual(decklab_mcp.OWNER_TOOLS & names,
                                              decklab_mcp.OWNER_TOOLS if owner else set())
                             usb = await client.call_tool('get_usb_diagnostics', {'view': 'topology'})

@@ -1526,7 +1526,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         owner = (bool(self.auth_token) and authorization.startswith('Bearer ')
                  and isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
                  and self._owner_authorized())
-        if not owner and not self._agent_grant():
+        grant = None if owner else self._agent_grant()
+        if not owner and not grant:
             self.close_connection = True
             if self.command == 'POST':
                 self._discard_denied_body(4096)
@@ -1579,6 +1580,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 'Mcp-Session-Id', 'Last-Event-ID', 'Mcp-Method', 'Mcp-Name') if self.headers.get(name) is not None}
             if owner:
                 headers['X-DeckLab-MCP-Owner'] = '1'
+            elif grant:
+                headers['X-DeckLab-MCP-Grant-Scope'] = grant['scope']
             if getattr(host, 'proxy_secret', ''):
                 headers['X-DeckLab-Gateway-Key'] = host.proxy_secret
             if length:

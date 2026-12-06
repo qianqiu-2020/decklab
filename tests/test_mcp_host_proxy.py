@@ -125,7 +125,7 @@ class MCPProxyTests(unittest.TestCase):
         handler.headers.update({'Accept': 'application/json, text/event-stream',
             'MCP-Protocol-Version': '2025-06-18', 'Mcp-Session-Id': 'session-id',
             'X-DeckLab-Actor': 'web', 'Cookie': 'decklab_share=secret', 'X-Forwarded-For': 'remote',
-            'X-DeckLab-MCP-Owner': '1'})
+            'X-DeckLab-MCP-Owner': '1', 'X-DeckLab-MCP-Grant-Scope': 'owner'})
         connection = mock.Mock()
         connection.getresponse.return_value = self.reply(headers={'MCP-Protocol-Version': '2025-06-18'})
         with mock.patch.object(control.http.client, 'HTTPConnection', return_value=connection) as factory:
@@ -143,6 +143,7 @@ class MCPProxyTests(unittest.TestCase):
         self.assertNotIn('cookie', headers)
         self.assertNotIn('x-decklab-actor', headers)
         self.assertNotIn('x-decklab-mcp-owner', headers)
+        self.assertEqual(headers['x-decklab-mcp-grant-scope'], self.grant['scope'])
         self.assertNotIn('x-forwarded-for', headers)
         connection.close.assert_called_once()
 

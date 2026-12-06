@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,9 +79,10 @@ func (b *bridge) post(ctx context.Context, path string, payload []byte, headers 
 }
 
 type catalog struct {
-	Instructions string      `json:"instructions"`
-	OwnerTools   []string    `json:"ownerTools"`
-	Tools        []*mcp.Tool `json:"tools"`
+	Instructions   string              `json:"instructions"`
+	OwnerTools     []string            `json:"ownerTools"`
+	ToolExclusions map[string][]string `json:"toolExclusions"`
+	Tools          []*mcp.Tool         `json:"tools"`
 }
 
 func toolError(message string) *mcp.CallToolResult {
@@ -158,6 +160,12 @@ func service(b toolBridge, proxyKey string) (http.Handler, error) {
 	impl := &mcp.Implementation{Name: "DeckLab", Version: "0.1.0"}
 	options := &mcp.ServerOptions{Instructions: c.Instructions}
 	scoped, owner := mcp.NewServer(impl, options), mcp.NewServer(impl, options)
+	serversByGrant := make(map[string]*mcp.Server)
+	for _, scope := range []string{"all", "device", "connection"} {
+		if len(c.ToolExclusions[scope]) > 0 {
+			serversByGrant[scope] = mcp.NewServer(impl, options)
+		}
+	}
 	restricted := make(map[string]bool)
 	for _, name := range c.OwnerTools {
 		restricted[name] = true
@@ -167,14 +175,24 @@ func service(b toolBridge, proxyKey string) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid tool schema for %s: %w", tool.Name, err)
 		}
-		owner.AddTool(tool, handler)
+		if !slices.Contains(c.ToolExclusions["owner"], tool.Name) {
+			owner.AddTool(tool, handler)
+		}
 		if !restricted[tool.Name] {
 			scoped.AddTool(tool, handler)
+			for scope, server := range serversByGrant {
+				if !slices.Contains(c.ToolExclusions[scope], tool.Name) {
+					server.AddTool(tool, handler)
+				}
+			}
 		}
 	}
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		if r.Header.Get("X-DeckLab-MCP-Owner") == "1" {
 			return owner
+		}
+		if server := serversByGrant[r.Header.Get("X-DeckLab-MCP-Grant-Scope")]; server != nil {
+			return server
 		}
 		return scoped
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})

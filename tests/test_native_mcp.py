@@ -24,6 +24,7 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 import decklab_mcp as mcp
 from decklab_core.mcp_host import MCPHost
+from decklab_core.mcp_tools.visual_cases import VisualCaseAccess
 from decklab_core.native_mcp import PipeToolBridge, ToolRegistry
 from test_connection_access import api_request, protected_connection
 
@@ -392,7 +393,8 @@ class RegistryTests(unittest.TestCase):
         finally:
             mcp.MCP_OWNER.reset(marker)
         expected = {t.name: t.model_dump(exclude_none=True, by_alias=True) for t in sdk}
-        actual = {t['name']: t for t in ToolRegistry(mcp.Adapter(settings)).tools}
+        actual = {t['name']: t for t in ToolRegistry(mcp.Adapter(settings)).tools
+                  if t['name'] not in mcp.TOOL_EXCLUSIONS_BY_SCOPE['owner']}
         self.assertEqual(actual.keys(), expected.keys())
         for name, tool in actual.items():
             with self.subTest(tool=name):
@@ -430,7 +432,7 @@ class InstalledGatewayTests(unittest.TestCase):
 
             def verify(token, connection_id=connection):
                 return rpc(token, 'tools/call', {'name': 'verify_adb_wiring', 'arguments': {
-                    'device': device.key, 'connection_id': connection_id}})['result']
+                    'device': device.key, 'connection_id': connection_id}})
 
             with mock.patch('decklab_core.board_cases.platform_tools.adb_executable', return_value='fixture-adb'), \
                     mock.patch('decklab_core.usb_topology.usb_device', return_value={
@@ -440,17 +442,17 @@ class InstalledGatewayTests(unittest.TestCase):
                 status, web = api_request(fixture.url, '/api/hardware', fixture.token,
                                           query={**scope, 'adb_binding': '1'})
                 self.assertEqual((status, web['adb_binding']), (200, expected))
-                self.assertEqual(verify(fixture.token)['structuredContent'], web)
-                self.assertEqual(verify(grant)['structuredContent'], web)
-                self.assertTrue(verify(attachment_grant)['isError'])
-                self.assertTrue(verify(fixture.token, 'previous-connection')['isError'])
+                self.assertEqual(verify(fixture.token)['result']['structuredContent'], web)
+                self.assertEqual(verify(grant)['result']['structuredContent'], web)
+                self.assertIn('error', verify(attachment_grant))
+                self.assertTrue(verify(fixture.token, 'previous-connection')['result']['isError'])
                 self.assertEqual(binding.call_count, 3)
                 self.assertEqual(device.adb_wiring['path'], expected['usb_port'])
                 self.assertEqual(device.adb_wiring['generation'], 'fixture-usb')
                 self.assertEqual(fixture.manager.adb_usb_paths[serial], expected['usb_port'])
             with mock.patch('decklab_core.board_cases.adb_binding', return_value={
                     **expected, 'connection_id': 'different-connection'}):
-                self.assertTrue(verify(grant)['isError'])
+                self.assertTrue(verify(grant)['result']['isError'])
 
     def test_terminal_pages_preserve_bytes_and_reject_a_replaced_attachment(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
@@ -971,7 +973,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIsNotNone(token)
             return {'sequence': 2**63 - 1}
 
-        def replay(_adapter, **_):
+        def replay(_access, **_):
             slow_started.set()
             if not unblock.wait(10):
                 raise TimeoutError()
@@ -980,14 +982,15 @@ class InstalledGatewayTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
                 protected_connection() as fixture, MCPHost(fixture.url, demo_gateway=gateway) as host, \
-                mock.patch.object(mcp.Adapter, 'devices', devices), mock.patch.object(mcp.Adapter, 'visual_case_replay', replay), \
+                mock.patch.object(mcp.Adapter, 'devices', devices), mock.patch.object(VisualCaseAccess, 'visual_case_replay', replay), \
                 ThreadPoolExecutor(max_workers=2) as pool:
             fixture.control.mcp_host = host
             self.assertIsInstance(host._bridge, PipeToolBridge)
             self.assertTrue(host.snapshot()['mcp_enabled'], host.snapshot())
+            token, _ = fixture.grant_store.issue('device', 'REPLAY-FIXTURE')
 
             def call_tool(name, arguments):
-                status, reply = api_request(fixture.url, '/mcp', fixture.token, payload={
+                status, reply = api_request(fixture.url, '/mcp', token, payload={
                     'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}},
                     headers={'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25'})
                 self.assertEqual(status, 200)
@@ -1013,10 +1016,11 @@ class InstalledGatewayTests(unittest.TestCase):
                 'run_id': 'fixture-run', 'case_id': 'FIXTURE', 'frame_id': frame['id']}}}
         with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
                 protected_connection() as fixture, MCPHost(fixture.url, demo_gateway=Path(BINARY)) as host, \
-                mock.patch.object(mcp.Adapter, 'visual_case_replay', return_value=result):
+                mock.patch.object(VisualCaseAccess, 'visual_case_replay', return_value=result):
             fixture.control.mcp_host = host
             self.assertTrue(host.snapshot()['mcp_enabled'], host.snapshot())
-            status, response = api_request(fixture.url, '/mcp', fixture.token, payload=payload, headers={
+            token, _ = fixture.grant_store.issue('device', 'REPLAY-FIXTURE')
+            status, response = api_request(fixture.url, '/mcp', token, payload=payload, headers={
                 'MCP-Protocol-Version': '2025-11-25', 'Accept': 'application/json, text/event-stream'})
         self.assertEqual(status, 200)
         metadata, picture = response['result']['content']
@@ -1112,9 +1116,13 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertNotIn(token, json.dumps(live))
                 self.assertNotIn(config[-1], json.dumps(live))
                 self.assertNotIn(grant['actor'], json.dumps(live))
-                for denied in (same_board, other_board, all_boards):
+                for denied in (same_board, other_board):
                     content = call('get_board_visual_test', caller=denied, error=True, frame_id=frame['id'], **ids)
                     self.assertTrue(all(item['type'] == 'text' and image not in item['text'] for item in content))
+                status, denied = api_request(fixture.url, '/mcp', all_boards, headers=headers, payload=
+                    request_payload('get_board_visual_test', dict(ids, frame_id=frame['id'])))
+                self.assertEqual(status, 200)
+                self.assertIn('error', denied)
                 self.assertEqual(api_request(fixture.url, '/api/board-visual-test', fixture.token, query=ids)[0], 403)
                 call('get_board_visual_test', error=True, frame_id='missing-frame', **ids)
                 finish.set()
@@ -1345,7 +1353,11 @@ class InstalledGatewayTests(unittest.TestCase):
                     tools = {item['name']: item['inputSchema'] for item in rpc(token, 'tools/list')['tools']}
                     for name in ('upload_file', 'download_file'):
                         self.assertEqual(tools[name]['properties']['channel']['enum'], ['serial', 'adb', 'ssh'])
-                    self.assertEqual(tools['copy_file']['properties']['destination_channel']['enum'], ['serial', 'adb', 'ssh'])
+                    if token == all_token:
+                        self.assertEqual(tools['copy_file']['properties']['destination_channel']['enum'],
+                                         ['serial', 'adb', 'ssh'])
+                    else:
+                        self.assertNotIn('copy_file', tools)
 
                 scope = {'device': a.key, 'connection_id': a.connection_id}
                 args = dict(scope, path='/tmp/legacy', channel='ssh', request_id='fixture-old-station')
@@ -1402,8 +1414,8 @@ class InstalledGatewayTests(unittest.TestCase):
                 copy_args = dict(scope, path='/tmp/from-a', to_device=b.key, to_connection_id=b.connection_id,
                                  to_path='/tmp/to-b', source_channel='ssh', destination_channel='adb',
                                  request_id='fixture-copy')
-                denied = rpc(board_token, 'tools/call', name='copy_file', arguments=copy_args)
-                self.assertTrue(denied.get('isError'), denied)
+                denied = remote(board_token, 'tools/call', {'name': 'copy_file', 'arguments': copy_args})
+                self.assertIn('error', denied)
                 copied = wait_for_task(all_token, tool(all_token, 'copy_file', **copy_args)['task']['id'])
                 self.assertEqual((copied['result']['source_channel'], copied['result']['destination_channel']), ('ssh', 'adb'))
                 self.assertIn(copied['id'], {task['id'] for task in tool(all_token, 'list_tasks', device=b.key,
@@ -1467,7 +1479,8 @@ class InstalledGatewayTests(unittest.TestCase):
                     pass
             self.assertEqual(denied.exception.code, 401)
             tools = {item['name'] for item in rpc('tools/list')['tools']}
-            self.assertEqual(tools, set(host._bridge.registry.functions) - mcp.OWNER_TOOLS)
+            self.assertEqual(tools, set(host._bridge.registry.functions) - mcp.OWNER_TOOLS
+                             - mcp.TOOL_EXCLUSIONS_BY_SCOPE['connection'])
             listed = rpc('tools/call', name='list_devices', arguments={})['structuredContent']
             selected, = listed['devices']
             invalid = rpc('tools/call', name='send_input', arguments={'device': selected['key'], 'data': 42})
@@ -1559,10 +1572,28 @@ class InstalledGatewayTests(unittest.TestCase):
 
     def test_https_owner_and_scoped_tool_visibility(self):
         with self.https_owner_gateway() as (fixture, host, rpc, _):
-            owner = rpc(fixture.owner_token, 'tools/list', {})['result']['tools']
-            self.assertEqual({t['name'] for t in owner}, set(host._bridge.registry.functions))
-            scoped = rpc(fixture.token, 'tools/list', {})['result']['tools']
-            self.assertFalse({t['name'] for t in scoped} & mcp.OWNER_TOOLS)
+            def names(token):
+                return {tool['name'] for tool in rpc(token, 'tools/list', {})['result']['tools']}
+
+            owner = names(fixture.owner_token)
+            self.assertEqual(owner, set(host._bridge.registry.functions) - {
+                'diagnose_board', 'run_board_visual_test', 'get_board_visual_test'})
+            connection = names(fixture.token)
+            board, _ = fixture.grant_store.issue('device', 'CATALOG-FIXTURE')
+            all_boards, _ = fixture.grant_store.issue('all')
+            board_names, all_names = names(board), names(all_boards)
+            for scope in (connection, board_names, all_names):
+                self.assertFalse(scope & mcp.OWNER_TOOLS)
+                self.assertTrue({'list_devices', 'read_terminal', 'get_workbench_access'} <= scope)
+            self.assertFalse(connection & {'list_desktop_sessions', 'get_board_usage_history', 'list_images',
+                                           'list_flash_targets', 'copy_file', 'list_visual_cases'})
+            self.assertTrue({'list_desktop_sessions', 'get_board_usage_history', 'list_visual_cases',
+                             'get_board_visual_test'} <= board_names)
+            self.assertFalse(board_names & {'list_flash_targets', 'copy_file'})
+            self.assertTrue({'list_flash_targets', 'copy_file', 'list_desktop_sessions'} <= all_names)
+            self.assertFalse(all_names & {'list_visual_cases', 'get_board_visual_test'})
+            self.assertIn('error', rpc(fixture.token, 'tools/call', {
+                'name': 'list_desktop_sessions', 'arguments': {'device': fixture.device.key}}))
             params = {'name': 'get_usb_diagnostics', 'arguments': {'view': 'topology'}}
             with mock.patch('decklab_core.usb_topology.usb_tree', return_value={'buses': []}) as sample:
                 result = rpc(fixture.owner_token, 'tools/call', params)['result']

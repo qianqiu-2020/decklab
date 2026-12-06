@@ -45,6 +45,7 @@ from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTermina
 
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
+MCP_GRANT_SCOPE = ContextVar('decklab_mcp_grant_scope', default=None)
 OWNER_TOOLS = frozenset({'set_log_alias',
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
@@ -65,6 +66,31 @@ OWNER_TOOLS = frozenset({'set_log_alias',
                          'download_controller_image', 'confirm_task_recovery'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
                                                        | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS | FLASH_OWNER_TOOLS
                                                        | TERMINAL_OWNER_TOOLS | TITANX_OWNER_TOOLS | VISUAL_CASE_OWNER_TOOLS)
+
+# These exclusions mirror unconditional Web scope checks. Board availability,
+# attachment checks and operation-specific permissions are checked at execution.
+STATION_WIDE_TOOLS = frozenset({'list_flash_targets', 'copy_file'})
+DELEGATED_BOARD_TOOLS = frozenset({'diagnose_board', 'run_board_visual_test', 'get_board_visual_test'})
+SINGLE_BOARD_AGENT_TOOLS = DELEGATED_BOARD_TOOLS | frozenset({
+    'check_board_visual_agent',
+    'list_visual_cases', 'start_visual_case_run', 'get_visual_case_run', 'list_visual_case_runs', 'get_visual_case_replay',
+})
+IDENTIFIED_BOARD_TOOLS = frozenset({
+    'get_board_usage_history', 'verify_adb_wiring', 'compare_boots', 'close_adb',
+    'execute_command', 'execute_adb_command',
+    'list_desktop_sessions', 'open_desktop', 'capture_desktop', 'desktop_input', 'close_desktop',
+    'list_team_test_cases', 'get_team_test_case', 'get_team_test_round', 'run_team_test_case',
+    'list_images', 'list_downloaded_images', 'download_image',
+    'probe_flash_target', 'flash_capabilities', 'read_device_storage', 'inspect_flash_disks', 'preview_flash',
+    'start_flash', 'boot_ram', 'stream_flash', 'prepare_stream_flash', 'confirm_prepared_stream_flash',
+    'confirm_stream_flash_layout', 'preview_flash_selection', 'confirm_flash_selection', 'set_boot_priority',
+})
+TOOL_EXCLUSIONS_BY_SCOPE = {
+    'owner': DELEGATED_BOARD_TOOLS,
+    'all': SINGLE_BOARD_AGENT_TOOLS,
+    'device': STATION_WIDE_TOOLS,
+    'connection': STATION_WIDE_TOOLS | SINGLE_BOARD_AGENT_TOOLS | IDENTIFIED_BOARD_TOOLS,
+}
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -311,6 +337,12 @@ class Adapter:
         access = self.client(token).request('/api/access')
         if access.get('open_access') is not False or access.get('share_enabled') is not True:
             raise ClientError('A configured owner credential is required', status=401, code='unauthorized')
+
+    def grant_scope(self, token):
+        scope = self.client(token).request('/api/access').get('grant_scope')
+        if scope not in ('all', 'device', 'connection'):
+            raise ClientError('A current DeckLab agent grant is required', status=401, code='unauthorized')
+        return scope
 
     def capabilities(self, token=None):
         return self.client(token).request('/api/capabilities')
@@ -1632,9 +1664,21 @@ def create_server(settings, adapter=None):
 
     adapter = adapter or Adapter(settings)
     class DeckLabMCPServer(server_class):
+        @staticmethod
+        def _unavailable_tools():
+            scope = 'owner' if MCP_OWNER.get() else MCP_GRANT_SCOPE.get()
+            excluded = TOOL_EXCLUSIONS_BY_SCOPE.get(scope, frozenset())
+            return excluded if scope == 'owner' else excluded | OWNER_TOOLS
+
         async def list_tools(self):
             tools = await super().list_tools()
-            return [tool for tool in tools if tool.name not in OWNER_TOOLS] if not MCP_OWNER.get() else tools
+            excluded = self._unavailable_tools()
+            return [tool for tool in tools if tool.name not in excluded]
+
+        async def call_tool(self, name, arguments, context=None):
+            if name in self._unavailable_tools():
+                raise ToolError('Tool unavailable for this credential')
+            return await super().call_tool(name, arguments, context)
 
     server = DeckLabMCPServer('DeckLab', version='0.1.0', instructions=MCP_INSTRUCTIONS)
     return register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextContent, ImageContent)
@@ -2202,8 +2246,8 @@ class GrantAuth:
             client, _ = scope.get('client') or ('', 0)
             owner = client in ('127.0.0.1', '::1') and headers.get('x-decklab-mcp-owner') == '1'
             token = bearer(headers, owner=owner)
-            check = self.adapter.check_owner if owner else self.adapter.devices
-            await to_thread.run_sync(check, token)
+            check = self.adapter.check_owner if owner else self.adapter.grant_scope
+            grant_scope = await to_thread.run_sync(check, token)
         except ClientError as error:
             status = 401 if error.status in (401, 403) else 503
             body = {'error': 'invalid DeckLab credentials' if status == 401 else 'DeckLab control unavailable'}
@@ -2211,9 +2255,11 @@ class GrantAuth:
                                     headers={'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store'})
             return await response(scope, receive, send)
         authority = MCP_OWNER.set(owner)
+        scope_marker = MCP_GRANT_SCOPE.set(grant_scope)
         try:
             await self.app(scope, receive, send)
         finally:
+            MCP_GRANT_SCOPE.reset(scope_marker)
             MCP_OWNER.reset(authority)
 
 

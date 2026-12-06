@@ -11,8 +11,8 @@ import threading
 from types import SimpleNamespace, UnionType
 from typing import Any, Literal, Union, get_args, get_origin
 
-from decklab_mcp import (Adapter, ClientError, MCP_INSTRUCTIONS, MCP_OWNER,
-                         OWNER_TOOLS, Settings, register_tools)
+from decklab_mcp import (Adapter, ClientError, MCP_INSTRUCTIONS, MCP_OWNER, OWNER_TOOLS,
+                         Settings, TOOL_EXCLUSIONS_BY_SCOPE, register_tools)
 from decklabctl import Client
 from .station_queries import STATION_QUERY_ROUTES
 from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
@@ -123,7 +123,8 @@ class ToolRegistry:
             MCP_OWNER.reset(marker)
 
     def catalog(self):
-        return {'instructions': MCP_INSTRUCTIONS, 'ownerTools': sorted(OWNER_TOOLS), 'tools': self.tools}
+        return {'instructions': MCP_INSTRUCTIONS, 'ownerTools': sorted(OWNER_TOOLS), 'tools': self.tools,
+                'toolExclusions': {scope: sorted(names) for scope, names in TOOL_EXCLUSIONS_BY_SCOPE.items()}}
 
     def invoke(self, payload, authorization, owner):
         try:
