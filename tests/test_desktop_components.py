@@ -129,7 +129,7 @@ assert ('rdp-sources.zip' in layout.__file__) == bool(int(sys.argv[2]))
         (folder / 'decklab-mcp-worker').unlink()
         self.assertEqual(updates.upgrade_package(self.release, self.version, self.base, 'linux')['name'], station['name'])
 
-    def test_debian_install_checks_file_contents_edition_and_version_before_dpkg(self):
+    def test_debian_install_checks_file_contents_edition_and_version_before_apt(self):
         deb = self.root / self.name
         debian = self.root / 'fake/DEBIAN'
         debian.mkdir(parents=True)
@@ -146,16 +146,20 @@ assert ('rdp-sources.zip' in layout.__file__) == bool(int(sys.argv[2]))
             item = updates.release_package(self.release, self.version, self.base, 'linux', self.kind)
             installs = []
             def run(args, **kwargs):
-                if args[:2] == ['/usr/bin/dpkg', '-i']:
+                if args[0] == '/usr/bin/apt-get':
                     installs.append(args)
                     return subprocess.CompletedProcess(args, 0)
-                return real_run(args, **kwargs)
+                if args[:2] == ['/usr/bin/dpkg-deb', '-f']:
+                    return real_run(args, **kwargs)
+                raise AssertionError(f'Unexpected installation command: {args[0]}')
             with mock.patch.object(updates, 'open_nexus', side_effect=lambda *_: deb.open('rb')), \
                     mock.patch.object(updates.subprocess, 'check_output', side_effect=query), \
                     mock.patch.object(updates.subprocess, 'run', side_effect=run):
                 if edition == 'internal':
                     updates.install_linux(item, self.version, desktop_only=True)
                     self.assertEqual(len(installs), 1)
+                    self.assertEqual(installs[0][-2], 'install')
+                    self.assertEqual(Path(installs[0][-1]).name, self.name)
                 else:
                     with self.assertRaises(updates.UpdateError):
                         updates.install_linux(item, self.version, desktop_only=True)

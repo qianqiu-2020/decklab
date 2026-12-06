@@ -91,7 +91,8 @@ class SettingsTests(unittest.TestCase):
         self.assertNotEqual(after['restart_revision'], self.settings.snapshot()['restart_revision'])
 
     def test_browser_groups_render_every_field_offered_by_server(self):
-        source = (Path(__file__).parents[1] / 'frontend/src/settings.ts').read_text(encoding='utf-8')
+        catalog = Path(__file__).parents[1] / 'frontend/src/browser-modules/settings/catalog.ts'
+        source = catalog.read_text(encoding='utf-8')
         groups = source.split('const groups:', 1)[1].split('const labels:', 1)[0]
         names = re.findall(r"'([A-Z][A-Z0-9_]*)'", groups)
         self.assertEqual(len(names), len(set(names)), 'a field must have one settings location')

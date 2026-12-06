@@ -151,12 +151,10 @@ class StaticCompressionTests(unittest.TestCase):
         self.handler.static_root = Path(__file__).resolve().parents[1]
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
+        initial_scripts = {'static/app.js', 'static/i18n.js', 'static/serial-progress.js',
+                           'static/tasks.js', 'static/titanx-setup.js', 'static/ui-common.js',
+                           'vendor/preact/preact.umd.js'}
         lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
-        compatibility_scripts = {'static/archives.js', 'static/boot-compare.js', 'static/diagnostics.js', 'static/terminal-navigation.js',
-                                 'static/desktop-ui.js', 'static/device-card.js',
-                                 'static/device-overview.js', 'static/fleet-sharing.js',
-                                 'static/board-links.js', 'static/devices.js',
-                                 'static/terminal-sessions.js', 'static/terminal-view.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')
         self.assertEqual(entry_status, 200)
         for relative in FRONTEND_COMPONENT_FILES:
@@ -165,14 +163,14 @@ class StaticCompressionTests(unittest.TestCase):
             with self.subTest(relative=relative):
                 route = '/' + relative
                 script_tag = ('src="' + route + '"').encode()
-                if relative in compatibility_scripts:
-                    self.assertNotIn(script_tag, page)
-                    self.assertNotIn(route.encode(), entry)
+                if relative in initial_scripts:
+                    self.assertIn(script_tag, page)
                 elif relative in lazy_scripts:
                     self.assertNotIn(script_tag, page)
                     self.assertIn(route.encode(), entry)
                 else:
-                    self.assertIn(script_tag, page)
+                    self.assertNotIn(script_tag, page)
+                    self.assertNotIn(route.encode(), entry)
                 code, headers, body = self.read(route, 'identity')
                 self.assertEqual(code, 200)
                 self.assertIn('javascript', headers['Content-Type'])
@@ -183,8 +181,7 @@ class StaticCompressionTests(unittest.TestCase):
         _, _, page = self.read('/')
         entry = b'<script src="/static/tasks.js"'
         self.assertEqual(page.count(entry), 1)
-        for name in ('app', 'board-control', 'desktop', 'file-transfer', 'image-store', 'image-workspaces'):
-            self.assertLess(page.index(entry), page.index(f'<script src="/static/{name}.js"'.encode()))
+        self.assertLess(page.index(entry), page.index(b'<script src="/static/app.js"'))
         for name in ('client', 'presentation', 'recovery'):
             marker = f'// src/browser-modules/tasks/{name}.ts'.encode()
             containing = [path for path in FRONTEND_COMPONENT_FILES if path.endswith('.js')
