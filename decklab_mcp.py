@@ -63,6 +63,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case
                          'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
                          'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery',
+                         'prepare_stream_flash', 'confirm_prepared_stream_flash',
                          'skip_flash_verification'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
                                                        | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS
                                                        | TERMINAL_OWNER_TOOLS | TITANX_OWNER_TOOLS)
@@ -1229,14 +1230,46 @@ class Adapter:
             binding_revision=binding_revision, request_id=request_id), post=True, token=token)
 
     def stream_flash(self, target, url, system_storage, request_id, sha256='', reset_after=True,
-                     token=None, media=None, verify_archive=False):
+                     token=None, media=None, verify_archive=False, *, prepare_revision=None):
         parameters = dict(url=url, system_storage=system_storage, request_id=request_id,
                           sha256=sha256, reset_after=reset_after)
         if media is not None:
             parameters['media'] = media
         if verify_archive:
             parameters['verify_archive'] = True
+        if prepare_revision is not None:
+            parameters.update(prepare_only=True, binding_revision=prepare_revision,
+                              request_id=validate_request_id(request_id))
         return self.flash_api(target, '/api/flash-stream', parameters, post=True, token=token)
+
+    def confirm_prepared_stream_flash(self, target, task_id, request_id, token=None):
+        if not target.target_id or not re.fullmatch(r'[0-9a-f]{24}', task_id):
+            raise ClientError('Use the original preparation task ID and the verified USB loader target')
+        request_id = validate_request_id(request_id)
+        task = self.task('', task_id=task_id, token=token)['task']
+        details, result = task.get('flash') or {}, task.get('result') or {}
+        prepared = result.get('stream_preparation')
+        fields = {'url': 'source_url', 'sha256': 'source_sha256', 'system_storage': 'system_storage',
+                  'media': 'media', 'reset_after': 'reset_after', 'memory_budget': 'memory_budget',
+                  'verify_archive': 'verify_archive'}
+        if (task.get('id') != task_id or task.get('kind') != 'flash-preview' or task.get('state') != 'completed'
+                or details.get('operation') != 'stream-prepare' or details.get('recovery_required')
+                or details.get('prepared_loader_observed') is not True or result.get('write_result') != 'not-started'
+                or not isinstance(prepared, dict) or prepared.get('target_id') != target.target_id
+                or prepared.get('target_generation') != target.target_generation
+                or target.target_generation != details.get('prepared_target_generation')
+                or target.target_generation == details.get('target_generation')
+                or any(key not in prepared for key in fields.values())):
+            raise ClientError('The original task has no confirmed preparation for this USB loader',
+                              status=409, code='stale')
+        parameters = {key: prepared[source] for key, source in fields.items()}
+        parameters.update(prepared_stream_from=task_id, request_id=request_id)
+        try:
+            return self.flash_api(target, '/api/flash-stream', parameters, post=True, token=token)
+        except ClientError as error:
+            if error.status is not None and error.status < 500 and error.status != 408:
+                raise
+            raise SubmissionUnconfirmed(request_id, error) from error
 
     def confirm_stream_flash_layout(self, target, task_id, layout_sha256, request_id, token=None):
         if not target.target_id:
@@ -2106,12 +2139,28 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         usb:0 for a board-side USB disk, or leave it empty when writing only NOR.
         The package tables define which boot areas and partitions are replaced.
         Optional whole-archive verification completes after the writes. Use
-        flash_capabilities first and recover the original task after a lost reply.
+        flash_capabilities first. If it reports stream_prepare_only, use prepare_stream_flash
+        and then confirm_prepared_stream_flash. Query the original task after a lost reply.
         If a failed task offers built-in layouts, review it with get_task before
         explicitly confirming one via confirm_stream_flash_layout."""
         return call(ctx, adapter.stream_flash, target=target, url=url, system_storage=system_storage,
                     request_id=request_id, sha256=sha256, reset_after=reset_after, media=media,
                     verify_archive=verify_archive, execution_lease=execution_lease)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def prepare_stream_flash(target: FlashTarget, url: str, system_storage: str, binding_revision: int,
+                             request_id: str, ctx: Context, sha256: str = '', reset_after: bool = True,
+                             media: list[str] | None = None, verify_archive: bool = False) -> dict[str, Any]:
+        """Owner only. Use when flash_capabilities reports stream_prepare_only. Load the K3 temporary USB loader into RAM and record the proposed URL, media and verification options. Board storage writes require a separate confirmation. Use get_task with the supplied request_id to read the original result and verified loader generation."""
+        return owner_call(ctx, adapter.stream_flash, target=target, url=url, system_storage=system_storage,
+                          request_id=request_id, sha256=sha256, reset_after=reset_after,
+                          media=media, verify_archive=verify_archive, prepare_revision=binding_revision)
+
+    @server.tool(annotations=write, structured_output=True)
+    def confirm_prepared_stream_flash(target: FlashTarget, task_id: str, request_id: str, ctx: Context) -> dict[str, Any]:
+        """Owner only. After the user authorizes the prepared URL and media, start the writes using the original preparation task and its verified USB loader generation. The station reuses the recorded URL, media and verification options. If the response is lost, query get_task with this confirmation's request_id before another action."""
+        return owner_call(ctx, adapter.confirm_prepared_stream_flash, target=target, task_id=task_id,
+                          request_id=request_id)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_stream_flash_layout(target: FlashTarget, task_id: str, layout_sha256: str, request_id: str,

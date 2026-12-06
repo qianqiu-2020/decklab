@@ -4077,6 +4077,79 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual([item[0]['artifact']['id'] for item in fixture.executor.executions], [image, image])
             self.assertEqual(completed['result']['verify_result'], 'verified')
 
+    def test_streaming_flash_confirms_only_the_recorded_native_bootrom_preparation(self):
+        from decklabctl import Client, ClientError
+        from test_native_flash_calibration import NativeFlashCalibrationTests, SCOPE
+
+        station = NativeFlashCalibrationTests().station(bootrom=True)
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _), \
+                mock.patch('decklab_core.flash_loaders.installed_for', return_value=True):
+            fixture.executor.supports_nor_snapshot = True
+            target = {key: SCOPE[key] for key in ('target_id', 'target_generation')}
+
+            def tool(name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            def success(name, **arguments):
+                reply = tool(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def terminal(request_id):
+                for _ in range(100):
+                    task = success('get_task', request_id=request_id)['task']
+                    if task['state'] not in ('queued', 'running'):
+                        self.assertEqual(task['state'], 'completed', task)
+                        return task
+                    time.sleep(.025)
+                self.fail('the original stream task did not finish')
+
+            capabilities = success('flash_capabilities', target=target)
+            self.assertIs(capabilities.get('stream_prepare_only'), True, capabilities)
+            options = {'target': target, 'url': 'https://images.example.test/Debian-K3.tar.gz',
+                       'system_storage': 'nvme:0', 'binding_revision': capabilities['binding_revision'],
+                       'request_id': 'mcp-stream-prepare-fixture', 'reset_after': False}
+            grant, _ = fixture.grants.issue('all')
+            self.assertIn('error', tool('prepare_stream_flash', token=grant, **options))
+            original = success('prepare_stream_flash', **options)['task']
+            task = terminal(options['request_id'])
+            self.assertEqual(task['id'], original['id'])
+            status, browser = api_request(fixture.url, '/api/task', fixture.token, query={'id': task['id']})
+            self.assertEqual(status, 200, browser)
+            self.assertEqual(browser['task']['result'], task['result'])
+            self.assertEqual(task['result']['write_result'], 'not-started')
+            self.assertEqual(fixture.executor.streams, [])
+
+            prepared = task['result']['stream_preparation']
+            new_target = dict(target, target_generation=prepared['target_generation'])
+            self.assertNotEqual(new_target, target)
+            confirm = {'task_id': task['id'], 'request_id': 'mcp-stream-confirm-fixture'}
+            wrong = tool('confirm_prepared_stream_flash', target=target, **confirm)
+            self.assertTrue(wrong.get('error') or wrong.get('result', {}).get('isError'), wrong)
+            self.assertEqual(fixture.executor.streams, [])
+            original_request = Client.request
+            submissions = []
+
+            def lose_response(client, route, payload=None, *args, **kwargs):
+                reply = original_request(client, route, payload, *args, **kwargs)
+                if route == '/api/flash-stream' and payload and payload.get('request_id') == confirm['request_id']:
+                    submissions.append(reply['task']['id'])
+                    raise ClientError('fixture lost write response')
+                return reply
+
+            with mock.patch.object(Client, 'request', new=lose_response):
+                uncertain = tool('confirm_prepared_stream_flash', target=new_target, **confirm)
+            self.assertTrue(uncertain.get('error') or uncertain.get('result', {}).get('isError'), uncertain)
+            self.assertIn(confirm['request_id'], json.dumps(uncertain))
+            completed = terminal(confirm['request_id'])
+            self.assertEqual(submissions, [completed['id']])
+            self.assertEqual(success('confirm_prepared_stream_flash', target=new_target, **confirm)['task']['id'],
+                             completed['id'])
+            writes, = fixture.executor.streams
+            self.assertEqual(writes['source_url'], options['url'])
+            self.assertEqual(writes['system_storage'], options['system_storage'])
+            self.assertFalse(writes['reset_after'])
+
     def test_fastboot_sequence_round_trips_between_web_and_mcp_with_one_executor_call(self):
         from decklab_core.flash_runner import LocalFlashExecutor, flash_features
         from test_native_fastboot_sequence import FAKE_HELPER

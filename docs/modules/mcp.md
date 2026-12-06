@@ -499,15 +499,21 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
    在 Go 工位使用主访问凭据、USB 目标和新的 `request_id` 提交。通过 `get_task(request_id=…)`
    查看原任务，完成后读 `result.plan`。若提交应答丢失，同样按原请求编号查询。
    在启动只读存储工作区后，也可用 `preview_flash_selection` 提供镜像编号、整包模式及上述固件选择。
-   预览期间可以向 RAM 加载临时固件，板上存储保持原样。
+   若工位报告 `bootrom_preview_supported`，提交预览时可从 `loader_sources` 选择 `loader_source`。
+   预览阶段只读取板上存储，可向 RAM 加载临时固件。
 5. 检查返回的写入范围、`write_layout`、擦除范围和校验要求，取得用户对具体范围的授权，
-   再用该 `plan.id`、绑定版本和唯一 `request_id` 调用 `start_flash`。若工位报告
-   `bootrom_preview_supported`，可从 `loader_sources` 选择 `loader_source`。任务核实了新加载器后，
-   确认时使用 `flash.prepared_target_generation`。有备份能力的计划可按需传入
+   再用该 `plan.id`、绑定版本和唯一 `request_id` 调用 `start_flash`。
+   任务核实了新加载器后，确认时使用 `flash.prepared_target_generation`。有备份能力的计划可按需传入
    `temporary_snapshot` 或 `retain_backup`，通过回执确认实际生成的备份。
 6. 用 `get_task(task_id)` 跟踪任务，无串口设备时省略 `device`。
    `get_flash_events` 从 `after=0` 开始，后续用 `next_after`；`truncated_before` 提示事件缓存空档。
    成功提交不代表刷写成功，还需检查终态及 `flash.write_result`、`flash.verify_result`。
+
+若 `flash_capabilities` 返回 `stream_prepare_only=true`，先调用 `prepare_stream_flash`，传入
+USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request_id`。工位只加载 RAM 中的临时加载器。
+用 `get_task(request_id=…)` 读取 `result.stream_preparation`，核对其中的镜像、介质和新 USB 代次。
+取得用户对该范围的写入授权后，用准备任务编号、新 USB 代次和另一个 `request_id`
+调用 `confirm_prepared_stream_flash`。工位使用准备时保存的选项。提交应答丢失时查确认请求的编号。
 
 若极速刷机失败，且 `get_task` 显示 `flash.write_result="not-started"` 并返回 `flash.builtin_layout.choices`，
 核对任务里的原目标盘、介质和候选分区表。得到具体写入授权后，调用 `confirm_stream_flash_layout`，
