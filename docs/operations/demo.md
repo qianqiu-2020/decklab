@@ -13,8 +13,9 @@ Open **http://127.0.0.1:8899/** or pass `--port` to run another local instance.
 Save TypeScript or HTML to refresh the browser. Saving a stylesheet
 updates it in the open page. The TypeScript compiler keeps its project state
 between edits, checks syntax and writes development assets to a temporary
-directory. The browser reload client is compiled by the same watcher and served
-only in development mode. Run `npm --prefix frontend run build` to check types
+directory. The station's browser entries are bundled together in one pass and
+only changed files are written. The same watcher compiles the browser reload
+client for development. Run `npm --prefix frontend run build` to check types
 and update the generated files in `static/` before committing them.
 
 Saving Python, including the MCP adapter and its station API client, restarts
@@ -27,7 +28,8 @@ For native MCP gateway development, run `python3 tools/dev.py --native-gateway`.
 The first Go build prepares a local development binary. Later Go saves rebuild
 it using the standard Go cache and restart only the simulated backend after a
 successful build. Invalid Go edits leave the previously built gateway available.
-Python and frontend edits reuse the current gateway binary.
+The watcher removes the retired binary after the old backend stops. Python and
+frontend edits reuse the current gateway binary.
 
 Run `python3 tools/dev.py --native-registry` to exercise the same Go registry
 owner as an installed station. This mode also enables the native MCP gateway.

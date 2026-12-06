@@ -57,9 +57,10 @@ def serve(node, port, scratch, native_gateway, *, native_registry=False):
     gateway_state = {}
     if native_gateway:
         from tools.dev_go import build_gateway, gateway_sources
+        next_gateway_dir = scratch / 'gateway-next'
         gateway_state = source_state(gateway_sources())
         print('Building the native Go gateway with the local Go cache.', flush=True)
-        gateway = build_gateway(scratch / 'go-initial')
+        gateway = build_gateway(scratch / 'gateway')
 
     def start_backend():
         args = demo + (['--native-gateway', str(gateway)] if gateway else [])
@@ -98,17 +99,21 @@ def serve(node, port, scratch, native_gateway, *, native_registry=False):
                     restart_at = now + SAVE_DEBOUNCE
                     gateway_changed = True
             if restart_at is not None and now >= restart_at:
+                next_gateway = None
                 if gateway_changed:
                     try:
-                        gateway = build_gateway(scratch / f'go-{time.monotonic_ns()}')
+                        next_gateway = build_gateway(next_gateway_dir)
                     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+                        shutil.rmtree(next_gateway_dir, ignore_errors=True)
                         print(f'Go rebuild failed: {error}. The previous gateway remains available.',
                               file=sys.stderr, flush=True)
-                    else:
-                        python_changed = True  # Load the rebuilt binary in the new backend.
-                if python_changed:
+                if python_changed or next_gateway is not None:
                     print('Restarting the simulated backend.', flush=True)
                     stop_process(backend)
+                    if next_gateway is not None:
+                        next_gateway_dir = gateway.parent
+                        gateway = next_gateway
+                        shutil.rmtree(next_gateway_dir, ignore_errors=True)
                     backend = start_backend()
                     restarted = True
                     exit_reported = False
