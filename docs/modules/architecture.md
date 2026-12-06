@@ -116,7 +116,7 @@ sequenceDiagram
 
 网页和远程 MCP 打开的是同一条串口、ADB 或 SSH 会话。MCP 按原会话编号和读取游标旁观。主访问客户端可以提交当前控制版本来接管 ADB 或 SSH，串口则使用当前占用编号。采集服务核对客户端身份并保存原控制者。接管者交还后，原网页可以在同一个终端继续输入，其他客户端仍能旁观。[MCP 终端用法](mcp.md#工具与终端行为)
 
-SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调整终端尺寸、输入和交还各自沿用采集器的会话控制规则。网页标签由 `frontend/src/terminal-sessions/tabs.ts` 渲染，根据会话的当前控制者显示只读状态，连尚未选中的会话也可以直接识别。 [终端协调](console-transactions.md)
+SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调整终端尺寸、输入和交还沿用采集器的会话控制规则。工作台入口用类型化接口调用 `frontend/src/browser-modules/terminal-sessions/` 下的会话模块。模块内用 TypeScript 导入连接、活动记录、标签、归档和占用控制。Preact 标签按每条会话的当前控制者显示只读状态。主访问 MCP 可以像网页一样为 SSH 建连任务提供指定账号，是否保存由原有登录和板卡身份校验决定。 [终端协调](console-transactions.md)
 
 网页的 `frontend/src/terminal-view/output-stream.ts` 负责按同一个字节位置续读、断线后改用轮询，以及在切换会话或重绘时取消原读取。终端视图负责把输出交给 xterm，并更新当前会话的输入状态。ADB 和 SSH 建立会话时都生成请求编号。提交响应丢失后，网页沿用原连接和请求编号回查后台任务。 [后台任务](tasks.md)
 

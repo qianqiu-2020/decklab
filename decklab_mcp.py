@@ -787,9 +787,18 @@ class Adapter:
             return client.submit_task('board-test', request_id, **fields)
 
     def start_task(self, device, kind, connection_id='', token=None, request_id='', wiring_revision=None, control_id='',
-                   resolve_flash_target=False, recover_from=''):
+                   resolve_flash_target=False, recover_from='', ssh_user=None, ssh_password=None):
         if kind not in MCP_TASK_KINDS:
             raise ClientError('Unsupported task kind; hardware control must be explicitly enabled by the administrator')
+        explicit_ssh = ssh_user is not None or ssh_password is not None
+        if explicit_ssh:
+            if not MCP_OWNER.get():
+                raise ClientError('Only the station owner can supply SSH credentials', status=403)
+            if kind != 'ssh-connect' or not connection_id or not request_id:
+                raise ClientError('SSH credentials require ssh-connect, the original connection_id and a request_id')
+            from decklab_core.session_base import valid_ssh_password, valid_ssh_user
+            if not valid_ssh_user(ssh_user) or not valid_ssh_password(ssh_password):
+                raise ClientError('Supply a valid SSH username and a single-line password')
         if recover_from:
             if kind != 'adb-connect' or not connection_id:
                 raise ClientError('ADB recovery requires adb-connect and the original connection_id')
@@ -812,6 +821,8 @@ class Adapter:
         caller = self._control_client(control_id)
         client = self.client(token, device, connection_id, writing=True)
         parameters = {'connection_id': client.connection_id, **caller}
+        if explicit_ssh:
+            parameters.update(ssh_user=ssh_user, ssh_password=ssh_password)
         if recover_from:
             parameters['recover_from'] = recover_from
         if wiring_revision is not None:
@@ -827,12 +838,13 @@ class Adapter:
                 if control_id and task.get('client_id') != caller['client_id']:
                     raise ClientError('Use the original control_id or take over the existing session',
                                       status=409, code='terminal-controller-mismatch')
-                if resolve_flash_target:
+                if resolve_flash_target or explicit_ssh:
                     targets = task.get('targets')
                     if (task.get('kind') != kind or not isinstance(targets, list) or len(targets) != 1
-                            or not isinstance(targets[0], dict) or targets[0].get('serial') != client.serial
+                            or not isinstance(targets[0], dict)
+                            or (client.serial and targets[0].get('serial') != client.serial)
                             or targets[0].get('connection_id') != client.connection_id):
-                        raise SubmissionUnconfirmed(request_id, 'download task receipt does not match the reviewed board',
+                        raise SubmissionUnconfirmed(request_id, 'task receipt does not match the reviewed attachment',
                                                     task.get('id'))
                 return result
             return client.post('/api/task-start', kind=kind, **parameters)
@@ -1879,7 +1891,8 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                    connection_id: str = '', request_id: str = '',
                    execution_lease: dict[str, Any] | None = None, wiring_revision: str | None = None,
                    control_id: str = '', resolve_flash_target: bool = False,
-                   recover_from: str = '') -> dict[str, Any]:
+                   recover_from: str = '', ssh_user: str | None = None,
+                   ssh_password: str | None = None) -> dict[str, Any]:
         """Start a durable device task. For hardware actions use the wiring revision from hardware_actions.
 
         With hardware-enter-download, resolve_flash_target verifies the new USB target. Poll get_task for
@@ -1887,12 +1900,15 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         control_id for input. For ADB recovery, an owner uses kind adb-connect, the original connection_id,
         and recover_from set to a failed task with USB disconnect evidence. This can restart the board's
         ADB service. Omit request_id and use adb-recovery-<original-task-id> to look up a lost receipt.
+        For ssh-connect, the station owner can supply ssh_user and ssh_password with the original
+        connection_id and a new request_id, as in the Web SSH dialog. Credentials are saved only after
+        a successful, verified login and do not appear in the task receipt.
         """
-        start = owner_call if recover_from else call
+        start = owner_call if recover_from or ssh_user is not None or ssh_password is not None else call
         return start(ctx, adapter.start_task, device=device, kind=kind, connection_id=connection_id,
                      request_id=request_id, wiring_revision=wiring_revision, control_id=control_id,
                      execution_lease=execution_lease, resolve_flash_target=resolve_flash_target,
-                     recover_from=recover_from)
+                     recover_from=recover_from, ssh_user=ssh_user, ssh_password=ssh_password)
 
     register_board_information_tools(server, adapter.board_information, Context, read_only, write, call, owner_call)
 

@@ -4132,14 +4132,19 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.manager.boards[board.serial] = board
             board.attach(device)
             target = {'device': device.key, 'connection_id': device.connection_id}
+            grant, _ = fixture.grant_store.issue('device', device.serial)
             control_id = 'c' * 32
             client_id = 'mcp-' + hashlib.sha256(control_id.encode()).hexdigest()
+            password = 'fixture-ssh-password'
+            creds = {'ssh_user': 'fixture-user', 'ssh_password': password}
             opened = []
 
             def opener(kind):
                 def open_shell(manager, device, payload, actor, **kwargs):
                     sid = kind.removesuffix('-connect') + '123'
                     opened.append((sid, device.transactions.client_id, actor))
+                    credentials = {field: payload[field] for field in creds if field in payload}
+                    self.assertEqual(credentials, creds if kind == 'ssh-connect' else {})
                     session = TestShell(sid, '192.0.2.15', 'fixture', base)
                     session.kind = kind.removesuffix('-connect')
                     session.fd = object()
@@ -4149,8 +4154,8 @@ class InstalledGatewayTests(unittest.TestCase):
                     return response(200, {'ok': True, 'sid': sid, 'serial': device.serial})
                 return open_shell
 
-            def tool(name, **args):
-                return rpc(fixture.owner_token, 'tools/call', {'name': name, 'arguments': args})
+            def tool(name, token=fixture.owner_token, **args):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': args})
 
             def success(name, **args):
                 reply = tool(name, **args)
@@ -4159,9 +4164,36 @@ class InstalledGatewayTests(unittest.TestCase):
 
             with mock.patch('decklab_core.actions.session_opener', side_effect=lambda kind:
                             opener(kind) if kind in ('ssh-connect', 'adb-connect') else None):
+                parameters = {**target, 'request_id': 'fixture-ssh-connect', **creds}
+                denied = tool('start_task', token=grant, kind='ssh-connect', **parameters)
+                self.assertIn('Owner tools require', json.dumps(denied))
+                self.assertTrue(tool('start_task', kind='adb-connect', **parameters)['result']['isError'])
+                self.assertTrue(tool('start_task', kind='ssh-connect',
+                                     **dict(parameters, connection_id='other-attachment'))['result']['isError'])
+                self.assertEqual(opened, [])
+
+                post = mcp.Client.post
+                lost = []
+
+                def lose_ssh_reply(client, path, **payload):
+                    response = post(client, path, **payload)
+                    if path == '/api/task-start' and payload['kind'] == 'ssh-connect':
+                        lost.append(payload['request_id'])
+                        raise mcp.ClientError('fixture lost SSH task reply')
+                    return response
+
                 for kind in ('ssh-connect', 'adb-connect'):
                     launch = {**target, 'kind': kind, 'request_id': 'fixture-' + kind, 'control_id': control_id}
-                    task_id = success('start_task', **launch)['task']['id']
+                    if kind == 'ssh-connect':
+                        launch.update(creds)
+                        with mock.patch.object(mcp.Client, 'post', lose_ssh_reply):
+                            receipt = success('start_task', **launch)
+                        self.assertEqual(lost, [launch['request_id']])
+                        self.assertTrue(tool('start_task', **dict(launch, ssh_password='different'))['result']['isError'])
+                    else:
+                        receipt = success('start_task', **launch)
+                    self.assertNotIn(password, json.dumps(receipt))
+                    task_id = receipt['task']['id']
                     self.assertEqual(success('start_task', **launch)['task']['id'], task_id)
                     mismatch = tool('start_task', **dict(launch, control_id='b' * 32))
                     self.assertTrue(mismatch['result']['isError'], mismatch)
@@ -4173,6 +4205,7 @@ class InstalledGatewayTests(unittest.TestCase):
                         time.sleep(.025)
                     self.assertEqual(task['state'], 'completed', task)
                     self.assertEqual(task['client_id'], client_id)
+                    self.assertNotIn(password, json.dumps(task))
                     sid = task['result']['sid']
                     session = device.ssh_sessions[sid]
                     session.append_marker('original terminal')

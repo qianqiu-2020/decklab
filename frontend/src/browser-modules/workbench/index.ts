@@ -1,3 +1,6 @@
+import type {terminalSessions as sessionModules} from '../terminal-sessions';
+import {createWorkbenchFlashEntry} from './flashing';
+
 /* Compose the workbench controllers and connect their component events. */
 (function (browser: Window) {
   'use strict';
@@ -6,10 +9,10 @@
   type View = NonNullable<Terminal['current']>;
   type Directory = ReturnType<typeof deckLabDevices.create>;
   type Board = NonNullable<ReturnType<Directory['find']>>;
-  type SessionList = ReturnType<typeof deckLabTerminalSessions.createSessionList>;
-  type Sessions = ReturnType<typeof deckLabTerminalSessions.create>;
-  type Archive = ReturnType<ReturnType<typeof deckLabTerminalSessions.createArchiveTabs>['make']>;
-  type InputMode = ReturnType<typeof deckLabTerminalInputOwner.createMode>;
+  type SessionList = ReturnType<typeof sessionModules.createSessionList>;
+  type Sessions = ReturnType<typeof sessionModules.create>;
+  type Archive = ReturnType<ReturnType<typeof sessionModules.createArchiveTabs>['make']>;
+  type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
   type TaskUI = ReturnType<typeof deckLabTasks.create>;
   type Access = Parameters<ReturnType<typeof deckLabWebUpdate.create>['observeAccess']>[0] & {
     board_recovery_authorized?: boolean;
@@ -33,11 +36,9 @@
     DeckLabSettings?: typeof deckLabSettings;
     DeckLabSharing?: typeof deckLabSharing;
     DeckLabTasks: typeof deckLabTasks;
-    DeckLabTerminalInputOwner: typeof deckLabTerminalInputOwner;
     DeckLabTerminalNavigation: typeof deckLabTerminalNavigation;
     DeckLabTerminalRecords: typeof deckLabTerminalRecords;
-    DeckLabTerminalSessions: typeof deckLabTerminalSessions & typeof deckLabTerminalActivity;
-    DeckLabTerminalTaskStatus: typeof deckLabTerminalTaskStatus;
+    DeckLabTerminalSessions: typeof sessionModules;
     DeckLabTerminalView: typeof deckLabTerminalView & typeof deckLabTerminalClipboard;
     DeckLabTerminalWorkspace: typeof deckLabTerminalWorkspace;
     DeckLabWebUpdate: typeof deckLabWebUpdate;
@@ -64,9 +65,9 @@
     probeSettings: () => { void probeSettings.open(); },
     diagnostics: function (ctx) { diagnostics.device(ctx); }
   });
-  const renderTaskStatus = window.DeckLabTerminalTaskStatus.mount($('d-status'));
-  const ownsInput = window.DeckLabTerminalInputOwner.owns;
-  const inputMode: InputMode = window.DeckLabTerminalInputOwner.createMode({
+  const renderTaskStatus = window.DeckLabTerminalSessions.mountTaskStatus($('d-status'));
+  const ownsInput = window.DeckLabTerminalSessions.serialInput.owns;
+  const inputMode: InputMode = window.DeckLabTerminalSessions.serialInput.createMode({
     isCurrent: function (ctx) { return isCurrent(ctx); },
     display: function (ctx) { workspace.setDisplayContext(ctx); },
     composer: function (ctx) { if (isCurrent(ctx)) terminalView.setComposerReadonly(ctx); },
@@ -220,7 +221,7 @@
   });
   window.DeckLabDevices.bindUsbTopology($, fetch, select);
   const isCurrent = terminalView.isCurrent;
-  const serialInputOwner = window.DeckLabTerminalInputOwner.create({
+  const serialInputOwner = window.DeckLabTerminalSessions.serialInput.create({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
     canRecover: function () { return boardRecoveryAuthorized; },
     controllerName: terminalControllerName, owns: ownsInput, advance: deviceDirectory.advanceOwnership,
@@ -417,7 +418,7 @@
     if (result === 'occupied') return '串口输入框已有内容，请先发送或清空';
     return '已填入串口，按回车执行';
   }
-  const ssh = deckLabSshConnection.create({
+  const ssh = window.DeckLabTerminalSessions.ssh.create({
     board: deviceDirectory.find, currentConnection: connectionCurrent,
     currentView: function () { return terminalView.current; },
     selectTerminalSerial: function () {
