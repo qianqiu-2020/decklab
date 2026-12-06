@@ -1,0 +1,49 @@
+import type {RetryReference} from './team-catalogue';
+import type {Attempt, Confirmation} from '../tasks/recovery';
+
+export interface Round {
+  round: number;
+  status: string;
+  reason?: string;
+  serial_artifact_id?: string;
+  serial_artifact_error?: string;
+  serial_offset?: number;
+  serial_size?: number;
+  serial_lines?: number;
+  serial_incomplete?: boolean;
+  failed_expected?: string;
+  command_results?: {index: number; status: string; expected_matched?: boolean}[];
+}
+export interface BoardResult {
+  case?: string;
+  case_name?: string;
+  source?: string;
+  platform_device?: string;
+  platform_task_id?: number;
+  platform_plan?: string;
+  retry_of?: RetryReference & {round: number};
+  completed_rounds?: number;
+  in_flight?: number;
+  current_command?: number;
+  total_commands?: number;
+  service?: string;
+  first_issue?: Round;
+  recent_rounds?: Round[];
+  report_artifact_id?: string;
+  report_artifact_error?: string;
+  serial_artifact_id?: string;
+  serial_artifact_error?: string;
+}
+export interface BoardTask extends Attempt {
+  id: string;
+  request_id?: string;
+  kind: string;
+  state: string;
+  cancel_requested?: boolean;
+  error?: string;
+  created?: number;
+  progress?: {total?: number};
+  result?: BoardResult & {recovery_confirmation?: Confirmation};
+}
+
+export const roundStates: Record<string, string> = {passed:'通过',failed:'失败',uncertain:'无结果',cancelled:'已停止'};

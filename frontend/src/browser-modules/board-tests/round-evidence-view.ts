@@ -1,0 +1,80 @@
+import type {RoundInspection, TeamCommand, TeamRound} from './round-evidence-model';
+import {roundStates, type Round} from './run-model';
+import type {ReceiptKind} from './team-catalogue';
+
+const {h, Fragment} = window.preact;
+
+export function RoundEvidence({view, states, copy, retry}: {
+  view: RoundInspection | null; states: Record<string, string>; copy?: () => void; retry(): void;
+}) {
+  const row = view?.row;
+  const title = row ? '第 ' + row.round + ' 轮' + (view.team ? '执行详情' : '串口日志') : '本轮串口日志';
+  return h(Fragment, null,
+    h('div', {class:'board-tests-log-head'},
+      h('strong', {id:'board-tests-log-title'}, title),
+      h('div', {class:'board-tests-log-actions'},
+        h('button', {id:'board-tests-copy', type:'button', hidden:!view?.serial || !copy, onClick:copy}, '复制日志'),
+        h('a', {id:'board-tests-log-download', class:'log-download', hidden:!view?.download,
+          href:view?.download?.url}, view?.download?.label || '下载串口'))),
+    h('p', {id:'board-tests-log-note', role:'status'}, view?.note || ''),
+    h('div', {id:'board-tests-command-results', class:'log-note', 'data-i18n-ignore':''},
+      view?.evidence ? h(TeamEvidence, {data:view.evidence, states}) : view?.retry
+        ? h('button', {type:'button', onClick:retry}, '重新读取本轮')
+        : view?.commands?.join(' · ')),
+    h('pre', {id:'board-tests-log', 'aria-label':'本轮原始串口日志', tabIndex:0,
+      'data-i18n-ignore':'', hidden:!view?.serial, key:view?.signature}, view?.serial?.preview || ''));
+}
+
+
+export function RoundList({taskId, rows, selected, choose}: {
+  taskId: string; rows: Round[]; selected?: number; choose(row: Round): void;
+}) {
+  return h(Fragment, null, rows.map(row => h('li', {key:taskId + '/' + row.round},
+    h('button', {type:'button', 'data-round':String(row.round), title:row.reason || '',
+      'aria-pressed':String(row.round === selected), onClick:() => choose(row)},
+    h('span', {class:'board-tests-round-label'}, '第 ' + row.round + ' 轮'),
+    h('span', {'data-state':row.status}, roundStates[row.status] || row.status)))));
+}
+
+
+function TeamEvidence({data, states}: {data: TeamRound; states: Record<string, string>}) {
+  const commands = data.commands || [];
+  const logSection = (key: string, label: string, content: string, expanded = false, source?: string) =>
+    h('details', {key, ...(expanded ? {open:true} : {})},
+      h('summary', null, label), h('pre', null, content),
+      source && h('a', {href:source, target:'_blank', rel:'noopener noreferrer'}, '打开用例库中的脚本来源'));
+  const phases: Record<string, string> = {network:'网络准备与检查', probe:'探测执行通道', prepare:'创建目录', upload:'上传并校验脚本', syntax:'检查脚本语法',
+    execute:'执行脚本', cleanup:'清理脚本', command:'板端命令'};
+  const channelNames: Record<ReceiptKind, string> = {'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'};
+  const identityChannels: Record<string, string> = {uart:'UART 串口',adb:'ADB'};
+  const label = (step: TeamCommand) => (step.scope === 'reservation' ? '同次占用 · ' : step.round ? '' : '作业共用 · ') +
+    (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +
+    (Number.isInteger(step.exit_code) ? '退出码 ' + step.exit_code : states[step.state] || step.state);
+  const script = data.script || {};
+  let source: string | undefined;
+  if (data.script_url) {
+    try {
+      const url = new URL(data.script_url);
+      if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) source = url.href;
+    } catch (_) { /* An invalid script source does not affect the archived transcript. */ }
+  }
+  return h(Fragment, null,
+    commands.length ? logSection('process', '本轮执行过程', commands.map(label).join('\n') +
+      (commands.some(step => step.phase === 'upload') ? '' : '\n上传脚本 · 无匹配回执'), true) : null,
+    ...commands.map(step => logSection(step.id, label(step), [
+      step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
+      '命令\n' + step.command,
+      (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
+      step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),
+      step.stdout_truncated_bytes && '输出省略 ' + step.stdout_truncated_bytes + ' 字节',
+      step.stderr_truncated_bytes && '标准错误省略 ' + step.stderr_truncated_bytes + ' 字节',
+      step.error, 'DeckLab 任务 ' + step.id].filter(Boolean).join('\n\n'))),
+    data.logs?.length ? logSection('platform', '用例执行输出（' + data.logs.length + ' 条平台日志）', data.logs.join('\n')) : null,
+    logSection('script', '用例脚本' + (script.stdin_size ? '（' + script.stdin_size + ' 字节）' : ''),
+      [script.script_preview || '此执行记录未保存脚本正文。', (script.stdin_size || 0) > 65536 && '仅显示前 64 KiB。',
+        script.matched_digest && '正文来自本板另一份上传回执，已核对本轮上传的 SHA-256。',
+        script.stdin_sha256 && '上传时的 SHA-256 · ' + script.stdin_sha256].filter(Boolean).join('\n'), false, source),
+    logSection('serial', '同期板卡串口日志', data.serial?.data || '该时段未找到串口归档行。'),
+    data.serial?.limited && h('p', null, '串口归档预览已截断。'),
+    ...(data.warnings || []).map((warning, index) => h('p', {key:index}, warning)));
+}

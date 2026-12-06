@@ -3,7 +3,8 @@ import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createVisualPanel} from './visual-panel';
 import {createClient} from '../tasks/client';
-import type {Attempt, Confirmation} from '../tasks/recovery';
+import {createRoundInspector} from './round-inspector';
+import {roundStates, type BoardTask} from './run-model';
 
 // Board test controls observe durable collector-side tasks.
 export const boardTestsUI = (function (browser: Window) {
@@ -19,56 +20,13 @@ export const boardTestsUI = (function (browser: Window) {
   }
   type CaseCommand = localDefinition.Command;
   type LocalCase = localDefinition.Case;
-  interface Round {
-    round: number;
-    status: string;
-    reason?: string;
-    serial_artifact_id?: string;
-    serial_artifact_error?: string;
-    serial_offset?: number;
-    serial_size?: number;
-    serial_lines?: number;
-    serial_incomplete?: boolean;
-    failed_expected?: string;
-    command_results?: {index: number; status: string; expected_matched?: boolean}[];
-  }
-  type RetryTarget = teamCatalogue.RetryReference;
-  interface BoardResult {
-    case?: string;
-    case_name?: string;
-    source?: string;
-    platform_device?: string;
-    platform_task_id?: number;
-    platform_plan?: string;
-    retry_of?: RetryTarget & {round: number};
-    completed_rounds?: number;
-    in_flight?: number;
-    current_command?: number;
-    total_commands?: number;
-    service?: string;
-    first_issue?: Round;
-    recent_rounds?: Round[];
-    report_artifact_id?: string;
-    report_artifact_error?: string;
-    serial_artifact_id?: string;
-    serial_artifact_error?: string;
-  }
-  interface BoardTask extends Attempt {
-    id: string;
-    kind: string;
-    state: string;
-    cancel_requested?: boolean;
-    error?: string;
-    created?: number;
-    progress?: {total?: number};
-    result?: BoardResult & {recovery_confirmation?: Confirmation};
-  }
   interface TaskReply {task: BoardTask}
   interface HardwareReply {
     test_cases?: string[];
     test_cases_reason?: string;
     test_case_connection?: {usb_port: string; uart: string};
   }
+  type RetryTarget = teamCatalogue.RetryReference;
   type ReceiptKind = teamCatalogue.ReceiptKind;
   type TeamEntry = teamCatalogue.Entry;
   type TeamDetails = teamCatalogue.Details;
@@ -80,40 +38,6 @@ export const boardTestsUI = (function (browser: Window) {
   interface TeamCaseView {
     request: number; generation: number; retry?: RetryTarget; data?: TeamDetails; status: string;
   }
-  interface TeamCommand extends teamCatalogue.Receipt {
-    scope?: string;
-    phase?: string;
-    kind: ReceiptKind;
-    identity_channel?: string;
-    command: string;
-    stdout?: string;
-    stderr?: string;
-    stdout_truncated_bytes?: number;
-    stderr_truncated_bytes?: number;
-    error?: string;
-  }
-  interface TeamRound {
-    error?: string;
-    round: {started_at?: string; ended_at?: string};
-    commands?: TeamCommand[];
-    logs?: string[];
-    script?: {stdin_size?: number; script_preview?: string; matched_digest?: boolean; stdin_sha256?: string};
-    script_url?: string;
-    serial?: {data?: string; limited?: boolean};
-    warnings?: string[];
-  }
-  interface RoundInspection {
-    signature?: string;
-    row?: Round;
-    team?: boolean;
-    platformTaskId?: number;
-    note: string;
-    commands?: string[];
-    evidence?: TeamRound;
-    download?: {url: string; label: string};
-    serial?: {raw: string; preview: string};
-    retry?: boolean;
-  }
   type ButtonClick = import('preact').TargetedMouseEvent<HTMLButtonElement>;
   type ControlEvent<T extends HTMLElement> = import('preact').TargetedEvent<T>;
   type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
@@ -124,7 +48,6 @@ export const boardTestsUI = (function (browser: Window) {
   const {h, render: mount, Fragment} = global.preact;
   const names: Record<string, string> = {'reboot-aging':'软件重启老化（NOR → UFS → Debian）','rtc-wake':'深度挂起与 RTC 唤醒'};
   const states: Record<string, string> = {queued:'排队',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
-  const roundStates: Record<string, string> = {passed:'通过',failed:'失败',uncertain:'无结果',cancelled:'已停止'};
 
   function failure(cause: unknown) {
     if (!(cause instanceof Error)) return {message: String(cause), status: 0, result: false};
@@ -157,9 +80,6 @@ export const boardTestsUI = (function (browser: Window) {
     let timer: number | undefined;
     let sequence = 0, followSequence = 0, pending = false;
     let requestId: string | null = null, runningId: string | null | undefined;
-    let round: Round | null | undefined;
-    let inspection: RoundInspection | null = null;
-    let logRequest: AbortController | null = null;
     let cases: LocalCase[] = [], allowedBuiltins: string[] = [];
     let localCaseId = '', runAmount = '1', runUnit = 'rounds', selectedRun = '', localStatus = '';
     let lookingUp = false;
@@ -270,7 +190,9 @@ export const boardTestsUI = (function (browser: Window) {
     const localControlsHost = $('board-tests-local-controls');
     const localHistoryHost = $('board-tests-local-history');
     const localJumpHost = $('board-tests-local-jump');
-    const inspectorHost = $('board-tests-inspector');
+    const inspector = createRoundInspector({byId:$, fetch, scope, artifactURL, states, copyText,
+      visible:() => dialog.open && getView()?.key === selected?.key && getView()?.serial === selected?.serial,
+      copied:() => message('已复制串口日志')});
     const visual = createVisualPanel({byId:$, dialog, getView, copyText, requestJSON:client.request, states});
 
     function selectSource(next: LibrarySource) {
@@ -370,9 +292,10 @@ export const boardTestsUI = (function (browser: Window) {
     function changeRun(event: ControlEvent<HTMLSelectElement>) {
       selectedRun = event.currentTarget.value;
       if (selectedRun !== task?.id) {
-        round = null;
-        mount(null, $('board-tests-rounds'));
-        resetInspector({note:'正在读取选中的运行记录…'});
+        task = null;
+        localStatus = '';
+        inspector.clear('正在读取选中的运行记录…');
+        render();
       }
       void follow(selectedRun);
     }
@@ -407,7 +330,10 @@ export const boardTestsUI = (function (browser: Window) {
       mount(h('label', {class:'ft-field'}, '运行记录', h('select', {id:'board-tests-history', value:selectedRun, onChange:changeRun},
         [...runHistory].map(([id, title]) => h('option', {key:id, value:id}, title)))), localHistoryHost);
       mount(h('form', {id:'board-tests-jump', hidden:!task?.result?.report_artifact_id || (task.result.completed_rounds || 0) <= 20,
-        onSubmit:jumpToRound}, h('label', {class:'ft-field'}, '轮次',
+        onSubmit:(event: FormSubmit) => {
+          event.preventDefault();
+          void inspector.jump(Number(new FormData(event.currentTarget).get('round')));
+        }}, h('label', {class:'ft-field'}, '轮次',
         h('input', {id:'board-tests-round-number', name:'round', type:'number', min:1, required:true})),
         h('button', {type:'submit'}, '查看')), localJumpHost);
     }
@@ -426,202 +352,6 @@ export const boardTestsUI = (function (browser: Window) {
     function rememberRun(run: BoardTask) {
       const time = run.created ? new Date(run.created * 1000).toLocaleString(document.documentElement.lang || undefined) + ' · ' : '';
       runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ''] || '板卡用例') + ' · ' + states[run.state]);
-    }
-    function paintInspector() {
-      const view = inspection, row = view?.row;
-      const title = row ? '第 ' + row.round + ' 轮' + (view.team ? '执行详情' : '串口日志') : '本轮串口日志';
-      mount(h(Fragment, null,
-        h('div', {class:'board-tests-log-head'},
-          h('strong', {id:'board-tests-log-title'}, title),
-          h('div', {class:'board-tests-log-actions'},
-            h('button', {id:'board-tests-copy', type:'button', hidden:!view?.serial || !copyText,
-              onClick:() => {
-                if (view === inspection && view?.serial && copyText?.(view.serial.raw, true)) message('已复制串口日志');
-              }}, '复制日志'),
-            h('a', {id:'board-tests-log-download', class:'log-download', hidden:!view?.download,
-              href:view?.download?.url}, view?.download?.label || '下载串口'))),
-        h('p', {id:'board-tests-log-note', role:'status'}, view?.note || ''),
-        h('div', {id:'board-tests-command-results', class:'log-note', 'data-i18n-ignore':''},
-          view?.evidence ? h(TeamEvidence, {data:view.evidence}) : view?.retry
-            ? h('button', {type:'button', onClick:() => { if (view === inspection) inspectRound(row, true); }}, '重新读取本轮')
-            : view?.commands?.join(' · ')),
-        h('pre', {id:'board-tests-log', 'aria-label':'本轮原始串口日志', tabIndex:0,
-          'data-i18n-ignore':'', hidden:!view?.serial, key:view?.signature}, view?.serial?.preview || '')), inspectorHost);
-    }
-
-    function resetInspector(next: RoundInspection | null = null) {
-      logRequest?.abort();
-      logRequest = null;
-      inspection = next;
-      paintInspector();
-    }
-
-    function recentRounds(result: BoardResult) {
-      const rows = [...(result.recent_rounds || [])].reverse();
-      const issue = result.first_issue;
-      return issue ? [issue, ...rows.filter(row => row.round !== issue.round)] : rows;
-    }
-
-    function paintRounds(taskId: string, rows: Round[]) {
-      mount(h(Fragment, null, rows.map(row => h('li', {key:taskId + '/' + row.round},
-        h('button', {type:'button', 'data-round':String(row.round), title:row.reason || '',
-          'aria-pressed':String(row.round === round?.round), onClick:() => inspectRound(row)},
-        h('span', {class:'board-tests-round-label'}, '第 ' + row.round + ' 轮'),
-        h('span', {'data-state':row.status}, roundStates[row.status] || row.status))))), $('board-tests-rounds'));
-    }
-
-    function TeamEvidence({data}: {data: TeamRound}) {
-      const commands = data.commands || [];
-      const logSection = (key: string, label: string, content: string, expanded = false, source?: string) =>
-        h('details', {key, ...(expanded ? {open:true} : {})},
-          h('summary', null, label), h('pre', null, content),
-          source && h('a', {href:source, target:'_blank', rel:'noopener noreferrer'}, '打开用例库中的脚本来源'));
-      const phases: Record<string, string> = {network:'网络准备与检查', probe:'探测执行通道', prepare:'创建目录', upload:'上传并校验脚本', syntax:'检查脚本语法',
-        execute:'执行脚本', cleanup:'清理脚本', command:'板端命令'};
-      const channelNames: Record<ReceiptKind, string> = {'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'};
-      const identityChannels: Record<string, string> = {uart:'UART 串口',adb:'ADB'};
-      const label = (step: TeamCommand) => (step.scope === 'reservation' ? '同次占用 · ' : step.round ? '' : '作业共用 · ') +
-        (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +
-        (Number.isInteger(step.exit_code) ? '退出码 ' + step.exit_code : states[step.state] || step.state);
-      const script = data.script || {};
-      let source: string | undefined;
-      if (data.script_url) {
-        try {
-          const url = new URL(data.script_url);
-          if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) source = url.href;
-        } catch (_) { /* An invalid script source does not affect the archived transcript. */ }
-      }
-      return h(Fragment, null,
-        commands.length ? logSection('process', '本轮执行过程', commands.map(label).join('\n') +
-          (commands.some(step => step.phase === 'upload') ? '' : '\n上传脚本 · 无匹配回执'), true) : null,
-        ...commands.map(step => logSection(step.id, label(step), [
-          step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
-          '命令\n' + step.command,
-          (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
-          step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),
-          step.stdout_truncated_bytes && '输出省略 ' + step.stdout_truncated_bytes + ' 字节',
-          step.stderr_truncated_bytes && '标准错误省略 ' + step.stderr_truncated_bytes + ' 字节',
-          step.error, 'DeckLab 任务 ' + step.id].filter(Boolean).join('\n\n'))),
-        data.logs?.length ? logSection('platform', '用例执行输出（' + data.logs.length + ' 条平台日志）', data.logs.join('\n')) : null,
-        logSection('script', '用例脚本' + (script.stdin_size ? '（' + script.stdin_size + ' 字节）' : ''),
-          [script.script_preview || '此执行记录未保存脚本正文。', (script.stdin_size || 0) > 65536 && '仅显示前 64 KiB。',
-            script.matched_digest && '正文来自本板另一份上传回执，已核对本轮上传的 SHA-256。',
-            script.stdin_sha256 && '上传时的 SHA-256 · ' + script.stdin_sha256].filter(Boolean).join('\n'), false, source),
-        logSection('serial', '同期板卡串口日志', data.serial?.data || '该时段未找到串口归档行。'),
-        data.serial?.limited && h('p', null, '串口归档预览已截断。'),
-        ...(data.warnings || []).map((warning, index) => h('p', {key:index}, warning)));
-    }
-
-    function currentInspection(view: RoundInspection, request: AbortController, gen: number) {
-      return current(gen) && inspection === view && request === logRequest && !request.signal.aborted;
-    }
-
-    async function inspectTeamRound(view: RoundInspection, row: Round, taskId: string, summary: string) {
-      const request = logRequest = new AbortController(), gen = sequence;
-      const params = new URLSearchParams({...scope(), view:'round', task_id:taskId, round:String(row.round)});
-      try {
-        const response = await fetch('/api/team-test-cases?' + params, {signal:request.signal});
-        const data: TeamRound = await response.json();
-        if (!currentInspection(view, request, gen)) return;
-        if (!response.ok) throw new Error(data.error || '读取本轮回执失败');
-        const channels = [...new Set((data.commands || []).filter(step => step.round === row.round)
-          .map(step => ({'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'}[step.kind])))];
-        view.note = [summary, '计划 ' + view.platformTaskId,
-          channels.length ? '本轮命令通道 · ' + channels.join('、') : '没有匹配的本轮命令回执',
-          data.round.started_at, data.round.ended_at].filter(Boolean).join(' · ');
-        view.evidence = data;
-        paintInspector();
-      } catch (error) {
-        if (!currentInspection(view, request, gen)) return;
-        view.note = failure(error).message;
-        view.retry = true;
-        paintInspector();
-      }
-    }
-
-    async function inspectRound(row?: Round | null, retry = false) {
-      round = row;
-      const result = task?.result || {};
-      const archive = result.serial_artifact_id;
-      const id = row?.serial_artifact_id || (row?.serial_size ? archive : '');
-      const signature = [task?.id, row?.round, id, active()].join('/');
-      if (!retry && inspection?.signature === signature) return;
-      const view: RoundInspection = {row:row || undefined, signature, note:''};
-      if (task) paintRounds(task.id, recentRounds(result));
-      if (!row || !task) {
-        view.note = active() ? '等待首轮结果' : '暂无可查看的轮次';
-        resetInspector(view);
-        return;
-      }
-      const taskId = task.id;
-      const summary = [roundStates[row.status], row.reason].filter(Boolean).join(' · ');
-      view.commands = (row.command_results || []).map(step =>
-        '命令 ' + step.index + ' ' + (roundStates[step.status] || '未执行')
-        + (step.expected_matched === true ? '（匹配串口）' : ''));
-      if (row.failed_expected) view.commands.push('预期串口输出 · ' + row.failed_expected);
-      if (result.source === 'titanx') {
-        view.team = true;
-        view.platformTaskId = result.platform_task_id;
-        view.note = '正在读取本轮回执…';
-        resetInspector(view);
-        return inspectTeamRound(view, row, taskId, summary);
-      }
-      if (!id) {
-        const missing = row.serial_artifact_error || result.serial_artifact_error
-          || (active() && row.serial_size ? '本次任务结束后可查看串口归档。' : '这轮没有保存串口日志。');
-        view.note = [summary, missing].filter(Boolean).join(' · ');
-        resetInspector(view);
-        return;
-      }
-      view.download = {url:artifactURL(id), label:row.serial_artifact_id ? '下载本轮串口' : '下载本次串口'};
-      view.note = '正在读取本轮串口…';
-      resetInspector(view);
-      const request = logRequest = new AbortController(), gen = sequence;
-      const options: RequestInit = {signal:request.signal};
-      if (!row.serial_artifact_id) {
-        const offset = row.serial_offset ?? 0;
-        options.headers = {Range:'bytes=' + offset + '-' + (offset + (row.serial_size ?? 0) - 1)};
-      }
-      try {
-        const response = await fetch(view.download.url, options);
-        if (!response.ok || options.headers && response.status !== 206) throw new Error('串口日志暂不可用或已过期。');
-        const raw = await response.text();
-        if (!currentInspection(view, request, gen)) return;
-        const prefix = 'DECKLAB-CASE ' + taskId + ' ' + row.round + ' ';
-        const preview = raw.replace(/\r\n/g,'\n').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
-          .split('\n').map(line => line.startsWith(prefix) ? line.slice(prefix.length) : line).join('\n').trimStart();
-        view.serial = {raw, preview};
-        view.note = [summary, row.serial_lines ? row.serial_lines + ' 行' : '',
-          row.serial_incomplete ? '串口记录有缺口' : ''].filter(Boolean).join(' · ');
-        paintInspector();
-      } catch (error) {
-        if (!currentInspection(view, request, gen)) return;
-        view.note = failure(error).message;
-        paintInspector();
-      }
-    }
-    async function findRound(number: number, signal: AbortSignal) {
-      const id = task?.result?.report_artifact_id;
-      if (!id) return null;
-      const response = await fetch(artifactURL(id), {signal});
-      if (!response.ok || !response.body) throw new Error('轮次记录暂不可用或已过期。');
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let tail = '';
-      try {
-        while (true) {
-          const {value, done} = await reader.read();
-          const lines = (tail + decoder.decode(value,{stream:!done})).split('\n');
-          tail = done ? '' : (lines.pop() || '');
-          for (const line of lines) {
-            if (!line.trim()) continue;
-            const row: Round = JSON.parse(line);
-            if (row.round === number) return row;
-            if (row.round > number) return null;
-          }
-          if (done) return null;
-        }
-      } finally { await reader.cancel().catch(()=>{}); }
     }
     function render() {
       renderLocalControls();
@@ -652,9 +382,7 @@ export const boardTestsUI = (function (browser: Window) {
         result.report_artifact_id && h('a', {href:artifactURL(result.report_artifact_id), class:'log-download'}, '下载全部轮次与原始回读'),
         result.report_artifact_error && h('p', null, result.report_artifact_error)), box);
       if (selectedRun && selectedRun !== task.id) return;
-      const rows = recentRounds(result);
-      paintRounds(task.id, rows);
-      if (!logRequest || !round) inspectRound(rows.find(row => row.round === round?.round) || round || rows[0]);
+      inspector.render(task);
     }
     async function follow(id: string, byRequest=false) {
       window.clearTimeout(timer);
@@ -663,7 +391,9 @@ export const boardTestsUI = (function (browser: Window) {
       try {
         const result=await client.request<TaskReply>('/api/task?'+(byRequest?'request_id=':'id=')+encodeURIComponent(id)+query());
         if (!current(gen) || request !== followSequence) return;
-        if (task?.id !== result.task.id) { round = null; resetInspector(); }
+        if (byRequest ? result.task.request_id && result.task.request_id !== id : result.task.id !== id) {
+          throw new Error('任务响应与请求不匹配');
+        }
         task=result.task;
         rememberRun(task);
         if (active()) runningId = task.id;
@@ -678,7 +408,7 @@ export const boardTestsUI = (function (browser: Window) {
         if (!current(gen) || request !== followSequence) return;
         const problem = failure(error);
         message(problem.message);
-        if (!byRequest && selectedRun === id && task?.id !== id) resetInspector({note:problem.message});
+        if (!byRequest && selectedRun === id && task?.id !== id) inspector.clear(problem.message);
         if (!byRequest && ![401,403,404].includes(problem.status)) timer=global.setTimeout(()=>follow(id),2000);
       }
     }
@@ -692,14 +422,13 @@ export const boardTestsUI = (function (browser: Window) {
       team.groups = null;
       selectSource(retry ? 'team' : 'local');
       window.clearTimeout(timer);
-      task=null; pending=false; lookingUp=false; requestId=null; runningId=null; round=null;
+      task=null; pending=false; lookingUp=false; requestId=null; runningId=null;
       cases=[];allowedBuiltins=[];canCreate=false;
       localCaseId = selectedRun = '';
       definition.hide();
-      resetInspector();
+      inspector.clear();
       try { requestId=global.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
       runHistory.clear();
-      mount(null, $('board-tests-rounds'));
       if (!dialog.open) dialog.showModal();
       if (retry) showTeamCase(null, retry);
       message('正在读取用例…');
@@ -737,32 +466,9 @@ export const boardTestsUI = (function (browser: Window) {
         sequence++;
         window.clearTimeout(timer);
         visual.close();
-        resetInspector();
+        inspector.clear();
       }
     });
-    async function jumpToRound(event: FormSubmit) {
-      event.preventDefault();
-      const number = Number(new FormData(event.currentTarget).get('round'));
-      if (!Number.isSafeInteger(number) || number < 1 || !task) return;
-      const recent = recentRounds(task.result || {}).find(row => row.round === number);
-      if (recent) { inspectRound(recent); return; }
-      const view: RoundInspection = {row:round || undefined, team:inspection?.team, note:'正在查找轮次…'};
-      resetInspector(view);
-      const request = logRequest = new AbortController(), gen = sequence;
-      try {
-        const row = await findRound(number, request.signal);
-        if (!currentInspection(view, request, gen)) return;
-        if (row) inspectRound(row);
-        else {
-          view.note = '没有找到这一轮。';
-          paintInspector();
-        }
-      } catch(error) {
-        if (!currentInspection(view, request, gen)) return;
-        view.note = failure(error).message;
-        paintInspector();
-      }
-    }
     async function launchLocal() {
       if (blocked() || !dialog.open) return;
       const amount=Number(runAmount);
@@ -834,7 +540,6 @@ export const boardTestsUI = (function (browser: Window) {
       } catch(error) { if(current(gen)) message(failure(error).message); }
       finally { if(current(gen)) {pending=false;render();} }
     }
-    paintInspector();
     return {open};
   }
   const registered = {create};

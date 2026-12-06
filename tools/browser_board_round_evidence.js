@@ -72,7 +72,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
         fixture.requests.push({path:url.pathname,...query});
         if (++fixture.teamReads === 1) return Promise.resolve(Response.json({error:'fixture first read failed'},{status:503}));
         return Promise.resolve(Response.json({
-          round:{started_at:'2026-09-21 10:00:00',ended_at:'2026-09-21 10:00:04'},
+          round:{round:1,started_at:'2026-09-21 10:00:00',ended_at:'2026-09-21 10:00:04'},
           commands:[{id:'fixture-receipt',round:1,kind:'ssh-command',phase:'execute',
             exit_code:0,command:'true',stdout:'fixture stdout',stderr:'fixture stderr',identity_channel:'uart'}],
           script:{stdin_size:18, script_preview:'printf fixture',stdin_sha256:'a'.repeat(64)},
@@ -121,6 +121,9 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     assert.equal(await inPage(() => boardRoundFixture.requests.at(-1).range), null);
     await selectRun(teamId);
     await until(() => evaluate('!!boardRoundFixture.finishTeamLookup'), 'waiting on new historical run');
+    assert.equal(await text('#board-tests-result'), '', 'the previous run summary clears before the new lookup returns');
+    assert.equal(await evaluate("document.querySelector('#board-tests-jump').hidden"), true,
+      'the old run cannot be queried through the new selection');
     assert.equal(await evaluate('boardRoundFixture.localRead.signal.aborted'), true, 'changing runs retires the previous evidence request immediately');
     await evaluate('boardRoundFixture.localRead.finish()');
     assert.equal(await evaluate("document.querySelector('#board-tests-log').hidden && !document.querySelector('#board-tests-log').textContent.includes('raw 29')"), true);

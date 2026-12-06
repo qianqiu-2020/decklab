@@ -1,0 +1,37 @@
+import type {Round} from './run-model';
+import type {Receipt, ReceiptKind} from './team-catalogue';
+
+export interface TeamCommand extends Receipt {
+  scope?: string;
+  phase?: string;
+  kind: ReceiptKind;
+  identity_channel?: string;
+  command: string;
+  stdout?: string;
+  stderr?: string;
+  stdout_truncated_bytes?: number;
+  stderr_truncated_bytes?: number;
+  error?: string;
+}
+export interface TeamRound {
+  error?: string;
+  round: {round?: number; started_at?: string; ended_at?: string};
+  commands?: TeamCommand[];
+  logs?: string[];
+  script?: {stdin_size?: number; script_preview?: string; matched_digest?: boolean; stdin_sha256?: string};
+  script_url?: string;
+  serial?: {data?: string; limited?: boolean};
+  warnings?: string[];
+}
+export interface RoundInspection {
+  signature?: string;
+  row?: Round;
+  team?: boolean;
+  platformTaskId?: number;
+  note: string;
+  commands?: string[];
+  evidence?: TeamRound;
+  download?: {url: string; label: string};
+  serial?: {raw: string; preview: string};
+  retry?: boolean;
+}

@@ -2204,6 +2204,7 @@ class InstalledGatewayTests(unittest.TestCase):
                 '/taskInfo/taskCase/list/23': [{'id': 42, 'caseId': 5, 'times': 1}],
                 '/taskInfo/listJob/page': {'total': 1, 'list': [{'taskId': 23, 'deviceId': 'fixture', 'id': 'job-new'}]},
                 '/task/record/job/job-new': [{'jobId': 'job-new', 'taskCaseId': 42, 'index': 1, 'status': 1}],
+                '/deviceLog/testJobLog': [{'jobId': 'job-new', 'caseOnlyId': 42, 'round': 1, 'log': 'fixture round output'}],
             }
             return responses[path]
 
@@ -2278,6 +2279,15 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(task['result']['retry_of'], origin)
                 self.assertEqual(task['result']['platform_task_id'], 23)
                 self.assertEqual(success('get_task', {'request_id': run['request_id']})['task']['id'], task_id)
+                status, evidence = api_request(fixture.url, '/api/team-test-cases', owner,
+                                               query={**web_scope, 'view': 'round', 'task_id': task_id, 'round': 1})
+                self.assertEqual(status, 200, evidence)
+                self.assertEqual(evidence['round']['round'], 1)
+                self.assertEqual(evidence['logs'], ['fixture round output'])
+                round_query = {'device': device.key, 'task_id': task_id, 'round_number': 1}
+                self.assertEqual(success('get_team_test_round', round_query), evidence)
+                missing = tool('get_team_test_round', {**round_query, 'round_number': 2})
+                self.assertTrue(missing['result']['isError'], missing)
                 self.assertEqual(len(dispatches), 1)
 
     def test_local_cases_share_definitions_and_run_receipts_with_web(self):
