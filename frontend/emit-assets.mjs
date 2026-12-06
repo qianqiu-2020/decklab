@@ -4,7 +4,7 @@ const companionModules = new Map([
   ['board-tests.js', ['board-tests/local-definition.js', 'board-tests/team-catalogue.js',
     'board-tests/visual-runs.js', 'board-tests/visual-login.js']],
   ['device-card.js', ['device-card/order.js']],
-  ['device-agent.js', ['device-agent/model-settings.js']],
+  ['device-agent.js', ['device-agent/model-settings.js', 'device-agent/turn-trace.js']],
   ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
   ['image-store.js', ['image-store/downloads.js']],
   ['image-workspaces.js', ['image-workspaces/controller-sources.js', 'image-workspaces/document-view.js',

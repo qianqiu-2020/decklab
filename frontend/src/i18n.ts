@@ -1365,6 +1365,7 @@
     '已释放终端控制权': 'Terminal control released',
     '旁观共享终端': 'Observe shared terminal',
     '旁观终端': 'Observing terminal', '可在原会话输入': 'Input available in the original session',
+    '已回读原会话确认': 'Confirmed by reading the original session',
     '交接终端输入权': 'Transfer terminal input control',
     '识别完成': 'Board identified',
     '关联已有设备档案': 'Link existing board archive', '当前串口': 'Current serial port', '已有档案': 'Existing archive', '最近连接': 'Last connected',

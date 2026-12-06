@@ -651,6 +651,22 @@ class BoardToolsTests(unittest.TestCase):
         self.assertEqual(release.args[1]['control_revision'], 4)
         self.assertFalse(self.tools.borrowed_inputs)
 
+    def test_lost_terminal_claim_with_a_later_revision_remains_unconfirmed(self):
+        self.tools.command_serial = self.board['serial']
+        self.tools.fetch = Mock(return_value={'devices': [self.board]})
+        session = {'sid': 'ssha1', 'alive': True}
+        before = {**session, 'terminal_state': {'control_revision': 3, 'controller': {'actor': 'web'}}}
+        later = {**session, 'terminal_state': {'control_revision': 6,
+                                             'controller': {'actor': self.tools.command_actor}}}
+        self.tools.command_request = Mock(side_effect=[
+            {'sessions': [before]}, OSError('fixture lost the reply'), {'sessions': [later]}])
+        got = self.tools.call('manage_terminal_input',
+                              {'session_id': 'ssha1', 'action': 'claim', 'reason': 'inspect the fixture'})
+        self.assertIn('待核对', got['error'])
+        self.assertFalse(self.tools.borrowed_inputs)
+        self.assertEqual([call.args[0] for call in self.tools.command_request.call_args_list],
+                         ['/api/sessions', '/api/session-takeover', '/api/sessions'])
+
     def test_serial_conflict_reports_observation_without_dispatching(self):
         self.tools.terminal_serial = self.tools.command_serial = self.board['serial']
         self.tools.share_serial = True

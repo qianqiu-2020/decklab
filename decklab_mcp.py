@@ -24,6 +24,7 @@ from decklabctl import (
 )
 from decklab_core.api_contract import BOARD_POWER_ACTIONS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
+from decklab_core.terminal_access import InvalidTerminalHandoff, TerminalAccess, TerminalHandoffUnconfirmed
 
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
@@ -576,40 +577,27 @@ class Adapter:
 
     def terminal_sessions(self, device, token=None):
         client = self.client(token, device)
-        result = client.get('/api/sessions')
+        terminal = TerminalAccess(lambda route, **fields: client.get(route, connection_id=client.connection_id, **fields))
+        result = terminal.sessions()
         if client.connection_id:
-            serial = client.get('/api/input-owner', scope='serial', connection_id=client.connection_id)
-            result['serial_input_owner'] = serial.get('input_owner')
+            result['serial_input_owner'] = terminal.serial_owner()
         result['connection_id'] = client.connection_id
         return result
 
     def terminal_control(self, device, sid, action, connection_id, control_id, observed, token=None):
-        if not isinstance(sid, str) or action not in ('claim', 'release'):
-            raise ClientError('Specify a terminal and a claim or release action')
         if not isinstance(connection_id, str) or not connection_id or not control_id:
             raise ClientError('Use the observed connection_id and this MCP client\'s control_id')
         caller = self._control_client(control_id)
-        if sid == 'serial':
-            if not isinstance(observed, str) or not re.fullmatch(r'(?:[0-9a-f]{24})?', observed):
-                raise ClientError('observed must be the serial input owner ID or an empty string if unowned')
-            if action == 'release' and not observed:
-                raise ClientError('An observed serial input owner ID is required to release input')
-            if action == 'claim':
-                route, fields = '/api/input-claim', {'takeover': bool(observed), 'expected_owner': observed}
-            else:
-                route, fields = '/api/input-release', {'id': observed}
-        else:
-            if not re.fullmatch(r'(?:adb|ssh)[0-9a-f]+', sid):
-                raise ClientError('sid must be serial or a listed ADB or SSH session ID')
-            bounded(observed, 0, 2 ** 53 - 1, 'observed control revision')
-            route = '/api/session-takeover' if action == 'claim' else '/api/session-release'
-            fields = {'sid': sid, 'control_revision': observed}
         client = self.client(token, device, connection_id, writing=True)
+        terminal = TerminalAccess(
+            lambda route, **fields: client.get(route, connection_id=connection_id, **fields),
+            lambda route, **fields: client.post(route, **fields, connection_id=connection_id, **caller),
+            actor=client.actor, client_id=caller['client_id'], transport_errors=(ClientError,))
         try:
-            return client.post(route, **fields, **caller, connection_id=connection_id)
-        except ClientError as error:
-            if error.status is not None and error.status < 500 and error.status != 408:
-                raise
+            return terminal.handoff(sid, action, observed)
+        except InvalidTerminalHandoff as error:
+            raise ClientError(str(error)) from error
+        except TerminalHandoffUnconfirmed as error:
             raise ClientError('Terminal handoff outcome unknown; inspect list_terminal_sessions before acting',
                               code='terminal-control-unconfirmed') from error
 
@@ -1918,7 +1906,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=write, structured_output=True)
     def manage_terminal_input(device: str, sid: str, action: Literal['claim', 'release'], connection_id: str,
                               control_id: str, observed: int | str, ctx: Context) -> dict[str, Any]:
-        """Station owner only. Claim or give back an existing terminal's input. Keep one random 32-character lowercase hex control_id per MCP client and pass it to read_terminal and send_input. Use list_terminal_sessions first: observed is terminal_state.control_revision for ADB or SSH, or serial_input_owner.id (empty when free) for serial. Release with the post-claim value. If ownership is stale or the response is lost, inspect before acting. Observe only when someone else has control unless explicit takeover is needed."""
+        """Station owner only. Claim or give back an existing terminal's input. Keep one random 32-character lowercase hex control_id per MCP client and pass it to read_terminal and send_input. Use list_terminal_sessions first: observed is terminal_state.control_revision for ADB or SSH, or serial_input_owner.id (empty when free) for serial. Release with the post-claim value. confirmation=observed means the original session was read after a lost claim reply. Inspect before acting when ownership is stale or the result is unconfirmed."""
         return owner_call(ctx, adapter.terminal_control, device=device, sid=sid, action=action,
                           connection_id=connection_id, control_id=control_id, observed=observed)
 

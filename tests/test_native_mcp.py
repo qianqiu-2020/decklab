@@ -2704,6 +2704,8 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(state['bindings'][0]['serial'], board.serial)
 
     def test_shared_terminal_handoff_uses_the_browser_session_and_rejects_stale_clients(self):
+        from http.client import HTTPConnection
+        from decklab_core.device_agent import BoardTools
         from decklab_core.models import Board
         from decklab_core.session_base import SessionBase
 
@@ -2746,11 +2748,13 @@ class InstalledGatewayTests(unittest.TestCase):
                         session.append_marker('shared shell output')
                         session.fd = object()
                         self.assertTrue(session.takeover('web', browser['client_id'], 0))
+                        claim_route = '/api/session-takeover'
                         release_route = '/api/session-release'
                     else:
                         status, original = api_request(fixture.url, '/api/input-claim', fixture.owner_token,
                                                        payload=browser)
                         self.assertEqual(status, 200, original)
+                        claim_route = '/api/input-claim'
                         release_route = '/api/input-release'
 
                     current = success('list_terminal_sessions', device=device.key, token=grant)
@@ -2760,7 +2764,20 @@ class InstalledGatewayTests(unittest.TestCase):
                                 else current['serial_input_owner']['id'])
                     handoff = {**target, 'sid': sid, 'control_id': 'a' * 32, 'observed': observed}
                     self.assertIn('error', tool('manage_terminal_input', token=grant, action='claim', **handoff))
-                    claimed = success('manage_terminal_input', action='claim', **handoff)
+                    remote_writes = []
+                    post = mcp.Client.post
+
+                    def lose_remote_reply(client, route, **fields):
+                        reply = post(client, route, **fields)
+                        if route == claim_route:
+                            remote_writes.append(route)
+                            raise mcp.ClientError('fixture lost the accepted handoff reply')
+                        return reply
+
+                    with mock.patch.object(mcp.Client, 'post', lose_remote_reply):
+                        claimed = success('manage_terminal_input', action='claim', **handoff)
+                    self.assertEqual(remote_writes, [claim_route])
+                    self.assertEqual(claimed['confirmation'], 'observed')
                     updated = (claimed['terminal_state']['control_revision'] if session_type
                                else claimed['input_owner']['id'])
                     if session_type:
@@ -2795,7 +2812,6 @@ class InstalledGatewayTests(unittest.TestCase):
                     if session_type:
                         state = returned['terminal_state']
                         controller = state['controller']
-                        release_fields = {'sid': sid, 'control_revision': state['control_revision']}
                         skipped = success('resize_terminal', **dict(dimensions, cols=100), control_id='a' * 32)
                         self.assertEqual((skipped['skipped'], skipped['cols']), (True, 96))
                         status, resized = api_request(fixture.url, '/api/session-resize', fixture.owner_token,
@@ -2803,8 +2819,45 @@ class InstalledGatewayTests(unittest.TestCase):
                         self.assertEqual((status, resized['cols'], resized['rows']), (200, 108, 36))
                     else:
                         controller = returned['input_owner']
-                        release_fields = {'id': controller['id']}
                     self.assertEqual(controller['client_id'], browser['client_id'])
+
+                    collector_address = fixture.control.RequestHandlerClass.collector_socket
+                    assistant = BoardTools(lambda timeout: HTTPConnection(*collector_address, timeout=timeout),
+                                           device.key, device.connection_id, True, serial=device.serial)
+                    assistant.command_serial = assistant.terminal_serial = device.serial
+                    embedded_writes = []
+                    request = assistant.command_request
+
+                    def lose_embedded_reply(route, fields, deadline, *, read=False):
+                        reply = request(route, fields, deadline, read=read)
+                        if route == claim_route:
+                            embedded_writes.append(route)
+                            raise OSError('fixture lost the accepted handoff reply')
+                        return reply
+
+                    with mock.patch.object(assistant, 'command_request', lose_embedded_reply):
+                        try:
+                            embedded = assistant.call('manage_terminal_input',
+                                {'session_id': sid, 'action': 'claim', 'reason': 'inspect the fixture'})
+                            self.assertEqual((embedded.get('confirmation'), embedded.get('terminal_access')),
+                                             ('observed', 'write'), embedded)
+                            self.assertEqual(embedded_writes, [claim_route])
+                            if session_type:
+                                observer = success('read_terminal', device=device.key, sid=sid, control_id='b' * 32)
+                                self.assertIn('shared shell output', observer['data'])
+                                self.assertFalse(observer['terminal_writable'])
+                        finally:
+                            assistant.return_borrowed_inputs()
+                    current = success('list_terminal_sessions', device=device.key)
+                    if session_type:
+                        row = next(item for item in current['sessions'] if item['sid'] == sid)
+                        state = row['terminal_state']
+                        release_fields = {'sid': sid, 'control_revision': state['control_revision']}
+                        self.assertEqual(state['controller']['client_id'], browser['client_id'])
+                    else:
+                        owner = current['serial_input_owner']
+                        release_fields = {'id': owner['id']}
+                        self.assertEqual(owner['client_id'], browser['client_id'])
                     status, released = api_request(fixture.url, release_route, fixture.owner_token,
                                                    payload={**browser, **release_fields})
                     self.assertEqual(status, 200, released)

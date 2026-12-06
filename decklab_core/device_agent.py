@@ -27,6 +27,8 @@ from .agent_tool_catalog import DESKTOP_INPUTS, tool_catalog
 from .desktop_actions import DesktopInputUnconfirmed, submit_desktop_input
 from .hermes_component import docker_command, docker_runtime_state, image_inputs
 from .station_defaults import model_url
+from .terminal_access import (InvalidTerminalHandoff, TerminalAccess, TerminalHandoffUnconfirmed,
+                              terminal_channel)
 
 
 LIMIT = 1024 * 1024
@@ -468,8 +470,15 @@ class BoardTools:
         return {'actor': controller.get('actor', ''),
                 'client': (controller.get('client_id') or '')[-6:]}
 
+    def terminal_access(self, identity, deadline):
+        return TerminalAccess(
+            lambda route, **fields: self.command_request(route, {**identity, **fields}, deadline, read=True),
+            lambda route, **fields: self.command_request(route, {**identity, **fields, 'actor': self.command_actor},
+                                                         deadline),
+            actor=self.command_actor, transport_errors=(AgentError, OSError, http.client.HTTPException))
+
     def shared_terminal(self, query, deadline, sid='', channel=''):
-        sessions = self.command_request('/api/sessions', query, deadline, read=True)['sessions']
+        sessions = self.terminal_access(query, deadline).sessions()['sessions']
         return next((row for kind in ('adb', 'ssh') for row in sessions
                      if row.get('kind') == kind and row.get('alive') and (not sid or row.get('sid') == sid)
                      and (not channel or kind == channel) and (row.get('actor') == self.command_actor
@@ -501,14 +510,14 @@ class BoardTools:
         if not self.terminal_serial:
             return {'error': '本轮没有共享板卡终端'}
         sid, channel = args.get('session_id', ''), args.get('channel', '')
-        if ((sid and (not isinstance(sid, str) or not re.fullmatch(r'serial|(?:adb|ssh)[0-9a-f]+', sid)))
-                or channel not in ('', *COMMAND_CHANNELS)):
+        if (sid and terminal_channel(sid) is None) or channel not in ('', *COMMAND_CHANNELS):
             return {'error': '请选择当前板卡的串口、ADB 或 SSH 会话'}
         if (sid == 'serial' or channel == 'serial') and not self.share_serial:
             return {'error': '本轮没有共享串口输出'}
         query = {'key': self.key, 'serial': self.terminal_serial, 'connection_id': self.connection_id}
+        terminal = TerminalAccess(lambda route, **fields: self.fetch(route, {**query, **fields}))
         kinds = COMMAND_CHANNELS if sid == 'serial' or channel == 'serial' else ('ssh', 'adb')
-        sessions = [row for row in self.fetch('/api/sessions', query).get('sessions', [])
+        sessions = [row for row in terminal.sessions().get('sessions', [])
                     if row.get('kind') in kinds and row.get('alive')
                     and (not sid or row['sid'] == sid) and (not channel or row['kind'] == channel)]
         if not sessions:
@@ -518,7 +527,7 @@ class BoardTools:
                                   'controller': self.terminal_controller(row)} for row in sessions]}
         row = sessions[0]
         serial = row['kind'] == 'serial'
-        owner = (self.fetch('/api/input-owner', {**query, 'scope':'serial'}).get('input_owner') or {}) if serial else {}
+        owner = (terminal.serial_owner() or {}) if serial else {}
         query.update(sid=row['sid'], wait=0)
         head = self.fetch('/api/session', {**query, 'off': 2**63 - 1}).get('off')
         if type(head) is not int or not 0 <= head < 2**63 - 1:
@@ -543,62 +552,54 @@ class BoardTools:
         if not self.command_serial or not self.selected_board(serial=self.command_serial):
             return {'error': '当前设备未授权执行或连接已变化'}
         sid, action = args.get('session_id'), args.get('action')
-        if (not isinstance(sid, str) or not re.fullmatch(r'serial|(?:adb|ssh)[0-9a-f]+', sid)
-                or action not in ('claim', 'release')):
+        channel = terminal_channel(sid)
+        if channel is None or action not in ('claim', 'release'):
             return {'error': '请选择当前板卡的终端及占用或释放操作'}
         reason = args.get('reason')
         if action == 'claim' and (not isinstance(reason, str) or not reason.strip()):
             return {'error': '请说明执行当前请求为何需要接管此终端'}
         identity = {'key': self.key, 'serial': self.command_serial, 'connection_id': self.connection_id}
-        target = {**identity, 'actor': self.command_actor}
-        deadline = time.monotonic() + 15
-        channel = sid if sid == 'serial' else sid[:3]
+        terminal = self.terminal_access(identity, time.monotonic() + 15)
+        serial = channel == 'serial'
         try:
-            if channel == 'serial':
-                owner = self.command_request('/api/input-owner', {**identity, 'scope':'serial'}, deadline,
-                                             read=True).get('input_owner') or {}
+            if serial:
+                owner = terminal.serial_owner() or {}
                 if owner.get('scope') == 'board':
                     return {'error': '板级执行占用仍有效，请等待原操作结束'}
-                if action == 'release':
-                    if owner.get('actor') != self.command_actor:
-                        return {'error': '只能交还自己持有的串口输入权'}
-                    result = self.command_request('/api/input-release', {**target, 'id':owner['id']}, deadline)
-                else:
-                    result = self.command_request('/api/input-claim', {**target, 'takeover':bool(owner),
-                        'expected_owner':owner.get('id', '')}, deadline)
-                current = result.get('input_owner') or {}
-                controller = self.controller_summary(current)
-                if action == 'claim' and owner.get('actor') != self.command_actor and current.get('id'):
-                    self.borrowed_inputs[sid] = ('/api/input-release', {**target, 'id':current['id']})
+                original = {'input_owner': owner}
+                observed = owner.get('id', '')
             else:
-                sessions = self.command_request('/api/sessions', identity, deadline, read=True)['sessions']
-                row = next((item for item in sessions if item['sid'] == sid and item.get('alive')), None)
-                state = row.get('terminal_state') if row else None
-                if not state or type(state.get('control_revision')) is not int:
+                original = terminal.session(sid) or {}
+                observed = (original.get('terminal_state') or {}).get('control_revision')
+                if type(observed) is not int:
                     return {'error': '无法确认当前终端控制权'}
-                if action == 'release' and (state.get('controller') or {}).get('actor') != self.command_actor:
-                    return {'error': '只能交还自己持有的终端控制权'}
-                route = '/api/session-takeover' if action == 'claim' else '/api/session-release'
-                result = self.command_request(route, {**target, 'sid':sid,
-                    'control_revision':state['control_revision']}, deadline)
-                controller = self.terminal_controller(result)
-                revision = (result.get('terminal_state') or {}).get('control_revision')
-                if (action == 'claim' and self.terminal_controller(row)['actor'] != self.command_actor
-                        and type(revision) is int):
-                    self.borrowed_inputs[sid] = ('/api/session-release', {**target, 'sid':sid, 'control_revision':revision})
+            previous = terminal.owned_revision(sid, original)
+            if action == 'release' and previous is None:
+                return {'error': '只能交还自己持有的终端控制权'}
+            result = terminal.handoff(sid, action, observed)
+            owned = terminal.owned_revision(sid, result)
+            if action == 'claim' and previous is None and owned is not None:
+                self.borrowed_inputs[sid] = (identity, owned)
             if action == 'release':
                 self.borrowed_inputs.pop(sid, None)
-            return {'sid':sid, 'channel':channel, 'controller':controller,
-                    'terminal_access':'write' if controller['actor'] == self.command_actor else 'observe'}
+            controller = (self.controller_summary(result.get('input_owner') or {}) if serial
+                          else self.terminal_controller(result))
+            reply = {'sid': sid, 'channel': channel, 'controller': controller,
+                     'terminal_access': 'write' if owned is not None else 'observe'}
+            if result.get('confirmation') == 'observed':
+                reply['confirmation'] = 'observed'
+            return reply
         except AgentError as error:
             return {'error': str(error), 'sid':sid, 'channel':channel}
-        except (OSError, ValueError, http.client.HTTPException, KeyError):
+        except InvalidTerminalHandoff:
+            return {'error': '当前终端的占用记录无效，请刷新原会话状态', 'sid':sid, 'channel':channel}
+        except (TerminalHandoffUnconfirmed, OSError, ValueError, http.client.HTTPException, KeyError):
             return {'error': '交接结果待核对，请先查询原会话状态', 'sid':sid, 'channel':channel}
 
     def return_borrowed_inputs(self):
-        for route, identity in reversed(self.borrowed_inputs.values()):
-            with suppress(AgentError, OSError, ValueError, http.client.HTTPException):
-                self.command_request(route, identity, time.monotonic() + 3)
+        for sid, (identity, observed) in reversed(self.borrowed_inputs.items()):
+            with suppress(AgentError, TerminalHandoffUnconfirmed, OSError, ValueError, http.client.HTTPException):
+                self.terminal_access(identity, time.monotonic() + 3).handoff(sid, 'release', observed)
         self.borrowed_inputs.clear()
 
     def run_shared_terminal(self, target, command, deadline, original_sid=''):
@@ -1115,7 +1116,7 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
             answer = tools.call(tool, arguments)
             trace = {k: answer[k] for k in ('id', 'state', 'outcome', 'request_id', 'frame_id', 'session_id',
                                            'input', 'shortcut', 'channel', 'exit_code', 'sid', 'controller',
-                                           'terminal_access')
+                                           'terminal_access', 'confirmation')
                      if k in answer}
             if tool == 'run_board_command':
                 trace['attempts'] = [{key: attempt[key] for key in ('channel', 'outcome', 'id', 'sid') if key in attempt}

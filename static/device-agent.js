@@ -11,14 +11,6 @@
     const composer = createRef();
     const replay = $('device-agent-replay'), replayCanvas = createRef();
     const selected = () => global.DeckLabShareSelection ? global.DeckLabShareSelection() : null;
-    const labels = { call_model: '请求模型', list_devices: '读取设备列表', get_device_status: '读取设备状态',
-        read_serial: '读取串口片段', capture_desktop: '桌面截图', click_desktop: '桌面点击',
-        visual_input_limits: '图形输入限制',
-        gnome_login: '本地登录检查', login_secret: '输入专用账号口令',
-        press_desktop_key: '桌面按键', drag_desktop: '桌面拖动', scroll_desktop: '桌面滚动',
-        type_desktop_text: '桌面文字输入', list_visual_cases: '读取图形用例目录',
-        start_visual_case_run: '提交图形用例', get_visual_case_run: '查询图形运行',
-        run_board_command: '执行板端命令', read_shared_terminal: '旁观共享终端', manage_terminal_input: '交接终端输入权' };
     const states = { running: '运行中', failed: '失败', interrupted: '结果待核对' };
     const sources = { web: '设备助手对话', diagnostics: '外部诊断', visual: '图形用例执行' };
     const executors = { web: '设备助手', diagnostics: '外部诊断', visual: '图形用例执行器' };
@@ -247,76 +239,8 @@
                 onChange: (event) => this.setPermission({ cases: event.currentTarget.checked }) }), '允许启动用例库中的图形用例')), h('div', { className: 'device-agent-controls' }, h('span', { id: 'device-agent-status', role: 'status' }, note), h('button', { id: 'device-agent-send', className: 'pri', type: 'submit', disabled: cannotSend }, '发送')));
         }
     }
-    function stepOutcome(event, turn) {
-        if (event.phase === 'tool-start')
-            return turn.state === 'running' ? '正在执行' : '结果待核对';
-        if (event.ok)
-            return '完成';
-        if (event.outcome === 'not-issued')
-            return '未执行';
-        return event.outcome === 'unknown' ? '回执待核对' : '未完成';
-    }
-    function pixel(value) {
-        return typeof value === 'number' && Number.isInteger(value);
-    }
-    function stepFacts(event) {
-        const facts = [], input = event.input;
-        if (event.input_limits) {
-            for (const [tool, count] of Object.entries(event.input_limits))
-                facts.push((labels[tool] || tool) + ' × ' + count);
-        }
-        if (event.duration_ms !== undefined)
-            facts.push(event.duration_ms < 1000 ?
-                event.duration_ms + ' ms' : (event.duration_ms / 1000).toFixed(1) + ' 秒');
-        if (event.frame)
-            facts.push(event.frame.width + ' × ' + event.frame.height);
-        if (input && pixel(input.x) && pixel(input.y)) {
-            let coordinates = '(' + input.x + ', ' + input.y + ')';
-            if (pixel(input.end_x) && pixel(input.end_y))
-                coordinates += ' → (' + input.end_x + ', ' + input.end_y + ')';
-            facts.push(coordinates);
-            if (input.steps)
-                facts.push((input.steps > 0 ? '向下滚动' : '向上滚动') + ' ' + Math.abs(input.steps));
-        }
-        if (event.shortcut?.length)
-            facts.push(event.shortcut.join(' + '));
-        if (event.run_id)
-            facts.push('图形运行 ' + event.run_id);
-        const channels = { ssh: 'SSH', adb: 'ADB', serial: '串口' };
-        const channel = (name) => channels[name];
-        if (event.attempts && event.attempts.length > 1)
-            facts.push(event.attempts.map(attempt => channel(attempt.channel)).join(' → '));
-        else if (event.channel)
-            facts.push(channel(event.channel));
-        if (Number.isInteger(event.exit_code))
-            facts.push('退出码 ' + event.exit_code);
-        if (event.sid)
-            facts.push('终端会话 ' + event.sid);
-        if (event.terminal_access === 'observe')
-            facts.push('旁观终端');
-        if (event.terminal_access === 'write')
-            facts.push('可在原会话输入');
-        if (event.controller?.actor) {
-            const owner = event.controller.actor;
-            facts.push(owner === 'web' ? '网页客户端' + (event.controller.client ? ' · ' + event.controller.client : '')
-                : owner.startsWith('device-agent/') ? '设备助手 · ' + owner.slice(-6) : owner);
-        }
-        if (event.id || event.request_id)
-            facts.push('回执 ' + (event.id || event.request_id));
-        if (event.error)
-            facts.push(event.error);
-        return facts.join(' · ');
-    }
-    function stepFrame(event) { return event.replay_frame || event.frame?.id || event.frame_id || ''; }
-    function TraceRows({ steps, turn, action }) {
-        return h(Fragment, null, steps.map((event, index) => {
-            const facts = stepFacts(event);
-            const button = action(event);
-            return h('li', { key: index }, h('strong', null, labels[event.tool] || event.tool), h('span', { className: 'log-note' }, stepOutcome(event, turn)), event.decision && h('p', { 'data-i18n-ignore': '' }, event.decision), facts && h('small', { 'data-i18n-ignore': '', className: event.error ? 'device-agent-warning' : '' }, facts), button && h('button', { type: 'button', className: 'device-agent-replay-link',
-                'aria-label': button.description, onClick: button.open }, button.label));
-        }));
-    }
     function TurnTrace({ turn }) {
+        const { stepFrame, toolLabel, TraceRows } = deckLabAgentTrace;
         const steps = new Map();
         for (const event of turn.events || [])
             steps.set(event.step, event);
@@ -330,11 +254,12 @@
         return h('details', { className: 'device-agent-trace', open: expanded.get(turn.id) ?? turn.state === 'running',
             onToggle: event => expanded.set(turn.id, event.currentTarget.open) }, h('summary', null, steps.size + ' 个执行步骤'), h('div', { className: 'device-agent-trace-block' }, events.some(event => frames.has(stepFrame(event))) && h('button', { type: 'button', className: 'device-agent-replay-link',
             onClick: () => openReplay(turn, steps, frames) }, '查看回放'), h('ol', null, h(TraceRows, { steps: events, turn, action: event => frames.has(stepFrame(event)) ? {
-                label: '看此步画面', description: '看此步画面 · ' + (labels[event.tool] || event.tool),
+                label: '看此步画面', description: '看此步画面 · ' + toolLabel(event.tool),
                 open: () => openReplay(turn, steps, frames, event),
             } : undefined }))));
     }
     function openReplay(turn, steps, frames, selectedEvent = null, caseRun = null) {
+        const { stepFrame } = deckLabAgentTrace;
         releaseReplay();
         const timeline = [...steps.values()];
         const firstCapture = timeline.find(event => frames.has(stepFrame(event)));
@@ -368,7 +293,7 @@
         const state = playback, picture = state?.picture, displayed = state?.displayed;
         const count = state?.groups.length || 0, index = state?.index || 0;
         const requested = state && eventForFrame(state, state.groups[index]);
-        const title = requested && (labels[requested.tool] || requested.tool);
+        const title = requested && deckLabAgentTrace.toolLabel(requested.tool);
         const event = displayed?.event;
         const position = (frame) => (frame + 1) + ' / ' + count;
         render(h(Fragment, null, h('div', { className: 'agent-share-head' }, h('strong', { id: 'device-agent-replay-title' }, '图形执行回放'), h('form', { method: 'dialog' }, h('button', { type: 'submit' }, '关闭'))), h('div', { className: 'device-agent-replay-screen' }, h('canvas', { id: 'device-agent-replay-image', role: 'img', hidden: !picture, ref: replayCanvas,
@@ -380,14 +305,14 @@
             value: String(index), disabled: count < 2, 'aria-label': '回放画面',
             'aria-valuetext': title && position(index) + ' · ' + title,
             onInput: input => scrubReplay(Number(input.currentTarget.value)) }), h('span', { id: 'device-agent-replay-position', 'data-i18n-ignore': '' }, displayed ? position(displayed.index) : '')), h('section', { className: 'device-agent-replay-caption', 'aria-live': 'polite' }, h('strong', { id: 'device-agent-replay-step' }, state && event
-            ? (labels[event.tool] || event.tool) + ' · ' + stepOutcome(event, state.turn) : ''), h('p', { id: 'device-agent-replay-decision', 'data-i18n-ignore': '' }, event?.decision || ''), h('p', { id: 'device-agent-replay-facts', className: 'log-note', 'data-i18n-ignore': '' }, event ? stepFacts(event) : '')), h('details', { id: 'device-agent-replay-events', className: 'device-agent-trace device-agent-replay-events',
+            ? deckLabAgentTrace.toolLabel(event.tool) + ' · ' + deckLabAgentTrace.stepOutcome(event, state.turn) : ''), h('p', { id: 'device-agent-replay-decision', 'data-i18n-ignore': '' }, event?.decision || ''), h('p', { id: 'device-agent-replay-facts', className: 'log-note', 'data-i18n-ignore': '' }, event ? deckLabAgentTrace.stepFacts(event) : '')), h('details', { id: 'device-agent-replay-events', className: 'device-agent-trace device-agent-replay-events',
             open: !!state?.eventsOpen, onToggle: (change) => {
                 const open = change.currentTarget.open;
                 if (state && playback === state && state.eventsOpen !== open) {
                     state.eventsOpen = open;
                     paintReplay();
                 }
-            } }, h('summary', { id: 'device-agent-replay-event-count' }, displayed ? '此帧 ' + displayed.group.events.length + ' 个步骤' : ''), h('ol', { id: 'device-agent-replay-event-list' }, state && displayed && h(TraceRows, { steps: displayed.group.events, turn: state.turn,
+            } }, h('summary', { id: 'device-agent-replay-event-count' }, displayed ? '此帧 ' + displayed.group.events.length + ' 个步骤' : ''), h('ol', { id: 'device-agent-replay-event-list' }, state && displayed && h(deckLabAgentTrace.TraceRows, { steps: displayed.group.events, turn: state.turn,
             action: step => framesAvailableForMarker(step, state.frames) ? {
                 label: '标记位置', open: () => {
                     if (playback !== state || state.groups[state.index] !== displayed.group)
@@ -405,7 +330,7 @@
         ctx.clearRect(0, 0, image.naturalWidth, image.naturalHeight);
         ctx.drawImage(image, 0, 0);
         ctx.setLineDash([]);
-        if (!input || !pixel(input.x) || !pixel(input.y))
+        if (!input || !deckLabAgentTrace.pixel(input.x) || !deckLabAgentTrace.pixel(input.y))
             return;
         const radius = Math.max(5, Math.round(Math.min(image.naturalWidth, image.naturalHeight) * .019));
         const { x, y, end_x, end_y } = input;
@@ -413,7 +338,7 @@
             return;
         ctx.beginPath();
         ctx.arc(x, y, radius, 0, 2 * Math.PI);
-        if (pixel(end_x) && pixel(end_y)) {
+        if (deckLabAgentTrace.pixel(end_x) && deckLabAgentTrace.pixel(end_y)) {
             ctx.moveTo(x, y);
             ctx.lineTo(end_x, end_y);
             ctx.moveTo(end_x + radius, end_y);
@@ -496,7 +421,7 @@
         state.displayed = { group, index, event };
         if (image) {
             state.picture = { width: image.naturalWidth, height: image.naturalHeight,
-                label: (labels[event.tool] || event.tool) + ' · 原始截图 · ' + stepFacts(event) };
+                label: deckLabAgentTrace.toolLabel(event.tool) + ' · 原始截图 · ' + deckLabAgentTrace.stepFacts(event) };
             state.placeholder = '';
         }
         else {
@@ -520,6 +445,7 @@
         }
     }
     function framesAvailableForMarker(event, frames) {
+        const { pixel, stepFrame } = deckLabAgentTrace;
         return pixel(event.input?.x) && pixel(event.input?.y) && frames.has(stepFrame(event));
     }
     function scrubReplay(index) {
@@ -901,7 +827,7 @@
                     return;
                 const steps = new Map(data.steps.map((event, index) => [index, event]));
                 const frames = new Map(Object.entries(data.frames));
-                const used = new Set(data.steps.map(stepFrame));
+                const used = new Set(data.steps.map(deckLabAgentTrace.stepFrame));
                 for (const [id, frame] of frames) {
                     if (!used.has(id))
                         steps.set(steps.size, { tool: 'capture_desktop', phase: 'tool-end', ok: true, frame });
@@ -1123,3 +1049,97 @@ var deckLabAgentModel;
     }
     deckLabAgentModel.Settings = Settings;
 })(deckLabAgentModel || (deckLabAgentModel = {}));
+
+"use strict";
+var deckLabAgentTrace;
+(function (deckLabAgentTrace) {
+    const labels = { call_model: '请求模型', list_devices: '读取设备列表', get_device_status: '读取设备状态',
+        read_serial: '读取串口片段', capture_desktop: '桌面截图', click_desktop: '桌面点击',
+        visual_input_limits: '图形输入限制',
+        gnome_login: '本地登录检查', login_secret: '输入专用账号口令',
+        press_desktop_key: '桌面按键', drag_desktop: '桌面拖动', scroll_desktop: '桌面滚动',
+        type_desktop_text: '桌面文字输入', list_visual_cases: '读取图形用例目录',
+        start_visual_case_run: '提交图形用例', get_visual_case_run: '查询图形运行',
+        run_board_command: '执行板端命令', read_shared_terminal: '旁观共享终端', manage_terminal_input: '交接终端输入权' };
+    function toolLabel(name) { return labels[name] || name; }
+    deckLabAgentTrace.toolLabel = toolLabel;
+    function stepOutcome(event, turn) {
+        if (event.phase === 'tool-start')
+            return turn.state === 'running' ? '正在执行' : '结果待核对';
+        if (event.ok)
+            return '完成';
+        if (event.outcome === 'not-issued')
+            return '未执行';
+        return event.outcome === 'unknown' ? '回执待核对' : '未完成';
+    }
+    deckLabAgentTrace.stepOutcome = stepOutcome;
+    function pixel(value) {
+        return typeof value === 'number' && Number.isInteger(value);
+    }
+    deckLabAgentTrace.pixel = pixel;
+    function stepFacts(event) {
+        const facts = [], input = event.input;
+        if (event.input_limits) {
+            for (const [tool, count] of Object.entries(event.input_limits))
+                facts.push(toolLabel(tool) + ' × ' + count);
+        }
+        if (event.duration_ms !== undefined)
+            facts.push(event.duration_ms < 1000 ?
+                event.duration_ms + ' ms' : (event.duration_ms / 1000).toFixed(1) + ' 秒');
+        if (event.frame)
+            facts.push(event.frame.width + ' × ' + event.frame.height);
+        if (input && pixel(input.x) && pixel(input.y)) {
+            let coordinates = '(' + input.x + ', ' + input.y + ')';
+            if (pixel(input.end_x) && pixel(input.end_y))
+                coordinates += ' → (' + input.end_x + ', ' + input.end_y + ')';
+            facts.push(coordinates);
+            if (input.steps)
+                facts.push((input.steps > 0 ? '向下滚动' : '向上滚动') + ' ' + Math.abs(input.steps));
+        }
+        if (event.shortcut?.length)
+            facts.push(event.shortcut.join(' + '));
+        if (event.run_id)
+            facts.push('图形运行 ' + event.run_id);
+        const channels = { ssh: 'SSH', adb: 'ADB', serial: '串口' };
+        const channel = (name) => channels[name];
+        if (event.attempts && event.attempts.length > 1)
+            facts.push(event.attempts.map(attempt => channel(attempt.channel)).join(' → '));
+        else if (event.channel)
+            facts.push(channel(event.channel));
+        if (Number.isInteger(event.exit_code))
+            facts.push('退出码 ' + event.exit_code);
+        if (event.sid)
+            facts.push('终端会话 ' + event.sid);
+        if (event.terminal_access === 'observe')
+            facts.push('旁观终端');
+        if (event.terminal_access === 'write')
+            facts.push('可在原会话输入');
+        if (event.confirmation === 'observed') {
+            const note = '已回读原会话确认';
+            facts.push(window.DeckLabI18n?.translate(note) || note);
+        }
+        if (event.controller?.actor) {
+            const owner = event.controller.actor;
+            facts.push(owner === 'web' ? '网页客户端' + (event.controller.client ? ' · ' + event.controller.client : '')
+                : owner.startsWith('device-agent/') ? '设备助手 · ' + owner.slice(-6) : owner);
+        }
+        if (event.id || event.request_id)
+            facts.push('回执 ' + (event.id || event.request_id));
+        if (event.error)
+            facts.push(event.error);
+        return facts.join(' · ');
+    }
+    deckLabAgentTrace.stepFacts = stepFacts;
+    function stepFrame(event) { return event.replay_frame || event.frame?.id || event.frame_id || ''; }
+    deckLabAgentTrace.stepFrame = stepFrame;
+    function TraceRows({ steps, turn, action }) {
+        const { h, Fragment } = window.preact;
+        return h(Fragment, null, steps.map((event, index) => {
+            const facts = stepFacts(event);
+            const button = action(event);
+            return h('li', { key: index }, h('strong', null, toolLabel(event.tool)), h('span', { className: 'log-note' }, stepOutcome(event, turn)), event.decision && h('p', { 'data-i18n-ignore': '' }, event.decision), facts && h('small', { 'data-i18n-ignore': '', className: event.error ? 'device-agent-warning' : '' }, facts), button && h('button', { type: 'button', className: 'device-agent-replay-link',
+                'aria-label': button.description, onClick: button.open }, button.label));
+        }));
+    }
+    deckLabAgentTrace.TraceRows = TraceRows;
+})(deckLabAgentTrace || (deckLabAgentTrace = {}));

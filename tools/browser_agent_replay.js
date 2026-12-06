@@ -89,7 +89,8 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
       }
       if (url.pathname === '/api/device-agent/chats') return Promise.resolve(Response.json(query.chat_id ? {
         chat, previous:'', turns:[{id:'fixture-turn',state:'completed',message:'Start',answer:'Replay ready',
-          events:evidence,recorded_frames:frames}]
+          events:[...evidence,{step:8,tool:'manage_terminal_input',phase:'tool-end',ok:true,channel:'ssh',
+            sid:'ssh123',terminal_access:'write',confirmation:'observed'}],recorded_frames:frames}]
       } : {chats:[chat],next:''}));
       if (url.pathname === '/api/visual-case-replay' && !query.frame_id) {
         if (query.run_id === interrupted.run_id && query.case_id === 'FIRST') {
@@ -192,6 +193,7 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
 
     await inPage(() => {agentReplayFixture.slowSecond = true; DeckLabDeviceAgent.openArchive('fixture-chat');});
     await shown('#device-agent-log','Replay ready');
+    await shown('#device-agent-log','已回读原会话确认');
     await inPage(() => {
       const trace = document.querySelector('#device-agent-log .device-agent-trace');
       trace.open = true;

@@ -1,0 +1,112 @@
+namespace deckLabAgentTrace {
+  export interface ReplayInput {x?: number; y?: number; end_x?: number; end_y?: number; steps?: number}
+  export interface ReplayFrame {id: string; width: number; height: number; image_digest?: string}
+  export interface ReplayStep {
+    step?: string | number;
+    tool: string;
+    phase: string;
+    ok?: boolean;
+    outcome?: string;
+    at?: number;
+    replay_frame?: string;
+    frame_id?: string;
+    frame?: ReplayFrame;
+    input?: ReplayInput;
+    input_limits?: Record<string, number>;
+    duration_ms?: number;
+    shortcut?: string[];
+    id?: string;
+    request_id?: string;
+    run_id?: string;
+    channel?: string;
+    attempts?: {channel: string}[];
+    exit_code?: number;
+    sid?: string;
+    terminal_access?: string;
+    confirmation?: 'observed';
+    controller?: {actor: string; client?: string};
+    error?: string;
+    decision?: string;
+  }
+  export interface ReplayTurn {state: string; id?: string}
+
+  const labels: Record<string, string> = {call_model: '请求模型', list_devices: '读取设备列表', get_device_status: '读取设备状态',
+    read_serial: '读取串口片段', capture_desktop: '桌面截图', click_desktop: '桌面点击',
+    visual_input_limits: '图形输入限制',
+    gnome_login: '本地登录检查', login_secret: '输入专用账号口令',
+    press_desktop_key: '桌面按键', drag_desktop: '桌面拖动', scroll_desktop: '桌面滚动',
+    type_desktop_text: '桌面文字输入', list_visual_cases: '读取图形用例目录',
+    start_visual_case_run: '提交图形用例', get_visual_case_run: '查询图形运行',
+    run_board_command: '执行板端命令', read_shared_terminal: '旁观共享终端', manage_terminal_input: '交接终端输入权'};
+
+  export function toolLabel(name: string) { return labels[name] || name; }
+
+  export function stepOutcome(event: ReplayStep, turn: ReplayTurn) {
+    if (event.phase === 'tool-start') return turn.state === 'running' ? '正在执行' : '结果待核对';
+    if (event.ok) return '完成';
+    if (event.outcome === 'not-issued') return '未执行';
+    return event.outcome === 'unknown' ? '回执待核对' : '未完成';
+  }
+
+  export function pixel(value: unknown): value is number {
+    return typeof value === 'number' && Number.isInteger(value);
+  }
+
+  export function stepFacts(event: ReplayStep) {
+    const facts = [], input = event.input;
+    if (event.input_limits) {
+      for (const [tool, count] of Object.entries(event.input_limits)) facts.push(toolLabel(tool) + ' × ' + count);
+    }
+    if (event.duration_ms !== undefined) facts.push(event.duration_ms < 1000 ?
+      event.duration_ms + ' ms' : (event.duration_ms / 1000).toFixed(1) + ' 秒');
+    if (event.frame) facts.push(event.frame.width + ' × ' + event.frame.height);
+    if (input && pixel(input.x) && pixel(input.y)) {
+      let coordinates = '(' + input.x + ', ' + input.y + ')';
+      if (pixel(input.end_x) && pixel(input.end_y)) coordinates += ' → (' + input.end_x + ', ' + input.end_y + ')';
+      facts.push(coordinates);
+      if (input.steps) facts.push((input.steps > 0 ? '向下滚动' : '向上滚动') + ' ' + Math.abs(input.steps));
+    }
+    if (event.shortcut?.length) facts.push(event.shortcut.join(' + '));
+    if (event.run_id) facts.push('图形运行 ' + event.run_id);
+    const channels: Record<string, string> = {ssh: 'SSH', adb: 'ADB', serial: '串口'};
+    const channel = (name: string) => channels[name];
+    if (event.attempts && event.attempts.length > 1) facts.push(event.attempts.map(attempt => channel(attempt.channel)).join(' → '));
+    else if (event.channel) facts.push(channel(event.channel));
+    if (Number.isInteger(event.exit_code)) facts.push('退出码 ' + event.exit_code);
+    if (event.sid) facts.push('终端会话 ' + event.sid);
+    if (event.terminal_access === 'observe') facts.push('旁观终端');
+    if (event.terminal_access === 'write') facts.push('可在原会话输入');
+    if (event.confirmation === 'observed') {
+      const note = '已回读原会话确认';
+      facts.push(window.DeckLabI18n?.translate(note) || note);
+    }
+    if (event.controller?.actor) {
+      const owner = event.controller.actor;
+      facts.push(owner === 'web' ? '网页客户端' + (event.controller.client ? ' · ' + event.controller.client : '')
+        : owner.startsWith('device-agent/') ? '设备助手 · ' + owner.slice(-6) : owner);
+    }
+    if (event.id || event.request_id) facts.push('回执 ' + (event.id || event.request_id));
+    if (event.error) facts.push(event.error);
+    return facts.join(' · ');
+  }
+
+  export function stepFrame(event: ReplayStep) { return event.replay_frame || event.frame?.id || event.frame_id || ''; }
+
+  interface TraceAction {label: string; description?: string; open: () => void}
+
+  export function TraceRows({steps, turn, action}: {
+    steps: ReplayStep[]; turn: ReplayTurn; action: (step: ReplayStep) => TraceAction | undefined;
+  }) {
+    const {h, Fragment} = window.preact;
+    return h(Fragment, null, steps.map((event, index) => {
+      const facts = stepFacts(event);
+      const button = action(event);
+      return h('li', {key: index},
+        h('strong', null, toolLabel(event.tool)), h('span', {className:'log-note'}, stepOutcome(event, turn)),
+        event.decision && h('p', {'data-i18n-ignore':''}, event.decision),
+        facts && h('small', {'data-i18n-ignore':'', className:event.error ? 'device-agent-warning' : ''}, facts),
+        button && h('button', {type:'button', className:'device-agent-replay-link',
+          'aria-label':button.description, onClick:button.open}, button.label));
+    }));
+  }
+}
