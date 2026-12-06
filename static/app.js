@@ -5971,8 +5971,7 @@
   function lookup(table, key) {
     return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : void 0;
   }
-  function controlDetails(link) {
-    const labelRoute = taskServices?.configuredControlRoute;
+  function controlDetails(link, labelRoute) {
     if (!link.routes || !labelRoute) return [];
     const groups = /* @__PURE__ */ new Map();
     for (const capability of link.capabilities || []) {
@@ -5990,7 +5989,7 @@
       labels.join(" / ") + " · " + route
     ));
   }
-  function boardLinks(links) {
+  function boardLinks(links, labelRoute) {
     if (!links) return null;
     const { h: h20, Fragment: Fragment19 } = window.preact;
     const rows = [];
@@ -6000,7 +5999,7 @@
       const legacyLabel = lookup(legacyLabels, kind);
       const name = label2 || legacyLabel || kind;
       const details = Array.isArray(link.capabilities) ? link.capabilities.filter((value) => typeof value === "string").map((value) => lookup(actions, value) || value) : [];
-      const routes = kind === "control" ? controlDetails(link) : [];
+      const routes = kind === "control" ? controlDetails(link, labelRoute) : [];
       rows.push(h20(
         Fragment19,
         { key: kind },
@@ -6093,9 +6092,9 @@
       check?.error ? h20("p", { role: "status" }, check.error) : null
     );
   }
-  function renderDeviceInfo(host, info = {}, links, wiring) {
+  function renderDeviceInfo(host, info = {}, links, wiring, labelRoute) {
     const { h: h20, render: render17 } = window.preact;
-    const linkDetails = boardLinks(links);
+    const linkDetails = boardLinks(links, labelRoute);
     const visible = !!(linkDetails || wiring || info.serial || info.hostname || info.ips?.length || info.raw);
     const identityConfirmed = info.identity_status === "confirmed";
     const rows = [
@@ -10713,7 +10712,13 @@
       if (desktop) desktop.refresh(terminalView.current);
       const box = $7("d-info");
       const selected = board || terminalView.current && deviceDirectory2.find(terminalView.current.key);
-      const visible = renderDeviceInfo(box, info || {}, selected?.links, deviceDirectory2.describeWiring(selected));
+      const visible = renderDeviceInfo(
+        box,
+        info,
+        selected?.links,
+        deviceDirectory2.describeWiring(selected),
+        taskServices.configuredControlRoute
+      );
       deviceMenu.setInfoAvailable(visible);
     }
     const identity = identityAssociation.create({

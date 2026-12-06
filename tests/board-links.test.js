@@ -106,4 +106,10 @@ assert.equal(cells[11].textContent, 'Connected · Terminal');
 env.DeckLabI18n.setLocale('zh-CN');
 assert.equal(labels()[0], '串口');
 assert.equal(cells[11].textContent, '已连接 · 终端');
+
+// A retained standalone page can load the task helpers after the link renderer.
+env.DeckLabTasks = {configuredControlRoute: providers => providers?.join(' / ')};
+const wired = render({control: {state:'configured', capabilities:['hardware-reset'],
+  routes:{reset:['serial-relay', 'redfish']}}});
+assert.match(wired.children[1].children[1].textContent, /复位 · serial-relay \/ redfish/);
 console.log('ok - board links render station-provided kinds and preserve legacy translations');

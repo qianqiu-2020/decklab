@@ -451,7 +451,8 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     if (desktop) desktop.refresh(terminalView.current);
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
-    const visible = renderDeviceInfo(box, info || {}, selected?.links, deviceDirectory.describeWiring(selected));
+    const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory.describeWiring(selected),
+      taskServices.configuredControlRoute);
     deviceMenu.setInfoAvailable(visible);
   }
   const identity = identityAssociation.create({
