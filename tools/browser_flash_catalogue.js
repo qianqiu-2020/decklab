@@ -83,7 +83,7 @@ async function run({evaluate, rpc, out, catalogue, posts}) {
       if (await evaluate(expression)) return;
       await new Promise(resolve => setTimeout(resolve,50));
     }
-    throw new Error(name + ': ' + await evaluate('[' + el('fl-status') + '.textContent,' + area + '.textContent,' + el('is-status') + '.textContent].join(" / ")'));
+    throw new Error(name + ': ' + await evaluate('[' + el('fl-status') + '?.textContent,' + area + '?.textContent,' + el('is-status') + '?.textContent].join(" / ")'));
   }
   async function click(id) { await evaluate(el(id) + '.click()'); }
   const media = title => 'Array.from(' + area + '.querySelectorAll("section")).find(node=>node.querySelector("h4")?.textContent===' + JSON.stringify(title) + ')';
@@ -102,7 +102,7 @@ async function run({evaluate, rpc, out, catalogue, posts}) {
   const shot = async name => fs.writeFileSync(path.join(out,name+'.png'),Buffer.from((await rpc('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await evaluate("document.querySelector('#grid [data-key=\"riscv-118\"]').click()");
   await click('b-flash');
-  await wait(el('flash-dialog')+'.open && !'+el('fl-cache')+'.disabled', 'normal flash workspace');
+  await wait(el('flash-dialog')+'?.open && '+el('fl-cache')+'?.disabled===false', 'normal flash workspace');
   await click('fl-cache');
   const use = `Array.from(document.querySelectorAll('#is-list .is-row')).find(row=>row.querySelector('strong')?.textContent===${JSON.stringify(primary.name)})?.querySelector('button')`;
   await wait('('+use+')?.textContent==="使用"','choose OS in downloaded images');
@@ -217,8 +217,8 @@ async function runInspected({evaluate, rpc, out, inspected, posts}) {
   const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   await click('#grid [data-key="' + inspected.key + '"]');
   await click('#b-flash');
-  await wait('document.querySelector("#fl-task-id").textContent.includes("fixture-inspection") && ' +
-    'document.querySelector("#fl-cache").checkVisibility() && !document.querySelector("#fl-cache").disabled');
+  await wait('document.querySelector("#fl-task-id")?.textContent.includes("fixture-inspection") && ' +
+    'document.querySelector("#fl-cache")?.checkVisibility() && !document.querySelector("#fl-cache").disabled');
   await click('#fl-cache');
   const use = 'Array.from(document.querySelectorAll("#is-list .is-row")).find(r=>r.querySelector("strong")?.textContent==="fixture-os.zip")?.querySelector("button")';
   await wait(use + '?.textContent==="使用"');
@@ -266,7 +266,7 @@ async function runInspected({evaluate, rpc, out, inspected, posts}) {
   await click('#b-home');
   await click('#grid [data-key="riscv-118"]');
   await click('#b-flash');
-  await wait('document.querySelector("#flash-dialog").open && document.querySelector("#fl-board").textContent.includes("riscv-118")');
+  await wait('document.querySelector("#flash-dialog")?.open && document.querySelector("#fl-board")?.textContent.includes("riscv-118")');
   inspected.resolve();
   await evaluate('new Promise(resolve=>setTimeout(resolve,200))');
   assert.equal(await evaluate(`document.querySelector('${host}').childElementCount`),0);
