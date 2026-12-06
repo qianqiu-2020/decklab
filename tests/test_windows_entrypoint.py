@@ -110,6 +110,38 @@ exit $LASTEXITCODE
                     self.assertEqual(result.returncode, code, result.stderr)
 
     @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
+    def test_upgrade_probe_reads_own_process_when_wmi_is_denied(self):
+        command = """
+$ErrorActionPreference = 'Stop'
+Import-Module CimCmdlets
+function Get-CimInstance { throw [Microsoft.Management.Infrastructure.CimException]::new() }
+Add-Type -OutputAssembly ./decklab.exe -OutputType ConsoleApplication -TypeDefinition '
+public class Fixture {
+    public static int Main(string[] args) { System.Threading.Thread.Sleep(15000); return 0; }
+}'
+foreach ($case in @(
+    @{args='station --bind 127.0.0.1 --port 19243 --no-browser'; result=(4 * 65536 + 19243)},
+    @{args='--bind 127.0.0.1 --port 9298'; result=(65536 + 9298)},
+    @{args='--bind 0.0.0.0 --port 9298'; result=0}
+)) {
+    $process = Start-Process -FilePath (Join-Path $PWD 'decklab.exe') -ArgumentList $case.args -PassThru
+    try {
+        & $env:FIXTURE_PROBE -InstallDir $PWD.Path
+        if ($LASTEXITCODE -ne $case.result) { throw "Expected $($case.result), got $LASTEXITCODE" }
+    } finally {
+        if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        $process.Dispose()
+    }
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='launcher fallback ') as directory:
+            result = subprocess.run(
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
+                cwd=directory, env=dict(os.environ, FIXTURE_PROBE=str(ROOT / 'packaging/windows-upgrade-mode.ps1')),
+                capture_output=True, timeout=45)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
     def test_protected_lan_launcher_reports_actual_child_exit(self):
         with tempfile.TemporaryDirectory(prefix='launcher test ') as directory:
             launcher = shutil.copy(ROOT / 'tools/windows-launchers/Start-decklab-LAN.ps1', directory)

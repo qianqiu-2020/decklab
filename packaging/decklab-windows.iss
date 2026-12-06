@@ -89,6 +89,7 @@ Source: "windows-transaction-file.cs"; Flags: dontcopy
 Source: "{#RetirementScopeSource}"; Flags: dontcopy
 Source: "windows-install-edition.ps1"; Flags: dontcopy
 Source: "windows-upgrade-mode.ps1"; Flags: dontcopy
+Source: "windows-process-launch.cs"; Flags: dontcopy
 Source: "{#BundleDir}\bundle-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
 Source: "{#BundleDir}\Install-decklab-USB-Driver.ps1"; Flags: dontcopy
@@ -260,6 +261,7 @@ begin
   if not IsAutomaticUpdate and not (FileExists(ExpandConstant('{app}\decklab.exe')) or
       FileExists(ExpandConstant('{app}\seriald.exe'))) then Exit;
   ExtractTemporaryFile('windows-upgrade-mode.ps1');
+  ExtractTemporaryFile('windows-process-launch.cs');
   if Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     ExpandConstant('{tmp}\windows-upgrade-mode.ps1') + '" -InstallDir "' + ExpandConstant('{app}') + '"',
