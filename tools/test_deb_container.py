@@ -157,19 +157,22 @@ try:
     # and mtime. Only the disposable container's compiled cache is changed.
     import py_compile, re
     version_path = pathlib.Path('/usr/lib/decklab/decklab_core/version.py')
-    text = version_path.read_text()
-    expected = re.search(r"^__version__ = '([^']+)'", text, re.MULTILINE).group(1)
-    stale = '0' * len(expected)
+    def reported_version():
+        return subprocess.check_output(['python3', '-c', 'from decklab_core import __version__; print(__version__)'],
+                                       cwd=version_path.parent.parent, text=True).strip()
+    expected = reported_version()
+    package_version = subprocess.check_output(['dpkg-query', '-W', '-f=${Version}', package], text=True).strip()
+    if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', package_version):
+        assert expected == package_version, 'application and Debian package version disagree'
+    stale = '0.0.0'
     other = pathlib.Path('/tmp/previous-version.py')
-    other.write_text(text.replace("'" + expected + "'", "'" + stale + "'", 1))
+    cached_source = f'__version__ = {stale!r}\n'.encode('ascii')
+    other.write_bytes(cached_source.ljust(version_path.stat().st_size, b' '))
     mtime_ns = version_path.stat().st_mtime_ns
     os.utime(other, ns=(mtime_ns, mtime_ns))
     cached = importlib.util.cache_from_source(str(version_path))
     py_compile.compile(str(other), cfile=cached, dfile=str(version_path), doraise=True,
                        invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
-    def reported_version():
-        return subprocess.check_output(['python3', '-c', 'from decklab_core import __version__; print(__version__)'],
-                                       cwd=version_path.parent.parent, text=True).strip()
     assert reported_version() == stale, 'bytecode upgrade fixture did not reproduce'
     subprocess.run(['dpkg', '--force-confold', '-i', '/tmp/decklab.deb'], check=True)
     assert reported_version() == expected, 'same-length stale bytecode survived install'
