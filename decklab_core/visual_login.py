@@ -43,16 +43,6 @@ def _account_path(base, serial):
     return Path(base) / 'visual-login-accounts' / (key + '.json')
 
 
-def account_revision(base, serial):
-    """Identify an atomic file replacement without hashing the stored password."""
-    try:
-        stat = _account_path(base, serial).stat()
-    except FileNotFoundError:
-        return ''
-    identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
-    return hashlib.sha256(repr(identity).encode('ascii')).hexdigest()
-
-
 def load_account(base, serial):
     try:
         account = json.loads(_account_path(base, serial).read_bytes())

@@ -53,6 +53,16 @@ AGENT_POST_ROUTES = frozenset(('/api/device-agent', '/api/device-agent/config', 
                               '/api/board-agent', '/api/board-visual-test', '/api/visual-case-run', VISUAL_CASE_DEFINITION))
 
 
+def _visual_account_revision(path):
+    """Identify an atomic file replacement without hashing the stored password."""
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return ''
+    identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+    return hashlib.sha256(repr(identity).encode('ascii')).hexdigest()
+
+
 def _visual_chat_archive(service, run_id, archived):
     from .device_agent_chats import ChatError
     from .visual_suites import recorded_images
@@ -1050,7 +1060,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
 
     def _visual_login_account(self, write=False):
         from .device_agent import AgentError, BoardTools
-        from .visual_login import account_revision, load_account, public_account, save_account
+        from .visual_login import _account_path, load_account, public_account, save_account
         from .visual_suites import visual_suites
 
         if not self._private_web_authorized():
@@ -1072,7 +1082,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             serial = board['serial']
             with visual_suites(BASE).lock:
                 account = load_account(BASE, serial)
-                revision = account_revision(BASE, serial)
+                path = _account_path(BASE, serial)
+                revision = _visual_account_revision(path)
                 if write:
                     if 'expected_revision' in data and data['expected_revision'] != revision:
                         return self._json(409, {'error': '专用测试账号已变化，请重新打开读取',
@@ -1093,7 +1104,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     else:
                         return self._json(400, {'error': '请选择保存或移除账号'})
                     save_account(BASE, serial, account)
-                    revision = account_revision(BASE, serial)
+                    revision = _visual_account_revision(path)
             return self._json(200, dict(public_account(account), revision=revision))
         except AgentError as error:
             return self._json(error.status, {'error': str(error)})
