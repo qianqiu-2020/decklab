@@ -36,14 +36,15 @@ from tools.build_modbus_driver import verify_archive as verify_driver_archive
 from decklab_core.version import __version__
 
 FRONTEND_COMPONENT_FILES = (
-    'index.html', 'static/device-overview.js', 'static/device-card.js', 'static/fleet-sharing.js',
+    'index.html', 'static/app.css',
+    *(path.relative_to(ROOT).as_posix() for path in sorted((ROOT / 'static').glob('*.js'))),
     'vendor/preact/preact.umd.js', 'vendor/preact/LICENSE', 'vendor/preact/source.json',
 )
 WINDOWS_DESKTOP_SDK = 'desktop_runtime_manifest_sha256'
 
 
 def verify_frontend_components(resources):
-    """Check the browser entry point, its components and the offline framework against this release."""
+    """Compare every application script, including on-demand components, against this release."""
     for name in FRONTEND_COMPONENT_FILES:
         path = resources / name
         if not path.is_file() or path.is_symlink() or path.read_bytes() != (ROOT / name).read_bytes():
