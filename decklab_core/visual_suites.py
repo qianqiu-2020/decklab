@@ -311,7 +311,7 @@ class VisualSuites:
         next_page = f"{rows[19]['created']}:{rows[19]['run_id']}" if len(rows) > 20 else ''
         return {'runs': rows[:20], 'next': next_page}
 
-    def _saved_screenshot(self, run_id, case_id, principal, before):
+    def screenshot(self, run_id, case_id, principal, before=None):
         if not re.fullmatch(r'[A-Z0-9_-]{1,40}', case_id or ''):
             raise ChatError('找不到图形测试截图', 404)
         if before is not None and before not in ('1', '2', '3', '4'):
@@ -321,57 +321,33 @@ class VisualSuites:
             result = next((row for row in data['results'] if row['id'] == case_id), {})
             if before is None:
                 name = case_id + '.png'
-                frame = found = result.get('screenshot')
+                found = result.get('screenshot')
             else:
                 name = f'{case_id}-before-{before}.png'
-                found = next((row for row in result.get('input_observations', []) if row.get('image') == name), None)
-                frame = found.get('frame') if found else None
+                found = any(row.get('image') == name for row in result.get('input_observations', []))
             if not found:
                 raise ChatError('找不到图形测试截图', 404)
             try:
-                return (directory / name).read_bytes(), frame if isinstance(frame, dict) else {}
+                return (directory / name).read_bytes()
             except FileNotFoundError as error:
                 raise ChatError('找不到图形测试截图', 404) from error
 
-    def screenshot(self, run_id, case_id, principal, before=None):
-        return self._saved_screenshot(run_id, case_id, principal, before)[0]
-
-    def archive(self, run_id, *, archived=False):
+    def archive(self, run_id):
         try:
-            run = self.status(run_id, 'web', archived=archived)
+            run = self.status(run_id, 'web')
         except ChatError as error:
             if error.status != 404:
                 raise
             return None, {}
         return run['state'], {row['turn_id']: recorded_images(row) for row in run['results'] if row.get('turn_id')}
 
-    def replay(self, run_id, case_id, serial, frame_id=None, *, raw=False, recorded=False, before=None,
-               archived=False):
-        if before is not None and (not recorded or frame_id is not None):
-            raise ChatError('请选择帧编号或输入前截图序号', 400)
-        run = self._status(run_id, 'web', archived=archived)
+    def replay(self, run_id, case_id, serial, frame_id=None, *, raw=False):
+        run = self._status(run_id, 'web')
         case = next((row for row in run['cases'] if row['id'] == case_id), None)
         if not case or serial is not None and serial != run['board']['serial']:
             raise ChatError('找不到图形测试回放', 404)
-        # Only the separate runner can distinguish a live run from an interrupted one.
-        if archived and run['state'] == 'running' and not recorded:
-            return None
         result = next((row for row in run['results'] if row['id'] == case_id), {})
         archives = recorded_images(result)
-
-        def recorded_frame(index):
-            png, frame = self._saved_screenshot(run_id, case_id, 'web', index)
-            if raw:
-                return png
-            return {'run_id': run_id, 'case_id': case_id, 'frame': frame,
-                    'png_base64': b64encode(png).decode('ascii')}
-
-        if recorded:
-            if frame_id is None:
-                return recorded_frame(before)
-            if frame_id not in archives:
-                raise ChatError('找不到归档截图', 404)
-            return recorded_frame(archives[frame_id].get('before'))
 
         replay = {'run_id': run_id, 'case_id': case_id, 'case_title': case['title'],
                   'steps_expected': case['steps'], 'assertion': case['assertion'],
@@ -402,7 +378,9 @@ class VisualSuites:
                 png = chats.frame(run_id, turn_id, frame_id)
                 frame = frames[frame_id]
             elif frame_id in archives:
-                return recorded_frame(archives[frame_id].get('before'))
+                evidence = archives[frame_id]
+                png = self.screenshot(run_id, case_id, 'web', evidence.get('before'))
+                frame = evidence['frame']
             else:
                 raise ChatError('找不到回放截图', 404)
             if raw:

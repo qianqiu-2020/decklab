@@ -124,6 +124,8 @@ python3 tools/build_web_assets.py --installation /path/to/unpacked/usr/lib/deckl
 
 构建器在 `dist/` 生成带版本的 ZIP 并输出 SHA-256。需要同时更新 HTTP 服务代码时，指定 `--include-runtime`，并选择已经安装 `decklab-web` 启动入口的工位包作为兼容基线。组件须保持与目标工位的资源路径、采集器 API 和 Agent 通信协议兼容。交付前验证安装和回滚期间的采集连接、在途任务及日志，并记录 ZIP 摘要。[Linux 独立更新网页资源与服务](../operations/install-linux.md#独立更新网页资源与服务)
 
+验证跨版 Web 组件时，用旧工位包的启动器和运行依赖加载新组件，再读回已结束图形用例的状态、回放和原图。图形归档沿用原执行服务的记录格式和读取接口，进行中的用例仍由工位原执行服务确认状态。
+
 若工位管理员已批准使用系统 Docker 服务，构建合并部署的私有工位包时可加 `--device-agent-docker-group`，为 Web 服务装入 `SupplementaryGroups=docker`。准备和升级这类包都使用该选项。使用 rootless Docker 的工位沿用管理员设置的 `DOCKER_HOST`。
 
 ## Windows x64

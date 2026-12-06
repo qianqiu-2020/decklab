@@ -51,6 +51,21 @@ AGENT_POST_ROUTES = frozenset(('/api/device-agent', '/api/device-agent/config', 
                               '/api/board-agent', '/api/board-visual-test', '/api/visual-case-run', VISUAL_CASE_DEFINITION))
 
 
+def _visual_chat_archive(service, run_id, archived):
+    from .device_agent_chats import ChatError
+    from .visual_suites import recorded_images
+
+    if not archived:
+        return service.archive(run_id)
+    try:
+        _, run = service._read(run_id, 'web')
+    except ChatError as error:
+        if error.status != 404:
+            raise
+        return None, {}
+    return run['state'], {row['turn_id']: recorded_images(row) for row in run['results'] if row.get('turn_id')}
+
+
 def configured_agent_tokens(path, primary_token):
     if not path:
         return {}
@@ -827,7 +842,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     if error.status != 404 or not chat_id or not turn_id or not frame_id:
                         raise
                     service = visual_suites(BASE)
-                    _, frames = service.archive(chat_id, archived=archived)
+                    _, frames = _visual_chat_archive(service, chat_id, archived)
                     evidence = frames.get(turn_id, {}).get(frame_id)
                     if not evidence:
                         raise
@@ -844,7 +859,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(200, chats.list(before, query.get('q', ''), query.get('source', '')))
             chat_id = query['chat_id']
             # Read the suite first so its terminal state cannot arrive ahead of the final archived turn.
-            run_state, saved = visual_suites(BASE).archive(chat_id, archived=archived)
+            run_state, saved = _visual_chat_archive(visual_suites(BASE), chat_id, archived)
             data = chats.detail(chat_id, before)
             if run_state and data['chat']['source'] == 'visual':
                 data['visual_run_state'] = run_state
@@ -884,6 +899,49 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             return self._json(503, {'error': '图形测试回放暂不可用'})
 
+    def _visual_case_replay(self, service, query, serial):
+        from .device_agent_chats import ChatError
+        from .visual_suites import recorded_images
+
+        run_id, case_id, frame_id, before = (query.get(key) for key in ('run_id', 'case_id', 'frame_id', 'before'))
+        raw, recorded = query.get('format') == 'png', query.get('recorded') == '1'
+        if before is not None and (not recorded or frame_id is not None):
+            raise ChatError('请选择帧编号或输入前截图序号', 400)
+        separate = self._has_separate_agent_runner()
+        if separate or recorded:
+            # The independently updated Web can always read the stored run.
+            # Keep this path on the original storage API of the installed runner.
+            _, run = service._read(run_id, 'web')
+            if ((serial is not None and run['board']['serial'] != serial)
+                    or not any(case['id'] == case_id for case in run['cases'])):
+                raise ChatError('找不到图形测试回放', 404)
+            if recorded:
+                result = next((row for row in run['results'] if row['id'] == case_id), {})
+                if frame_id is not None:
+                    evidence = recorded_images(result).get(frame_id)
+                    if evidence is None:
+                        raise ChatError('找不到归档截图', 404)
+                    before, frame = evidence.get('before'), evidence['frame']
+                elif before is None:
+                    frame = result.get('screenshot')
+                else:
+                    image = case_id + '-before-' + before + '.png'
+                    frame = next((row.get('frame') for row in result.get('input_observations', [])
+                                  if row.get('image') == image), None)
+                try:
+                    png = service.screenshot(run_id, case_id, 'web', before)
+                except FileNotFoundError as error:
+                    raise ChatError('找不到图形测试截图', 404) from error
+                if raw:
+                    return self._png(png)
+                return self._json(200, {'run_id': run_id, 'case_id': case_id,
+                                        'frame': frame if isinstance(frame, dict) else {},
+                                        'png_base64': base64.b64encode(png).decode('ascii')})
+            if run['state'] == 'running':
+                return self._agent_execution_proxy(False)
+        reply = service.replay(run_id, case_id, serial, frame_id, raw=raw)
+        return self._png(reply) if isinstance(reply, bytes) else self._json(200, reply)
+
     def _visual_case_runs(self, route, write=False, *, history=None):
         from .device_agent import AgentError, BoardTools, configuration
         from .device_agent_chats import ChatError
@@ -919,23 +977,22 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if route == '/api/visual-case-screenshot':
                 image = service.screenshot(query.get('run_id'), query.get('case_id'), principal, query.get('before'))
                 return self._png(image)
-            archived = not write and self._has_separate_agent_runner()
             if route == '/api/visual-case-replay':
-                result = service.replay(query.get('run_id'), query.get('case_id'), None if owner else grant['serial'],
-                                        query.get('frame_id'), raw=query.get('format') == 'png',
-                                        recorded=query.get('recorded') == '1', before=query.get('before'),
-                                        archived=archived)
-                if result is None:
-                    return self._agent_execution_proxy(False)
-                return self._png(result) if isinstance(result, bytes) else self._json(200, result)
+                return self._visual_case_replay(service, query, None if owner else grant['serial'])
             if not write:
                 if 'serial' in query:
                     if not owner:
                         return self._json(403, {'error': '需要主访问权限才能查看执行记录'})
                     return self._json(200, service.history(query['serial'], query.get('before')))
-                result = service.status(query.get('run_id'), principal, archived=archived)
-                if archived and result['state'] == 'running':
-                    return self._agent_execution_proxy(False)
+                run_id = query.get('run_id')
+                if self._has_separate_agent_runner():
+                    _, result = service._read(run_id, principal)
+                    if result['state'] == 'running':
+                        return self._agent_execution_proxy(False)
+                    result.pop('principal', None)
+                    result.pop('case_turns', None)
+                else:
+                    result = service.status(run_id, principal)
                 return self._json(200, result)
             if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
                 return self._json(400, {'error': '需要 application/json 请求'})

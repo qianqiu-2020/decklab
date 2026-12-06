@@ -102,6 +102,46 @@ class HandlerTests(unittest.TestCase):
                     self.assertEqual([(row['run_id'], row['state']) for row in result['runs']], [(run_id, expected)])
                     handler._agent_execution_proxy.assert_not_called()
 
+    def test_web_visual_archive_works_with_the_previous_runner_api(self):
+        from decklab_core.visual_suites import VisualSuites
+
+        run_id = 'b' * 32
+        frame = {'id': 'fixture-frame', 'width': 1, 'height': 1}
+        png = base64.b64decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a31sAAAAASUVORK5CYII=')
+        with tempfile.TemporaryDirectory() as directory:
+            store = VisualSuites(directory)
+            folder = store.root / run_id
+            folder.mkdir(parents=True)
+            store._write(folder, {
+                'run_id': run_id, 'principal': 'web', 'state': 'completed', 'board': {'serial': 'SN1'},
+                'case_turns': {}, 'results': [{'id': 'CAPTURE', 'screenshot': frame}],
+                'cases': [{'id':'CAPTURE', 'title':'Capture', 'steps':'Inspect', 'assertion':'Visible',
+                           'session':'desktop'}]})
+            (folder / 'CAPTURE.png').write_bytes(png)
+            # Cross-version Web reads must use the original runner method signatures.
+            legacy = SimpleNamespace(_read=store._read, replay=store.replay, screenshot=store.screenshot)
+            routes = ((f'/api/visual-case-run?run_id={run_id}', 'state', 'completed'),
+                      (f'/api/visual-case-replay?run_id={run_id}&case_id=CAPTURE', 'run_state', 'completed'),
+                      (f'/api/visual-case-replay?run_id={run_id}&case_id=CAPTURE&recorded=1&frame_id=fixture-frame',
+                       'png_base64', base64.b64encode(png).decode('ascii')))
+            with mock.patch('decklab_core.visual_suites.visual_suites', return_value=legacy):
+                for path, field, expected in routes:
+                    with self.subTest(path=path):
+                        handler = self.control_handler(path)
+                        handler.agent_socket = str(pathlib.Path(directory) / 'not-listening.sock')
+                        handler.grant_store = mock.sentinel.grant_store
+                        handler._require_auth = mock.Mock(return_value=False)
+                        handler._private_web_authorized = mock.Mock(return_value=True)
+                        handler._agent_grant = mock.Mock(return_value=None)
+                        handler._agent_execution_proxy = mock.Mock(side_effect=AssertionError('archive is local'))
+                        handler.do_GET()
+                        status, result = self.result(handler)
+                        self.assertEqual((status, result[field]), (200, expected))
+                        self.assertNotIn('principal', result)
+                        self.assertNotIn('case_turns', result)
+                        handler._agent_execution_proxy.assert_not_called()
+
     def test_board_usage_history_requires_matching_board_and_accepts_offline_archives(self):
         self.device.present = False
         route = '/api/board-usage-history?key=board-key'
