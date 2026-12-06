@@ -83,6 +83,27 @@
       ),
       h2(
         "section",
+        { id: "update-install", hidden: !pkg },
+        h2("p", null, "请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。"),
+        h2("p", { id: "update-instructions" }, instructions),
+        h2("p", { id: "update-command-row", hidden: !manualCommand }, h2("code", { id: "update-command", "data-i18n-ignore": "" }, command)),
+        h2(
+          "div",
+          { className: "agent-share-actions" },
+          h2("button", {
+            id: "update-open-installer",
+            className: "pri",
+            type: "button",
+            disabled: busy,
+            hidden: !pkg?.local || hidePackage,
+            onClick: () => start("package")
+          }, "立即更新"),
+          h2("button", { id: "update-copy", type: "button", hidden: !manualCommand, onClick: () => copy(command) }, "复制安装命令"),
+          h2("a", { id: "update-download", href: pkg?.url, rel: "noopener noreferrer" }, "下载安装包")
+        )
+      ),
+      h2(
+        "section",
         { id: "update-web", className: "update-web", "aria-label": "网页组件更新", hidden: !web && !webStatus },
         h2("div", { id: "update-web-summary" }, web && h2(
           "p",
@@ -95,7 +116,7 @@
         h2("p", { hidden: !web }, "网页更新期间，板卡任务继续运行。"),
         h2("div", { className: "agent-share-actions", hidden: !web }, h2("button", {
           id: "update-open-web",
-          className: "pri",
+          className: pkg ? void 0 : "pri",
           type: "button",
           disabled: busy,
           hidden: !web || hideWeb,
@@ -120,27 +141,6 @@
           "aria-describedby": "update-rollback-target update-rollback-continuity",
           onClick: () => start("web-rollback")
         }, "回滚网页"))
-      ),
-      h2(
-        "section",
-        { id: "update-install", hidden: !pkg },
-        h2("p", null, "请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。"),
-        h2("p", { id: "update-instructions" }, instructions),
-        h2("p", { id: "update-command-row", hidden: !manualCommand }, h2("code", { id: "update-command", "data-i18n-ignore": "" }, command)),
-        h2(
-          "div",
-          { className: "agent-share-actions" },
-          h2("button", {
-            id: "update-open-installer",
-            className: "pri",
-            type: "button",
-            disabled: busy,
-            hidden: !pkg?.local || hidePackage,
-            onClick: () => start("package")
-          }, "立即更新"),
-          h2("button", { id: "update-copy", type: "button", hidden: !manualCommand, onClick: () => copy(command) }, "复制安装命令"),
-          h2("a", { id: "update-download", href: pkg?.url, rel: "noopener noreferrer" }, "下载安装包")
-        )
       ),
       h2("p", { id: "update-install-status", role: "status", hidden: !installStatus }, installStatus),
       h2("div", { className: "agent-share-actions" }, h2(
@@ -172,7 +172,7 @@
   function message(error) {
     return error instanceof Error ? error.message : String(error);
   }
-  function create(refreshAccess, componentUpdates = false) {
+  function create(refreshAccess) {
     const { byId: $, fetch, copyText } = window.DeckLabUI;
     const dialog = $("update-dialog");
     const refreshNotice = $("web-refresh-notice"), trigger = $("decklab-version");
@@ -234,7 +234,6 @@
       if (dialog.open) draw();
     }
     async function checkRollback() {
-      if (!componentUpdates) return;
       checkingRollback?.abort();
       rollback = void 0;
       if (!dialog.open) return;
@@ -271,7 +270,7 @@
         const update = await response.json();
         if (checking !== request || !dialog.open) return;
         if (!response.ok) throw new Error(update.error || "检查更新失败");
-        offer = checkedOffer(componentUpdates ? update : { ...update, web_component: null, web_update_status: void 0 });
+        offer = checkedOffer(update);
         void formatPendingNotes(offer);
       } catch (error) {
         if (checking === request && dialog.open) offer = { status: message(error) };
@@ -283,7 +282,6 @@
       }
     }
     async function start(component) {
-      if (!componentUpdates && component !== "package") return;
       const restoring = component === "web-rollback";
       const web = component !== "package";
       const selectedRollback = restoring ? rollback : void 0;
@@ -356,7 +354,7 @@
       }
       lastFailure = failure;
       const pending = receipt?.state === "downloading" || receipt?.state === "installing";
-      if (!installing && !starting && pending && receipt.version && targetVersion.test(receipt.version) && (!receipt.component || receipt.component === "package" || receipt.component === "web" || receipt.component === "web-rollback") && (componentUpdates || !receipt.component || receipt.component === "package")) {
+      if (!installing && !starting && pending && receipt.version && targetVersion.test(receipt.version) && (!receipt.component || receipt.component === "package" || receipt.component === "web" || receipt.component === "web-rollback")) {
         discardCheck();
         const component2 = receipt.component === "web" || receipt.component === "web-rollback" ? receipt.component : "package";
         installing = { version: receipt.version, component: component2, restart: component2 === "package" ? "linux" : void 0 };
@@ -408,5 +406,7 @@
     return { observeAccess };
   }
   var webUpdate = { create };
+
+  // src/browser-modules/web-update/browser-compat.ts
   Object.assign(window, { DeckLabWebUpdate: webUpdate });
 })();

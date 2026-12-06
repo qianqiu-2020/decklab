@@ -8,7 +8,7 @@ const rollbackPath = '/api/update-web-rollback';
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
-function create(refreshAccess: () => void, componentUpdates = false) {
+function create(refreshAccess: () => void) {
   const {byId: $, fetch, copyText} = window.DeckLabUI;
   const dialog = $('update-dialog') as HTMLDialogElement;
   const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version');
@@ -55,7 +55,6 @@ function create(refreshAccess: () => void, componentUpdates = false) {
     if (dialog.open) draw();
   }
   async function checkRollback() {
-    if (!componentUpdates) return;
     checkingRollback?.abort();
     rollback = undefined;
     if (!dialog.open) return;
@@ -92,7 +91,7 @@ function create(refreshAccess: () => void, componentUpdates = false) {
       const update: CheckResponse = await response.json();
       if (checking !== request || !dialog.open) return;
       if (!response.ok) throw new Error(update.error || '检查更新失败');
-      offer = checkedOffer(componentUpdates ? update : {...update, web_component:null, web_update_status:undefined});
+      offer = checkedOffer(update);
       void formatPendingNotes(offer);
     } catch (error) {
       if (checking === request && dialog.open) offer = {status:message(error)};
@@ -102,7 +101,6 @@ function create(refreshAccess: () => void, componentUpdates = false) {
   }
 
   async function start(component: Component) {
-    if (!componentUpdates && component !== 'package') return;
     const restoring = component === 'web-rollback';
     const web = component !== 'package';
     const selectedRollback = restoring ? rollback : undefined;
@@ -178,8 +176,7 @@ function create(refreshAccess: () => void, componentUpdates = false) {
     const pending = receipt?.state === 'downloading' || receipt?.state === 'installing';
     if (!installing && !starting && pending && receipt.version && targetVersion.test(receipt.version)
         && (!receipt.component || receipt.component === 'package' || receipt.component === 'web'
-          || receipt.component === 'web-rollback')
-        && (componentUpdates || !receipt.component || receipt.component === 'package')) {
+          || receipt.component === 'web-rollback')) {
       discardCheck();
       const component = receipt.component === 'web' || receipt.component === 'web-rollback' ? receipt.component : 'package';
       installing = {version:receipt.version, component, restart:component === 'package' ? 'linux' : undefined};
@@ -232,4 +229,3 @@ function create(refreshAccess: () => void, componentUpdates = false) {
 }
 
 export const webUpdate = {create};
-Object.assign(window, {DeckLabWebUpdate: webUpdate});

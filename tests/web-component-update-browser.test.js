@@ -21,7 +21,7 @@ const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[ref
 let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
 let holdInstall = false, deferredInstall, dropWebReply = false;
 let rollbackOffer, dropRollbackReply = false;
-let windowsWebStatus, webOffered = true, componentFixture = false;
+let windowsWebStatus, webOffered = false;
 let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
@@ -104,9 +104,6 @@ const server = http.createServer(async (request, response) => {
     });
     if (asset === null) return response.writeHead(404).end();
     response.writeHead(200, {'Content-Type':mime.get(path.extname(target)) || 'application/octet-stream', 'Cache-Control':'no-store'});
-    if (pathname === '/static/web-update.js' && componentFixture) {
-      return response.end(asset.toString('utf8') + '\n{ const create = DeckLabWebUpdate.create; DeckLabWebUpdate.create = refresh => create(refresh, true); }');
-    }
     response.end(asset);
   } catch (error) {
     errors.push(error.message);
@@ -212,6 +209,12 @@ const server = http.createServer(async (request, response) => {
   await until(element('decklab-version') + `?.textContent === 'v${baseline}'`, 'initial package version');
   assert.equal(await evaluate(refreshNotice + '.hidden'), true);
   const initialClient = await evaluate('DeckLabUI.clientId');
+  const markdownURL = '/vendor/markdown-it/markdown-it.min.js';
+  const markdownRequests = () => evaluate('performance.getEntriesByType("resource").filter(entry=>new URL(entry.name).pathname==='
+    +JSON.stringify(markdownURL)+').length');
+  const eager = fs.readFileSync(path.join(root,'index.html'),'utf8').includes('src="'+markdownURL+'"');
+  const beforeOffer = await markdownRequests();
+  assert.equal(beforeOffer,eager ? 1 : 0,'homepage follows its own packaged Markdown loading policy');
   await evaluate(element('decklab-version') + '.focus()');
   await press('decklab-version');
   await until(element('update-open-installer') + '?.checkVisibility()', 'whole-package update offer');
@@ -223,15 +226,7 @@ const server = http.createServer(async (request, response) => {
   await rpc('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
   await until('!document.getElementById("update-dialog").open', 'Escape closes the update dialog');
   assert.equal(await evaluate('document.activeElement.id'), 'decklab-version');
-  componentFixture = true;
-  await rpc('Page.navigate', {url:address});
-  await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(initialClient)} && ${element('decklab-version')}?.textContent === 'v${baseline}'`, 'component test fixture');
-  const markdownURL = '/vendor/markdown-it/markdown-it.min.js';
-  const markdownRequests = () => evaluate('performance.getEntriesByType("resource").filter(entry=>new URL(entry.name).pathname==='
-    +JSON.stringify(markdownURL)+').length');
-  const eager = fs.readFileSync(path.join(root,'index.html'),'utf8').includes('src="'+markdownURL+'"');
-  const beforeOffer = await markdownRequests();
-  assert.equal(beforeOffer,eager ? 1 : 0,'homepage follows its own packaged Markdown loading policy');
+  webOffered = true;
   await press('decklab-version');
   const webButton = element('update-open-web'), fullButton = element('update-open-installer');
   const rollbackButton = element('update-rollback-web');
@@ -239,6 +234,9 @@ const server = http.createServer(async (request, response) => {
   assert.equal(await evaluate(webButton + '.textContent.trim()'), '仅更新网页');
   assert.match(await evaluate(element('update-web-summary') + '.textContent'), /v1\.20\.0 · 120\.6 KB/);
   assert.equal(await evaluate(fullButton + '.checkVisibility()'), true);
+  assert.equal(await evaluate('DeckLabUI.clientId'), initialClient, 'new offers become visible on the existing page');
+  assert.equal(await evaluate(`!!(${fullButton}.compareDocumentPosition(${webButton}) & Node.DOCUMENT_POSITION_FOLLOWING)`), true,
+    'the full installer remains the first installation choice');
   assert.equal(await evaluate(rollbackButton + '.checkVisibility()'), false, 'older station has no rollback control');
   assert.equal(await evaluate(element('update-download') + '.href'), fullPackageURL);
   const status = element('update-status')+'.textContent', notesBody = element('update-notes-body');

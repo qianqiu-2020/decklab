@@ -14,7 +14,7 @@ const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'tasks.js', 'web-update.js'].map(name =>
+const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'tasks.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
 
@@ -343,10 +343,6 @@ function harness(options = {}) {
     return options.prompt ? options.prompt(text, value) : '新编号';
   };
   vm.runInNewContext(script, sandbox, { filename: 'index.html' });
-  if (options.webComponents) {
-    const create = sandbox.DeckLabWebUpdate.create;
-    sandbox.DeckLabWebUpdate.create = refresh => create(refresh, true);
-  }
   if (options.onActivation) sandbox.DeckLabSettings = {setActivationDetails: options.onActivation};
   const flashCalls = []; let taskOptions;
   if (options.flashCapture) {
@@ -831,7 +827,7 @@ test('local Ubuntu update starts the system installer and reports a busy station
 
 test('Ubuntu web-only update waits for its component activation and prompts reload without changing the package', async () => {
   let reloads = 0;
-  const h = harness({webComponents:true, reload: () => { reloads++; }});
+  const h = harness({reload: () => { reloads++; }});
   const poll = () => h.fire(h.timer(1000)[0]);
   const baseline = {version:'1.19.116', package_version:'1.19.116', web_component_version:null};
   h.take('/api/access').resolve(baseline);
@@ -879,7 +875,7 @@ test('Ubuntu web-only update waits for its component activation and prompts relo
 });
 
 test('web-only updates use separate failure receipts and do not hide the package option', async () => {
-  const h = harness({webComponents:true});
+  const h = harness();
   h.take('/api/access').resolve({version:'1.19.116',web_component_version:null});
   h.get('decklab-version').click();
   h.take('/api/update-check').resolve({current:'1.19.116',latest:'1.20.0',available:true,platform:'linux',local_install:true,

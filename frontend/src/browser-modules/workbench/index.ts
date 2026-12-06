@@ -1,4 +1,4 @@
-import type {webUpdate as webUpdateModule} from '../web-update';
+import {webUpdate as webUpdateModule} from '../web-update';
 import type {Sharing} from '../sharing';
 import type {desktop as desktopModule} from '../desktop';
 import {boardControl as boardControlModule, type OpenControlSlots} from '../board-control';
@@ -43,7 +43,6 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     DeckLabImageWorkspaces?: typeof imageWorkspacesModule;
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: Sharing;
-    DeckLabWebUpdate: typeof webUpdateModule;
     DeckLabControlSlots?: {open: OpenControlSlots};
     DeckLabDeviceAgent?: {selectionChanged(): void};
     DeckLabShareSelection?: () => Board | null;
@@ -94,7 +93,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
       if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
     }
   });
-  const webUpdate = window.DeckLabWebUpdate.create(access.refresh);
+  const webUpdate = webUpdateModule.create(access.refresh);
   const sessionList: SessionList = sessionModules.createSessionList({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
