@@ -3581,6 +3581,22 @@ test('refresh follows the original native download task across a lost admission 
   assert.equal(refreshed.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-plan'),false);
 });
 
+test('a download-mode submission timeout keeps the original task available for review', async () => {
+  const h = harness(new Map());
+  await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+  const request = await startControlledDownload(h);
+  request.resolve({error:'request timeout'},408); await drain();
+  assert.equal(h.get('fl-prepare-board').disabled,true);
+  assert.equal(h.get('fl-recover').hidden,false);
+  h.get('fl-recover').click(); await drain();
+  const lookup = h.take('/api/task?request_id=');
+  assert.equal(new URL(lookup.url,'http://test').searchParams.get('request_id'),request.payload.request_id);
+  lookup.resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
+  await adoptControlledDownload(h);
+  assert.match(h.get('fl-status').textContent,/已进入下载模式/);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
+});
+
 test('a wrong control task or a stale USB receipt offers read-only recovery without another controller or probe', async () => {
   for (const mismatch of ['scope','usb']) {
     const h = harness(new Map());

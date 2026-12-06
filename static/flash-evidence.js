@@ -5189,7 +5189,7 @@ const deckLabFlashControlledDownload = (function (browser) {
             }
             catch (error) {
                 const status = responseStatus(error);
-                if (status !== undefined && status >= 400 && status < 500)
+                if (status !== undefined && status >= 400 && status < 500 && status !== 408)
                     clear(board, pending);
                 else {
                     if (current())

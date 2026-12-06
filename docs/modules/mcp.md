@@ -441,6 +441,10 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 ### 镜像与写入计划
 
+已登记并接好控制线的板卡，可以通过主访问 MCP 使用网页刷机工作区的下载模式准备流程。先用 `list_devices` 取得当前连接编号，再用 `hardware_actions` 核对 `enter-download` 和接线版本。调用 `start_task` 时传入 `kind="hardware-enter-download"`、`resolve_flash_target=true`、原连接编号、`wiring_revision` 和稳定的 `request_id`。返回未配置接线时，传空字符串作为接线版本。
+
+通过 `get_task(request_id=…)` 查看执行状态和 USB 核对结果。后续操作使用 `result.flash_target` 中的 `target_id` 和 `target_generation`，再调用 `flash_capabilities` 核对当前连接。只进入下载模式和核对 USB 时，磁盘数据保持原样。
+
 每个工具的 `target` 二选一：已登记设备使用 `{"device":"设备完整 key 或序列号"}`；
 自动发现设备使用下面的对象，值必须来自发现或探测结果，不能根据 USB 端口猜测：
 

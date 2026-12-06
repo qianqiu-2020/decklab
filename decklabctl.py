@@ -225,7 +225,12 @@ class Client:
     def submit_task(self, kind, request_id=None, **payload):
         """POST once. A lost response is reconciled by GET using the same request ID."""
         request_id = validate_request_id(request_id if request_id is not None else secrets.token_hex(16))
-        self.negotiate(kind)
+        capability = self.negotiate(kind)
+        if payload.get('resolve_flash_target') is True:
+            flashing = capability.get('flashing')
+            if not isinstance(flashing, dict) or flashing.get('download_target_resolution_field') != 'resolve_flash_target':
+                raise ClientError('Server does not advertise verified USB download target resolution',
+                                  code='unsupported-contract')
         try:
             result = self.post('/api/task-start', kind=kind, request_id=request_id, **payload)
         except ClientError as error:

@@ -167,7 +167,7 @@ const deckLabFlashControlledDownload = (function (browser: Window) {
           resolve_flash_target:true, client_id:options.clientId()});
       } catch (error) {
         const status = responseStatus(error);
-        if (status !== undefined && status >= 400 && status < 500) clear(board, pending);
+        if (status !== undefined && status >= 400 && status < 500 && status !== 408) clear(board, pending);
         else {
           if (current()) options.status('控制请求结果未确认，请先查看原任务。', true);
           return false;

@@ -338,16 +338,17 @@ with controller reachability, verified board identity, agent availability and ob
 The observation does not grant serial access, power control or allocation.
 See [control adapters](../modules/hardware-control.md).
 
-A caller with the current board execution lease can set
-`resolve_flash_target=true` on `hardware-enter-download` with a stable
-`request_id`. DeckLab snapshots the verified ADB USB socket and checks for a new
-download generation there, including a USB 2/3 companion port when the kernel
-reports a reciprocal link. If a supported SpacemiT BootROM supplies no serial,
-DeckLab starts a RAM-only identity task to read the EEPROM. Its ID is recorded
-as `result.identity_task_id`. The original task returns `result.flash_target`
-only after reading the same serial on a supported download connection. It
-retains the controller acknowledgement if identification fails. These steps
-leave persistent storage untouched.
+Set `resolve_flash_target=true` on `hardware-enter-download` with a stable
+`request_id`. The Go coordinator requires owner authorization and the original
+online board connection. The older coordinator requires the current board
+execution lease. DeckLab snapshots the verified ADB USB socket and checks for a
+new download generation, including a USB 2/3 companion port when the kernel
+reports a reciprocal link. The original task returns `result.flash_target`
+for the accepted USB connection and retains the controller acknowledgement if
+identification fails. A BootROM connection without a serial needs EEPROM
+verification in a temporary RAM loader. The older coordinator may perform that
+read in a separate identity task and report `result.identity_task_id`.
+Entering download mode and resolving the USB target leave persistent storage untouched.
 
 If waiting expires before a download device is selected, `result.download_observation`
 records `original-adb-still-enumerated` when the original physical ADB enumeration
@@ -731,10 +732,10 @@ its board key and serial. `automatic_target` contains the verified serial, USB
 target ID and connection generation, or `null` if no unique supported target is
 currently identified. Use those target fields in the existing target-scoped
 requests. The top-level `supported` describes the fixed configuration.
-The lookup only refreshes USB enumeration. A caller still holding the board
-execution lease can request detection as part of `hardware-enter-download`
-using `resolve_flash_target=true`. Use board-scoped or owner authorization
-for the lookup.
+The lookup only refreshes USB enumeration. Start active detection through
+`hardware-enter-download` with `resolve_flash_target=true` and the authorization
+required by the station coordinator. Use board-scoped or owner authorization
+for the read-only lookup.
 
 Detection checks the last verified USB socket first. If one new download
 device appears on a different path, DeckLab accepts it only after a unique

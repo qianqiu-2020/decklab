@@ -363,6 +363,107 @@ class InstalledGatewayTests(unittest.TestCase):
             scoped, _ = fixture.grants.issue('device', serial='FIXTURE-BOARD')
             self.assertEqual(records(scoped, target_id=target)['tasks'], [])
 
+    @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
+                         'the production registry fixture needs Linux pidfd support')
+    def test_mcp_resolves_download_target_from_the_same_native_control_task_as_web(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.device import Device
+        from decklab_core.hardware import HardwareBook
+        from decklabctl import Client, ClientError
+        from test_flash_discovery_integration import automatic_flashing, usb_candidate
+
+        @contextmanager
+        def open_registry(base):
+            with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), station_lock(base) as guard, \
+                    station_registry(guard, gateway=Path(BINARY)) as registry:
+                yield registry
+
+        serial, label = 'FIXTURE-DOWNLOAD', 'board-download'
+        station = automatic_flashing([(serial, label)], open_registry=open_registry)
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            manager = fixture.manager
+            device = Device('fixture-uart', 'fixture-uart-path', manager)
+            device.present = True
+            device.board = manager.boards[serial]
+            device.board.attach(device)
+            manager.devices[device.by_path] = device
+            manager.board_registry.attach_connection(serial, device.connection_id)
+            manager.hardware = HardwareBook({'boards': {serial: {'enter-download': {
+                'argv': [sys.executable, '-c', 'pass'], 'allow_agent': True,
+            }}}})
+            fixture.executor.candidates = [usb_candidate(port=(1, 5), serial='UNRELATED', strong=True)]
+            candidate = usb_candidate(serial=serial, strong=True)
+            candidate.update(mode='loader', serial_source='eeprom')
+            candidate['identity']['eeprom-serial'] = serial
+            scoped, _ = fixture.grants.issue('device', serial=serial)
+            attachment = {'serial': serial, 'connection_id': device.connection_id, 'usb_port': '1-4'}
+            request_id = 'fixture-original-usb-transition'
+            start = {'device': device.key, 'connection_id': device.connection_id, 'kind': 'hardware-enter-download',
+                     'request_id': request_id, 'wiring_revision': '', 'resolve_flash_target': True}
+
+            def call(name, token=fixture.token, **args):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': args})['result']
+
+            def power(argv, timeout, check, cleanup_failed, outcome):
+                check()
+                outcome('issued')
+                fixture.executor.candidates.append(candidate)
+                outcome('acknowledged')
+                return {'exit_code': 0}
+
+            post = Client.post
+
+            def lose_response(client, route, **payload):
+                result = post(client, route, **payload)
+                if route == '/api/task-start' and payload.get('request_id') == request_id:
+                    raise ClientError('response disappeared after admission')
+                return result
+
+            ask = Client.request
+
+            def old_contract(client, route, *args, **kwargs):
+                response = ask(client, route, *args, **kwargs)
+                if route == '/api/capabilities':
+                    response['flashing'].pop('download_target_resolution_field')
+                return response
+
+            with mock.patch('decklab_core.native_control_download.adb_binding', return_value=attachment), \
+                    mock.patch('decklab_core.native_control_download.usb_device', return_value={'generation': 'source-usb'}), \
+                    mock.patch('decklab_core.native_control_download.download_ports', return_value=[[1, 4]]), \
+                    mock.patch('decklab_core.hardware.run_command', side_effect=power) as sent:
+                self.assertTrue(call('start_task', **dict(start, kind='hardware-power-off'))['isError'])
+                self.assertTrue(call('start_task', scoped, **start)['isError'])
+                with mock.patch.object(Client, 'request', old_contract):
+                    unsupported = call('start_task', **start)
+                    self.assertIn('unsupported-contract', unsupported['content'][0]['text'])
+                sent.assert_not_called()
+                with mock.patch.object(Client, 'post', lose_response):
+                    submitted = call('start_task', **start)
+                self.assertFalse(submitted.get('isError'), submitted)
+                task_id = submitted['structuredContent']['task']['id']
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    task = call('get_task', request_id=request_id)['structuredContent']['task']
+                    if task['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.02)
+                self.assertEqual(task['state'], 'completed', task)
+                self.assertEqual(task['id'], task_id)
+                self.assertEqual(task['outcome'], 'observed', task)
+                status, web = api_request(fixture.url, '/api/task', fixture.token, query={'request_id': request_id})
+                self.assertEqual(status, 200, web)
+                self.assertEqual(task, web['task'])
+                target = task['result']['flash_target']
+                self.assertEqual(target['serial'], serial)
+                record = manager.flash_discovery.get(target['target_id'], target['target_generation'])
+                self.assertEqual(record['document']['device']['port_path'], [1, 4])
+                selector = {key: target[key] for key in ('target_id', 'target_generation')}
+                capabilities = call('flash_capabilities', target=selector)
+                self.assertEqual(capabilities['structuredContent']['board_serial'], serial)
+                self.assertTrue(call('flash_capabilities', target=dict(selector, target_generation='stale'))['isError'])
+                self.assertFalse(fixture.executor.executions)
+                sent.assert_called_once()
+
     def test_boot_search_pages_and_counts_the_original_results_while_the_log_grows(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
             now = datetime.now().replace(microsecond=0)

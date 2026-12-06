@@ -719,7 +719,8 @@ class Adapter:
         with self.writing(client):
             return client.submit_task('board-test', request_id, **fields)
 
-    def start_task(self, device, kind, connection_id='', token=None, request_id='', wiring_revision=None, control_id=''):
+    def start_task(self, device, kind, connection_id='', token=None, request_id='', wiring_revision=None, control_id='',
+                   resolve_flash_target=False):
         if kind not in MCP_TASK_KINDS:
             raise ClientError('Unsupported task kind; hardware control must be explicitly enabled by the administrator')
         if wiring_revision is not None and (kind not in MCP_POWER_TASKS or
@@ -727,17 +728,33 @@ class Adapter:
             raise ClientError('wiring_revision must match the value returned by hardware_actions')
         if control_id and (kind not in ('ssh-connect', 'adb-connect') or not connection_id or not request_id):
             raise ClientError('A terminal control_id requires an SSH or ADB connection task, its attachment and a request ID')
+        if resolve_flash_target and (kind != 'hardware-enter-download' or not connection_id
+                                     or not request_id or wiring_revision is None):
+            raise ClientError('Download target resolution requires hardware-enter-download, connection_id, '
+                              'request_id and the reviewed wiring_revision')
         caller = self._control_client(control_id)
         client = self.client(token, device, connection_id, writing=True)
         parameters = {'connection_id': client.connection_id, **caller}
         if wiring_revision is not None:
             parameters['wiring_revision'] = wiring_revision
+        if resolve_flash_target:
+            if not client.serial:
+                raise ClientError('Use the current connection of a registered board')
+            parameters['resolve_flash_target'] = True
         with self.writing(client):
             if request_id:
                 result = client.submit_task(kind, request_id, **parameters)
-                if control_id and result['task'].get('client_id') != caller['client_id']:
+                task = result['task']
+                if control_id and task.get('client_id') != caller['client_id']:
                     raise ClientError('Use the original control_id or take over the existing session',
                                       status=409, code='terminal-controller-mismatch')
+                if resolve_flash_target:
+                    targets = task.get('targets')
+                    if (task.get('kind') != kind or not isinstance(targets, list) or len(targets) != 1
+                            or not isinstance(targets[0], dict) or targets[0].get('serial') != client.serial
+                            or targets[0].get('connection_id') != client.connection_id):
+                        raise SubmissionUnconfirmed(request_id, 'download task receipt does not match the reviewed board',
+                                                    task.get('id'))
                 return result
             return client.post('/api/task-start', kind=kind, **parameters)
 
@@ -1944,11 +1961,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def start_task(device: str, kind: StationTaskKind, ctx: Context,
                    connection_id: str = '', request_id: str = '',
                    execution_lease: dict[str, Any] | None = None, wiring_revision: str | None = None,
-                   control_id: str = '') -> dict[str, Any]:
-        """Start a durable device task. Hardware actions use the wiring revision from hardware_actions. Station owners opening SSH or ADB can supply a control_id for the new terminal and reuse it for input. Use the original request_id for lookup after a lost response."""
+                   control_id: str = '', resolve_flash_target: bool = False) -> dict[str, Any]:
+        """Start a durable device task. Hardware actions use the wiring revision from hardware_actions. With hardware-enter-download, resolve_flash_target verifies the new USB attachment like the Web flashing workspace. Use the current connection ID, reviewed wiring revision (empty if absent), and stable request ID. Poll get_task for result.flash_target and use that exact USB generation for flashing. Station owners opening SSH or ADB can supply a control_id and reuse it for input."""
         return call(ctx, adapter.start_task, device=device, kind=kind, connection_id=connection_id,
                     request_id=request_id, wiring_revision=wiring_revision, control_id=control_id,
-                    execution_lease=execution_lease)
+                    execution_lease=execution_lease, resolve_flash_target=resolve_flash_target)
 
     @server.tool(annotations=read_only, structured_output=True)
     def hardware_actions(device: str, ctx: Context) -> dict[str, Any]:
