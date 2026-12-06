@@ -20,7 +20,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。
 
 1. 用 `list_devices` 取得目标板的 `key` 和当前 `connection_id`。
-2. 用 `list_team_test_cases(device, name="apt")` 查用例，再用 `get_team_test_case(device, case_id)` 查看执行条件、步骤和 `runnable`。
+2. 用 `list_team_test_cases(name="apt")` 查用例，再用 `get_team_test_case(case_id=42)` 查看执行条件、步骤和 `runnable`。主访问用户可以直接浏览。持板卡分享令牌时，两个工具都需要填 `device`，可附上 `connection_id` 固定到刚观察到的板卡连接。
 3. 调用 `run_team_test_case(device, connection_id, case_id, request_id, rounds=1)`。每次新运行生成一个唯一的 `request_id`，可选 1–100 轮。
    结束后用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮执行通道、脚本、标准输出和同期串口。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后可读取 `result.platform_task_id` 和 `result.recent_rounds` 核对 TitanX 计划和逐轮结果。

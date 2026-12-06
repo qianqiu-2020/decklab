@@ -2188,6 +2188,66 @@ class InstalledGatewayTests(unittest.TestCase):
                         self.assertEqual([(row['id'], row['order'], row['times']) for row in result['members']],
                                          [(7, 1, 12), (3, 2, 8)])
 
+    def test_team_case_browsing_matches_web_with_and_without_an_attached_board(self):
+        from decklab_core.team_cases import TeamCases
+
+        route = '/api/team-test-cases'
+        case = {'id': 7, 'caseName': 'Wake', 'caseCode': 'Q7', 'isAutomated': True,
+                'isAutomationCompleted': True, 'reviewStatus': 2}
+        upstream = {'/caseInfo/page': {'list': [case], 'total': 1}, '/caseInfo/7': case,
+                    '/caseInfo/caseStep?caseId=7': [{'caseId': 7, 'stepInfo': 'wake', 'expectedResult': 'ready'}]}
+        with self.https_owner_gateway() as (fixture, _, rpc, _), \
+                mock.patch.object(TeamCases, 'configured', return_value=TeamCases('https://example.test', 'fixture')), \
+                mock.patch.object(TeamCases, 'request', side_effect=lambda path, body=None: upstream[path]) as request, \
+                mock.patch('decklab_core.team_run.board_mapping', return_value={'device_id': 'fixture'}):
+            device = fixture.device
+            pending = rpc(fixture.owner_token, 'tools/call', {'name': 'list_team_test_cases',
+                'arguments': {'device': device.key, 'connection_id': device.connection_id}})['result']['structuredContent']
+            self.assertEqual(pending['cases'][0]['id'], 7)
+            device.record = fixture.manager.store.bind({'serial': 'TEST-CATALOGUE', 'serial_source': 'device-tree'},
+                                                       device.by_path, device.dev, 'catalogue-board')
+            device.board.attach(device)
+            fixture.manager.boards[device.serial] = device.board
+            grant, _ = fixture.grant_store.issue('device', device.serial)
+            all_boards, _ = fixture.grant_store.issue('all')
+
+            def rpc_call(token, name, args):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': args})
+
+            for name, args, query in (
+                ('list_team_test_cases', {'name': 'Wake', 'page': 1}, {'view': 'cases', 'name': 'Wake', 'page': 1}),
+                ('get_team_test_case', {'case_id': 7}, {'view': 'detail', 'id': 7}),
+            ):
+                with self.subTest(tool=name):
+                    # The catalogue remains available while there is no connected board to select.
+                    device.present = False
+                    status, web = api_request(fixture.url, route, fixture.owner_token, query=query)
+                    self.assertEqual(status, 200)
+                    result = rpc_call(fixture.owner_token, name, args)
+                    self.assertEqual(result.get('result', {}).get('structuredContent'), web, result)
+                    calls = request.call_count
+                    for token in (grant, all_boards):
+                        denied = rpc_call(token, name, args)
+                        self.assertTrue('error' in denied or denied.get('result', {}).get('isError'), denied)
+                    self.assertEqual(request.call_count, calls)
+
+                    device.present = True
+                    scope = {'key': device.key, 'serial': device.serial, 'connection_id': device.connection_id}
+                    status, web = api_request(fixture.url, route, grant, query={**query, **scope})
+                    self.assertEqual(status, 200)
+                    self.assertTrue(web['mapped'])
+                    result = rpc_call(grant, name, {**args, 'device': device.key, 'connection_id': device.connection_id})
+                    self.assertEqual(result.get('result', {}).get('structuredContent'), web, result)
+                    calls = request.call_count
+                    stale = {'connection_id': 'x' * 24}
+                    self.assertEqual(api_request(fixture.url, route, fixture.owner_token,
+                                                 query={**query, **scope, **stale})[0], 409)
+                    for token in (fixture.owner_token, grant):
+                        rejected = rpc_call(token, name, {**args, 'device': device.key, **stale})
+                        self.assertTrue(rejected.get('result', {}).get('isError'), rejected)
+                    self.assertEqual(request.call_count, calls)
+            fixture.send.assert_not_called()
+
     @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
                          'the production registry fixture needs Linux pidfd support')
     def test_visual_run_retains_supplied_lease_and_replays_same_live_evidence(self):

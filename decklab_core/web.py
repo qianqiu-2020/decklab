@@ -273,14 +273,19 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 view = (q.get('view') or [''])[0]
                 if agent and view not in ('cases', 'detail'):
                     raise TaskError('Agent 可查询团队用例列表和详情', 403)
-                if agent or view == 'retry' or view == 'detail' and q.get('key'):
+                scoped_list = view == 'cases' and q.get('key') and q.get('connection_id')
+                if agent or view == 'retry' or (view == 'detail' and q.get('key')) or scoped_list:
                     from .team_run import board_mapping, retry_context
                     device = self._dev(q)
-                    if not device or not device.present or not device.serial or q.get('connection_id') != [device.connection_id]:
+                    needs_serial = agent or view in ('retry', 'detail')
+                    if (not device or not device.present or q.get('connection_id') != [device.connection_id]
+                            or (needs_serial and not device.serial)):
                         raise TaskError('当前板卡连接已变化', 409)
-                    mapped = board_mapping(platform, device.serial) is not None
-                    if agent and not mapped:
-                        raise TaskError('当前板卡尚未接入 TitanX 工位', 403)
+                    mapped = None
+                    if needs_serial:
+                        mapped = board_mapping(platform, device.serial) is not None
+                        if agent and not mapped:
+                            raise TaskError('当前板卡尚未接入 TitanX 工位', 403)
                     if view == 'retry':
                         ref = {key: (q.get(key) or [''])[0] for key in ('plan_id', 'job_id', 'record_id')}
                         origin = retry_context(platform, device.serial, ref)
@@ -294,7 +299,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                             device.serial, origin['job_id'], result['case']['code'], origin['round'], 'serial-command')
                     else:
                         result = platform.browse(q)
-                    result['mapped'] = mapped
+                    if mapped is not None:
+                        result['mapped'] = mapped
                 else:
                     result = platform.browse(q)
                 return self._json(200, result)

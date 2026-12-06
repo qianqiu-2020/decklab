@@ -671,11 +671,14 @@ class Adapter:
         with self.writing(client):
             return execute(client, command, timeout)
 
-    def team_cases(self, device, name='', page=1, case_id=None, connection_id='', token=None):
-        client = self.client(token, device, connection_id)
-        if case_id is None:
-            return client.get('/api/team-test-cases', view='cases', name=name, page=page)
-        return client.get('/api/team-test-cases', view='detail', id=case_id)
+    def team_cases(self, device='', name='', page=1, case_id=None, connection_id='', token=None):
+        if connection_id and not device:
+            raise ClientError('Supply device with connection_id', code='invalid-argument')
+        client = self.client(token, device or None, connection_id)
+        query = {'view': 'cases', 'name': name, 'page': page} if case_id is None else {'view': 'detail', 'id': case_id}
+        if device:
+            return client.get('/api/team-test-cases', **query)
+        return client.request('/api/team-test-cases', query=query)
 
     def team_test_groups(self, group_id=None, token=None):
         client = self.client(token)
@@ -1868,9 +1871,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     register_terminal_tools(server, adapter, Context, read_only, write, call, owner_call)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def list_team_test_cases(device: str, ctx: Context, name: str = '', page: int = 1) -> dict[str, Any]:
-        """Search the TitanX case catalogue for a registered board by name. Returns case IDs and execution eligibility."""
-        return call(ctx, adapter.team_cases, device=device, name=name, page=page)
+    def list_team_test_cases(ctx: Context, device: str = '', name: str = '', page: int = 1,
+                             connection_id: str = '') -> dict[str, Any]:
+        """Search the TitanX case catalogue by name. A station owner can browse without selecting a device. A board grant requires device. Supply connection_id to pin the query to the observed attachment."""
+        browse = call if device else owner_call
+        return browse(ctx, adapter.team_cases, device=device, name=name, page=page, connection_id=connection_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_team_test_groups(ctx: Context) -> dict[str, Any]:
@@ -1883,9 +1888,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return owner_call(ctx, adapter.team_test_groups, group_id=group_id)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def get_team_test_case(device: str, case_id: int, ctx: Context) -> dict[str, Any]:
-        """Read the selected case's prerequisites, steps, review status and execution eligibility."""
-        return call(ctx, adapter.team_cases, device=device, case_id=case_id)
+    def get_team_test_case(case_id: int, ctx: Context, device: str = '',
+                           connection_id: str = '') -> dict[str, Any]:
+        """Read a case's prerequisites, steps and review status. A station owner can browse directly. Supply device for board mapping or when using a board grant, and connection_id to pin the query to that attachment."""
+        browse = call if device else owner_call
+        return browse(ctx, adapter.team_cases, device=device, case_id=case_id, connection_id=connection_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_team_test_round(device: str, task_id: str, round_number: int, ctx: Context) -> dict[str, Any]:
