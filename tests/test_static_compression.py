@@ -152,7 +152,8 @@ class StaticCompressionTests(unittest.TestCase):
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
         lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
-        compatibility_scripts = {'static/desktop-ui.js', 'static/fleet-sharing.js'}
+        compatibility_scripts = {'static/desktop-ui.js', 'static/device-card.js',
+                                 'static/device-overview.js', 'static/fleet-sharing.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')
         self.assertEqual(entry_status, 200)
         for relative in FRONTEND_COMPONENT_FILES:

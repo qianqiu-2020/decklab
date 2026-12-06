@@ -75,6 +75,8 @@ function harness(storage = new Map(), clock = Date) {
   const findById = (node, id) => node?.attributes?.id === id ? node :
     node?.children?.map(child => findById(child, id)).find(Boolean);
   const byId = id => {
+    const control = findById(elements.get('device-filters'), id) || findById(elements.get('device-overview'), id);
+    if (control) return control;
     const host = id.startsWith('usb-') ? 'usb-topology-dialog' : id.startsWith('serial-') ? 'serial-warning' : '';
     const mounted = host && id !== host && findById(elements.get(host), id);
     if (mounted) return mounted;
@@ -93,10 +95,9 @@ function harness(storage = new Map(), clock = Date) {
     clearTimeout: id => timers.delete(id), AbortController, URLSearchParams };
   context.window = context;
   loadPreact(context);
-  for (const name of ['board-links.js', 'device-card.js', 'device-overview.js', 'devices.js']) {
+  for (const name of ['board-links.js', 'devices.js']) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static', name), 'utf8'), context);
   }
-  context.DeckLabDeviceOverview.mount = require('./device-overview-fixture').mount;
   const controller = context.DeckLabDevices.create({ byId,
     fetch: url => new Promise((resolve, reject) => requests.push(Object.assign(
       payload => resolve({ok: true, json: () => Promise.resolve(payload)}), {url, reject}))),

@@ -17,10 +17,9 @@ const server=http.createServer((req,res)=>{
     res.end(`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/static/app.css">
       <div hidden><div id="device-overview"></div><div id="device-filters"></div><span id="conn-dot"></span><span id="conn-txt"></span></div>
       ${warningMarkup}<main id="fixture" style="margin:24px;width:320px;max-height:1140px;overflow:auto"><p>模拟设备 · 实际鼠标拖拽测试</p><div id="grid" class="grid" style="grid-template-columns:1fr"></div></main>
-      <script src="/vendor/preact/preact.umd.js"></script><script src="/static/device-overview.js"></script>
-      <script src="/static/device-card.js"></script><script src="/static/devices.js"></script><script>window.ui=DeckLabDevices.create({byId:id=>document.getElementById(id),fetch:fetch,formatBytes:n=>n+' B',age:()=> 'now',open:()=>{window.unexpectedSelection=true},getView:()=>null,isCurrent:()=>false,loadSessions(){},loadActivity(){},renderInfo(){}});ui.poll();setInterval(()=>ui.poll(),100);</script>`);return;
+      <script src="/vendor/preact/preact.umd.js"></script><script src="/static/devices.js"></script><script>window.ui=DeckLabDevices.create({byId:id=>document.getElementById(id),fetch:fetch,formatBytes:n=>n+' B',age:()=> 'now',open:()=>{window.unexpectedSelection=true},getView:()=>null,isCurrent:()=>false,loadSessions(){},loadActivity(){},renderInfo(){}});ui.poll();setInterval(()=>ui.poll(),100);</script>`);return;
   }
-  if(!['/static/app.css','/vendor/preact/preact.umd.js','/static/device-overview.js','/static/device-card.js','/static/devices.js'].includes(req.url)){res.statusCode=404;res.end();return;}
+  if(!['/static/app.css','/vendor/preact/preact.umd.js','/static/devices.js'].includes(req.url)){res.statusCode=404;res.end();return;}
   res.setHeader('Content-Type',req.url.endsWith('.js')?'text/javascript':'text/css');res.end(fs.readFileSync(path.join(root,req.url)));
 });
 let chrome,ws;

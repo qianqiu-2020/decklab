@@ -466,7 +466,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if window not in USAGE_WINDOWS:
                 return self._json(400, {'error': 'invalid performance history range'})
             try:
-                return self._json(200, self.manager.board_usage.history_window(serial, window))
+                end = float(q['end'][0]) if 'end' in q else None
+                return self._json(200, self.manager.board_usage.history_window(serial, window, end=end))
+            except ValueError:
+                return self._json(400, {'error': 'invalid performance history end time'})
             except (TaskError, sqlite3.Error):
                 return self._json(503, {'error': '性能历史暂不可读取', 'code': 'board-usage-unavailable'})
 

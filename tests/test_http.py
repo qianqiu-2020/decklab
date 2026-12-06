@@ -150,10 +150,12 @@ class HandlerTests(unittest.TestCase):
             handler = self.handler(route + '&serial=SN1&range=week')
             handler.do_GET()
             self.assertEqual(self.result(handler), (200, dict(payload, key='board-key')))
-            history.assert_called_once_with('SN1', 'week')
+            history.assert_called_once_with('SN1', 'week', end=None)
         for query, headers, status in (
                 ('&serial=SN2&range=week', {}, 404),
                 ('&range=arbitrary', {}, 400),
+                ('&end=invalid', {}, 400),
+                ('&end=inf', {}, 400),
                 ('&range=week', {'X-DeckLab-Connection': 'scoped'}, 403)):
             handler = self.handler(route + query, headers=headers)
             handler.do_GET()

@@ -1,5 +1,7 @@
 import type {Board, BrowserFetch, ById, DeviceReply, Filter, Info, Overview, SerialWarning, TerminalView} from './model';
-import type {DirectoryRow} from './card';
+import {cardContent, cardTelemetry, mountDirectory, type DirectoryRow} from './card';
+import {mountConnection, mountOverview} from './overview';
+import {mountUsageHistory} from './usage-history';
 import {mountOrder} from './order';
 import {createDirectoryOrder} from './directory-order';
 import {bindDeviceShortcuts} from './shortcuts';
@@ -47,10 +49,9 @@ function create(options: Options) {
   const order = createDirectoryOrder(() => window.localStorage);
   const {orderId} = order;
   const wiringExpanded = new Set<string>(), wiringChecks = new Map<string | undefined, WiringCheck>();
-  const {DeckLabDeviceOverview: overview, DeckLabDeviceCard: card} = window;
-  const renderConnection = overview.mountConnection($('b-system-diagnostics'));
-  const renderUsageHistory = overview.mountUsageHistory($('d-usage-history'), fetch);
-  const grid = $('grid'), renderDirectory = card.mountDirectory(grid);
+  const renderConnection = mountConnection($('b-system-diagnostics'));
+  const renderUsageHistory = mountUsageHistory($('d-usage-history'), fetch);
+  const grid = $('grid'), renderDirectory = mountDirectory(grid);
   const reorder = mountOrder(grid, {
     order: () => visibleOrder,
     card: cardAt,
@@ -82,7 +83,7 @@ function create(options: Options) {
     openLinkedDevice();
   });
   let searchText = '', statusFilter: Filter = 'all';
-  const renderOverview = overview.mount($, changes => {
+  const renderOverview = mountOverview($, changes => {
     if (changes.query !== undefined) searchText = changes.query;
     if (changes.filter !== undefined) statusFilter = changes.filter;
     if (changes.sort !== undefined) order.setManual(changes.sort === 'manual');
@@ -231,9 +232,9 @@ function create(options: Options) {
       const pending = device.state === 'pending' && !device.attachment_label;
       const name = (pending ? device.hostname || (device.dev || '').split('/').pop() : device.attachment_label || device.label) ?? '';
       dragLabel = pending ? translate('待识别 · ') + name : name;
-      content = card.cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, translate});
+      content = cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, translate});
     }
-    const telemetry = card.cardTelemetry(device, view.props?.telemetry, {
+    const telemetry = cardTelemetry(device, view.props?.telemetry, {
       now, language, lightTheme, ambiguous, onHistory: view.showUsage, translate,
     });
     view.props = {id, deviceKey: device.key, reachable: reachable(device), title, ambiguous,

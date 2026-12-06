@@ -160,7 +160,9 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 终端输入导航、记录侧栏和工作区布局由 `frontend/src/browser-modules/terminal-navigation/` 下的三个模块负责。工作台按类型连接它们。打开侧栏或拖动宽度时，布局模块保留现有终端视图，终端模块负责尺寸协商。 [通路前端实现](../development/board-links.md)
 
-设备列表源码集中在 `frontend/src/browser-modules/device-directory/`。数据模型定义板卡和连接身份。排序模块保存本机顺序并处理待识别串口转为具名板卡时的位置继承。控制器拉取设备并跟踪选中连接。Preact 卡片、筛选和使用率视图接收状态和回调。工作台入口负责连接工具栏动作。
+设备列表源码集中在 `frontend/src/browser-modules/device-directory/`。入口拉取设备、跟踪选中连接，并通过 TypeScript 导入 Preact 卡片、筛选和使用率历史。卡片和历史用同一个采样模型，按 CPU 型号、内存和磁盘显示占用率。排序模块保存本机顺序，并在待识别串口转为具名板卡时保留位置。工作台入口连接工具栏动作。
+
+网页性能历史和 MCP 的 `get_board_usage_history` 读取同一个采集接口。MCP 按时间倒序分页，把首次读取的截止时间带到后续请求。翻页期间的新采样留给下次查询。 [板卡历史接口](../reference/http-api.md#discovery-and-captured-output)
 
 后台任务源码位于 `frontend/src/browser-modules/tasks/`。任务列表和命令回执复用同一个请求客户端，读取原任务的结果，并在用户切换设备后丢弃旧响应。命令回执中的「查看本次串口」和 MCP `read_command_serial` 都按原回执的连接编号和起始字节位置调用 `/api/session`。采集器分页返回原始字节和下一位置。原缓冲已经覆盖的输出可通过任务串口归档查询。 [MCP 工具](mcp.md#工具与终端行为)
 

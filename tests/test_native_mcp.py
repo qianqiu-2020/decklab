@@ -1722,6 +1722,43 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(remote, dict(local, local_install=False))
                 fixture.control.open_update_installer.assert_not_called()
 
+    def test_board_usage_pages_share_one_web_range_while_new_samples_arrive(self):
+        from test_flash_discovery_integration import automatic_flashing
+
+        serial, key = 'FIXTURE-USAGE', 'usage-board'
+        station = automatic_flashing([(serial, key)])
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            sampler = fixture.manager.board_usage
+            now = time.time()
+            times = [now - 180, now - 120, now - 60]
+            for index, timestamp in enumerate(times, 1):
+                sampler.record(serial, {'sampled_at': timestamp, 'cpu': index})
+            grant, _ = fixture.grants.issue('device', serial)
+
+            def page(**arguments):
+                reply = rpc(grant, 'tools/call', {'name': 'get_board_usage_history', 'arguments': {
+                    'device': key, 'window': 'week', 'limit': 2, **arguments}})['result']
+                self.assertIn('structuredContent', reply)
+                return reply['structuredContent']
+
+            first = page()
+            self.assertEqual([sample[0] for sample in first['samples']], [times[2], times[1]])
+            self.assertEqual(first['next_offset'], 2)
+            new_sample = time.time()
+            sampler.record(serial, {'sampled_at': new_sample, 'cpu': 4})
+            self.assertEqual(page()['samples'][0][0], new_sample)
+
+            end = first['end']
+            second = page(end=end, offset=first['next_offset'])
+            self.assertIsNone(second['next_offset'])
+            self.assertEqual(second['usage'], first['usage'])
+            self.assertEqual(second['start'], first['start'])
+            status, web = api_request(fixture.url, '/api/board-usage-history', fixture.token,
+                                      query={'key': key, 'serial': serial, 'range': 'week', 'end': end})
+            self.assertEqual(status, 200)
+            self.assertEqual(web['end'], end)
+            self.assertEqual(first['samples'] + second['samples'], web['usage']['trend'][::-1])
+
     def test_visual_case_input_policy_is_shared_between_web_and_streamable_http(self):
         from decklab_core.agent_tool_catalog import tool_catalog
         from test_visual_suites import write_desktop_catalogue

@@ -37,10 +37,13 @@ class BoardInformation:
     def serial_capture_events(self, device, connection_id='', token=None):
         return self.client(token, device, connection_id=connection_id).get('/api/activity', capture=1)
 
-    def board_usage_history(self, device, window='hour', offset=0, limit=120, token=None):
+    def board_usage_history(self, device, window='hour', offset=0, limit=120, token=None, *, end=None):
         bounded(offset, 0, 2 ** 31 - 1, 'offset')
         bounded(limit, 1, 500, 'limit')
-        result = self.client(token, device).get('/api/board-usage-history', range=window)
+        query = {'range': window}
+        if end is not None:
+            query['end'] = end
+        result = self.client(token, device).get('/api/board-usage-history', **query)
         usage = dict(result['usage'])
         trend = usage.pop('trend', [])
         # Page newest first to expose the most useful data without a week of
@@ -102,9 +105,9 @@ def register_board_information_tools(server, access, Context, read_only, write, 
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_board_usage_history(device: str, ctx: Context, window: Literal['hour', 'day', 'week'] = 'hour',
-                                offset: int = 0, limit: int = 120) -> dict[str, Any]:
-        """Read retained performance for an identified board, including offline boards. Samples are newest first: [Unix time, CPU %, memory %, disk %, optional CPU model percentages]. Usage contains the latest full measurement. Follow next_offset for older samples."""
-        return call(ctx, access.board_usage_history, device=device, window=window, offset=offset, limit=limit)
+                                offset: int = 0, limit: int = 120, end: float | None = None) -> dict[str, Any]:
+        """Read retained performance for an identified board, including offline boards. Samples are newest first: [Unix time, CPU %, memory %, disk %, optional CPU model percentages]. Usage contains the newest measurement in the selected range. For older pages, pass the same window, the response's end and its next_offset. Omit end to read a fresh range."""
+        return call(ctx, access.board_usage_history, device=device, window=window, offset=offset, limit=limit, end=end)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_usb_diagnostics(view: Literal['topology', 'throughput'], ctx: Context) -> dict[str, Any]:

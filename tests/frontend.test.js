@@ -14,7 +14,7 @@ const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-navigation.js', 'terminal-view.js', 'terminal-sessions.js', 'archives.js', 'board-links.js', 'device-card.js', 'device-overview.js', 'devices.js', 'tasks.js', 'diagnostics.js', 'web-update.js'].map(name =>
+const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-navigation.js', 'terminal-view.js', 'terminal-sessions.js', 'archives.js', 'board-links.js', 'devices.js', 'tasks.js', 'diagnostics.js', 'web-update.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
 
@@ -113,6 +113,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id.startsWith('device-') || id.startsWith('count-')) {
+      const control = findId(elements.get('device-filters'), id) || findId(elements.get('device-overview'), id);
+      if (control) return control;
+    }
     const record = findId(elements.get('d-records'), id);
     if (record) return record;
     if (id.startsWith('ft-') && id !== 'ft-review-dialog') {
@@ -343,7 +347,6 @@ function harness(options = {}) {
     const create = sandbox.DeckLabWebUpdate.create;
     sandbox.DeckLabWebUpdate.create = refresh => create(refresh, true);
   }
-  sandbox.DeckLabDeviceOverview.mount = require('./device-overview-fixture').mount;
   if (options.onActivation) sandbox.DeckLabSettings = {setActivationDetails: options.onActivation};
   const flashCalls = []; let taskOptions;
   if (options.flashCapture) {

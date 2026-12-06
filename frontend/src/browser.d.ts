@@ -19,8 +19,6 @@ interface Window {
     setDefaultLocale(locale?: string): void;
   };
   DeckLabPageShareOrigin?: () => string;
-  DeckLabDeviceOverview: import('./browser-modules/device-directory/overview').DeviceOverviewView;
-  DeckLabDeviceCard: import('./browser-modules/device-directory/card').DeviceCardView;
   DeckLabTaskRecovery: typeof import('./browser-modules/tasks/recovery');
   DeckLabShellHighlight: {
     render(node: HTMLElement, text: string, query?: string): void;
@@ -29,24 +27,6 @@ interface Window {
 }
 
 type DeckLabLocale = 'zh-CN' | 'en';
-type DeviceUsageKey = 1 | 2 | 3 | string;
-type DeviceUsageNumber = number | null | undefined;
-type DeviceUsagePoint = [time: number, cpu?: DeviceUsageNumber, memory?: DeviceUsageNumber,
-  disk?: DeviceUsageNumber, cores?: Record<string, DeviceUsageNumber> | null];
-type DeviceUsageMetric = [label: string, capacity: string, key: DeviceUsageKey,
-  percent?: DeviceUsageNumber, separatePercent?: boolean];
-interface DeviceUsageResource {used_kib?: number; total_kib?: number; percent?: DeviceUsageNumber}
-interface DeviceUsage {
-  sampled_at?: number;
-  source?: string;
-  cpu?: DeviceUsageNumber;
-  cpu_cores?: {used?: DeviceUsageNumber; total: number; models?: {
-    name: string; count: number; used?: DeviceUsageNumber; percent?: DeviceUsageNumber;
-  }[]};
-  memory?: DeviceUsageResource;
-  disk?: DeviceUsageResource;
-  trend?: DeviceUsagePoint[];
-}
 
 interface TerminalTextCell {
   getWidth(): number;

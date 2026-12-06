@@ -1,3 +1,5 @@
+import type {DeviceUsage} from './usage-model';
+
 interface DeviceBmcObservation {
   provider: 'bmc';
   reachable: boolean;

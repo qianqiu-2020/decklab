@@ -245,7 +245,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/health` | Collector uptime, version, device counts, disk and logging status; unavailable to single-board grants |
 | GET `/api/capabilities` | Protocol version/features; no board commands |
 | GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection |
-| GET `/api/board-usage-history?key=…&serial=…&range=week` | Read retained resource samples for one known board, including offline boards. Range is `hour` (default), `day` or `week`. Returns Unix-second `start` and `end` bounds and `usage.trend` if data exists. Requires board-level access. |
+| GET `/api/board-usage-history?key=…&serial=…&range=week` | Read retained resource samples for one known board, including offline boards. Range is `hour` (default), `day` or `week`. Returns Unix-second `start` and `end` bounds and `usage.trend` if data exists. Pass a previous response's `end` to keep the same upper bound for subsequent reads. Requires board-level access. |
 | GET `/api/sessions` | `key`, `serial`; serial, ADB and SSH sessions |
 | GET `/api/session` | `key`, `serial`, `sid` (default `serial`), `off` byte cursor; snapshot or long poll. Pass the device's current `connection_id` to restrict reads to that attachment. |
 | GET `/api/serial` | Serial-only cursor read, same byte semantics |

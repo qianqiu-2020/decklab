@@ -262,7 +262,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_serial_capture_events` | 查看设备诊断中的采集开始、停止及归档异常。可核对当前连接编号，单连接授权只返回该连接的事件 |
 | `get_log_download` | 获取网页归档里同一个完整日志文件的下载路径，使用原 MCP 令牌向工位下载 |
 | `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
-| `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率 |
+| `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率。翻页时传回上一页的 `end` 和 `next_offset`，保持查询截止时间 |
 | `get_activity` | 查询会话与操作记录。`session_kind=adb` 或 `ssh` 沿用网页的连接方式筛选 |
 | `close_ssh` / `close_adb` | 关闭自己控制的共享终端会话 |
 | `list_desktop_sessions` / `open_desktop` / `close_desktop` | 查询并管理管理员绑定的远程桌面连接 |

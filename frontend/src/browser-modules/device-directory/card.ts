@@ -1,4 +1,5 @@
 import type {Board, Translate} from './model';
+import {usageMetrics, usageValue, type DeviceUsage, type DeviceUsageKey, type DeviceUsagePoint} from './usage-model';
 
 interface OutputEntry {text?: string; at?: number; archived?: boolean}
 type Child = import('preact').ComponentChild;
@@ -60,7 +61,7 @@ export interface DirectoryRow {
 
 const managementStatuses = {online:'管理代理在线', offline:'管理代理离线', unknown:'管理代理状态未知'};
 
-function cardContent(d: Board, props: CardOptions): CardProps {
+export function cardContent(d: Board, props: CardOptions): CardProps {
   var inf = d.info || {}, translate = props.translate;
   const observation = d.management_observation;
   const availability = observation?.reachable && observation.identity_verified ? observation.availability : 'unknown';
@@ -205,7 +206,6 @@ class UsageTrend extends window.preact.Component<TrendProps> {
 
 function usageTrend(trend: DeviceUsagePoint[], key: DeviceUsageKey, end: number, label: string) {
   const start = end - 3600, points: PlotPoint[] = [];
-  const {usageValue} = window.DeckLabDeviceOverview;
   for (const point of trend) {
     const value = usageValue(point, key);
     if (point[0] >= start && point[0] <= end + 5 && typeof value === 'number' && Number.isFinite(value)) {
@@ -222,7 +222,7 @@ const sampleSources = new Map([['adb','ADB'], ['ssh','SSH'], ['serial','串口']
 function usageSummary(d: Board, usage: DeviceUsage, sampledAt: number, stale: boolean, opts: TelemetryOptions) {
   const {h} = window.preact;
   const {translate} = opts;
-  const metrics = sampledAt ? window.DeckLabDeviceOverview.usageMetrics(usage) : [];
+  const metrics = sampledAt ? usageMetrics(usage, translate) : [];
   const values = sampledAt ? h('div', {className:'device-usage-values'}, metrics.map(metric => {
     const [label, capacity, key, percent, split] = metric;
     const high = typeof percent === 'number' && percent > 80;
@@ -246,7 +246,7 @@ function usageSummary(d: Board, usage: DeviceUsage, sampledAt: number, stale: bo
       h('span', null, '性能历史')) : null);
 }
 
-function cardTelemetry(d: Board, before: Telemetry | undefined, opts: TelemetryOptions): Telemetry {
+export function cardTelemetry(d: Board, before: Telemetry | undefined, opts: TelemetryOptions): Telemetry {
   const today = new Date(opts.now);
   const output = (d.recent_output || [{text:d.last_line, at:d.last_rx}])
     .filter(row => row.text && !/^--- (以下为历史串口日志|历史结束)/.test(row.text)).slice(-3);
@@ -314,7 +314,7 @@ function renderDirectory(host: HTMLElement, rows: DirectoryRow[], emptyText: str
   }
 }
 
-function mountDirectory(host: HTMLElement) {
+export function mountDirectory(host: HTMLElement) {
   let mounted = false;
   return (rows: DirectoryRow[], emptyText: string, selected: string | null, dragging: string) => {
     if (!mounted) {
@@ -325,7 +325,3 @@ function mountDirectory(host: HTMLElement) {
     renderDirectory(host, rows, emptyText, selected, dragging);
   };
 }
-
-const card = {cardContent, cardTelemetry, mountDirectory};
-export type DeviceCardView = typeof card;
-Object.assign(window, {DeckLabDeviceCard: card});

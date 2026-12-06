@@ -95,19 +95,25 @@ function installFixture() {
 function serveFixture(source) {
   const assets = path.basename(source) === 'static' ? source : path.join(source, 'static');
   const index = path.join(path.dirname(assets), 'index.html');
-  const template = fs.readFileSync(fs.existsSync(index) ? index : path.join(root, 'index.html'), 'utf8');
+  const hasPage = fs.existsSync(index);
+  const template = fs.readFileSync(hasPage ? index : path.join(root, 'index.html'), 'utf8');
   const scripts = ['/static/i18n.js', '/static/ui-common.js'];
   if (fs.existsSync(path.join(assets, 'device-overview.js'))) {
-    scripts.push('/vendor/preact/preact.umd.js', '/static/device-overview.js');
+    scripts.push('/vendor/preact/preact.umd.js');
   }
-  if (fs.existsSync(path.join(assets, 'device-card.js'))) scripts.push('/static/device-card.js');
+  for (const companion of ['device-overview.js', 'device-card.js']) {
+    const url = '/static/' + companion;
+    if (hasPage ? template.includes('src="' + url + '"') : fs.existsSync(path.join(assets, companion))) {
+      scripts.push(url);
+    }
+  }
   scripts.push('/static/devices.js');
   const inject = '<script>localStorage.setItem("decklab-language","zh-CN")</script>' +
     scripts.map(file => '<script src="' + file + '"></script>').join('') +
     '<script>(' + installFixture.toString() + ')()</script>';
   let html = template.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<link[^>]*href="vendor\/xterm\.css"[^>]*>/i, '').replace('</body>', inject + '</body>');
-  if (!fs.existsSync(index) && !scripts.includes('/static/device-overview.js') && !html.includes('id="device-search"')) {
+  if (!hasPage && !scripts.includes('/vendor/preact/preact.umd.js') && !html.includes('id="device-search"')) {
     html = html.replace('<div id="device-filters"></div>',
       '<div id="device-filters"><input id="device-search"><select id="device-filter"><option value="all">all</option></select>' +
       '<select id="device-sort"><option value="status">status</option></select></div>' +

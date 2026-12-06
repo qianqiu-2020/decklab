@@ -229,16 +229,21 @@ class BoardUsageSampler:
                        if now - USAGE_WINDOWS['hour'] <= sample['sampled_at'] <= now]
         return self._summarize(samples)
 
-    def history_window(self, serial, window):
-        end = time.time()
+    def history_window(self, serial, window, *, end=None):
+        now = time.time()
+        retained_since = now - USAGE_WINDOWS['week']
+        end = now if end is None else end
+        if not retained_since <= end <= now:
+            raise ValueError('invalid performance history end time')
         start = end - USAGE_WINDOWS[window]
+        available_since = max(start, retained_since)
         if self.store is None:
             with self.lock:
                 samples = [sample for sample in self.history.get(serial, ())
-                           if start <= sample['sampled_at'] <= end]
+                           if available_since <= sample['sampled_at'] <= end]
         else:
             limit = USAGE_WINDOWS[window] // self.interval + 64
-            samples = self.store.board_usage_samples(serial, start, end, limit)
+            samples = self.store.board_usage_samples(serial, available_since, end, limit)
         return {'start': start, 'end': end, 'usage': self._summarize(samples)}
 
     @staticmethod
