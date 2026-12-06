@@ -2,6 +2,7 @@
 """Windows COM-port host for the DeckLab Web and agent API."""
 import os
 import sys
+import time
 
 if sys.platform != 'win32':
     raise SystemExit('This launcher runs on Windows only')
@@ -157,7 +158,7 @@ def main():
                         try:
                             code = setup.wait()
                             if code:
-                                failure = {'version': version, 'exit_code': code}
+                                failure = {'version': version, 'exit_code': code, 'updated': time.time()}
                                 if desktop:
                                     failure['component'] = 'desktop'
                                 control.update_install_failure = failure

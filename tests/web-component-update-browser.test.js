@@ -456,6 +456,19 @@ const server = http.createServer(async (request, response) => {
   assert.equal(await evaluate(element('decklab-version')+'.textContent'), 'v'+baseline);
   assert.equal(rollbacks.length, 1);
   assert.equal(installs.length, 3);
+  checkStatus = 200;
+  const staleFailure = {...earlierFailure, updated:100};
+  await readAccess('', {web_component_version:null, update_install_failure:staleFailure});
+  await press('update-check');
+  await until(`${webButton}.checkVisibility() && !${webButton}.disabled`, 'web offer after rollback');
+  dropWebReply = true;
+  await press('update-open-web');
+  await wait(() => installs.length === 4, 'accepted retry with lost response');
+  await until(`${webButton}.disabled && ${progressButton}.textContent === '检查进度'`, 'follow the retry');
+  await readAccess('', {web_component_version:null, update_install_failure:staleFailure});
+  assert.equal(await evaluate(webButton + '.disabled'), true, 'unchanged failure still belongs to the old attempt');
+  await readAccess('', {web_component_version:null, update_install_failure:{...staleFailure, updated:101}});
+  await until(`!${webButton}.disabled && /旧的失败回执/.test(${installStatus})`, 'new failure resolves retry without seeing in-flight progress');
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, installs, rollbacks, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
     browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png']}, null, 2) + '\n');

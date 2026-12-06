@@ -195,7 +195,7 @@ class _LocalStationWeb:
                 try:
                     code = setup.wait()
                     if code:
-                        failure = {'version': version, 'exit_code': code}
+                        failure = {'version': version, 'exit_code': code, 'updated': time.time()}
                         if web:
                             failure['component'] = 'web-rollback' if launch_rollback else 'web'
                         if desktop:

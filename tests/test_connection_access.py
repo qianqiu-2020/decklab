@@ -297,7 +297,7 @@ class ConnectionAccessTests(unittest.TestCase):
             fixture.control.open_web_rollback = mock.Mock()
             fixture.control.open_update_installer = mock.Mock()
             receipt = fixture.control.update_install_status = mock.Mock(return_value={
-                'state': 'installing', 'component': 'web-rollback', 'version': '1.19.135',
+                'state': 'installing', 'component': 'web-rollback', 'version': '1.19.135', 'updated': 100.5,
             })
             route = '/api/update-status'
             headers = {'Host': 'updates.example.test'}
@@ -317,14 +317,15 @@ class ConnectionAccessTests(unittest.TestCase):
                 access = api_request(fixture.url, '/api/access', fixture.owner_token)[1]
                 self.assertEqual(result['package_version'], access['package_version'])
                 self.assertEqual(result['update_install_status'], access['update_install_status'])
-                receipt.return_value.update(state='failed', exit_code=9, error='local installer detail')
+                receipt.return_value.update(state='failed', exit_code=9, error='local installer detail', updated=101.5)
                 failed = api_request(fixture.url, route, fixture.owner_token, headers=headers)[1]
                 self.assertNotIn('update_install_status', failed)
                 self.assertEqual(failed['update_install_failure'], {
-                    'version': '1.19.135', 'exit_code': 9, 'component': 'web-rollback',
+                    'version': '1.19.135', 'exit_code': 9, 'component': 'web-rollback', 'updated': 101.5,
                 })
                 local = api_request(fixture.url, '/api/access', fixture.owner_token)[1]
                 self.assertEqual(local['update_install_failure']['error'], 'local installer detail')
+                self.assertEqual(local['update_install_failure']['updated'], 101.5)
                 desktop_failure = {'version': '1.19.136', 'exit_code': 2, 'component': 'desktop'}
                 fixture.control.update_install_failure = desktop_failure
                 local = api_request(fixture.url, '/api/access', fixture.owner_token)[1]

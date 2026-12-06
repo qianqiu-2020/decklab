@@ -124,7 +124,7 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 终端视图代码位于 `frontend/src/browser-modules/terminal-view/`。Preact 管理终端挂载和输入控件，xterm 解析终端数据。`output-stream.ts` 管理续读、断线轮询和取消，`input.ts` 管理键盘及粘贴的写入顺序，`layout.ts` 根据视口和当前终端尺寸计算显示方式。调整尺寸和写入数据共用会话客户端，提交时同时附带板卡、连接编号和会话编号。远程 MCP 的 `resize_terminal`、`send_input` 使用同一组采集接口，采集器按原连接和输入控制权处理。 [终端协调](console-transactions.md)
 
-远程桌面的源码位于 `frontend/src/browser-modules/desktop/`，网页加载一个 `desktop.js` 入口。窗口、输入、画面和连接通过 TypeScript 导入组合。`observation.ts` 管理旁观请求、画面和切换设备时的取消。主访问 MCP 的 `watch_desktop` 与网页调用同一个旁观接口。采集服务核对当前连接，从已有会话读取画面，原会话保留输入控制。 [MCP 工具](mcp.md#工具与终端行为)
+远程桌面的源码位于 `frontend/src/browser-modules/desktop/`，网页加载 `desktop.js`。安装包保留旧版更新器要求的空 `desktop-ui.js` 兼容文件。窗口、输入、画面和连接通过 TypeScript 导入组合。`observation.ts` 管理旁观请求、画面和切换设备时的取消。主访问 MCP 的 `watch_desktop` 与网页调用同一个旁观接口。采集服务核对当前连接，从已有会话读取画面，原会话保留输入控制。 [MCP 工具](mcp.md#工具与终端行为)
 
 自动连接和首次设置进度也共用采集服务的桌面接口。网页的 `setup-progress.ts` 管理首次设置轮询和请求取消。MCP 以同一个客户端标识查询进度、截图、输入和关闭，会话归属仍由采集服务核对。 [主访问工具](mcp.md#主访问工具)
 
@@ -170,7 +170,7 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 电源与启动位于 `frontend/src/browser-modules/board-control/`。控制器固定选中的连接和接线版本，提交任务后用回执显示实际通路。网页和远程 MCP 在应答丢失后按原请求编号查询，并核对任务类型、板卡序列号和连接编号。主访问 MCP 可用 `hardware_actions` 查当前动作与通路，再用 `start_task` 和 `get_task` 提交与回读。
 
-工位的更新弹窗和刷新提示由 `frontend/src/web-update/view.ts` 渲染。更新控制器负责发布渠道查询、安装回执轮询和本机回滚确认。网页和远程 MCP 从控制服务读取同一份更新回执，远程主访问可以独立于发布渠道查看当前版本、进度及可回滚版本。工位配置和升级查询工具集中在 `decklab_core/mcp_tools/station.py`。 [工位 MCP 工具](mcp.md#主访问工具)
+工位更新模块位于 `frontend/src/browser-modules/web-update/`。`index.ts` 管理发布渠道查询、回执轮询和本机回滚，`model.ts` 校验发布数据并判断回执归属，`view.ts` 用 Preact 渲染弹窗和刷新提示。网页和远程 MCP 从控制服务读取同一份更新回执，回执时间可区分同一版本的不同安装尝试。远程主访问可以独立于发布渠道查看当前版本、进度及可回滚版本。工位配置和升级查询工具集中在 `decklab_core/mcp_tools/station.py`。 [工位 MCP 工具](mcp.md#主访问工具)
 
 可选桌面组件的下载信息和安装进度由 `frontend/src/browser-modules/desktop/component.ts` 管理。远程 MCP 可以从同一接口获取同版组件的下载地址和 SHA-256，并查看工位更新回执。安装从采集器所在工位发起。
 

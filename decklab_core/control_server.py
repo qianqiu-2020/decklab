@@ -625,13 +625,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 # the live process. An older Web failure can remain on disk.
                 if not failure or (failure.get('component'), failure.get('version')) == (
                         receipt.get('component'), receipt.get('version')):
-                    failure = {key: receipt[key] for key in ('version', 'exit_code', 'error', 'component') if key in receipt}
+                    failure = {key: receipt[key]
+                               for key in ('version', 'exit_code', 'error', 'component', 'updated') if key in receipt}
             elif receipt:
                 receipts['update_install_status'] = {
-                    key: receipt[key] for key in ('version', 'state', 'component') if key in receipt}
+                    key: receipt[key] for key in ('version', 'state', 'component', 'updated') if key in receipt}
         if failure:
             if not include_error:
-                failure = {key: failure[key] for key in ('version', 'exit_code', 'component') if key in failure}
+                failure = {key: failure[key] for key in ('version', 'exit_code', 'component', 'updated') if key in failure}
             receipts['update_install_failure'] = failure
         return receipts
 

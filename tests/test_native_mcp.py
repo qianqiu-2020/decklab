@@ -2783,7 +2783,7 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.control.open_web_rollback = mock.Mock()
             fixture.control.open_update_installer = mock.Mock()
             receipt = fixture.control.update_install_status = mock.Mock(return_value={
-                'state': 'installed', 'version': '1.19.136', 'component': 'web',
+                'state': 'installed', 'version': '1.19.136', 'component': 'web', 'updated': 101.5,
             })
             arguments = {'name': 'get_station_update_status', 'arguments': {}}
             all_token, _ = fixture.grant_store.issue('all')

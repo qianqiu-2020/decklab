@@ -39,7 +39,7 @@ def browser_status(base):
                        else '网页更新进程已中断，请检查更新后重试')
             record.update(exit_code=1, error=message)
         if state in ('downloading', 'installing', 'installed', 'failed'):
-            return dict({key: record[key] for key in ('version', 'error', 'exit_code') if key in record},
+            return dict({key: record[key] for key in ('version', 'error', 'exit_code', 'updated') if key in record},
                         state=state, component=component)
     except (KeyError, OSError, TypeError, ValueError):
         pass

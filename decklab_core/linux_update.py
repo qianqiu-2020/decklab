@@ -9,6 +9,7 @@ import socket
 import stat
 import struct
 import subprocess
+import time
 
 from .settings_restart import idle_collector
 from .updates import (UpdateError, check_update, desktop_installed, desktop_package, install_linux,
@@ -42,7 +43,7 @@ def status():
 
 
 def _record(version, state, **fields):
-    _atomic(STATUS_PATH, _bytes({'version': version, 'state': state, **fields}), mode=0o644)
+    _atomic(STATUS_PATH, _bytes({'version': version, 'state': state, 'updated': time.time(), **fields}), mode=0o644)
 
 
 def request_install(version, *, desktop=False, titanx=False, web=False):

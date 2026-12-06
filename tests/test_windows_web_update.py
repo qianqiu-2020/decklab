@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -141,7 +141,7 @@ class WindowsWebUpdateTests(unittest.TestCase):
             server.open_update_installer(version, desktop=True)
             thread.call_args.kwargs['target']()
             self.assertEqual(server.update_install_failure, {
-                'version': version, 'exit_code': 2, 'component': 'desktop',
+                'version': version, 'exit_code': 2, 'component': 'desktop', 'updated': ANY,
             })
 
     def test_browser_rollback_uses_the_split_station_update_lock_but_no_collector_lease(self):
@@ -212,7 +212,7 @@ class WindowsWebUpdateTests(unittest.TestCase):
             rollback = {'version': '1.19.117', 'component': 'web-rollback', 'state': 'installing', 'updated': 60}
             record.write_text(json.dumps(rollback))
             with patch('decklab_core.windows_web_update.time.time', return_value=61):
-                self.assertEqual(browser_status(base), {field: rollback[field] for field in ('version', 'component', 'state')})
+                self.assertEqual(browser_status(base), rollback)
             with patch('decklab_core.windows_web_update.time.time', return_value=1561):
                 status = browser_status(base)
                 self.assertEqual((status['component'], status['state'], status['exit_code']), ('web-rollback', 'failed', 1))
@@ -565,7 +565,8 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                           patch('decklab_core.updates.packaged_update_base', return_value=None),
                           patch('decklab_core.updates.open_github', side_effect=lambda url: BytesIO(bodies[url]))):
                         self.assertEqual(change(apply, assets, base), {'active': sha256, 'web_version': '1.19.118'})
-                    self.assertEqual(browser_status(base), {'version': '1.19.118', 'component': 'web', 'state': 'installed'})
+                    self.assertEqual(browser_status(base), {
+                        'version': '1.19.118', 'component': 'web', 'state': 'installed', 'updated': ANY})
                     after = receipt()
                     self.assertNotEqual(before['web_pid'], after['web_pid'])
                     self.assertEqual(before['backend_pid'], after['backend_pid'])
@@ -624,13 +625,13 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
 
                     def observe_reload(station_base):
                         self.assertEqual(browser_status(station_base), {
-                            'version': '1.19.117', 'component': 'web-rollback', 'state': 'installing'})
+                            'version': '1.19.117', 'component': 'web-rollback', 'state': 'installing', 'updated': ANY})
                         return _reload(station_base)
 
                     with patch('decklab_core.windows_station._reload', side_effect=observe_reload):
                         self.assertEqual(change(rollback, assets, base, expected_rollback=offer), {'active': None})
                     self.assertEqual(browser_status(base),
-                                     {'version': '1.19.117', 'component': 'web-rollback', 'state': 'installed'})
+                                     {'version': '1.19.117', 'component': 'web-rollback', 'state': 'installed', 'updated': ANY})
                     self.assertNotIn(offer['token'], (base / STATUS_FILE).read_text())
                     final = receipt()
                     self.assertNotEqual(final['web_pid'], rollback_base['web_pid'])

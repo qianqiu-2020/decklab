@@ -1,3 +1,4 @@
+import type {webUpdate as webUpdateModule} from '../web-update';
 import type {desktop as desktopModule} from '../desktop';
 import type {boardControl as boardControlModule} from '../board-control';
 import type {boardActions as boardActionsModule, diagnostics as diagnosticsModule,
@@ -30,7 +31,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   type Archive = ReturnType<ReturnType<typeof sessionModules.createArchiveTabs>['make']>;
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
   type TaskUI = ReturnType<typeof taskModule.create>;
-  type Access = Parameters<ReturnType<typeof deckLabWebUpdate.create>['observeAccess']>[0] & {
+  type Access = Parameters<ReturnType<typeof webUpdateModule.create>['observeAccess']>[0] & {
     board_recovery_authorized?: boolean;
     desktop_preview_enabled?: boolean;
     usb_topology_enabled?: boolean;
@@ -57,7 +58,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabTerminalSessions: typeof sessionModules;
     DeckLabTerminalView: typeof terminalViewModule;
     DeckLabTerminalWorkspace: typeof terminalWorkspaceModule;
-    DeckLabWebUpdate: typeof deckLabWebUpdate;
+    DeckLabWebUpdate: typeof webUpdateModule;
     DeckLabControlSlots?: object;
     DeckLabDeviceAgent?: {selectionChanged(): void};
     DeckLabShareSelection?: () => Board | null;
