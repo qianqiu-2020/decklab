@@ -1,3 +1,5 @@
+import type {createSerialProgress} from '../terminal-text/serial-progress';
+
 type Kind = 'serial' | 'log' | 'ssh' | 'adb';
 export type Mode = 'text' | 'shell' | 'firmware';
 export interface Geometry {cols: number; rows: number}
@@ -124,7 +126,6 @@ export interface Xterm {
   write(data: string | Uint8Array, done?: () => void): void;
 }
 export interface Fit {fit(): void; proposeDimensions(): Geometry | undefined}
-export interface Progress {rewrite(data: string): string; active(): boolean}
 export interface SizeRequest extends Geometry {off: number; completed?: boolean}
 interface Input {data: string; slow: boolean}
 export interface View {
@@ -145,7 +146,7 @@ export interface View {
   term: Xterm;
   fit: Fit;
   paste?: (text: string) => void;
-  progress?: Progress;
+  progress?: ReturnType<typeof createSerialProgress>;
   gen: number;
   off: number;
   sessionsSeq: number;

@@ -66,9 +66,9 @@ def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_
     sources = [path for path in (root / 'decklab_core').glob('*.py')
                if path.name not in excluded]
     sources.append(root / 'packaging/decklab-collector.service')
-    terminal_sources = ('static/serial-progress.js', 'static/root-ssh-policy.sh')
+    terminal_sources = ('static/root-ssh-policy.sh',)
     if terminal_worker_manifest is None:
-        terminal_sources += NODE_TERMINAL_SCRIPTS
+        terminal_sources += (*NODE_TERMINAL_SCRIPTS, 'static/serial-progress.js')
         sources.extend((root / 'vendor/terminal').glob('*.js'))
     sources.extend(root / name for name in terminal_sources if (root / name).is_file())
     # The collector imports these pinned pure-Python protocol implementations.

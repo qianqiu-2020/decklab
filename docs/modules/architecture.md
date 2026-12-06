@@ -132,6 +132,8 @@ SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调
 
 终端视图直接导入 `terminal-view/terminal-policy.ts` 处理键盘、粘贴和 xterm 协议应答。实时终端、归档预览和启动搜索共同导入 `terminal-text/shell-highlight.ts`，从同一份原始文本计算高亮范围。网页显示颜色与命中样式，MCP 继续返回原始文本及可定位的字节位置。
 
+串口安装进度的控制序列由 `terminal-text/serial-progress.ts` 解析。网页直接导入，Node 兼容终端从同一源码生成脚本。Ubuntu 打包只在选用 Node 终端时把这份脚本纳入采集进程的重启判断。Go 终端仍由自己的运行组件版本决定是否重启。
+
 工作台将远程桌面、镜像商店和镜像编辑通过 TypeScript 模块接入，刷机时使用同一个镜像选择入口。远程桌面的窗口、输入、画面和连接位于 `frontend/src/browser-modules/desktop/`。`observation.ts` 管理旁观请求、画面和切换设备时的取消。主访问 MCP 的 `watch_desktop` 与网页调用同一个旁观接口。采集服务核对当前连接，从已有会话读取画面，原会话保留输入控制。 [MCP 工具](mcp.md#工具与终端行为)
 
 自动连接和首次设置进度也共用采集服务的桌面接口。网页的 `setup-progress.ts` 管理首次设置轮询和请求取消。MCP 以同一个客户端标识查询进度、截图、输入和关闭，会话归属仍由采集服务核对。 [主访问工具](mcp.md#主访问工具)

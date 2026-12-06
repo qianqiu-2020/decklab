@@ -1,8 +1,9 @@
+import {createSerialProgress} from '../terminal-text/serial-progress';
 import {mountClipboard} from './clipboard';
 import {mountComposer} from './composer';
 import {createTerminalInput} from './input';
 import {createTerminalLayout} from './layout';
-import type {Fit, Geometry, Mode, Options, Payload, Progress, SizeRequest, TerminalOptions, View, Xterm} from './model';
+import type {Fit, Geometry, Mode, Options, Payload, SizeRequest, TerminalOptions, View, Xterm} from './model';
 import {startTerminalOutput} from './output-stream';
 import {bindTerminalScrolling} from './scroll';
 import {createSessionClient} from './session-client';
@@ -12,7 +13,6 @@ const browser = window;
 const global = browser as typeof browser & {
   Terminal: new(options: TerminalOptions) => Xterm;
   FitAddon: {FitAddon: new() => Fit};
-  DeckLabSerialProgress?: {create(options: {canonical: boolean; rows(): number; sourceRows(): number}): Progress};
   DeckLabUI: {clientId: string};
 };
 const {h, render: mount, Fragment} = global.preact;
@@ -215,8 +215,8 @@ function create(options: Options) {
   }
 
   function resetProgress(ctx: View) {
-    if (ctx.sid !== 'serial' || !global.DeckLabSerialProgress) return;
-    ctx.progress = global.DeckLabSerialProgress.create({
+    if (ctx.sid !== 'serial') return;
+    ctx.progress = createSerialProgress({
       canonical: true, rows: function () { return ctx.term.rows; },
       sourceRows: function () { return ctx.serialCols ? ctx.serialRows : 0; }
     });

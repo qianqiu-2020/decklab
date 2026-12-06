@@ -209,7 +209,7 @@ fixture.ready = true;
 const markdownRoute = '/vendor/markdown-it/markdown-it.min.js';
 const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/preact/preact.umd.js',
   'static/i18n.js', 'static/ui-common.js', 'static/tasks.js',
-  'static/serial-progress.js', 'static/terminal-view.js', 'static/desktop.js'];
+  'static/terminal-view.js', 'static/desktop.js'];
 const htmlSource = fs.readFileSync(process.env.DECKLAB_DESKTOP_TEST_HTML || path.join(root, 'index.html'), 'utf8');
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://fixture').pathname; requests.push(route);

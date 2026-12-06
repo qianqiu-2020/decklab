@@ -25,6 +25,7 @@ const moduleEntries = new Map([
   ['flashing.js', 'flashing/index.ts'],
   ['devices.js', 'device-directory/browser-compat.ts'],
   ['fleet-sharing.js', 'legacy-asset.ts'],
+  ['serial-progress.js', 'terminal-text/serial-progress-compat.ts'],
   ['settings.js', 'settings/browser-compat.ts'],
   ['share.js', 'sharing/browser-compat.ts'],
   ['shell-highlight.js', 'terminal-text/shell-highlight-compat.ts'],

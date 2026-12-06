@@ -401,6 +401,12 @@ class PackageTests(unittest.TestCase):
             self.assertNotEqual(collector_build_id(root), original)
             self.assertEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
             node_worker.unlink()
+            decoder = root / 'static/serial-progress.js'
+            decoder.parent.mkdir()
+            decoder.write_text('legacy terminal decoder')
+            self.assertNotEqual(collector_build_id(root), original)
+            self.assertEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
+            decoder.unlink()
             worker_manifest.write_text('second terminal worker')
             self.assertNotEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
             for name in ('fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py'):

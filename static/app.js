@@ -17627,6 +17627,142 @@
     mountTaskStatus: mount
   };
 
+  // src/browser-modules/terminal-text/serial-progress.ts
+  function createSerialProgress(options) {
+    let pending = "";
+    let candidate = [];
+    let sourceRows = 0, knownRows = 0, targetRows = 0;
+    let opaque = false, opaqueEscape = false;
+    function rewrite(raw) {
+      pending += raw;
+      if (!sourceRows && !knownRows && options.sourceRows) knownRows = options.sourceRows() || 0;
+      var output = "";
+      if (!options.canonical && sourceRows && !opaque && targetRows !== options.rows()) {
+        targetRows = options.rows();
+        output += "\x1B7\x1B[0;" + (targetRows - 1) + "r\x1B8";
+      }
+      function flush() {
+        output += candidate.join("");
+        candidate = [];
+      }
+      function control(token2) {
+        if (token2 === "\x1B7") {
+          flush();
+          candidate = [token2];
+          return;
+        }
+        if (candidate.length === 1 && /^\x1b\[0;[0-9]{1,3}r$/.test(token2)) {
+          candidate.push(token2);
+          return;
+        }
+        if (candidate.length === 2 && token2 === "\x1B8") {
+          candidate.push(token2);
+          return;
+        }
+        if (candidate.length === 3 && token2 === "\x1B[1A") {
+          var bottom = Number(candidate[1].slice(4, -1));
+          if (bottom >= 2 && bottom <= 199) {
+            var ending = sourceRows ? bottom === sourceRows : options.canonical && knownRows && bottom === knownRows;
+            if (!ending) {
+              sourceRows = bottom + 1;
+              knownRows = sourceRows;
+              if (!options.canonical && options.onStart) options.onStart();
+            }
+            if (options.canonical) {
+              output += (ending ? "" : "\x1B[>" + sourceRows + "z") + candidate.join("") + token2;
+              if (ending) sourceRows = 0;
+              candidate = [];
+              return;
+            }
+            targetRows = options.rows();
+            output += "\x1B7\x1B[0;" + (options.rows() - (ending ? 0 : 1)) + "r\x1B8\x1B[1A";
+            if (ending) sourceRows = 0;
+            candidate = [];
+            return;
+          }
+        }
+        flush();
+        var geometry = /^\x1b\[8;([0-9]{1,3});[0-9]{1,3}t$/.exec(token2);
+        if (geometry) knownRows = Number(geometry[1]);
+        var position = /^\x1b\[([0-9]{1,3});0f$/.exec(token2);
+        if (!options.canonical && sourceRows && position && Number(position[1]) === sourceRows) {
+          output += "\x1B[" + options.rows() + ";0f";
+        } else {
+          output += token2;
+          if (token2 === "\x1B[r" || token2 === "\x1Bc") {
+            sourceRows = 0;
+            if (token2 === "\x1Bc") knownRows = 0;
+          }
+        }
+      }
+      while (pending) {
+        if (opaque) {
+          var ch = pending[0];
+          pending = pending.slice(1);
+          output += ch;
+          if (ch === "\x07" || opaqueEscape && ch === "\\") opaque = false;
+          opaqueEscape = ch === "\x1B";
+          continue;
+        }
+        var escape = pending.indexOf("\x1B");
+        if (escape !== 0) {
+          flush();
+          var end = escape < 0 ? pending.length : escape;
+          output += pending.slice(0, end);
+          pending = pending.slice(end);
+          continue;
+        }
+        if (pending.length === 1) break;
+        if ("]P^_X".indexOf(pending[1]) >= 0) {
+          flush();
+          output += pending.slice(0, 2);
+          pending = pending.slice(2);
+          opaque = true;
+          opaqueEscape = false;
+          continue;
+        }
+        var match = /^\x1b\[[0-?]*[ -/]*[@-~]/.exec(pending);
+        if (pending[1] === "[" && !match) {
+          if (/^\x1b\[[0-?]*[ -/]*$/.test(pending) && pending.length < 128) break;
+          flush();
+          output += pending[0];
+          pending = pending.slice(1);
+          continue;
+        }
+        var token = match ? match[0] : pending.slice(0, 2);
+        pending = pending.slice(token.length);
+        control(token);
+      }
+      return output;
+    }
+    return {
+      rewrite,
+      active: function() {
+        return !!sourceRows;
+      },
+      snapshot: function() {
+        return {
+          pending,
+          candidate: candidate.slice(),
+          sourceRows,
+          knownRows,
+          targetRows,
+          opaque,
+          opaqueEscape
+        };
+      },
+      restore: function(state) {
+        pending = state.pending;
+        candidate = state.candidate.slice();
+        sourceRows = state.sourceRows;
+        knownRows = state.knownRows;
+        targetRows = state.targetRows;
+        opaque = state.opaque;
+        opaqueEscape = state.opaqueEscape;
+      }
+    };
+  }
+
   // src/browser-modules/terminal-view/clipboard.ts
   var browser4 = window;
   function mountClipboard(options) {
@@ -18689,8 +18825,8 @@
       return ctx;
     }
     function resetProgress(ctx) {
-      if (ctx.sid !== "serial" || !global6.DeckLabSerialProgress) return;
-      ctx.progress = global6.DeckLabSerialProgress.create({
+      if (ctx.sid !== "serial") return;
+      ctx.progress = createSerialProgress({
         canonical: true,
         rows: function() {
           return ctx.term.rows;

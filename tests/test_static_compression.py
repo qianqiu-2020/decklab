@@ -151,7 +151,7 @@ class StaticCompressionTests(unittest.TestCase):
         self.handler.static_root = Path(__file__).resolve().parents[1]
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
-        initial_scripts = {'static/app.js', 'static/i18n.js', 'static/serial-progress.js',
+        initial_scripts = {'static/app.js', 'static/i18n.js',
                            'static/tasks.js', 'static/ui-common.js',
                            'vendor/preact/preact.umd.js'}
         lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
