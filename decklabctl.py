@@ -623,6 +623,18 @@ def file_put(client, local, remote, overwrite=False, *, channel=None):
     return wait_task(client, stage_upload_task(client, local, remote, overwrite, channel=channel))
 
 
+def artifact_download_request(client, artifact_id, *, byte_range=None):
+    query = {'id': artifact_id}
+    if client.key:
+        query['key'] = client.key
+    if client.serial:
+        query['serial'] = client.serial
+    headers = {'Authorization': 'Bearer ' + client.token} if client.token else {}
+    if byte_range is not None:
+        headers['Range'] = 'bytes=%d-%d' % byte_range
+    return Request(client.url + '/api/artifact-download?' + urlencode(query), headers=headers)
+
+
 def fetch_task_file(client, task_id, local, overwrite=False):
     """Retrieve a completed download without reading UART or buffering the file."""
     target = Path(local).expanduser().absolute()
@@ -642,13 +654,7 @@ def fetch_task_file(client, task_id, local, overwrite=False):
             or not re.fullmatch('[a-f0-9]{64}', sha) or not isinstance(artifact_id, str)
             or not re.fullmatch('[a-f0-9]{24}', artifact_id)):
         raise ClientError('Invalid download task metadata')
-    query = {'id': artifact_id}
-    if client.key:
-        query['key'] = client.key
-    if client.serial:
-        query['serial'] = client.serial
-    headers = {'Authorization': 'Bearer ' + client.token} if client.token else {}
-    request = Request(client.url + '/api/artifact-download?' + urlencode(query), headers=headers)
+    request = artifact_download_request(client, artifact_id)
     temp = None
     try:
         with urlopen(request, timeout=client.timeout) as incoming:

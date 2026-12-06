@@ -25,6 +25,7 @@ from decklab_core.api_contract import BOARD_POWER_ACTIONS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, clipboard_text, submit_desktop_input
 from decklab_core.mcp_tools import bounded
 from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
+from decklab_core.mcp_tools.artifact_download import register_artifact_download_tool
 from decklab_core.mcp_tools.board_information import BoardInformation, register_board_information_tools
 from decklab_core.mcp_tools.device_agent_model import OWNER_TOOLS as DEVICE_AGENT_MODEL_OWNER_TOOLS
 from decklab_core.mcp_tools.device_agent_model import DeviceAgentModelAccess, register_device_agent_model_tools
@@ -2266,6 +2267,8 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_artifact(artifact_id: str, ctx: Context, device: str = '') -> dict[str, Any]:
         """Read owned artifact metadata, received offset and checksum. For a ready download, fetch download_path from the same origin as /mcp with the same Bearer credential in the Authorization header."""
         return call(ctx, adapter.artifact, artifact_id=artifact_id, device=device)
+
+    register_artifact_download_tool(server, adapter.client, Context, read_only, call)
 
     @server.tool(annotations=write, structured_output=True)
     def delete_artifact(artifact_id: str, ctx: Context,

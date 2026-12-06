@@ -415,7 +415,7 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 先用 `list_devices` 取得目标和当前 `connection_id`。`upload_file` 和 `download_file` 接受 `channel=serial|adb|ssh`，默认串口。`copy_file` 接受两块板的标识和连接代次，通过 `source_channel`、`destination_channel` 分别选择通路。通路失败会写入任务回执。
 
 - 上传先 `create_file_artifact`，再按返回的接收偏移调用 `append_artifact`，最后 `seal_artifact`。把就绪产物的 ID 交给 `upload_file`。
-- 下载调用 `download_file`。任务验证完成后，从 `get_task` 的结果取 `artifact_id`，再用 `get_artifact` 获取 `download_path`、大小和 SHA-256。对 `/mcp` 的同一 HTTPS 入口请求 `download_path`，在 Authorization 请求头使用同一令牌，并在保存前核对摘要。
+- 下载调用 `download_file`。任务验证完成后，从 `get_task` 的结果取 `artifact_id`。仅通过 MCP 读取时，用 `read_download_artifact` 每次取最多 64 KiB，按 `next_offset` 续读并解码 `data_b64`。下载大文件时，用 `get_artifact` 获取 `download_path`，在与 `/mcp` 相同的 HTTPS 入口使用同一令牌下载。保存前核对整文件 SHA-256。
 - 三种操作都用稳定的 `request_id`。响应丢失时调用 `get_task(request_id=…)` 查原任务。`list_tasks(category="file-transfer")` 单独显示授权范围内的传输记录，同一个任务编号也能在网页查到。
 
 主访问和全设备授权可以使用三种通路及板间复制。单板授权可以在授权板上上传下载。连接授权只能在原连接使用串口上传下载。ADB 与 SSH 需要已识别并核实身份的板卡。 [通路和回执](file-transfer.md)
@@ -498,7 +498,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 默认先备份完整 NOR，再读取系统盘分区和版本，不复制整个 NVMe／UFS／eMMC。
 `read_system=false` 可只备份 NOR。任务进入 `awaiting-selection` 后，备份信息位于
 `task.flash.nor_before`，系统盘信息位于 `task.flash.storage_inventory`。
-调用 `get_artifact` 获得备份的 `download_url` 和 SHA-256，使用同一 Bearer 授权通过 HTTP 下载，
+调用 `get_artifact` 获得备份的 `download_path` 和 SHA-256，从 `/mcp` 的同一站点使用同一 Bearer 授权通过 HTTP 下载，
 不把令牌放进 URL。只读取时可 `cancel_task` 释放工作区，已经完成的备份继续保留。
 
 要继续替换分区，使用该任务原始 `flash_targets` 中的 ID 和 `generation`（作为 `target_generation`），

@@ -1114,6 +1114,24 @@ class InstalledGatewayTests(unittest.TestCase):
                 with urlopen(Request(f.url + artifact['download_path'],
                                      headers={'Authorization': 'Bearer ' + board_token}), timeout=5) as response:
                     self.assertEqual(response.read(), contents)
+                artifact_id = artifact['artifact']['id']
+                page = tool(board_token, 'read_download_artifact', artifact_id=artifact_id, limit=7)
+                self.assertEqual((page['offset'], page['next_offset'], page['more']), (0, 7, True))
+                self.assertEqual(page['sha256'], checksum)
+                tail = tool(board_token, 'read_download_artifact', device=a.key, artifact_id=artifact_id,
+                            offset=page['next_offset'])
+                self.assertEqual((tail['size'], tail['next_offset'], tail['more']),
+                                 (len(contents), len(contents), False))
+                self.assertEqual(base64.b64decode(page['data_b64']) + base64.b64decode(tail['data_b64']), contents)
+                eof = tool(board_token, 'read_download_artifact', artifact_id=artifact_id, offset=len(contents))
+                self.assertEqual((eof['data_b64'], eof['more']), ('', False))
+                args = {'artifact_id': artifact_id}
+                for credential, arguments in ((all_token, args),
+                                              (board_token, {**args, 'offset': len(contents) + 1}),
+                                              (board_token, {**args, 'limit': 65537}),
+                                              (board_token, {'artifact_id': staged['id']})):
+                    denied = rpc(credential, 'tools/call', name='read_download_artifact', arguments=arguments)
+                    self.assertTrue(denied.get('isError'), denied)
                 self.assertEqual([row for row in observations if row[3] == '/tmp/downloaded'],
                                  [(a.key, 'ssh', 'download', '/tmp/downloaded')])
 
