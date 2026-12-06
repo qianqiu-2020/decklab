@@ -201,7 +201,9 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding) (fl
 		plan.Intent.Firmware != "" && !artifactID.MatchString(plan.Intent.Firmware) {
 		return plan, nil, flashExecuteStale
 	}
-	if plan.ExecutorPlan.Review {
+	// A storage workspace seals its own plan through execute-selection-plan.
+	// Outside a workspace, a completed preview task must seal the plan.
+	if plan.ExecutorPlan.Review && !d.SelectionWorkspace {
 		var sealedByPreview bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_details f JOIN tasks t ON t.id=f.task_id
 			WHERE t.kind='flash-preview' AND t.state='completed' AND t.actor=?

@@ -11,6 +11,68 @@ import (
 	"testing"
 )
 
+func TestFlashWorkspaceFullSelectionRequiresConfirmation(t *testing.T) {
+	db, req, artifact := flashExecuteFixture(t)
+	ctx := t.Context()
+	call := func(action string) (flashPrepareReply, error) {
+		req.Action = action
+		return flashPrepareJournal(ctx, db, req)
+	}
+	must := func(action string) {
+		t.Helper()
+		if _, err := call(action); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE flash_targets SET document=json_set(document,'$.mode','loader') WHERE id=?", req.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	req.PlanID, req.PlanDigest, req.Details = "", "", nil
+	must("execute-accept-workspace")
+	req.Details = json.RawMessage(`{"workspace":"/tmp/fixture/nor"}`)
+	must("execute-details")
+	snapshot, layout, binding := strings.Repeat("a", 24), strings.Repeat("1", 64), strings.Repeat("2", 64)
+	name, sha := "nor-"+req.TaskID+"-before.bin", strings.Repeat("b", 64)
+	if _, err := db.ExecContext(ctx, `INSERT INTO transfer_artifacts
+		VALUES (?,'web',?,'download',?,8388608,8388608,?,'available',?,0,0)`,
+		snapshot, req.Serial, name, sha, req.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	req.Details = json.RawMessage(fmt.Sprintf(`{"inspection":{"layout_digest":%q,"storages":[
+		{"id":"active","size":8388608,"verify":true,"capacity_source":"spacemit-ram-v1"}]},
+		"nor_before":{"phase":"before","layout_digest":%q,"partitions":[{},{},{},{},{},{}],
+		"artifact":{"id":%q,"name":%q,"size":8388608,"sha256":%q,"state":"available"}}}`,
+		layout, layout, snapshot, name, sha))
+	must("execute-workspace-snapshot")
+	req.LayoutDigest, req.InputDigest = layout, binding
+	req.Details = json.RawMessage(`{"confirmation_mode":"partitions","payload_candidates":[],"prepared_plan":null}`)
+	must("execute-begin-selection")
+	req.PlanID = strings.Repeat("d", 24)
+	setPlan := func(ready bool) {
+		req.PlanDocument = fmt.Sprintf(`{"actor":"web","serial":%q,"target_id":%q,"target_generation":%q,
+			"binding_revision":1,"binding_digest":%q,"requires_prepare":false,"selection_task_id":%q,
+			"intent":{"artifact_id":%q,"mode":"full","verify":"required","target_storage":"nvme:0"},
+			"executor_plan":{"ready":%t,"confirm_after_prepare":true,"write_layout":true,"writes":[
+				{"kind":"layout","storage":"active","partition":"layout"},
+				{"kind":"partition","storage":"active","partition":"rootfs"}]},
+			"execution_device":%s,"workspace":"/tmp/fixture/write","source_workspaces":["/tmp/fixture/nor"]}`,
+			req.Serial, req.TargetID, req.Generation, binding, req.TaskID, artifact, ready, req.Selector)
+		hash := sha256.Sum256([]byte(req.PlanDocument))
+		req.PlanDigest = hex.EncodeToString(hash[:])
+	}
+	setPlan(false)
+	_, err := call("execute-selection-plan")
+	checkManualRecoveryFailure(t, err, 409, flashSelectionStale.Detail)
+	setPlan(true)
+	must("execute-selection-plan")
+	_, err = call("execute-issue")
+	checkManualRecoveryFailure(t, err, 409, flashExecuteStale.Detail)
+	req.RequestID = "confirm-ordinary-full"
+	req.Details = json.RawMessage(fmt.Sprintf(`{"plan_id":%q,"digest":%q}`, req.PlanID, req.PlanDigest))
+	must("execute-select")
+	must("execute-issue")
+}
+
 func TestFlashSelectionBindsPlanAndAllSourcesToOriginalWorkspace(t *testing.T) {
 	db, req, artifact := flashExecuteFixture(t)
 	ctx := t.Context()

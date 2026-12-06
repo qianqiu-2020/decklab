@@ -74,7 +74,7 @@ func validateFlashSelectionPlan(raw string, d flashExecuteBinding) (flashExecute
 		json.Unmarshal([]byte(raw), &plan) != nil || plan.Actor != "web" || plan.Serial != d.Serial ||
 		plan.TargetID != d.TargetID || plan.Generation != d.effectiveGeneration() || plan.Revision != d.Revision ||
 		plan.Operation != "" || plan.BindingDigest != d.SelectionBinding || plan.SelectionTask != d.Attempt ||
-		plan.RequiresPrepare == nil || *plan.RequiresPrepare || plan.ExecutorPlan.Review ||
+		plan.RequiresPrepare == nil || *plan.RequiresPrepare || !plan.readyForPreview() ||
 		!artifactID.MatchString(plan.Intent.Artifact) || len(plan.Intent.Selections) > 128 ||
 		(plan.Intent.Mode != "full" && plan.Intent.Mode != "partitions") ||
 		!validFlashPreviewWorkspace(plan.Workspace) || len(plan.SourceWorkspaces) > 128 ||
