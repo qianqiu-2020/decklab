@@ -527,16 +527,73 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         except (AttributeError, OSError, ValueError, IndexError):
             return None
 
-    def _local_update_origin(self):
+    def _update_installer_available(self):
         available = getattr(self.server, 'update_installer_available', None)
-        if not callable(getattr(getattr(self, 'server', None), 'open_update_installer', None)) or not self._owner_authorized():
-            return None
-        if available is not None and not available():
-            return None
-        return self._direct_loopback_origin()
+        return (callable(getattr(self.server, 'open_update_installer', None))
+                and (available is None or available()))
+
+    def _local_update_origin(self):
+        if self._owner_authorized() and self._update_installer_available():
+            return self._direct_loopback_origin()
+        return None
 
     def _local_package_install_available(self):
         return not getattr(self.server, 'web_update_only', False) and self._local_update_origin() is not None
+
+    def _web_update_readiness(self, installer_available):
+        enabled = installer_available and self.web_assets_enabled and not self.collector_link
+        windows_status = getattr(self.server, 'windows_web_update_status', None)
+        if callable(windows_status):
+            status = windows_status()
+            if status == 'ready' and not (enabled and self.web_runtime_supported):
+                return 'split-unavailable'
+            return status
+        return 'ready' if enabled else 'unavailable'
+
+    def _web_rollback_offer(self, readiness):
+        read_offer = getattr(self.server, 'web_rollback_offer', None)
+        rollback = getattr(self.server, 'open_web_rollback', None)
+        if readiness != 'ready' or self.web_assets is None or not callable(rollback) or not callable(read_offer):
+            return False, None
+        from .updates import installation_root
+        required = {'index.html'} | {path[1:] for path in self.allowed_static}
+        windows_status = getattr(self.server, 'windows_web_update_status', None)
+        installation = installation_root() if callable(windows_status) else self.static_root
+        return True, read_offer(installation, required, self.web_assets.digest)
+
+    def _update_receipts(self, *, include_error):
+        failure = getattr(self.server, 'update_install_failure', None)
+        read_status = getattr(self.server, 'update_install_status', None)
+        receipts = {}
+        if read_status is not None:
+            receipt = read_status()
+            if receipt.get('state') == 'failed':
+                failure = {key: receipt[key] for key in ('version', 'exit_code', 'error', 'component') if key in receipt}
+            elif receipt:
+                receipts['update_install_status'] = {
+                    key: receipt[key] for key in ('version', 'state', 'component') if key in receipt}
+        if failure:
+            if not include_error:
+                failure = {key: failure[key] for key in ('version', 'exit_code', 'component') if key in failure}
+            receipts['update_install_failure'] = failure
+        return receipts
+
+    def _station_update_status(self):
+        if not self._owner_authorized():
+            return self._json(403, {'error': '需要主访问凭证才能读取更新状态'})
+        readiness = self._web_update_readiness(self._update_installer_available())
+        try:
+            _, offer = self._web_rollback_offer(readiness)
+        except ValueError:
+            offer = None
+        except OSError:
+            return self._json(503, {'error': '无法读取网页组件的回滚状态'})
+        return self._json(200, {'version': __version__,
+                                'package_version': installation_version(self.static_root),
+                                'web_component_version': self.web_assets.version if self.web_assets else None,
+                                'web_update_status': readiness,
+                                'web_rollback_version': offer['version'] if offer else None,
+                                **self._update_receipts(include_error=False)})
 
     def _web_rollback(self, *, write=False):
         origin = self._local_update_origin()
@@ -544,10 +601,6 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if write:
                 self._discard_denied_body(128)
             return self._json(403, {'error': '请在控制机本机的 DeckLab 网页回滚'})
-        rollback = getattr(self.server, 'open_web_rollback', None)
-        read_offer = getattr(self.server, 'web_rollback_offer', None)
-        windows_status = getattr(self.server, 'windows_web_update_status', None)
-        active = self.web_assets
         if write:
             from .web_assets import SHA256
             try:
@@ -559,19 +612,16 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     raise ValueError('expected exact token')
             except (ValueError, UnicodeDecodeError):
                 return self._json(400, {'error': '无效的网页回滚请求'})
-        if (not self.web_assets_enabled or active is None or self.collector_link or not callable(rollback)
-                or not callable(read_offer) or windows_status is not None and windows_status() != 'ready'):
-            return self._json(409, {'error': '没有可回滚的 Web 组件'}) if write else self._json(200, {})
-        from .updates import UpdateError, installation_root
-        required = {'index.html'} | {path[1:] for path in self.allowed_static}
+        from .updates import UpdateError
         try:
-            installation = installation_root() if windows_status is not None else self.static_root
-            offer = read_offer(installation, required, active.digest)
+            available, offer = self._web_rollback_offer(self._web_update_readiness(True))
             if not write:
                 return self._json(200, offer or {})
+            if not available:
+                return self._json(409, {'error': '没有可回滚的 Web 组件'})
             if not offer or offer['token'] != payload['token']:
                 raise UpdateError('已选网页组件已变化，请刷新页面后重新检查')
-            rollback(offer['version'], offer['token'])
+            self.server.open_web_rollback(offer['version'], offer['token'])
         except SettingsError as error:
             return self._json(error.status, {'error': str(error)})
         except ValueError as error:
@@ -1772,6 +1822,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                         'local_install': self._local_package_install_available(), 'package': package})
             except UpdateError as error:
                 return self._json(503, {'error': str(error)})
+        if route == '/api/update-status':
+            return self._station_update_status()
         if route == '/api/update-web-rollback':
             return self._web_rollback()
         if route == '/api/update-check':
@@ -1786,9 +1838,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 web_update = local_update and self.web_assets_enabled and not self.collector_link
                 windows_status = getattr(self.server, 'windows_web_update_status', None)
                 if update['platform'] == 'windows' and callable(windows_status) and self._direct_loopback_origin():
-                    status = windows_status()
-                    if status == 'ready' and not (web_update and self.web_runtime_supported):
-                        status = 'split-unavailable'
+                    status = self._web_update_readiness(local_update)
                     update['web_update_status'] = status
                     web_update = status == 'ready'
                 if web_update:
@@ -1824,16 +1874,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/settings-health':
             return self._json(404, {'error': 'not found'})
         if route == '/api/access':
-            update_failure = getattr(self.server, 'update_install_failure', None)
-            update_status = getattr(self.server, 'update_install_status', None)
-            update_origin = (update_status is not None or update_failure) and self._local_update_origin()
-            update_progress = None
-            if update_status is not None and update_origin:
-                receipt = update_status()
-                if receipt.get('state') == 'failed':
-                    update_failure = {key: receipt[key] for key in ('version', 'exit_code', 'error', 'component') if key in receipt}
-                elif receipt:
-                    update_progress = {key: receipt[key] for key in ('version', 'state', 'component') if key in receipt}
+            receipts = self._update_receipts(include_error=True) if self._local_update_origin() else {}
             tls = isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
             scheme = 'https' if tls else 'http'
             listener_port = getattr(self.server, 'server_address', ('', 8898))[1]
@@ -1859,9 +1900,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'dedicated_https': bool(getattr(self.server, 'organization_https_bind', None)),
                                     'local_origin': f'{scheme}://{local_host}:{listener_port}',
                                     'share_host_allowed': public_mcp_host_allowed(self.server, self.headers.get('Host', '')),
-                                    'lan_hosts': lan_hosts(), **self._mcp_status(),
-                                    **({'update_install_status': update_progress} if update_progress else {}),
-                                    **({'update_install_failure': update_failure} if update_failure and update_origin else {})})
+                                    'lan_hosts': lan_hosts(), **self._mcp_status(), **receipts})
         if route == '/api/agent-grants':
             if not self._agent_share_authorized() or not self.grant_store:
                 return self._json(403, {'error': '需要有效的网页访问凭证才能管理 Agent 授权'})

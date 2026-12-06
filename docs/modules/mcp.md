@@ -303,6 +303,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_station_settings` / `preview_station_settings` / `save_station_settings` | 读取隐藏了密码和令牌的系统配置，按当前配置版本预览和保存补丁。分离部署可分别选择网页节点和采集节点 |
 | `activate_station_settings` | 应用已保存的版本。该操作可能重启工位服务，通过当前生效版本和应用状态核对结果 |
 | `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
+| `get_station_update_status` | 查看安装包版本、当前 Web 版本、升级或回滚进度、失败退出码和可回滚版本。发布渠道离线时仍可查询。安装和回滚从工位本机网页发起 |
 | `get_desktop_component` | 查询工位是否需要安装同版桌面组件 |
 | `get_titanx_station` / `list_titanx_labs` | 查看组件、登记进度、槽位和当前配置版本。实验室列表使用工位保存的凭据 |
 | `add_titanx_board` / `set_titanx_board_participation` | 按已核对的槽位、COM 和板号添加、暂停或恢复板卡，沿用工位与 TitanX 的空闲检查 |

@@ -25,6 +25,8 @@ from decklab_core.api_contract import BOARD_POWER_ACTIONS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, PUBLIC_INPUT_FIELDS, submit_desktop_input
 from decklab_core.mcp_tools import bounded
 from decklab_core.mcp_tools.archives import ArchiveAccess, register_archive_tools
+from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
+from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
                                           TerminalHandoffUnconfirmed, terminal_channel)
 
@@ -44,9 +46,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
-                         'get_probe_settings', 'set_probe_settings', 'get_station_settings',
-                         'preview_station_settings', 'save_station_settings', 'activate_station_settings',
-                         'check_station_update', 'get_desktop_component', 'get_titanx_station', 'list_titanx_labs',
+                         'get_probe_settings', 'set_probe_settings', 'get_titanx_station', 'list_titanx_labs',
                          'add_titanx_board', 'set_titanx_board_participation', 'configure_titanx_station',
                          'retry_titanx_registration', 'list_device_agent_chats', 'read_device_agent_chat',
                          'get_device_agent_frame', 'get_device_agent_runtime', 'retry_device_agent_runtime',
@@ -56,7 +56,7 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_c
                          'import_controller_image', 'list_image_workspace', 'read_image_workspace_text',
                          'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
-                         'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery'})
+                         'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery'}) | STATION_OWNER_TOOLS
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -112,6 +112,7 @@ class Adapter:
     def __init__(self, settings, client_factory=Client):
         self.settings, self.client_factory = settings, client_factory
         self.archives = ArchiveAccess(self.client)
+        self.station = StationAccess(self.client)
         # Locks live only while an invocation holds a reference. Token hashes are
         # keys, so credentials never appear in lock diagnostics or dictionaries.
         self._locks = weakref.WeakValueDictionary()
@@ -1415,26 +1416,6 @@ class Adapter:
     def device_preferences(self, token=None):
         return self.client(token).request('/api/device-preferences')
 
-    def station_settings(self, target, token=None):
-        return self.client(token).request('/api/settings', query={'target': target})
-
-    def change_station_settings(self, target, action, revision, configuration=None, token=None):
-        payload = {'action': action, 'revision': revision}
-        if configuration is not None:
-            payload['configuration'] = configuration
-        return self.client(token).request('/api/settings', query={'target': target}, payload=payload)
-
-    def check_station_update(self, token=None):
-        update = self.client(token).request('/api/update-check')
-        # The adapter's localhost connection does not give its caller local-browser access.
-        update['local_install'] = False
-        if isinstance(update.get('web_component'), dict):
-            update['web_component']['can_install'] = False
-        return update
-
-    def desktop_component(self, token=None):
-        return self.client(token).request('/api/components/desktop', query={'status': 1})
-
     def titanx_station(self, token=None):
         state = self.client(token).request('/api/settings', payload={'action': 'titanx-status'})
         if isinstance(state.get('component'), dict):
@@ -2321,40 +2302,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return owner_call(ctx, adapter.change_device_preferences, action=action,
                           revision=revision, configuration=configuration)
 
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_station_settings(ctx: Context, target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
-        """Owner only. Read current workstation settings, field definitions, and saved and active revisions. The backend target is for split stations. Secret values are redacted."""
-        return owner_call(ctx, adapter.station_settings, target=target)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def preview_station_settings(revision: str, configuration: dict[str, Any], ctx: Context,
-                                 target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
-        """Owner only. Validate a patch with version=1 and environment and/or documents from get_station_settings. Returns changed fields without saving. Omitted and redacted values are preserved."""
-        return owner_call(ctx, adapter.change_station_settings, target=target, action='preview',
-                          revision=revision, configuration=configuration)
-
-    @server.tool(annotations=write, structured_output=True)
-    def save_station_settings(revision: str, configuration: dict[str, Any], ctx: Context,
-                              target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
-        """Owner only. Save a reviewed patch against the revision from the same target. Returns the new saved revision. Review activation status before applying changes."""
-        return owner_call(ctx, adapter.change_station_settings, target=target, action='save',
-                          revision=revision, configuration=configuration)
-
-    @server.tool(annotations=write, structured_output=True)
-    def activate_station_settings(revision: str, ctx: Context,
-                                  target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
-        """Owner only. Apply a saved revision when restart_available is true. This can restart services and change access. If the response is lost, inspect active_revision and activation before retrying."""
-        return owner_call(ctx, adapter.change_station_settings, target=target, action='activate', revision=revision)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def check_station_update(ctx: Context) -> dict[str, Any]:
-        """Owner only. Check the configured release channel for this station's version, release notes and package metadata. Installation is handled from the station's local update interface."""
-        return owner_call(ctx, adapter.check_station_update)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_desktop_component(ctx: Context) -> dict[str, Any]:
-        """Check whether the same-version desktop component needs to be installed on this workstation. Start installation in the station's local Web page."""
-        return owner_call(ctx, adapter.desktop_component)
+    register_station_tools(server, adapter.station, Context, read_only, write, owner_call)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_titanx_station(ctx: Context) -> dict[str, Any]:

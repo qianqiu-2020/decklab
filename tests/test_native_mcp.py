@@ -1820,6 +1820,42 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.control.open_update_installer.assert_not_called()
             self.assertEqual(check.call_count, 2)
 
+    def test_update_status_matches_owner_http_and_does_not_check_the_release_channel(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _), \
+                mock.patch('decklab_core.updates.check_update', side_effect=AssertionError('network access')):
+            handler = fixture.control.RequestHandlerClass
+            handler.web_assets_enabled = True
+            handler.web_runtime_supported = True
+            handler.web_assets = SimpleNamespace(version='1.19.136', digest='a' * 64)
+            fixture.control.windows_web_update_status = mock.Mock(return_value='ready')
+            fixture.control.web_rollback_offer = mock.Mock(return_value={'version': '1.19.135', 'token': 'b' * 64})
+            fixture.control.open_web_rollback = mock.Mock()
+            fixture.control.open_update_installer = mock.Mock()
+            receipt = fixture.control.update_install_status = mock.Mock(return_value={
+                'state': 'installed', 'version': '1.19.136', 'component': 'web',
+            })
+            arguments = {'name': 'get_station_update_status', 'arguments': {}}
+            all_token, _ = fixture.grant_store.issue('all')
+            for token in (fixture.token, all_token):
+                tools = rpc(token, 'tools/list', {})['result']['tools']
+                self.assertNotIn(arguments['name'], {tool['name'] for tool in tools})
+                self.assertIn('error', rpc(token, 'tools/call', arguments))
+            receipt.assert_not_called()
+            status, web = api_request(fixture.url, '/api/update-status', fixture.owner_token)
+            self.assertEqual(status, 200, web)
+            self.assertEqual(web['update_install_status'], receipt.return_value)
+            self.assertEqual(web['web_rollback_version'], '1.19.135')
+            self.assertNotIn('b' * 64, json.dumps(web))
+            reply = rpc(fixture.owner_token, 'tools/call', arguments)
+            self.assertEqual(reply['result']['structuredContent'], web)
+            fixture.control.windows_web_update_status.return_value = 'single-process'
+            status = rpc(fixture.owner_token, 'tools/call', arguments)['result']['structuredContent']
+            self.assertEqual(status['web_update_status'], 'single-process')
+            self.assertIsNone(status['web_rollback_version'])
+            self.assertEqual(fixture.control.web_rollback_offer.call_count, 2)
+            fixture.control.open_update_installer.assert_not_called()
+            fixture.control.open_web_rollback.assert_not_called()
+
     def test_agent_archive_reads_original_frame_without_the_execution_process(self):
         from decklab_core.device_agent_chats import chat_store
 

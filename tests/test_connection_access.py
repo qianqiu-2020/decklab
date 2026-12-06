@@ -287,6 +287,49 @@ class ConnectionAccessTests(unittest.TestCase):
                 self.assertEqual(api_request(fixture.url, '/api/usb-throughput', all_token)[0], 403)
                 sample.assert_called_once_with(fixture.manager)
 
+    def test_remote_owner_can_read_update_receipts_without_an_installation_token(self):
+        with protected_connection() as fixture:
+            handler = fixture.control.RequestHandlerClass
+            handler.web_assets_enabled = True
+            handler.web_assets = SimpleNamespace(version='1.19.136', digest='a' * 64)
+            rollback = fixture.control.web_rollback_offer = mock.Mock(
+                return_value={'version': '1.19.135', 'token': 'b' * 64})
+            fixture.control.open_web_rollback = mock.Mock()
+            fixture.control.open_update_installer = mock.Mock()
+            receipt = fixture.control.update_install_status = mock.Mock(return_value={
+                'state': 'installing', 'component': 'web-rollback', 'version': '1.19.135',
+            })
+            route = '/api/update-status'
+            headers = {'Host': 'updates.example.test'}
+            all_token, _ = fixture.grant_store.issue('all')
+            for token in (fixture.token, all_token):
+                self.assertEqual(api_request(fixture.url, route, token, headers=headers)[0], 403)
+            rollback.assert_not_called()
+            receipt.assert_not_called()
+            with mock.patch('decklab_core.updates.check_update', side_effect=AssertionError('network access')):
+                status, result = api_request(fixture.url, route, fixture.owner_token, headers=headers)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result['web_update_status'], 'ready')
+                self.assertEqual(result['web_component_version'], '1.19.136')
+                self.assertEqual(result['web_rollback_version'], '1.19.135')
+                self.assertEqual(result['update_install_status'], receipt.return_value)
+                self.assertNotIn('b' * 64, json.dumps(result))
+                access = api_request(fixture.url, '/api/access', fixture.owner_token)[1]
+                self.assertEqual(result['package_version'], access['package_version'])
+                self.assertEqual(result['update_install_status'], access['update_install_status'])
+                receipt.return_value.update(state='failed', exit_code=9, error='local installer detail')
+                failed = api_request(fixture.url, route, fixture.owner_token, headers=headers)[1]
+                self.assertNotIn('update_install_status', failed)
+                self.assertEqual(failed['update_install_failure'], {
+                    'version': '1.19.135', 'exit_code': 9, 'component': 'web-rollback',
+                })
+                local = api_request(fixture.url, '/api/access', fixture.owner_token)[1]
+                self.assertEqual(local['update_install_failure']['error'], 'local installer detail')
+            self.assertEqual(api_request(fixture.url, '/api/update-web-rollback', fixture.owner_token,
+                                         headers=headers)[0], 403)
+            fixture.control.open_update_installer.assert_not_called()
+            fixture.control.open_web_rollback.assert_not_called()
+
     def test_device_grant_binding_keeps_the_requested_generation(self):
         with protected_connection() as fixture:
             device = fixture.device
