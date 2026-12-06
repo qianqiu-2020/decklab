@@ -1,0 +1,91 @@
+"""Shared terminal commands and observation published through remote MCP."""
+import re
+from typing import Any, Literal
+
+from decklabctl import ClientError
+
+OWNER_TOOLS = frozenset({'manage_terminal_input'})
+
+
+def register_terminal_tools(server, adapter, Context, read_only, write, call, owner_call):
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_terminal_sessions(device: str, ctx: Context) -> dict[str, Any]:
+        """List the live serial, ADB and SSH sessions shown in the browser, including the connection ID and current input owners. Observe one with read_terminal."""
+        return call(ctx, adapter.terminal_sessions, device=device)
+
+    @server.tool(annotations=write, structured_output=True)
+    def manage_terminal_input(device: str, sid: str, action: Literal['claim', 'release'], connection_id: str,
+                              control_id: str, observed: int | str, ctx: Context) -> dict[str, Any]:
+        """Station owner only. Claim or give back an existing terminal's input. Keep one random 32-character lowercase hex control_id per MCP client and pass it to read_terminal and send_input. Use list_terminal_sessions first: observed is terminal_state.control_revision for ADB or SSH, or serial_input_owner.id (empty when free) for serial. Release with the post-claim value. confirmation=observed means the original session was read after a lost claim reply. Inspect before acting when ownership is stale or the result is unconfirmed."""
+        return owner_call(ctx, adapter.terminal_control, device=device, sid=sid, action=action,
+                          connection_id=connection_id, control_id=control_id, observed=observed)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def read_terminal(device: str, ctx: Context, sid: str = 'serial', offset: int = 0,
+                      limit: int = 16384, control_id: str = '', mode: Literal['tail', 'page'] = 'tail',
+                      connection_id: str = '') -> dict[str, Any]:
+        """Read captured terminal output without sending input. Tail returns the latest bytes since offset and reports skipped bytes as truncated_bytes. Page returns the next consecutive bytes, including lossless data_b64. Continue from off while more is true; gap means the requested bytes already left the capture buffer. Pass the original connection_id on every read to prevent crossing attachments. Owners may pass control_id to check shared input control."""
+        return call(ctx, adapter.read, device=device, sid=sid, offset=offset, limit=limit, control_id=control_id,
+                    mode=mode, connection_id=connection_id)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def read_terminal_screen(device: str, connection_id: str, ctx: Context,
+                             sid: str = 'serial', control_id: str = '') -> dict[str, Any]:
+        """Read the current serial, SSH or ADB screen and input ownership as seen in Web. Pass the original connection_id and listed session. Replay terminal_snapshot.data and pending as base64-encoded VT terminal bytes using its geometry. An unavailable screen can still have raw output in read_terminal. Reading does not take control or send input."""
+        return call(ctx, adapter.read_terminal_screen, device=device, sid=sid, connection_id=connection_id,
+                    control_id=control_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def resize_terminal(device: str, sid: str, connection_id: str, cols: int, rows: int, ctx: Context,
+                        control_id: str = '', observed_off: int | None = None,
+                        execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Resize a shared terminal through the same operation as the Web. Use the current input controller's control_id. For serial, use the observed idle shell output offset. A skipped response leaves the current size in place."""
+        return call(ctx, adapter.resize_terminal, device=device, sid=sid, connection_id=connection_id,
+                    cols=cols, rows=rows, control_id=control_id, observed_off=observed_off,
+                    execution_lease=execution_lease)
+
+    @server.tool(annotations=write, structured_output=True)
+    def send_input(device: str, data: str, ctx: Context, sid: str = 'serial', enter: bool = False,
+                   connection_id: str = '', execution_lease: dict[str, Any] | None = None,
+                   control_id: str = '') -> dict[str, Any]:
+        """Send literal terminal input. For unidentified devices supply the current connection_id. After a handoff supply the original connection_id and the same control_id. enter appends CR."""
+        return call(ctx, adapter.send, device=device, data=data, sid=sid, enter=enter,
+                    connection_id=connection_id, execution_lease=execution_lease, control_id=control_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def execute_command(device: str, command: str, ctx: Context, timeout: float = 60,
+                        connection_id: str = '', execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run a POSIX-shell command over SSH with exit/completion status. Opening SSH may probe device metadata but never changes root passwords or sshd policy."""
+        return call(ctx, adapter.command, device=device, command=command, timeout=timeout,
+                    connection_id=connection_id, execution_lease=execution_lease)
+
+    @server.tool(annotations=write, structured_output=True)
+    def execute_adb_command(device: str, command: str, request_id: str, ctx: Context, timeout: int = 60,
+                            connection_id: str = '', execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start one USB ADB shell command on a verified board. Check get_task for the saved command, output, confirmed exit and serial cursor. Command and output enter history. A lost receipt requires observing the original task."""
+        return call(ctx, adapter.adb_command, device=device, command=command, request_id=request_id,
+                    timeout=timeout, connection_id=connection_id, execution_lease=execution_lease)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_activity(device: str, ctx: Context, session_offset: int = 0, event_offset: int = 0,
+                     limit: int = 20, session_kind: Literal['', 'adb', 'ssh'] = '',
+                     connection_id: str = '') -> dict[str, Any]:
+        """Read persisted sessions and operation events with independent cursors. Use session_kind to filter sessions to ADB or SSH, as in Web history. Supply the original connection_id to restrict the lookup to that attachment."""
+        return call(ctx, adapter.activity, device=device, session_offset=session_offset,
+                    event_offset=event_offset, limit=limit, session_kind=session_kind, connection_id=connection_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def close_ssh(device: str, sid: str, ctx: Context, connection_id: str = '',
+                  execution_lease: dict[str, Any] | None = None, control_id: str = '') -> dict[str, Any]:
+        """Close this grant's SSH or USB ADB session; never closes the collector's serial port."""
+        return call(ctx, adapter.session_close, device=device, sid=sid, connection_id=connection_id,
+                    execution_lease=execution_lease, control_id=control_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def close_adb(device: str, sid: str, ctx: Context, connection_id: str = '',
+                  execution_lease: dict[str, Any] | None = None, control_id: str = '') -> dict[str, Any]:
+        """Close an interactive USB shell opened by start_task(adb-connect)."""
+        if not re.fullmatch(r'adb[0-9a-f]+', sid):
+            raise ClientError('sid must identify an ADB session')
+        return call(ctx, adapter.session_close, device=device, sid=sid, connection_id=connection_id,
+                    execution_lease=execution_lease, control_id=control_id)

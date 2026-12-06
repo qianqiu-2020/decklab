@@ -241,6 +241,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_devices` | 获取授权范围内设备、当前连接 ID 和身份状态 |
 | `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
 | `read_terminal` | 读取串口、ADB 或 SSH 会话，返回字节游标和截断信息 |
+| `read_terminal_screen` | 查看同一会话在网页上的当前终端画面与输入占用。携带连接编号，得到终端尺寸及 Base64 编码的终端重放字节。画面不可用时仍可用 `read_terminal` 读取设备输出 |
 | `resize_terminal` | 通过网页使用的同一接口调整终端尺寸，遵守当前会话的输入控制权 |
 | `send_input` | 向当前终端发送原始文本或控制字符，可选追加回车；不要求特定操作系统 |
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |

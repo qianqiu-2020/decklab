@@ -3345,6 +3345,7 @@ test('boot comparison preserves archive selection and rejects a result for an ea
   const changedBoard = item('bc-right-device');
   changedBoard.value = 'B';
   changedBoard.emit('change', {type:'change', currentTarget:changedBoard});
+  assert.equal(outdated.options.signal.aborted, true);
   h.take('/api/logs', req => req.url.includes('serial=SN-B')).resolve({boots:[{id:'other', number:3}]});
   outdated.resolve({counts:{added:0,removed:0,changed:1}, clues:[], rows:[{type:'replace', right:'outdated'}]});
   await drain();

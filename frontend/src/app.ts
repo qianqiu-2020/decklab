@@ -22,7 +22,6 @@
     DeckLabBoardControl?: typeof deckLabBoardControl;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
     DeckLabBoardTests?: typeof deckLabBoardTests;
-    DeckLabBootCompare?: typeof deckLabBootCompare;
     DeckLabDesktop?: typeof deckLabDesktop;
     DeckLabDevices: typeof deckLabDevices;
     DeckLabDiagnostics: typeof deckLabDiagnostics;

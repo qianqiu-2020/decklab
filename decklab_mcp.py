@@ -33,6 +33,7 @@ from decklab_core.mcp_tools.device_agent_model import OWNER_TOOLS as DEVICE_AGEN
 from decklab_core.mcp_tools.device_agent_model import DeviceAgentModelAccess, register_device_agent_model_tools
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
+from decklab_core.mcp_tools.terminal import OWNER_TOOLS as TERMINAL_OWNER_TOOLS, register_terminal_tools
 from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
                                           TerminalHandoffUnconfirmed, adb_recovery_request_id, terminal_channel)
 
@@ -40,7 +41,7 @@ SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
 OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case',
                          'get_visual_login_account', 'set_visual_login_access', 'remove_visual_login_account',
-                         'inspect_flash_disks', 'manage_terminal_input',
+                         'inspect_flash_disks',
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
                          'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
@@ -61,7 +62,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
                          'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery',
                          'skip_flash_verification'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
-                                                       | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS)
+                                                       | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS
+                                                       | TERMINAL_OWNER_TOOLS)
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -676,6 +678,15 @@ class Adapter:
         if mode == 'tail':
             result.pop('data_b64', None)
         return result
+
+    def read_terminal_screen(self, device, sid, connection_id, control_id='', token=None):
+        if not connection_id or not terminal_channel(sid):
+            raise ClientError('Use a listed terminal and its current connection_id')
+        client = self.client(token, device, connection_id)
+        try:
+            return TerminalAccess(client.get).screen(client.key, sid, **self._control_client(control_id))
+        except InvalidTerminalOutput as error:
+            raise ClientError(str(error), code='terminal-output-invalid') from error
 
     def send(self, device, data, sid='serial', enter=False, connection_id='', token=None, control_id=''):
         if not isinstance(data, str) or len(data.encode('utf-8')) > 32768:
@@ -1818,56 +1829,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     register_desktop_tools(server, adapter, Context, read_only, write, staging, call, owner_call, image_result)
 
-    @server.tool(annotations=read_only, structured_output=True)
-    def list_terminal_sessions(device: str, ctx: Context) -> dict[str, Any]:
-        """List the live serial, ADB and SSH sessions shown in the browser, including the connection ID and current input owners. Observe one with read_terminal."""
-        return call(ctx, adapter.terminal_sessions, device=device)
-
-    @server.tool(annotations=write, structured_output=True)
-    def manage_terminal_input(device: str, sid: str, action: Literal['claim', 'release'], connection_id: str,
-                              control_id: str, observed: int | str, ctx: Context) -> dict[str, Any]:
-        """Station owner only. Claim or give back an existing terminal's input. Keep one random 32-character lowercase hex control_id per MCP client and pass it to read_terminal and send_input. Use list_terminal_sessions first: observed is terminal_state.control_revision for ADB or SSH, or serial_input_owner.id (empty when free) for serial. Release with the post-claim value. confirmation=observed means the original session was read after a lost claim reply. Inspect before acting when ownership is stale or the result is unconfirmed."""
-        return owner_call(ctx, adapter.terminal_control, device=device, sid=sid, action=action,
-                          connection_id=connection_id, control_id=control_id, observed=observed)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def read_terminal(device: str, ctx: Context, sid: str = 'serial', offset: int = 0,
-                      limit: int = 16384, control_id: str = '', mode: Literal['tail', 'page'] = 'tail',
-                      connection_id: str = '') -> dict[str, Any]:
-        """Read captured terminal output without sending input. Tail returns the latest bytes since offset and reports skipped bytes as truncated_bytes. Page returns the next consecutive bytes, including lossless data_b64. Continue from off while more is true; gap means the requested bytes already left the capture buffer. Pass the original connection_id on every read to prevent crossing attachments. Owners may pass control_id to check shared input control."""
-        return call(ctx, adapter.read, device=device, sid=sid, offset=offset, limit=limit, control_id=control_id,
-                    mode=mode, connection_id=connection_id)
-
-    @server.tool(annotations=write, structured_output=True)
-    def resize_terminal(device: str, sid: str, connection_id: str, cols: int, rows: int, ctx: Context,
-                        control_id: str = '', observed_off: int | None = None,
-                        execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Resize a shared terminal through the same operation as the Web. Use the current input controller's control_id. For serial, use the observed idle shell output offset. A skipped response leaves the current size in place."""
-        return call(ctx, adapter.resize_terminal, device=device, sid=sid, connection_id=connection_id,
-                    cols=cols, rows=rows, control_id=control_id, observed_off=observed_off,
-                    execution_lease=execution_lease)
-
-    @server.tool(annotations=write, structured_output=True)
-    def send_input(device: str, data: str, ctx: Context, sid: str = 'serial', enter: bool = False,
-                   connection_id: str = '', execution_lease: dict[str, Any] | None = None,
-                   control_id: str = '') -> dict[str, Any]:
-        """Send literal terminal input. For unidentified devices supply the current connection_id. After a handoff supply the original connection_id and the same control_id. enter appends CR."""
-        return call(ctx, adapter.send, device=device, data=data, sid=sid, enter=enter,
-                    connection_id=connection_id, execution_lease=execution_lease, control_id=control_id)
-
-    @server.tool(annotations=write, structured_output=True)
-    def execute_command(device: str, command: str, ctx: Context, timeout: float = 60,
-                        connection_id: str = '', execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Run a POSIX-shell command over SSH with exit/completion status. Opening SSH may probe device metadata but never changes root passwords or sshd policy."""
-        return call(ctx, adapter.command, device=device, command=command, timeout=timeout,
-                    connection_id=connection_id, execution_lease=execution_lease)
-
-    @server.tool(annotations=write, structured_output=True)
-    def execute_adb_command(device: str, command: str, request_id: str, ctx: Context, timeout: int = 60,
-                            connection_id: str = '', execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Start one USB ADB shell command on a verified board. Check get_task for the saved command, output, confirmed exit and serial cursor. Command and output enter history. A lost receipt requires observing the original task."""
-        return call(ctx, adapter.adb_command, device=device, command=command, request_id=request_id,
-                    timeout=timeout, connection_id=connection_id, execution_lease=execution_lease)
+    register_terminal_tools(server, adapter, Context, read_only, write, call, owner_call)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_team_test_cases(device: str, ctx: Context, name: str = '', page: int = 1) -> dict[str, Any]:
@@ -2025,30 +1987,6 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return call(ctx, adapter.task, device=device, task_id=task_id, cancel=True, execution_lease=execution_lease)
 
     register_archive_tools(server, adapter.archives, Context, read_only, write, call, owner_call)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_activity(device: str, ctx: Context, session_offset: int = 0, event_offset: int = 0,
-                     limit: int = 20, session_kind: Literal['', 'adb', 'ssh'] = '',
-                     connection_id: str = '') -> dict[str, Any]:
-        """Read persisted sessions and operation events with independent cursors. Use session_kind to filter sessions to ADB or SSH, as in Web history. Supply the original connection_id to restrict the lookup to that attachment."""
-        return call(ctx, adapter.activity, device=device, session_offset=session_offset,
-                    event_offset=event_offset, limit=limit, session_kind=session_kind, connection_id=connection_id)
-
-    @server.tool(annotations=write, structured_output=True)
-    def close_ssh(device: str, sid: str, ctx: Context, connection_id: str = '',
-                  execution_lease: dict[str, Any] | None = None, control_id: str = '') -> dict[str, Any]:
-        """Close this grant's SSH or USB ADB session; never closes the collector's serial port."""
-        return call(ctx, adapter.session_close, device=device, sid=sid, connection_id=connection_id,
-                    execution_lease=execution_lease, control_id=control_id)
-
-    @server.tool(annotations=write, structured_output=True)
-    def close_adb(device: str, sid: str, ctx: Context, connection_id: str = '',
-                  execution_lease: dict[str, Any] | None = None, control_id: str = '') -> dict[str, Any]:
-        """Close an interactive USB shell opened by start_task(adb-connect)."""
-        if not re.fullmatch(r'adb[0-9a-f]+', sid):
-            raise ClientError('sid must identify an ADB session')
-        return call(ctx, adapter.session_close, device=device, sid=sid, connection_id=connection_id,
-                    execution_lease=execution_lease, control_id=control_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_flash_targets(ctx: Context) -> dict[str, Any]:

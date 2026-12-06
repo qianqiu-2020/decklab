@@ -82,6 +82,21 @@ class TerminalAccess:
         packet['data'] = raw.decode('utf-8', 'replace')
         return packet
 
+    def screen(self, key, sid, **caller):
+        packet = self.read('/api/session', sid=sid, off=0, screen=1, wait=0, **caller)
+        if packet.get('key') != key or packet.get('sid') != sid:
+            raise InvalidTerminalOutput('Screen belongs to a different terminal')
+        state = packet.get('terminal_state') or {}
+        screen = packet.get('terminal_snapshot')
+        fields = ('key', 'sid', 'off', 'alive', 'terminal_state', 'terminal_writable', 'input_owner')
+        result = {field: packet[field] for field in fields if field in packet}
+        result['available'] = bool(state.get('managed') and isinstance(screen, dict))
+        if result['available']:
+            # The browser replays these fields. Parser adapter state is internal.
+            result['terminal_snapshot'] = {field: screen[field] for field in ('data', 'pending', 'geometry')
+                                           if field in screen}
+        return result
+
     def serial_owner(self):
         return self.read('/api/input-owner', scope='serial').get('input_owner')
 

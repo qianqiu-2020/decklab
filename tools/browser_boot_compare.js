@@ -36,7 +36,7 @@ module.exports = async function bootCompare({evaluate, rpc, until}) {
 
   await evaluate(`(() => {
     const original = window.fetch;
-    const fixture = window.bootCompareFixture = {original, requests:[], pending:[], boots:{}};
+    const fixture = window.bootCompareFixture = {original, requests:[], pending:[], boots:{}, signal:null};
     const empty = {counts:{added:0,removed:0,changed:0},clues:[],rows:[],truncated:false};
     const resultWith = (line, truncated) => ({counts:{added:truncated ? 1600 : 1,removed:0,changed:0},
       clues:[{line:9,text:line}], rows:[{type:'insert',left_no:null,left:'',right_no:9,right:line}],truncated});
@@ -54,8 +54,11 @@ module.exports = async function bootCompare({evaluate, rpc, until}) {
       fixture.requests.push(Object.fromEntries(url.searchParams));
       const mode = fixture.mode;
       fixture.mode = '';
-      if (mode === 'hold') return new Promise(resolve => fixture.pending.push(() =>
-        resolve(Response.json(resultWith('discard this stale boot comparison', false)))));
+      if (mode === 'hold') {
+        fixture.signal = options.signal;
+        return new Promise(resolve => fixture.pending.push(() =>
+          resolve(Response.json(resultWith('discard this stale boot comparison', false)))));
+      }
       if (mode === 'error') return Response.json({error:'fixture comparison unavailable'}, {status:404});
       if (mode === 'empty') return Response.json(empty);
       if (mode === 'truncated') return Response.json(resultWith(${JSON.stringify(mobileLine)}, true));
@@ -128,6 +131,7 @@ module.exports = async function bootCompare({evaluate, rpc, until}) {
     await rpc('Input.dispatchKeyEvent', {type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await rpc('Input.dispatchKeyEvent', {type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await until(() => evaluate(`!document.querySelector('${dialog}').open`), 'Escape closes the modal while a comparison is pending');
+    await until(() => evaluate('bootCompareFixture.signal.aborted'), 'closing cancels the comparison request');
     await click('#b-boot-compare');
     await listed();
     assert.deepEqual([await value(leftDevice), await value(rightDevice), await value(leftBoot), await value(rightBoot)],

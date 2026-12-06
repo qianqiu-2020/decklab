@@ -1,3 +1,12 @@
+import {fileURLToPath} from 'node:url';
+import {buildSync} from 'esbuild';
+
+const frontendRoot = fileURLToPath(new URL('./', import.meta.url));
+const moduleDirectory = 'browser-modules/';
+const moduleEntries = new Map([
+  ['boot-compare.js', 'boot-compare/index.ts'],
+]);
+
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
   ['app.js', ['app/flashing.js']],
@@ -49,6 +58,9 @@ export function bundleAssets(emitted) {
   const remaining = new Set(emitted.keys());
   remaining.delete(fleetDashboard);
   remaining.delete(developmentClient);
+  for (const file of remaining) {
+    if (file.startsWith(moduleDirectory)) remaining.delete(file);
+  }
   for (const file of [...emitted.keys()].filter(file => !file.includes('/') && file !== fleetDashboard).sort()) {
     const modules = [file, ...(companionModules.get(file) || [])];
     const contents = modules.map(name => {
@@ -59,6 +71,19 @@ export function bundleAssets(emitted) {
     bundles.set(file, banner + contents.join('\n'));
   }
   if (remaining.size) throw new Error('TypeScript output has no browser asset: ' + [...remaining].sort().join(', '));
+  for (const [file, entry] of moduleEntries) {
+    if (bundles.has(file)) throw new Error('Multiple browser assets publish: ' + file);
+    const {outputFiles} = buildSync({
+      absWorkingDir: frontendRoot,
+      entryPoints: ['src/' + moduleDirectory + entry],
+      bundle: true,
+      format: 'iife',
+      target: 'es2020',
+      write: false,
+      charset: 'utf8',
+    });
+    bundles.set(file, banner + outputFiles[0].text);
+  }
   return bundles;
 }
 

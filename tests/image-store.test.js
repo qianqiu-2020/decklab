@@ -95,10 +95,18 @@ function setup(request, storage=new Map()){
   assert.match(download.ids['is-downloads'].textContent,/20 bytes \/ 40 bytes/);
   download.ids['is-close'].fire();cancel.fire();await flush();
   assert.equal(calls.find(c=>c.url==='/api/task-cancel').payload.id,'existing-task');
-  let submissions=0;
-  const unknown=setup(url=>{if(url.startsWith('/api/image-catalog'))return Promise.resolve({entries:[item]});submissions++;return Promise.reject(new Error('lost response'));});
+  const attempts=[];
+  const unknown=setup((url,payload)=>{
+    if(url.startsWith('/api/image-catalog'))return Promise.resolve({entries:[item]});
+    assert.equal(url,'/api/image-download');
+    attempts.push(payload);
+    return Promise.reject(new Error('lost response'));
+  });
   unknown.store.open();await flush();button=unknown.buttons().find(n=>n.textContent==='下载到控制机');button.fire();await flush();button.fire();await flush();
-  assert.equal(submissions,1);assert.ok(unknown.ids['is-status'].textContent.includes('提交结果未知'));
+  assert.equal(attempts.length,2);
+  assert.equal(attempts[0].lookup_only,undefined);
+  assert.deepEqual({...attempts[1]}, {...attempts[0],lookup_only:true});
+  assert.match(unknown.ids['is-status'].textContent,/提交结果待核对.*fixture-request/);
   let deleted=0,selected=0;
   const local=setup(url=>{if(url==='/api/artifact-delete'){deleted++;return Promise.resolve({ok:true});}return Promise.resolve({artifacts:[{id:'cache',name:'local.itb',size:1}],tasks:[]});});
   local.store.open(()=>{selected++;});await local.source('local');

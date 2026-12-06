@@ -386,6 +386,36 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertTrue(read(connection_id='previous-attachment')['isError'])
             fixture.send.assert_not_called()
 
+    def test_terminal_screen_matches_web_for_owner_and_attachment_grant(self):
+        from decklab_core.terminal_backend import SharedTerminal
+
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            connection = device.connection_id
+
+            def read(token, connection_id=connection):
+                return rpc(token, 'tools/call', {'name': 'read_terminal_screen', 'arguments': {
+                    'device': device.key, 'connection_id': connection_id}})['result']
+
+            terminal = SharedTerminal('serial')
+            terminal.state = {'off': 8, 'revision': 1, 'geometry': {'cols': 80, 'rows': 24},
+                              'data': base64.b64encode(b'current screen').decode('ascii'),
+                              'pending': '', 'adapter_state': {}}
+            with mock.patch.object(device.terminal, 'screen', terminal):
+                status, web = api_request(fixture.url, '/api/session', fixture.owner_token, query={
+                    'key': device.key, 'connection_id': connection, 'screen': '1'})
+                self.assertEqual(status, 200)
+                for token in (fixture.owner_token, fixture.token):
+                    result = read(token)['structuredContent']
+                    self.assertTrue(result['available'])
+                    self.assertEqual(result['off'], web['off'])
+                    self.assertEqual(result['terminal_snapshot'], {
+                        key: web['terminal_snapshot'][key] for key in ('data', 'pending', 'geometry')})
+                    self.assertEqual(result['input_owner'], web['input_owner'])
+                    self.assertTrue(read(token, 'previous-attachment')['isError'])
+            self.assertFalse(read(fixture.token)['structuredContent']['available'])
+            fixture.send.assert_not_called()
+
     def test_flash_history_tool_filters_the_same_records_as_web(self):
         from decklab_core.flash_store import FlashStore
         from test_flash_discovery_integration import automatic_flashing
