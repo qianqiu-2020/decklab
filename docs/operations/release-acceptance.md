@@ -104,7 +104,7 @@ Buildroot 的启动验收以串口为准。联网后可另核对 OpenSSH 登录�
 
 三次 URL 极速刷机都记录压缩包读取和板端确认写入的进度。至少保存一次系统盘的写入速度和预计剩余时间，以及一次 NOR 擦除中显示的预计时间。用独立读回核对所选介质的关键载荷和字节范围。归档摘要和 ZIP CRC 用于核对镜像输入。
 
-三次内存启动都保留 `handoff=acknowledged` 和 `write_result=not-started` 回执。从串口核对根挂载、只读 ext4 环回设备的 backing file 及其 tmpfs。对照启动前后 GPT、启动分区和 NOR 的只读摘要，NOR 在恢复普通系统前取样。复位后核对盘内版本和根盘。具体取证命令见[内存启动](../modules/ram-boot.md)。
+三次内存启动都保留 `handoff=acknowledged` 和 `write_result=not-started` 回执。从串口核对根挂载、只读 ext4 环回设备所用的文件及其 tmpfs。对照启动前后的 GPT、启动分区和 NOR 摘要。从内存系统直接进入 USB 下载模式，读回整片 NOR 后再恢复普通系统。Pico 的 UEFI 固件在普通启动时会递增 NOR 变量区里的 `MTC` 计数器。按这个顺序取样可以完整比较 NOR 的每个字节。恢复普通系统后，再核对盘内版本、根盘与磁盘摘要。具体取证命令见[内存启动](../modules/ram-boot.md)。
 
 ## 归档和发布门槛
 
