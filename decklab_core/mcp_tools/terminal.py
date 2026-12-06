@@ -20,6 +20,26 @@ def read_output(client, sid, offset, limit, *, mode, **caller):
         raise ClientError(str(error), code='terminal-output-invalid') from error
 
 
+def close_sessions(client, sids, **caller):
+    results = []
+    for sid in sids:
+        try:
+            reply = client.post('/api/session-close', sid=sid, connection_id=client.connection_id, **caller)
+        except ClientError as error:
+            if error.status is None or error.status == 408 or error.status >= 500:
+                results.append({'sid': sid, 'outcome': 'unknown', 'http_status': error.status, 'code': error.code})
+                break
+            results.append({'sid': sid, 'outcome': 'rejected', 'http_status': error.status, 'code': error.code,
+                            'error': str(error)})
+        else:
+            if reply.get('ok') is not True:
+                results.append({'sid': sid, 'outcome': 'unknown'})
+                break
+            results.append({'sid': sid, 'outcome': 'closed'})
+    results.extend({'sid': sid, 'outcome': 'not-issued'} for sid in sids[len(results):])
+    return {'connection_id': client.connection_id, 'sessions': results}
+
+
 def command_serial_page(client, task_id, offset, limit):
     if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
         raise ClientError('Use the original command task ID from get_task')
@@ -135,4 +155,12 @@ def register_terminal_tools(server, adapter, Context, read_only, write, call, ow
         if not re.fullmatch(r'adb[0-9a-f]+', sid):
             raise ClientError('sid must identify an ADB session')
         return call(ctx, adapter.session_close, device=device, sid=sid, connection_id=connection_id,
+                    execution_lease=execution_lease, control_id=control_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def close_terminal_sessions(device: str, connection_id: str, sids: list[str], ctx: Context,
+                                execution_lease: dict[str, Any] | None = None,
+                                control_id: str = '') -> dict[str, Any]:
+        """Close selected ADB and SSH sessions in one call, as in the workbench's close-all action. Use the exact connection and session IDs returned by list_terminal_sessions. Each retains its original input-owner check. An unknown result stops the batch; inspect the original sessions before making any further close request. The serial capture and archives remain available."""
+        return call(ctx, adapter.close_terminal_sessions, device=device, connection_id=connection_id, sids=sids,
                     execution_lease=execution_lease, control_id=control_id)

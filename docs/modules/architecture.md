@@ -154,11 +154,11 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 设备菜单通过组件事件打开设备信息、识别、探测设置和诊断。启动日志搜索独立管理筛选、页码和取消请求，选中结果时由归档模块定位到同一次启动的原始日志。`frontend/src/` 保存 TypeScript 源码，`frontend/emit-assets.mjs` 按功能生成供网页加载的脚本。开发时直接更新源码，发布时检查生成的脚本与源码一致。 [开发和验证](../operations/demo.md)
 
-工作台通过 `workbench/station-access.ts` 查询当前工位的访问状态。最近一次成功返回的权限决定 USB 拓扑、板卡维护和桌面预览入口是否可用。网页更新面板从同一次查询取得版本和安装回执。远程 MCP 的 `tools/list` 按调用凭据提供工具，`get_station_update_status` 从工位读取版本和安装回执。 [主访问工具](mcp.md#主访问工具)
+工作台通过 `workbench/station-access.ts` 查询当前工位的访问状态。最近一次成功返回的权限决定 USB 拓扑、板卡维护和桌面预览入口是否可用。远程 MCP 的 `get_workbench_access` 使用同一接口读取凭据的授权范围和网页操作权限。MCP 通过 `tools/list` 获取工具目录，通过 `get_station_update_status` 读取工位版本和安装回执。 [MCP 工具](mcp.md#工具与终端行为)
 
 归档功能位于 `frontend/src/browser-modules/archives/`。入口挂载目录、别名编辑、启动搜索与原文预览。预览控制器管理分页、跳转、跟随和请求取消，Preact 组件展示日志行和操作。网页预览与远程 MCP 的 `read_log_preview` 共用工位的 `/api/log` 和 `/api/boot-log`，沿用同一日志文件、字节位置和访问范围。 [MCP 日志工具](mcp.md#工具与终端行为)
 
-终端输入导航、记录侧栏和工作区布局由 `frontend/src/browser-modules/terminal-navigation/` 下的三个模块负责。工作台按类型连接它们。打开侧栏或拖动宽度时，布局模块保留现有终端视图，终端模块负责尺寸协商。 [通路前端实现](../development/board-links.md)
+工作台在 `workbench/index.ts` 通过 TypeScript 导入连接归档、终端导航和启动对比。记录侧栏把选中的板卡交给启动对比，归档与对比各自取消过时的请求。打开侧栏或拖动宽度时，布局模块保留现有终端视图，终端模块负责尺寸协商。 [通路前端实现](../development/board-links.md)
 
 设备列表源码集中在 `frontend/src/browser-modules/device-directory/`。入口拉取设备、跟踪选中连接，并通过 TypeScript 导入 Preact 卡片、筛选和使用率历史。卡片和历史用同一个采样模型，按 CPU 型号、内存和磁盘显示占用率。排序模块保存本机顺序，并在待识别串口转为具名板卡时保留位置。工作台入口连接工具栏动作。
 

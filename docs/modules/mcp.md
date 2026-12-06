@@ -238,6 +238,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | 工具 | 用途 |
 | --- | --- |
 | `get_capabilities` | 查询公共执行合同、去重、结果与占用能力；不代表某块板支持全部动作 |
+| `get_workbench_access` | 查看当前授权的范围和有效期，以及该凭据能否使用工位设置、USB 拓扑、全站分享等网页能力。用 `tools/list` 查看可调用工具，用 `list_devices` 查看可访问的板卡 |
 | `get_input_owner` | 只读查询公开占用、代次与恢复状态，不返回私密证明 |
 | `claim_board` / `renew_board` / `release_board` | 可选的控制机板级执行占用，证明只存在当前 MCP 进程内，不进入工具结果 |
 | `list_devices` | 获取授权范围内设备、当前连接 ID 和身份状态 |
@@ -265,6 +266,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率。翻页时传回上一页的 `end` 和 `next_offset`，保持查询截止时间 |
 | `get_activity` | 查询会话与操作记录。`session_kind=adb` 或 `ssh` 沿用网页的连接方式筛选 |
 | `close_ssh` / `close_adb` | 关闭自己控制的共享终端会话 |
+| `close_terminal_sessions` | 用同一个连接编号一次关闭多条已选的 ADB 或 SSH 会话。逐条检查控制权并返回结果。回执不确定时停止提交后续关闭请求，先查看原会话。串口采集和日志归档继续可用 |
 | `list_desktop_sessions` / `open_desktop` / `close_desktop` | 查询并管理管理员绑定的远程桌面连接 |
 | `capture_desktop` | 直接返回 MCP 图片内容及设备、显示器、尺寸、缩放和采集时间 |
 | `desktop_input` | 基于观察画面点击、拖动、按键、输入文本或滚动，可附带操作后截图 |

@@ -338,6 +338,12 @@ class PublicMCPHostTests(IsolatedMCPHostTestCase):
                         async with MCPClient(transport, mode='legacy') as client:
                             tools = await client.list_tools()
                             self.assertIn('read_terminal', {tool.name for tool in tools.tools})
+                            access = await client.call_tool('get_workbench_access', {})
+                            self.assertFalse(access.is_error, repr(access))
+                            self.assertEqual(access.structured_content['grant_scope'], fixture.grant['scope'])
+                            self.assertEqual(access.structured_content['grant_expires'], fixture.grant['expires'])
+                            self.assertFalse(access.structured_content['workbench_actions']['usb_topology'])
+                            self.assertNotIn('local_origin', access.structured_content)
                             listed = await client.call_tool('list_devices', {})
                             self.assertFalse(listed.is_error, repr(listed))
                             selected = listed.structured_content['devices'][0]

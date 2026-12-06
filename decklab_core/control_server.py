@@ -1987,6 +1987,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/settings-health':
             return self._json(404, {'error': 'not found'})
         if route == '/api/access':
+            grant = self._agent_grant()
             receipts = self._update_receipts(include_error=True) if self._local_update_origin() else {}
             tls = isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
             scheme = 'https' if tls else 'http'
@@ -2000,6 +2001,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._json(200, {'version': __version__,
                                     'package_version': installation_version(self.static_root),
                                     'web_component_version': self.web_assets.version if self.web_assets else None,
+                                    'grant_scope': grant['scope'] if grant else None,
+                                    'grant_expires': grant['expires'] if grant else None,
                                     'share_enabled': bool(self.auth_token and self._owner_authorized()),
                                     'board_recovery_authorized': self._owner_authorized(),
                                     'usb_topology_enabled': self._owner_authorized(),

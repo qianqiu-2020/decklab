@@ -6,11 +6,11 @@ const frontendRoot = fileURLToPath(new URL('./', import.meta.url));
 const moduleDirectory = 'browser-modules/';
 const moduleEntries = new Map([
   ['app.js', 'workbench/index.ts'],
-  ['archives.js', 'archives/index.ts'],
+  ['archives.js', 'legacy-asset.ts'],
   ['board-control.js', 'board-control/index.ts'],
   ['diagnostics.js', 'diagnostics/index.ts'],
   ['board-tests.js', 'board-tests/index.ts'],
-  ['boot-compare.js', 'boot-compare/index.ts'],
+  ['boot-compare.js', 'legacy-asset.ts'],
   ['control-slots.js', 'control-slots/index.ts'],
   ['device-agent.js', 'device-agent/index.ts'],
   ['desktop.js', 'desktop/index.ts'],
@@ -27,7 +27,7 @@ const moduleEntries = new Map([
   ['settings.js', 'settings/index.ts'],
   ['share.js', 'sharing/index.ts'],
   ['tasks.js', 'tasks/index.ts'],
-  ['terminal-navigation.js', 'terminal-navigation/index.ts'],
+  ['terminal-navigation.js', 'legacy-asset.ts'],
   ['terminal-sessions.js', 'terminal-sessions/index.ts'],
   ['terminal-view.js', 'terminal-view/index.ts'],
   ['titanx-setup.js', 'titanx-setup/index.ts'],

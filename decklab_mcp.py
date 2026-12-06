@@ -36,7 +36,7 @@ from decklab_core.mcp_tools.flashing import FlashTarget, register_flash_tools
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.mcp_tools.terminal import OWNER_TOOLS as TERMINAL_OWNER_TOOLS, register_terminal_tools
-from decklab_core.mcp_tools.terminal import command_serial_page, read_output
+from decklab_core.mcp_tools.terminal import close_sessions, command_serial_page, read_output
 from decklab_core.mcp_tools.titanx import OWNER_TOOLS as TITANX_OWNER_TOOLS, TitanXAccess, register_titanx_tools
 from decklab_core.mcp_tools.visual_cases import OWNER_TOOLS as VISUAL_CASE_OWNER_TOOLS
 from decklab_core.mcp_tools.visual_cases import VisualCaseAccess, register_visual_case_tools
@@ -1589,7 +1589,7 @@ class Adapter:
                                                               event_offset=event_offset, limit=limit, **filters)
 
     def session_close(self, device, sid, connection_id='', token=None, control_id=''):
-        if not re.fullmatch(r'(?:adb|ssh)[0-9a-f]+', sid):
+        if terminal_channel(sid) not in ('adb', 'ssh'):
             raise ClientError('sid must be an SSH or ADB session ID; the collector serial stream cannot be closed')
         if control_id and not connection_id:
             raise ClientError('Use the connection_id observed before the terminal handoff')
@@ -1597,6 +1597,16 @@ class Adapter:
         with self.writing(client):
             return client.post('/api/session-close', sid=sid, connection_id=client.connection_id,
                                **self._control_client(control_id))
+
+    def close_terminal_sessions(self, device, connection_id, sids, token=None, control_id=''):
+        if not connection_id:
+            raise ClientError('Use the current connection_id returned by list_terminal_sessions')
+        if not 1 <= len(sids) <= 128 or any(terminal_channel(sid) not in ('adb', 'ssh') for sid in sids):
+            raise ClientError('Select 1 to 128 ADB or SSH session IDs from list_terminal_sessions')
+        caller = self._control_client(control_id)
+        client = self.client(token, device, connection_id, writing=True)
+        with self.writing(client):
+            return close_sessions(client, list(dict.fromkeys(sids)), **caller)
 
 
 def bearer(headers, *, owner=False):
@@ -2056,7 +2066,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return owner_call(ctx, adapter.reconnect_serial, device=device, connection_id=connection_id,
                           request_id=request_id, confirmed=confirmed)
 
-    register_station_tools(server, adapter.station, Context, read_only, write, owner_call)
+    register_station_tools(server, adapter.station, Context, read_only, write, call, owner_call)
 
     register_titanx_tools(server, TitanXAccess(adapter.client), Context, read_only, write, owner_call)
 

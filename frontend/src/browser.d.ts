@@ -1,6 +1,5 @@
 interface Window {
   preact: typeof import('preact');
-  DeckLabBootCompare?: ReturnType<typeof import('./browser-modules/boot-compare/controller').createBootComparison>;
   DeckLabUI: {
     byId(id: string): HTMLElement;
     fetch: typeof fetch;

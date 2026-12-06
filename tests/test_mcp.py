@@ -48,7 +48,11 @@ class FakeAPI(BaseHTTPRequestHandler):
         if token not in self.server.active:
             return self.reply(401, {'error': 'invalid grant', 'code': 'unauthorized'})
         if path.path == '/api/access':
-            return self.reply(200, {'open_access': False, 'share_enabled': token == OWNER})
+            return self.reply(200, {
+                'version': 'fixture', 'open_access': False, 'share_enabled': token == OWNER,
+                'usb_topology_enabled': token == OWNER, 'grant_scope': 'connection' if token == TOKEN_A else None,
+                'local_origin': 'http://127.0.0.1:8898', 'lan_hosts': ['192.0.2.7'],
+            })
         if path.path == '/api/usb-topology' and token == OWNER:
             return self.reply(200, {'ok': True, 'buses': []})
         if path.path == '/api/capabilities':
@@ -76,6 +80,12 @@ class FakeAPI(BaseHTTPRequestHandler):
                                    'data_b64': base64.b64encode(data).decode(), 'alive': True})
         if path.path == '/api/session-send':
             return self.reply(200, {'ok': True, 'key': key, 'written': len(payload['data'])})
+        if path.path == '/api/session-close':
+            if payload['sid'] == 'adb2':
+                return self.reply(403, {'error': 'other controller', 'code': 'forbidden'})
+            if payload['sid'] == 'ssh3':
+                return self.reply(503, {'error': 'archive close unavailable', 'code': 'registry-unavailable'})
+            return self.reply(200, {'ok': True})
         if path.path == '/api/boot-log':
             data = 'boot line\nsecond\n'.encode()
             return self.reply(200, {'id': payload['id'], 'data': data.decode(),
@@ -154,6 +164,29 @@ class AdapterTests(APICase):
         self.assertEqual(result['scope']['authorization'], 'not-a-grant')
         self.assertEqual([(path, payload) for _, path, payload in self.api.calls],
                          [('/api/capabilities', {})])
+
+    def test_workbench_access_only_returns_credential_scope_and_web_action_flags(self):
+        result = self.adapter.station.workbench_access(token=TOKEN_A)
+        self.assertEqual(result, {
+            'version': 'fixture', 'web_component_version': None, 'grant_scope': 'connection',
+            'grant_expires': None, 'workbench_actions': {'web_sharing': False, 'usb_topology': False},
+        })
+        self.assertEqual(self.api.calls, [(TOKEN_A, '/api/access', {})])
+
+    def test_close_terminal_sessions_preserves_original_attachment_and_each_receipt(self):
+        with self.assertRaisesRegex(ClientError, 'ADB or SSH'):
+            self.adapter.close_terminal_sessions('raw-A', 'connection-A', ['ssh1', 'serial'])
+        self.assertEqual(self.api.calls, [])
+        result = self.adapter.close_terminal_sessions(
+            'raw-A', 'connection-A', ['ssh1', 'adb2', 'ssh1', 'ssh3', 'adb4'])
+        self.assertEqual(result['connection_id'], 'connection-A')
+        self.assertEqual([(row['sid'], row['outcome']) for row in result['sessions']],
+                         [('ssh1', 'closed'), ('adb2', 'rejected'), ('ssh3', 'unknown'), ('adb4', 'not-issued')])
+        self.assertEqual(result['sessions'][1]['http_status'], 403)
+        self.assertEqual(result['sessions'][2]['code'], 'registry-unavailable')
+        issued = [(token, payload['sid'], payload['connection_id']) for token, path, payload in self.api.calls
+                  if path == '/api/session-close']
+        self.assertEqual(issued, [(TOKEN_A, sid, 'connection-A') for sid in ('ssh1', 'adb2', 'ssh3')])
 
     def test_execution_lease_only_reaches_its_invocation_and_is_not_returned(self):
         proof = {'id': 'lease-A', 'generation': 1, 'token': 'private-proof-A'}
@@ -372,6 +405,7 @@ class MCPTransportTests(APICase):
                                  'diagnose_board', 'run_board_visual_test'}.issubset(names))
                 schemas = {tool.name: tool.input_schema['properties'] for tool in tools.tools}
                 self.assertTrue({'read_archive_log', 'list_archived_commands', 'get_board_usage_history',
+                                 'close_terminal_sessions',
                                  'list_visual_case_runs', 'confirm_stream_flash_layout'}.issubset(names))
                 self.assertTrue({'since', 'until', 'count', 'recent', 'anchor_file', 'anchor_off',
                                  'archive_connection'}.issubset(schemas['search_boots']))
@@ -388,6 +422,9 @@ class MCPTransportTests(APICase):
                 protocol = await client.call_tool('get_capabilities', {})
                 self.assertEqual(protocol.structured_content['contract']['revision'], 1)
                 self.assertFalse(protocol.structured_content['scope']['cross_platform_exclusive'])
+                access = await client.call_tool('get_workbench_access', {})
+                self.assertEqual(access.structured_content['grant_scope'], 'connection')
+                self.assertFalse(access.structured_content['workbench_actions']['web_sharing'])
                 capabilities = await client.call_tool('hardware_actions', {'device': 'raw-A'})
                 self.assertTrue(capabilities.structured_content['ok'])
                 raw = await client.call_tool('list_devices', {})

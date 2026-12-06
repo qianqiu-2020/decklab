@@ -101,7 +101,7 @@ function matchesArchiveScope(state: ArchiveState, ctx: ArchiveContext) {
   return state.key === ctx.key && state.serial === (ctx.serial || '') && state.liveConnection === ctx.connectionId;
 }
 
-function create(options: Options) {
+export function createArchives(options: Options) {
   var $ = options.byId, fmt = options.formatBytes;
   var fetch = options.fetch, isCurrent = options.isCurrent;
   let archiveState = freshArchiveState();
@@ -422,6 +422,3 @@ function create(options: Options) {
     }
   };
 }
-
-export const archives = {create};
-Object.assign(window, {DeckLabArchives: archives});

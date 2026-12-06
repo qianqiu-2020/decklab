@@ -7,9 +7,9 @@ import type {boardActions as boardActionsModule, diagnostics as diagnosticsModul
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {fileTransfer as fileTransferModule} from '../file-transfer';
 import type {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
-import type {navigation as terminalNavigationModule, records as terminalRecordsModule,
-  workspace as terminalWorkspaceModule} from '../terminal-navigation';
-import type {archives as archiveModule} from '../archives';
+import {createArchives} from '../archives';
+import {createBootComparison} from '../boot-compare/controller';
+import {navigation, records as terminalRecords, workspace as terminalWorkspace} from '../terminal-navigation';
 import type {taskModule} from '../tasks';
 import type {deviceDirectory as deviceDirectoryModule} from '../device-directory';
 import type {terminalSessions as sessionModules} from '../terminal-sessions';
@@ -34,7 +34,6 @@ import {mountWorkbenchToolbar} from './toolbar';
   type InputMode = ReturnType<typeof sessionModules.serialInput.createMode>;
   type TaskUI = ReturnType<typeof taskModule.create>;
   interface WorkbenchModules {
-    DeckLabArchives: typeof archiveModule;
     DeckLabBoardActions: typeof boardActionsModule;
     DeckLabBoardControl?: typeof boardControlModule;
     DeckLabBoardLinks: typeof deckLabBoardLinks;
@@ -49,11 +48,8 @@ import {mountWorkbenchToolbar} from './toolbar';
     DeckLabSettings?: typeof stationSettings;
     DeckLabSharing?: Sharing;
     DeckLabTasks: typeof taskModule;
-    DeckLabTerminalNavigation: typeof terminalNavigationModule;
-    DeckLabTerminalRecords: typeof terminalRecordsModule;
     DeckLabTerminalSessions: typeof sessionModules;
     DeckLabTerminalView: typeof terminalViewModule;
-    DeckLabTerminalWorkspace: typeof terminalWorkspaceModule;
     DeckLabWebUpdate: typeof webUpdateModule;
     DeckLabControlSlots?: object;
     DeckLabDeviceAgent?: {selectionChanged(): void};
@@ -131,7 +127,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   // The records controller paints synchronously before the workspace buttons exist.
   let updateWorkspaceTools: (() => void) | undefined;
-  const records = window.DeckLabTerminalRecords.create({
+  const bootComparison = createBootComparison($('boot-compare-dialog') as HTMLDialogElement, window.preact, fetch);
+  const records = terminalRecords.create({
     logs: function () { loadLogs(); },
     sessions: loadActivity, events: loadActivity,
     tasks: function () { taskUI.refresh(); },
@@ -145,7 +142,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   }, {
     compare: function () {
       const selected = deviceDirectory.find(deviceDirectory.selected);
-      if (selected) window.DeckLabBootCompare?.open(selected, deviceDirectory.items);
+      if (selected) bootComparison.open(selected, deviceDirectory.items);
     },
     paintTools: function () { updateWorkspaceTools?.(); }
   });
@@ -229,7 +226,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   function createView(key: string, sid: string): View { return boardNavigation.createView(key, sid); }
   const resizeTerm = terminalView.resize;
   const startStream = terminalView.start, send = terminalView.send;
-  const terminalNavigation = window.DeckLabTerminalNavigation.create({
+  const terminalNavigation = navigation.create({
     byId: $, isCurrent: isCurrent,
     getView: function () { return terminalView.current; },
     navigationVisible: function () { return records.visible('inputs'); },
@@ -249,7 +246,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       }
     }
   });
-  const archives = window.DeckLabArchives.create({
+  const archives = createArchives({
     byId: $, formatBytes: fmt, fetch: fetch, isCurrent: isCurrent,
     getView: function () { return terminalView.current; },
     logsVisible: function () { return records.visible('logs'); },
@@ -261,14 +258,14 @@ import {mountWorkbenchToolbar} from './toolbar';
     canEdit: function () { return boardRecoveryAuthorized; }
   });
   const loadLogs = archives.load;
-  const terminalSearch = window.DeckLabTerminalWorkspace.mountSearch({
+  const terminalSearch = terminalWorkspace.mountSearch({
     selected: function () { return !!deviceDirectory.selected; },
     searchPreview: archives.searchPreview, searchTerminal: terminalNavigation.search,
     searchAll: archives.searchAll, searchBoots: archives.search,
     resetMatch: terminalNavigation.resetMatch,
     focusTerminal: function () { terminalView.current?.term.focus(); }
   });
-  const workspace = window.DeckLabTerminalWorkspace.create({
+  const workspace = terminalWorkspace.create({
     resize: resizeTerm, onInfoExpanded: deviceMenu.setInfoExpanded, syncSerialSize: terminalView.syncSerialSize,
     refreshPreview: archives.refreshPreview, redraw: terminalView.redraw,
     fontSize: function () { return terminalView.fontSize; }, fontSizes: terminalView.fontSizes,
@@ -469,7 +466,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     run: function (view, proof) { return taskUI.run('identify', view, proof ? {association: proof} : undefined); },
     adopt: adoptKey, showInfo: renderInfo, refreshDevices: pollDevices
   });
-  const boardNavigation = window.DeckLabTerminalWorkspace.createLifecycle<Board, View, Archive>({
+  const boardNavigation = terminalWorkspace.createLifecycle<Board, View, Archive>({
     directory: deviceDirectory, terminal: terminalView, workspace: workspace,
     sessions: sessionList, archives: archives, boardHeading: boardActions,
     closeDiagnostics: diagnostics.selectionChanged,

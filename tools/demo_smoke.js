@@ -564,13 +564,21 @@ async function until(check, description) {
       const listed = await (await call({id: 3, method: 'tools/call',
         params: {name: 'list_devices', arguments: {}}})).json();
       const boards = listed.result?.structuredContent?.devices || [];
+      const access = await (await call({id: 4, method: 'tools/call',
+        params: {name: 'get_workbench_access', arguments: {}}})).json();
+      const view = access.result?.structuredContent;
+      const webAccess = await (await fetch(new URL('/api/access', url), {headers})).json();
       // Do not send the issued credential through CDP or include it in assertion output.
-      window.checkRevokedGrant = async () => (await call({id: 4, method: 'tools/list'})).status;
+      window.checkRevokedGrant = async () => (await call({id: 5, method: 'tools/list'})).status;
       return {type, path: new URL(url).pathname, status: response.status,
         hasList: tools.result?.tools.some(tool => tool.name === 'list_devices'),
+        scope: view?.grant_scope, matchesWeb: view?.grant_scope === webAccess.grant_scope &&
+          view?.workbench_actions?.usb_topology === webAccess.usb_topology_enabled,
+        hasTopology: view?.workbench_actions?.usb_topology,
         boardIds: boards.map(board => board.serial)};
     })()`);
     assert.deepEqual(remote, {type: 'http', path: '/mcp', status: 200, hasList: true,
+      scope: 'device', matchesWeb: true, hasTopology: false,
       boardIds: [await evaluate('window.DeckLabShareSelection().serial')]});
     await evaluate('document.querySelector("#agent-share-grants button").click()');
     await until(() => evaluate('document.querySelector("#agent-share-text").hidden && !document.querySelector("#agent-share-create").disabled'), 'revoked grant cleared');

@@ -14,7 +14,7 @@ const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-navigation.js', 'terminal-view.js', 'terminal-sessions.js', 'archives.js', 'board-links.js', 'devices.js', 'tasks.js', 'diagnostics.js', 'web-update.js'].map(name =>
+const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-view.js', 'terminal-sessions.js', 'board-links.js', 'devices.js', 'tasks.js', 'diagnostics.js', 'web-update.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
 
@@ -368,10 +368,6 @@ function harness(options = {}) {
     } else sandbox.DeckLabFlashing.includesEvidence = true;
   }
   vm.runInNewContext(appScript, sandbox, { filename: 'app.js' });
-  if (options.bootCompare) {
-    const bootCompare = fs.readFileSync(path.join(__dirname, '..', 'static', 'boot-compare.js'), 'utf8');
-    vm.runInNewContext(bootCompare, sandbox);
-  }
   if (options.wiring) {
     sandbox.dispatchEvent = () => {};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/control-slots.js'), 'utf8'), sandbox);
@@ -405,7 +401,7 @@ function harness(options = {}) {
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
-    wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent, bootCompare: sandbox.DeckLabBootCompare,
+    wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent,
     tasks: sandbox.DeckLabTasks, taskOptions, flashCalls };
 }
 
@@ -3363,16 +3359,24 @@ test('a cross-midnight boot opens directly from either date', async () => {
 });
 
 test('boot comparison preserves archive selection and rejects a result for an earlier selection', async () => {
-  const h = harness({bootCompare:true});
+  const h = harness();
+  const devices = [
+    {key:'A', serial:'SN-A', label:'A', dev:'/mock/A', alive:true, bytes:0},
+    {key:'B', serial:'SN-B', label:'B', dev:'/mock/B', alive:true, bytes:0},
+    {key:'pending', label:'pending', dev:'/mock/pending', alive:true, bytes:0},
+  ];
+  h.take('/api/devices').resolve({devices});
+  await drain();
+  h.select('A');
   const dialog = h.get('boot-compare-dialog');
   const elements = node => [node, ...(node.children || []).flatMap(elements)];
   const item = id => elements(dialog).find(node => node.getAttribute?.('id') === id);
-  const first = {key:'A', serial:'SN-A'};
-  const second = {key:'B', serial:'SN-B'};
-  h.bootCompare.open(first, [first, second, {key:'pending'}]);
+  const earlierRequests = new Set(h.requests);
+  h.get('b-boot-compare').click();
   assert.equal(dialog.open, true);
   for (let index = 0; index < 2; index++) {
-    h.take('/api/logs').resolve({boots:[{id:'new', number:2}, {id:'old', number:1}]});
+    h.take('/api/logs', req => !earlierRequests.has(req))
+      .resolve({boots:[{id:'new', number:2}, {id:'old', number:1}]});
   }
   await drain();
   assert.equal(item('bc-left-boot').value, 'old');

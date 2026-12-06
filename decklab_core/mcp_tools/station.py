@@ -1,4 +1,4 @@
-"""Owner tools for station configuration and local software maintenance."""
+"""Workbench access, station configuration and software maintenance tools."""
 from typing import Any, Literal
 
 from decklabctl import ClientError
@@ -14,6 +14,26 @@ OWNER_TOOLS = frozenset({
 class StationAccess:
     def __init__(self, client):
         self.client = client
+
+    def workbench_access(self, token=None):
+        access = self.client(token).request('/api/access')
+        # Return only UI permissions. The Web response also carries listener addresses,
+        # local update receipts, and other fields that remote clients do not need.
+        fields = {
+            'station_settings': 'settings_enabled',
+            'web_sharing': 'share_enabled',
+            'agent_grant_management': 'agent_share_enabled',
+            'usb_topology': 'usb_topology_enabled',
+            'desktop_sidebar_preview': 'desktop_preview_enabled',
+            'board_recovery': 'board_recovery_authorized',
+        }
+        return {
+            'version': access.get('version'),
+            'web_component_version': access.get('web_component_version'),
+            'grant_scope': access.get('grant_scope'),
+            'grant_expires': access.get('grant_expires'),
+            'workbench_actions': {name: access[field] for name, field in fields.items() if field in access},
+        }
 
     def station_settings(self, target, token=None):
         return self.client(token).request('/api/settings', query={'target': target})
@@ -97,8 +117,13 @@ class StationAccess:
         return {**report, 'web': web, 'collector_health': collector_health, 'read_errors': errors}
 
 
-def register_station_tools(server, access, Context, read_only, write, owner_call):
+def register_station_tools(server, access, Context, read_only, write, call, owner_call):
     """Expose station maintenance through the same HTTP routes as the Web."""
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_workbench_access(ctx: Context) -> dict[str, Any]:
+        """Read your grant scope, expiry, and the Web workbench actions available to your credential. Use tools/list for the MCP tool catalogue and list_devices for current board access. This does not return secrets or local installer access."""
+        return call(ctx, access.workbench_access)
+
     @server.tool(annotations=read_only, structured_output=True)
     def get_station_settings(ctx: Context, target: Literal['web', 'backend'] = 'web') -> dict[str, Any]:
         """Owner only. Read current workstation settings, field definitions, and saved and active revisions. The backend target is for split stations. Secret values are redacted."""
