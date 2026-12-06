@@ -17,6 +17,12 @@
 
 Ubuntu 虚拟机验收可为 `tools/test_deb_vm.py` 加上 `--image-workspace`。用候选包和经过摘要核对的云镜像运行。断网后，已安装的网页及 HTTPS MCP 应能共用主访问授权和镜像导入任务，普通分享令牌看不到控制机目录工具。验收记录保留候选包与云镜像摘要。
 
+## Windows 从上一正式版整包升级
+
+在两个渠道分别核对上一正式安装包的摘要。用标准账户在同一个 Windows 桌面登录会话中打开前版工位和启动安装器。启动前记录安装目录、服务端口和进程编号，保存可校验的配置和历史记录。SSH 登录可以采集回执，启动安装器的进程仍需位于原工位的桌面会话。Windows Restart Manager 按登录会话关闭进程。[Microsoft Windows Restart Manager](https://learn.microsoft.com/en-us/windows/win32/rstmgr/about-restart-manager)
+
+从前版网页发起同渠道升级，核对原端口恢复、配置和历史记录保留，并验证错渠道安装器拒绝替换原安装。前版网页只有下载入口时，记录该入口实际提供的操作，并用该渠道安装器验证整包过渡。验收回执分别记录网页启动的升级和手动安装器升级，并区分隔离来源与正式发布渠道。
+
 ## Windows 跨版本 Web 预检
 
 在候选提交手动运行 GitHub Actions 的 `Windows packages`。填写上一同渠道正式版的 `web_base_version`、安装包 SHA-256 和安装档位。Web 服务代码也有变动时勾选 `web_include_runtime`。该任务会校验并临时安装原版安装包，用其中的资产校验器预检候选 Web 压缩包，并在 `decklab-windows-web-earlier-station` 中保存压缩包、兼容信息和 `predecessor-staging.json`。上一版须已支持独立 Web 更新。
