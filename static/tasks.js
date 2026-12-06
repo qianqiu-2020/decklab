@@ -159,6 +159,13 @@
   }
 
   // src/browser-modules/tasks/recovery.ts
+  function adbRecoverable(task, ctx) {
+    return !!(task?.kind === "adb-connect" && task.state === "failed" && !!ctx?.serial && task.targets?.some(function(target) {
+      return target.serial === ctx.serial && target.connection_id === ctx.connectionId;
+    }) && task.progress?.stages?.some(function(step) {
+      return step.phase === "adb-usb-transport-closed" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(step.endpoint || "");
+    }));
+  }
   async function confirmAttempt(request, original, scope, originalQuery, reason) {
     const attempt = original.flash?.attempt_id;
     const matches = (task) => {
@@ -593,15 +600,8 @@
     return task.kind === "desktop-input" && task.result?.action === "clipboard" ? "写入桌面剪贴板" : "";
   }
 
-  // src/browser-modules/tasks/index.ts
-  function adbRecoverable(task, ctx) {
-    return !!(task?.kind === "adb-connect" && task.state === "failed" && !!ctx?.serial && task.targets?.some(function(target) {
-      return target.serial === ctx.serial && target.connection_id === ctx.connectionId;
-    }) && task.progress?.stages?.some(function(step) {
-      return step.phase === "adb-usb-transport-closed" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(step.endpoint || "");
-    }));
-  }
-  function create(options) {
+  // src/browser-modules/tasks/drawer.ts
+  function createTaskDrawer(options) {
     const { h, render: paint, Fragment } = window.preact;
     var $ = options.byId, client = createClient(options.fetch), request = client.request;
     const host = $("record-panel-tasks");
@@ -856,8 +856,10 @@
     }, 5e3);
     return { run, refresh };
   }
+
+  // src/browser-modules/tasks/browser-compat.ts
   var taskModule = {
-    create,
+    create: createTaskDrawer,
     createClient,
     createRequest,
     createCommandReceipt,

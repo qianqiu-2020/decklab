@@ -1,14 +1,13 @@
-import type {taskModule} from '../tasks';
+import type {Task} from '../tasks/model';
 import type {Session, View} from './model';
 
-type AdbTask = NonNullable<Parameters<typeof taskModule.adbRecoverable>[0]>;
-interface AdbFailure extends Error {taskId?: string; task?: AdbTask; submissionUnknown?: boolean}
+interface AdbFailure extends Error {taskId?: string; task?: Task; submissionUnknown?: boolean}
 interface AdbResult {ok?: boolean; sid?: string; ip?: string; error?: string}
 interface AdbOptions {
   current(): View | null;
   currentConnection(view: View, connectionId: string): boolean;
   canRecover(): boolean;
-  recoverable(task: AdbTask, view: View): boolean;
+  recoverable(task: Task, view: View): boolean;
   run(view: View, recovery?: {recover_from: string}): Promise<AdbResult | null>;
   sessions(): Session[];
   open(sid: string): void;
@@ -24,10 +23,10 @@ export function createAdbConnection(options: AdbOptions) {
     const connection = view.connectionId;
     return !!(view.serial && connection && options.currentConnection(view, connection) && !pending.has(connection));
   }
-  function mayRecover(view: View, task: AdbTask) {
+  function mayRecover(view: View, task: Task) {
     return options.canRecover() && options.recoverable(task, view);
   }
-  function recover(view: View | null, task: AdbTask) {
+  function recover(view: View | null, task: Task) {
     if (view && mayRecover(view, task)) void connect(view, task.id);
   }
   async function connect(view: View, recoverFrom?: string) {

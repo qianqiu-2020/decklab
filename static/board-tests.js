@@ -790,13 +790,13 @@
       this.abortRequest();
       const request = this.request = { caseId, controller: new AbortController() };
       const signal = request.controller.signal;
-      const active = () => this.request === request && !signal.aborted && inScope();
+      const active2 = () => this.request === request && !signal.aborted && inScope();
       this.setState({ pendingCase: caseId, failedCase: "", problem: "" });
       let problem = "";
       try {
-        await this.props.openReplay(runId, caseId, active, signal);
+        await this.props.openReplay(runId, caseId, active2, signal);
       } catch (error) {
-        if (active()) problem = error instanceof Error ? error.message : String(error);
+        if (active2()) problem = error instanceof Error ? error.message : String(error);
       } finally {
         if (this.request === request) {
           this.request = null;
@@ -881,11 +881,164 @@
     );
   }
 
-  // src/browser-modules/tasks/browser.ts
-  var taskServices = window.DeckLabTasks;
+  // src/browser-modules/tasks/client.ts
+  function taskError(error) {
+    if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+      return error;
+    }
+    return new Error(String(error));
+  }
+  function lookup(labels, name) {
+    return name && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : "";
+  }
+  function opensTerminal(kind) {
+    return kind === "adb-connect" || kind === "ssh-connect";
+  }
+  var states = {
+    queued: "等待执行",
+    running: "执行中",
+    completed: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+    interrupted: "已中断"
+  };
+  function stateLabel(state) {
+    return lookup(states, state);
+  }
+  function active(task) {
+    return task.state === "queued" || task.state === "running";
+  }
+  function errorMessage(message) {
+    if (message === "artifact quota exceeded") {
+      return "控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。";
+    }
+    return message;
+  }
+  function createRequest(fetch) {
+    return async function request(url, payload, options) {
+      const response = await fetch(url, { ...options, ...payload ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      } : { cache: "no-store" } });
+      const data = await response.json();
+      if (data.error || data.ok === false || response.ok === false) {
+        const error = new Error(errorMessage(data.error) || "任务请求失败");
+        error.status = response.status;
+        error.result = data;
+        throw error;
+      }
+      return data;
+    };
+  }
+  function createClient(fetch) {
+    const request = createRequest(fetch);
+    function watchResult(task, ctx, onUpdate, stillWatching, missingResult) {
+      return new Promise(function(resolve, reject) {
+        const id = task?.id || "";
+        function dismissed() {
+          if (!stillWatching || stillWatching()) return false;
+          resolve(null);
+          return true;
+        }
+        function inspect(current) {
+          if (!id || !current || current.id !== id || !current.state || !stateLabel(current.state)) {
+            const error = new Error("任务响应与请求不匹配");
+            error.permanent = true;
+            throw error;
+          }
+          if (onUpdate) {
+            try {
+              onUpdate(current);
+            } catch (error) {
+              const failure2 = taskError(error);
+              failure2.permanent = true;
+              throw failure2;
+            }
+          }
+          if (active(current)) return false;
+          if (current.state === "completed") resolve(current.result || missingResult || null);
+          else {
+            var failure = new Error(errorMessage(current.error) || stateLabel(current.state) || "任务失败");
+            failure.result = current.result;
+            failure.taskId = id;
+            failure.task = current;
+            failure.permanent = true;
+            reject(failure);
+          }
+          return true;
+        }
+        function monitor() {
+          if (dismissed()) return;
+          request("/api/task?id=" + encodeURIComponent(id) + "&key=" + encodeURIComponent(ctx.key) + (ctx.serial ? "&serial=" + encodeURIComponent(ctx.serial) : "") + (ctx.targetId ? "&target_id=" + encodeURIComponent(ctx.targetId) : "")).then(function(data) {
+            if (!dismissed() && !inspect(data.task)) setTimeout(monitor, 1e3);
+          }).catch(function(error) {
+            if (dismissed()) return;
+            const failure = taskError(error);
+            if (failure.permanent || [401, 403, 404].includes(failure.status || 0)) {
+              reject(failure);
+              return;
+            }
+            setTimeout(monitor, 2e3);
+          });
+        }
+        try {
+          if (!dismissed() && !inspect(task)) monitor();
+        } catch (error) {
+          reject(error);
+        }
+      });
+    }
+    function watch(task, ctx, onUpdate, stillWatching) {
+      return watchResult(task, ctx, onUpdate, stillWatching, { ok: true });
+    }
+    function start(payload, onUpdate, ctx, recovery) {
+      const { kind, request_id: requestId, connection_id: connectionId } = payload;
+      var watchContext = ctx || { key: String(payload.key), serial: payload.serial };
+      function matchesOriginal(task) {
+        return !!task?.id && task.request_id === requestId && task.kind === kind && (!recovery || recovery.matches(task));
+      }
+      return request("/api/task-start", payload).then((data) => {
+        if (recovery?.requireMatchingSubmission && !matchesOriginal(data.task)) throw new Error("任务回执与原请求不匹配。");
+        return data;
+      }).catch(async function(error) {
+        const failure = taskError(error);
+        if (requestId && (opensTerminal(kind) || recovery) && (!failure.result || failure.status === 408 || (failure.status || 0) >= 500)) {
+          const query = new URLSearchParams(recovery?.query);
+          query.set("request_id", requestId);
+          if (!recovery && connectionId) query.set("connection_id", connectionId);
+          try {
+            const original = await request("/api/task?" + query);
+            if (matchesOriginal(original.task)) return original;
+          } catch {
+          }
+          failure.submissionUnknown = true;
+        }
+        if (!failure.result) failure.submissionUnknown = true;
+        throw failure;
+      }).then(function(data) {
+        return watchResult(data.task, watchContext, onUpdate, void 0, { ok: true });
+      });
+    }
+    function readSerialPage(board, connectionId, offset) {
+      const query = new URLSearchParams({
+        sid: "serial",
+        window: "page",
+        off: String(offset),
+        wait: "0",
+        max_bytes: "65536",
+        connection_id: connectionId,
+        key: board.key,
+        serial: board.serial
+      });
+      return request(
+        "/api/session?" + query
+      );
+    }
+    return { request, watch, watchResult, start, readSerialPage };
+  }
 
   // src/browser-modules/board-tests/visual-panel.ts
-  var { taskError } = taskServices;
   var { h: h6, render: mount2, Fragment: Fragment5, createRef } = window.preact;
   var visualDefinitionFields = ["title", "steps", "assertion"];
   var visualStages = [
@@ -894,7 +1047,7 @@
     ["login", "登录与锁屏"],
     ["post-setup", "登录与桌面整组"]
   ];
-  function createVisualPanel({ byId: $, dialog, getView, requestJSON, copyText, states, replayAgent }) {
+  function createVisualPanel({ byId: $, dialog, getView, requestJSON, copyText, states: states2, replayAgent }) {
     let selected;
     let sequence = 0, navigationRevision = 0, shown = false;
     const visualView = () => shown;
@@ -1169,7 +1322,7 @@
     async function writeVisualCase(editor, action) {
       if (editor !== visualEditor || editor.pending || visualSavePending) return;
       const gen = sequence, original = editor.original;
-      const active = () => current(gen) && visualView() && editor === visualEditor;
+      const active2 = () => current(gen) && visualView() && editor === visualEditor;
       const fields = {
         title: editor.values.title.trim(),
         steps: editor.values.steps.trim(),
@@ -1192,7 +1345,7 @@
       renderVisualEditor(editor);
       try {
         const entry = await requestJSON("/api/visual-case-definition", request);
-        if (!active()) {
+        if (!active2()) {
           if (action === "save" && dialog.open && visualView()) await loadVisual();
           return;
         }
@@ -1209,14 +1362,14 @@
           }
         }
       } catch (error) {
-        if (active()) editor.status = taskError(error).message;
+        if (active2()) editor.status = taskError(error).message;
       } finally {
         editor.pending = null;
         if (action === "save") {
           visualSavePending = false;
           renderVisualControls();
         }
-        if (active()) renderVisualEditor(editor);
+        if (active2()) renderVisualEditor(editor);
       }
     }
     function pickVisualRun(id) {
@@ -1235,7 +1388,7 @@
         ...visualHistory,
         focusedId: visualFocus?.id,
         liveId: visualLatest?.id,
-        taskStates: states,
+        taskStates: states2,
         select: pickVisualRun,
         loadMore: loadVisualHistory
       }), visualHistoryHost);
@@ -1249,19 +1402,19 @@
       visualHistory.busy = true;
       visualHistory.status = "正在读取执行记录…";
       paintVisualHistory();
-      const active = () => current(gen) && visualView() && visualHistory.open && request === historyRequest;
+      const active2 = () => current(gen) && visualView() && visualHistory.open && request === historyRequest;
       try {
         const data = await requestJSON("/api/visual-case-run?" + new URLSearchParams({ serial: selected.serial, before }));
-        if (!active()) return;
+        if (!active2()) return;
         const seen = new Map(visualHistory.rows.map((run) => [run.run_id, run]));
         for (const run of data.runs) seen.set(run.run_id, run);
         visualHistory.rows = [...seen.values()];
         visualHistory.status = visualHistory.rows.length ? "" : "这块板还没有图形用例执行记录。";
         visualHistory.next = data.next === before ? "" : data.next;
       } catch (error) {
-        if (active()) visualHistory.status = taskError(error).message;
+        if (active2()) visualHistory.status = taskError(error).message;
       } finally {
-        if (active()) {
+        if (active2()) {
           visualHistory.busy = false;
           paintVisualHistory();
         }
@@ -1294,7 +1447,7 @@
       if (visualFocus) {
         const stage = running && run.stage === "post-setup" ? run.login?.desktop_handoff ? "桌面用例" : "登录与锁屏" : "";
         visualStatus = visualFocus.problem || (run ? [
-          states[run.state],
+          states2[run.state],
           stage,
           running && run.media?.state === "preparing" ? "正在准备媒体样例" : "",
           run.results.length + " / " + run.cases.length,
@@ -1311,9 +1464,9 @@
         run,
         serial: selected.serial,
         replayScope: visualReplayScope,
-        async openReplay(runId2, caseId, active, signal) {
+        async openReplay(runId2, caseId, active2, signal) {
           if (!replayAgent) throw new Error("图形回放未加载。");
-          await replayAgent.openCaseReplay(runId2, caseId, active, signal);
+          await replayAgent.openCaseReplay(runId2, caseId, active2, signal);
         }
       }) : null, visualResults);
     }
@@ -1334,15 +1487,15 @@
       if (!watching(observation, gen) || observation.starting || observation.reading) return;
       window.clearTimeout(observation.timer);
       const reading = observation.reading = new AbortController();
-      const active = () => observation.reading === reading && watching(observation, gen);
+      const active2 = () => observation.reading === reading && watching(observation, gen);
       paintVisual();
       let delay = 1500;
       try {
         const query = new URLSearchParams({ run_id: observation.id });
         const run = await requestJSON("/api/visual-case-run?" + query, void 0, { signal: reading.signal });
-        if (active()) updateVisualRun(observation, run);
+        if (active2()) updateVisualRun(observation, run);
       } catch (error) {
-        if (active()) {
+        if (active2()) {
           const result = taskError(error);
           observation.problem = result.message;
           if ([401, 403, 404].includes(result.status ?? 0)) {
@@ -1351,7 +1504,7 @@
           } else delay = 2e3;
         }
       } finally {
-        if (active()) {
+        if (active2()) {
           observation.reading = void 0;
           paintVisual();
           if (observation.busy && delay) observation.timer = window.setTimeout(() => followVisual(observation), delay);
@@ -1456,12 +1609,40 @@
     return { reset, show, hide, close };
   }
 
+  // src/browser-modules/tasks/recovery.ts
+  async function confirmAttempt(request, original, scope, originalQuery, reason) {
+    const attempt = original.flash?.attempt_id;
+    const matches = (task) => {
+      const details = task?.flash;
+      const proof = details?.recovery_confirmation || task?.result?.recovery_confirmation;
+      return !!task && task.id === original.id && task.kind === original.kind && task.state === original.state && task.outcome === original.outcome && details?.attempt_id === attempt && details?.recovery_required !== true && proof?.reason === reason && proof.actor === "web" && (!proof.attempt_id || proof.attempt_id === attempt) && (proof.process_stopped_confirmed === true || proof.confirmed_stopped === true);
+    };
+    if (!attempt) throw new Error("请选择原恢复任务的执行编号");
+    const confirmation = { attempt_id: attempt, reason, confirm_stopped: true };
+    const imagePreparation = original.kind === "image-prepare";
+    const endpoint = imagePreparation ? "/api/image-prepare" : "/api/flash-recovery";
+    const payload = imagePreparation ? { ...confirmation, action: "recover", task_id: original.id } : { ...scope, ...confirmation, id: original.id };
+    try {
+      const { task } = await request(endpoint, payload);
+      if (matches(task)) return task;
+    } catch (error) {
+      const status = error instanceof Error && "status" in error ? Number(error.status) : 0;
+      if (status >= 400 && status < 500 && status !== 408) throw error;
+    }
+    try {
+      const { task } = await request(originalQuery);
+      if (matches(task)) return task;
+    } catch {
+    }
+    throw new Error("恢复占用尚未确认释放，请重新查询原任务。");
+  }
+
   // src/browser-modules/board-tests/run-model.ts
   var roundStates = { passed: "通过", failed: "失败", uncertain: "无结果", cancelled: "已停止" };
 
   // src/browser-modules/board-tests/round-evidence-view.ts
   var { h: h7, Fragment: Fragment6 } = window.preact;
-  function RoundEvidence({ view, states, copy, retry }) {
+  function RoundEvidence({ view, states: states2, copy, retry }) {
     const row = view?.row;
     const title = row ? "第 " + row.round + " 轮" + (view.team ? "执行详情" : "串口日志") : "本轮串口日志";
     return h7(
@@ -1487,7 +1668,7 @@
       h7(
         "div",
         { id: "board-tests-command-results", class: "log-note", "data-i18n-ignore": "" },
-        view?.evidence ? h7(TeamEvidence, { data: view.evidence, states }) : view?.retry ? h7("button", { type: "button", onClick: retry }, "重新读取本轮") : view?.commands?.join(" · ")
+        view?.evidence ? h7(TeamEvidence, { data: view.evidence, states: states2 }) : view?.retry ? h7("button", { type: "button", onClick: retry }, "重新读取本轮") : view?.commands?.join(" · ")
       ),
       h7("pre", {
         id: "board-tests-log",
@@ -1517,7 +1698,7 @@
       )
     )));
   }
-  function TeamEvidence({ data, states }) {
+  function TeamEvidence({ data, states: states2 }) {
     const commands = data.commands || [];
     const logSection = (key, label2, content, expanded = false, source2) => h7(
       "details",
@@ -1538,7 +1719,7 @@
     };
     const channelNames = { "serial-command": "UART 串口", "ssh-command": "SSH", "adb-command": "ADB" };
     const identityChannels = { uart: "UART 串口", adb: "ADB" };
-    const label = (step) => (step.scope === "reservation" ? "同次占用 · " : step.round ? "" : "作业共用 · ") + (phases[step.phase || ""] || "板端命令") + " · " + (channelNames[step.kind] || "通道未知") + " · " + (Number.isInteger(step.exit_code) ? "退出码 " + step.exit_code : states[step.state] || step.state);
+    const label = (step) => (step.scope === "reservation" ? "同次占用 · " : step.round ? "" : "作业共用 · ") + (phases[step.phase || ""] || "板端命令") + " · " + (channelNames[step.kind] || "通道未知") + " · " + (Number.isInteger(step.exit_code) ? "退出码 " + step.exit_code : states2[step.state] || step.state);
     const script = data.script || {};
     let source;
     if (data.script_url) {
@@ -1582,19 +1763,18 @@
   }
 
   // src/browser-modules/board-tests/round-inspector.ts
-  var { taskError: taskError2 } = taskServices;
   var { h: h8, render: mount3 } = window.preact;
-  function createRoundInspector({ byId, fetch, scope, artifactURL, visible, states, copyText, copied }) {
+  function createRoundInspector({ byId, fetch, scope, artifactURL, visible, states: states2, copyText, copied }) {
     const roundsHost = byId("board-tests-rounds"), inspectorHost = byId("board-tests-inspector");
     let task = null;
     let round;
     let archived;
     let inspection = null;
     let logRequest = null;
-    const active = () => task?.state === "running" || task?.state === "queued";
+    const active2 = () => task?.state === "running" || task?.state === "queued";
     function paintInspector() {
       const view = inspection;
-      mount3(h8(RoundEvidence, { view, states, copy: copyText && (() => {
+      mount3(h8(RoundEvidence, { view, states: states2, copy: copyText && (() => {
         if (view === inspection && view?.serial && copyText(view.serial.raw, true)) copied();
       }), retry: () => {
         if (view === inspection) void inspectRound(view?.row, true);
@@ -1654,7 +1834,7 @@
         paintInspector();
       } catch (error) {
         if (!currentInspection(view, request)) return;
-        view.note = taskError2(error).message;
+        view.note = taskError(error).message;
         view.retry = true;
         paintInspector();
       } finally {
@@ -1667,12 +1847,12 @@
       const result = task?.result || {};
       const verified = archived?.serial_artifact;
       const id = archived ? verified?.artifact_id : row?.serial_artifact_id || (row?.serial_size ? result.serial_artifact_id : "");
-      const signature = JSON.stringify([task?.id, row, id, active(), archived?.serial_error, result.serial_artifact_error]);
+      const signature = JSON.stringify([task?.id, row, id, active2(), archived?.serial_error, result.serial_artifact_error]);
       if (!retry && inspection?.signature === signature) return;
       const view = { row: row || void 0, signature, note: "" };
       if (task) paintRounds(task.id, recentRounds(result));
       if (!row || !task) {
-        view.note = active() ? "等待首轮结果" : "暂无可查看的轮次";
+        view.note = active2() ? "等待首轮结果" : "暂无可查看的轮次";
         resetInspector(view);
         return;
       }
@@ -1688,7 +1868,7 @@
         return inspectTeamRound(view, row, taskId, summary);
       }
       if (!id) {
-        const missing = archived?.serial_error || row.serial_artifact_error || result.serial_artifact_error || (active() && row.serial_size ? "本次任务结束后可查看串口归档。" : "这轮没有保存串口日志。");
+        const missing = archived?.serial_error || row.serial_artifact_error || result.serial_artifact_error || (active2() && row.serial_size ? "本次任务结束后可查看串口归档。" : "这轮没有保存串口日志。");
         view.note = [summary, missing].filter(Boolean).join(" · ");
         resetInspector(view);
         return;
@@ -1719,7 +1899,7 @@
         paintInspector();
       } catch (error) {
         if (!currentInspection(view, request)) return;
-        view.note = taskError2(error).message;
+        view.note = taskError(error).message;
         paintInspector();
       } finally {
         if (request === logRequest) logRequest = null;
@@ -1761,7 +1941,7 @@
         }
       } catch (error) {
         if (!currentInspection(view, request)) return;
-        view.note = taskError2(error).message;
+        view.note = taskError(error).message;
         paintInspector();
       } finally {
         if (request === logRequest) logRequest = null;
@@ -1808,13 +1988,12 @@
   }
 
   // src/browser-modules/board-tests/index.ts
-  var { isActive: isRunning, createClient, confirmAttempt } = taskServices;
   var boardTestsUI = (function(browser) {
     "use strict";
     const global = browser;
     const { h: h9, render: mount4, Fragment: Fragment7 } = global.preact;
     const names = { "reboot-aging": "软件重启老化（NOR → UFS → Debian）", "rtc-wake": "深度挂起与 RTC 唤醒" };
-    const states = { queued: "排队", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
+    const states2 = { queued: "排队", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
     function failure(cause) {
       if (!(cause instanceof Error)) return { message: String(cause), status: 0, result: false };
       const status = "status" in cause && typeof cause.status === "number" ? cause.status : 0;
@@ -1875,8 +2054,8 @@
         },
         changed: render
       });
-      const active = () => !!task && isRunning(task);
-      const blocksStart = (run) => isRunning(run) || !!run.flash?.recovery_required;
+      const active2 = () => !!task && active(task);
+      const blocksStart = (run) => active(run) || !!run.flash?.recovery_required;
       const monitor = createRunMonitor({
         read: (id, signal) => readRun(id, false, signal),
         update(run) {
@@ -1963,7 +2142,7 @@
           target: selected?.label || selected?.key || selected?.serial || "",
           retry: !!view?.retry,
           blocked: taskSubmissionBlocked(),
-          taskStates: states,
+          taskStates: states2,
           bind: setupTitanX,
           run(rounds) {
             if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
@@ -1997,12 +2176,12 @@
         fetch,
         scope,
         artifactURL,
-        states,
+        states: states2,
         copyText,
         visible: () => dialog.open && getView()?.key === selected?.key && getView()?.serial === selected?.serial,
         copied: () => message("已复制串口日志")
       });
-      const visual = createVisualPanel({ byId: $, dialog, getView, copyText, requestJSON: client.request, states, replayAgent });
+      const visual = createVisualPanel({ byId: $, dialog, getView, copyText, requestJSON: client.request, states: states2, replayAgent });
       function selectSource(next) {
         source = next;
         if (next !== "visual") visual.hide();
@@ -2105,7 +2284,7 @@
         render();
       }
       function taskSubmissionBlocked() {
-        return !selected || pending || active() || !!requestId || !!blockingRun || !!task?.flash?.recovery_required;
+        return !selected || pending || active2() || !!requestId || !!blockingRun || !!task?.flash?.recovery_required;
       }
       function blocked() {
         return taskSubmissionBlocked() || !usable(chosen()) || definition.editing;
@@ -2178,7 +2357,7 @@
             h9("button", {
               id: "board-tests-cancel",
               type: "button",
-              hidden: !active(),
+              hidden: !active2(),
               disabled: pending || !!task?.cancel_requested,
               onClick: cancelLocal
             }, "停止用例"),
@@ -2239,7 +2418,7 @@
       const runHistory = /* @__PURE__ */ new Map();
       function rememberRun(run) {
         const time = run.created ? new Date(run.created * 1e3).toLocaleString(document.documentElement.lang || void 0) + " · " : "";
-        const state = run.flash?.recovery_required ? "待核实" : states[run.state] || run.state;
+        const state = run.flash?.recovery_required ? "待核实" : states2[run.state] || run.state;
         runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ""] || "板卡用例") + " · " + state);
       }
       function rememberObservedRun(run) {
@@ -2269,12 +2448,12 @@
             "div",
             { class: "board-tests-summary" },
             h9("strong", null, result.case_name || names[result.case || ""] || "板卡用例"),
-            h9("span", { "data-state": task.state }, states[task.state] || task.state)
+            h9("span", { "data-state": task.state }, states2[task.state] || task.state)
           ),
           result.source === "titanx" && h9("p", null, "TitanX · " + result.platform_device + " · " + (result.platform_task_id ? "任务 " + result.platform_task_id : result.platform_plan)),
           result.retry_of && h9("p", null, "复测 TitanX 原计划 " + result.retry_of.plan_id + " · 第 " + result.retry_of.round + " 轮 · 失败记录 " + result.retry_of.record_id),
           h9("p", null, "通过 " + (result.completed_rounds || 0) + " 轮" + (total ? " / " + total : "") + (result.in_flight ? " · 正在观察第 " + result.in_flight + " 轮" : "") + (result.current_command ? " · 命令 " + result.current_command + " / " + result.total_commands : "")),
-          task.cancel_requested && active() && h9("p", null, result.current_command ? "等待当前命令的串口结果，随后停止。" : "等待本轮观察结束，随后停止。"),
+          task.cancel_requested && active2() && h9("p", null, result.current_command ? "等待当前命令的串口结果，随后停止。" : "等待本轮观察结束，随后停止。"),
           task.flash?.recovery_required && (task.kind === "team-plan" ? h9("p", null, "先在 TitanX 核对原计划及板端操作是否结束，再解除复测限制。") : result.service && h9("p", null, "板卡仍保留给本任务。确认板端服务 " + result.service + " 已结束后释放。")),
           issue ? h9("p", null, "第 " + issue.round + " 轮 · " + roundStates[issue.status] + " · " + issue.reason) : task.error && h9("p", null, task.error),
           result.report_artifact_id && h9("a", { href: artifactURL(result.report_artifact_id), class: "log-download" }, "下载全部轮次与原始回读"),
@@ -2315,7 +2494,7 @@
           if (byRequest && requestId === id) trackRequest(null);
           localStatus = "";
           render();
-          if (blocksStart(run)) timer = global.setTimeout(() => follow(run.id), isRunning(run) ? 1e3 : 4e3);
+          if (blocksStart(run)) timer = global.setTimeout(() => follow(run.id), active(run) ? 1e3 : 4e3);
         } catch (error) {
           if (!readingCurrent()) return;
           const problem = failure(error);
@@ -2458,7 +2637,7 @@
         }
       }
       async function cancelLocal() {
-        if (!task || !active() || pending) return;
+        if (!task || !active2() || pending) return;
         const gen = sequence, id = task.id;
         pending = true;
         render();

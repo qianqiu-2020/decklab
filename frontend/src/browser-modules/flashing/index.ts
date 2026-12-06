@@ -1,4 +1,5 @@
-import {taskServices} from '../tasks/browser';
+import {createClient, errorMessage as taskErrorMessage} from '../tasks/client';
+import {phaseLabel} from '../tasks/presentation';
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {imageWorkspaces} from '../image-workspaces';
 import {mountFlashTaskRecord} from './evidence/task-record';
@@ -33,7 +34,6 @@ import {mountReview} from './evidence/write-review';
 import type {FlashImageArtifact, FlashImageVerification} from './evidence/image-inputs';
 import {scope, query, taskQuery} from './target-scope';
 
-const {createClient, errorMessage: taskErrorMessage, phaseLabel} = taskServices;
 
 type OptionsOf<Factory> = Factory extends (options: infer Options) => unknown ? Options : never;
 type ImageStore = ReturnType<typeof imageStoreModule.create>;

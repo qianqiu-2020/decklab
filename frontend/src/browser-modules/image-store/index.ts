@@ -1,5 +1,6 @@
 // Repository browsing and durable cache downloads. No board write is submitted.
-import {taskServices} from '../tasks/browser';
+import {createClient} from '../tasks/client';
+import {phaseLabel} from '../tasks/presentation';
 import {browseCatalog, type CatalogUpdate} from './catalog';
 import {History, Progress, lookupDownload, submit, taskName, UnconfirmedDownload,
   type DownloadIntent, type ProgressRow as DownloadRow} from './downloads';
@@ -7,7 +8,6 @@ import {details, firmwareItem, isSource, osId, osNames, packageFile, supported, 
   type Choice, type DownloadResult, type FolderChoice, type ImageLibrary, type ImageTask, type LibraryField,
   type Picker, type SavedView, type ScrollPosition, type Source, type StoreImage} from './model';
 
-const {createClient, phaseLabel} = taskServices;
 
 interface Options {
   byId(id: string): HTMLElement;

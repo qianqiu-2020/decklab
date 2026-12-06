@@ -3,10 +3,10 @@ import {time, translate, known, errorText, sideError, addTo, type Field, type Se
   type Report, type WindowLog, type View as ReportView} from './report-model';
 import {draw as drawReport} from './report-view';
 import {load as stationReport} from './station-report';
-import {taskServices} from '../tasks/browser';
+import {createRequest} from '../tasks/client';
+import {confirm} from '../tasks/recovery';
 import {describeTask, type Task} from './task-report';
 
-const {createRequest, confirmRecovery: confirm} = taskServices;
 
 interface CaptureGap {at: number; from: number; to: number}
 interface DeviceContext {

@@ -15,6 +15,32 @@
     return { tier, text: [translate(label), rate].filter(Boolean).join(" "), title: title ? translate(title) : void 0 };
   }
 
+  // src/browser-modules/tasks/client.ts
+  function lookup(labels, name) {
+    return name && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : "";
+  }
+
+  // src/browser-modules/tasks/presentation.ts
+  function controlTransportLabel(control) {
+    if (control?.transport === "serial") return "USB 串口";
+    if (control?.transport === "home-assistant" || control?.provider === "home-assistant") return "Home Assistant（网络）";
+    return lookup({
+      "serial-relay": "串口（Modbus）",
+      bmc: "BMC（网络）",
+      redfish: "Redfish（网络）",
+      external: "外置板控驱动",
+      command: "控制机程序"
+    }, control?.provider);
+  }
+  function configuredControlRoute(providers) {
+    if (!Array.isArray(providers)) return "";
+    return providers.map((provider, index) => {
+      if (typeof provider !== "string") return "";
+      const label = provider === "esphome-board" ? "USB 串口" : controlTransportLabel({ provider });
+      return label ? (index ? "备用 " : "") + label : "";
+    }).filter(Boolean).join(" · ");
+  }
+
   // src/browser-modules/board-links/device-info.ts
   var legacyLabels = { serial: "串口", adb: "ADB", fastboot: "Fastboot", ssh: "SSH", control: "板卡控制" };
   var states = {
@@ -37,17 +63,17 @@
     serial: "终端",
     ssh: "终端"
   };
-  function lookup(table, key) {
+  function lookup2(table, key) {
     return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : void 0;
   }
-  function controlDetails(link, labelRoute) {
-    if (!link.routes || !labelRoute) return [];
+  function controlDetails(link) {
+    if (!link.routes) return [];
     const groups = /* @__PURE__ */ new Map();
     for (const capability of link.capabilities || []) {
       if (typeof capability !== "string" || !capability.startsWith("hardware-")) continue;
-      const route = labelRoute(link.routes[capability.slice("hardware-".length)]);
+      const route = configuredControlRoute(link.routes[capability.slice("hardware-".length)]);
       if (!route) continue;
-      const label = lookup(actions, capability) || capability;
+      const label = lookup2(actions, capability) || capability;
       const labels = groups.get(route) || [];
       labels.push(label);
       groups.set(route, labels);
@@ -58,22 +84,22 @@
       labels.join(" / ") + " · " + route
     ));
   }
-  function boardLinks(links, labelRoute) {
+  function boardLinks(links) {
     if (!links) return null;
     const { h, Fragment } = window.preact;
     const rows = [];
     for (const [kind, link] of Object.entries(links)) {
       if (!link || typeof link.state !== "string" || link.state === "unknown") continue;
       const label = typeof link.label === "string" ? link.label.trim() : "";
-      const legacyLabel = lookup(legacyLabels, kind);
+      const legacyLabel = lookup2(legacyLabels, kind);
       const name = label || legacyLabel || kind;
-      const details = Array.isArray(link.capabilities) ? link.capabilities.filter((value) => typeof value === "string").map((value) => lookup(actions, value) || value) : [];
-      const routes = kind === "control" ? controlDetails(link, labelRoute) : [];
+      const details = Array.isArray(link.capabilities) ? link.capabilities.filter((value) => typeof value === "string").map((value) => lookup2(actions, value) || value) : [];
+      const routes = kind === "control" ? controlDetails(link) : [];
       rows.push(h(
         Fragment,
         { key: kind },
         h("dt", { "data-i18n-ignore": name !== legacyLabel ? "" : void 0 }, name),
-        h("dd", { title: link.location }, routes.length ? [lookup(states, link.state) || states.unknown, routes] : [lookup(states, link.state) || states.unknown, ...details].join(" · "))
+        h("dd", { title: link.location }, routes.length ? [lookup2(states, link.state) || states.unknown, routes] : [lookup2(states, link.state) || states.unknown, ...details].join(" · "))
       ));
     }
     return rows.length ? h(
@@ -161,9 +187,9 @@
       check?.error ? h("p", { role: "status" }, check.error) : null
     );
   }
-  function renderDeviceInfo(host, info = {}, links, wiring, labelRoute) {
+  function renderDeviceInfo(host, info = {}, links, wiring) {
     const { h, render } = window.preact;
-    const linkDetails = boardLinks(links, labelRoute);
+    const linkDetails = boardLinks(links);
     const visible = !!(linkDetails || wiring || info.serial || info.hostname || info.ips?.length || info.raw);
     const identityConfirmed = info.identity_status === "confirmed";
     const rows = [
@@ -840,6 +866,5 @@
   }
 
   // src/browser-modules/board-links/browser-compat.ts
-  var renderDeviceInfo2 = (host, info, links, wiring) => renderDeviceInfo(host, info, links, wiring, window.DeckLabTasks?.configuredControlRoute);
-  Object.assign(window, { DeckLabBoardLinks: { renderDeviceInfo: renderDeviceInfo2, describeUsbPath, usbRate, bindUsbTopology } });
+  Object.assign(window, { DeckLabBoardLinks: { renderDeviceInfo, describeUsbPath, usbRate, bindUsbTopology } });
 })();

@@ -180,14 +180,178 @@
     );
   }
 
-  // src/browser-modules/tasks/browser.ts
-  var taskServices = window.DeckLabTasks;
+  // src/browser-modules/tasks/client.ts
+  function taskError(error) {
+    if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+      return error;
+    }
+    return new Error(String(error));
+  }
+  function lookup(labels, name) {
+    return name && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : "";
+  }
+  function opensTerminal(kind) {
+    return kind === "adb-connect" || kind === "ssh-connect";
+  }
+  var states = {
+    queued: "等待执行",
+    running: "执行中",
+    completed: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+    interrupted: "已中断"
+  };
+  function stateLabel(state) {
+    return lookup(states, state);
+  }
+  function active(task) {
+    return task.state === "queued" || task.state === "running";
+  }
+  function errorMessage(message) {
+    if (message === "artifact quota exceeded") {
+      return "控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。";
+    }
+    return message;
+  }
+  function createRequest(fetch) {
+    return async function request(url, payload, options) {
+      const response = await fetch(url, { ...options, ...payload ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      } : { cache: "no-store" } });
+      const data = await response.json();
+      if (data.error || data.ok === false || response.ok === false) {
+        const error = new Error(errorMessage(data.error) || "任务请求失败");
+        error.status = response.status;
+        error.result = data;
+        throw error;
+      }
+      return data;
+    };
+  }
+  function createClient(fetch) {
+    const request = createRequest(fetch);
+    function watchResult(task, ctx, onUpdate, stillWatching, missingResult) {
+      return new Promise(function(resolve, reject) {
+        const id = task?.id || "";
+        function dismissed() {
+          if (!stillWatching || stillWatching()) return false;
+          resolve(null);
+          return true;
+        }
+        function inspect(current) {
+          if (!id || !current || current.id !== id || !current.state || !stateLabel(current.state)) {
+            const error = new Error("任务响应与请求不匹配");
+            error.permanent = true;
+            throw error;
+          }
+          if (onUpdate) {
+            try {
+              onUpdate(current);
+            } catch (error) {
+              const failure2 = taskError(error);
+              failure2.permanent = true;
+              throw failure2;
+            }
+          }
+          if (active(current)) return false;
+          if (current.state === "completed") resolve(current.result || missingResult || null);
+          else {
+            var failure = new Error(errorMessage(current.error) || stateLabel(current.state) || "任务失败");
+            failure.result = current.result;
+            failure.taskId = id;
+            failure.task = current;
+            failure.permanent = true;
+            reject(failure);
+          }
+          return true;
+        }
+        function monitor() {
+          if (dismissed()) return;
+          request("/api/task?id=" + encodeURIComponent(id) + "&key=" + encodeURIComponent(ctx.key) + (ctx.serial ? "&serial=" + encodeURIComponent(ctx.serial) : "") + (ctx.targetId ? "&target_id=" + encodeURIComponent(ctx.targetId) : "")).then(function(data) {
+            if (!dismissed() && !inspect(data.task)) setTimeout(monitor, 1e3);
+          }).catch(function(error) {
+            if (dismissed()) return;
+            const failure = taskError(error);
+            if (failure.permanent || [401, 403, 404].includes(failure.status || 0)) {
+              reject(failure);
+              return;
+            }
+            setTimeout(monitor, 2e3);
+          });
+        }
+        try {
+          if (!dismissed() && !inspect(task)) monitor();
+        } catch (error) {
+          reject(error);
+        }
+      });
+    }
+    function watch(task, ctx, onUpdate, stillWatching) {
+      return watchResult(task, ctx, onUpdate, stillWatching, { ok: true });
+    }
+    function start(payload, onUpdate, ctx, recovery) {
+      const { kind, request_id: requestId, connection_id: connectionId } = payload;
+      var watchContext = ctx || { key: String(payload.key), serial: payload.serial };
+      function matchesOriginal(task) {
+        return !!task?.id && task.request_id === requestId && task.kind === kind && (!recovery || recovery.matches(task));
+      }
+      return request("/api/task-start", payload).then((data) => {
+        if (recovery?.requireMatchingSubmission && !matchesOriginal(data.task)) throw new Error("任务回执与原请求不匹配。");
+        return data;
+      }).catch(async function(error) {
+        const failure = taskError(error);
+        if (requestId && (opensTerminal(kind) || recovery) && (!failure.result || failure.status === 408 || (failure.status || 0) >= 500)) {
+          const query = new URLSearchParams(recovery?.query);
+          query.set("request_id", requestId);
+          if (!recovery && connectionId) query.set("connection_id", connectionId);
+          try {
+            const original = await request("/api/task?" + query);
+            if (matchesOriginal(original.task)) return original;
+          } catch {
+          }
+          failure.submissionUnknown = true;
+        }
+        if (!failure.result) failure.submissionUnknown = true;
+        throw failure;
+      }).then(function(data) {
+        return watchResult(data.task, watchContext, onUpdate, void 0, { ok: true });
+      });
+    }
+    function readSerialPage(board, connectionId, offset) {
+      const query = new URLSearchParams({
+        sid: "serial",
+        window: "page",
+        off: String(offset),
+        wait: "0",
+        max_bytes: "65536",
+        connection_id: connectionId,
+        key: board.key,
+        serial: board.serial
+      });
+      return request(
+        "/api/session?" + query
+      );
+    }
+    return { request, watch, watchResult, start, readSerialPage };
+  }
+
+  // src/browser-modules/tasks/presentation.ts
+  var transferNames = { "file-upload": "上传文件", "file-download": "下载文件", "file-copy": "板间复制" };
+  function fileTransferName(task) {
+    return lookup(transferNames, task.kind);
+  }
+  function fileTransferRoute(record) {
+    const labels = { serial: "串口", adb: "USB ADB", ssh: "SSH" };
+    return [record.channel || record.source_channel, record.destination_channel].map((channel) => lookup(labels, channel)).filter(Boolean).map((label) => window.DeckLabI18n?.translate(label) || label).join(" → ");
+  }
 
   // src/browser-modules/file-transfer/model.ts
   function number(value) {
     return typeof value === "number" && Number.isFinite(value) && value >= 0;
   }
-  function errorMessage(error) {
+  function errorMessage2(error) {
     return error instanceof Error ? error.message : String(error);
   }
   function hasTask(error) {
@@ -205,7 +369,6 @@
   }
 
   // src/browser-modules/file-transfer/review.ts
-  var { isActive: active, createClient, stateLabel, fileTransferName, fileTransferRoute } = taskServices;
   function createReview(taskClient, reviewDialog, sizeText) {
     const { h, render: renderComponent, Fragment } = window.preact;
     const pageSize = 8;
@@ -486,7 +649,7 @@
       }
       if (active(task)) taskClient.watchResult(task, ctx, update, current).catch((error) => {
         if (current() && !hasTask(error)) {
-          notice = errorMessage(error);
+          notice = errorMessage2(error);
           literalNotice = false;
           paint();
         }
@@ -516,7 +679,7 @@
       } catch (error) {
         if (!current()) return;
         hasNext = false;
-        notice = "读取任务失败：" + errorMessage(error);
+        notice = "读取任务失败：" + errorMessage2(error);
       } finally {
         if (current()) {
           loading = false;
@@ -554,14 +717,13 @@
   }
 
   // src/browser-modules/file-transfer/index.ts
-  var { createClient: createClient2, fileTransferRoute: fileTransferRoute2 } = taskServices;
   function createFileTransfer(browser, options) {
     const { h, render: renderComponent } = browser.preact;
     const { dialog, formatBytes, reviewDialog } = options;
     let board = null, devices = [], busy = false, cancelled = false;
     let meter = null, drag = null;
     let activeTask = null, taskStarting = false;
-    const taskClient = createClient2(options.fetch);
+    const taskClient = createClient(options.fetch);
     function newDraft(destinationKey = "") {
       return { mode: "upload", channel: "serial", destinationKey, destinationChannel: "serial", source: "", target: "", overwrite: false };
     }
@@ -573,7 +735,7 @@
       paintTransfer();
     }
     function routeSuffix(record) {
-      var route = fileTransferRoute2(record);
+      var route = fileTransferRoute(record);
       return route ? " · " + route : "";
     }
     async function checkChannels(mode, channels) {
@@ -711,7 +873,7 @@
       taskClient.request("/api/task-cancel", { id: entry.id, key: entry.key, actor: "web" }).then(function() {
         if (activeTask === entry) status("已请求取消；请在后台任务中确认最终结果。");
       }).catch(function(error) {
-        if (activeTask === entry) status("取消请求失败：" + errorMessage(error) + "；可在后台任务中重试。");
+        if (activeTask === entry) status("取消请求失败：" + errorMessage2(error) + "；可在后台任务中重试。");
       }).finally(function() {
         entry.cancelPending = false;
       });
@@ -751,7 +913,7 @@
       } catch (error) {
         const code = statusCode(error);
         if (!activeTask && (!code || code >= 500))
-          throw new Error(errorMessage(error) + "。提交结果未确认，请在任务列表中核实后再重试。请求编号 " + requestId);
+          throw new Error(errorMessage2(error) + "。提交结果未确认，请在任务列表中核实后再重试。请求编号 " + requestId);
         throw error;
       } finally {
         taskStarting = false;
@@ -888,7 +1050,7 @@
         else if (selectedMode === "download") await download(selected, source, channel);
         else if (selectedMode === "copy" && destination) await copy(selected, source, destination, target, overwrite, channel, destinationChannel);
       } catch (error) {
-        status("传输未完成：" + errorMessage(error));
+        status("传输未完成：" + errorMessage2(error));
       } finally {
         busy = false;
         cancelled = false;

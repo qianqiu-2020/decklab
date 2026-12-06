@@ -1,9 +1,7 @@
-import {active, createClient, createRequest, errorMessage, lookup, opensTerminal, stateLabel, taskError} from './client';
-import {createCommandReceipt} from './command-receipt';
-import {confirm as confirmRecovery, confirmAttempt} from './recovery';
+import {active, createClient, lookup, opensTerminal, stateLabel, taskError} from './client';
+import {adbRecoverable} from './recovery';
 import type {ConnectionOptions, Task, TaskContext, TaskStart} from './model';
-import {phaseLabel, fileTransferName, fileTransferRoute, controlTransportLabel, configuredControlRoute,
-  taskControlTransport, taskStageTransport, taskTransportRoute, desktopActionLabel} from './presentation';
+import {phaseLabel, fileTransferName, fileTransferRoute, taskTransportRoute, desktopActionLabel} from './presentation';
 
 interface TaskUIOptions {
   byId: (id: string) => HTMLElement;
@@ -21,14 +19,7 @@ interface TaskUIOptions {
   openDetails?: (context: TaskContext, id: string) => void;
 }
 
-function adbRecoverable(task: Task | null | undefined, ctx: TaskContext | null | undefined) {
-  return !!(task?.kind === 'adb-connect' && task.state === 'failed' && !!ctx?.serial
-    && task.targets?.some(function (target) { return target.serial === ctx.serial && target.connection_id === ctx.connectionId; })
-    && task.progress?.stages?.some(function (step) {
-      return step.phase === 'adb-usb-transport-closed' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(step.endpoint || '');
-    }));
-}
-function create(options: TaskUIOptions) {
+export function createTaskDrawer(options: TaskUIOptions) {
   const {h, render: paint, Fragment} = window.preact;
   var $ = options.byId, client = createClient(options.fetch), request = client.request;
   const host = $('record-panel-tasks');
@@ -230,11 +221,3 @@ function create(options: TaskUIOptions) {
   setInterval(function () { if (options.visible()) refresh(); }, 5000);
   return { run: run, refresh: refresh };
 }
-export const taskModule = {
-  create, createClient, createRequest, createCommandReceipt, adbRecoverable,
-  errorMessage, taskError, stateLabel, isActive: active,
-  phaseLabel, fileTransferName, fileTransferRoute, configuredControlRoute, controlTransportLabel,
-  taskControlTransport, taskStageTransport, taskTransportRoute, desktopActionLabel,
-  confirmRecovery, confirmAttempt,
-};
-Object.assign(window, {DeckLabTasks: taskModule});

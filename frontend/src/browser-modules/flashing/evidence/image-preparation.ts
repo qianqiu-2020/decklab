@@ -1,7 +1,7 @@
 import type {FlashCataloguePreparation} from './catalogue';
 import type {FlashFirmwareJob} from './firmware-inputs';
 import type {FlashImageArtifact} from './image-inputs';
-import {taskServices} from '../../tasks/browser';
+import {confirmAttempt} from '../../tasks/recovery';
 import type {Attempt} from '../../tasks/recovery';
 
 /* Present the preparation task shared by every board using this image. */
@@ -123,7 +123,7 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
       const errorVisible = options.recoveryErrorVisible(artifactId);
       try {
         const reviewed = {...original, id, kind:original.kind};
-        const task = await taskServices.confirmAttempt(options.request, reviewed, {},
+        const task = await confirmAttempt(options.request, reviewed, {},
           '/api/task?id=' + encodeURIComponent(id), reason);
         const latest = jobs.get(artifactId);
         if (latest?.id === id && latest.flash?.attempt_id === attempt) jobs.set(artifactId, task);

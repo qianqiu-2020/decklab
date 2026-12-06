@@ -1,9 +1,9 @@
-import {taskServices} from '../tasks/browser';
+import {active, createClient, stateLabel} from '../tasks/client';
+import {fileTransferName, fileTransferRoute} from '../tasks/presentation';
 import type {TaskContext} from '../tasks/model';
 import {duration, errorMessage, hasTask, labelFor, number, type Endpoint,
   type TransferContext, type TransferReceipt, type TransferResult, type TransferTask} from './model';
 
-const {isActive: active, createClient, stateLabel, fileTransferName, fileTransferRoute} = taskServices;
 
 export function createReview(taskClient: ReturnType<typeof createClient>, reviewDialog: HTMLDialogElement,
     sizeText: (bytes: number) => string) {

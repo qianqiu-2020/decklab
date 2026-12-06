@@ -29,7 +29,7 @@ const moduleEntries = new Map([
   ['settings.js', 'settings/browser-compat.ts'],
   ['share.js', 'sharing/browser-compat.ts'],
   ['shell-highlight.js', 'terminal-text/shell-highlight-compat.ts'],
-  ['tasks.js', 'tasks/index.ts'],
+  ['tasks.js', 'tasks/browser-compat.ts'],
   ['terminal-navigation.js', 'legacy-asset.ts'],
   ['terminal-policy.js', 'terminal-view/terminal-policy-compat.ts'],
   ['terminal-sessions.js', 'legacy-asset.ts'],

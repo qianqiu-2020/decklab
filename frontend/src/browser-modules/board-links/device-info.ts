@@ -1,8 +1,8 @@
 import type {ComponentChildren as Child} from 'preact';
 import type {BoardLink, DeviceInfo, UsbWiring, Wire, WireKind} from './model';
 import {describeUsbPath, usbRate, type Translate} from './usb-labels';
+import {configuredControlRoute} from '../tasks/presentation';
 
-type ControlRouteLabel = (providers?: string[]) => string;
 const legacyLabels: Record<string, string> = {serial: '串口', adb: 'ADB', fastboot: 'Fastboot', ssh: 'SSH', control: '板卡控制'};
 const states: Record<string, string> = {connected: '已连接', observed: '已探测', configured: '已配置',
   last_seen: '曾检测到', offline: '离线', ambiguous: '绑定冲突', unknown: '待检测'};
@@ -13,12 +13,12 @@ function lookup(table: Record<string, string>, key: string) {
   return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
 }
 
-function controlDetails(link: BoardLink, labelRoute?: ControlRouteLabel) {
-  if (!link.routes || !labelRoute) return [];
+function controlDetails(link: BoardLink) {
+  if (!link.routes) return [];
   const groups = new Map<string, string[]>();
   for (const capability of link.capabilities || []) {
     if (typeof capability !== 'string' || !capability.startsWith('hardware-')) continue;
-    const route = labelRoute(link.routes[capability.slice('hardware-'.length)]);
+    const route = configuredControlRoute(link.routes[capability.slice('hardware-'.length)]);
     if (!route) continue;
     const label = lookup(actions, capability) || capability;
     const labels = groups.get(route) || [];
@@ -29,7 +29,7 @@ function controlDetails(link: BoardLink, labelRoute?: ControlRouteLabel) {
     labels.join(' / ') + ' · ' + route));
 }
 
-function boardLinks(links: Record<string, BoardLink> | undefined, labelRoute?: ControlRouteLabel) {
+function boardLinks(links: Record<string, BoardLink> | undefined) {
   if (!links) return null;
   const {h, Fragment} = window.preact;
   const rows = [];
@@ -41,7 +41,7 @@ function boardLinks(links: Record<string, BoardLink> | undefined, labelRoute?: C
     const details = Array.isArray(link.capabilities)
       ? link.capabilities.filter(value => typeof value === 'string').map(value => lookup(actions, value) || value)
       : [];
-    const routes = kind === 'control' ? controlDetails(link, labelRoute) : [];
+    const routes = kind === 'control' ? controlDetails(link) : [];
     rows.push(h(Fragment, {key:kind}, h('dt', {'data-i18n-ignore':name !== legacyLabel ? '' : undefined}, name),
       h('dd', {title:link.location}, routes.length ? [lookup(states, link.state) || states.unknown, routes]
         : [lookup(states, link.state) || states.unknown, ...details].join(' · '))));
@@ -114,9 +114,9 @@ function WiringDetails({rows, expanded, setExpanded, check, verify, translate}: 
 }
 
 export function renderDeviceInfo(host: HTMLElement, info: DeviceInfo = {}, links?: Record<string, BoardLink>,
-                                 wiring?: Wiring, labelRoute?: ControlRouteLabel) {
+                                 wiring?: Wiring) {
   const {h, render} = window.preact;
-  const linkDetails = boardLinks(links, labelRoute);
+  const linkDetails = boardLinks(links);
   const visible = !!(linkDetails || wiring || info.serial || info.hostname || info.ips?.length || info.raw);
   const identityConfirmed = info.identity_status === 'confirmed';
   const rows: Array<[string, string | undefined, boolean?]> = [

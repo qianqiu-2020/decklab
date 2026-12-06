@@ -1833,7 +1833,7 @@
     let form, settings, history, log;
     const composer = createRef5();
     const replay = $7("device-agent-replay");
-    const states4 = { running: "运行中", failed: "失败", interrupted: "结果待核对" };
+    const states5 = { running: "运行中", failed: "失败", interrupted: "结果待核对" };
     const sources = { web: "设备助手对话", diagnostics: "外部诊断", visual: "图形用例执行" };
     const executors = { web: "设备助手", diagnostics: "外部诊断", visual: "图形用例执行器" };
     const storageKey2 = "decklab-device-agent-chat";
@@ -1920,7 +1920,7 @@
         this.status = status2;
       }
     }
-    function errorMessage8(error) {
+    function errorMessage9(error) {
       return error instanceof Error ? error.message : String(error);
     }
     async function api(path, data, signal) {
@@ -2140,7 +2140,7 @@
           h35("header", null, h35("strong", null, executor), h35("time", null, timestamp(turn.completed || turn.started))),
           h35(TurnTrace, { turn }),
           turn.answer ? h35(TurnAnswer, { text: turn.answer }) : null,
-          turn.state === "running" ? h35("p", { className: "log-note" }, turn.answer ? "正在生成…" : "正在处理…") : states4[turn.state] && !turn.answer && h35("p", { className: "device-agent-warning" }, states4[turn.state]),
+          turn.state === "running" ? h35("p", { className: "log-note" }, turn.answer ? "正在生成…" : "正在处理…") : states5[turn.state] && !turn.answer && h35("p", { className: "device-agent-warning" }, states5[turn.state]),
           turn.verdict && h35("p", null, { PASS: "用例通过", FAIL: "用例失败", INCONCLUSIVE: "结果未确认" }[turn.verdict]),
           turn.desktop_cleanup_confirmed === false && h35("p", { className: "device-agent-warning" }, "请在设备页核对桌面会话是否已关闭。")
         )
@@ -2253,7 +2253,7 @@
         }
         if (visual && (!(problem instanceof AgentRequestError) || problem.status < 500)) visual.waiting = false;
         if (!pending.has(id)) {
-          showChatNotice(errorMessage8(problem), true);
+          showChatNotice(errorMessage9(problem), true);
           if (problem instanceof AgentRequestError && problem.status === 404) remember("");
         }
       } finally {
@@ -2284,7 +2284,7 @@
       } catch (error) {
         if (!current()) return;
         if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403)) showRestricted();
-        else earlierError = errorMessage8(error);
+        else earlierError = errorMessage9(error);
       } finally {
         if (current()) {
           earlierRead = null;
@@ -2340,7 +2340,7 @@
           } catch (error) {
             if (request.signal.aborted) return;
             if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403)) showRestricted();
-            else this.setState({ error: errorMessage8(error) });
+            else this.setState({ error: errorMessage9(error) });
           } finally {
             if (!request.signal.aborted) {
               this.request = null;
@@ -2392,7 +2392,7 @@
               sources[chat.source],
               " · ",
               chat.target ? h35("span", { "data-i18n-ignore": "" }, chat.target) : "设备概览",
-              states4[chat.state] ? " · " + states4[chat.state] : ""
+              states5[chat.state] ? " · " + states5[chat.state] : ""
             )
           ))),
           h35(
@@ -2552,7 +2552,7 @@
         if (viewing()) {
           await loadChat(id);
           if (!current()) return;
-          appendChatWarning(errorMessage8(error));
+          appendChatWarning(errorMessage9(error));
           if (!conversation) {
             active2 = "";
             remember("");
@@ -2609,8 +2609,162 @@
     return deviceAgent;
   }
 
-  // src/browser-modules/tasks/browser.ts
-  var taskServices = window.DeckLabTasks;
+  // src/browser-modules/tasks/client.ts
+  function taskError(error) {
+    if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+      return error;
+    }
+    return new Error(String(error));
+  }
+  function lookup(labels4, name) {
+    return name && Object.prototype.hasOwnProperty.call(labels4, name) ? labels4[name] : "";
+  }
+  function opensTerminal(kind) {
+    return kind === "adb-connect" || kind === "ssh-connect";
+  }
+  var states = {
+    queued: "等待执行",
+    running: "执行中",
+    completed: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+    interrupted: "已中断"
+  };
+  function stateLabel(state) {
+    return lookup(states, state);
+  }
+  function active(task) {
+    return task.state === "queued" || task.state === "running";
+  }
+  function errorMessage(message4) {
+    if (message4 === "artifact quota exceeded") {
+      return "控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。";
+    }
+    return message4;
+  }
+  function createRequest(fetch6) {
+    return async function request(url, payload, options) {
+      const response = await fetch6(url, { ...options, ...payload ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      } : { cache: "no-store" } });
+      const data = await response.json();
+      if (data.error || data.ok === false || response.ok === false) {
+        const error = new Error(errorMessage(data.error) || "任务请求失败");
+        error.status = response.status;
+        error.result = data;
+        throw error;
+      }
+      return data;
+    };
+  }
+  function createClient(fetch6) {
+    const request = createRequest(fetch6);
+    function watchResult(task, ctx, onUpdate, stillWatching, missingResult) {
+      return new Promise(function(resolve, reject) {
+        const id = task?.id || "";
+        function dismissed() {
+          if (!stillWatching || stillWatching()) return false;
+          resolve(null);
+          return true;
+        }
+        function inspect(current) {
+          if (!id || !current || current.id !== id || !current.state || !stateLabel(current.state)) {
+            const error = new Error("任务响应与请求不匹配");
+            error.permanent = true;
+            throw error;
+          }
+          if (onUpdate) {
+            try {
+              onUpdate(current);
+            } catch (error) {
+              const failure4 = taskError(error);
+              failure4.permanent = true;
+              throw failure4;
+            }
+          }
+          if (active(current)) return false;
+          if (current.state === "completed") resolve(current.result || missingResult || null);
+          else {
+            var failure3 = new Error(errorMessage(current.error) || stateLabel(current.state) || "任务失败");
+            failure3.result = current.result;
+            failure3.taskId = id;
+            failure3.task = current;
+            failure3.permanent = true;
+            reject(failure3);
+          }
+          return true;
+        }
+        function monitor() {
+          if (dismissed()) return;
+          request("/api/task?id=" + encodeURIComponent(id) + "&key=" + encodeURIComponent(ctx.key) + (ctx.serial ? "&serial=" + encodeURIComponent(ctx.serial) : "") + (ctx.targetId ? "&target_id=" + encodeURIComponent(ctx.targetId) : "")).then(function(data) {
+            if (!dismissed() && !inspect(data.task)) setTimeout(monitor, 1e3);
+          }).catch(function(error) {
+            if (dismissed()) return;
+            const failure3 = taskError(error);
+            if (failure3.permanent || [401, 403, 404].includes(failure3.status || 0)) {
+              reject(failure3);
+              return;
+            }
+            setTimeout(monitor, 2e3);
+          });
+        }
+        try {
+          if (!dismissed() && !inspect(task)) monitor();
+        } catch (error) {
+          reject(error);
+        }
+      });
+    }
+    function watch(task, ctx, onUpdate, stillWatching) {
+      return watchResult(task, ctx, onUpdate, stillWatching, { ok: true });
+    }
+    function start(payload, onUpdate, ctx, recovery) {
+      const { kind, request_id: requestId, connection_id: connectionId } = payload;
+      var watchContext = ctx || { key: String(payload.key), serial: payload.serial };
+      function matchesOriginal(task) {
+        return !!task?.id && task.request_id === requestId && task.kind === kind && (!recovery || recovery.matches(task));
+      }
+      return request("/api/task-start", payload).then((data) => {
+        if (recovery?.requireMatchingSubmission && !matchesOriginal(data.task)) throw new Error("任务回执与原请求不匹配。");
+        return data;
+      }).catch(async function(error) {
+        const failure3 = taskError(error);
+        if (requestId && (opensTerminal(kind) || recovery) && (!failure3.result || failure3.status === 408 || (failure3.status || 0) >= 500)) {
+          const query = new URLSearchParams(recovery?.query);
+          query.set("request_id", requestId);
+          if (!recovery && connectionId) query.set("connection_id", connectionId);
+          try {
+            const original = await request("/api/task?" + query);
+            if (matchesOriginal(original.task)) return original;
+          } catch {
+          }
+          failure3.submissionUnknown = true;
+        }
+        if (!failure3.result) failure3.submissionUnknown = true;
+        throw failure3;
+      }).then(function(data) {
+        return watchResult(data.task, watchContext, onUpdate, void 0, { ok: true });
+      });
+    }
+    function readSerialPage(board, connectionId, offset) {
+      const query = new URLSearchParams({
+        sid: "serial",
+        window: "page",
+        off: String(offset),
+        wait: "0",
+        max_bytes: "65536",
+        connection_id: connectionId,
+        key: board.key,
+        serial: board.serial
+      });
+      return request(
+        "/api/session?" + query
+      );
+    }
+    return { request, watch, watchResult, start, readSerialPage };
+  }
 
   // src/browser-modules/desktop/component.ts
   function createComponent(options) {
@@ -4618,7 +4772,6 @@
   }
 
   // src/browser-modules/desktop/index.ts
-  var { createRequest } = taskServices;
   var global = window;
   function failure2(error) {
     return error instanceof Error ? error : new Error(String(error));
@@ -5522,6 +5675,172 @@
   }
   var desktop = { create: create2, createSurface };
 
+  // src/browser-modules/tasks/presentation.ts
+  var stages = {
+    "checking-probe-settings": "检查探测设置",
+    "acquiring-console": "获取串口输入权限",
+    "sending-slot-reset": "通过串口控制器发送复位",
+    "waiting-slot-boot": "复位已确认，等待原串口启动",
+    "checking-shell": "确认 shell 提示符或自动登录",
+    "sending-probe": "发送探测命令",
+    "waiting-probe-response": "等待探测命令完整响应",
+    "reading-probe-result": "解析探测结果",
+    "applying-probe-result": "核对身份并保存结果",
+    "probe-finished": "探测结束",
+    "checking-session-target": "核对当前板卡和会话目标",
+    "selecting-ssh-address": "选择板卡的 SSH 地址",
+    "reading-ssh-address-from-console": "通过串口读取 IP 地址",
+    "found-ssh-address": "选定 SSH 地址",
+    "reusing-ssh-session": "复用已有 SSH 会话",
+    "reading-ssh-settings": "读取 SSH 连接设置",
+    "ssh-credentials-needed": "等待用户提供 SSH 凭据",
+    "authenticating-ssh-explicit": "使用本次填写的账号验证 SSH",
+    "authenticating-ssh-saved": "使用已保存的账号验证 SSH",
+    "authenticating-ssh-default": "使用默认连接设置验证 SSH",
+    "opening-ssh-terminal": "打开 SSH 终端",
+    "listing-adb-usb": "枚举 ADB 连接（显示登记端口）",
+    "matching-adb-board": "从 ADB 回读板卡序列号和启动编号",
+    "verified-adb-port": "确认 ADB 端口",
+    "verified-moved-adb-port": "核实板卡已换到新 USB 端口",
+    "opening-adb-terminal": "打开 ADB 终端",
+    "checking-adbd-over-serial": "通过串口检查板端 ADB 服务",
+    "adb-serial-evidence-unavailable": "未取得板端 ADB 诊断证据",
+    "adbd-running": "板端 adbd 正在运行",
+    "adbd-not-running": "板端 adbd 服务未运行",
+    "adb-gadget-configured": "板端 USB 设备控制器已完成配置",
+    "adb-gadget-detached": "板端 USB 设备控制器未连接",
+    "adb-usb-transport-closed": "本次启动最近的 ADB USB 日志显示连接关闭",
+    "restarting-adbd-over-serial": "通过串口请求重启板端 adbd",
+    "adbd-restart-acknowledged": "板端已接受重启 adbd 请求",
+    "adbd-restart-unconfirmed": "串口未确认重启结果，正在回查 USB",
+    "waiting-adb-recovery": "等待原板卡的 ADB 连接",
+    "session-ready": "终端会话已建立",
+    "resolving-image-host": "解析镜像服务器",
+    "connecting-image-server": "连接镜像服务器",
+    "checking-image-tls": "验证服务器证书",
+    "connecting-organization-tls": "连接组织镜像服务器",
+    "waiting-image-response": "等待镜像服务器响应",
+    "following-image-redirect": "跟随镜像重定向",
+    "reserving-image-cache": "预留镜像缓存",
+    "image-download": "接收镜像文件",
+    "sealing-image-cache": "计算 SHA-256 并保存镜像",
+    "image-ready": "镜像已缓存",
+    "checking-image-sha256": "校验镜像",
+    "expanding-image": "解压镜像",
+    "checking-payloads": "校验包内文件",
+    "reading-payload-metadata": "读取基本信息",
+    "sealing-preview": "DeckLab 保存预览",
+    "reclaiming-image-cache": "回收镜像准备缓存",
+    "image-preparation-ready": "镜像准备完成",
+    "checking-board-control-target": "核对板卡和控制权限",
+    "preparing-board-controller": "准备控制器",
+    "sending-board-control": "交付控制请求",
+    "board-controller-acknowledged": "收到控制器回执",
+    "board-control-finished": "控制请求结束",
+    "recording-existing-usb-targets": "记录操作前的 USB 设备",
+    "checking-usb-identity": "等待新 USB 连接并核对串口关联",
+    "reading-board-serial": "读取板载序列号",
+    "slot-usb-observation-stopped": "已结束 USB 匹配",
+    "board-usb-identity-verified": "已核对板卡的 USB 和串口",
+    "board-test-round": "正在执行用例轮次",
+    "board-test-completed": "用例轮次已结束"
+  };
+  function phaseLabel(phase) {
+    return lookup(stages, phase);
+  }
+  var transferNames = { "file-upload": "上传文件", "file-download": "下载文件", "file-copy": "板间复制" };
+  function fileTransferName(task) {
+    return lookup(transferNames, task.kind);
+  }
+  function fileTransferRoute(record) {
+    const labels4 = { serial: "串口", adb: "USB ADB", ssh: "SSH" };
+    return [record.channel || record.source_channel, record.destination_channel].map((channel) => lookup(labels4, channel)).filter(Boolean).map((label2) => window.DeckLabI18n?.translate(label2) || label2).join(" → ");
+  }
+  function controlTransportLabel(control) {
+    if (control?.transport === "serial") return "USB 串口";
+    if (control?.transport === "home-assistant" || control?.provider === "home-assistant") return "Home Assistant（网络）";
+    return lookup({
+      "serial-relay": "串口（Modbus）",
+      bmc: "BMC（网络）",
+      redfish: "Redfish（网络）",
+      external: "外置板控驱动",
+      command: "控制机程序"
+    }, control?.provider);
+  }
+  function configuredControlRoute(providers) {
+    if (!Array.isArray(providers)) return "";
+    return providers.map((provider, index) => {
+      if (typeof provider !== "string") return "";
+      const label2 = provider === "esphome-board" ? "USB 串口" : controlTransportLabel({ provider });
+      return label2 ? (index ? "备用 " : "") + label2 : "";
+    }).filter(Boolean).join(" · ");
+  }
+  function taskControlTransport(task) {
+    const result = task.result || {}, control = result.control;
+    const dispatched = ["issued", "acknowledged", "observed", "verified"].includes(task.outcome || "") || task.outcome === "unknown" && task.progress?.stages?.some((step) => step.phase === "sending-board-control");
+    const confirmed = control?.serial_written || control?.acknowledged || result.control_result === "acknowledged";
+    return dispatched || confirmed ? controlTransportLabel(control || { provider: result.provider }) : "";
+  }
+  var stageTransports = {
+    "sending-probe": "串口",
+    "waiting-probe-response": "串口",
+    "adbd-running": "串口",
+    "adbd-not-running": "串口",
+    "adb-gadget-detached": "串口",
+    "adb-gadget-configured": "串口",
+    "adb-usb-transport-closed": "串口",
+    "adbd-restart-acknowledged": "串口",
+    "adbd-restart-unconfirmed": "串口",
+    "authenticating-ssh-explicit": "SSH",
+    "authenticating-ssh-saved": "SSH",
+    "authenticating-ssh-default": "SSH",
+    "opening-ssh-terminal": "SSH",
+    "reusing-ssh-session": "SSH",
+    "verified-adb-port": "USB ADB",
+    "verified-moved-adb-port": "USB ADB",
+    "opening-adb-terminal": "USB ADB",
+    "reading-board-serial": "USB Fastboot",
+    "board-usb-identity-verified": "USB Fastboot",
+    "waiting-slot-boot": "USB 串口"
+  };
+  function taskStageTransport(task, phase) {
+    if (["sending-board-control", "board-controller-acknowledged"].includes(phase)) return taskControlTransport(task);
+    return lookup(stageTransports, phase);
+  }
+  function taskTransportRoute(task) {
+    const result = task.result || {};
+    if (lookup(transferNames, task.kind)) {
+      const transfer = task.progress?.transfer;
+      if (transfer) return fileTransferRoute({
+        source_channel: transfer.source?.started_at ? transfer.source.channel : "",
+        destination_channel: transfer.destination?.started_at ? transfer.destination.channel : ""
+      });
+      return task.outcome === "not-issued" ? "" : fileTransferRoute(result) || fileTransferRoute(task.progress || {});
+    }
+    const desktop2 = lookup({
+      "rdp-usb": "RDP（USB）",
+      "rdp-network": "RDP（网络）",
+      "vnc-usb": "WayVNC（USB）",
+      "vnc-network": "VNC（网络）",
+      helper: "桌面辅助程序"
+    }, result.desktop_route);
+    if (desktop2 && task.outcome !== "not-issued") return desktop2;
+    const coveredCommand = (receipt) => receipt && (["issued", "unknown", "observed", "verified"].includes(task.outcome || "") || receipt.state === "exited") && !["checking", "unavailable", "auth-failed"].includes(receipt.state || "");
+    const route2 = (task.progress?.stages || []).map((step) => taskStageTransport(task, step.phase)).filter(Boolean);
+    const recorded = [
+      taskControlTransport(task),
+      coveredCommand(result.adb_receipt) || result.sid && task.kind === "adb-connect" ? "USB ADB" : "",
+      coveredCommand(result.ssh_receipt) || result.sid && task.kind === "ssh-connect" ? "SSH" : "",
+      coveredCommand(result.serial_receipt) || coveredCommand(result.ssh_enable_receipt) ? "串口" : "",
+      task.flash_targets?.length && ["issued", "acknowledged", "observed", "verified"].includes(task.outcome || "") && ["flash", "ram-boot", "flash-inspect", "flash-preview"].includes(task.kind) ? "USB Fastboot" : ""
+    ];
+    for (const label2 of recorded) if (label2 && !route2.includes(label2)) route2.push(label2);
+    return route2.filter((label2, index) => index === 0 || label2 !== route2[index - 1]).map((label2) => window.DeckLabI18n?.translate(label2) || label2).join(" → ");
+  }
+  function desktopActionLabel(task) {
+    return task.kind === "desktop-input" && task.result?.action === "clipboard" ? "写入桌面剪贴板" : "";
+  }
+
   // src/browser-modules/board-control/model.ts
   var actions = ["reset", "enter-download", "power-on", "power-off", "wake"];
 
@@ -5640,7 +5959,6 @@
   }
 
   // src/browser-modules/board-control/index.ts
-  var { createClient, configuredControlRoute, controlTransportLabel, taskControlTransport } = taskServices;
   var browser = window;
   function scope(view) {
     return view?.connectionId ? JSON.stringify([view.key, view.serial || "", view.connectionId]) : "";
@@ -6280,7 +6598,6 @@
   }
 
   // src/browser-modules/control-slots/index.ts
-  var { createClient: createClient2 } = taskServices;
   function createControlSlots(browser6, onSaved) {
     const global8 = browser6;
     const { h: h35, render: render26 } = global8.preact;
@@ -6395,7 +6712,7 @@
           confirmation = "确认让 " + (controller.label || controller.key) + " · 槽位 " + draft.slot + " 进入下载模式？板卡会复位。";
         }
         if (!global8.confirm(confirmation + (targetPort ? "\n目标板串口：" + targetPort : ""))) return;
-        const client = createClient2(global8.DeckLabUI.fetch);
+        const client = createClient(global8.DeckLabUI.fetch);
         const requestId = Array.from(
           global8.crypto.getRandomValues(new Uint8Array(16)),
           (byte) => byte.toString(16).padStart(2, "0")
@@ -7183,8 +7500,28 @@
     return { sections };
   }
 
+  // src/browser-modules/tasks/recovery.ts
+  function adbRecoverable(task, ctx) {
+    return !!(task?.kind === "adb-connect" && task.state === "failed" && !!ctx?.serial && task.targets?.some(function(target) {
+      return target.serial === ctx.serial && target.connection_id === ctx.connectionId;
+    }) && task.progress?.stages?.some(function(step) {
+      return step.phase === "adb-usb-transport-closed" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(step.endpoint || "");
+    }));
+  }
+  async function confirm(request, original, reason) {
+    if (!Number.isFinite(original.updated)) throw new Error("原任务版本不可用，请刷新任务详情");
+    const { task } = await request("/api/task-recovery", {
+      id: original.id,
+      expected_updated: original.updated,
+      process_stopped_confirmed: true,
+      reason
+    });
+    const confirmation = task?.result?.recovery_confirmation;
+    if (task?.id !== original.id || task.kind !== original.kind || task.state !== original.state || task.outcome !== original.outcome || task.result?.cleanup_confirmed !== false || confirmation?.confirmed_stopped !== true || confirmation.previous_updated !== original.updated || confirmation.reason !== reason) throw new Error("任务响应与请求不匹配");
+    return task;
+  }
+
   // src/browser-modules/diagnostics/task-report.ts
-  var { desktopActionLabel, phaseLabel, taskStageTransport, taskTransportRoute } = taskServices;
   var taskStates = { queued: "等待执行", running: "执行中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
   var outcomes = { "not-issued": "尚未发出", issued: "请求已发出", acknowledged: "执行方已确认", observed: "已观察到结果", verified: "已校验", unknown: "结果未知" };
   function describeTask(ctx, t, size, allowRecovery) {
@@ -7299,7 +7636,6 @@
   }
 
   // src/browser-modules/diagnostics/controller.ts
-  var { createRequest: createRequest2, confirmRecovery: confirm } = taskServices;
   var boardStates = { online: "在线", pending: "待识别", offline: "离线" };
   var probeModes = { linux: "内置 Linux 探测", custom: "自定义 shell 命令", manual: "仅使用终端" };
   var healthStates = { pending: "等待首次检查", waiting: "等待空闲控制台", ok: "往返检查通过", error: "往返检查异常" };
@@ -7333,7 +7669,7 @@
   }
   function create4(options) {
     const dialog = options.byId("diagnostics-dialog");
-    const requestTask = createRequest2(options.fetch);
+    const requestTask = createRequest(options.fetch);
     let active2 = null;
     let pollTimer;
     async function request(url) {
@@ -8316,7 +8652,7 @@
       return lookupDownload(client, intent);
     }
   }
-  var states = {
+  var states2 = {
     queued: "等待执行",
     running: "执行中",
     completed: "已完成",
@@ -8335,7 +8671,7 @@
       "div",
       { class: "activity-row", key: task.id },
       h13("strong", { "data-i18n-ignore": "" }, taskName(task)),
-      h13("span", null, states[task.state] || task.state),
+      h13("span", null, states2[task.state] || task.state),
       task.created && task.created > 0 ? h13("time", null, new Date(task.created * 1e3).toLocaleString()) : null,
       h13(Details, { id: task.id, open })
     )) : "尚无镜像任务记录");
@@ -8355,18 +8691,17 @@
   }
 
   // src/browser-modules/image-store/index.ts
-  var { createClient: createClient3, phaseLabel: phaseLabel2 } = taskServices;
   var browser2 = window;
   var global2 = browser2;
   var { h: h14, render: render10, Fragment: Fragment13 } = global2.preact;
-  function errorMessage(error) {
+  function errorMessage2(error) {
     return error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : String(error);
   }
   function create7(options) {
     const $7 = options.byId;
     const dialog = $7("image-store-dialog");
     dialog.textContent = "";
-    const client = createClient3(options.fetch);
+    const client = createClient(options.fetch);
     let source = "public", path = "", generation2 = 0, entries = [];
     let choose = null;
     const jobs = /* @__PURE__ */ new Map();
@@ -8715,7 +9050,7 @@
         close();
         return true;
       } catch (error) {
-        status2(errorMessage(error));
+        status2(errorMessage2(error));
         return false;
       }
     }
@@ -8746,7 +9081,7 @@
           loadLibrary();
         }
       } catch (error) {
-        if (source === "local" && dialog.open) status2(errorMessage(error));
+        if (source === "local" && dialog.open) status2(errorMessage2(error));
       } finally {
         removals.delete(item.id);
         if (source === "local" && dialog.open) draw4();
@@ -8920,7 +9255,7 @@
         if (seq === generation2) {
           entries = [];
           render10(null, $7("is-list"));
-          status2(errorMessage(error));
+          status2(errorMessage2(error));
         }
       } finally {
         if (seq === generation2) {
@@ -8940,7 +9275,7 @@
         status2("");
         (data.tasks || []).forEach((task) => follow(task));
       } catch (error) {
-        if (seq === generation2) status2(errorMessage(error));
+        if (seq === generation2) status2(errorMessage2(error));
       } finally {
         if (seq === generation2) {
           loading = false;
@@ -8958,7 +9293,7 @@
         if (!current()) return;
         render10(h14(History, { tasks: data.tasks || [], open: options.openTaskDetails }), list);
       } catch (error) {
-        if (current()) render10(h14(Fragment13, null, errorMessage(error)), list);
+        if (current()) render10(h14(Fragment13, null, errorMessage2(error)), list);
       }
     }
     async function cancelDownload(row) {
@@ -8968,7 +9303,7 @@
       try {
         await client.request("/api/task-cancel", { id: row.id, actor: "web" });
       } catch (error) {
-        status2(errorMessage(error));
+        status2(errorMessage2(error));
         row.cancelPending = false;
         drawDownloads();
       }
@@ -8996,14 +9331,14 @@
       let complete = false;
       const watcher = client.watchResult(task, { key: "" }, (current) => {
         const { phase, done = 0, total = 0 } = current.progress || {};
-        row.text = name + " · " + (phaseLabel2?.(phase) || (preparing ? "准备镜像" : "控制机下载")) + (done > 0 || total > 0 ? "：" + options.formatBytes(done) + (total ? " / " + options.formatBytes(total) : "") : "");
+        row.text = name + " · " + (phaseLabel?.(phase) || (preparing ? "准备镜像" : "控制机下载")) + (done > 0 || total > 0 ? "：" + options.formatBytes(done) + (total ? " / " + options.formatBytes(total) : "") : "");
         drawDownloads();
       }).then((result) => {
         complete = true;
         if (source === "local" && dialog.open) loadLibrary();
         return result ?? void 0;
       }).catch((error) => {
-        row.text = (name ? name + " · " : "") + errorMessage(error);
+        row.text = (name ? name + " · " : "") + errorMessage2(error);
         return void 0;
       }).finally(() => {
         followed.delete(task.id);
@@ -9062,7 +9397,7 @@
           selected(artifact);
         } else if (dialog.open) status2("镜像已缓存在控制机。");
       } catch (error) {
-        status2(errorMessage(error));
+        status2(errorMessage2(error));
         if (source !== "local" && dialog.open) draw4();
       }
     }
@@ -9298,7 +9633,7 @@
   function number2(value2) {
     return typeof value2 === "number" && Number.isFinite(value2) && value2 >= 0;
   }
-  function errorMessage2(error) {
+  function errorMessage3(error) {
     return error instanceof Error ? error.message : String(error);
   }
   function hasTask(error) {
@@ -9316,7 +9651,6 @@
   }
 
   // src/browser-modules/file-transfer/review.ts
-  var { isActive: active, createClient: createClient4, stateLabel, fileTransferName, fileTransferRoute } = taskServices;
   function createReview(taskClient, reviewDialog, sizeText) {
     const { h: h35, render: renderComponent, Fragment: Fragment33 } = window.preact;
     const pageSize3 = 8;
@@ -9597,7 +9931,7 @@
       }
       if (active(task)) taskClient.watchResult(task, ctx, update2, current).catch((error) => {
         if (current() && !hasTask(error)) {
-          notice = errorMessage2(error);
+          notice = errorMessage3(error);
           literalNotice = false;
           paint();
         }
@@ -9627,7 +9961,7 @@
       } catch (error) {
         if (!current()) return;
         hasNext = false;
-        notice = "读取任务失败：" + errorMessage2(error);
+        notice = "读取任务失败：" + errorMessage3(error);
       } finally {
         if (current()) {
           loading = false;
@@ -9665,14 +9999,13 @@
   }
 
   // src/browser-modules/file-transfer/index.ts
-  var { createClient: createClient5, fileTransferRoute: fileTransferRoute2 } = taskServices;
   function createFileTransfer(browser6, options) {
     const { h: h35, render: renderComponent } = browser6.preact;
     const { dialog, formatBytes, reviewDialog } = options;
     let board = null, devices = [], busy = false, cancelled = false;
     let meter = null, drag = null;
     let activeTask = null, taskStarting = false;
-    const taskClient = createClient5(options.fetch);
+    const taskClient = createClient(options.fetch);
     function newDraft(destinationKey = "") {
       return { mode: "upload", channel: "serial", destinationKey, destinationChannel: "serial", source: "", target: "", overwrite: false };
     }
@@ -9684,7 +10017,7 @@
       paintTransfer();
     }
     function routeSuffix(record) {
-      var route2 = fileTransferRoute2(record);
+      var route2 = fileTransferRoute(record);
       return route2 ? " · " + route2 : "";
     }
     async function checkChannels(mode, channels) {
@@ -9822,7 +10155,7 @@
       taskClient.request("/api/task-cancel", { id: entry.id, key: entry.key, actor: "web" }).then(function() {
         if (activeTask === entry) status2("已请求取消；请在后台任务中确认最终结果。");
       }).catch(function(error) {
-        if (activeTask === entry) status2("取消请求失败：" + errorMessage2(error) + "；可在后台任务中重试。");
+        if (activeTask === entry) status2("取消请求失败：" + errorMessage3(error) + "；可在后台任务中重试。");
       }).finally(function() {
         entry.cancelPending = false;
       });
@@ -9862,7 +10195,7 @@
       } catch (error) {
         const code = statusCode(error);
         if (!activeTask && (!code || code >= 500))
-          throw new Error(errorMessage2(error) + "。提交结果未确认，请在任务列表中核实后再重试。请求编号 " + requestId);
+          throw new Error(errorMessage3(error) + "。提交结果未确认，请在任务列表中核实后再重试。请求编号 " + requestId);
         throw error;
       } finally {
         taskStarting = false;
@@ -9999,7 +10332,7 @@
         else if (selectedMode === "download") await download3(selected, source, channel);
         else if (selectedMode === "copy" && destination) await copy(selected, source, destination, target, overwrite, channel, destinationChannel);
       } catch (error) {
-        status2("传输未完成：" + errorMessage2(error));
+        status2("传输未完成：" + errorMessage3(error));
       } finally {
         busy = false;
         cancelled = false;
@@ -10221,13 +10554,13 @@
       throw new Error("镜像导入回执不匹配。");
     } catch (error) {
       if (isDefinitiveFailure(error)) throw error;
-      const lookup2 = {
+      const lookup3 = {
         action: "import-status",
         path: request.path,
         request_id: request.request_id,
         ...request.action === "import-archive" ? { archive_only: true } : {}
       };
-      const original = await client.request(endpoint2, lookup2).catch(() => null);
+      const original = await client.request(endpoint2, lookup3).catch(() => null);
       if (original?.task?.id && original.task.request_id === request.request_id) return original;
       throw error;
     }
@@ -10246,7 +10579,6 @@
   }
 
   // src/browser-modules/image-workspaces/index.ts
-  var { createClient: createClient6 } = taskServices;
   var browser3 = window;
   var global3 = browser3;
   var { h: h15, render: render11, Fragment: Fragment14 } = global3.preact;
@@ -10261,7 +10593,7 @@
   }
   function create8(options) {
     const $7 = options.byId;
-    const client = createClient6(options.fetch);
+    const client = createClient(options.fetch);
     const dialog = $7("image-workspace-dialog");
     dialog.textContent = "";
     let artifact = null;
@@ -11134,7 +11466,7 @@
   }
 
   // src/browser-modules/archives/model.ts
-  function errorMessage3(error) {
+  function errorMessage4(error) {
     return error instanceof Error ? error.message : String(error);
   }
   function revealRow(element, block) {
@@ -11548,7 +11880,7 @@
       } catch (error) {
         if (lineView === view && view.controller === controller && isCurrent(view.ctx)) {
           view.followError = appending;
-          showTerminalStatus8("读取日志失败：" + errorMessage3(error));
+          showTerminalStatus8("读取日志失败：" + errorMessage4(error));
         }
       } finally {
         if (lineView === view && view.controller === controller) {
@@ -11810,7 +12142,7 @@
         if (current()) closeAlias();
         if (options.getView()?.serial === edit.serial) loadLogs();
       } catch (error) {
-        if (current()) edit.error = errorMessage3(error);
+        if (current()) edit.error = errorMessage4(error);
       } finally {
         pendingAliases.delete(key);
         const reopened = aliasEdit;
@@ -12050,7 +12382,7 @@
         paintCatalogControls(ctx);
         renderArchive(ctx);
       }).catch(function(e) {
-        if (currentRequest()) showCatalogMessage("读取日志列表失败：" + errorMessage3(e));
+        if (currentRequest()) showCatalogMessage("读取日志列表失败：" + errorMessage4(e));
       });
     }
     paintCatalogControls(null);
@@ -13465,6 +13797,492 @@
   }
   var workspace = { create: create11, createLifecycle, mountSearch };
 
+  // src/browser-modules/tasks/drawer.ts
+  function createTaskDrawer(options) {
+    const { h: h35, render: paint, Fragment: Fragment33 } = window.preact;
+    var $7 = options.byId, client = createClient(options.fetch), request = client.request;
+    const host = $7("record-panel-tasks");
+    host.textContent = "";
+    const pageSize3 = 10;
+    var names = {
+      "desktop-input": "桌面输入",
+      identify: "识别设备",
+      "serial-rescue": "重新连接串口",
+      "ssh-enable": "启用 SSH",
+      "ssh-connect": "建立 SSH",
+      "board-test": "板卡用例",
+      "team-plan": "TitanX 用例",
+      "adb-command": "ADB 命令",
+      "adb-connect": "建立 ADB 终端",
+      "image-download": "下载刷机镜像",
+      "image-prepare": "准备刷机镜像",
+      "hardware-power-on": "硬件上电",
+      "hardware-power-off": "硬件断电",
+      "hardware-wake": "硬件唤醒",
+      "hardware-reset": "硬件复位",
+      "hardware-enter-download": "进入下载模式",
+      "hardware-flash": "外部刷机",
+      flash: "刷机",
+      "flash-inspect": "刷机预检",
+      "flash-preview": "预览刷写范围",
+      "ram-boot": "内存启动"
+    };
+    function scope2(ctx) {
+      return ctx ? ctx.serial ? "serial:" + ctx.serial : "connection:" + (ctx.connectionId || ctx.key) : "";
+    }
+    function sameSelection(selected) {
+      return !!selected && scope2(options.getView()) === selected;
+    }
+    function run2(kind, ctx, extra) {
+      var refreshed = false;
+      var payload = {
+        key: ctx.key,
+        serial: ctx.serial,
+        connection_id: ctx.connectionId,
+        kind,
+        actor: "web"
+      };
+      if (extra && Object.prototype.hasOwnProperty.call(extra, "association")) payload.association = extra.association;
+      if (kind === "adb-connect" && extra?.recover_from) {
+        payload.recover_from = extra.recover_from;
+        payload.request_id = "adb-recovery-" + extra.recover_from;
+      } else if (opensTerminal(kind)) {
+        payload.request_id = Array.from(
+          window.crypto.getRandomValues(new Uint8Array(16)),
+          (value2) => value2.toString(16).padStart(2, "0")
+        ).join("");
+      }
+      if (kind === "ssh-connect" && extra) {
+        ["ssh_user", "ssh_password"].forEach(function(name) {
+          if (Object.prototype.hasOwnProperty.call(extra, name)) payload[name] = extra[name];
+        });
+      }
+      return client.start(payload, function() {
+        if (!refreshed) {
+          refreshed = true;
+          refresh();
+        }
+      });
+    }
+    let drawer = null;
+    const pendingCancels = /* @__PURE__ */ new Set();
+    function paintDrawer() {
+      const current = drawer, page = current?.page;
+      const loading = !!current?.loading, selected = current?.selected || "", wanted = current?.wanted ?? 0;
+      const moving = loading && !!page && page.offset !== wanted;
+      const pageNumber = (offset) => offset / pageSize3 + 1;
+      const message4 = current?.error ? "读取任务失败：" + current.error : current?.cancelError || (moving || current?.loading?.feedback ? "正在读取任务…" : page ? "任务保存在采集器中；刷新页面不会取消。" : "");
+      paint(h35(
+        Fragment33,
+        null,
+        h35(
+          "p",
+          { id: "task-status", className: "log-note", role: "status" },
+          message4,
+          current?.error && !loading && h35("button", { id: "task-retry", type: "button", onClick: () => refresh() }, "刷新")
+        ),
+        h35(
+          "div",
+          { id: "d-tasks", className: "activity", "aria-busy": loading },
+          page && (page.tasks.length ? page.tasks.map((task) => h35(TaskCard, { key: selected + "/" + task.id, task, ctx: page.ctx, selected })) : "尚无后台任务；任务结果在刷新或重新打开页面后仍可查看。")
+        ),
+        h35(
+          "div",
+          { id: "task-pager", className: "pager", hidden: !page || page.offset === 0 && !page.more },
+          h35("button", {
+            id: "task-prev",
+            type: "button",
+            disabled: moving || !page?.offset,
+            onClick: () => {
+              if (page?.offset) refresh(page.offset - pageSize3);
+            }
+          }, "较新"),
+          h35("span", { id: "task-page" }, page ? "第 " + pageNumber(page.offset) + " 页" : ""),
+          h35("button", {
+            id: "task-next",
+            type: "button",
+            disabled: moving || !page?.more,
+            onClick: () => {
+              if (page?.more) refresh(page.offset + pageSize3);
+            }
+          }, "更早")
+        )
+      ), host);
+    }
+    async function cancelTask(task, ctx, selected) {
+      const current = drawer;
+      if (!current || current.selected !== selected || !sameSelection(selected) || pendingCancels.has(task.id) || task.cancel_requested) return;
+      pendingCancels.add(task.id);
+      current.cancelError = "";
+      paintDrawer();
+      try {
+        await request("/api/task-cancel", { id: task.id, key: ctx.key, actor: "web" });
+        if (sameSelection(selected)) await refresh(void 0, true);
+      } catch (error) {
+        if (drawer === current && sameSelection(selected)) current.cancelError = taskError(error).message;
+      } finally {
+        pendingCancels.delete(task.id);
+        if (sameSelection(selected)) paintDrawer();
+      }
+    }
+    function TaskCard({ task, ctx, selected }) {
+      const transferName = fileTransferName(task);
+      const title = (transferName || desktopActionLabel(task) || lookup(names, task.kind) || task.kind) + " · " + (stateLabel(task.state) || task.state);
+      const reported = task.progress || {};
+      const result = task.result || {};
+      const route2 = taskTransportRoute(task);
+      const detail2 = task.actor + " · " + options.age(task.created) + (route2 ? " · " + route2 : "") + (task.cancel_requested ? " · 已请求取消" : "");
+      const output = task.error || (result.artifact ? result.artifact.name + " · " + result.artifact.size + " B" : result.sid ? "会话 " + result.sid : result.serial ? "SN " + result.serial : result.path ? result.path + " · " + result.size + " B" : "") || phaseLabel(reported.phase) || reported.phase || "";
+      const running = active(task);
+      const total = reported.total;
+      const measurable = typeof total === "number" && total > 0;
+      const review = transferName ? options.openTransfer : void 0;
+      const commandReceipt = options.openCommandReceipt && (["adb-command", "ssh-command", "serial-command"].includes(task.kind) || result.adb_receipt);
+      function action(label2, onClick, disabled = false) {
+        return h35("button", { type: "button", disabled, onClick: () => {
+          if (sameSelection(selected)) onClick();
+        } }, label2);
+      }
+      function matchesConnection() {
+        const current = options.getView();
+        return sameSelection(selected) && !!current?.connectionId && !!task.targets?.some((target) => target.connection_id === current.connectionId && (!current.serial || (target.resolved_serial || target.serial) === current.serial));
+      }
+      function primaryAction() {
+        if (running) return action(
+          task.cancel_requested ? "已请求取消" : "取消",
+          () => {
+            void cancelTask(task, ctx, selected);
+          },
+          !!task.cancel_requested || pendingCancels.has(task.id)
+        );
+        if (options.retryADB && adbRecoverable(task, ctx)) {
+          return action("重启 ADB 服务并重连", () => options.retryADB?.(task));
+        }
+        if (task.kind === "ssh-connect" && task.state === "failed" && result.code === "ssh-authentication-failed" && options.retrySSH) {
+          return action("使用该账号重试", () => {
+            if (matchesConnection()) options.retrySSH?.(task);
+          }, !matchesConnection());
+        }
+        if (task.state !== "completed") return null;
+        if (result.artifact_id) {
+          const download3 = "/api/artifact-download?id=" + encodeURIComponent(result.artifact_id) + "&key=" + encodeURIComponent(ctx.key) + (ctx.serial ? "&serial=" + encodeURIComponent(ctx.serial) : "");
+          return h35("a", {
+            className: "log-download",
+            download: result.name || "",
+            href: download3,
+            onClick: (event) => {
+              if (!sameSelection(selected)) event.preventDefault();
+            }
+          }, "下载文件");
+        }
+        return result.sid ? action("打开会话", () => options.openSession(task)) : null;
+      }
+      return h35(
+        "div",
+        { className: "activity-row task-card" },
+        h35(
+          "div",
+          { className: "activity-main" },
+          h35("strong", null, title),
+          h35("div", { className: "log-note" }, detail2),
+          running && h35("progress", {
+            className: "task-progress",
+            "aria-label": "任务进度",
+            max: measurable ? total : void 0,
+            value: measurable ? reported.done || 0 : void 0
+          }),
+          h35("code", null, output)
+        ),
+        h35(
+          "div",
+          { className: "task-card-actions" },
+          (task.kind === "board-test" || task.kind === "team-plan") && options.openBoardTest && action("查看轮次", () => options.openBoardTest?.(task)),
+          commandReceipt && action(
+            task.kind === "serial-command" ? "串口回执" : task.kind === "ssh-command" ? "SSH 回执" : "ADB 回执",
+            () => options.openCommandReceipt?.(task)
+          ),
+          ["flash", "flash-inspect", "flash-preview", "ram-boot"].includes(task.kind) && options.openFlash && action("查看刷机", () => options.openFlash?.(task)),
+          primaryAction(),
+          (review || options.openDetails) && h35("button", { type: "button", "aria-haspopup": "dialog", onClick: () => {
+            if (!sameSelection(selected)) return;
+            if (review) review(ctx, task);
+            else options.openDetails?.(ctx, task.id);
+          } }, review ? "查看传输记录" : "任务详情")
+        )
+      );
+    }
+    async function refresh(target, immediately = false) {
+      const ctx = options.getView(), selected = scope2(ctx);
+      if (!ctx) return;
+      if (drawer?.selected !== selected) {
+        drawer?.loading?.controller.abort();
+        drawer = { selected, wanted: 0 };
+        target = 0;
+      }
+      const current = drawer, offset = target ?? current.wanted;
+      if (current.loading && !immediately && offset === current.wanted) return;
+      current.loading?.controller.abort();
+      const loading = { controller: new AbortController(), feedback: !current.page || immediately };
+      current.wanted = offset;
+      current.loading = loading;
+      current.error = current.cancelError = "";
+      paintDrawer();
+      const isCurrent = () => drawer === current && current.loading === loading && sameSelection(selected);
+      try {
+        const data = await request(
+          "/api/tasks?key=" + encodeURIComponent(ctx.key) + "&limit=" + (pageSize3 + 1) + "&offset=" + offset + (ctx.serial ? "&target_serial=" + encodeURIComponent(ctx.serial) : ctx.connectionId ? "&connection_id=" + encodeURIComponent(ctx.connectionId) : ""),
+          void 0,
+          { signal: loading.controller.signal }
+        );
+        if (!isCurrent()) return;
+        const tasks = data.tasks || [];
+        current.page = { tasks: tasks.slice(0, pageSize3), ctx, offset, more: tasks.length > pageSize3 };
+      } catch (error) {
+        if (isCurrent()) current.error = taskError(error).message;
+      } finally {
+        if (drawer === current && current.loading === loading) {
+          current.loading = void 0;
+          if (sameSelection(selected)) paintDrawer();
+        }
+      }
+    }
+    paintDrawer();
+    $7("task-refresh").addEventListener("click", () => refresh(void 0, true));
+    setInterval(function() {
+      if (options.visible()) refresh();
+    }, 5e3);
+    return { run: run2, refresh };
+  }
+
+  // src/browser-modules/tasks/command-receipt.ts
+  var commandKinds = ["adb-command", "ssh-command", "serial-command"];
+  var commandStates = {
+    checking: "正在核对 USB 和板卡身份",
+    exited: "已收到退出回执",
+    "auth-failed": "SSH 登录被拒绝，命令未执行",
+    "timed-out": "等待超时，板端结果未知",
+    cancelled: "已停止等待，板端结果未知",
+    unconfirmed: "未收到完整回执，请查看串口",
+    rejected: "命令未执行",
+    unavailable: "执行通道暂不可用"
+  };
+  function latestCommand(task) {
+    return task.result?.serial_receipt || task.result?.ssh_receipt || task.result?.adb_receipt || {};
+  }
+  function canRecoverCommand(task, allowed) {
+    return allowed && commandKinds.includes(task.kind) && !active(task) && Number.isFinite(task.updated) && task.result?.cleanup_confirmed === false && !task.result.recovery_confirmation;
+  }
+  function sameSerialWindow(first, second) {
+    return first?.connection_id === second?.connection_id && first?.start_off === second?.start_off;
+  }
+  function commandTranslation(text) {
+    return window.DeckLabI18n ? window.DeckLabI18n.translate(text) : text;
+  }
+  function formatCommandOutput(value2, channel) {
+    let text = value2[channel] || "";
+    const omitted = value2[`${channel}_truncated_bytes`];
+    if (omitted) text += "\n… " + commandTranslation("省略 {bytes} 字节").replace("{bytes}", String(omitted));
+    return text || commandTranslation("（无输出）");
+  }
+  function commandStatus(task, latest, transport) {
+    const state = task.state === "interrupted" && latest.state === "running" ? "unconfirmed" : latest.state;
+    const receiptStatus = task.kind === "serial-command" && state === "checking" ? "正在核对串口和板卡身份" : state === "running" ? "等待 " + transport + " 回执" : state === "disconnected" ? transport + " 已断开，板端结果未知" : lookup(commandStates, state);
+    return [
+      latest.started_at && new Date(latest.started_at * 1e3).toLocaleString(),
+      latest.round && "第 " + latest.round + " 轮启动回执",
+      receiptStatus || stateLabel(task.state),
+      Number.isInteger(latest.exit_code) && "板端退出码 " + latest.exit_code,
+      !Number.isInteger(latest.exit_code) && Number.isInteger(latest.ssh_exit_code ?? latest.adb_exit_code) && transport + " 客户端退出码 " + (latest.ssh_exit_code ?? latest.adb_exit_code),
+      task.error,
+      "任务 " + task.id
+    ].filter(Boolean).join(" · ");
+  }
+  function createCommandReceipt(options) {
+    const { h: h35, render: render26, Fragment: Fragment33 } = window.preact;
+    const dialog = options.byId("adb-command-dialog");
+    const client = createClient(options.fetch);
+    let generation2 = 0;
+    let receipt = null;
+    dialog.textContent = "";
+    function current(view) {
+      const target = options.getView();
+      return view === receipt && dialog.open && target?.serial === view.context.serial && target.key === view.context.key && target.connectionId === view.context.connectionId;
+    }
+    function paint(view) {
+      const task = view.task;
+      const latest = latestCommand(task);
+      const serial = view.serial;
+      const fromSerial = task.kind === "serial-command";
+      const transport = fromSerial ? "串口" : task.kind === "ssh-command" ? "SSH" : "ADB";
+      render26(h35(
+        Fragment33,
+        { key: view.generation },
+        h35(
+          "div",
+          { className: "agent-share-head" },
+          h35("strong", { id: "adb-command-title" }, fromSerial ? "串口命令回执" : transport + " 命令回执"),
+          h35("form", { method: "dialog" }, h35("button", { type: "submit" }, "关闭"))
+        ),
+        h35("p", { id: "adb-command-board", className: "log-note" }, view.board),
+        h35("p", { id: "adb-command-status", className: "log-note", role: "status" }, view.watchError || commandStatus(task, latest, transport)),
+        h35(
+          "section",
+          { id: "adb-command-receipt", hidden: !latest.command },
+          h35(
+            "details",
+            {
+              id: "adb-command-original",
+              open: view.originalOpen,
+              onToggle: (event) => {
+                view.originalOpen = event.currentTarget.open;
+              }
+            },
+            h35("summary", null, "原命令"),
+            h35("pre", { id: "adb-command-text", "data-i18n-ignore": "" }, latest.command || "")
+          ),
+          h35(
+            "div",
+            null,
+            h35("strong", { id: "adb-command-output-title" }, fromSerial ? "串口输出" : "标准输出"),
+            h35("pre", { id: "adb-command-stdout", "data-i18n-ignore": "" }, formatCommandOutput(latest, "stdout"))
+          ),
+          h35(
+            "div",
+            { id: "adb-command-error-output", hidden: fromSerial },
+            h35("strong", null, "标准错误"),
+            h35("pre", { id: "adb-command-stderr", "data-i18n-ignore": "" }, formatCommandOutput(latest, "stderr"))
+          ),
+          h35(
+            "div",
+            { className: "adb-command-actions" },
+            h35("button", {
+              id: "adb-command-read-serial",
+              type: "button",
+              disabled: !latest.serial_window || !!serial?.busy,
+              onClick: () => readSerial(view)
+            }, serial?.label || "查看本次串口"),
+            h35("button", { id: "adb-command-open-logs", type: "button", onClick: () => {
+              if (current(view)) {
+                dialog.close();
+                options.openLogs();
+              }
+            } }, "打开串口归档"),
+            h35("button", {
+              id: "adb-command-recover",
+              type: "button",
+              hidden: !canRecoverCommand(task, options.canRecover()),
+              disabled: !!view.recovery,
+              onClick: () => recover(view)
+            }, "确认停止并释放板卡")
+          ),
+          h35(
+            "section",
+            { id: "adb-command-serial", hidden: !serial, "aria-busy": !!serial?.busy },
+            h35("p", { id: "adb-command-serial-status", className: "log-note", role: "status" }, serial?.message),
+            h35("pre", { id: "adb-command-serial-output", "data-i18n-ignore": "" }, serial?.text)
+          )
+        )
+      ), dialog);
+    }
+    function update2(view, task) {
+      view.task = task;
+      view.watchError = "";
+      if (view.serial && !sameSerialWindow(view.serial.cursor, latestCommand(task).serial_window)) view.serial = null;
+      paint(view);
+    }
+    function open(record) {
+      const target = options.getView();
+      if (!target?.serial || !record) {
+        options.notice("请先连接并识别板卡的串口");
+        return;
+      }
+      const view = {
+        generation: ++generation2,
+        context: { key: target.key, serial: target.serial, connectionId: target.connectionId },
+        board: options.boardLabel(target) + " · SN " + target.serial,
+        task: record,
+        originalOpen: commandKinds.includes(record.kind),
+        serial: null,
+        watchError: "",
+        recovery: ""
+      };
+      receipt = view;
+      paint(view);
+      if (!dialog.open) dialog.showModal();
+      if (active(record)) client.watch(record, view.context, (task) => update2(view, task), () => current(view)).catch((error) => {
+        if (current(view) && active(view.task)) {
+          view.watchError = taskError(error).message;
+          paint(view);
+        }
+      });
+    }
+    dialog.addEventListener("close", () => {
+      if (!dialog.open) receipt = null;
+    });
+    async function readSerial(view) {
+      const cursor = latestCommand(view.task).serial_window;
+      if (!current(view) || !cursor || view.serial?.busy) return;
+      const serial = view.serial || {
+        cursor,
+        next: cursor.start_off,
+        text: "",
+        message: "",
+        label: "查看本次串口",
+        busy: false
+      };
+      view.serial = serial;
+      const next = serial.next;
+      const valid = () => current(view) && serial === view.serial;
+      serial.busy = true;
+      serial.message = "正在读取原串口…";
+      paint(view);
+      try {
+        const data = await client.readSerialPage(view.context, cursor.connection_id, next);
+        if (!valid()) return;
+        const raw = Uint8Array.from(atob(data.data_b64), (char) => char.charCodeAt(0));
+        const gap = data.gap ?? data.off - raw.length > next;
+        if (!serial.decoder || data.off - raw.length !== next) serial.decoder = new TextDecoder();
+        serial.text = (serial.text + serial.decoder.decode(raw, { stream: true })).slice(-65536);
+        serial.next = data.off;
+        serial.message = (gap ? "原串口窗口的开头已归档。" : "") + "串口位置 " + cursor.start_off + "–" + data.off + (data.alive ? "" : " · 串口已断开");
+        serial.label = data.more ? "继续读取串口" : "刷新本次串口";
+      } catch (error) {
+        const failure3 = taskError(error);
+        if (valid()) serial.message = failure3.status === 404 ? "原串口连接已更换，请查看串口归档。" : failure3.message;
+      } finally {
+        if (valid()) {
+          serial.busy = false;
+          paint(view);
+        }
+      }
+    }
+    async function recover(view) {
+      if (!current(view) || view.recovery || !canRecoverCommand(view.task, options.canRecover())) return;
+      const reason = window.prompt(commandTranslation("确认原板端操作已停止后，填写判断依据。"))?.trim();
+      if (!reason) return;
+      const task = view.task;
+      view.recovery = "submitting";
+      paint(view);
+      try {
+        const result = await confirm(client.request, task, reason);
+        view.recovery = "";
+        options.refresh();
+        if (current(view)) update2(view, result);
+      } catch (error) {
+        view.recovery = "needs-review";
+        options.refresh();
+        if (current(view)) view.watchError = [
+          commandTranslation("恢复尚未确认"),
+          taskError(error).message,
+          commandTranslation("请先查询原操作，不重复恢复")
+        ].join(" · ");
+      } finally {
+        if (current(view)) paint(view);
+      }
+    }
+    return { open };
+  }
+
   // src/browser-modules/device-directory/usage-model.ts
   function usageValue(point, key) {
     return typeof key === "string" ? point[4]?.[key] : point[key];
@@ -13834,7 +14652,7 @@
   function translate6(value2) {
     return window.DeckLabI18n?.translate(value2) ?? value2;
   }
-  var states2 = [
+  var states3 = [
     ["online", "count-online", "在线设备"],
     ["offline", "count-history", "历史设备"],
     ["pending", "count-pending", "待识别串口"]
@@ -13879,7 +14697,7 @@
     };
   }
   function StatusCounts({ counts, filter, onChange }) {
-    return states2.map(([status2, id, label2]) => h20("button", {
+    return states3.map(([status2, id, label2]) => h20("button", {
       key: status2,
       type: "button",
       "data-filter": status2,
@@ -15355,7 +16173,7 @@
 
   // src/browser-modules/board-links/device-info.ts
   var legacyLabels = { serial: "串口", adb: "ADB", fastboot: "Fastboot", ssh: "SSH", control: "板卡控制" };
-  var states3 = {
+  var states4 = {
     connected: "已连接",
     observed: "已探测",
     configured: "已配置",
@@ -15375,17 +16193,17 @@
     serial: "终端",
     ssh: "终端"
   };
-  function lookup(table, key) {
+  function lookup2(table, key) {
     return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : void 0;
   }
-  function controlDetails(link, labelRoute) {
-    if (!link.routes || !labelRoute) return [];
+  function controlDetails(link) {
+    if (!link.routes) return [];
     const groups2 = /* @__PURE__ */ new Map();
     for (const capability of link.capabilities || []) {
       if (typeof capability !== "string" || !capability.startsWith("hardware-")) continue;
-      const route2 = labelRoute(link.routes[capability.slice("hardware-".length)]);
+      const route2 = configuredControlRoute(link.routes[capability.slice("hardware-".length)]);
       if (!route2) continue;
-      const label2 = lookup(actions2, capability) || capability;
+      const label2 = lookup2(actions2, capability) || capability;
       const labels4 = groups2.get(route2) || [];
       labels4.push(label2);
       groups2.set(route2, labels4);
@@ -15396,22 +16214,22 @@
       labels4.join(" / ") + " · " + route2
     ));
   }
-  function boardLinks(links, labelRoute) {
+  function boardLinks(links) {
     if (!links) return null;
     const { h: h35, Fragment: Fragment33 } = window.preact;
     const rows = [];
     for (const [kind, link] of Object.entries(links)) {
       if (!link || typeof link.state !== "string" || link.state === "unknown") continue;
       const label2 = typeof link.label === "string" ? link.label.trim() : "";
-      const legacyLabel = lookup(legacyLabels, kind);
+      const legacyLabel = lookup2(legacyLabels, kind);
       const name = label2 || legacyLabel || kind;
-      const details2 = Array.isArray(link.capabilities) ? link.capabilities.filter((value2) => typeof value2 === "string").map((value2) => lookup(actions2, value2) || value2) : [];
-      const routes = kind === "control" ? controlDetails(link, labelRoute) : [];
+      const details2 = Array.isArray(link.capabilities) ? link.capabilities.filter((value2) => typeof value2 === "string").map((value2) => lookup2(actions2, value2) || value2) : [];
+      const routes = kind === "control" ? controlDetails(link) : [];
       rows.push(h35(
         Fragment33,
         { key: kind },
         h35("dt", { "data-i18n-ignore": name !== legacyLabel ? "" : void 0 }, name),
-        h35("dd", { title: link.location }, routes.length ? [lookup(states3, link.state) || states3.unknown, routes] : [lookup(states3, link.state) || states3.unknown, ...details2].join(" · "))
+        h35("dd", { title: link.location }, routes.length ? [lookup2(states4, link.state) || states4.unknown, routes] : [lookup2(states4, link.state) || states4.unknown, ...details2].join(" · "))
       ));
     }
     return rows.length ? h35(
@@ -15499,9 +16317,9 @@
       check?.error ? h35("p", { role: "status" }, check.error) : null
     );
   }
-  function renderDeviceInfo(host, info = {}, links, wiring, labelRoute) {
+  function renderDeviceInfo(host, info = {}, links, wiring) {
     const { h: h35, render: render26 } = window.preact;
-    const linkDetails = boardLinks(links, labelRoute);
+    const linkDetails = boardLinks(links);
     const visible = !!(linkDetails || wiring || info.serial || info.hostname || info.ips?.length || info.raw);
     const identityConfirmed = info.identity_status === "confirmed";
     const rows = [
@@ -15785,10 +16603,10 @@
       return !!node.bindings.length || recordedByPath.has(node.path) || hasRecordedPort(node.path + ".", node.hub_ports) || node.children.some(managed);
     }
     function adbStatus(node) {
-      const states4 = { offline: "ADB 离线", unauthorized: "ADB 未授权", unavailable: "ADB 会话不可用" };
+      const states5 = { offline: "ADB 离线", unauthorized: "ADB 未授权", unavailable: "ADB 会话不可用" };
       const state = node.adb_state;
       if (!state) return null;
-      const label2 = states4[state] || (node.bindings.some((row) => row.kind === "adb") ? "" : "ADB 板号待核实");
+      const label2 = states5[state] || (node.bindings.some((row) => row.kind === "adb") ? "" : "ADB 板号待核实");
       return label2 ? h35("small", null, label2) : null;
     }
     function linkRate(speed, title, override) {
@@ -16178,7 +16996,7 @@
   }
 
   // src/browser-modules/terminal-sessions/adb-connection.ts
-  function errorMessage4(error) {
+  function errorMessage5(error) {
     return error instanceof Error ? error.message : String(error);
   }
   function createAdbConnection(options) {
@@ -16214,7 +17032,7 @@
         const failure3 = error && typeof error === "object" && "message" in error ? error : void 0;
         const task = failure3?.task;
         const retry = !recoverFrom && task && mayRecover(view, task) ? () => recover(view, task) : void 0;
-        options.showStatus(view, failure3?.submissionUnknown ? "连接可能仍在后台执行，请先查看任务记录" : errorMessage4(error), failure3?.taskId, retry);
+        options.showStatus(view, failure3?.submissionUnknown ? "连接可能仍在后台执行，请先查看任务记录" : errorMessage5(error), failure3?.taskId, retry);
       } finally {
         pending.delete(connection2);
         if (options.current()?.connectionId === connection2) options.refreshTabs();
@@ -16228,7 +17046,7 @@
   // src/browser-modules/terminal-sessions/activity.ts
   var { h: h23, render: render19, Fragment: Fragment21 } = window.preact;
   var { byId: $3, fetch: fetch2, showTerminalStatus: showTerminalStatus2 } = window.DeckLabUI;
-  function errorMessage5(error) {
+  function errorMessage6(error) {
     return error instanceof Error ? error.message : String(error);
   }
   var activityStates = /* @__PURE__ */ new Map([
@@ -16465,12 +17283,12 @@
           },
           openArchive: (file, label2) => options.openArchive(view, file, label2),
           fail: (error) => {
-            showTerminalStatus2("读取归档失败：" + errorMessage5(error));
+            showTerminalStatus2("读取归档失败：" + errorMessage6(error));
           }
         } };
       } catch (error) {
         if (reading !== request || !current()) return;
-        content = "读取记录失败：" + errorMessage5(error);
+        content = "读取记录失败：" + errorMessage6(error);
       } finally {
         if (reading === request) {
           reading = void 0;
@@ -16635,7 +17453,7 @@
   function shared(kind) {
     return kind === "adb" || kind === "ssh";
   }
-  function errorMessage6(error) {
+  function errorMessage7(error) {
     return error instanceof Error ? error.message : String(error);
   }
   function owns(controller) {
@@ -16739,7 +17557,7 @@
           if (!receipt.ok && status2 !== 404) throw new Error(actionError(receipt));
           closed.add(session2.sid);
         } catch (error) {
-          failures.push(errorMessage6(error));
+          failures.push(errorMessage7(error));
         }
       }));
       closing = false;
@@ -16882,7 +17700,7 @@
           takeoverNotices.set(view, showTerminalStatus4(notice));
         }
       } catch (error) {
-        if (controlCurrent(view, identity)) showTerminalStatus4(" 介入失败：" + errorMessage6(error));
+        if (controlCurrent(view, identity)) showTerminalStatus4(" 介入失败：" + errorMessage7(error));
       } finally {
         finishControl(view, identity);
       }
@@ -16911,7 +17729,7 @@
         const controller = receipt.terminal_state?.controller;
         showTerminalStatus4(controller ? "已交还输入控制权 · " + controllerName(controller) : "已释放终端控制权");
       } catch (error) {
-        if (controlCurrent(view, identity)) showTerminalStatus4(errorMessage6(error));
+        if (controlCurrent(view, identity)) showTerminalStatus4(errorMessage7(error));
       } finally {
         finishControl(view, identity);
       }
@@ -17320,7 +18138,7 @@
   });
   var { h: h27, render: render22, Fragment: Fragment25, createRef: createRef2 } = window.preact;
   var { byId: $6, fetch: fetch5, showTerminalStatus: showTerminalStatus6 } = window.DeckLabUI;
-  function errorMessage7(error) {
+  function errorMessage8(error) {
     return error instanceof Error ? error.message : String(error);
   }
   function CredentialFields({ message: message4, user, password, cancel }) {
@@ -17564,7 +18382,7 @@
           view.connecting = false;
           view = attempt.view = current;
         }
-        options.showFailure(view, error.submissionUnknown ? " 连接可能仍在后台执行，请先查看任务记录" : " 失败：" + errorMessage7(cause), error.taskId);
+        options.showFailure(view, error.submissionUnknown ? " 连接可能仍在后台执行，请先查看任务记录" : " 失败：" + errorMessage8(cause), error.taskId);
         if (!error.submissionUnknown && (result?.code === "ssh-authentication-failed" || result?.code === "ssh-credentials-required")) {
           view.connecting = false;
           view.sshUserHint = result.ssh_user || view.sshUserHint;
@@ -21894,7 +22712,6 @@
   }
 
   // src/browser-modules/workbench/index.ts
-  var { adbRecoverable, createCommandReceipt, create: createTaskDrawer } = taskServices;
   (function(browser6) {
     "use strict";
     const window2 = browser6;
@@ -22620,13 +23437,7 @@
       desktop2.refresh(terminalView.current);
       const box = $7("d-info");
       const selected = board || terminalView.current && deviceDirectory2.find(terminalView.current.key);
-      const visible = renderDeviceInfo(
-        box,
-        info,
-        selected?.links,
-        deviceDirectory2.describeWiring(selected),
-        taskServices.configuredControlRoute
-      );
+      const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory2.describeWiring(selected));
       deviceMenu.setInfoAvailable(visible);
     }
     const identity = identityAssociation.create({

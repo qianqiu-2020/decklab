@@ -1,10 +1,9 @@
-import {taskServices} from '../tasks/browser';
+import {createClient} from '../tasks/client';
 import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots,
   type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions} from './model';
 import {requestWiring} from './client';
 import {WiringDialog} from './view';
 
-const {createClient} = taskServices;
 
 /* A draft belongs to a single scan and controller origin. */
 export function createControlSlots(browser: Window, onSaved: () => void) {

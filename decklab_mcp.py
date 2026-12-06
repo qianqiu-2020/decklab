@@ -76,7 +76,7 @@ SINGLE_BOARD_AGENT_TOOLS = DELEGATED_BOARD_TOOLS | frozenset({
     'list_visual_cases', 'start_visual_case_run', 'get_visual_case_run', 'list_visual_case_runs', 'get_visual_case_replay',
 })
 IDENTIFIED_BOARD_TOOLS = frozenset({
-    'get_board_usage_history', 'verify_adb_wiring', 'compare_boots', 'close_adb',
+    'get_board_usage_history', 'verify_adb_wiring', 'compare_boots', 'read_live_log_preview', 'close_adb',
     'execute_command', 'execute_adb_command', 'execute_terminal_command',
     'list_desktop_sessions', 'open_desktop', 'capture_desktop', 'desktop_input', 'close_desktop',
     'list_team_test_cases', 'get_team_test_case', 'get_team_test_round', 'run_team_test_case',

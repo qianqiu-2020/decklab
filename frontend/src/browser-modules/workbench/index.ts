@@ -11,7 +11,9 @@ import {imageWorkspaces as imageWorkspacesModule} from '../image-workspaces';
 import {createArchives} from '../archives';
 import {createBootComparison} from '../boot-compare/controller';
 import {navigation, records as terminalRecords, workspace as terminalWorkspace} from '../terminal-navigation';
-import {taskServices} from '../tasks/browser';
+import {createTaskDrawer} from '../tasks/drawer';
+import {adbRecoverable} from '../tasks/recovery';
+import {createCommandReceipt} from '../tasks/command-receipt';
 import {deviceDirectory as deviceDirectoryModule} from '../device-directory';
 import {renderDeviceInfo} from '../board-links/device-info';
 import {bindUsbTopology} from '../board-links/usb-topology';
@@ -24,7 +26,6 @@ import {createWorkbenchFlashEntry} from './flashing';
 import {stationAccess} from './station-access';
 import {mountWorkbenchToolbar} from './toolbar';
 
-const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskServices;
 
 /* Compose the workbench controllers and connect their component events. */
 (function (browser: Window) {
@@ -451,8 +452,7 @@ const {adbRecoverable, createCommandReceipt, create: createTaskDrawer} = taskSer
     desktop.refresh(terminalView.current);
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
-    const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory.describeWiring(selected),
-      taskServices.configuredControlRoute);
+    const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory.describeWiring(selected));
     deviceMenu.setInfoAvailable(visible);
   }
   const identity = identityAssociation.create({

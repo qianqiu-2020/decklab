@@ -1,6 +1,6 @@
 // Native VNC/RDP sessions remain on the collector. Only display updates and input
 // events cross this viewer; no target credentials or desktop protocol run here.
-import {taskServices} from '../tasks/browser';
+import {createRequest} from '../tasks/client';
 import {createComponent} from './component';
 import {createConnection, type Target} from './connection';
 import {mountControls} from './controls';
@@ -9,7 +9,6 @@ import {mountInputTools} from './input-tools';
 import {createSetupProgress, isInitialSetup} from './setup-progress';
 import {createSurface, integer} from './surface';
 
-const {createRequest} = taskServices;
 
 interface View {
   key: string;

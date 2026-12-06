@@ -1,7 +1,6 @@
-import {taskServices} from '../../tasks/browser';
+import {confirmAttempt} from '../../tasks/recovery';
 import type {FlashRecoveryBinding} from './workspace';
 
-const {confirmAttempt} = taskServices;
 
 /* Track the admitted task, its USB scope and the receipts for explicit recovery actions. */
 export const {createTaskObservation} = (function (browser: Window) {

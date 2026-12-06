@@ -105,6 +105,9 @@ class ArchiveAccess:
             raise ClientError('Use the original task ID from get_task or list_tasks')
         return self.client(token, device).get('/api/logs', task_window=task_id)
 
+    def live_log_preview(self, device, token=None):
+        return self.client(token, device).get('/api/log', view='live')
+
     def log_download(self, device, file, token=None, *, archive_connection=''):
         client = self.client(token, device)
         scope = {'archive_connection': archive_connection} if archive_connection else {}
@@ -145,6 +148,9 @@ class ArchiveAccess:
         bounded(limit, 1, 50, 'limit')
         scope = {'archive_connection': archive_connection} if archive_connection else {}
         return self.client(token, device).get('/api/commands', view=view, offset=offset, limit=limit, **scope)
+
+    def recorded_commands(self, device, token=None):
+        return self.client(token, device).get('/api/commands')
 
     def set_log_alias(self, device, kind, name, alias, token=None):
         client = self.client(token, device)
@@ -200,6 +206,11 @@ def register_archive_tools(server, access, Context, read_only, write, call, owne
                     archive_connection=archive_connection, complete_small=complete_small)
 
     @server.tool(annotations=read_only, structured_output=True)
+    def read_live_log_preview(device: str, ctx: Context) -> dict[str, Any]:
+        """Read the latest shareable serial log lines for an identified board. Each line's off is its original byte offset in file. Pass both to create_log_line_link to keep the location after the line leaves this window. Requires board-level log access."""
+        return call(ctx, access.live_log_preview, device=device)
+
+    @server.tool(annotations=read_only, structured_output=True)
     def read_task_serial_log(device: str, task_id: str, ctx: Context) -> dict[str, Any]:
         """Read the same archived serial excerpt as Web Task Details, using its original task ID and an identified board involved in that task. Returns collector timestamps, text and whether the window was limited. This is the board's serial log during the task, separate from command stdout. Agent grants can read only their own tasks."""
         return call(ctx, access.task_serial_log, device=device, task_id=task_id)
@@ -212,7 +223,7 @@ def register_archive_tools(server, access, Context, read_only, write, call, owne
     @server.tool(annotations=read_only, structured_output=True)
     def create_log_line_link(device: str, file: str, offset: int, ctx: Context, boot_id: str = '',
                              archive_connection: str = '') -> dict[str, Any]:
-        """Validate an archived line and return its path relative to the Web station origin. The recipient needs existing Web access. Use a literal byte offset from read_log_preview, read_archive_log, or search_boots."""
+        """Validate a log line and return its path relative to the Web station origin. The recipient needs existing Web access. Use its file byte offset from read_live_log_preview, read_log_preview, read_archive_log, or search_boots."""
         return call(ctx, access.archive_line_link, device=device, file=file, offset=offset, boot_id=boot_id,
                     archive_connection=archive_connection)
 
@@ -222,6 +233,11 @@ def register_archive_tools(server, access, Context, read_only, write, call, owne
         """List recognized shell echoes from serial, SSH and ADB archives. History is newest first and provides offset pagination, total, and original file and byte off. Frequent returns the top commands with use counts."""
         return call(ctx, access.archived_commands, device=device, view=view, offset=offset, limit=limit,
                     archive_connection=archive_connection)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_recorded_commands(device: str, ctx: Context) -> dict[str, Any]:
+        """Read the common commands shown by the Web terminal's quick suggestions. Uses recorded terminal input. Use list_archived_commands to include recognized command echoes from past serial, SSH and ADB logs."""
+        return call(ctx, access.recorded_commands, device=device)
 
     @server.tool(annotations=write, structured_output=True)
     def set_log_alias(device: str, kind: Literal['file', 'boot'], name: str, alias: str,

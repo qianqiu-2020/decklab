@@ -1,12 +1,11 @@
 // Owner-only host file inspection. Edited bytes become a new reviewed image.
 import type {FlashImageArtifact as ImageArtifact} from '../flashing/evidence/image-inputs';
 import type {FlashImagePreparationJob as ImagePreparationJob} from '../flashing/evidence/image-preparation';
-import {taskServices} from '../tasks/browser';
+import {createClient} from '../tasks/client';
 import {DirectoryBrowser, type Directory as HostDirectory} from './controller-sources';
 import {DocumentView, type FileEntry, type Preview} from './document-view';
 import {editImage, importImage, isDefinitiveFailure} from './workspace-requests';
 
-const {createClient} = taskServices;
 
 interface WorkspaceTask extends ImagePreparationJob {id: string; request_id?: string; result?: WorkspaceResult}
 interface WorkspaceResult extends NonNullable<ImagePreparationJob['result']> {

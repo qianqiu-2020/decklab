@@ -1,3 +1,13 @@
+import type {Task, TaskContext} from './model';
+
+export function adbRecoverable(task: Task | null | undefined, ctx: TaskContext | null | undefined) {
+  return !!(task?.kind === 'adb-connect' && task.state === 'failed' && !!ctx?.serial
+    && task.targets?.some(function (target) { return target.serial === ctx.serial && target.connection_id === ctx.connectionId; })
+    && task.progress?.stages?.some(function (step) {
+      return step.phase === 'adb-usb-transport-closed' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(step.endpoint || '');
+    }));
+}
+
 export interface Confirmation {
   confirmed_stopped?: boolean;
   process_stopped_confirmed?: boolean;

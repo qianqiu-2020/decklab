@@ -265,11 +265,13 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「复制此行链接」的定位路径。收件人使用自己的网页访问权限打开 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
 | `read_log_preview` | 使用与网页相同的归档预览，支持前后翻页、按字节跳转和跟随新增输出 |
+| `read_live_log_preview` | 查询已识别板卡最近写入的串口日志行。用返回的文件名和行偏移调用 `create_log_line_link`，该行滑出最近窗口后仍可打开归档 |
 | `read_task_serial_log` | 读取网页任务详情中同一个任务时段的串口归档。传原任务编号和实际参与的板卡。Agent 令牌只可读取由该令牌发起的任务 |
 | `read_command_serial` | 对应命令回执中的「查看本次串口」。根据原命令任务定位串口连接，从命令开始时保存的字节位置分页读取。需要具备原任务的访问权限 |
 | `get_serial_capture_events` | 查看设备诊断中的采集开始、停止及归档异常。可核对当前连接编号，单连接授权只返回该连接的事件 |
 | `get_log_download` | 获取网页归档里同一个完整日志文件的下载路径，使用原 MCP 令牌向工位下载 |
 | `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
+| `list_recorded_commands` | 查询终端快捷建议里的常用命令，来源为工位记录的终端输入 |
 | `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率。翻页时传回上一页的 `end` 和 `next_offset`，保持查询截止时间 |
 | `get_activity` | 查询会话与操作记录。`session_kind=adb` 或 `ssh` 沿用网页的连接方式筛选 |
 | `close_ssh` / `close_adb` | 关闭自己控制的共享终端会话 |

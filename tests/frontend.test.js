@@ -14,8 +14,8 @@ const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = ['ui-common.js', 'tasks.js'].map(name =>
-  fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
+const script = fs.readFileSync(path.join(__dirname, '..', 'static', 'ui-common.js'), 'utf8');
+const taskScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'tasks.js'), 'utf8');
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
 
 class Element {
@@ -348,10 +348,8 @@ function harness(options = {}) {
     return options.prompt ? options.prompt(text, value) : '新编号';
   };
   vm.runInNewContext(script, sandbox, { filename: 'index.html' });
-  const flashCalls = []; let taskOptions;
+  const flashCalls = [];
   if (options.flashCapture) {
-    const createTasks = sandbox.DeckLabTasks.create;
-    sandbox.DeckLabTasks.create = captured => { taskOptions = captured; return createTasks(captured); };
     sandbox.DeckLabFlashing = {create: () => ({open: (...args) => flashCalls.push(args), discover() {}})};
     if (options.flashCapture === 'legacy') {
       const append = document.head.appendChild.bind(document.head);
@@ -368,6 +366,7 @@ function harness(options = {}) {
     } else sandbox.DeckLabFlashing.includesEvidence = true;
   }
   vm.runInNewContext(appScript, sandbox, { filename: 'app.js' });
+  vm.runInNewContext(taskScript, sandbox, { filename: 'tasks.js' });
   if (options.wiring) {
     sandbox.dispatchEvent = () => {};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/control-slots.js'), 'utf8'), sandbox);
@@ -403,7 +402,7 @@ function harness(options = {}) {
   return { get, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent,
-    tasks: sandbox.DeckLabTasks, taskOptions, flashCalls };
+    tasks: sandbox.DeckLabTasks, flashCalls };
 }
 
 async function drain() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
@@ -4671,12 +4670,17 @@ test('assistant ADB shares the usual live terminal and there is no separate comm
   assert.doesNotMatch(markup, /id="(?:b-adb-command|adb-command-form)"/);
 });
 
-test('task-panel USB flash action opens its own original target without a selected UART board', async () => {
+test('task-panel USB flash action opens its original target, independent of the selected UART', async () => {
   const h = harness({flashCapture: true});
-  h.take('/api/devices').resolve({devices: []}); await drain();
   const current = {id: 'usb-only-original', kind: 'flash', state: 'interrupted', board_targets: [],
     flash_targets: [{target_id: 'original-usb-target', generation: 'initial-bootrom'}]};
-  h.taskOptions.openFlash(current);
+  h.take('/api/devices').resolve({devices: [{key:'A', alive:true, serial:'SN-A', connection_id:'connection-A'}]});
+  await drain();
+  h.select('A');
+  h.take('/api/tasks').resolve({tasks:[current]});
+  await drain();
+  const row = h.get('d-tasks').children[0];
+  row.children[1].children.find(button => button.textContent === '查看刷机').click();
   assert.equal(h.flashCalls.length, 1);
   assert.equal(h.flashCalls[0][0].target_id, 'original-usb-target');
   assert.equal(h.flashCalls[0][0].target_generation, 'initial-bootrom');

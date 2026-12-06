@@ -828,6 +828,55 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(tool(name, fixture.token, **args)['isError'])
             fixture.send.assert_not_called()
 
+    def test_recent_log_line_sharing_and_recorded_commands_use_web_results(self):
+        from test_archive_connections import NAME, write_capture
+
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            original_connection_token = fixture.token
+            device.record = fixture.manager.store.bind({'serial': 'FIXTURE-BOARD', 'serial_source': 'device-tree'},
+                                                       device.by_path, device.dev, 'fixture-board')
+            device.board.attach(device)
+            fixture.manager.boards[device.serial] = device.board
+            token, _ = fixture.grant_store.issue('device', device.serial)
+            root = Path(device.stable_dir())
+            write_capture(root.parent, root.name, 'share this exact line')
+            logfile = root / NAME
+            device.logpath = str(logfile)
+            fixture.manager.store.record_session_input(device.serial, 'serial', 'web', ['uname -a'])
+
+            def tool(name, authorization=token, **extra):
+                return rpc(authorization, 'tools/call', {'name': name, 'arguments': {'device': device.key, **extra}})
+
+            def result(name, **extra):
+                reply = tool(name, **extra)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            for name, route, query in (
+                ('read_live_log_preview', '/api/log', {'view': 'live'}),
+                ('list_recorded_commands', '/api/commands', {}),
+            ):
+                status, web = api_request(fixture.url, route, token, query={'key': device.key, **query})
+                self.assertEqual(status, 200, web)
+                self.assertEqual(result(name), web)
+            self.assertEqual(result('list_recorded_commands')['commands'][0]['command'], 'uname -a')
+            live = result('read_live_log_preview')
+            shared, = [row for row in live['lines'] if 'share this exact line' in row['text']]
+            with logfile.open('ab') as stream:
+                stream.write(b'more rows\n' * 160)
+            self.assertNotIn(shared, result('read_live_log_preview')['lines'])
+            location = result('create_log_line_link', file=live['file'], offset=shared['off'])['path']
+            self.assertEqual(parse_qs(urlsplit(location).fragment), {
+                'device': [device.serial], 'log': [live['file']], 'at': [str(shared['off'])],
+            })
+            self.assertIn(shared['text'], json.dumps(result('read_archive_log', file=live['file'], offset=shared['off'])))
+
+            entries = rpc(original_connection_token, 'tools/list', {})['result']['tools']
+            self.assertNotIn('read_live_log_preview', {entry['name'] for entry in entries})
+            self.assertIn('error', tool('read_live_log_preview', original_connection_token))
+            fixture.send.assert_not_called()
+
     def test_log_preview_reuses_web_cursors_and_follows_appended_output(self):
         from test_archive_connections import NAME, write_capture
 

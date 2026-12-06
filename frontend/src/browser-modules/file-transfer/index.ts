@@ -1,10 +1,10 @@
 import {TransferDialog, type DownloadLink, type TransferDraft, type TransferMode} from './form';
-import {taskServices} from '../tasks/browser';
+import {createClient} from '../tasks/client';
+import {fileTransferRoute} from '../tasks/presentation';
 import type {TaskContext, TaskResult, TransferRoute} from '../tasks/model';
 import {duration, errorMessage, number, type Board, type DeviceScope, type TaskPayload, type TransferTask} from './model';
 import {createReview} from './review';
 
-const {createClient, fileTransferRoute} = taskServices;
 
 interface Artifact {id: string; size?: number; sha256?: string; received?: number}
 interface ProgressMeter {start: number; samples: {time: number; offset: number}[]; shown: number}

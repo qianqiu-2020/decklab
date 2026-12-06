@@ -1,10 +1,10 @@
 /* Board power and boot controls. Capabilities and wiring revisions come from the station. */
-import {taskServices} from '../tasks/browser';
+import {createClient} from '../tasks/client';
+import {configuredControlRoute, controlTransportLabel, taskControlTransport} from '../tasks/presentation';
 import {actions as supportedActions, type Action, type Capability, type FormActions,
   type Hardware, type Selection, type View} from './model';
 import {draw as drawControls, launchers} from './view';
 
-const {createClient, configuredControlRoute, controlTransportLabel, taskControlTransport} = taskServices;
 
 const browser: Window = window;
 
