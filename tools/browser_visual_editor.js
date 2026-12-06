@@ -26,23 +26,25 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey}) {
   await rpc('Page.reload');
   const board = '[data-key="' + boardKey + '"]';
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(board) + '))'), 'station devices');
-  assert.ok(await evaluate(`!window.DeckLabBoardTests && !document.querySelector('script[src="/static/board-tests.js"]')`));
-  await evaluate(`(() => {
-    const append = document.head.appendChild.bind(document.head);
-    const delayed = [];
-    document.head.appendChild = node => {
-      if (node.getAttribute?.('src') === '/static/board-tests.js') { delayed.push(node); return node; }
-      return append(node);
-    };
-    document.querySelector(${JSON.stringify(board)}).click();
+  await evaluate(`window.caseLibraryLoads = () => performance.getEntriesByType('resource')
+    .filter(entry => new URL(entry.name).pathname === '/static/board-tests.js')
+    .map(entry => new URL(entry.name).search)`);
+  assert.deepEqual(await evaluate('caseLibraryLoads()'), []);
+  await rpc('Network.enable');
+  await rpc('Network.setBlockedURLs', {urls:['*/static/board-tests.js']});
+  await evaluate(`document.querySelector(${JSON.stringify(board)}).click(); document.querySelector('#b-board-tests').click();`);
+  try {
+    await until(() => evaluate("document.querySelector('#d-status').textContent.includes('无法加载用例库')"), 'case library load failure');
+  } finally {
+    await rpc('Network.setBlockedURLs', {urls:[]});
+  }
+  await evaluate(`
     document.querySelector('#b-board-tests').click(); document.querySelector('#b-board-tests').click();
     document.querySelector('[data-key="demo-k1"]').click();
-    window.caseLibraryLoads = delayed.length;
-    delayed.forEach(append);
-    document.head.appendChild = append;
-  })()`);
-  await until(() => evaluate('Boolean(window.DeckLabBoardTests)'), 'case library script');
-  assert.ok(await evaluate(`caseLibraryLoads === 1 && !document.getElementById('board-tests-dialog').open`));
+  `);
+  await until(() => evaluate("caseLibraryLoads().includes('?retry=1')"), 'case library module retry');
+  assert.ok(await evaluate(`!window.DeckLabBoardTests && !document.getElementById('board-tests-dialog').open &&
+    caseLibraryLoads().filter(query => query === '?retry=1').length === 1`));
   await evaluate(`window.visualNode = name => document.getElementById('board-tests-visual-' + name);
     window.visualChoose = value => {
       const picker = visualNode('case');
@@ -56,8 +58,9 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey}) {
       field.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:'insertText'}));
     };
     document.querySelector(${JSON.stringify(board)}).click();
-    document.querySelector('#b-board-tests').click();
-    visualNode('tab').click();`);
+    document.querySelector('#b-board-tests').click();`);
+  await until(() => evaluate("document.getElementById('board-tests-dialog').open"), 'open the original board after retry');
+  await evaluate("visualNode('tab').click()");
   await until(() => evaluate(`Boolean(visualNode('case').querySelector('option[value="custom-screen"]'))`), 'visual catalog');
   await evaluate(`visualNode('create').click()`);
   assert.ok(await evaluate(`document.activeElement === editorField('description')`));
@@ -126,7 +129,8 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey}) {
   await until(() => evaluate(`visualNode('case').querySelector('option[value="saved-late"]') &&
     !visualNode('create').disabled`), 'submitted save appears after switching views');
   assert.equal(await evaluate(`visualNode('case').value`), 'SCREEN');
-  return {draft_cancel_and_stale_result:true, permission_and_revision_shape:true, save_conflict_recovery:true,
+  return {lazy_module_retry:true, stale_board_open_discarded:true,
+    draft_cancel_and_stale_result:true, permission_and_revision_shape:true, save_conflict_recovery:true,
     duplicate_submission_prevented:true, builtin_copy_and_catalog_refresh:true, stale_tab_result_ignored:true,
     completed_save_refreshes_without_resetting_selection:true};
 };

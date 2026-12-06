@@ -21992,6 +21992,49 @@
     return { open };
   }
 
+  // src/browser-modules/workbench/board-tests.ts
+  function createUseCaseLibraryEntry(options2, notify) {
+    let controller;
+    let loading;
+    let loadFailures = 0;
+    let latestOpen = 0;
+    function load3() {
+      const url = "/static/board-tests.js" + (loadFailures ? "?retry=" + loadFailures : "");
+      loading ?? (loading = import(url).catch((error) => {
+        loadFailures++;
+        loading = void 0;
+        throw error;
+      }));
+      return loading;
+    }
+    async function open(task) {
+      const board = options2.getView();
+      if (!board) return;
+      const attempt = ++latestOpen;
+      const current = () => {
+        const view = options2.getView();
+        return attempt === latestOpen && view?.key === board.key && view.serial === board.serial && view.connectionId === board.connectionId;
+      };
+      if (!controller) {
+        const clear = notify("正在加载用例库…");
+        try {
+          const module = await load3();
+          if (current()) controller ?? (controller = module.boardTestsUI.create(options2));
+        } catch {
+          clear();
+          if (current()) notify("无法加载用例库，请重试。");
+          return;
+        }
+        clear();
+      }
+      if (current()) void controller?.open(task);
+    }
+    options2.byId("b-board-tests").addEventListener("click", () => {
+      void open();
+    });
+    return { open };
+  }
+
   // src/browser-modules/workbench/load-script.ts
   function loadScript(document3, path, registered) {
     if (registered()) return Promise.resolve();
@@ -22009,45 +22052,6 @@
       };
       document3.head.appendChild(script);
     });
-  }
-
-  // src/browser-modules/workbench/board-tests.ts
-  function createUseCaseLibraryEntry(browser6, options2, notify) {
-    const station = browser6;
-    let controller;
-    let loading;
-    let latestOpen = 0;
-    async function open(task) {
-      const board = options2.getView();
-      if (!board) return;
-      const attempt = ++latestOpen;
-      const current = () => {
-        const view = options2.getView();
-        return attempt === latestOpen && view?.key === board.key && view.serial === board.serial && view.connectionId === board.connectionId;
-      };
-      if (!station.DeckLabBoardTests) {
-        const clear = notify("正在加载用例库…");
-        loading ?? (loading = loadScript(browser6.document, "/static/board-tests.js", () => !!station.DeckLabBoardTests).finally(() => {
-          loading = void 0;
-        }));
-        try {
-          await loading;
-        } catch {
-          clear();
-          if (current()) notify("无法加载用例库，请重试。");
-          return;
-        }
-        clear();
-      }
-      if (current() && station.DeckLabBoardTests) {
-        controller ?? (controller = station.DeckLabBoardTests.create(options2));
-        void controller.open(task);
-      }
-    }
-    options2.byId("b-board-tests").addEventListener("click", () => {
-      void open();
-    });
-    return { open };
   }
 
   // src/browser-modules/workbench/flashing.ts
@@ -23213,7 +23217,7 @@
     });
     const titanxDialog = browser6.document.getElementById("titanx-setup");
     const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser6) : void 0;
-    const boardTests = createUseCaseLibraryEntry(window2, {
+    const boardTests = createUseCaseLibraryEntry({
       openTitanX: titanx?.open,
       replayAgent: deviceAgent,
       openCommandReceipt: taskUI.openCommandReceipt,

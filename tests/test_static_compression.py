@@ -190,6 +190,10 @@ class StaticCompressionTests(unittest.TestCase):
                 for name in modules:
                     marker = f'// src/browser-modules/tasks/{name}.ts'.encode()
                     self.assertEqual(bundle.count(marker), 1, name)
+        _, _, use_cases = self.read('/static/board-tests.js')
+        self.assertIn(b'export {', use_cases)
+        for old_global in (b'DeckLabBoardTests', b'DeckLabDeviceAgent', b'DeckLabTitanX'):
+            self.assertNotIn(old_global, use_cases)
         status, _, legacy = self.read('/static/tasks.js')
         self.assertEqual(status, 200)
         self.assertIn(b'DeckLabTasks', legacy)

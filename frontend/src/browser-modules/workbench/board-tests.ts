@@ -1,13 +1,23 @@
 import type {boardTestsUI} from '../board-tests';
-import {loadScript} from './load-script';
 
-export function createUseCaseLibraryEntry(browser: Window, options: Parameters<typeof boardTestsUI.create>[0],
+export function createUseCaseLibraryEntry(options: Parameters<typeof boardTestsUI.create>[0],
     notify: (message: string) => () => void) {
   type Controller = ReturnType<typeof boardTestsUI.create>;
-  const station = browser as Window & {DeckLabBoardTests?: typeof boardTestsUI};
   let controller: Controller | undefined;
-  let loading: Promise<void> | undefined;
+  let loading: Promise<{boardTestsUI: typeof boardTestsUI}> | undefined;
+  let loadFailures = 0;
   let latestOpen = 0;
+
+  function load() {
+    // Browsers cache a failed module import for the document's lifetime.
+    const url = '/static/board-tests.js' + (loadFailures ? '?retry=' + loadFailures : '');
+    loading ??= import(url).catch(error => {
+      loadFailures++;
+      loading = undefined;
+      throw error;
+    });
+    return loading;
+  }
 
   async function open(task?: {id: string}) {
     const board = options.getView();
@@ -18,12 +28,11 @@ export function createUseCaseLibraryEntry(browser: Window, options: Parameters<t
       return attempt === latestOpen && view?.key === board.key && view.serial === board.serial &&
         view.connectionId === board.connectionId;
     };
-    if (!station.DeckLabBoardTests) {
+    if (!controller) {
       const clear = notify('正在加载用例库…');
-      loading ??= loadScript(browser.document, '/static/board-tests.js', () => !!station.DeckLabBoardTests)
-        .finally(() => { loading = undefined; });
       try {
-        await loading;
+        const module = await load();
+        if (current()) controller ??= module.boardTestsUI.create(options);
       } catch {
         clear();
         if (current()) notify('无法加载用例库，请重试。');
@@ -31,10 +40,7 @@ export function createUseCaseLibraryEntry(browser: Window, options: Parameters<t
       }
       clear();
     }
-    if (current() && station.DeckLabBoardTests) {
-      controller ??= station.DeckLabBoardTests.create(options);
-      void controller.open(task);
-    }
+    if (current()) void controller?.open(task);
   }
 
   options.byId('b-board-tests').addEventListener('click', () => { void open(); });

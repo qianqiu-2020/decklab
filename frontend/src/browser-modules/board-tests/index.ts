@@ -46,12 +46,7 @@ export const boardTestsUI = (function (browser: Window) {
   type ButtonClick = import('preact').TargetedMouseEvent<HTMLButtonElement>;
   type ControlEvent<T extends HTMLElement> = import('preact').TargetedEvent<T>;
   type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
-  const global = browser as Window & {
-    DeckLabBoardTests: {create: typeof create};
-    DeckLabDeviceAgent?: ReplayAgent;
-    DeckLabTitanX?: {openBoard(board: BoardSelection): void};
-  };
-  const {h, render: mount, Fragment} = global.preact;
+  const {h, render: mount, Fragment} = browser.preact;
   const names: Record<string, string> = {'reboot-aging':'软件重启老化（NOR → UFS → Debian）','rtc-wake':'深度挂起与 RTC 唤醒'};
   const states: Record<string, string> = {queued:'排队',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 
@@ -64,8 +59,7 @@ export const boardTestsUI = (function (browser: Window) {
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
-  function create({byId,fetch,getView,copyText,openCommandReceipt,openTitanX = global.DeckLabTitanX?.openBoard,
-                   replayAgent = global.DeckLabDeviceAgent}: UIOptions) {
+  function create({byId,fetch,getView,copyText,openCommandReceipt,openTitanX,replayAgent}: UIOptions) {
     const $ = byId as Elements;
     const client = createClient(fetch);
     // Catalogue writes don't carry a terminal client ID.
@@ -128,7 +122,7 @@ export const boardTestsUI = (function (browser: Window) {
     };
     let teamCase: TeamCaseView | null = null;
     function linkedRetry(serial: string): RetryTarget | null {
-      const params = new URLSearchParams((global.location?.hash || '').slice(1));
+      const params = new URLSearchParams((browser.location?.hash || '').slice(1));
       const plan = params.get('plan'), job = params.get('job'), record = params.get('record');
       if (params.get('device') !== serial || !/^[1-9][0-9]{0,17}$/.test(plan || '')
           || !/^[A-Za-z0-9_-]{1,100}$/.test(job || '') || !/^[1-9][0-9]{0,17}$/.test(record || '')) return null;
@@ -155,8 +149,8 @@ export const boardTestsUI = (function (browser: Window) {
     async function startTeamCase(item: TeamDetails['case'], rounds: number, gen: number, retry?: RetryTarget) {
       if (!current(gen) || taskSubmissionBlocked()) return;
       const action = retry ? '复测' : '执行';
-      if (!global.confirm('在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
-      const rid = global.crypto.randomUUID?.() || Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
+      if (!browser.confirm('在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
+      const rid = browser.crypto.randomUUID?.() || Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
         n => n.toString(16).padStart(2,'0')).join('');
       pending = true;
       trackRequest(rid);
@@ -237,7 +231,7 @@ export const boardTestsUI = (function (browser: Window) {
         team.picked = id;
         renderTeamBrowser();
         showTeamCase(id);
-        if (global.matchMedia('(max-width: 700px)').matches)
+        if (browser.matchMedia('(max-width: 700px)').matches)
           teamCaseHost.querySelector('#board-tests-team-detail')?.scrollIntoView({block:'nearest'});
       }}), teamResultsHost);
     }
@@ -361,8 +355,8 @@ export const boardTestsUI = (function (browser: Window) {
       requestId=id;
       try {
         const key='decklab-board-test:'+selected.serial;
-        if (id) global.sessionStorage.setItem(key,id);
-        else global.sessionStorage.removeItem(key);
+        if (id) browser.sessionStorage.setItem(key,id);
+        else browser.sessionStorage.removeItem(key);
       } catch (_) { /* The task remains in controller history. */ }
     }
     function artifactURL(id: string) {
@@ -444,14 +438,14 @@ export const boardTestsUI = (function (browser: Window) {
         if (byRequest && requestId === id) trackRequest(null);
         localStatus = '';
         render();
-        if (blocksStart(run)) timer = global.setTimeout(() => follow(run.id), isRunning(run) ? 1000 : 4000);
+        if (blocksStart(run)) timer = browser.setTimeout(() => follow(run.id), isRunning(run) ? 1000 : 4000);
       } catch(error) {
         if (!readingCurrent()) return;
         const problem = failure(error);
         message(problem.message);
         if (!byRequest && selectedRun === id && task?.id !== id) inspector.clear(problem.message);
         const denied = [401,403,404].includes(problem.status);
-        if (!byRequest && (!denied || blockingRun?.id === id)) timer = global.setTimeout(() => follow(id), denied ? 4000 : 2000);
+        if (!byRequest && (!denied || blockingRun?.id === id)) timer = browser.setTimeout(() => follow(id), denied ? 4000 : 2000);
       } finally {
         if (followRead === reading) followRead = null;
       }
@@ -472,7 +466,7 @@ export const boardTestsUI = (function (browser: Window) {
       localCaseId = selectedRun = '';
       definition.hide();
       inspector.clear();
-      try { requestId=global.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
+      try { requestId=browser.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
       runHistory.clear();
       if (!dialog.open) dialog.showModal();
       if (retry) showTeamCase(null, retry);
@@ -521,8 +515,8 @@ export const boardTestsUI = (function (browser: Window) {
       const item=chosen();
       if (!item) return;
       const action=item.kind==='shell'?'以 root 执行 Shell 脚本。':item.id==='rtc-wake'?'挂起。':'重启。';
-      if (!global.confirm('开始 '+item.name+'？板卡将'+action)) return;
-      const gen=sequence, id=global.crypto.randomUUID?.() || Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
+      if (!browser.confirm('开始 '+item.name+'？板卡将'+action)) return;
+      const gen=sequence, id=browser.crypto.randomUUID?.() || Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
         n=>n.toString(16).padStart(2,'0')).join('');
       trackRequest(id);
       pending=true;
@@ -571,7 +565,7 @@ export const boardTestsUI = (function (browser: Window) {
     }
     async function releaseLocal() {
       if (!task?.flash?.recovery_required || pending) return;
-      const reason = global.prompt(task.kind === 'team-plan'
+      const reason = browser.prompt(task.kind === 'team-plan'
         ? '核实 TitanX 原计划及板端操作已结束后，填写解除复测限制的依据。'
         : '核实原用例已结束后，填写释放板卡的依据。');
       if (!reason?.trim()) return;
@@ -588,7 +582,5 @@ export const boardTestsUI = (function (browser: Window) {
     }
     return {open};
   }
-  const registered = {create};
-  Object.assign(global, {DeckLabBoardTests:registered});
-  return registered;
+  return {create};
 })(window);
