@@ -43,6 +43,7 @@
     ["flash-preview-selection", "预览待确认的刷机分区"],
     ["flash-confirm-selection", "确认分区并继续刷写"],
     ["task-get", "查询任务"],
+    ["task-serial-log", "读取任务串口归档"],
     ["terminal-open", "打开终端"],
     ["terminal-read", "读取终端"],
     ["terminal-write", "发送终端输入"],
@@ -92,7 +93,26 @@
     return (item.expires ?? 0) * 1e3 > Date.now();
   }
   function allows(item, kind) {
+    if (kind === "task-serial-log") return item?.state === "active" && item.task_serial_archive === true && leaseOpen(item) && item.capabilities.includes("serial");
     return item?.state === "active" || item?.state === "recovery" && (kind === "task-get" || kind === "terminal-close" || kind === "terminal-read" && leaseOpen(item));
+  }
+  function receiptFollow(command) {
+    const receipt = command?.result;
+    if (!command || !receipt) return;
+    if (command.kind === "task-serial-log") {
+      if (receipt.task_id && receipt.next) return {
+        kind: "task-serial-log",
+        args: { task_id: receipt.task_id, cursor: receipt.next },
+        label: "读取下一段归档"
+      };
+      return;
+    }
+    if (receipt.session_id) return {
+      kind: "terminal-read",
+      args: { session_id: receipt.session_id, offset: receipt.off ?? 0 },
+      label: typeof receipt.data_b64 === "string" ? "读取下一段输出" : "读取会话输出"
+    };
+    if (receipt.task_id) return { kind: "task-get", args: { task_id: receipt.task_id }, label: "查询任务状态" };
   }
   function operationArgs(kind, f) {
     const value = (name) => String(f.get(name) ?? "");
@@ -116,6 +136,7 @@
       case "task-start":
         return [kind, { kind: value("taskKind").trim(), params: JSON.parse(value("params") || "{}") }];
       case "task-get":
+      case "task-serial-log":
         return [kind, { task_id: value("taskId").trim() }];
       case "terminal-open":
         return [kind, { channel: value("channel") }];
@@ -320,11 +341,11 @@
       } }, operationOptions.map(([kind, label]) => h("option", {
         key: kind,
         value: kind,
-        disabled: allocation?.state === "recovery" && !allows(allocation, kind)
+        disabled: Boolean(allocation && !allows(allocation, kind))
       }, label)))),
       field({ label: "任务类型", name: "taskKind", kinds: ["task-start"], required: true, placeholder: "例如 board-test" }),
       field({ label: "任务参数（JSON）", name: "params", kinds: ["task-start"], type: "textarea" }),
-      field({ label: "任务 ID", name: "taskId", kinds: ["task-get", "flash-preview-selection", "flash-confirm-selection"], required: true }),
+      field({ label: "任务 ID", name: "taskId", kinds: ["task-get", "task-serial-log", "flash-preview-selection", "flash-confirm-selection"], required: true }),
       field({ label: "任务返回的布局摘要", name: "layoutDigest", kinds: ["flash-preview-selection", "flash-confirm-selection"], required: true }),
       field({ label: "分区选择（JSON 数组）", name: "selections", kinds: ["flash-preview-selection"], type: "textarea" }),
       field({ label: "已核对写入范围的计划 ID", name: "planId", kinds: ["flash-confirm-selection"], required: true }),
@@ -354,9 +375,8 @@
     actions
   }) {
     const receipt = currentCommand?.result;
-    const terminal = typeof receipt?.data_b64 === "string";
-    const following = receipt?.session_id ? "terminal-read" : "task-get";
-    const follow = Boolean((receipt?.session_id || receipt?.task_id) && allows(a, following));
+    const next = receiptFollow(currentCommand);
+    const follow = Boolean(next && allows(a, next.kind));
     const watchable = Boolean(canWatch && currentCommand?.status === "ok" && receipt?.session_id && ["terminal-open", "terminal-read"].includes(currentCommand.kind));
     const expires = a?.expires ?? 0;
     const summary = a ? [
@@ -398,7 +418,7 @@
       h(
         "button",
         { id: "follow", type: "button", hidden: !follow, disabled: busy === "follow", onClick: actions.followReceipt },
-        receipt?.session_id ? terminal ? "读取下一段输出" : "读取会话输出" : "查询任务状态"
+        next?.label
       ),
       h("button", {
         id: "watch-terminal",
@@ -654,6 +674,9 @@
         }
         const receipt = entry.result;
         receiptText = typeof receipt?.data_b64 === "string" ? (receipt.gap ? "部分早期输出已归档。\n" : "") + new TextDecoder().decode(outputBytes(receipt.data_b64)) || "当前偏移暂无新输出。" : JSON.stringify(entry, null, 2);
+        if (entry.kind === "task-serial-log" && typeof receipt?.data === "string") {
+          receiptText = (receipt.limited ? "工位仅保留了此任务时段的部分输出。\n" : "") + (receipt.data || "该时段暂无串口归档。");
+        }
         currentCommand = entry;
         paint();
       } catch (error) {
@@ -787,18 +810,14 @@
     }
     function followReceipt() {
       const a = allocation;
-      const receipt = currentCommand?.result;
-      if (!a || !receipt) return;
-      const kind = receipt.session_id ? "terminal-read" : "task-get";
-      if (!allows(a, kind)) return;
-      if (receipt.session_id) {
-        draft.sessionId = receipt.session_id;
-        draft.offset = String(receipt.off || 0);
-      } else if (receipt.task_id) {
-        draft.taskId = receipt.task_id;
-      } else return;
-      operation = kind;
-      void mutate("follow", (owner) => command(owner, a.id, kind, receipt.session_id ? { session_id: receipt.session_id, offset: receipt.off || 0 } : { task_id: receipt.task_id }));
+      const next = receiptFollow(currentCommand);
+      if (!a || !next || !allows(a, next.kind)) return;
+      if (next.kind === "terminal-read") {
+        draft.sessionId = next.args.session_id;
+        draft.offset = String(next.args.offset);
+      } else draft.taskId = next.args.task_id;
+      operation = next.kind;
+      void mutate("follow", (owner) => command(owner, a.id, next.kind, next.args));
     }
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {

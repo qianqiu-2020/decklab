@@ -1,5 +1,5 @@
 import type {RefObject} from 'preact';
-import {allocationTitle, allows, commandTitle, operationOptions, states, type Allocation, type Command, type DraftField,
+import {allocationTitle, allows, commandTitle, operationOptions, receiptFollow, states, type Allocation, type Command, type DraftField,
   type NodeSummary, type Operation, type OperationDraft, type Resource} from './model';
 import type {TerminalObservation} from './terminal-watch';
 
@@ -102,10 +102,10 @@ function OperationForm({allocation, busy, operation, draft, actions}: OperationP
       actions.selectOperation(option[0]);
     }
   }}, operationOptions.map(([kind, label]) => h('option', {key: kind, value: kind,
-    disabled: allocation?.state === 'recovery' && !allows(allocation, kind)}, label)))),
+    disabled: Boolean(allocation && !allows(allocation, kind))}, label)))),
   field({label: '任务类型', name: 'taskKind', kinds: ['task-start'], required: true, placeholder: '例如 board-test'}),
   field({label: '任务参数（JSON）', name: 'params', kinds: ['task-start'], type: 'textarea'}),
-  field({label: '任务 ID', name: 'taskId', kinds: ['task-get', 'flash-preview-selection', 'flash-confirm-selection'], required: true}),
+  field({label: '任务 ID', name: 'taskId', kinds: ['task-get', 'task-serial-log', 'flash-preview-selection', 'flash-confirm-selection'], required: true}),
   field({label: '任务返回的布局摘要', name: 'layoutDigest', kinds: ['flash-preview-selection', 'flash-confirm-selection'], required: true}),
   field({label: '分区选择（JSON 数组）', name: 'selections', kinds: ['flash-preview-selection'], type: 'textarea'}),
   field({label: '已核对写入范围的计划 ID', name: 'planId', kinds: ['flash-confirm-selection'], required: true}),
@@ -123,9 +123,8 @@ function durationField() {
 function AllocationDetail({allocation: a, allocationId, busy, commands, commandId, currentCommand,
     receiptText, canWatch, watch, watchOutput, operation, draft, actions}: DashboardProps) {
   const receipt = currentCommand?.result;
-  const terminal = typeof receipt?.data_b64 === 'string';
-  const following = receipt?.session_id ? 'terminal-read' : 'task-get';
-  const follow = Boolean((receipt?.session_id || receipt?.task_id) && allows(a, following));
+  const next = receiptFollow(currentCommand);
+  const follow = Boolean(next && allows(a, next.kind));
   const watchable = Boolean(canWatch && currentCommand?.status === 'ok' && receipt?.session_id
     && ['terminal-open', 'terminal-read'].includes(currentCommand.kind));
   const expires = a?.expires ?? 0;
@@ -146,7 +145,7 @@ function AllocationDetail({allocation: a, allocationId, busy, commands, commandI
       h('ul', {id: 'commands'}, h(SelectableList<Command>, {items: commands, selected: commandId, title: commandTitle, choose: actions.selectCommand}))),
     h('pre', {id: 'receipt', hidden: !currentCommand, 'aria-label': '操作回执'}, receiptText),
     h('button', {id: 'follow', type: 'button', hidden: !follow, disabled: busy === 'follow', onClick: actions.followReceipt},
-      receipt?.session_id ? terminal ? '读取下一段输出' : '读取会话输出' : '查询任务状态'),
+      next?.label),
     h('button', {id: 'watch-terminal', type: 'button', 'aria-pressed': pressed ? 'true' : 'false',
       'aria-controls': 'watch-output', hidden: !watchable, onClick: actions.toggleWatching}, pressed ? '停止旁观' : '持续旁观'),
     h('pre', {id: 'watch-output', 'aria-label': '持续旁观的终端输出', ref: watchOutput, hidden: !watch}, watch?.text ?? ''));

@@ -16,12 +16,12 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
-CAPABILITIES = ['board-test', 'serial']
+CAPABILITIES = ['board-test', 'serial', 'task-serial-log']
 PROTOCOL = '2025-11-25'
 RETRY_DELAYS = (0, 0.25, 0.5, 1, 2)
 READ_TOOLS = {'list_nodes', 'list_resources', 'get_allocation', 'get_operation'}
 KEYED_TOOLS = {'request_allocation', 'open_terminal', 'start_task', 'get_task',
-               'read_terminal', 'close_terminal', 'release_allocation'}
+               'read_terminal', 'read_task_serial_log', 'close_terminal', 'release_allocation'}
 
 
 class CheckError(RuntimeError):
@@ -154,6 +154,9 @@ class Pipeline:
         server = self.client.rpc('initialize', {'protocolVersion': PROTOCOL, 'capabilities': {},
             'clientInfo': {'name': 'decklab-fleet-ci-acceptance', 'version': '1'}})
         require(server.get('protocolVersion') == PROTOCOL, 'Center MCP version negotiation failed')
+        tools = self.client.rpc('tools/list', {}, retry=True).get('tools', [])
+        require(any(tool.get('name') == 'read_task_serial_log' for tool in tools),
+                'Center MCP does not offer the task serial archive')
         nodes = {row['id']: row for row in self.client.tool('list_nodes')['nodes'] if row.get('online')}
         require(opt.node != opt.peer and {opt.node, opt.peer} <= nodes.keys(),
                 'Configured board station and distinct peer must be enrolled and online')
@@ -216,6 +219,35 @@ class Pipeline:
             self.live_serial_bytes += len(data)
             self.record(live_serial_bytes=self.live_serial_bytes)
         return bool(data)
+
+    def read_serial_archive(self, task_id, marker):
+        cursor = None
+        offset = 0
+        digest = hashlib.sha256()
+        tail = b''
+        found = False
+        for index in range(64):
+            scope = {'task_id': task_id, **({'cursor': cursor} if cursor else {})}
+            page = self.observe('read_task_serial_log', f'serial-archive-{index}', **scope)
+            require(page['task_id'] == task_id and page['offset'] == offset,
+                    'Center returned a mismatched task serial archive')
+            data = page['data'].encode('utf-8')
+            offset += len(data)
+            digest.update(data)
+            found = found or bool(marker.search(tail + data))
+            tail = (tail + data)[-128:]
+            following = page['next']
+            if following is None:
+                require(offset == page['total_bytes'] and found,
+                        'Task serial archive is incomplete or missing the saved case receipt')
+                self.record(archive_bytes=offset, archive_sha256=digest.hexdigest(),
+                            archive_pages=index + 1, archive_limited=page['limited'], archive_marker='matched')
+                return
+            require(bool(data) and following['offset'] == offset
+                    and (cursor is None or following['revision'] == cursor['revision']),
+                    'Task serial archive cursor skipped output or its revision changed')
+            cursor = following
+        raise CheckError('Task serial archive exceeded 64 pages')
 
     def run(self):
         resource = self.preflight()
@@ -283,6 +315,7 @@ class Pipeline:
             require(self.serial_marker, 'Shared serial output does not contain the saved case receipt')
             self.record(serial_bytes=self.serial_offset, serial_sha256=self.serial_digest.hexdigest(),
                         serial_marker='matched')
+            self.read_serial_archive(task_id, marker)
         finally:
             if self.allocation_id and self.task_settled:
                 try:

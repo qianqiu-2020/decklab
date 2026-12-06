@@ -150,6 +150,57 @@ class FleetFrontendTests(unittest.TestCase):
         bad = {**args, 'preview': 'false'}
         self.assertEqual(self.rpc('tools/call', {'name':'select_flash', 'arguments':bad})[1]['error']['code'], -32602)
 
+    def test_task_serial_archive_uses_the_same_web_and_mcp_receipt(self):
+        credential = 'e' * 48
+        self.store.enroll(self.store.invite('frontend-project', 'rack'), {'name':'Rack', 'token':credential})
+        device = {'id':'demo', 'serial':'demo', 'model':'QA', 'capabilities':['serial', 'identify'],
+                  'connection_id':'uart', 'available':True}
+
+        def sync(receipts=()):
+            return self.store.sync(credential, {'resources':[device], 'paused':False, 'receipts':list(receipts)})['commands']
+
+        def finish(command, result):
+            sync([{'command_id':command['command_id'], 'status':'ok', 'result':result}])
+
+        sync()
+        lease = self.tool('request_allocation', {'capabilities':['serial', 'identify'], 'request_id':'allocate-board'})
+        aid = lease['structuredContent']['allocation']['id']
+        claim, = sync()
+        finish(claim, {})
+        tid = 'a' * 24
+        base = {'allocation_id':aid, 'request_id':'read-task-log', 'task_id':tid}
+        self.assertEqual(self.rpc('tools/call', {'name':'read_task_serial_log', 'arguments':base}),
+                         (403, {'error':'handle-not-in-allocation'}))
+        self.tool('start_task', {'allocation_id':aid, 'request_id':'identify-board', 'kind':'identify'})
+        submitted, = sync()
+        finish(submitted, {'task_id':tid})
+        self.assertTrue(self.tool('read_task_serial_log', base)['isError'])
+        device['capabilities'].append('task-serial-log')
+        sync()
+        operation = self.tool('read_task_serial_log', base)['structuredContent']['command']
+        queued, = sync()
+        self.assertEqual((queued['command_id'], queued['kind'], queued['args']),
+                         (operation['id'], 'task-serial-log', {'task_id':tid}))
+        next_page = {'offset':12, 'revision':'1' * 64}
+        finish(queued, {'task_id':tid, 'data':'log page one', 'next':next_page, 'limited':False})
+        cid = operation['id']
+        result = self.tool('get_operation', {'allocation_id':aid, 'command_id':cid})['structuredContent']
+        path = f'/api/fleet/allocations/{aid}/commands'
+        status, _, data = self.request('GET', path + '/' + cid, headers=self.headers)
+        self.assertEqual((status, json.loads(data)), (200, result))
+        status, _, data = self.request('POST', path, {'kind':'task-serial-log', 'request_id':'read-next-page',
+                                                     'args':{'task_id':tid, 'cursor':next_page}}, self.headers)
+        queued, = sync()
+        self.assertEqual(status, 200)
+        self.assertEqual(queued['command_id'], json.loads(data)['command']['id'])
+        self.assertEqual(queued['args']['cursor'], next_page)
+        foreign = dict(self.headers, Authorization='Bearer ' + self.store.project_token('other'))
+        self.assertTrue(self.tool('read_task_serial_log', base, foreign)['isError'])
+        previous = self.store.clock()
+        self.store.clock = lambda: previous + 901
+        expired = self.tool('get_operation', {'allocation_id':aid, 'command_id':cid})['structuredContent']
+        self.assertEqual(expired['command']['result'], {'expired':True})
+
     @unittest.skipUnless(importlib.util.find_spec('mcp'), 'optional MCP SDK not installed')
     def test_official_client_lists_tools_and_calls_center(self):
         import httpx2

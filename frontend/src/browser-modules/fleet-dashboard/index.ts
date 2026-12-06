@@ -1,5 +1,5 @@
 import {errorText, ProjectCredentialError, randomId, request, selectionPath} from './client';
-import {allows, leaseOpen, operationArgs, operationDraft, type Allocation, type Command, type DraftField, type NodeSummary,
+import {allows, leaseOpen, operationArgs, operationDraft, receiptFollow, type Allocation, type Command, type DraftField, type NodeSummary,
   type Operation, type Resource} from './model';
 import {createTerminalWatch, outputBytes} from './terminal-watch';
 import {FleetDashboard} from './view';
@@ -139,6 +139,9 @@ function mount(root: HTMLElement) {
         ? (receipt.gap ? '部分早期输出已归档。\n' : '') + new TextDecoder().decode(outputBytes(receipt.data_b64))
           || '当前偏移暂无新输出。'
         : JSON.stringify(entry, null, 2);
+      if (entry.kind === 'task-serial-log' && typeof receipt?.data === 'string') {
+        receiptText = (receipt.limited ? '工位仅保留了此任务时段的部分输出。\n' : '') + (receipt.data || '该时段暂无串口归档。');
+      }
       currentCommand = entry;
       paint();
     } catch (error) {
@@ -274,19 +277,14 @@ function mount(root: HTMLElement) {
 
   function followReceipt() {
     const a = allocation;
-    const receipt = currentCommand?.result;
-    if (!a || !receipt) return;
-    const kind = receipt.session_id ? 'terminal-read' : 'task-get';
-    if (!allows(a, kind)) return;
-    if (receipt.session_id) {
-      draft.sessionId = receipt.session_id;
-      draft.offset = String(receipt.off || 0);
-    } else if (receipt.task_id) {
-      draft.taskId = receipt.task_id;
-    } else return;
-    operation = kind;
-    void mutate('follow', owner => command(owner, a.id, kind, receipt.session_id
-      ? {session_id: receipt.session_id, offset: receipt.off || 0} : {task_id: receipt.task_id}));
+    const next = receiptFollow(currentCommand);
+    if (!a || !next || !allows(a, next.kind)) return;
+    if (next.kind === 'terminal-read') {
+      draft.sessionId = next.args.session_id;
+      draft.offset = String(next.args.offset);
+    } else draft.taskId = next.args.task_id;
+    operation = next.kind;
+    void mutate('follow', owner => command(owner, a.id, next.kind, next.args));
   }
 
   document.addEventListener('visibilitychange', () => {

@@ -104,6 +104,47 @@ class FleetNodeTests(unittest.TestCase):
     def claim(self, cap=None):
         return self.cmd('claim', {'ttl': 90, 'project': 'test', 'capabilities': cap or ['serial']})
 
+    def test_reads_the_original_task_serial_archive_in_utf8_pages(self):
+        from decklab_core.fleet_node_execution import TASK_LOG_PAGE_BYTES
+
+        self.register()
+        self.assertEqual(self.send(self.claim())['status'], 'ok')
+        actor, = self.node._db.execute('SELECT actor FROM allocations WHERE id=?', (self.aid,)).fetchone()
+        tasks = self.manager.tasks.store
+        target = [{'serial': self.sn, 'connection_id': self.cid}]
+        now = int(time.time())
+        with mock.patch('decklab_core.tasks.time.time', return_value=now):
+            task_id = tasks.create('identify', actor, '', target)
+            other = tasks.create('identify', actor, '', target)
+        with self.node._db:
+            self.node._db.execute('INSERT INTO jobs VALUES(?,?)', (self.aid, task_id))
+        args = {'task_id': task_id}
+        self.assertEqual(self.send(self.cmd('task-serial-log', args))['result']['code'], 'task-not-finished')
+        self.assertEqual(self.send(self.cmd('task-serial-log', {'task_id':other}))['status'], 'failed')
+        with mock.patch('decklab_core.tasks.time.time', return_value=now + 5):
+            tasks.update(task_id, 'completed')
+
+        def line(at, data):
+            return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)) + '  ' + data + '\n'
+
+        capture = self.base / time.strftime('serial-%Y%m%d.log', time.localtime(now))
+        expected = line(now + 1, 'x' * (TASK_LOG_PAGE_BYTES - 22) + '板卡归档')
+        capture.write_text(line(now - 1, 'before') + expected + line(now + 6, 'after'), encoding='utf-8')
+        with mock.patch.object(self.device, 'stable_dir', return_value=str(self.base)):
+            first = self.send(self.cmd('task-serial-log', args))
+            self.assertEqual(first['status'], 'ok', first)
+            self.assertEqual(first['result']['next']['offset'], TASK_LOG_PAGE_BYTES - 1)
+            following = {**args, 'cursor':first['result']['next']}
+            second = self.send(self.cmd('task-serial-log', following))
+            self.assertEqual(second['status'], 'ok', second)
+            self.assertEqual(first['result']['data'] + second['result']['data'], expected)
+            self.assertIsNone(second['result']['next'])
+            capture.write_text(line(now + 2, 'changed'), encoding='utf-8')
+            self.assertEqual(self.send(self.cmd('task-serial-log', following))['result']['code'], 'archive-changed')
+            self.collector.lose_after = '/api/logs'
+            failed = self.send(self.cmd('task-serial-log', args))
+            self.assertEqual((failed['status'], failed['result']['code']), ('failed', 'collector-read-unavailable'))
+
     def test_unenroll_keeps_registration_until_exact_center_ack_and_preserves_receipts(self):
         self.register()
         prior = self.node.snapshot()

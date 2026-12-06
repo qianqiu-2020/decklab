@@ -264,7 +264,7 @@ class FleetNode:
                 now = int(time.time())
                 for receipt in pending:
                     self._db.execute("""UPDATE commands SET pending=0, acknowledged=CASE
-                        WHEN kind IN ('terminal-read','task-get','flash-capabilities','flash-selection')
+                        WHEN kind IN ('terminal-read','task-get','task-serial-log','flash-capabilities','flash-selection')
                         AND json_extract(receipt,'$.result.expired') IS NULL THEN ? ELSE 0 END WHERE id=?""",
                         (now, receipt['command_id']))
                 # Keep the signature/tombstone for duplicate deliveries. The

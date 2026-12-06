@@ -36,6 +36,8 @@ TASK_FIELDS = {
 FLASH_TASKS = frozenset(('flash-preview', 'flash', 'image-download'))
 CHANNELS = frozenset(('serial', 'ssh', 'adb'))
 MAX_OFFSET = (1 << 63) - 1
+TASK_LOG_PAGE_BYTES = 32 * 1024
+FINAL_TASK_STATES = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 
 
 def uncertain_collector_response(error):
@@ -72,14 +74,14 @@ def features(row):
             if state == 'connected' and (supported or not link['capabilities']):
                 online = True
         if 'serial' in caps:
-            caps.update(('board-test', 'identify'))
+            caps.update(('board-test', 'identify', 'task-serial-log'))
         caps.update(channel + '-command' for channel in CHANNELS if channel in caps)
         return caps, online
     wiring = row.get('usb_wiring') or {}
     info = row.get('info') or {}
     caps = set()
     if row.get('alive'):
-        caps.update(('serial', 'board-test', 'identify'))
+        caps.update(('serial', 'board-test', 'identify', 'task-serial-log'))
         if (row.get('ssh_settings') or {}).get('saved') or str(info.get('sshd', '')).lower() in ('active', 'running'):
             caps.add('ssh')
     if (wiring.get('adb') or {}).get('state') == 'verified':
@@ -240,7 +242,7 @@ class StationExecutor:
             except FleetError as error:
                 status = 'failed'
                 code = error.code or 'station-error'
-                if (kind in ('task-get', 'terminal-read') and uncertain_collector_response(error)
+                if (kind in ('task-get', 'task-serial-log', 'terminal-read') and uncertain_collector_response(error)
                         and code not in ('stale-lease', 'lease-recovery')):
                     # A lost read cannot leave a board action in doubt. Even
                     # older centers keep the lease active on a failed read.
@@ -318,9 +320,19 @@ class StationExecutor:
             raise FleetError('上次操作尚未核实，请查看原任务或终端', 409, 'lease-recovery')
         if kind == 'renew':
             return self.renew(cmd, args.get('ttl'), actor, target, proof, owner, replay)
+        grants = json.loads(saved['capabilities'])
+        if kind == 'task-serial-log':
+            if 'serial' not in grants:
+                raise FleetError('此次分配没有授权串口日志', 403)
+            # The archive is attached to the task and board, including across
+            # a serial reconnect. The active lease still fences both reads.
+            page = self.task_serial_log(aid, args, actor, target)
+            current = self.read_owner(target, actor)
+            if not our_owner(current) or current.get('state') != 'active':
+                raise FleetError('读取期间工位占用已到期或变更', 409, 'stale-lease')
+            return page
         target['connection_id'] = binding
         write = {**target, 'execution_lease': proof}
-        grants = json.loads(saved['capabilities'])
         if kind == 'flash-capabilities':
             if 'flash' not in grants or args:
                 raise FleetError('此次分配没有授权该刷机查询', 403)
@@ -673,12 +685,47 @@ class StationExecutor:
             self.db.execute('INSERT OR IGNORE INTO jobs VALUES(?,?)', (aid, task['id']))
         return {'task_id': task['id'], 'request_id': cid, 'state': task.get('state')}
 
-    def task_result(self, aid, task_id, actor, serial):
+    def allocated_task(self, aid, task_id, actor, serial):
         if not isinstance(task_id, str) or not re.fullmatch('[a-f0-9]{24}', task_id):
             raise FleetError('无效的任务编号')
         if not self.db.execute('SELECT 1 FROM jobs WHERE allocation=? AND task_id=?', (aid, task_id)).fetchone():
             raise FleetError('当前分配无权读取此任务', 403)
-        task = self.read_task(task_id, actor, serial)
+        return self.read_task(task_id, actor, serial)
+
+    def task_serial_log(self, aid, args, actor, target):
+        task_id, cursor = args.get('task_id'), args.get('cursor')
+        task = self.allocated_task(aid, task_id, actor, target['serial'])
+        if task.get('state') not in FINAL_TASK_STATES:
+            raise FleetError('任务结束后可读取对应的串口归档', 409, 'task-not-finished')
+        archive = self.request('/api/logs', actor, query={**target, 'task_window': task_id})
+        if not isinstance(archive.get('data'), str) or type(archive.get('limited')) is not bool:
+            raise FleetError('工位串口归档回执无效', 502)
+        data = archive['data'].encode('utf-8')
+        revision = hashlib.sha256(data).hexdigest()
+        offset = 0
+        if cursor is not None:
+            if not isinstance(cursor, dict) or cursor.keys() != {'offset', 'revision'}:
+                raise FleetError('无效的日志游标')
+            offset = cursor['offset']
+            if cursor['revision'] != revision:
+                raise FleetError('日志归档已变化，请从第一页重新读取', 409, 'archive-changed')
+            if type(offset) is not int or not 0 <= offset <= len(data):
+                raise FleetError('无效的日志偏移')
+        block = data[offset:offset + TASK_LOG_PAGE_BYTES]
+        # Trim at a UTF-8 boundary so each page can be displayed by itself.
+        try:
+            page = block.decode('utf-8')
+        except UnicodeDecodeError as error:
+            if error.reason != 'unexpected end of data':
+                raise FleetError('日志偏移不在字符边界') from None
+            page = block[:error.start].decode('utf-8')
+        following = offset + len(page.encode('utf-8'))
+        return {'task_id': task_id, 'data': page, 'limited': archive['limited'], 'total_bytes': len(data),
+                'from': archive.get('from'), 'to': archive.get('to'), 'offset': offset,
+                'next': {'offset': following, 'revision': revision} if following < len(data) else None}
+
+    def task_result(self, aid, task_id, actor, serial):
+        task = self.allocated_task(aid, task_id, actor, serial)
         if task.get('kind') == 'flash-preview' and task.get('state') == 'completed':
             plan = (task.get('result') or {}).get('plan') or {}
             if (not isinstance(plan.get('id'), str) or not re.fullmatch('[0-9a-f]{24}', plan['id'])

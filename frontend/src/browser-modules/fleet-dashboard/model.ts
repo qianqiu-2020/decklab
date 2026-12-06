@@ -5,14 +5,19 @@ export interface Resource {
 export interface NodeSummary {id: string; name: string; pool: string; online: boolean; paused: boolean; revoked: boolean}
 export interface Allocation {
   id: string; state: string; model: string; serial: string | null; capabilities: string[]; expires: number | null;
+  task_serial_archive?: boolean;
 }
-export interface Receipt {data_b64?: string; gap?: boolean; off?: number; alive?: boolean; session_id?: string; task_id?: string; error?: string}
+interface LogCursor {offset: number; revision: string}
+export interface Receipt {
+  data_b64?: string; gap?: boolean; off?: number; alive?: boolean; session_id?: string; task_id?: string; error?: string;
+  data?: string; limited?: boolean; next?: LogCursor | null;
+}
 export interface Command {id: string; allocation_id: string; kind: string; status: string; result?: Receipt}
 
 export const operationOptions = [
   ['task-start', '执行任务'], ['flash-capabilities', '读取刷机能力'],
   ['flash-preview-selection', '预览待确认的刷机分区'], ['flash-confirm-selection', '确认分区并继续刷写'],
-  ['task-get', '查询任务'], ['terminal-open', '打开终端'], ['terminal-read', '读取终端'],
+  ['task-get', '查询任务'], ['task-serial-log', '读取任务串口归档'], ['terminal-open', '打开终端'], ['terminal-read', '读取终端'],
   ['terminal-write', '发送终端输入'], ['terminal-close', '关闭终端'],
 ] as const;
 export type Operation = typeof operationOptions[number][0];
@@ -43,8 +48,26 @@ export function leaseOpen(item: Allocation) {
 }
 
 export function allows(item: Allocation | undefined, kind: Operation) {
+  if (kind === 'task-serial-log') return item?.state === 'active' && item.task_serial_archive === true
+    && leaseOpen(item) && item.capabilities.includes('serial');
   return item?.state === 'active' || item?.state === 'recovery'
     && (kind === 'task-get' || kind === 'terminal-close' || kind === 'terminal-read' && leaseOpen(item));
+}
+
+export function receiptFollow(command: Command | undefined) {
+  const receipt = command?.result;
+  if (!command || !receipt) return;
+  if (command.kind === 'task-serial-log') {
+    if (receipt.task_id && receipt.next) return {
+      kind: 'task-serial-log' as const, args: {task_id: receipt.task_id, cursor: receipt.next}, label: '读取下一段归档',
+    };
+    return;
+  }
+  if (receipt.session_id) return {
+    kind: 'terminal-read' as const, args: {session_id: receipt.session_id, offset: receipt.off ?? 0},
+    label: typeof receipt.data_b64 === 'string' ? '读取下一段输出' : '读取会话输出',
+  };
+  if (receipt.task_id) return {kind: 'task-get' as const, args: {task_id: receipt.task_id}, label: '查询任务状态'};
 }
 
 export function operationArgs(kind: Operation, f: FormData): [string, object] {
@@ -59,7 +82,8 @@ export function operationArgs(kind: Operation, f: FormData): [string, object] {
         preview: false, plan_id: value('planId').trim()}];
     case 'task-start':
       return [kind, {kind: value('taskKind').trim(), params: JSON.parse(value('params') || '{}')}];
-    case 'task-get': return [kind, {task_id: value('taskId').trim()}];
+    case 'task-get':
+    case 'task-serial-log': return [kind, {task_id: value('taskId').trim()}];
     case 'terminal-open': return [kind, {channel: value('channel')}];
     case 'terminal-read': return [kind, {session_id: value('sessionId').trim(), offset: Number(value('offset'))}];
     case 'terminal-write': return [kind, {session_id: value('sessionId').trim(), text: value('text')}];

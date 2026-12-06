@@ -404,7 +404,7 @@ class FleetStore:
         # Original transcripts stay on the station. The mailbox only buffers a
         # read response long enough for its caller to collect it.
         db.execute("""UPDATE commands SET result='{"expired":true}'
-            WHERE kind='terminal-read' AND status='ok' AND created<? AND result!='{"expired":true}'""",
+            WHERE kind IN ('terminal-read','task-serial-log') AND status='ok' AND created<? AND result!='{"expired":true}'""",
                    (now - 900,))
 
     def _inventory(self, db, project):
@@ -491,11 +491,14 @@ class FleetStore:
             return {'allocation': self._allocation(db, project, aid)}
 
     def _allocation(self, db, project, aid):
-        row = db.execute('SELECT * FROM allocations WHERE project=? AND id=?', (project, aid)).fetchone()
+        row = db.execute('''SELECT a.*, r.caps AS resource_caps FROM allocations a
+            LEFT JOIN resources r ON r.node=a.node AND r.id=a.resource
+            WHERE a.project=? AND a.id=?''', (project, aid)).fetchone()
         if not row:
             raise FleetError(404, 'allocation-not-found')
         return {'id': aid, 'project': project, 'state': row['state'], 'node_id': row['node'],
                 'resource_id': row['resource'], 'serial': row['serial'], 'created': row['created'],
+                'task_serial_archive': 'task-serial-log' in json.loads(row['resource_caps'] or '[]'),
                 'expires': row['expires'], **json.loads(row['spec'])}
 
     def allocation(self, token, aid):
@@ -569,6 +572,8 @@ class FleetStore:
                     raise FleetError(409, 'allocation-not-active')
                 if kind == 'terminal-read' and allocation['expires'] <= self.clock():
                     raise FleetError(409, 'allocation-expired')
+            if kind == 'task-serial-log' and not allocation['task_serial_archive']:
+                raise FleetError(409, 'station-archive-unsupported')
             cid = self._queue(db, aid, allocation['node_id'], kind, args, key,
                               'ok' if state == 'released' else 'queued')
             return {'command': self._result(db, aid, cid)}
@@ -580,6 +585,7 @@ def validate_command(kind, args, allowed):
               'flash-selection': ({'task_id', 'layout_digest', 'preview'},
                                   {'task_id', 'layout_digest', 'preview', 'selections', 'plan_id'}),
               'task-start': ({'kind'}, {'kind','params'}), 'task-get': ({'task_id'}, {'task_id'}),
+              'task-serial-log': ({'task_id'}, {'task_id', 'cursor'}),
               'terminal-open': ({'channel'}, {'channel'}), 'terminal-read': ({'session_id'}, {'session_id','offset'}),
               'terminal-write': ({'session_id','text'}, {'session_id','text'}),
               'terminal-close': ({'session_id'}, {'session_id'})}
@@ -595,6 +601,15 @@ def validate_command(kind, args, allowed):
             raise FleetError(403, 'task-not-authorized')
     if kind in ('flash-capabilities', 'flash-selection') and 'flash' not in allowed:
         raise FleetError(403, 'flash-not-authorized')
+    if kind == 'task-serial-log':
+        if 'serial' not in allowed:
+            raise FleetError(403, 'serial-log-not-authorized')
+        if 'cursor' in args:
+            cursor = args['cursor']
+            keys(cursor, {'offset', 'revision'}, {'offset', 'revision'})
+            if (type(cursor['offset']) is not int or not 0 <= cursor['offset'] <= 2**53 - 1
+                    or not re.fullmatch('[a-f0-9]{64}', text(cursor['revision']))):
+                raise FleetError(400, 'invalid-log-cursor')
     if kind == 'flash-selection':
         text(args['layout_digest'])
         if type(args['preview']) is not bool:

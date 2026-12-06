@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -164,7 +165,7 @@ class CICaseTests(unittest.TestCase):
                 row['online'] for row in rows), 'both nodes', 5, 0.05)
             until(lambda: direct.tool('list_resources')['resources'], lambda rows: len(rows) == 1 and rows[0]['available'],
                   'selected resource', 5, 0.05)
-            lose = {'request_allocation', 'start_task', 'read_terminal', 'release_allocation'}
+            lose = {'request_allocation', 'start_task', 'read_terminal', 'read_task_serial_log', 'release_allocation'}
             port, exchanges = stack.enter_context(center_with_interrupted_replies(center_port, lose))
             proxy_origin = 'http://127.0.0.1:%d' % port
             client = Client(proxy_origin, token, allow_loopback=True)
@@ -189,6 +190,9 @@ class CICaseTests(unittest.TestCase):
                         device.cv.notify_all()
                     if not observed.wait(3):
                         raise RuntimeError('CI did not read serial while case was running')
+                    stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+                    archive = base / ('serial-' + stamp[:10].replace('-', '') + '.log')
+                    archive.write_bytes(stamp.encode() + b'  ' + output)
                     with device.cv:
                         device.buf.extend(output)
                         device.cv.notify_all()
@@ -211,6 +215,7 @@ class CICaseTests(unittest.TestCase):
                     observed.set()
 
             with patch('decklab_core.board_cases.BoardCase.run', run_case), \
+                    patch.object(device, 'stable_dir', return_value=str(base)), \
                     patch('decklab_core.platform_tools.adb_executable', return_value='/fixture/adb'), \
                     patch('decklab_core.board_cases.find_transport', return_value=('2-1.2', '82', {'uid': '0'})):
                 Pipeline(client, options, report, checkpoint, interval=0.05).run()
@@ -228,6 +233,9 @@ class CICaseTests(unittest.TestCase):
             self.assertEqual(report['live_serial_bytes'], len(prefix))
             self.assertEqual(report['serial_bytes'], len(complete))
             self.assertEqual(report['serial_sha256'], hashlib.sha256(complete).hexdigest())
+            archive, = base.glob('serial-*.log')
+            self.assertEqual(report['archive_sha256'], hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertEqual(report['archive_marker'], 'matched')
             self.assertTrue(report['released'])
             self.assertEqual(len(direct.tool('list_allocations')['allocations']), 1)
             self.assertEqual(direct.tool('get_allocation', allocation_id=report['allocation_id'])['allocation']['state'],

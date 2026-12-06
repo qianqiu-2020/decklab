@@ -61,6 +61,13 @@ OPERATIONS = {
                    {'kind': string('Task kind supported by the node.'), 'params': {'type': 'object'}}, ['kind']),
     'get_task': ('task-get', 'Read a previously submitted task on this allocation.',
                  {'task_id': string('Original node task ID.')}, ['task_id']),
+    'read_task_serial_log': ('task-serial-log', 'Read the archived serial excerpt for a finished task during an active serial lease. '
+                             'Use the returned next cursor with a new request ID for the next page. Start without a cursor.',
+                             {'task_id': string('Original node task ID.'),
+                              'cursor': {'type': 'object', 'additionalProperties': False,
+                                         'properties': {'offset': {'type': 'integer', 'minimum': 0},
+                                                        'revision': string('Revision from the previous page.')},
+                                         'required': ['offset', 'revision']}}, ['task_id']),
     'open_terminal': ('terminal-open', 'Open a shared terminal on the allocated resource.',
                       {'channel': {'type': 'string', 'enum': ['serial', 'ssh', 'adb']}}, ['channel']),
     'read_terminal': ('terminal-read', 'Read terminal output from a prior cursor.',
