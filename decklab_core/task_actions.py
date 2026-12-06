@@ -14,6 +14,7 @@ from .transactions import transactions_for, TransactionError
 from .transfer_tasks import TransferCopy, TransferFile
 from .file_transfer import TransferError
 from .hardware import ACTIONS, HardwareOperation
+from .terminal_access import adb_recovery_request_id
 
 
 def _adb_recovery_uncertain(context):
@@ -205,9 +206,12 @@ class TaskActions:
             if 'recover_from' in payload:
                 from .board_cases import BOOT_ID
                 original_id = payload['recover_from']
-                if (kind != 'adb-connect' or actor != 'web' or not isinstance(original_id, str)
-                        or not re.fullmatch(r'[0-9a-f]{24}', original_id)):
+                if kind != 'adb-connect' or actor != 'web':
                     raise TaskError('无效的 ADB 恢复请求', 403)
+                try:
+                    request_id = adb_recovery_request_id(original_id)
+                except ValueError as error:
+                    raise TaskError('无效的 ADB 恢复请求', 403) from error
                 original = self.tasks.store.get(original_id)
                 if (not original or original['kind'] != 'adb-connect' or original['state'] != 'failed'
                         or not device.serial or payload.get('serial') != device.serial
@@ -218,7 +222,6 @@ class TaskActions:
                                       if step['phase'] == 'adb-usb-transport-closed'), '')
                 if not BOOT_ID.fullmatch(recovery_boot):
                     raise TaskError('原任务没有可用于恢复的 ADB 断连证据', 409)
-                request_id = 'adb-recovery-' + original_id
             if request_id is not None:
                 from .flash_store import validate_request
                 validate_request(request_id, '0' * 64)

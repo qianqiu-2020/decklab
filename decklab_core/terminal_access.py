@@ -1,4 +1,4 @@
-"""Shared station operations for observing and handing off terminal input."""
+"""Shared station operations for observing and controlling terminals."""
 
 import base64
 from dataclasses import dataclass
@@ -15,6 +15,12 @@ class TerminalHandoffUnconfirmed(Exception):
 
 class InvalidTerminalOutput(ValueError):
     """The output packet is invalid or belongs to another capture."""
+
+
+def adb_recovery_request_id(task_id):
+    if not isinstance(task_id, str) or not re.fullmatch(r'[0-9a-f]{24}', task_id):
+        raise ValueError('ADB recovery requires the original task ID')
+    return 'adb-recovery-' + task_id
 
 
 @dataclass(frozen=True)

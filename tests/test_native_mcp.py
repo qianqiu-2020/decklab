@@ -3472,6 +3472,66 @@ class InstalledGatewayTests(unittest.TestCase):
                                                    payload={**browser, **release_fields})
                     self.assertEqual(status, 200, released)
 
+    def test_adb_recovery_uses_the_original_web_task_and_owner_authorization(self):
+        from decklab_core.models import Board
+        from decklab_core.results import response
+
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            device = fixture.device
+            saved = fixture.manager.store.bind({'serial': 'RECOVERY-FIXTURE', 'identity_status': 'confirmed',
+                                               'serial_source': 'device-tree'}, device.by_path, device.dev)
+            board = Board(saved)
+            fixture.manager.boards[board.serial] = board
+            board.attach(device)
+            grant, _ = fixture.grant_store.issue('device', device.serial)
+            store = fixture.manager.tasks.store
+            attachment = {'serial': device.serial, 'connection_id': device.connection_id}
+            original = store.create('adb-connect', 'web', 'browser-fixture', [attachment])
+            boot = '12345678-1234-1234-1234-1234567890ab'
+            arguments = {'device': device.key, 'kind': 'adb-connect', 'connection_id': device.connection_id,
+                         'recover_from': original, 'control_id': 'a' * 32}
+
+            def start(token, **fields):
+                return rpc(token, 'tools/call', {'name': 'start_task', 'arguments': {**arguments, **fields}})
+
+            denied = start(fixture.owner_token)
+            self.assertTrue(denied['result']['isError'])
+            self.assertIn('Omit request_id', json.dumps(start(fixture.owner_token, request_id='new-request')))
+            store.update(original, state='failed', progress={
+                'stages': [{'phase': 'adb-usb-transport-closed', 'endpoint': boot, 'at_ms': 1}]})
+            lost = []
+            post = mcp.Client.post
+
+            def lose_response(client, route, **fields):
+                reply = post(client, route, **fields)
+                if route == '/api/task-start':
+                    lost.append(fields['request_id'])
+                    raise mcp.ClientError('fixture lost the accepted response')
+                return reply
+
+            with mock.patch('decklab_core.task_actions.DeviceActions.execute',
+                            return_value=response(200, {'ok': True, 'sid': 'adb123'})) as execute:
+                denied = start(grant)
+                self.assertIn('Owner tools require', json.dumps(denied))
+                execute.assert_not_called()
+                with mock.patch.object(mcp.Client, 'post', lose_response):
+                    recovered = start(fixture.owner_token)
+                request_id = 'adb-recovery-' + original
+                self.assertEqual(lost, [request_id])
+                task = recovered['result']['structuredContent']['task']
+                for _ in range(100):
+                    status, readback = api_request(fixture.url, '/api/task', fixture.owner_token,
+                                                   query={**attachment, 'request_id': request_id})
+                    self.assertEqual(status, 200, readback)
+                    if readback['task']['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.assertEqual(readback['task']['id'], task['id'])
+                self.assertEqual(readback['task']['state'], 'completed', readback)
+                self.assertEqual(readback['task']['result']['sid'], 'adb123')
+                execute.assert_called_once()
+                self.assertEqual(execute.call_args.kwargs['recovery_boot'], boot)
+
     def test_mcp_terminal_open_reuses_client_identity_for_input_and_close(self):
         from decklab_core.models import Board
         from decklab_core.results import response

@@ -1556,6 +1556,35 @@ test('ADB tabs open independent terminals on the selected USB board', async () =
   assert.equal(tabs().filter(button => button.dataset.kind === 'adb').length, 0);
 });
 
+test('a lost ADB response looks up the original task without opening a second session', async () => {
+  const h = await sshCredentialFixture();
+  const tabs = () => h.get('d-tabs').children;
+  tabs().find(button => button.textContent === 'ADB').click();
+  const start = h.take('/api/task-start');
+  const requestId = start.body.request_id;
+  assert.match(requestId, /^[a-f0-9]{32}$/);
+  start.reject(new Error('lost reply'));
+  await drain();
+  const lookup = h.take('/api/task', entry => entry.url.includes('request_id='));
+  const query = new URL(lookup.url, 'https://fixture').searchParams;
+  assert.equal(query.get('request_id'), requestId);
+  assert.equal(query.get('connection_id'), 'connection-A');
+  assert.equal(tabs().find(button => button.textContent === 'ADB').disabled, true);
+  lookup.resolve({task: {id:'original-adb', kind:'adb-connect', request_id:requestId,
+    state:'completed', result:{ok:true, sid:'adb123'}}});
+  await drain();
+  assert.ok(h.requests.some(request => request.url.startsWith('/api/session?') && request.url.includes('sid=adb123')));
+  assert.equal(h.requests.filter(request => request.url === '/api/task-start').length, 1);
+
+  tabs().find(button => button.textContent === '+ ADB 会话').click();
+  h.take('/api/task-start').reject(new Error('lost second reply'));
+  await drain();
+  h.take('/api/task', entry => entry.url.includes('request_id=')).resolve({error:'task not found'}, 404);
+  await drain();
+  assert.match(h.get('d-status').textContent, /连接可能仍在后台执行，请先查看任务记录/);
+  assert.equal(h.requests.filter(request => request.url === '/api/task-start').length, 2);
+});
+
 test('ADB submission is shared across views of the same connection', async () => {
   const h = await sshCredentialFixture();
   const connect = () => h.get('d-tabs').children.find(button => button.textContent === 'ADB');
@@ -1629,9 +1658,14 @@ test('ADB status offers one authorized retry for the failed task on the current 
     assert.match(h.get('d-status').textContent, /正在恢复 USB ADB/);
     const retry = h.take('/api/task-start');
     assert.equal(retry.body.recover_from, failed.id);
+    assert.equal(retry.body.request_id, 'adb-recovery-' + failed.id);
     assert.equal(retry.body.serial, 'SN-A');
     assert.equal(retry.body.connection_id, 'connection-A');
-    retry.resolve({task:{...failed, id:'mock-adb-retry'}});
+    retry.reject(new Error('the response to the original recovery was lost'));
+    await drain();
+    const lookup = h.take('/api/task', entry => entry.url.includes('request_id='));
+    assert.equal(new URL(lookup.url, 'https://fixture').searchParams.get('request_id'), retry.body.request_id);
+    lookup.resolve({task:{...failed, id:'mock-adb-retry', request_id:retry.body.request_id}});
     await drain();
     assert.equal(buttons().length, 1, 'an unsuccessful explicit retry cannot offer a loop');
     const afterRetry = h.requests.length;

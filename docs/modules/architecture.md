@@ -118,6 +118,8 @@ sequenceDiagram
 
 SSH 和 ADB 的连接任务可以在创建时绑定 MCP 客户端。打开、调整终端尺寸、输入和交还各自沿用采集器的会话控制规则。网页标签由 `frontend/src/terminal-sessions/tabs.ts` 渲染，根据会话的当前控制者显示只读状态，连尚未选中的会话也可以直接识别。 [终端协调](console-transactions.md)
 
+网页的 `frontend/src/terminal-view/output-stream.ts` 负责按同一个字节位置续读、断线后改用轮询，以及在切换会话或重绘时取消原读取。终端视图负责把输出交给 xterm，并更新当前会话的输入状态。ADB 和 SSH 建立会话时都生成请求编号。提交响应丢失后，网页沿用原连接和请求编号回查后台任务。 [后台任务](tasks.md)
+
 桌面旁观由 `frontend/src/desktop-ui/observation.ts` 管理请求、画面和设备切换时的取消。桌面窗口只负责布局和交互入口。主访问 MCP 的 `watch_desktop` 与网页调用同一个旁观接口。采集服务核对当前连接，从已有会话读取画面，原会话保留输入控制。 [MCP 工具](mcp.md#工具与终端行为)
 
 自动连接和首次设置进度也共用采集服务的桌面接口。网页的 `setup-progress.ts` 管理首次设置轮询和请求取消。MCP 以同一个客户端标识查询进度、截图、输入和关闭，会话归属仍由采集服务核对。 [主访问工具](mcp.md#主访问工具)

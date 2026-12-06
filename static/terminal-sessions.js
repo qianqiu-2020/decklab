@@ -65,11 +65,13 @@ const deckLabTerminalSessions = (function (browser) {
             catch (error) {
                 if (!options.currentConnection(view, connection))
                     return;
-                const failure = error instanceof Error ? error : undefined;
+                const failure = error && typeof error === 'object' && 'message' in error
+                    ? error : undefined;
                 const task = failure?.task;
                 const retry = !recoverFrom && task && mayRecover(view, task)
                     ? () => recover(view, task) : undefined;
-                options.showStatus(view, errorMessage(error), failure?.taskId, retry);
+                options.showStatus(view, failure?.submissionUnknown ? '连接可能仍在后台执行，请先查看任务记录'
+                    : errorMessage(error), failure?.taskId, retry);
             }
             finally {
                 pending.delete(connection);

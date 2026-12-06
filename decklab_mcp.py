@@ -31,7 +31,7 @@ from decklab_core.mcp_tools.device_agent_model import DeviceAgentModelAccess, re
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
-                                          TerminalHandoffUnconfirmed, terminal_channel)
+                                          TerminalHandoffUnconfirmed, adb_recovery_request_id, terminal_channel)
 
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
@@ -720,9 +720,19 @@ class Adapter:
             return client.submit_task('board-test', request_id, **fields)
 
     def start_task(self, device, kind, connection_id='', token=None, request_id='', wiring_revision=None, control_id='',
-                   resolve_flash_target=False):
+                   resolve_flash_target=False, recover_from=''):
         if kind not in MCP_TASK_KINDS:
             raise ClientError('Unsupported task kind; hardware control must be explicitly enabled by the administrator')
+        if recover_from:
+            if kind != 'adb-connect' or not connection_id:
+                raise ClientError('ADB recovery requires adb-connect and the original connection_id')
+            try:
+                recovery_id = adb_recovery_request_id(recover_from)
+            except ValueError as error:
+                raise ClientError(str(error)) from error
+            if request_id and request_id != recovery_id:
+                raise ClientError('Omit request_id for ADB recovery or use ' + recovery_id)
+            request_id = recovery_id
         if wiring_revision is not None and (kind not in MCP_POWER_TASKS or
                 not isinstance(wiring_revision, str) or wiring_revision and not re.fullmatch('[0-9a-f]{64}', wiring_revision)):
             raise ClientError('wiring_revision must match the value returned by hardware_actions')
@@ -735,6 +745,8 @@ class Adapter:
         caller = self._control_client(control_id)
         client = self.client(token, device, connection_id, writing=True)
         parameters = {'connection_id': client.connection_id, **caller}
+        if recover_from:
+            parameters['recover_from'] = recover_from
         if wiring_revision is not None:
             parameters['wiring_revision'] = wiring_revision
         if resolve_flash_target:
@@ -1967,11 +1979,21 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def start_task(device: str, kind: StationTaskKind, ctx: Context,
                    connection_id: str = '', request_id: str = '',
                    execution_lease: dict[str, Any] | None = None, wiring_revision: str | None = None,
-                   control_id: str = '', resolve_flash_target: bool = False) -> dict[str, Any]:
-        """Start a durable device task. Hardware actions use the wiring revision from hardware_actions. With hardware-enter-download, resolve_flash_target verifies the new USB attachment like the Web flashing workspace. Use the current connection ID, reviewed wiring revision (empty if absent), and stable request ID. Poll get_task for result.flash_target and use that exact USB generation for flashing. Station owners opening SSH or ADB can supply a control_id and reuse it for input."""
-        return call(ctx, adapter.start_task, device=device, kind=kind, connection_id=connection_id,
-                    request_id=request_id, wiring_revision=wiring_revision, control_id=control_id,
-                    execution_lease=execution_lease, resolve_flash_target=resolve_flash_target)
+                   control_id: str = '', resolve_flash_target: bool = False,
+                   recover_from: str = '') -> dict[str, Any]:
+        """Start a durable device task. For hardware actions use the wiring revision from hardware_actions.
+
+        With hardware-enter-download, resolve_flash_target verifies the new USB target. Poll get_task for
+        result.flash_target, then use that exact USB generation. Owners opening SSH or ADB can reuse
+        control_id for input. For ADB recovery, an owner uses kind adb-connect, the original connection_id,
+        and recover_from set to a failed task with USB disconnect evidence. This can restart the board's
+        ADB service. Omit request_id and use adb-recovery-<original-task-id> to look up a lost receipt.
+        """
+        start = owner_call if recover_from else call
+        return start(ctx, adapter.start_task, device=device, kind=kind, connection_id=connection_id,
+                     request_id=request_id, wiring_revision=wiring_revision, control_id=control_id,
+                     execution_lease=execution_lease, resolve_flash_target=resolve_flash_target,
+                     recover_from=recover_from)
 
     register_board_information_tools(server, adapter.board_information, Context, read_only, write, call, owner_call)
 

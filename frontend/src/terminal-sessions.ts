@@ -34,7 +34,7 @@ const deckLabTerminalSessions = (function (browser: Window) {
     sshUserHint?: string;
   }
   type AdbTask = NonNullable<Parameters<typeof deckLabTasks.adbRecoverable>[0]>;
-  interface AdbFailure extends Error {taskId?: string; task?: AdbTask}
+  interface AdbFailure extends Error {taskId?: string; task?: AdbTask; submissionUnknown?: boolean}
   interface AdbResult {ok?: boolean; sid?: string; ip?: string; error?: string}
   interface AdbOptions {
     current(): View | null;
@@ -177,11 +177,13 @@ const deckLabTerminalSessions = (function (browser: Window) {
         options.open(sid);
       } catch (error) {
         if (!options.currentConnection(view, connection)) return;
-        const failure = error instanceof Error ? error as AdbFailure : undefined;
+        const failure = error && typeof error === 'object' && 'message' in error
+          ? error as AdbFailure : undefined;
         const task = failure?.task;
         const retry = !recoverFrom && task && mayRecover(view, task)
           ? () => recover(view, task) : undefined;
-        options.showStatus(view, errorMessage(error), failure?.taskId, retry);
+        options.showStatus(view, failure?.submissionUnknown ? '连接可能仍在后台执行，请先查看任务记录'
+          : errorMessage(error), failure?.taskId, retry);
       } finally {
         pending.delete(connection);
         if (options.current()?.connectionId === connection) options.refreshTabs();

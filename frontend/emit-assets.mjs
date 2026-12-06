@@ -32,7 +32,7 @@ const companionModules = new Map([
   ['share.js', ['share/agent-dialog.js']],
   ['control-slots.js', ['control-slots/model.js', 'control-slots/view.js']],
   ['tasks.js', ['tasks/recovery.js']],
-  ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js']],
+  ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js', 'terminal-view/output-stream.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js', 'terminal-navigation/workspace.js']],
   ['terminal-sessions.js', ['terminal-sessions/ssh-connection.js', 'terminal-sessions/input-owner.js',
     'terminal-sessions/activity.js', 'terminal-sessions/task-status.js', 'terminal-sessions/tabs.js']],

@@ -13,6 +13,9 @@ const deckLabTasks = (function (browser) {
     function lookup(labels, name) {
         return name && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : '';
     }
+    function opensTerminal(kind) {
+        return kind === 'adb-connect' || kind === 'ssh-connect';
+    }
     var states = { queued: '等待执行', running: '执行中', completed: '已完成', failed: '失败',
         cancelled: '已取消', interrupted: '已中断' };
     var stages = { 'checking-probe-settings': '检查探测设置', 'acquiring-console': '获取串口输入权限',
@@ -243,7 +246,8 @@ const deckLabTasks = (function (browser) {
             return request('/api/task-start', payload).catch(async function (error) {
                 // A missing start response cannot tell us whether execution began.
                 const failure = taskError(error);
-                if (requestId && (kind === 'ssh-connect' || recovery) && (!failure.result || (failure.status || 0) >= 500)) {
+                if (requestId && (opensTerminal(kind) || recovery)
+                    && (!failure.result || failure.status === 408 || (failure.status || 0) >= 500)) {
                     const query = new URLSearchParams(recovery?.query);
                     query.set('request_id', requestId);
                     if (!recovery && connectionId)
@@ -293,16 +297,18 @@ const deckLabTasks = (function (browser) {
                 kind: kind, actor: 'web' };
             if (extra && Object.prototype.hasOwnProperty.call(extra, 'association'))
                 payload.association = extra.association;
-            if (kind === 'adb-connect' && extra?.recover_from)
+            if (kind === 'adb-connect' && extra?.recover_from) {
                 payload.recover_from = extra.recover_from;
-            if (kind === 'ssh-connect') {
+                payload.request_id = 'adb-recovery-' + extra.recover_from;
+            }
+            else if (opensTerminal(kind)) {
                 payload.request_id = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
-                if (extra) {
-                    ['ssh_user', 'ssh_password'].forEach(function (name) {
-                        if (Object.prototype.hasOwnProperty.call(extra, name))
-                            payload[name] = extra[name];
-                    });
-                }
+            }
+            if (kind === 'ssh-connect' && extra) {
+                ['ssh_user', 'ssh_password'].forEach(function (name) {
+                    if (Object.prototype.hasOwnProperty.call(extra, name))
+                        payload[name] = extra[name];
+                });
             }
             return client.start(payload, function () {
                 if (!refreshed) {

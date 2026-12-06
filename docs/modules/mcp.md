@@ -372,6 +372,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 旁观已有会话时，先调用 `list_terminal_sessions`，再用其中的 `sid` 读取输出。确需输入时，主访问客户端为自己生成一个随机的 32 位小写十六进制字符串作为 `control_id`。接管时传当前 `connection_id`，并把 ADB 或 SSH 的 `terminal_state.control_revision` 填入 `observed`。串口使用 `serial_input_owner.id`，空闲时传空字符串。后续读、写、关闭及交还沿用同一个 `control_id`。交还使用接管后返回的版本或串口占用编号。接管应答丢失后，工具读回原会话并核对连接、控制者和版本。返回 `confirmation: observed` 时，使用回读到的版本或编号。若结果仍待核对，先重新读取会话状态。分享令牌沿用原授权范围，可以旁观该范围内的终端。
 
+主访问客户端也可用 `start_task` 执行网页的「重启 ADB 服务并重连」。传入 `kind: adb-connect`、当前 `connection_id`，并将有 USB ADB 断连证据的失败任务编号填入 `recover_from`。采集器核对原任务、板卡和串口连接。该操作可能重启板端 ADB 服务。省略 `request_id`，回执丢失时用 `adb-recovery-<失败任务编号>` 调用 `get_task` 查询原恢复任务。
+
 如果主访问客户端用 `start_task` 新建 SSH 或 ADB 会话，可以在创建时传入 `control_id`、`connection_id` 和 `request_id`，随后直接以同一客户端身份操作原会话。`resize_terminal` 也使用这个身份。调整串口尺寸时请等待空闲的 Linux shell 提示符，并传入该次 `read_terminal` 返回的 `off` 作为 `observed_off`。如果返回 `skipped`，会话尺寸保持原值。
 `gap` 表示原游标已经落在采集缓冲之外，`truncated_bytes` 表示 `tail` 为保留最新输出而略过的字节数，
 `start_off` 是实际返回数据的开始位置。`read_boot` 默认返回 32 KiB，`more=true` 时继续使用 `off`，
