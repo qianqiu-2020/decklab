@@ -3,8 +3,6 @@
 import base64
 from dataclasses import dataclass
 import re
-import secrets
-import time
 
 
 class InvalidTerminalHandoff(ValueError):
@@ -47,49 +45,6 @@ def terminal_channel(sid):
     if isinstance(sid, str) and re.fullmatch(r'serial|(?:adb|ssh)[0-9a-f]+', sid):
         return sid if sid == 'serial' else sid[:3]
     return None
-
-
-def run_shared_command(sid, command, deadline, read, send, *, transport_errors=()):
-    """Frame one command in an existing shell and read its receipt from that session."""
-    from decklabctl import ClientError, OUTPUT_LIMIT, frame_command, parse_frame
-
-    result = {'sid': sid, 'channel': terminal_channel(sid), 'outcome': 'not-issued'}
-    errors = (ClientError, OSError, ValueError, KeyError, TypeError, *transport_errors)
-    try:
-        nonce = secrets.token_hex(12)
-        framed = frame_command(command, nonce)
-        head = read(2**63 - 1)
-        off = head['off']
-        if head.get('alive') is not True or type(off) is not int or not 0 <= off < 2**63 - 1:
-            raise InvalidTerminalOutput('终端已断开或输出位置无效')
-        result['start_off'] = result['off'] = off
-        if time.monotonic() >= deadline:
-            raise TimeoutError('等待终端超时，命令未下发')
-        result['outcome'] = 'unknown'
-        if send(framed).get('ok') is not True:
-            raise InvalidTerminalOutput('未收到终端输入回执，请查看原会话')
-        captured = bytearray()
-        while time.monotonic() < deadline:
-            packet = read(off)
-            data = base64.b64decode(packet['data_b64'], validate=True)
-            if (packet.get('gap') or packet.get('start_off', off) != off
-                    or type(packet.get('off')) is not int or packet['off'] != off + len(data)):
-                raise InvalidTerminalOutput('命令输出有缺口，请查看原会话')
-            off = result['off'] = packet['off']
-            captured.extend(data)
-            if len(captured) > OUTPUT_LIMIT:
-                raise InvalidTerminalOutput('命令输出超过读取上限，请查看原会话')
-            code, output = parse_frame(captured, nonce)
-            if code is not None:
-                return {**result, 'outcome': 'observed', 'exit_code': code, 'stdout': output[:8192],
-                        'output_truncated': len(output) > 8192}
-            if not packet.get('alive'):
-                raise InvalidTerminalOutput('终端已断开，命令结果待核对')
-            if not packet.get('more'):
-                time.sleep(min(.15, max(0, deadline - time.monotonic())))
-        raise TimeoutError('等待命令回显超时，请查看原会话')
-    except errors as error:
-        return {**result, 'error': str(error) or '无法读取终端，请查看原会话'}
 
 
 class TerminalAccess:

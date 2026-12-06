@@ -26,9 +26,10 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from .agent_tool_catalog import DESKTOP_INPUTS, tool_catalog
 from .desktop_actions import DesktopInputUnconfirmed, submit_desktop_input
 from .hermes_component import docker_command, docker_runtime_state, image_inputs
+from .mcp_tools.terminal import run_shared_command
 from .station_defaults import model_url
 from .terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess, TerminalHandoffUnconfirmed,
-                              run_shared_command, terminal_channel)
+                              terminal_channel)
 from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
 
 

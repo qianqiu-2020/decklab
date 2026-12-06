@@ -240,9 +240,12 @@ class WebAssetsTest(unittest.TestCase):
 import sys
 import os
 from pathlib import Path
+from decklab_core import terminal_access
 from decklab_core.web_assets import WebAssets
 from decklab_core.web_runtime import use_web_modules
 
+# The predecessor provides session access but does not ship the new shell runner.
+vars(terminal_access).pop('run_shared_command', None)
 assets = WebAssets(sys.argv[1], sys.argv[2], owner=os.getuid())
 asset = assets.selected(None)
 use_web_modules(asset)
@@ -252,6 +255,7 @@ from decklab_core.mcp_tools import station
 
 catalogue = ToolRegistry(Adapter(Settings('http://127.0.0.1:8898'))).tools
 names = {tool['name'] for tool in catalogue}
+assert 'execute_terminal_command' in names
 if os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'):
     from urllib.request import Request, urlopen
 
