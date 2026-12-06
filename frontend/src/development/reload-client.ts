@@ -1,17 +1,25 @@
 (() => {
-  let seen = JSON.parse(document.currentScript.dataset.revision);
+  interface Revision {
+    backend: string;
+    watcher: string;
+    reload: number;
+    styles: Record<string, number>;
+  }
+  const script = document.currentScript;
+  if (!(script instanceof HTMLScriptElement) || !script.dataset.revision) return;
+  const seen: Revision = JSON.parse(script.dataset.revision);
 
-  function updateStyle(path, revision) {
-    const links = [...document.querySelectorAll('link[rel="stylesheet"]')]
+  function updateStyle(path: string, revision: number) {
+    const links = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))
       .filter(link => new URL(link.href).pathname === path);
     if (!links.length) return false;
-    return Promise.all(links.map(link => new Promise(resolve => {
-      const replacement = link.cloneNode(true);
+    return Promise.all(links.map(link => new Promise<boolean>(resolve => {
+      const replacement = link.cloneNode(true) as HTMLLinkElement;
       const url = new URL(link.href);
-      url.searchParams.set('decklab-dev', revision);
+      url.searchParams.set('decklab-dev', String(revision));
       replacement.href = url.href;
       const timeout = setTimeout(() => finish(false), 1600);
-      function finish(applied) {
+      function finish(applied: boolean) {
         clearTimeout(timeout);
         replacement.onload = null;
         replacement.onerror = null;
@@ -31,7 +39,7 @@
         cache:'no-store', signal:AbortSignal.timeout(1000),
       });
       if (!response.ok) return;
-      const current = await response.json();
+      const current: Revision = await response.json();
       if (current.backend !== seen.backend || current.watcher !== seen.watcher || current.reload !== seen.reload) {
         location.reload();
         return;

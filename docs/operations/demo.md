@@ -10,11 +10,12 @@ python3 tools/dev.py
 ```
 
 Open **http://127.0.0.1:8899/** or pass `--port` to run another local instance.
-Save TypeScript, JavaScript or HTML to refresh the browser. Saving a stylesheet
+Save TypeScript or HTML to refresh the browser. Saving a stylesheet
 updates it in the open page. The TypeScript compiler keeps its project state
 between edits, checks syntax and writes development assets to a temporary
-directory. Run `npm --prefix frontend run build` to check types and update the
-generated files in `static/` before committing them.
+directory. The browser reload client is compiled by the same watcher and served
+only in development mode. Run `npm --prefix frontend run build` to check types
+and update the generated files in `static/` before committing them.
 
 Saving Python, including the MCP adapter and its station API client, restarts
 the simulated backend on the same address. The open page

@@ -3,7 +3,7 @@ import {mkdirSync, renameSync, rmSync, watch, writeFileSync} from 'node:fs';
 import {join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
-import {bundleAssets} from './emit-assets.mjs';
+import {bundleAssets, developmentClient} from './emit-assets.mjs';
 
 const target = process.argv[2];
 if (!target || process.argv.length !== 3) {
@@ -68,6 +68,11 @@ function rebuild(builder) {
     for (const filename of bundles.keys()) {
       if (next.has(filename)) continue;
       rmSync(join(output, filename), {force:true});
+      changed = true;
+    }
+    const client = files.get(developmentClient)?.contents;
+    if (client && client !== compiledFiles.get(developmentClient)?.contents) {
+      replace(join(target, 'reload-client.js'), client);
       changed = true;
     }
     compiledFiles = files;

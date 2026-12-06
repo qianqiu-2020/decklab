@@ -17,7 +17,6 @@ from urllib.parse import urlsplit
 def development_handler(base, source, assets):
     revision_route = '/__decklab_dev__/revision'
     backend = str(time_ns())
-    client = (source / 'frontend/dev-client.js').read_text(encoding='utf-8')
 
     def revision():
         try:
@@ -51,8 +50,15 @@ def development_handler(base, source, assets):
                 data, content_type = revision().encode(), 'application/json'
             else:
                 page = (source / 'index.html').read_text(encoding='utf-8')
-                script = f'<script data-revision="{escape(revision(), quote=True)}">{client}</script>'
-                data = page.replace('</head>', script + '</head>', 1).encode()
+                try:
+                    client = (assets / 'reload-client.js').read_text(encoding='utf-8')
+                except FileNotFoundError:
+                    # The source page is still usable if the first edit cannot compile.
+                    client = None
+                if client:
+                    script = f'<script data-revision="{escape(revision(), quote=True)}">{client}</script>'
+                    page = page.replace('</head>', script + '</head>', 1)
+                data = page.encode()
                 content_type = 'text/html; charset=utf-8'
             self.send_response(200)
             self.send_header('Content-Type', content_type)
