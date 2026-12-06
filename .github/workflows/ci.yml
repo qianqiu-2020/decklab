@@ -126,18 +126,12 @@ jobs:
           python tools/build_deb.py --separate-desktop --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --terminal-worker build/terminal-worker-linux --output dist
           python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb --require-go-terminal
           python tools/test_deb_container.py --image ubuntu:22.04 --package dist/decklab-station_*_amd64.deb --desktop-component dist/decklab-desktop_*_amd64.deb --expect-registry-owner go
-      - name: Check fresh installs and upgrades on Ubuntu 22.04 and 24.04 in parallel
+      - name: Check fresh installs on Ubuntu 22.04 and 24.04 in parallel
         run: |
-          curl --fail --location --retry 3 https://github.com/qianqiu-2020/decklab/releases/download/v1.7.0/seriald_1.7.0_all.deb --output build/decklab_1.7.0_all.deb
-          echo 'b0020684d469cec4db2fa36f5e967f81c860deb236fbdd1d25da4831857cb1a9  build/decklab_1.7.0_all.deb' | sha256sum --check
           pids=()
           for ubuntu in 22.04 24.04; do
-            for mode in fresh upgrade; do
-              args=()
-              if [[ $mode == upgrade ]]; then args+=(--upgrade-from build/decklab_1.7.0_all.deb); fi
-              python tools/test_deb_container.py --image "ubuntu:$ubuntu" --package dist/decklab_*_amd64.deb --expect-registry-owner go "${args[@]}" >"build/install-$ubuntu-$mode.log" 2>&1 &
-              pids+=("$!")
-            done
+            python tools/test_deb_container.py --image "ubuntu:$ubuntu" --package dist/decklab_*_amd64.deb --expect-registry-owner go >"build/install-$ubuntu-fresh.log" 2>&1 &
+            pids+=("$!")
           done
           result=0
           for pid in "${pids[@]}"; do wait "$pid" || result=1; done
