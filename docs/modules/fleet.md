@@ -161,6 +161,8 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
    `get_operation` 取回原命令的回执，并按工位原任务编号继续查看结果。结束时调用
    `release_allocation`，核对分配进入 `released`。排队中的申请也可以取消。
 
+中心网页由 `decklab_fleet/frontend.py` 提供，用项目凭据调用 `/api/fleet`。远程客户端连接 `/mcp`，由 `decklab_fleet/mcp.py` 把工具调用交给同一个 `FleetStore`。例如在任一入口提交资源申请后，另一个入口可以按原分配编号查询；命令回执也可以用同一操作编号在两端读取。项目访问范围、请求去重和工位回执都由中心统一处理。
+
 中心串口会话的偏移 0 对应打开会话时的串口位置。读取回执中的 `off` 是下次读取的起点。
 工位将打开 ADB 或 SSH 会话记录为与中心操作同号的建连任务。建连期间可以继续同步工位心跳。
 回执断线后以原操作编号查询同一个任务，核对板卡和连接后返回原会话编号。

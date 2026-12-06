@@ -11055,6 +11055,44 @@
     return { search: searchBootLogs, searchAll: searchAllBootLogs, clear: clearBootSearch };
   }
 
+  // src/browser-modules/archives/catalog.ts
+  function archiveDate(file) {
+    if (file.date) return file.date;
+    const match = /(\d{4})(\d\d)(\d\d)\.log$/.exec(file.name);
+    return match ? match[1] + "-" + match[2] + "-" + match[3] : "日期未知";
+  }
+  function bootStartDate(boot) {
+    return (boot.started || "").slice(0, 10) || boot.dates?.[0] || "";
+  }
+  function catalogDays(snapshot, filter, expandedDates, selected) {
+    const entries = /* @__PURE__ */ new Map();
+    function matches2(fields) {
+      return !filter || fields.join(" ").toLowerCase().includes(filter);
+    }
+    function archiveDay(date) {
+      let day = entries.get(date);
+      if (!day) {
+        day = { files: [], boots: [] };
+        entries.set(date, day);
+      }
+      return day;
+    }
+    for (const file of snapshot.files) {
+      const date = archiveDate(file);
+      if (matches2([file.alias, file.name, date])) archiveDay(date).files.push(file);
+    }
+    for (const boot of snapshot.boots) {
+      const dates = boot.dates?.length ? boot.dates : [bootStartDate(boot) || "日期未知"];
+      for (const date of new Set(dates)) {
+        if (selected?.id === boot.id && selected.date === date || matches2([boot.alias, boot.started, boot.marker, date])) archiveDay(date).boots.push(boot);
+      }
+    }
+    return Array.from(entries.keys()).sort().reverse().map((date, index) => {
+      const open = !!(selected?.reveal && selected.date === date) || !!filter || (expandedDates.get(date) ?? index === 0);
+      return { date, open, populated: open, ...archiveDay(date) };
+    });
+  }
+
   // src/browser-modules/archives/model.ts
   function errorMessage3(error) {
     return error instanceof Error ? error.message : String(error);
@@ -11742,14 +11780,6 @@
         }
       }
     }
-    function archiveDate(file) {
-      if (file.date) return file.date;
-      var match = /(\d{4})(\d\d)(\d\d)\.log$/.exec(file.name);
-      return match ? match[1] + "-" + match[2] + "-" + match[3] : "日期未知";
-    }
-    function bootStartDate(boot) {
-      return (boot.started || "").slice(0, 10) || (boot.dates || [])[0] || "";
-    }
     function openBootLog(ctx, boot, query = "") {
       if (!isCurrent(ctx)) return;
       archiveState.selectedBoot = { id: boot.id, date: boot.date || bootStartDate(boot), reveal: !!boot.file };
@@ -11913,38 +11943,13 @@
       let selected = scope2.selectedBoot;
       if (selected && ctx.sid !== "log:" + archiveName(ctx, selected.id)) selected = void 0;
       const filter = scope2.filter.trim().toLowerCase();
-      function matches2(fields) {
-        return !filter || fields.join(" ").toLowerCase().includes(filter);
-      }
       const focused = document.activeElement;
       const focusedDate = focused?.closest?.("#d-logs .archive-day")?.dataset.date;
       const expandedDates = new Map(Array.from(
         catalogBox.children,
-        (day) => [day.dataset?.date, day.open]
+        (day) => [day.dataset?.date ?? "", day.open]
       ));
-      const entries = /* @__PURE__ */ new Map();
-      function archiveDay(date) {
-        let day = entries.get(date);
-        if (!day) {
-          day = { files: [], boots: [] };
-          entries.set(date, day);
-        }
-        return day;
-      }
-      snapshot.files.forEach((file) => {
-        const date = archiveDate(file);
-        if (matches2([file.alias, file.name, date])) archiveDay(date).files.push(file);
-      });
-      snapshot.boots.forEach((boot) => {
-        const dates = boot.dates?.length ? boot.dates : [bootStartDate(boot) || "日期未知"];
-        new Set(dates).forEach((date) => {
-          if (selected?.id === boot.id && selected.date === date || matches2([boot.alias, boot.started, boot.marker, date])) archiveDay(date).boots.push(boot);
-        });
-      });
-      const days = Array.from(entries.keys()).sort().reverse().map((date, index) => {
-        const open = !!(selected?.reveal && selected.date === date) || !!filter || (expandedDates.get(date) ?? index === 0);
-        return { date, open, populated: open, ...archiveDay(date) };
-      });
+      const days = catalogDays(snapshot, filter, expandedDates, selected);
       const view = {
         ctx,
         scope: scope2,

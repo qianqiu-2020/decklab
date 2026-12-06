@@ -1,10 +1,11 @@
 // Board archive selection and boot search. Terminal tabs remain owned by app.
 import {mountBootSearch} from './boot-search';
+import {archiveDate, bootStartDate, catalogDays,
+  type ArchiveFile, type CatalogDay, type CatalogSnapshot, type SelectedBoot} from './catalog';
 import {archiveName, connectionQuery, errorMessage, linkedArchive, revealRow,
   type ArchiveContext, type BootLog, type LogAnchor, type PreviewOptions} from './model';
 import {mountPreview} from './preview';
 
-interface ArchiveFile {name: string; size: number; date?: string; alias?: string; kind?: string}
 interface ArchiveConnection {id: string; started?: string; current?: boolean; last_seen: number; size: number}
 interface ArchiveCatalog {
   key?: string;
@@ -25,21 +26,14 @@ interface ArchiveState {
   filter: string;
   captures: ArchiveConnection[];
   snapshot?: CatalogSnapshot;
-  selectedBoot?: {id: string; date: string; reveal: boolean};
+  selectedBoot?: SelectedBoot;
 }
-interface ArchiveDay {files: ArchiveFile[]; boots: BootLog[]}
-interface CatalogSnapshot extends ArchiveDay {
-  location: string;
-  currentBoot?: string;
-  currentSerialLog?: string;
-}
-interface CatalogDay extends ArchiveDay {date: string; open: boolean; populated: boolean}
 interface CatalogView {
   ctx: ArchiveContext;
   scope: ArchiveState;
   snapshot: CatalogSnapshot;
   days: CatalogDay[];
-  selected?: ArchiveState['selectedBoot'];
+  selected?: SelectedBoot;
   filtering: boolean;
   allowAliases: boolean;
 }
@@ -180,16 +174,6 @@ export function createArchives(options: Options) {
       }
     }
   }
-  function archiveDate(file: ArchiveFile) {
-    if (file.date) return file.date;
-    var match = /(\d{4})(\d\d)(\d\d)\.log$/.exec(file.name);
-    return match ? match[1] + '-' + match[2] + '-' + match[3] : '日期未知';
-  }
-
-  function bootStartDate(boot: BootLog) {
-    return (boot.started || '').slice(0, 10) || (boot.dates || [])[0] || '';
-  }
-
   function openBootLog(ctx: ArchiveContext | null, boot: BootLog, query = '') {
     if (!isCurrent(ctx)) return;
     archiveState.selectedBoot = {id:boot.id, date:boot.date || bootStartDate(boot), reveal:!!boot.file};
@@ -312,36 +296,11 @@ export function createArchives(options: Options) {
     let selected = scope.selectedBoot;
     if (selected && ctx.sid !== 'log:' + archiveName(ctx, selected.id)) selected = undefined;
     const filter = scope.filter.trim().toLowerCase();
-    function matches(fields: (string | undefined)[]) { return !filter || fields.join(' ').toLowerCase().includes(filter); }
     const focused = document.activeElement as HTMLElement | null;
     const focusedDate = focused?.closest?.<HTMLDetailsElement>('#d-logs .archive-day')?.dataset.date;
     const expandedDates = new Map(Array.from(catalogBox.children as HTMLCollectionOf<HTMLDetailsElement>,
-      day => [day.dataset?.date, day.open]));
-
-    const entries = new Map<string, ArchiveDay>();
-    function archiveDay(date: string) {
-      let day = entries.get(date);
-      if (!day) {
-        day = {files: [], boots: []};
-        entries.set(date, day);
-      }
-      return day;
-    }
-    snapshot.files.forEach(file => {
-      const date = archiveDate(file);
-      if (matches([file.alias, file.name, date])) archiveDay(date).files.push(file);
-    });
-    snapshot.boots.forEach(boot => {
-      const dates = boot.dates?.length ? boot.dates : [bootStartDate(boot) || '日期未知'];
-      new Set(dates).forEach(date => {
-        if ((selected?.id === boot.id && selected.date === date)
-            || matches([boot.alias, boot.started, boot.marker, date])) archiveDay(date).boots.push(boot);
-      });
-    });
-    const days = Array.from(entries.keys()).sort().reverse().map((date, index): CatalogDay => {
-      const open = !!(selected?.reveal && selected.date === date) || !!filter || (expandedDates.get(date) ?? index === 0);
-      return {date, open, populated:open, ...archiveDay(date)};
-    });
+      day => [day.dataset?.date ?? '', day.open]));
+    const days = catalogDays(snapshot, filter, expandedDates, selected);
     const view: CatalogView = {ctx, scope, snapshot, days, selected,
       filtering:!!filter, allowAliases:!!ctx.serial && options.canEdit()};
     catalogView = view;

@@ -166,7 +166,7 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 工作台通过 `workbench/station-access.ts` 查询当前工位的访问状态。最近一次成功返回的权限决定 USB 拓扑、板卡维护和桌面预览入口是否可用。远程 MCP 的 `get_workbench_access` 使用同一接口读取安装包版本、当前 Web 版本、凭据的授权范围和网页操作权限。MCP 通过 `tools/list` 获取工具目录，通过 `get_station_update_status` 读取安装回执。 [MCP 工具](mcp.md#工具与终端行为)
 
-归档功能位于 `frontend/src/browser-modules/archives/`。入口挂载目录、别名编辑、启动搜索与原文预览。预览控制器管理分页、跳转、跟随和请求取消，Preact 组件展示日志行和操作。网页预览与远程 MCP 的 `read_log_preview` 共用工位的 `/api/log` 和 `/api/boot-log`，沿用同一日志文件、字节位置和访问范围。 [MCP 日志工具](mcp.md#工具与终端行为)
+归档功能位于 `frontend/src/browser-modules/archives/`。入口管理设备切换、目录请求和别名编辑，`catalog.ts` 把日志和启动记录按日期归组，处理筛选、跨日启动和选中项。预览控制器管理分页、跳转、跟随和请求取消，Preact 组件展示日志行和操作。网页预览与远程 MCP 的 `read_log_preview` 共用工位的 `/api/log` 和 `/api/boot-log`，沿用同一日志文件、字节位置和访问范围。 [MCP 日志工具](mcp.md#工具与终端行为)
 
 工作台在 `workbench/index.ts` 通过 TypeScript 导入连接归档、终端导航和启动对比。记录侧栏把选中的板卡交给启动对比，归档与对比各自取消过时的请求。打开侧栏或拖动宽度时，布局模块保留现有终端视图，终端模块负责尺寸协商。 [通路前端实现](../development/board-links.md)
 

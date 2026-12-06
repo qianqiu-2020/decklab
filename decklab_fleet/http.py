@@ -82,6 +82,13 @@ class FleetHandler(BaseHTTPRequestHandler):
         if self.command != 'HEAD':
             self.wfile.write(data)
 
+    def empty_response(self, status, allow=None):
+        self.send_response(status)
+        if allow:
+            self.send_header('Allow', allow)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
     def _handle(self):
         store = self.server.store
         try:
@@ -94,8 +101,8 @@ class FleetHandler(BaseHTTPRequestHandler):
                 raise FleetError(403, 'invalid-origin')
             path = self.path
             if path == '/mcp':
-                from .frontend import handle_mcp
-                handle_mcp(self, self.command, path)
+                from .mcp import handle_mcp
+                handle_mcp(self, self.command)
                 return
             if path == '/' or path.startswith('/ui/'):
                 from .frontend import handle_frontend

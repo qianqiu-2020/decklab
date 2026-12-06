@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ('__init__.py', '__main__.py', 'frontend.py', 'http.py', 'store.py',
+ASSETS = ('__init__.py', '__main__.py', 'frontend.py', 'http.py', 'mcp.py', 'store.py',
           'ui/index.html', 'ui/app.js', 'ui/style.css')
 
 

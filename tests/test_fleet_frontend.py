@@ -64,6 +64,7 @@ class FleetFrontendTests(unittest.TestCase):
         output = Path(self.temp.name) / 'center.pyz'
         build_center(output)
         with zipfile.ZipFile(output) as archive:
+            self.assertIn('decklab_fleet/mcp.py', archive.namelist())
             page = archive.read('decklab_fleet/ui/index.html')
             self.assertLess(page.index(b'src="/ui/preact.umd.js"'), page.index(b'src="/ui/app.js"'))
             status, _, script = self.request('GET', '/ui/app.js')
@@ -119,6 +120,8 @@ class FleetFrontendTests(unittest.TestCase):
         self.assertIn(cid, [command['id'] for command in commands])
         result = self.tool('get_operation', {'allocation_id': aid, 'command_id': cid})['structuredContent']
         self.assertEqual(result['command']['status'], 'ok')
+        status, _, data = self.request('GET', f'/api/fleet/allocations/{aid}/commands/{cid}', headers=self.headers)
+        self.assertEqual((status, json.loads(data)), (200, result))
 
     def test_flash_selection_uses_original_task_and_validates_shape(self):
         credential = 'e' * 48
