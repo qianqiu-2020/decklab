@@ -1831,6 +1831,42 @@
     return { clear, render, jump };
   }
 
+  // src/browser-modules/board-tests/run-monitor.ts
+  function createRunMonitor({ read, update }) {
+    let observation = null;
+    function stop() {
+      const previous = observation;
+      observation = null;
+      window.clearTimeout(previous?.timer);
+      previous?.controller.abort();
+    }
+    function watch(id) {
+      if (observation?.id === id) return;
+      stop();
+      if (!id) return;
+      const controller = new AbortController();
+      const pending = observation = { id, controller };
+      async function poll() {
+        let delay = 1e3;
+        try {
+          const run = await read(pending.id, controller.signal);
+          if (observation !== pending) return;
+          if (run.id !== pending.id) throw new Error("任务响应与请求不匹配");
+          if (!update(run)) {
+            if (observation === pending) stop();
+            return;
+          }
+          if (run.flash?.recovery_required) delay = 4e3;
+        } catch (_) {
+          delay = 4e3;
+        }
+        if (observation === pending) observation.timer = window.setTimeout(poll, delay);
+      }
+      observation.timer = window.setTimeout(poll, 0);
+    }
+    return { watch, stop };
+  }
+
   // src/browser-modules/board-tests/index.ts
   var boardTestsUI = (function(browser2) {
     "use strict";
@@ -1865,8 +1901,10 @@
       renderLibrary();
       let task = null;
       let timer;
-      let sequence = 0, followSequence = 0, pending = false;
-      let requestId = null, runningId;
+      let followRead = null;
+      let sequence = 0, pending = false;
+      let requestId = null;
+      let blockingRun;
       let cases = [], allowedBuiltins = [];
       let localCaseId = "", runAmount = "1", runUnit = "rounds", selectedRun = "", localStatus = "";
       let lookingUp = false;
@@ -1887,7 +1925,18 @@
         },
         changed: render
       });
-      const active2 = () => !!task && ["queued", "running"].includes(task.state);
+      const active2 = () => !!task && active(task);
+      const blocksStart = (run) => active(run) || !!run.flash?.recovery_required;
+      const monitor = createRunMonitor({
+        read: (id, signal) => readRun(id, false, signal),
+        update(run) {
+          if (!dialog.open) return false;
+          rememberObservedRun(run);
+          renderLocalControls();
+          if (teamView() && teamCase) renderTeamCase();
+          return blocksStart(run);
+        }
+      });
       let teamRequest = 0, detailRequest = 0;
       const team = {
         group: "",
@@ -2106,7 +2155,7 @@
         render();
       }
       function taskSubmissionBlocked() {
-        return !selected || pending || active2() || !!requestId || !!runningId || !!task?.flash?.recovery_required;
+        return !selected || pending || active2() || !!requestId || !!blockingRun || !!task?.flash?.recovery_required;
       }
       function blocked() {
         return taskSubmissionBlocked() || !usable(chosen()) || definition.editing;
@@ -2240,7 +2289,17 @@
       const runHistory = /* @__PURE__ */ new Map();
       function rememberRun(run) {
         const time = run.created ? new Date(run.created * 1e3).toLocaleString(document.documentElement.lang || void 0) + " · " : "";
-        runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ""] || "板卡用例") + " · " + states2[run.state]);
+        const state = run.flash?.recovery_required ? "待核实" : states2[run.state] || run.state;
+        runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ""] || "板卡用例") + " · " + state);
+      }
+      function rememberObservedRun(run) {
+        rememberRun(run);
+        if (blocksStart(run) && (!blockingRun || blockingRun.id === run.id)) blockingRun = run;
+        else if (blockingRun?.id === run.id) blockingRun = void 0;
+      }
+      function followUnselectedRun(foreground = selectedRun) {
+        const id = blockingRun?.id;
+        monitor.watch(id === foreground ? void 0 : id);
       }
       function render() {
         renderLocalControls();
@@ -2274,31 +2333,48 @@
         if (selectedRun && selectedRun !== task.id) return;
         inspector.render(task);
       }
-      async function follow(id, byRequest = false) {
+      async function readRun(id, byRequest, signal) {
+        const { task: run } = await client.request(
+          "/api/task?" + (byRequest ? "request_id=" : "id=") + encodeURIComponent(id) + query(),
+          void 0,
+          { signal }
+        );
+        return run;
+      }
+      function stopFollow() {
         window.clearTimeout(timer);
+        followRead?.abort();
+        followRead = null;
+      }
+      async function follow(id, byRequest = false) {
+        stopFollow();
+        followUnselectedRun(byRequest ? "" : id);
         const gen = sequence;
-        const request = ++followSequence;
+        const reading = followRead = new AbortController();
+        const readingCurrent = () => current(gen) && followRead === reading;
         try {
-          const result = await client.request("/api/task?" + (byRequest ? "request_id=" : "id=") + encodeURIComponent(id) + query());
-          if (!current(gen) || request !== followSequence) return;
-          if (byRequest ? result.task.request_id && result.task.request_id !== id : result.task.id !== id) {
+          const run = await readRun(id, byRequest, reading.signal);
+          if (!readingCurrent()) return;
+          if (byRequest ? run.request_id && run.request_id !== id : run.id !== id) {
             throw new Error("任务响应与请求不匹配");
           }
-          task = result.task;
-          rememberRun(task);
-          if (active2()) runningId = task.id;
-          else if (runningId === task.id) runningId = null;
+          task = run;
+          rememberObservedRun(task);
           selectedRun = task.id;
+          followUnselectedRun();
           if (byRequest && requestId === id) trackRequest(null);
           localStatus = "";
           render();
-          if (active2()) timer = global.setTimeout(() => follow(result.task.id), 1e3);
+          if (blocksStart(run)) timer = global.setTimeout(() => follow(run.id), active(run) ? 1e3 : 4e3);
         } catch (error) {
-          if (!current(gen) || request !== followSequence) return;
+          if (!readingCurrent()) return;
           const problem = failure(error);
           message(problem.message);
           if (!byRequest && selectedRun === id && task?.id !== id) inspector.clear(problem.message);
-          if (!byRequest && ![401, 403, 404].includes(problem.status)) timer = global.setTimeout(() => follow(id), 2e3);
+          const denied = [401, 403, 404].includes(problem.status);
+          if (!byRequest && (!denied || blockingRun?.id === id)) timer = global.setTimeout(() => follow(id), denied ? 4e3 : 2e3);
+        } finally {
+          if (followRead === reading) followRead = null;
         }
       }
       async function open(existing) {
@@ -2306,16 +2382,17 @@
         if (!board?.serial) return;
         selected = board;
         const gen = ++sequence;
+        monitor.stop();
         visual.reset(board);
         const retry = existing ? null : linkedRetry(selected.serial);
         team.groups = null;
         selectSource(retry ? "team" : "local");
-        window.clearTimeout(timer);
+        stopFollow();
         task = null;
         pending = false;
         lookingUp = false;
         requestId = null;
-        runningId = null;
+        blockingRun = void 0;
         cases = [];
         allowedBuiltins = [];
         canCreate = false;
@@ -2343,13 +2420,12 @@
           canCreate = true;
           populateCases();
           const runs = history.tasks.filter((t) => t.kind === "board-test" || t.kind === "team-plan");
-          const running = runs.find((run) => ["queued", "running"].includes(run.state));
-          runningId = running?.id;
+          blockingRun = runs.find(blocksStart);
           for (const run of runs) rememberRun(run);
-          selectedRun = (existing || running || runs[0])?.id || "";
+          selectedRun = (existing || blockingRun || runs[0])?.id || "";
           render();
           if (requestId) await lookupLocal();
-          else if (existing || runs.length) await follow((existing || running || runs[0]).id);
+          else if (selectedRun) await follow(selectedRun);
           if (current(gen) && !allowedBuiltins.length) message(hardware.test_cases_reason || "当前板卡的测试连接暂不可用。");
           else if (current(gen) && !task && !requestId) {
             const link = hardware.test_case_connection;
@@ -2364,7 +2440,8 @@
       dialog.addEventListener("close", () => {
         if (!dialog.open) {
           sequence++;
-          window.clearTimeout(timer);
+          stopFollow();
+          monitor.stop();
           visual.close();
           inspector.clear();
         }
@@ -2412,9 +2489,8 @@
         }
       }
       async function acknowledgeRun(run) {
-        rememberRun(run);
+        rememberObservedRun(run);
         selectedRun = run.id;
-        if (["queued", "running"].includes(run.state)) runningId = run.id;
         trackRequest(null);
         await follow(run.id);
       }
@@ -2439,7 +2515,7 @@
         render();
         try {
           await client.request("/api/task-cancel", { ...scope(), id });
-          if (current(gen)) await follow(id);
+          if (current(gen) && selectedRun === id) await follow(id);
         } catch (error) {
           if (current(gen)) message(failure(error).message);
         } finally {
@@ -2465,7 +2541,7 @@
             url,
             reason.trim()
           );
-          if (current(gen)) await follow(original.id);
+          if (current(gen) && selectedRun === original.id) await follow(original.id);
         } catch (error) {
           if (current(gen)) message(failure(error).message);
         } finally {

@@ -2,8 +2,9 @@ import {CaseLibrary, type BoardCaption, type LibrarySource} from './library-view
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createVisualPanel} from './visual-panel';
-import {createClient} from '../tasks/client';
+import {active as isRunning, createClient} from '../tasks/client';
 import {createRoundInspector} from './round-inspector';
+import {createRunMonitor} from './run-monitor';
 import {roundStates, type BoardTask} from './run-model';
 
 // Board test controls observe durable collector-side tasks.
@@ -78,8 +79,10 @@ export const boardTestsUI = (function (browser: Window) {
     renderLibrary();
     let task: BoardTask | null = null;
     let timer: number | undefined;
-    let sequence = 0, followSequence = 0, pending = false;
-    let requestId: string | null = null, runningId: string | null | undefined;
+    let followRead: AbortController | null = null;
+    let sequence = 0, pending = false;
+    let requestId: string | null = null;
+    let blockingRun: BoardTask | undefined;
     let cases: LocalCase[] = [], allowedBuiltins: string[] = [];
     let localCaseId = '', runAmount = '1', runUnit = 'rounds', selectedRun = '', localStatus = '';
     let lookingUp = false;
@@ -101,7 +104,18 @@ export const boardTestsUI = (function (browser: Window) {
       },
       changed: render,
     });
-    const active = () => !!task && ['queued','running'].includes(task.state);
+    const active = () => !!task && isRunning(task);
+    const blocksStart = (run: BoardTask) => isRunning(run) || !!run.flash?.recovery_required;
+    const monitor = createRunMonitor({
+      read:(id, signal) => readRun(id, false, signal),
+      update(run) {
+        if (!dialog.open) return false;
+        rememberObservedRun(run);
+        renderLocalControls();
+        if (teamView() && teamCase) renderTeamCase();
+        return blocksStart(run);
+      },
+    });
     let teamRequest = 0, detailRequest = 0;
     const team: TeamBrowserView = {
       group:'', groups:null, draft:'', query:'', page:1, pages:0, items:[], picked:null, busy:false, status:'',
@@ -279,7 +293,7 @@ export const boardTestsUI = (function (browser: Window) {
       render();
     }
     function taskSubmissionBlocked() {
-      return !selected || pending || active() || !!requestId || !!runningId || !!task?.flash?.recovery_required;
+      return !selected || pending || active() || !!requestId || !!blockingRun || !!task?.flash?.recovery_required;
     }
     function blocked() {
       return taskSubmissionBlocked() || !usable(chosen()) || definition.editing;
@@ -351,7 +365,17 @@ export const boardTestsUI = (function (browser: Window) {
     const runHistory = new Map<string, string>();
     function rememberRun(run: BoardTask) {
       const time = run.created ? new Date(run.created * 1000).toLocaleString(document.documentElement.lang || undefined) + ' · ' : '';
-      runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ''] || '板卡用例') + ' · ' + states[run.state]);
+      const state = run.flash?.recovery_required ? '待核实' : states[run.state] || run.state;
+      runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ''] || '板卡用例') + ' · ' + state);
+    }
+    function rememberObservedRun(run: BoardTask) {
+      rememberRun(run);
+      if (blocksStart(run) && (!blockingRun || blockingRun.id === run.id)) blockingRun = run;
+      else if (blockingRun?.id === run.id) blockingRun = undefined;
+    }
+    function followUnselectedRun(foreground = selectedRun) {
+      const id = blockingRun?.id;
+      monitor.watch(id === foreground ? undefined : id);
     }
     function render() {
       renderLocalControls();
@@ -384,32 +408,46 @@ export const boardTestsUI = (function (browser: Window) {
       if (selectedRun && selectedRun !== task.id) return;
       inspector.render(task);
     }
-    async function follow(id: string, byRequest=false) {
+    async function readRun(id: string, byRequest: boolean, signal: AbortSignal) {
+      const {task: run} = await client.request<TaskReply>(
+        '/api/task?' + (byRequest ? 'request_id=' : 'id=') + encodeURIComponent(id) + query(), undefined, {signal});
+      return run;
+    }
+    function stopFollow() {
       window.clearTimeout(timer);
+      followRead?.abort();
+      followRead = null;
+    }
+    async function follow(id: string, byRequest=false) {
+      stopFollow();
+      followUnselectedRun(byRequest ? '' : id);
       const gen=sequence;
-      const request = ++followSequence;
+      const reading = followRead = new AbortController();
+      const readingCurrent = () => current(gen) && followRead === reading;
       try {
-        const result=await client.request<TaskReply>('/api/task?'+(byRequest?'request_id=':'id=')+encodeURIComponent(id)+query());
-        if (!current(gen) || request !== followSequence) return;
-        if (byRequest ? result.task.request_id && result.task.request_id !== id : result.task.id !== id) {
+        const run = await readRun(id, byRequest, reading.signal);
+        if (!readingCurrent()) return;
+        if (byRequest ? run.request_id && run.request_id !== id : run.id !== id) {
           throw new Error('任务响应与请求不匹配');
         }
-        task=result.task;
-        rememberRun(task);
-        if (active()) runningId = task.id;
-        else if (runningId === task.id) runningId = null;
+        task=run;
+        rememberObservedRun(task);
         selectedRun = task.id;
+        followUnselectedRun();
         // Reading a different historical run cannot resolve an unknown submission.
         if (byRequest && requestId === id) trackRequest(null);
         localStatus = '';
         render();
-        if(active()) timer=global.setTimeout(()=>follow(result.task.id),1000);
+        if (blocksStart(run)) timer = global.setTimeout(() => follow(run.id), isRunning(run) ? 1000 : 4000);
       } catch(error) {
-        if (!current(gen) || request !== followSequence) return;
+        if (!readingCurrent()) return;
         const problem = failure(error);
         message(problem.message);
         if (!byRequest && selectedRun === id && task?.id !== id) inspector.clear(problem.message);
-        if (!byRequest && ![401,403,404].includes(problem.status)) timer=global.setTimeout(()=>follow(id),2000);
+        const denied = [401,403,404].includes(problem.status);
+        if (!byRequest && (!denied || blockingRun?.id === id)) timer = global.setTimeout(() => follow(id), denied ? 4000 : 2000);
+      } finally {
+        if (followRead === reading) followRead = null;
       }
     }
     async function open(existing?: {id: string}) {
@@ -417,12 +455,13 @@ export const boardTestsUI = (function (browser: Window) {
       if (!board?.serial) return;
       selected = board;
       const gen=++sequence;
+      monitor.stop();
       visual.reset(board);
       const retry = existing ? null : linkedRetry(selected.serial);
       team.groups = null;
       selectSource(retry ? 'team' : 'local');
-      window.clearTimeout(timer);
-      task=null; pending=false; lookingUp=false; requestId=null; runningId=null;
+      stopFollow();
+      task=null; pending=false; lookingUp=false; requestId=null; blockingRun=undefined;
       cases=[];allowedBuiltins=[];canCreate=false;
       localCaseId = selectedRun = '';
       definition.hide();
@@ -445,13 +484,12 @@ export const boardTestsUI = (function (browser: Window) {
         canCreate = true;
         populateCases();
         const runs=history.tasks.filter(t => t.kind === 'board-test' || t.kind === 'team-plan');
-        const running = runs.find(run=>['queued','running'].includes(run.state));
-        runningId = running?.id;
+        blockingRun = runs.find(blocksStart);
         for(const run of runs) rememberRun(run);
-        selectedRun = (existing || running || runs[0])?.id || '';
+        selectedRun = (existing || blockingRun || runs[0])?.id || '';
         render();
         if (requestId) await lookupLocal();
-        else if (existing || runs.length) await follow((existing || running || runs[0]).id);
+        else if (selectedRun) await follow(selectedRun);
         if (current(gen) && !allowedBuiltins.length) message(hardware.test_cases_reason || '当前板卡的测试连接暂不可用。');
         else if (current(gen) && !task && !requestId) {
           const link = hardware.test_case_connection;
@@ -464,7 +502,8 @@ export const boardTestsUI = (function (browser: Window) {
     dialog.addEventListener('close',()=>{
       if (!dialog.open) {
         sequence++;
-        window.clearTimeout(timer);
+        stopFollow();
+        monitor.stop();
         visual.close();
         inspector.clear();
       }
@@ -499,9 +538,8 @@ export const boardTestsUI = (function (browser: Window) {
       }
     }
     async function acknowledgeRun(run: BoardTask) {
-      rememberRun(run);
+      rememberObservedRun(run);
       selectedRun = run.id;
-      if (['queued','running'].includes(run.state)) runningId = run.id;
       trackRequest(null);
       await follow(run.id);
     }
@@ -519,7 +557,10 @@ export const boardTestsUI = (function (browser: Window) {
       if (!task || !active() || pending) return;
       const gen=sequence, id=task.id;
       pending=true;render();
-      try { await client.request('/api/task-cancel',{...scope(),id}); if(current(gen)) await follow(id); }
+      try {
+        await client.request('/api/task-cancel',{...scope(),id});
+        if (current(gen) && selectedRun === id) await follow(id);
+      }
       catch(error) { if(current(gen)) message(failure(error).message); }
       finally { if(current(gen)) {pending=false;render();} }
     }
@@ -536,7 +577,7 @@ export const boardTestsUI = (function (browser: Window) {
         const url = '/api/task?id=' + encodeURIComponent(original.id) + query();
         await window.DeckLabTaskRecovery.confirmAttempt(client.request, original,
           {key:selected.key, serial:selected.serial}, url, reason.trim());
-        if(current(gen)) await follow(original.id);
+        if (current(gen) && selectedRun === original.id) await follow(original.id);
       } catch(error) { if(current(gen)) message(failure(error).message); }
       finally { if(current(gen)) {pending=false;render();} }
     }

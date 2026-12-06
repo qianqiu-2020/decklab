@@ -14,6 +14,7 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
     const fixture = window.localCaseFixture = {starts:[], requests:[], cancellations:[], lookups:[], artifacts:[], confirmations:[]};
     window.confirm = message => { fixture.confirmations.push(message); return true; };
     const active = () => ({id:'new-run',kind:'board-test',state:fixture.cancelled ? 'cancelled' : 'running',
+      ...(fixture.recovery ? {flash:{recovery_required:true, attempt_id:'original-attempt'}} : {}),
       progress:{total:30},result:{case:custom.id,case_name:custom.name,completed_rounds:27,
         ...(fixture.cancelled ? {} : {in_flight:28,current_command:2,total_commands:2}),
         report_artifact_id:'fixture-report',serial_artifact_id:'fixture-serial',
@@ -111,7 +112,17 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
     const {id,key,serial,connection_id} = localCaseFixture.cancellations[0];
     return [id,key,serial,connection_id];
   })()`), ['new-run',boardKey,serial,connection]);
-  await evaluate(`localCaseFixture.resolveCancel()`);
+  await evaluate(`chooseCaseField('history','older-run');`);
+  await until(() => evaluate(`caseNode('result').textContent.includes('更早的旧任务')`), 'browse history while cancellation is pending');
+  assert.equal(await evaluate("caseNode('cancel').hidden && caseNode('run').disabled"), true);
+  await evaluate(`localCaseFixture.recovery = true; localCaseFixture.resolveCancel()`);
+  await until(() => evaluate(`caseNode('history').querySelector('[value="new-run"]').textContent.includes('待核实')`),
+    'observe the original run recovery hold in the background');
+  assert.equal(await evaluate("caseNode('history').value === 'older-run' && caseNode('run').disabled && caseNode('release').hidden"), true);
+  await evaluate('localCaseFixture.recovery = false');
+  await until(() => evaluate(`!caseNode('run').disabled && caseNode('history').value === 'older-run' &&
+    caseNode('result').textContent.includes('更早的旧任务')`), 'observe the released hold without changing the selected history');
+  await evaluate(`chooseCaseField('history','new-run');`);
   await until(() => evaluate(`caseNode('cancel').hidden && caseNode('result').textContent.includes('已取消') &&
     caseNode('history').value === 'new-run'`), 'cancellation and selected run stay visible');
   await evaluate(`caseNode('round-number').value = '5'; caseNode('jump').requestSubmit();`);
@@ -124,5 +135,6 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
     {id:'fixture-serial',key:boardKey,serial,range:'bytes=12-21'},
   ]);
   return {scoped_shell_launch:true, unknown_request_survives_history:true, lookup_deduplicated:true,
-    cancellation_deduplicated:true, previous_round_wire_receipt:true, stable_form_draft:true};
+    cancellation_deduplicated:true, background_run_and_recovery_hold:true,
+    previous_round_wire_receipt:true, stable_form_draft:true};
 };

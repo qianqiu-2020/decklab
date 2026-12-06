@@ -319,6 +319,8 @@ jobs:
           node tools/demo_smoke.js --board-case-editor-only
       - name: Read original round evidence and discard stale run selections
         run: node tools/demo_smoke.js --board-round-evidence-only
+      - name: Observe active board tests while reviewing historical runs
+        run: node tools/demo_smoke.js --local-case-launch-only
       - name: File transfer input, scoped receipts and cancellation
         run: node tools/browser_smoke.js --file-transfer-only
       - name: Verify independent Web component update
