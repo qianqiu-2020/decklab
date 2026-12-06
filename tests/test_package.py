@@ -514,6 +514,7 @@ service_action() {
     def test_extracted_package_runs_and_preserves_offline_registry(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            package_version = '1.90.1'
             runtime = self.prepare_runtime_fixture(root)
             catalogue = root / 'visual-cases.json'
             catalogue.write_text(json.dumps({'gui_checks': [dict(id='SCREEN', title='Read the screen',
@@ -527,10 +528,10 @@ service_action() {
                     mock.patch('tools.build_deb.build_gateway',
                                side_effect=lambda platform, output, licenses, station_registry, **_: build_native_gateway(
                                    platform, output, licenses, station_registry=station_registry)):
-                package = build(root / 'dist', __version__, runtime=runtime, visual_cases=catalogue,
+                package = build(root / 'dist', package_version, runtime=runtime, visual_cases=catalogue,
                                 nexus_update_base='https://packages.example.test/repository/example/releases')
                 notices.return_value.verify.assert_called_once_with(runtime / 'third-party', bundle=runtime)
-            self.assertEqual(package.name, 'decklab_%s_amd64.deb' % __version__)
+            self.assertEqual(package.name, 'decklab_%s_amd64.deb' % package_version)
             extracted = root / 'extract'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
@@ -749,10 +750,13 @@ service_action() {
                     self.assertFalse(json.load(response)['configured'])
                 with urlopen(url + '/healthz') as response:
                     web_health = json.load(response)
+                    self.assertEqual(web_health['version'], package_version)
                     self.assertTrue(web_health['web_runtime_supported'])
                     self.assertIsNone(web_health['web_runtime'])
                 with urlopen(url + '/api/access') as response:
-                    self.assertTrue(json.load(response)['mcp_enabled'])
+                    web_access = json.load(response)
+                    self.assertTrue(web_access['mcp_enabled'])
+                    self.assertEqual(web_access['package_version'], package_version)
                 self.assertEqual([(d['key'], d['serial'], d['state']) for d in devices],
                                  [('test-board', 'TEST-SERIAL', 'offline')])
                 with urlopen(url + '/decklabctl.py') as response:
@@ -773,7 +777,7 @@ service_action() {
                 with urlopen(url + '/api/health') as response:
                     first_health = json.load(response)
                 self.assertEqual(first_health['role'], 'collector')
-                self.assertEqual(first_health['version'], __version__)
+                self.assertEqual(first_health['version'], package_version)
                 self.assertEqual(first_health['pid'], collector_pid)
                 for name in ('i18n.js', 'app.js', 'terminal-view.js', 'terminal-policy.js', 'serial-progress.js',
                              'terminal-navigation.js', 'archives.js', 'devices.js', 'tasks.js', 'flashing.js'):

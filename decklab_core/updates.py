@@ -18,11 +18,11 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from . import __version__
+from .version import RELEASE_VERSION as VERSION
 
 
 PROJECT = 'https://github.com/qianqiu-2020/decklab'
 LATEST = 'https://api.github.com/repos/qianqiu-2020/decklab/releases/latest'
-VERSION = re.compile(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}')
 MAX_PACKAGE = 512 * 1024 * 1024
 MAX_RELEASE_NOTES = 24000
 MODBUS_COMPONENTS = ('linux-modbus-driver', 'windows-modbus-driver')
