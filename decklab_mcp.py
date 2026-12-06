@@ -31,6 +31,8 @@ from decklab_core.mcp_tools.board_information import BoardInformation, register_
 from decklab_core.mcp_tools.desktop import OWNER_TOOLS as DESKTOP_OWNER_TOOLS, register_desktop_tools
 from decklab_core.mcp_tools.device_agent_model import OWNER_TOOLS as DEVICE_AGENT_MODEL_OWNER_TOOLS
 from decklab_core.mcp_tools.device_agent_model import DeviceAgentModelAccess, register_device_agent_model_tools
+from decklab_core.mcp_tools.flashing import OWNER_TOOLS as FLASH_OWNER_TOOLS
+from decklab_core.mcp_tools.flashing import FlashTarget, register_flash_tools
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
 from decklab_core.mcp_tools.terminal import OWNER_TOOLS as TERMINAL_OWNER_TOOLS, register_terminal_tools
@@ -44,11 +46,9 @@ MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
 OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case',
                          'get_visual_login_account', 'save_visual_login_account', 'set_visual_login_access',
                          'remove_visual_login_account',
-                         'inspect_flash_disks',
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
-                         'identify_board_at_control_slot', 'list_fastboot_sequences', 'save_fastboot_sequence',
-                         'delete_fastboot_sequence', 'run_fastboot_sequence', 'read_board_eeprom', 'save_board_eeprom',
+                         'identify_board_at_control_slot',
                          'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
                          'get_local_test_round',
                          'prepare_cached_image',
@@ -62,10 +62,8 @@ OWNER_TOOLS = frozenset({'set_log_alias', 'draft_visual_case', 'save_visual_case
                          'import_controller_image', 'list_image_workspace', 'read_image_workspace_text',
                          'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
-                         'download_controller_image', 'confirm_task_recovery', 'confirm_flash_recovery',
-                         'prepare_stream_flash', 'confirm_prepared_stream_flash',
-                         'skip_flash_verification'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
-                                                       | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS
+                         'download_controller_image', 'confirm_task_recovery'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
+                                                       | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS | FLASH_OWNER_TOOLS
                                                        | TERMINAL_OWNER_TOOLS | TITANX_OWNER_TOOLS)
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
@@ -104,14 +102,6 @@ class Settings:
     token: str = field(default='', repr=False)
     actor: str = 'decklab-mcp'
     timeout: float = 180
-
-
-@dataclass(frozen=True)
-class FlashTarget:
-    """Use device for a registered board, or target_id + target_generation from USB discovery."""
-    device: str = ''
-    target_id: str = ''
-    target_generation: str = ''
 
 
 class Adapter:
@@ -1170,9 +1160,13 @@ class Adapter:
     def flash_capabilities(self, target, token=None):
         return self.flash_api(target, '/api/flash-capabilities', token=token)
 
-    def read_storage(self, target, binding_revision, request_id, read_system=True, token=None):
-        return self.flash_api(target, '/api/task-start', dict(kind='nor-backup',
-            binding_revision=binding_revision, request_id=request_id, read_system=read_system), post=True, token=token)
+    def read_storage(self, target, binding_revision, request_id, read_system=True, token=None, *,
+                     temporary_snapshot=False):
+        parameters = dict(kind='nor-backup', binding_revision=binding_revision,
+                          request_id=validate_request_id(request_id), read_system=read_system)
+        if temporary_snapshot:
+            parameters['temporary_snapshot'] = True
+        return self.flash_api(target, '/api/task-start', parameters, post=True, token=token)
 
     def inspect_flash_disks(self, target, binding_revision, request_id, include_versions=False, token=None):
         if not target.target_id:
@@ -2075,157 +2069,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return call(ctx, adapter.task, device=device, task_id=task_id, cancel=True, execution_lease=execution_lease)
 
     register_archive_tools(server, adapter.archives, Context, read_only, write, call, owner_call)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def list_flash_targets(ctx: Context) -> dict[str, Any]:
-        """List USB download attachments without loading RAM or writing storage. Requires an all-devices grant. Keep exact target_id and target_generation."""
-        return call(ctx, adapter.flash_targets)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def probe_flash_target(target: FlashTarget, ctx: Context,
-                           execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Read capabilities/physical EEPROM identity of a discovered USB target. May associate a verified board; never writes storage or changes EEPROM. Use the returned target generation."""
-        return call(ctx, adapter.probe_flash, target=target, execution_lease=execution_lease)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def flash_capabilities(target: FlashTarget, ctx: Context) -> dict[str, Any]:
-        """Read cached storage layout, supported modes, binding_revision and verification/backup capabilities. Target is device OR target_id + target_generation."""
-        return call(ctx, adapter.flash_capabilities, target=target)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def read_device_storage(target: FlashTarget, binding_revision: int, request_id: str, ctx: Context,
-                            read_system: bool = True, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Start async NOR whole-chip backup plus system-disk partition/version inventory (not a full disk copy). May load RAM; never flashes partitions. Poll get_task; at awaiting-selection retain flash_targets/layout_digest. Reuse request_id after a lost response; cancel_task releases the workspace."""
-        return call(ctx, adapter.read_storage, target=target, binding_revision=binding_revision,
-                    request_id=request_id, read_system=read_system, execution_lease=execution_lease)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def preview_flash(target: FlashTarget, artifact_id: str, mode: Literal['full', 'partitions'],
-                      binding_revision: int, ctx: Context, selections: list[dict[str, str]] | None = None,
-                      verify: Literal['required', 'if-supported', 'none'] = 'required', target_storage: str = '',
-                      execution_lease: dict[str, Any] | None = None, reset_after: bool = False, skip_ec: bool = False,
-                      request_id: str = '', firmware_artifact_id: str = '', firmware_table: str = '',
-                      loader_source: Literal['', 'builtin', 'image'] = '') -> dict[str, Any]:
-        """Preview full-image or selected-partition writes without writing board storage. Go stations require the owner credential, the exact USB target and a stable request_id. Read the original task by request_id and review result.plan after it completes. Full mode accepts a companion firmware_artifact_id or a firmware_table from the same OS archive. A BootROM preview can use builtin or image loader_source from flash_capabilities. If the task records a verified prepared loader, use its prepared_target_generation when confirming the plan. Partition selections contain storage, partition and optional artifact_id. Review erase, write_layout and verification before asking the user to authorize start_flash. skip_ec omits the optional embedded controller update. reset_after requests a reset after successful writes and verification."""
-        return call(ctx, adapter.preview_flash, target=target, artifact_id=artifact_id, mode=mode,
-                    binding_revision=binding_revision, selections=selections, verify=verify,
-                    target_storage=target_storage, execution_lease=execution_lease, reset_after=reset_after, skip_ec=skip_ec,
-                    request_id=request_id, firmware_artifact_id=firmware_artifact_id, firmware_table=firmware_table,
-                    loader_source=loader_source)
-
-    @server.tool(annotations=write, structured_output=True)
-    def start_flash(target: FlashTarget, plan_id: str, binding_revision: int, request_id: str,
-                    ctx: Context, execution_lease: dict[str, Any] | None = None,
-                    temporary_snapshot: bool = False, retain_backup: bool = False) -> dict[str, Any]:
-        """Start the exact reviewed preview plan asynchronously. Writes board storage; user must authorize its concrete scope. When the plan supports a NOR snapshot, temporary_snapshot stages one and retain_backup keeps the confirmed snapshot. After a lost response, query the original request_id before taking another action. Check verification after the task finishes. For a task awaiting selection, use preview_flash_selection and confirm_flash_selection."""
-        return call(ctx, adapter.start_flash, target=target, plan_id=plan_id,
-                    binding_revision=binding_revision, request_id=request_id, execution_lease=execution_lease,
-                    temporary_snapshot=temporary_snapshot, retain_backup=retain_backup)
-
-    @server.tool(annotations=write, structured_output=True)
-    def boot_ram(target: FlashTarget, artifact_id: str, binding_revision: int, request_id: str,
-                 ctx: Context, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Boot a prepared K1/K3 Linux image from memory on an identified USB target. Use a fresh request_id for a new boot, query the original task on timeout, and confirm Linux startup in the serial console."""
-        return call(ctx, adapter.boot_ram, target=target, artifact_id=artifact_id,
-                    binding_revision=binding_revision, request_id=request_id, execution_lease=execution_lease)
-
-    @server.tool(annotations=write, structured_output=True)
-    def stream_flash(target: FlashTarget, url: str, system_storage: str, request_id: str, ctx: Context,
-                     sha256: str = '', reset_after: bool = True, media: list[str] | None = None,
-                     verify_archive: bool = False,
-                     execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Stream a trusted tar or ZIP image onto explicitly authorized media.
-        Select media system, nor or both. The default is system. Use system_storage
-        usb:0 for a board-side USB disk, or leave it empty when writing only NOR.
-        The package tables define which boot areas and partitions are replaced.
-        Optional whole-archive verification completes after the writes. Use
-        flash_capabilities first. If it reports stream_prepare_only, use prepare_stream_flash
-        and then confirm_prepared_stream_flash. Query the original task after a lost reply.
-        If a failed task offers built-in layouts, review it with get_task before
-        explicitly confirming one via confirm_stream_flash_layout."""
-        return call(ctx, adapter.stream_flash, target=target, url=url, system_storage=system_storage,
-                    request_id=request_id, sha256=sha256, reset_after=reset_after, media=media,
-                    verify_archive=verify_archive, execution_lease=execution_lease)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def prepare_stream_flash(target: FlashTarget, url: str, system_storage: str, binding_revision: int,
-                             request_id: str, ctx: Context, sha256: str = '', reset_after: bool = True,
-                             media: list[str] | None = None, verify_archive: bool = False) -> dict[str, Any]:
-        """Owner only. Use when flash_capabilities reports stream_prepare_only. Load the K3 temporary USB loader into RAM and record the proposed URL, media and verification options. Board storage writes require a separate confirmation. Use get_task with the supplied request_id to read the original result and verified loader generation."""
-        return owner_call(ctx, adapter.stream_flash, target=target, url=url, system_storage=system_storage,
-                          request_id=request_id, sha256=sha256, reset_after=reset_after,
-                          media=media, verify_archive=verify_archive, prepare_revision=binding_revision)
-
-    @server.tool(annotations=write, structured_output=True)
-    def confirm_prepared_stream_flash(target: FlashTarget, task_id: str, request_id: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. After the user authorizes the prepared URL and media, start the writes using the original preparation task and its verified USB loader generation. The station reuses the recorded URL, media and verification options. If the response is lost, query get_task with this confirmation's request_id before another action."""
-        return owner_call(ctx, adapter.confirm_prepared_stream_flash, target=target, task_id=task_id,
-                          request_id=request_id)
-
-    @server.tool(annotations=write, structured_output=True)
-    def confirm_stream_flash_layout(target: FlashTarget, task_id: str, layout_sha256: str, request_id: str,
-                                    ctx: Context, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Retry a failed URL flash that wrote nothing and offered built-in layouts. Use the original USB target and task, and the explicitly approved archive_sha256 from flash.builtin_layout.choices. The server reuses the original URL, storage and media. This writes storage; after a lost response query the same request_id."""
-        return call(ctx, adapter.confirm_stream_flash_layout, target=target, task_id=task_id,
-                    layout_sha256=layout_sha256, request_id=request_id, execution_lease=execution_lease)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def preview_flash_selection(target: FlashTarget, task_id: str, layout_digest: str,
-                                selections: list[dict[str, str]], ctx: Context,
-                                execution_lease: dict[str, Any] | None = None,
-                                artifact_id: str = '', target_storage: str = '', source_plan_id: str = '',
-                                verify: Literal['required', 'if-supported', 'none'] = 'if-supported',
-                                reset_after: bool = False, skip_ec: bool = False,
-                                mode: Literal['full', 'partitions'] = 'partitions',
-                                firmware_artifact_id: str = '', firmware_table: str = '') -> dict[str, Any]:
-        """Preview writes under an existing awaiting-selection task. Use its flash_targets and layout_digest. In a storage workspace, pass artifact_id and empty selections to inspect the source catalogue. Full mode previews the whole package and accepts a companion firmware_artifact_id or firmware_table. Partitions mode preserves the partition table and uses storage, partition and artifact_id for each selection. Use source_plan_id to reuse a catalogue with unchanged source options. This tool previews; confirm separately after reviewing the write scope."""
-        return call(ctx, adapter.select_flash, target=target, task_id=task_id,
-                    layout_digest=layout_digest, selections=selections, execution_lease=execution_lease,
-                    artifact_id=artifact_id, target_storage=target_storage, source_plan_id=source_plan_id,
-                    verify=verify, reset_after=reset_after, skip_ec=skip_ec, mode=mode,
-                    firmware_artifact_id=firmware_artifact_id, firmware_table=firmware_table)
-
-    @server.tool(annotations=write, structured_output=True)
-    def confirm_flash_selection(target: FlashTarget, task_id: str, layout_digest: str, plan_id: str,
-                                request_id: str, ctx: Context,
-                                execution_lease: dict[str, Any] | None = None,
-                                retain_backup: bool = False) -> dict[str, Any]:
-        """Confirm the exact reviewed selection plan and resume writing in the same task. Requires user authorization of that scope. Set retain_backup to keep the workspace's confirmed NOR snapshot. Query the original task after a lost response, then check readback verification when it finishes."""
-        return call(ctx, adapter.select_flash, target=target, task_id=task_id,
-                    layout_digest=layout_digest, plan_id=plan_id, request_id=request_id, preview=False,
-                    execution_lease=execution_lease, retain_backup=retain_backup)
-
-    @server.tool(annotations=write, structured_output=True)
-    def set_boot_priority(target: FlashTarget, task_id: str, expected: Literal['-', 'SSD', 'UFS', 'MMC', 'USB'],
-                          value: Literal['SSD', 'UFS', 'MMC', 'USB'], request_id: str, ctx: Context,
-                          execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Change EEPROM second-stage boot priority under an awaiting-selection storage-read task, with readback. Requires user authorization of this value. expected is the read priority or '-' for RAM policy. Reuse request_id; an unknown write result must be investigated, never retried with a new ID."""
-        return call(ctx, adapter.boot_priority, target=target, task_id=task_id,
-                    expected=expected, value=value, request_id=request_id, execution_lease=execution_lease)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def get_flash_events(task_id: str, ctx: Context, after: int = 0, target: FlashTarget | None = None) -> dict[str, Any]:
-        """Read an authorized flash task's events by ID, including after its USB device is unplugged. Continue with next_after and check truncated_before for a gap. An optional target filters by the recorded task attachment."""
-        return call(ctx, adapter.flash_events, target=target, task_id=task_id, after=after)
-
-    @server.tool(annotations=write, structured_output=True)
-    def skip_flash_verification(target: FlashTarget, task_id: str, confirm_skip: bool, ctx: Context) -> dict[str, Any]:
-        """Owner only. Stop the remaining readback of the original task when its current phase allows it. Use the task's exact USB target and effective generation, or its registered board for a fixed binding. Set confirm_skip only after the user confirms. Check the final verify_result separately from the accepted skip request."""
-        return owner_call(ctx, adapter.skip_flash_verification, target=target, task_id=task_id, confirm_skip=confirm_skip)
-
-    @server.tool(annotations=write, structured_output=True)
-    def confirm_flash_recovery(target: FlashTarget, task_id: str, attempt_id: str, confirm_stopped: bool,
-                               reason: str, ctx: Context) -> dict[str, Any]:
-        """Record the human operator's confirmation that the original flashing, RAM boot, or board case attempt stopped. Station owner only. Review the original task's ID, attempt_id and USB target binding or registered board first. Releases only the original recovery hold. A lost response is checked by reading that same task."""
-        return owner_call(ctx, adapter.confirm_flash_recovery, target=target, task_id=task_id,
-                          attempt_id=attempt_id, confirm_stopped=confirm_stopped, reason=reason)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def create_flash_artifact(target: FlashTarget, name: str, size: int, ctx: Context,
-                              task_id: str = '', execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Create an upload artifact for an image/package or partition file, not a server filesystem path. For an awaiting-selection task include task_id and its original target generation; then append chunks and seal."""
-        return call(ctx, adapter.create_flash_artifact, target=target, name=name, size=size,
-                    task_id=task_id, execution_lease=execution_lease)
+    register_flash_tools(server, adapter, Context, read_only, write, staging, call, owner_call, ToolError)
 
     @server.tool(annotations=staging, structured_output=True)
     def append_artifact(artifact_id: str, offset: int, data_b64: str, ctx: Context,
@@ -2318,14 +2162,6 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Create a new image revision with a table from a prepared catalogue. Both artifact IDs must refer to prepared images. For a table from the same image, use the same ID for both. Poll get_task and use the resulting artifact ID for a new flash preview. The original image remains available."""
         return owner_call(ctx, adapter.select_image_partition_table, artifact_id=artifact_id, destination=destination,
                           source_artifact_id=source_artifact_id, table=table, request_id=request_id)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def download_image(target: FlashTarget, url: str, request_id: str, ctx: Context, name: str = '',
-                       sha256: str = '', task_id: str = '',
-                       execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Import an HTTP(S) image on the control machine as an async task. Reuse request_id; poll get_task for its artifact. Optional SHA-256 checks the source. For an awaiting-selection task supply task_id and its original target. No board storage writes."""
-        return call(ctx, adapter.download_image, target=target, url=url, request_id=request_id,
-                    name=name, sha256=sha256, task_id=task_id, execution_lease=execution_lease)
 
     @server.tool(annotations=staging, structured_output=True)
     def rename_device(device: str, connection_id: str, label: str, ctx: Context) -> dict[str, Any]:
@@ -2499,51 +2335,6 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Remove the saved graphical test account from the station, which prevents its login cases from running. Read get_visual_login_account first and supply its username. Leaves the actual board account alone."""
         return owner_call(ctx, adapter.visual_login_account, device=device, connection_id=connection_id,
                           change={'action': 'remove', 'expected_username': username})
-
-    @server.tool(annotations=staging, structured_output=True)
-    def inspect_flash_disks(target: FlashTarget, binding_revision: int, request_id: str,
-                            ctx: Context, include_versions: bool = False) -> dict[str, Any]:
-        """Owner only. Inspect disks on a discovered USB target. Optionally read partitions and OS versions. May load RAM; performs no storage writes. Poll get_task for inventory; preparation releases the target when finished."""
-        return owner_call(ctx, adapter.inspect_flash_disks, target=target, binding_revision=binding_revision,
-                    request_id=request_id, include_versions=include_versions)
-
-    @server.tool(annotations=read_only, structured_output=True)
-    def list_fastboot_sequences(ctx: Context) -> dict[str, Any]:
-        """Owner only. List the saved custom Fastboot sequence names, scripts, revision IDs and download artifacts used by the Web flash workspace."""
-        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-list')
-
-    @server.tool(annotations=staging, structured_output=True)
-    def save_fastboot_sequence(name: str, script: str, ctx: Context, preset_id: str = '',
-                               revision: str = '') -> dict[str, Any]:
-        """Owner only. Save a Fastboot sequence one step per line. Refer to an uploaded file using download followed by its sealed artifact ID. Omit preset_id and revision to create, or use both from the catalogue to update. Saving does not run the sequence."""
-        if bool(preset_id) != bool(revision):
-            raise ToolError('Provide both preset_id and revision to update a saved sequence')
-        fields = {'id': preset_id, 'revision': revision} if preset_id else {}
-        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-save', name=name, script=script, **fields)
-
-    @server.tool(annotations=write, structured_output=True)
-    def delete_fastboot_sequence(preset_id: str, revision: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. Delete the saved preset at the reviewed revision. The original tasks and execution receipts remain available."""
-        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-delete', id=preset_id, revision=revision)
-
-    @server.tool(annotations=write, structured_output=True)
-    def run_fastboot_sequence(target: FlashTarget, preset_id: str, revision: str, request_id: str,
-                              ctx: Context) -> dict[str, Any]:
-        """Owner only. Run a saved sequence on the exact USB download attachment. Review the script and confirm the specific target and revision with the user first. Steps can reset the board or write storage. Use the original request_id to recover an uncertain reply. Poll get_task and read step receipts with get_flash_events."""
-        return owner_call(ctx, adapter.run_fastboot_sequence, target=target, preset_id=preset_id,
-                          revision=revision, request_id=request_id)
-
-    @server.tool(annotations=staging, structured_output=True)
-    def read_board_eeprom(target: FlashTarget, request_id: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. Read the board serial and base Ethernet MAC of the exact discovered USB download device. BootROM may need a temporary loader in RAM. Poll get_task and keep the completed read task ID and the USB generation in its result for any subsequent save."""
-        return owner_call(ctx, adapter.read_board_eeprom, target=target, request_id=request_id)
-
-    @server.tool(annotations=write, structured_output=True)
-    def save_board_eeprom(target: FlashTarget, read_id: str, field: Literal['serial', 'mac'], value: str,
-                          request_id: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. Write one identity field and verify it on the same USB attachment. Confirm the physical USB position and old/new value with the user first. Use the completed read task ID and USB target generation from its result. Poll get_task for verification. After an uncertain reply query the original request ID before any new write."""
-        return owner_call(ctx, adapter.save_board_eeprom, target=target, read_id=read_id, field=field,
-                          value=value, request_id=request_id)
 
     return server
 

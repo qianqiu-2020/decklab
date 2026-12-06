@@ -4107,6 +4107,56 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual([item[0]['artifact']['id'] for item in fixture.executor.executions], [image, image])
             self.assertEqual(completed['result']['verify_result'], 'verified')
 
+    def test_mcp_read_storage_can_use_the_web_temporary_nor_snapshot(self):
+        from test_native_flash_calibration import NativeFlashCalibrationTests, SCOPE
+        from test_nor_workspace import WorkspaceExecutor
+
+        with self.https_owner_gateway(NativeFlashCalibrationTests().station()) as (fixture, _, rpc, _):
+            executor = WorkspaceExecutor(fixture.manager.artifacts.root.parent)
+            executor.candidates = fixture.executor.candidates
+            executor.features = fixture.executor.features
+            fixture.executor = fixture.manager.flash_executor = executor
+            target = {key: SCOPE[key] for key in ('target_id', 'target_generation')}
+
+            def tool(name, **arguments):
+                reply = rpc(fixture.token, 'tools/call', {'name': name, 'arguments': arguments})
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def wait(request_id, expected):
+                for _ in range(100):
+                    task = tool('get_task', request_id=request_id)['task']
+                    if task['progress'].get('phase') == expected or task['state'] == expected:
+                        return task
+                    if task['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.fail(f'Expected the original task to reach {expected}: {task}')
+
+            caps = tool('flash_capabilities', target=target)
+            self.assertTrue(caps['nor_workspace_supported'], caps)
+            args = {'target': target, 'binding_revision': caps['binding_revision'],
+                    'request_id': 'mcp-temporary-nor-workspace', 'read_system': False, 'temporary_snapshot': True}
+            started = tool('read_device_storage', **args)['task']
+            ready = wait(args['request_id'], 'awaiting-selection')
+            self.assertTrue(ready['flash']['temporary_snapshot'], ready)
+            self.assertEqual(started['id'], ready['id'])
+            self.assertEqual(tool('read_device_storage', **args)['task']['id'], ready['id'])
+            status, browser = api_request(fixture.url, '/api/task', fixture.token, query={'id': ready['id']})
+            self.assertEqual(status, 200, browser)
+            self.assertEqual(browser['task']['flash']['nor_before'], ready['flash']['nor_before'])
+
+            artifact_id = ready['flash']['nor_before']['artifact']['id']
+            artifacts = fixture.manager.artifacts
+            artifacts.expire()
+            self.assertEqual(artifacts.get(artifact_id, 'web')['state'], 'available')
+            tool('cancel_task', task_id=ready['id'])
+            wait(args['request_id'], 'cancelled')
+            artifacts.expire()
+            self.assertEqual(artifacts.get(artifact_id, 'web')['state'], 'expired')
+            self.assertEqual(len(executor.snapshots), 1)
+            self.assertEqual(executor.executions, [])
+
     def test_streaming_flash_confirms_only_the_recorded_native_bootrom_preparation(self):
         from decklabctl import Client, ClientError
         from test_native_flash_calibration import NativeFlashCalibrationTests, SCOPE

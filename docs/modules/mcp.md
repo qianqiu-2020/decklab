@@ -269,7 +269,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `capture_desktop` | 直接返回 MCP 图片内容及设备、显示器、尺寸、缩放和采集时间 |
 | `desktop_input` | 基于观察画面点击、拖动、按键、输入文本或滚动，可附带操作后截图 |
 | `list_flash_targets` / `probe_flash_target` / `flash_capabilities` | 发现 USB 下载模式设备，读取物理 EEPROM 身份和刷机能力 |
-| `read_device_storage` | 后台读取 NOR 整片备份、系统盘分区与版本信息 |
+| `read_device_storage` | 后台读取 NOR 整片备份、系统盘分区与版本信息。可沿用网页工作区的临时快照策略 |
 | `preview_flash` / `start_flash` | 预览并启动整包或指定分区刷写 |
 | `stream_flash` / `confirm_stream_flash_layout` | 从 URL 边下载边写入选定介质。原任务未写入且提供内置分区表时，可审核后明确选择继续 |
 | `boot_ram` | 使用已上传或下载的原始系统镜像启动 RAM 系统 |
@@ -520,16 +520,17 @@ USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request
 提供原任务 ID、原 USB 目标、选中项的 `archive_sha256` 和新操作的 `request_id`。
 提交结果未知时，按该请求编号查回执。
 
-只想备份或替换 NOR 分区时，可在第 1 步后直接调用 `read_device_storage`：
-默认先备份完整 NOR，再读取系统盘分区和版本，不复制整个 NVMe／UFS／eMMC。
+用 `read_device_storage` 备份或替换 NOR 分区。默认先备份完整 NOR，再读取系统盘分区和版本。
 `read_system=false` 可只备份 NOR。任务进入 `awaiting-selection` 后，备份信息位于
 `task.flash.nor_before`，系统盘信息位于 `task.flash.storage_inventory`。
-调用 `get_artifact` 获得备份的 `download_path` 和 SHA-256，从 `/mcp` 的同一站点使用同一 Bearer 授权通过 HTTP 下载，
-不把令牌放进 URL。只读取时可 `cancel_task` 释放工作区，已经完成的备份继续保留。
+调用 `get_artifact` 获得备份的 `download_path` 和 SHA-256，从 `/mcp` 的同一站点使用同一 Bearer 授权通过 HTTP 下载。
+只读取时可用 `cancel_task` 释放工作区。默认备份继续保留。使用 `temporary_snapshot=true` 时，工作区结束后可回收快照。
+若要保留这份临时快照，可在确认已核对的分区写入计划时传 `retain_backup=true`。
 
-要继续替换分区，使用该任务原始 `flash_targets` 中的 ID 和 `generation`（作为 `target_generation`），
-以及 `task.flash.inspection.layout_digest`。上传或下载替换内容时同时带 `task_id`，
-避免 RAM 加载造成的 USB 代次变化使原请求失效。调用 `preview_flash_selection`，每个选区明确
+要继续替换分区，使用该任务 `flash_targets` 中的 ID 和 `generation`（作为 `target_generation`），
+以及 `task.flash.inspection.layout_digest`。Go 工位若记录了已核实的 RAM 加载器，使用
+`task.flash.prepared_target_generation`。上传或下载替换内容时同时带原 `task_id`。
+调用 `preview_flash_selection`，每个选区明确
 指定 `artifact_id`；核对新计划后，用 `confirm_flash_selection` 提交这个计划和请求 ID。
 不另起一个任务，也不自动扩大选区。整包任务在 RAM 准备后要求再次确认时，同样走这两个工具。
 
