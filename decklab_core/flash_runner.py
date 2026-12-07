@@ -1573,7 +1573,10 @@ class LocalFlashExecutor:
                             and diagnostic.startswith('package stores ')
                             and diagnostic.endswith(' before partition_universal.json; fast mode needs the partition table first, use the normal flashing path')):
                         code = 'stream-layout-order'
-                        message = '包内分区表排在大文件之后，URL 极速刷机无法继续，本次未写入。请下载镜像后使用普通刷机。'
+                        message = '读齐所选介质的分区表前，已超出预读缓冲上限。本次未写入。请下载镜像后使用普通刷机。'
+                        # The executor returns this exact diagnostic from the
+                        # TAR preflight, before it opens the USB target.
+                        outcome.setdefault('write_result', 'not-started')
                     if (operation == 'image-plan' and event.get('code') == 'image-invalid'
                             and diagnostic == 'unsupported NOR partition package binding'
                             and binding.profile_data.get('chip_family') == 'k1'):

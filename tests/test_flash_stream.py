@@ -166,6 +166,22 @@ class FlashStreamTests(usb_fixture.FlashDiscoveryHTTPIntegrationTests):
                     self.assertEqual(task['flash']['media'], expected)
                     self.assertEqual(fixture.executor.streams[-1]['media'], expected)
                     self.assertEqual(fixture.executor.streams[-1]['system_storage'], disk)
+                    self.assertEqual(fixture.executor.streams[-1]['memory_budget'], (1280 if len(media) == 2 else 1024) << 20)
+
+    def test_mixed_archive_keeps_explicit_budget_and_zip_default(self):
+        with usb_fixture.automatic_flashing() as fixture:
+            target = self.target(fixture)
+            for index, (options, budget) in enumerate((
+                    ({'url': self.URL, 'memory_budget': 384 << 20}, 384 << 20),
+                    ({'url': 'https://images.example/Buildroot-next.zip'}, 1 << 30))):
+                with self.subTest(options=options):
+                    body = dict(self.scope(target), system_storage='nvme:0', media=['system', 'nor'],
+                                request_id='mixed-archive-budget-%d' % index, **options)
+                    code, result = self.request(fixture, '/api/flash-stream', body)
+                    self.assertEqual(code, 202, result)
+                    task = self.terminal(fixture, result['task']['id'])
+                    self.assertEqual(task['state'], 'completed', task)
+                    self.assertEqual(fixture.executor.streams[-1]['memory_budget'], budget)
 
     def test_first_flash_request_after_start_is_answered_not_crashed(self):
         with usb_fixture.automatic_flashing() as fixture:

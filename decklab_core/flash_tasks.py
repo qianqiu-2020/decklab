@@ -1032,7 +1032,11 @@ class FlashActions:
                 raise TaskError('invalid system disk')
             reset_after = payload.get('reset_after', True)
             verify_archive = payload.get('verify_archive', False)
-            budget = payload.get('memory_budget', 1 << 30)
+            # The executor uses a quarter of this budget before all selected
+            # TAR layouts arrive. A 260 MiB ESP can precede the NOR table.
+            mixed_tar = media == ['system', 'nor'] and not parsed.path.lower().endswith('.zip')
+            default_budget = (1280 if mixed_tar else 1024) << 20
+            budget = payload.get('memory_budget', default_budget)
             if (type(reset_after) is not bool or type(verify_archive) is not bool
                     or type(budget) is not int or not 128 << 20 <= budget <= 64 << 30):
                 raise TaskError('invalid fast flashing options')

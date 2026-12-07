@@ -629,8 +629,9 @@ class FlashRunnerTests(unittest.TestCase):
         with self.assertRaises(FlashRunnerError) as error:
             self.runner.stream_flash(binding, {'version': 1})
         self.assertEqual(error.exception.code, 'stream-layout-order')
-        self.assertIn('分区表排在大文件之后', str(error.exception))
+        self.assertIn('读齐所选介质的分区表前，已超出预读缓冲上限', str(error.exception))
         self.assertIn('本次未写入', str(error.exception))
+        self.assertEqual(error.exception.outcome['write_result'], 'not-started')
 
     @mock.patch('decklab_core.flash_runner.executor_capabilities', return_value={'stream_flash_v2'})
     def test_stream_missing_table_names_the_requested_medium(self, capabilities):
