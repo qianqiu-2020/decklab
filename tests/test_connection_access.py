@@ -453,6 +453,28 @@ class ConnectionAccessTests(unittest.TestCase):
             self.assertEqual(status, 404)
             fixture.send.assert_not_called()
 
+    def test_uart_grant_rejects_ssh_and_adb_before_forwarding_terminal_requests(self):
+        with protected_connection() as fixture:
+            device = fixture.device
+            device.record = fixture.manager.store.bind({'serial': 'SN-FIXTURE', 'serial_source': 'device-tree'},
+                device.by_path, device.dev, 'identified-label')
+            device.board.attach(device)
+            fixture.manager.boards[device.serial] = device.board
+            target = {'key': device.key, 'serial': device.serial, 'connection_id': device.connection_id}
+            with mock.patch.object(web.Handler, '_post_payload', autospec=True,
+                                   side_effect=lambda handler, route, payload: handler._json(200, {'ok': True})) as forward:
+                for kind in ('ssh-connect', 'adb-connect'):
+                    with self.subTest(kind=kind):
+                        for route, body in (('/api/task-start', dict(target, kind=kind)), ('/api/' + kind, target)):
+                            status, result = api_request(fixture.url, route, fixture.token, body)
+                            self.assertEqual((status, result['code']), (403, 'board-grant-required'))
+                forward.assert_not_called()
+
+                token, _ = fixture.grant_store.issue('device', device.serial)
+                status, _ = api_request(fixture.url, '/api/task-start', token, dict(target, kind='ssh-connect'))
+                self.assertEqual(status, 200)
+                self.assertEqual(forward.call_args.args[2]['serial'], device.serial)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -5243,6 +5243,11 @@ class InstalledGatewayTests(unittest.TestCase):
 
             with mock.patch('decklab_core.actions.session_opener', side_effect=lambda kind:
                             opener(kind) if kind in ('ssh-connect', 'adb-connect') else None):
+                for kind in ('ssh-connect', 'adb-connect'):
+                    denied = tool('start_task', token=fixture.token, kind=kind,
+                                  request_id='fixture-uart-' + kind, **target)['result']
+                    self.assertTrue(denied['isError'], denied)
+                    self.assertIn('board-grant-required', denied['content'][0]['text'])
                 parameters = {**target, 'request_id': 'fixture-ssh-connect', **creds}
                 denied = tool('start_task', token=grant, kind='ssh-connect', **parameters)
                 self.assertIn('Owner tools require', json.dumps(denied))

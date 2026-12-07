@@ -2018,8 +2018,9 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Start a durable device task. For hardware actions use the wiring revision from hardware_actions.
 
         With hardware-enter-download, resolve_flash_target verifies the new USB target. Poll get_task for
-        result.flash_target, then use that exact USB generation. Owners opening SSH or ADB can reuse
-        control_id for input. For ADB recovery, an owner uses kind adb-connect, the original connection_id,
+        result.flash_target, then use that exact USB generation. Opening SSH or ADB requires a board grant,
+        an all-device grant or owner access. Owners can reuse control_id for input. For ADB recovery,
+        an owner uses kind adb-connect, the original connection_id,
         and recover_from set to a failed task with USB disconnect evidence. This can restart the board's
         ADB service. Omit request_id and use adb-recovery-<original-task-id> to look up a lost receipt.
         For ssh-connect, the station owner can supply ssh_user and ssh_password with the original

@@ -1754,9 +1754,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         return self._json(403, {'error': '此令牌需要指定设备 key 或已核实的 USB 目标'})
                     payload['serial'] = grant['serial']
                 if grant and grant['scope'] == 'connection':
+                    terminal_task = route == '/api/task-start' and payload.get('kind') in ('adb-connect', 'ssh-connect')
+                    if terminal_task or route in ('/api/adb-connect', '/api/ssh-connect'):
+                        return self._json(403, {'error': '建立 SSH 或 ADB 会话需要板卡授权。请在设备页生成板卡授权。',
+                                                'code': 'board-grant-required'})
                     if route == '/api/task-start' and payload.get('resolve_flash_target'):
                         return self._json(403, {'error': '检测刷机目标需要已登记板卡范围的授权'})
-                    if route == '/api/task-start' and payload.get('kind') in ('adb-command', 'ssh-command', 'serial-command', 'adb-connect'):
+                    if route == '/api/task-start' and payload.get('kind') in ('adb-command', 'ssh-command', 'serial-command'):
                         return self._json(403, {'error': '板端命令需要已登记板卡范围的授权'})
                     if (route == '/api/task-start' and payload.get('kind') in ('file-upload', 'file-download')
                             and payload.get('channel', 'serial') != 'serial'):
