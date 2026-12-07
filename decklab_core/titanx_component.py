@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 
 DIRECTORY = 'titanx-component'
+BUNDLED_DIRECTORY = 'titanx'
 MANIFEST = 'component-manifest.json'
 EDGE = 'edge.exe'
 CLI = 'shell/usr/libexec/decklab/titanx/case-cli'
@@ -105,12 +106,13 @@ def inspect_archive(archive, version, *, sha256=None, stage=None):
                 (stage / MANIFEST).write_bytes(raw)
 
 
-def _internal_station(root, version):
+def _internal_station(root, version, *, allow_complete=False):
     from .updates import packaged_update_channel
 
     metadata = json.loads((root / 'installation.json').read_text(encoding='utf-8-sig'))
-    return (isinstance(metadata, dict) and metadata.get('profile') == 'station' and bool(
-        packaged_update_channel(root / '_internal'))
+    profiles = ('complete', 'station') if allow_complete else ('station',)
+    return (isinstance(metadata, dict) and metadata.get('profile') in profiles
+        and metadata.get('titanx_worker') is not True and bool(packaged_update_channel(root / '_internal'))
         and (root / 'package-version.txt').read_text(encoding='ascii').strip() == version)
 
 
@@ -121,7 +123,7 @@ def install_archive(archive, install_root, *, version, sha256):
     if not isinstance(sha256, str) or not re.fullmatch('[a-fA-F0-9]{64}', sha256):
         raise ValueError('TitanX 组件需要发布记录中的 SHA-256')
     target = root / DIRECTORY
-    if os.path.lexists(target) or (root / 'titanx' / EDGE).exists():
+    if os.path.lexists(target) or (root / BUNDLED_DIRECTORY / EDGE).exists():
         raise ValueError('此工位已安装 TitanX 组件')
     with TemporaryDirectory(prefix='.decklab-titanx-', dir=root) as temporary:
         stage = Path(temporary) / DIRECTORY
@@ -130,24 +132,33 @@ def install_archive(archive, install_root, *, version, sha256):
         stage.rename(target)
 
 
-def installed(root, version):
-    from .updates import UpdateError
+def _installed_worker(folder, version):
+    from .updates import version_key
 
-    root = Path(root)
-    folder = root / DIRECTORY
     manifest_file = folder / MANIFEST
     try:
         if (folder.is_symlink() or getattr(folder, 'is_junction', lambda: False)()
-                or manifest_file.is_symlink() or manifest_file.stat().st_size > 2 * 1024 * 1024
-                or not _internal_station(root, version)):
+                or manifest_file.is_symlink() or manifest_file.stat().st_size > 2 * 1024 * 1024):
             return None
         manifest = json.loads(manifest_file.read_text(encoding='utf-8'))
         if not isinstance(manifest, dict):
             return None
         files = manifest.pop('files', None)
+        component_version = manifest.get('version')
         edge = folder / EDGE
-        if (type(manifest.get('schema')) is int and manifest == package_header(version)
-                and isinstance(files, dict) and EDGE in files and edge.is_file() and not edge.is_symlink()):
+        if (type(manifest.get('schema')) is int and manifest == package_header(component_version)
+                and version_key(component_version) <= version_key(version)
+                and isinstance(files, dict) and isinstance(files.get(EDGE), str)
+                and re.fullmatch('[0-9a-f]{64}', files[EDGE]) and edge.is_file() and not edge.is_symlink()):
             return edge
-    except (OSError, UpdateError, ValueError):
+    except (OSError, ValueError):
+        return None
+
+
+def installed(root, version):
+    root = Path(root)
+    try:
+        if _internal_station(root, version, allow_complete=True):
+            return _installed_worker(root / BUNDLED_DIRECTORY, version) or _installed_worker(root / DIRECTORY, version)
+    except (OSError, ValueError):
         return None

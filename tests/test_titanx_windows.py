@@ -34,6 +34,29 @@ def stage_test_inputs(source, edge=None):
 
 
 class WindowsTitanXTests(unittest.TestCase):
+    def test_complete_upgrade_uses_the_verified_predecessor_worker(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            resources = root / '_internal'
+            resources.mkdir()
+            updates.write_packaged_update_channel(resources, 'https://updates.example.test/repository/software/decklab')
+            (root / 'installation.json').write_text('{"profile":"complete"}')
+            (root / 'package-version.txt').write_text('1.19.153')
+            worker = root / titanx_component.BUNDLED_DIRECTORY
+            worker.mkdir()
+            edge = worker / titanx_component.EDGE
+            edge.write_bytes(fixture_pe(b'preserved Edge'))
+            self.assertIsNone(titanx_component.installed(root, '1.19.153'))
+            manifest = titanx_component.package_header('1.19.152')
+            manifest['files'] = {titanx_component.EDGE: hashlib.sha256(edge.read_bytes()).hexdigest()}
+            (worker / titanx_component.MANIFEST).write_text(json.dumps(manifest))
+            self.assertEqual(titanx_component.installed(root, '1.19.153'), edge)
+            (root / 'package-version.txt').write_text('1.19.151')
+            self.assertIsNone(titanx_component.installed(root, '1.19.151'))
+            (root / 'package-version.txt').write_text('1.19.153')
+            updates.write_packaged_update_channel(resources)
+            self.assertIsNone(titanx_component.installed(root, '1.19.153'))
+
     def test_addon_packs_pinned_edge_and_installs_only_into_an_internal_matching_station(self):
         with TemporaryDirectory() as directory:
             area = Path(directory)

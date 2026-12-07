@@ -18,11 +18,12 @@ function Write-Json([string]$Path, $Value) {
 function Digest([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
-function Run-Phase([string]$Phase, [bool]$Succeeds = $true) {
+function Run-Phase([string]$Phase, [bool]$Succeeds = $true, [switch]$PreserveTitanX) {
     $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', ('"' + $script + '"'), '-Phase', $Phase, '-InstallDir', ('"' + $app + '"'),
         '-Scope', ('"' + $scope + '"'), '-ExpectedManifestSHA256', $incomingHash,
         '-IncomingManifest', ('"' + $incoming + '"'), '-FailureNote', ('"' + $note + '"'))
+    if ($PreserveTitanX) { $arguments += '-PreserveTitanX' }
     $hostExecutable = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $process = Start-Process -FilePath $hostExecutable -ArgumentList $arguments -Wait -PassThru
     if (($process.ExitCode -eq 0) -ne $Succeeds) {
@@ -99,6 +100,35 @@ try {
     Assert-File $extra $extra
     Assert-File $data $data
     Write-Output 'Retirement checked both inventory identities, retained paths, modified files, rollback and acceptance.'
+
+    New-Item -ItemType Directory -Path (Join-Path $app 'titanx') | Out-Null
+    $edge = Join-Path $app 'titanx/edge.exe'
+    $component = Join-Path $app 'titanx/component-manifest.json'
+    [IO.File]::WriteAllText((Join-Path $app '_internal/release-edition.txt'), 'internal')
+    [IO.File]::WriteAllText((Join-Path $app 'package-version.txt'), '1.19.152')
+    Write-Json (Join-Path $app 'installation.json') @{profile='complete';titanx_worker=$true}
+    [IO.File]::WriteAllText($edge, 'released worker')
+    $expectedEdge = Digest $edge
+    $files['titanx/edge.exe'] = @{sha256=$expectedEdge}
+    Write-Json $installed $inventory
+    [IO.File]::WriteAllText($edge, 'modified worker')
+    Run-Phase Prepare $false -PreserveTitanX
+    if (Test-Path -LiteralPath $component) { throw 'An unverified TitanX worker was retained.' }
+    [IO.File]::WriteAllText($edge, 'released worker')
+    $reader = [IO.File]::Open($edge, 'Open', 'Read', 'Read')
+    try { Run-Phase Prepare -PreserveTitanX }
+    finally { $reader.Dispose() }
+    $record = Get-Content -LiteralPath $component -Raw | ConvertFrom-Json
+    if ($record.version -cne '1.19.152' -or $record.files.'edge.exe' -cne $expectedEdge) {
+        throw 'The migration did not retain the original TitanX version and digest.'
+    }
+    Copy-Item -LiteralPath $incoming -Destination $installed -Force
+    [IO.File]::WriteAllText((Join-Path $app 'package-version.txt'), '1.19.153')
+    Write-Json (Join-Path $app 'installation.json') @{profile='complete'}
+    Run-Phase Prepare -PreserveTitanX
+    Assert-File 'titanx/edge.exe' 'released worker'
+    Assert-File $data $data
+    Write-Output 'TitanX preflight refused a changed worker and retained the verified original across repeated upgrades.'
 } finally {
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }

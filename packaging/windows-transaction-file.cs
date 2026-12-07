@@ -13,7 +13,7 @@ public static class MigrationFile
 {
     const uint ReadData = 0x0001, AddFile = 0x0002, Traverse = 0x0020, ReadAttributes = 0x0080;
     const uint Delete = 0x00010000, Synchronize = 0x00100000;
-    const uint ShareReadWrite = 3, OpenExisting = 3;
+    const uint ShareRead = 1, ShareReadWrite = 3, OpenExisting = 3;
     const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
     const uint DirectoryFile = 1, NonDirectoryFile = 0x40, Synchronous = 0x20;
     const uint ReadOnly = 1, Directory = 0x10, Device = 0x40, ReparsePoint = 0x400;
@@ -122,7 +122,8 @@ public static class MigrationFile
         return info;
     }
 
-    static SafeFileHandle Child(SafeFileHandle parent, string leaf, bool directory, uint extra, bool create = false)
+    static SafeFileHandle Child(SafeFileHandle parent, string leaf, bool directory, uint extra,
+                                bool create = false, bool shareRead = false)
     {
         IntPtr text = Marshal.StringToHGlobalUni(leaf);
         IntPtr name = IntPtr.Zero;
@@ -152,7 +153,8 @@ public static class MigrationFile
                                       options | 2, IntPtr.Zero, 0);
             }
             else
-                status = NtOpenFile(out child, access, ref attr, out ios, directory ? ShareReadWrite : 0, options);
+                status = NtOpenFile(out child, access, ref attr, out ios,
+                                    directory ? ShareReadWrite : shareRead ? ShareRead : 0, options);
             GC.KeepAlive(parent);
             if (status < 0)
             {
@@ -244,6 +246,14 @@ public static class MigrationFile
     {
         using (PinnedParent parent = new PinnedParent(path, false))
         using (SafeFileHandle file = Child(parent.Handle, parent.Leaf, false, Delete))
+        using (FileStream stream = new FileStream(file, FileAccess.Read))
+            Verify(stream, sha256);
+    }
+
+    public static void CheckRetained(string path, string sha256)
+    {
+        using (PinnedParent parent = new PinnedParent(path, false))
+        using (SafeFileHandle file = Child(parent.Handle, parent.Leaf, false, 0, shareRead: true))
         using (FileStream stream = new FileStream(file, FileAccess.Read))
             Verify(stream, sha256);
     }

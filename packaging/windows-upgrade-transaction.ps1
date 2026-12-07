@@ -7,7 +7,8 @@ param(
     [string]$IncomingManifest,
     [string]$FailureNote,
     [switch]$RetirePillowAvif,
-    [switch]$NativeTerminalWorker
+    [switch]$NativeTerminalWorker,
+    [switch]$PreserveTitanX
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -Path (Join-Path $PSScriptRoot 'windows-transaction-file.cs')
@@ -65,6 +66,48 @@ function Convert-Inventory([byte[]]$Data) {
         throw 'Cannot establish package ownership from its manifest'
     }
     return $inventory.files
+}
+
+function Confirm-TitanX([string]$Folder, $PackageFiles, [Version]$InstalledVersion) {
+    $directory = Join-Path $root $Folder
+    if (!(Exists (Join-Path $directory 'edge.exe'))) { return }
+    $manifest = Join-Path $directory 'component-manifest.json'
+    $isLegacy = !(Exists $manifest)
+    if ($isLegacy) {
+        if ($Folder -cne 'titanx' -or (Read-Object (Join-Path $root 'installation.json')).titanx_worker -ne $true) {
+            throw 'The installed TitanX worker has no component inventory'
+        }
+        $files = [ordered]@{}
+        foreach ($file in $PackageFiles.PSObject.Properties) {
+            if ($file.Name.StartsWith('titanx/', [StringComparison]::Ordinal)) {
+                $files[$file.Name.Substring(7)] = $file.Value.sha256
+            }
+        }
+        $component = @{schema=1; component='titanx'; platform='windows-amd64';
+            version=$InstalledVersion.ToString(); edition='internal'; files=$files}
+    } else {
+        $component = Read-Object $manifest
+        $files = [ordered]@{}
+        foreach ($file in $component.files.PSObject.Properties) { $files[$file.Name] = $file.Value }
+    }
+    if ($component.schema -ne 1 -or $component.component -cne 'titanx' -or
+        $component.platform -cne 'windows-amd64' -or $component.edition -cne 'internal' -or
+        $component.version -cnotmatch '^\d+\.\d+\.\d+$' -or [Version]$component.version -gt $InstalledVersion -or
+        !$files.Contains('edge.exe') -or $files.Count -gt 8192) {
+        throw 'Invalid installed TitanX component inventory'
+    }
+    foreach ($name in $files.Keys) {
+        if (($name -cne 'edge.exe' -and $name -cne 'shell/usr/libexec/decklab/titanx/case-cli' -and
+             $name -cnotmatch '^shell/(?:usr/bin|etc|usr/share/licenses)/') -or
+            $name -match '[\\:<>"|?*\x00-\x1f]|(?:^|/)(?:[. ]+|[^/]*[. ])(?:/|$)|//|/$' -or
+            $files[$name] -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Invalid installed TitanX component file'
+        }
+        [MigrationFile]::CheckRetained((Join-Path $directory $name), $files[$name])
+    }
+    if ($isLegacy) {
+        Save-New $manifest $component
+    }
 }
 
 Assert-Dir $root
@@ -227,6 +270,15 @@ try {
     $plan = $null
     if (Exists $journal) { $plan = Read-Plan }
     if ($Phase -eq 'Prepare') {
+        if ($PreserveTitanX) {
+            $edition = $utf8.GetString([MigrationFile]::Read((Join-Path $root '_internal/release-edition.txt'))).Trim()
+            if ($edition -cne 'internal') { throw 'Only an internal station can carry forward TitanX' }
+            $version = $utf8.GetString([MigrationFile]::Read((Join-Path $root 'package-version.txt'))).Trim()
+            if ($version -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Unrecognized installed version' }
+            $inventory = Convert-Inventory ([MigrationFile]::Read($packageManifest))
+            Confirm-TitanX 'titanx' $inventory ([Version]$version)
+            Confirm-TitanX 'titanx-component' $inventory ([Version]$version)
+        }
         if ($plan -and (Already-Accepted $plan)) { Clean-Accepted $plan; $plan = $null }
         if ($plan) {
             # Replay recovery even when the previous setup was killed, then

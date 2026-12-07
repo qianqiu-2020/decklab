@@ -27,6 +27,11 @@
 #if FileExists(BundleDir + "\titanx\edge.exe")
   #define BundledTitanX
 #endif
+#if FileExists(BundleDir + "\_internal\decklab-flash.exe")
+  #define RetainsTitanX "True"
+#else
+  #define RetainsTitanX "False"
+#endif
 #if !FileExists(BundleDir + "\_internal\PIL\_avif.cp312-win_amd64.pyd")
   #define RetirePillowAvif
 #endif
@@ -98,6 +103,9 @@ Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "data\*,\bundle-manifest.j
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\desktop-component"
+#ifdef BundledTitanX
+Type: files; Name: "{app}\titanx\component-manifest.json"
+#endif
 ; Remove files from the pre-component runtime on in-place upgrades.
 Type: filesandordirs; Name: "{app}\_internal\skills\decklab-board"
 Type: filesandordirs; Name: "{app}\_internal\desktop-runtime"
@@ -140,6 +148,7 @@ Type: files; Name: "{app}\_internal\station-docker-installer.txt"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\desktop-component"
+Type: files; Name: "{app}\titanx\component-manifest.json"
 
 [Dirs]
 ; Runtime data belongs to the user: upgrades and uninstall leave it intact.
@@ -158,8 +167,8 @@ Name: "{userdesktop}\DeckLab"; Filename: "{app}\Start-decklab-LAN.cmd"; WorkingD
 [CustomMessages]
 english.EditionMismatch=The installed DeckLab edition conflicts with this installer or cannot be identified. Use the original release channel and restore its installation metadata.
 chinesesimplified.EditionMismatch=此安装包与现有 DeckLab 的发行渠道不符，或无法识别原渠道。请核对原安装渠道和安装清单后重试。
-english.TitanXMissing=Use the same-channel complete installer to keep this station's TitanX worker.
-chinesesimplified.TitanXMissing=此工位已安装 TitanX，请使用同渠道完整安装器保留执行器。
+english.TitanXMissing=To keep the installed TitanX worker, use the internal installer and keep the existing installation directory.
+chinesesimplified.TitanXMissing=请使用内部版安装器并保留原安装目录，才能继续使用已安装的 TitanX。
 english.LaunchProtectedLAN=Start DeckLab with password-protected LAN sharing
 chinesesimplified.LaunchProtectedLAN=启动 DeckLab（局域网有密码）
 english.CloseOtherSession=DeckLab is running from this directory in another Windows session. Close that DeckLab window and run Setup again.
@@ -190,6 +199,7 @@ var
   PreviousMode, PreviousPort, RetirementExitCode: Integer;
   RetirementRoot: String;
   RetirementToolsReady, NativeInstallStarted, NativeInstallDone, RetirementAccepted, PreviousSplit: Boolean;
+  PreserveTitanX: Boolean;
 
 function IsAutomaticUpdate: Boolean;
 begin
@@ -249,7 +259,11 @@ begin
       Exit;
     end;
 #ifndef BundledTitanX
-  if HasTitanX(ExpandConstant('{app}')) or HasTitanX(OldDir) then
+  PreserveTitanX := HasTitanX(ExpandConstant('{app}'));
+  if (HasTitanX(OldDir) and
+      (CompareText(RemoveBackslashUnlessRoot(OldDir), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0)) or
+      (PreserveTitanX and (not {#RetainsTitanX} or ('{#ReleaseEdition}' <> 'internal') or
+      not FileExists(AddBackslash(ExpandConstant('{app}')) + 'bundle-manifest.json'))) then
   begin
     Result := ExpandConstant('{cm:TitanXMissing}');
     Exit;
@@ -308,7 +322,7 @@ function RunRetirement(Phase: String): String;
 var
   Code: Integer;
   Details: TArrayOfString;
-  Note: String;
+  Note, TitanXArgument: String;
 begin
   Result := '';
   try
@@ -323,12 +337,15 @@ begin
     Code := -1;
     Note := ExpandConstant('{tmp}\decklab-retirement-error.txt');
     DeleteFile(Note);
+    TitanXArgument := '';
+    if PreserveTitanX then TitanXArgument := ' -PreserveTitanX';
     if not Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
       '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
       ExpandConstant('{tmp}\windows-upgrade-transaction.ps1') + '" -Phase ' + Phase +
       ' -InstallDir "' + RetirementRoot + '" -Scope "' +
       ExpandConstant('{tmp}\windows-retirement-scope.json') + '" -ExpectedManifestSHA256 {#RetirementManifest}' +
       ' -IncomingManifest "' + ExpandConstant('{tmp}\bundle-manifest.json') + '"' +
+      TitanXArgument +
 #ifdef RetirePillowAvif
       ' -RetirePillowAvif' +
 #endif
