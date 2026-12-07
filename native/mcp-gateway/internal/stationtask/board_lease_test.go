@@ -105,13 +105,30 @@ func TestSerialWriteAccessChecksCurrentAttachmentHoldAndLease(t *testing.T) {
 	}
 	exec("UPDATE connection_identities SET connection_id=?", claim.ConnectionID)
 	exec("CREATE TABLE flash_details(task_id TEXT PRIMARY KEY, document TEXT)")
+	request := boardLeaseRequest{Action: "serial-write-access", Actor: "web", Serial: claim.Serial,
+		ClientID: claim.ClientID, ConnectionID: claim.ConnectionID, UARTPath: "usb-board-fixture"}
+	if reply, err := mutateBoardLease(ctx, conn, request); err != nil || reply.InputOwner != nil {
+		t.Fatalf("an idle attachment requires no lease: %+v %v", reply, err)
+	}
+	stale := request
+	stale.ConnectionID = strings.Repeat("b", 24)
+	_, err := mutateBoardLease(ctx, conn, stale)
+	checkDesktopFailure(t, err, 409)
+	exec("INSERT INTO tasks(id,kind,state) VALUES('rescue-hold',?,'interrupted')", serialRescueKind)
+	physicalResource := (uartIdentifyAttachment{Path: request.UARTPath}).pathResource()
+	exec("INSERT INTO flash_resource_holds VALUES(?, 'rescue-hold', 'recovery', 1)", physicalResource)
+	_, err = mutateBoardLease(ctx, conn, request)
+	if err == nil || err.Error() != "pending UART is reserved for slot identification" {
+		t.Fatalf("UART path hold was ignored without a lease: %v", err)
+	}
+	exec("DELETE FROM flash_resource_holds")
 	issued, err := mutateBoardLease(ctx, conn, claim)
 	if err != nil || issued.ExecutionLease == nil {
 		t.Fatalf("claim did not create a lease: %v", err)
 	}
-	request := boardLeaseRequest{Action: "serial-write-access", Actor: "web", Serial: claim.Serial,
-		ClientID: claim.ClientID, ConnectionID: claim.ConnectionID, UARTPath: "usb-board-fixture",
-		Proof: issued.ExecutionLease}
+	_, err = mutateBoardLease(ctx, conn, request)
+	checkDesktopFailure(t, err, 423)
+	request.Proof = issued.ExecutionLease
 	if _, err := mutateBoardLease(ctx, conn, request); err != nil {
 		t.Fatal(err)
 	}
@@ -123,8 +140,6 @@ func TestSerialWriteAccessChecksCurrentAttachmentHoldAndLease(t *testing.T) {
 	other.TaskID = strings.Repeat("b", 24)
 	_, err = mutateBoardLease(ctx, conn, other)
 	checkDesktopFailure(t, err, 400)
-	exec("INSERT INTO tasks(id,kind,state) VALUES('rescue-hold',?,'interrupted')", serialRescueKind)
-	physicalResource := (uartIdentifyAttachment{Path: request.UARTPath}).pathResource()
 	exec("INSERT INTO flash_resource_holds VALUES(?, 'rescue-hold', 'recovery', 1)", physicalResource)
 	_, err = mutateBoardLease(ctx, conn, request)
 	if err == nil || err.Error() != "pending UART is reserved for slot identification" {
@@ -151,6 +166,11 @@ func TestSerialWriteAccessChecksCurrentAttachmentHoldAndLease(t *testing.T) {
 	var state string
 	if err := conn.QueryRowContext(ctx, "SELECT state FROM board_input_owners").Scan(&state); err != nil || state != "recovery" {
 		t.Fatalf("expired lease was not fenced: %q, %v", state, err)
+	}
+	exec("UPDATE board_input_owners SET state='released'")
+	request.Proof = nil
+	if reply, err := mutateBoardLease(ctx, conn, request); err != nil || reply.InputOwner != nil {
+		t.Fatalf("a released lease must not prevent writes: %+v %v", reply, err)
 	}
 }
 

@@ -491,6 +491,25 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 	}
 	var denied error
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
+		if req.Action == "serial-write-access" && req.Proof == nil {
+			// Without a hold or execution lease there is no owner to check or expire.
+			// Validate the attachment in the same transaction and fall through to
+			// the original checks whenever a hold or lease exists.
+			var idle, bound bool
+			if err := tx.QueryRowContext(ctx, `SELECT
+				NOT EXISTS (SELECT 1 FROM flash_resource_holds) AND
+				NOT EXISTS (SELECT 1 FROM board_input_owners WHERE serial=? AND state IS NOT 'released'),
+				EXISTS (`+desktopBoundConnection+`)`,
+				req.Serial, req.ConnectionID, req.Serial).Scan(&idle, &bound); err != nil {
+				return boardLeaseReply{}, err
+			}
+			if idle {
+				if !bound {
+					return boardLeaseReply{}, &QueueFailure{409, "board connection identity changed"}
+				}
+				return boardLeaseReply{}, nil
+			}
+		}
 		if req.Action == "serial-access" || req.Action == "serial-write-access" {
 			if req.TaskID != "" {
 				if err := checkBootMarkerSerialAccess(ctx, tx, req); err != nil {
