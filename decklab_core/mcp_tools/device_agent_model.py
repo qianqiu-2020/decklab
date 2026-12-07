@@ -62,12 +62,12 @@ class DeviceAgentModelAccess:
 def register_device_agent_model_tools(server, access, Context, write, staging, owner_call):
     @server.tool(annotations=staging, structured_output=True)
     def get_device_agent_runtime(ctx: Context) -> dict[str, Any]:
-        """Read the station's device assistant configuration and status, as opening its Web panel does. This may prepare the configured runtime. The API key is never returned."""
+        """Read the station's saved device assistant model configuration and readiness. The API key is never returned."""
         return owner_call(ctx, access.runtime)
 
     @server.tool(annotations=staging, structured_output=True)
     def retry_device_agent_runtime(ctx: Context) -> dict[str, Any]:
-        """Request preparation again using the station's saved device assistant configuration, as in the Web panel."""
+        """Refresh the readiness status for the station's saved device assistant configuration."""
         return owner_call(ctx, access.runtime, retry=True)
 
     @server.tool(annotations=staging, structured_output=True)

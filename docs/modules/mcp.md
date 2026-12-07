@@ -314,6 +314,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 ### 主访问工具
 
+插件市场的 `list_board_control_plugins` 与 `install_board_control_plugin` 使用网页相同的目录、发行渠道和安装回执。安装完成后可从列表读取用于板控配置的清单路径。
+
 可信的远程 MCP 客户端可以连接 DeckLab 自带的 HTTPS `/mcp`，在客户端的机密配置中填写 `Authorization: Bearer <已配置的主访问令牌>`。普通 Agent 令牌继续按原授权范围访问板卡，工具列表中省略主访问工具。
 
 | 工具 | 用途 |

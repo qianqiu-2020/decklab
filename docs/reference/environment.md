@@ -126,7 +126,6 @@ process for a single request. The search term stays out of the command line.
 | `DECKLAB_TEST_PLATFORM_TOKEN_FILE` | Path to the catalogue service credential readable by the collector |
 | `DECKLAB_TEST_PLATFORM_BOARDS_FILE` | Path to the hardware serial to test workstation mapping required for execution. See [mapping format](../modules/platform-integration.md#团队用例与测试工位) |
 | `DECKLAB_AGENT_TOKENS_FILE` | Optional JSON actor/token map; requires primary authentication; Linux and Windows |
-| `DECKLAB_DEVICE_AGENT_IMAGE` | Optional local Docker image override. The default is built on first use from the pinned Hermes image and the bundled worker |
 | `DECKLAB_DEVICE_AGENT_MODEL` | Optional model override for the device assistant, defaults to `deepseek-flash` |
 | `DECKLAB_DEVICE_AGENT_URL` | Fallback HTTPS Chat Completions base address or full endpoint. Web settings take precedence |
 | `DECKLAB_DEVICE_AGENT_KEY` | Fallback model credential. The Web service holds the active key and sends it only to the configured model endpoint |

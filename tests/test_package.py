@@ -597,7 +597,7 @@ service_action() {
             installed_build_id = (extracted / 'usr/lib/decklab/.collector-build-id').read_text().strip()
             installed_agent_id = (extracted / 'usr/lib/decklab/.agent-build-id').read_text().strip()
             self.assertEqual(installed_build_id, collector_build_id(gateway_inventory=gateway_inventory(extracted)))
-            self.assertEqual(installed_agent_id, agent_build_id(False))
+            self.assertEqual(installed_agent_id, agent_build_id())
             self.assertIn(installed_build_id, preinst)
             self.assertIn(installed_agent_id, preinst)
             old_id, marker = root / 'old-build-id', root / 'restart-required'

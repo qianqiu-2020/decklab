@@ -21,8 +21,8 @@ lists current guides; Git history retains completed plans and old investigations
 - `frontend/src/`: Web behavior and Preact views. The workbench entry connects
   the device directory, terminal lifetime, archive selection and navigation
   through typed callbacks. Keep stale-view and stale-request checks when adding
-  asynchronous work. Use `tools/dev.py` for source development and
-  `npm --prefix frontend run build` to regenerate the scripts in `static/`.
+  asynchronous work. Use `tools/dev.py` for source development. Package and test
+  commands generate the ignored browser scripts from the locked dependencies.
   `index.html` provides the page layout and mount points.
 - `vendor/`: bundled terminal libraries; do not patch them for application changes.
 - `decklabctl.py` provides the command-line client. AI clients use the control host's Streamable HTTP endpoint, documented in [MCP access](docs/modules/mcp.md).
@@ -36,7 +36,7 @@ see it in the simulated workbench. The development loop uses temporary data and
 never opens real devices. See [the source development guide](docs/operations/demo.md#develop-from-source).
 
 Use Python 3.10+ on Linux, Python 3.12 x64 for Windows packaging, and Node.js 22
-for development/browser checks. The installed collector also needs Node (Ubuntu
+with npm for browser builds, tests and packaging. The installed collector also needs Node (Ubuntu
 22.04's packaged Node 12 is supported); Windows installers bundle it.
 Backend tests that exercise Windows adapters need pySerial
 and Paramiko even on Linux:

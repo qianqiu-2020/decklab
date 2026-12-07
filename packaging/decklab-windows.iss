@@ -172,8 +172,8 @@ chinesesimplified.StationStillRunning=安装器未确认工位和后台程序都
 english.InstallContainerRuntime=Run the company container runtime installer (optional)
 chinesesimplified.InstallContainerRuntime=运行公司容器组件安装程序（设备助手 · 可选）
 #else
-english.InstallContainerRuntime=Install Rancher Desktop for the device assistant (optional)
-chinesesimplified.InstallContainerRuntime=为设备助手安装 Rancher Desktop（可选）
+english.InstallContainerRuntime=Install Rancher Desktop for container-based test cases (optional)
+chinesesimplified.InstallContainerRuntime=为需要容器的用例安装 Rancher Desktop（可选）
 #endif
 
 [Run]

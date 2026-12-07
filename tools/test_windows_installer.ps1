@@ -24,6 +24,9 @@ function Run-Setup([string[]]$Options) {
 
 function Test-RunningUpgrade {
     $hostExe = Join-Path $target 'decklab.exe'
+    $gatewayExe = Join-Path $target 'decklab-mcp-gateway.exe'
+    $stationReceipt = Join-Path $target 'data\station-processes.json'
+    Add-Type -Path (Join-Path $root 'packaging\windows-process-launch.cs')
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
     try { $port = $listener.LocalEndpoint.Port }
@@ -31,11 +34,25 @@ function Test-RunningUpgrade {
     function Get-RunningHost([int]$PreviousPid) {
         for ($i = 0; $i -lt 60; $i++) {
             $health = $null
-            try { $health = Invoke-RestMethod "http://127.0.0.1:$port/healthz" -TimeoutSec 1 } catch {}
-            if ($health.version -eq $version -and $health.pid -gt 0 -and $health.pid -ne $PreviousPid) {
-                $running = Get-CimInstance Win32_Process -Filter "ProcessId=$($health.pid)"
-                if ($running.ExecutablePath -eq $hostExe -and $running.CommandLine -match '(?:^|\s)--no-browser(?:\s|$)') {
-                    return $running
+            $station = $null
+            try {
+                $health = Invoke-RestMethod "http://127.0.0.1:$port/healthz" -TimeoutSec 1
+                $station = Get-Content -LiteralPath $stationReceipt -Raw | ConvertFrom-Json
+            } catch {}
+            if ($health.version -eq $version -and $station.state -eq 'running' -and $station.web_port -eq $port -and
+                $station.web_pid -eq $health.pid -and $station.supervisor_pid -gt 0 -and $station.supervisor_pid -ne $PreviousPid) {
+                $running = Get-Process -Id $station.supervisor_pid -ErrorAction SilentlyContinue
+                $workers = @($station.web_pid, $station.backend_pid, $station.agent_pid)
+                if ($running -and (Same-FilePath $running.Path $hostExe)) {
+                    $launch = [DeckLab.Setup.ProcessLaunch]::Read($running)
+                    $children = @(Get-Process -Name decklab -ErrorAction SilentlyContinue |
+                        Where-Object {
+                            $_.Id -in $workers -and (Same-FilePath $_.Path $hostExe) -and
+                            ([DeckLab.Setup.ProcessLaunch]::Read($_)).ParentProcessId -eq $station.supervisor_pid
+                        })
+                    if ($launch.CommandLine -match '(?:^|\s)--no-browser(?:\s|$)' -and $children.Count -eq 3) {
+                        return $station
+                    }
                 }
             }
             Start-Sleep -Milliseconds 500
@@ -47,7 +64,7 @@ function Test-RunningUpgrade {
         -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
     try {
         $before = Get-RunningHost 0
-        if ($before.ProcessId -ne $hostProcess.Id) { throw 'The running installation was not the test host.' }
+        if ($before.supervisor_pid -ne $hostProcess.Id) { throw 'The running installation was not the test host.' }
         $access = Invoke-RestMethod "http://127.0.0.1:$port/api/access" -TimeoutSec 20
         if (!$access.mcp_enabled) { throw 'The running installation did not start its MCP gateway.' }
         $log = Join-Path $target 'data\running-upgrade.log'
@@ -63,19 +80,23 @@ function Test-RunningUpgrade {
             Get-Content -LiteralPath $log -Tail 20 | Write-Host
             throw "Automatic upgrade failed: $($installer.ExitCode)"
         }
-        $after = Get-RunningHost $before.ProcessId
+        $after = Get-RunningHost $before.supervisor_pid
         if (!$hostProcess.HasExited) { throw 'The previous DeckLab host is still running.' }
+        if ($after.run_id -eq $before.run_id) { throw 'The installer did not start a new station run.' }
+        if (!(Select-String -LiteralPath $log -Pattern 'Previous DeckLab station and its workers stopped\.' -Quiet)) {
+            throw 'The installer did not confirm the split station stopped before replacing files.'
+        }
         if (Select-String -LiteralPath $log -Pattern 'RestartManager found an application using one of our files: decklab-mcp-gateway\.exe\s*$' -Quiet) {
             throw 'Restart Manager registered a gateway worker instead of letting the DeckLab host close it.'
         }
         if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'logs and configuration must survive') {
             throw 'Automatic upgrade changed the runtime data.'
         }
-        Write-Host "Automatic upgrade restarted PID $($before.ProcessId) as $($after.ProcessId) on port $port with --no-browser and retained runtime data."
+        Write-Host "Automatic upgrade restarted the split station on port $port with --no-browser and retained runtime data."
     } finally {
-        Get-CimInstance Win32_Process -Filter "Name='decklab.exe' OR Name='decklab-mcp-gateway.exe'" |
-            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($target + '\', [StringComparison]::OrdinalIgnoreCase) } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+        Get-Process -Name decklab,decklab-mcp-gateway -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and ((Same-FilePath $_.Path $hostExe) -or (Same-FilePath $_.Path $gatewayExe)) } |
+            Stop-Process -Force -ErrorAction SilentlyContinue
     }
 }
 

@@ -1,24 +1,20 @@
-import asyncio
 import base64
-import importlib.util
 import json
 import io
 import os
-from pathlib import Path
 import socket
 import ssl
 import time
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError, URLError
 
-from decklab_core.agent_tool_catalog import DESKTOP_INPUTS, tool_catalog
+from praison_fixture import visual_runner_fixture
+from decklab_core.agent_tool_catalog import DESKTOP_INPUTS
 from decklab_core.desktop_actions import PUBLIC_INPUT_FIELDS
 from decklab_core.device_agent import (AgentError, BoardTools, DesktopTurn, check_visual_model,
                                       configuration, model_request, read_model_stream, run, visual_verdict,
                                       with_terminal_handoff_guidance)
-from tools.device_agent_worker import Broker, final_verdict, serve_broker
 
 
 SCREEN_TOOLS = DESKTOP_INPUTS.keys() | {'capture_desktop'}
@@ -123,340 +119,108 @@ class ModelRequestTests(unittest.TestCase):
                 self.assertEqual(report.exception.details, {'code': code})
 
 
-class SandboxTests(unittest.TestCase):
-    def test_worker_update_selects_a_new_image_without_changing_a_started_run(self):
-        with TemporaryDirectory() as folder, patch('decklab_core.config.STATIC', folder), \
-             patch.dict(os.environ, {'DECKLAB_DEVICE_AGENT_IMAGE': ''}), \
-             patch('decklab_core.device_agent.docker_command', return_value='/path/to/docker'), \
-             patch('decklab_core.device_agent.model_settings', return_value=('https://example.test', 'fixture-key')):
-            root = Path(folder)
-            dockerfile = root / 'packaging/device-agent.Dockerfile'
-            dockerfile.parent.mkdir()
-            dockerfile.write_bytes(b'FROM fixture\n')
-            worker = root / 'tools/device_agent_worker.py'
-            worker.parent.mkdir()
-            worker.write_bytes(b'first worker\n')
-            started = configuration()
-            replacement = worker.with_suffix('.new')
-            replacement.write_bytes(b'new worker\n')
-            replacement.replace(worker)
-            later = configuration()
-            self.assertNotEqual(started[1], later[1])
-            self.assertEqual(started[2:], later[2:])
-            self.assertEqual(configuration(), later)
+class LightweightAgentTests(unittest.TestCase):
+    config = ('builtin', 'builtin', 'fixture-model', 'https://example.test', 'fixture-key')
 
-    def test_completed_graphical_worker_can_return_the_verdict_as_strict_json(self):
-        data = {'verdict': 'PASS', 'reason': 'The captured playback time advanced.'}
-        text = json.dumps(data)
-        self.assertEqual(final_verdict({'final_response': text}), {'verdict': 'PASS', 'text': data['reason']})
-        self.assertFalse(final_verdict({'final_response': text, 'error': True}))
-        self.assertFalse(final_verdict({'final_response': 'PASS based on the last screenshot'}))
-        self.assertFalse(final_verdict({'final_response': json.dumps({**data, 'extra': 'PASS'})}))
-        self.assertFalse(final_verdict({'final_response': json.dumps({**data, 'reason': '  '})}))
+    @staticmethod
+    def response(index, *, tool=None, arguments=None, answer=None):
+        message = {'role': 'assistant', 'content': answer}
+        if tool is not None:
+            message['tool_calls'] = [{'id': str(index), 'type': 'function', 'function': {
+                'name': tool, 'arguments': json.dumps(arguments or {})}}]
+        return {'body': {'choices': [{'message': message}]}}
 
-    def test_case_input_observes_only_confirmed_actions_and_archives_both_frames(self):
+    def tools(self, mode='interact', limits=None):
+        desktop = None if mode == 'none' else Mock(mode=mode, remaining_inputs=limits)
+        return Mock(desktop=desktop, visual_library=None, command_serial=None, terminal_serial=None, events=[])
+
+    def test_configured_provider_is_ready_without_a_container(self):
+        with patch('decklab_core.device_agent.model_settings',
+                   return_value=(self.config[3], self.config[4])):
+            config = configuration()
+        self.assertEqual(config[:2], ('builtin', 'builtin'))
+
+    def test_praison_case_archives_frames_and_observes_only_confirmed_input(self):
         before = {'id': 'before', 'width': 1280, 'height': 800}
         after = {**before, 'id': 'after'}
-        click = {'type': 'tool', 'name': 'click_desktop', 'arguments': {'frame_id': 'before', 'x': 42, 'y': 19},
-                 'observe_after_input': True}
-        messages = [{'type': 'tool', 'name': 'capture_desktop'}, click,
-                    {'type': 'answer', 'text': 'Application is visible', 'verdict': 'PASS'}]
         for outcome in ('acknowledged', 'unknown'):
             with self.subTest(outcome=outcome):
-                process = Mock()
-                process.stdout.readline.side_effect = [(json.dumps(item) + '\n').encode() for item in messages]
-                tools = Mock(desktop=Mock(mode='interact', remaining_inputs=None), visual_library=None, events=[])
-                receipt = {'id': 'receipt', 'frame_id': 'before', 'outcome': outcome}
+                tools, archive = self.tools(limits={'click_desktop': 1}), Mock(return_value=True)
+                click = {'id': 'receipt', 'frame_id': 'before', 'outcome': outcome}
                 if outcome == 'unknown':
-                    receipt['error'] = 'Input outcome is unknown'
-                tools.call.side_effect = [{'frame': before, 'image': 'before-image'}, receipt,
-                                          {'frame': after, 'image': 'after-image'}]
-                archive = Mock(return_value=True)
-                config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')
-                with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
-                     patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
-                    result = run(config, 'Open application', tools, 'Application appears', on_frame=archive)
-                worker_message = json.loads(process.stdin.write.call_args_list[0].args[0])['message']
-                self.assertTrue(worker_message.startswith('Open application\n'))
-                self.assertIn('Stop icon', worker_message)
-                self.assertIn('Activities search', worker_message)
-                reply = json.loads(process.stdin.write.call_args.args[0])
-                self.assertEqual(result['tools'][1]['frame_id'], before['id'])
+                    click['error'] = 'Input is unconfirmed'
+                tools.call.side_effect = [{'frame': before, 'image': 'before-pixels'}, click,
+                                          {'frame': after, 'image': 'after-pixels'}]
+                replies = [self.response(0, tool='capture_desktop'),
+                           self.response(1, tool='click_desktop', arguments={'frame_id': 'before', 'x': 42, 'y': 19}),
+                           self.response(2, tool='report_test_result', arguments={'verdict': 'PASS', 'reason': 'Seen'}),
+                           self.response(3, answer='Done')]
+                events = []
+                with visual_runner_fixture(), patch('decklab_core.device_agent.model_request', side_effect=replies) as model:
+                    result = run(self.config, 'Open application', tools, 'Application appears',
+                                 on_event=events.append, on_frame=archive)
+                self.assertEqual(events[0]['input_limits'], {'click_desktop': 1})
+                names = {item['function']['name'] for item in model.call_args_list[0].args[3]['tools']}
+                self.assertEqual(names, {'capture_desktop', 'click_desktop', 'report_test_result'})
+                body = model.call_args_list[2].args[3]
                 if outcome == 'acknowledged':
                     self.assertEqual(result['verdict'], 'PASS')
-                    self.assertEqual(result['tools'][2]['replay_frame'], after['id'])
-                    self.assertEqual(reply['observation'], {'frame': after, 'image': 'after-image'})
-                    self.assertEqual(archive.call_args_list, [call(before, 'before-image'), call(after, 'after-image')])
+                    self.assertIn('after-pixels', body['messages'][-1]['content'][1]['image_url']['url'])
+                    self.assertNotIn('after-pixels', body['messages'][-2]['content'])
+                    self.assertEqual(archive.call_args_list, [call(before, 'before-pixels'), call(after, 'after-pixels')])
                 else:
                     self.assertEqual(result['verdict'], 'INCONCLUSIVE')
-                    self.assertNotIn('observation', reply)
-                    archive.assert_called_once_with(before, 'before-image')
+                    self.assertEqual(tools.call.call_count, 2)
+                    archive.assert_called_once_with(before, 'before-pixels')
+                tools.return_borrowed_inputs.assert_called_once()
 
-    def test_worker_offers_the_post_input_frame_to_the_model_without_embedded_tool_data(self):
-        setup = {'assertion': 'Application appears', 'model': 'fixture', 'deepseek': False,
-                 'tools': tool_catalog('interact', True), 'input_tools': list(DESKTOP_INPUTS)}
-        reply = {'outcome': 'acknowledged', 'observation': {'frame': {'id': 'after'}, 'image': 'fixture-image'}}
-        worker = Broker(setup)
-        with patch('tools.device_agent_worker.ask', return_value=reply) as wire:
-            arguments = {'frame_id': 'before', 'x': 42, 'y': 19}
-            result = worker.tool({'name': 'click_desktop', 'arguments': arguments})
-            wire.assert_called_once_with('tool', name='click_desktop', arguments=arguments, observe_after_input=True)
-            self.assertEqual(result['observation'], {'frame': {'id': 'after'}})
-            worker.model({'model': 'fixture', 'messages': []})
-            body = wire.call_args.kwargs['body']
-            image = body['messages'][0]['content'][1]['image_url']['url']
-            self.assertEqual(image, 'data:image/png;base64,fixture-image')
+    def test_tool_receipt_hides_sensitive_text_and_key(self):
+        typed = 'fixture-sensitive-text'
+        tools, archive, events = self.tools(), Mock(return_value=True), []
+        frame = {'id': 'source', 'width': 1280, 'height': 800}
+        tools.call.side_effect = [{'frame': frame, 'image': 'fixture-pixels'}, {'id': 'receipt'}]
+        replies = [self.response(0, tool='capture_desktop'),
+                   self.response(1, tool='type_desktop_text', arguments={
+                       'frame_id': 'source', 'text': typed, 'reason': 'Enter ' + typed + ' with fixture-key'}),
+                   self.response(2, answer='Completed')]
+        with patch('decklab_core.device_agent.model_request', side_effect=replies):
+            result = run(self.config, 'Inspect', tools, on_event=events.append, on_frame=archive)
+        self.assertEqual(result['tools'][1]['decision'], 'Enter … with …')
+        self.assertEqual(result['tools'][0]['replay_frame'], 'source')
+        self.assertNotIn('fixture-pixels', json.dumps(events))
+        self.assertNotIn(typed, json.dumps(events))
 
-    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_HERMES_IMAGE'), 'optional packaged Hermes image')
-    def test_packaged_hermes_assistant_and_graphical_turns(self):
-        # Use the real sandbox command and the image's own worker, with synthetic
-        # board and model responses. Nothing mounts the host or contacts a board.
-        image = os.environ['DECKLAB_TEST_HERMES_IMAGE']
-        config = ('docker', image, 'fixture', 'https://example.test', 'fixture-key')
-        png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42'
-               'mP8/x8AAusB9WLpJIwAAAAASUVORK5CYII=')
-        for graphical in (False, True):
-            with self.subTest(graphical=graphical):
-                tool = 'capture_desktop' if graphical else 'run_board_command'
-                tools = Mock(desktop=Mock(mode='observe', remaining_inputs=None) if graphical else None, visual_library=True,
-                             command_serial='fixture', terminal_serial='fixture', events=[])
-                frame = {'id': 'fixture-frame', 'width': 1, 'height': 1}
-                tools.call.return_value = ({'frame': frame, 'image': png} if graphical else
-                                           {'channel': 'adb', 'sid': 'fixture-session', 'output': 'ready', 'exit_code': 0})
-                seen = []
-
-                def model(_endpoint, _key, model_name, body):
-                    names = {entry['function']['name'] for entry in body['tools']}
-                    self.assertEqual(any(n.endswith('start_visual_case_run') for n in names), not graphical)
-                    self.assertEqual(any(n.endswith('run_board_command') for n in names), not graphical)
-                    seen.append(body['messages'])
-                    if len(seen) == 1:
-                        name = next(n for n in names if n.endswith(tool))
-                        args = {} if graphical else {'command': 'printf ready', 'channel': 'adb'}
-                        message = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'fixture-call',
-                                   'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}]}
-                    else:
-                        self.assertEqual(len(seen), 2)
-                        if graphical:
-                            self.assertIn('data:image/png;base64,' + png, json.dumps(seen[-1]))
-                        else:
-                            self.assertIn('fixture-session', json.dumps(seen[-1]))
-                        message = {'role': 'assistant', 'content': '{"verdict":"PASS","reason":"Observed"}'
-                                   if graphical else 'Board ready'}
-                    return {'status': 200, 'body': {'id': 'fixture', 'object': 'chat.completion', 'created': 1,
-                            'model': model_name, 'choices': [{'index': 0, 'message': message,
-                            'finish_reason': 'tool_calls' if len(seen) == 1 else 'stop'}]}}
-
-                archive = Mock(return_value=True)
-                with patch('decklab_core.device_agent.model_request', side_effect=model):
-                    result = run(config, 'Check the selected board', tools, 'Expected frame' if graphical else '',
-                                 on_frame=archive)
-                self.assertEqual(len(seen), 2)
-                self.assertEqual(result['tools'][0]['tool'], tool)
-                if graphical:
-                    self.assertEqual(result['verdict'], 'PASS')
-                    self.assertEqual(result['tools'][0]['replay_frame'], frame['id'])
-                    archive.assert_called_once_with(frame, png)
-                else:
-                    self.assertEqual(result['tools'][0]['sid'], 'fixture-session')
-
-    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_HERMES_IMAGE'), 'optional packaged Hermes image')
-    def test_packaged_hermes_cannot_send_extra_graphical_input(self):
-        config = ('docker', os.environ['DECKLAB_TEST_HERMES_IMAGE'], 'fixture', 'https://example.test', 'fixture-key')
-        limits = {'click_desktop': 1, 'press_desktop_key': 1}
-        tools = BoardTools(Mock(), 'fixture-board', 'fixture-connection', False)
-        turn = tools.desktop = DesktopTurn(tools, 'interact', None, None, input_limits=limits, include_screenshot=True)
-        turn.session_id = 'fixture-session'
-        frames, sent = [], []
-
-        def desktop(route, payload=None, write=False):
-            if route == '/api/desktop/frame':
-                frame = {'id': f'frame-{len(frames)}', 'width': 1, 'height': 1}
-                frames.append(frame)
-                return {'frame': frame, 'session': {'id': turn.session_id}, 'png_base64':
-                        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WLpJIwAAAAASUVORK5CYII='}
-            self.assertEqual((route, write), ('/api/desktop/input', True))
-            sent.append((payload['action'], payload['frame_id']))
-            return {'task': {'id': f'input-{len(sent)}', 'state': 'completed', 'outcome': 'acknowledged'}}
-
-        turn.request = desktop
-        steps = iter(('capture_desktop', 'click_desktop', 'click_desktop', 'press_desktop_key', None))
-
-        def model(_endpoint, _key, model_name, body):
-            registered = [tool['function']['name'] for tool in body['tools']]
-            allowed = {*limits, 'capture_desktop', 'report_test_result'}
-            self.assertEqual(len(registered), len(allowed))
-            self.assertTrue(all(any(name.endswith(action) for action in allowed) for name in registered))
-            action = next(steps)
-            if action is None:
-                message = {'role': 'assistant', 'content': '{"verdict":"PASS","reason":"Observed"}'}
-            else:
-                arguments = {'frame_id': frames[-1]['id']} if frames else {}
-                if action == 'click_desktop':
-                    arguments.update(x=0, y=0)
-                if action == 'press_desktop_key':
-                    self.assertIn('not-issued', json.dumps(body['messages']))
-                    arguments.update(keys=['Escape'])
-                message = {'role': 'assistant', 'content': None, 'tool_calls': [{
-                    'id': f'call-{action}-{len(tools.events)}', 'type': 'function',
-                    'function': {'name': next(name for name in registered if name.endswith(action)),
-                                 'arguments': json.dumps(arguments)}}]}
-            return {'status': 200, 'body': {'id': 'fixture', 'object': 'chat.completion', 'created': 1,
-                    'model': model_name, 'choices': [{'index': 0, 'message': message,
-                    'finish_reason': 'tool_calls' if action else 'stop'}]}}
-
-        with patch('decklab_core.device_agent.model_request', side_effect=model):
-            result = run(config, 'Click once and press Escape', tools, 'Expected frame')
-        self.assertEqual(sent, [('click', 'frame-0'), ('key', 'frame-1')])
-        self.assertEqual([event['outcome'] for event in result['tools'] if event['tool'] == 'click_desktop'],
-                         ['acknowledged', 'not-issued'])
-        self.assertEqual(result['verdict'], 'PASS')
-
-    @unittest.skipUnless(importlib.util.find_spec('mcp') and importlib.util.find_spec('uvicorn'),
-                         'requires the container MCP SDK and uvicorn')
-    def test_graphical_turn_http_client_receives_frame_and_cannot_dispatch(self):
-        from mcp import Client
-        from mcp.client.streamable_http import streamable_http_client
-        setup = {'assertion': 'Window visible', 'model': 'fixture', 'deepseek': False,
-                 'tools': tool_catalog('interact', True, visual_library=True, board_commands=True),
-                 'input_tools': list(DESKTOP_INPUTS)}
-        worker = Broker(setup)
-        frame = {'frame': {'id': 'source', 'width': 1280, 'height': 800}, 'image': 'fixture-pixels'}
-
-        async def check(endpoint):
-            async with Client(streamable_http_client(endpoint)) as client:
-                tools = await client.list_tools()
-                self.assertEqual({tool.name for tool in tools.tools}, SCREEN_TOOLS | {'report_test_result'})
-                denied = await client.call_tool('start_visual_case_run', {})
-                self.assertTrue(denied.is_error or 'unavailable' in denied.content[0].text.lower())
-                proof = await client.call_tool('capture_desktop', {})
-                self.assertFalse(proof.is_error)
-                self.assertEqual(json.loads(proof.content[0].text), {'frame': frame['frame']})
-                self.assertEqual(worker.capture, ('source', 'fixture-pixels'))
-
-        with patch('tools.device_agent_worker.ask', return_value=frame) as wire, serve_broker(worker) as url:
-            asyncio.run(check(url + '/mcp'))
-        wire.assert_called_once_with('tool', name='capture_desktop', arguments={}, observe_after_input=False)
-
-    def test_replay_decision_does_not_include_typed_values_or_model_key(self):
-        typed = 'sensitive-value-' * 8
-        frame = {'id': 'frame-a', 'width': 1280, 'height': 800}
-        messages = [dict(type='tool', name='capture_desktop', arguments={'reason': 'Inspect the current screen'}),
-                    dict(type='tool', name='type_desktop_text', arguments={'frame_id': 'frame-a', 'text': typed,
-                         'reason': 'Enter ' + typed + ' with fixture-key'}),
-                    dict(type='answer', text='Completed')]
-        answers = [{'frame': frame, 'image': 'fixture-image-bytes'},
-                   {'frame_id': 'frame-a', 'input': {'action': 'text'}, 'id': 'receipt'}]
-        process = Mock()
-        process.stdout.readline.side_effect = [(json.dumps(message) + '\n').encode() for message in messages]
-        tools = Mock(desktop=Mock(mode='interact', remaining_inputs=None), visual_library=None, events=[])
-        tools.call.side_effect = answers
-        archived, events = Mock(return_value=True), []
-        config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')
-        with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
-             patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
-            run(config, 'Inspect fixture', tools, on_event=events.append, on_frame=archived)
-        archived.assert_called_once_with(frame, 'fixture-image-bytes')
-        tools.call.assert_has_calls([call('capture_desktop', {}),
-                                     call('type_desktop_text', {'frame_id': frame['id'], 'text': typed})])
-        self.assertEqual(events[1]['replay_frame'], 'frame-a')
-        self.assertRegex(events[1]['frame']['image_digest'], r'^[0-9a-f]{64}$')
-        self.assertEqual(events[3]['decision'], 'Enter … with …')
-        self.assertEqual(events[3]['id'], 'receipt')
-        self.assertNotIn('fixture-image-bytes', json.dumps(events))
-
-    def test_turn_rejects_arguments_outside_its_catalogue_before_dispatching(self):
-        process = Mock()
-        messages = [
-            dict(type='tool', name='capture_desktop', arguments={'device': 'other-board'}),
-            dict(type='tool', name='click_desktop', arguments={'frame_id': 'fixture-frame', 'x': True, 'y': 2}),
-            dict(type='tool', name='click_desktop', arguments={'frame_id': 'fixture-frame', 'x': 1.0, 'y': 2}),
-            dict(type='answer', text='Completed'),
-        ]
-        process.stdout.readline.side_effect = [(json.dumps(message) + '\n').encode() for message in messages]
-        tools = Mock(desktop=Mock(mode='interact', remaining_inputs=None), visual_library=None, events=[])
-        tools.call.return_value = {'outcome': 'acknowledged'}
-        events = []
-        with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
-             patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
-            run(('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key'),
-                'Inspect fixture', tools, on_event=events.append)
-        tools.call.assert_called_once_with('click_desktop', {'frame_id': 'fixture-frame', 'x': 1, 'y': 2})
-        self.assertEqual([event['outcome'] for event in tools.events], ['not-issued', 'not-issued', 'acknowledged'])
-        self.assertEqual([event['step'] for event in events if event['phase'] == 'tool-end'], [0, 1, 2])
-        self.assertNotIn('other-board', json.dumps(events))
-
-    def test_case_worker_has_only_desktop_tools_and_cannot_dispatch(self):
-        graphical = tool_catalog('interact', True, visual_library=True)
-        self.assertEqual(set(graphical), SCREEN_TOOLS | {'report_test_result'})
-        for name, action in DESKTOP_INPUTS.items():
-            self.assertEqual(set(graphical[name][1]['required']),
-                             PUBLIC_INPUT_FIELDS[action] - {'button'} | {'frame_id'})
-        self.assertEqual(set(tool_catalog('observe', True)), {'capture_desktop', 'report_test_result'})
-        self.assertNotIn('run_board_command', tool_catalog('interact', True, board_commands=True))
-        self.assertNotIn('run_board_command', tool_catalog('none', False))
-        self.assertIn('run_board_command', tool_catalog('none', False, board_commands=True))
-        self.assertNotIn('read_shared_terminal', tool_catalog('interact', True, observe_terminal=True))
-        observer = tool_catalog('observe', False, observe_terminal=True)
-        self.assertIn('read_shared_terminal', observer)
-        self.assertNotIn('run_board_command', observer)
-        self.assertNotIn('press_desktop_key', observer)
-        assistant = tool_catalog('none', False, visual_library=True)
-        self.assertIn('start_visual_case_run', assistant)
-        self.assertNotIn('report_test_result', assistant)
-        self.assertNotIn('capture_desktop', assistant)
-        limits = {'click_desktop': 1, 'press_desktop_key': 1}
-        constrained = tool_catalog('interact', True, input_limits=limits)
-        self.assertEqual(set(constrained), {*limits, 'capture_desktop', 'report_test_result'})
-        self.assertIn('at most 1', constrained['click_desktop'][0])
-
-        process = Mock()
-        process.stdout.readline.return_value = b'{"type":"tool","name":"start_visual_case_run","arguments":{}}\n'
-        tools = Mock(desktop=Mock(mode='interact', remaining_inputs=None), visual_library=Mock(), events=[])
-        config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')
-        with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
-             patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
-            with self.assertRaisesRegex(AgentError, '只能使用本用例的桌面工具'):
-                run(config, 'Inspect fixture desktop', tools, 'The application is visible')
+    def test_bad_arguments_are_recorded_without_dispatch(self):
+        tools = self.tools()
+        replies = [self.response(0, tool='capture_desktop', arguments={'device': 'other-board'}),
+                   self.response(1, tool='click_desktop', arguments={'frame_id': 'source', 'x': True, 'y': 19}),
+                   self.response(2, answer='Done')]
+        with patch('decklab_core.device_agent.model_request', side_effect=replies):
+            result = run(self.config, 'Inspect', tools)
+        self.assertEqual([step['outcome'] for step in result['tools']], ['not-issued', 'not-issued'])
         tools.call.assert_not_called()
 
-    def test_input_limits_reach_the_worker_and_are_archived_before_tools_run(self):
-        process = Mock()
-        frame = {'id': 'fixture', 'width': 1280, 'height': 800}
-        process.stdout.readline.side_effect = [
-            b'{"type":"tool","name":"capture_desktop","arguments":{}}\n',
-            b'{"type":"answer","text":"Result","verdict":"INCONCLUSIVE"}\n']
-        limits = {'click_desktop': 1}
-        tools = BoardTools(Mock(), 'fixture', 'fixture-link', False)
-        tools.desktop = DesktopTurn(tools, 'interact', None, None, input_limits=limits)
-        tools.desktop.capture = Mock(return_value={'frame': frame, 'image': 'fixture-image'})
-        events = []
-        config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')
-        with patch('decklab_core.device_agent.subprocess.Popen', return_value=process), \
-             patch('decklab_core.device_agent.subprocess.run'), patch('decklab_core.device_agent.threading.Timer'):
-            run(config, 'Inspect fixture desktop', tools, 'The application is visible', on_event=events.append)
-        setup = json.loads(process.stdin.write.call_args_list[0].args[0])
-        self.assertEqual(set(setup['tools']), {'click_desktop', 'capture_desktop', 'report_test_result'})
-        self.assertEqual(setup['input_tools'], ['click_desktop'])
-        self.assertIn('at most 1', setup['tools']['click_desktop'][0])
-        self.assertEqual(events[0]['input_limits'], limits)
-        self.assertEqual(events[0]['tool'], 'visual_input_limits')
+    def test_graphical_case_cannot_start_another_case_or_use_the_terminal(self):
+        tools = self.tools()
+        tools.visual_library = True
+        tools.command_serial = 'fixture'
+        for name in ('start_visual_case_run', 'run_board_command'):
+            with self.subTest(name=name), visual_runner_fixture(), patch('decklab_core.device_agent.model_request',
+                                                return_value=self.response(0, tool=name)) as model:
+                with self.assertRaisesRegex(AgentError, '只能使用本用例的桌面工具'):
+                    run(self.config, 'Inspect', tools, 'Window appears')
+                self.assertEqual({entry['function']['name'] for entry in model.call_args.args[3]['tools']},
+                                 SCREEN_TOOLS | {'report_test_result'})
+        tools.call.assert_not_called()
 
-    def test_agent_sandbox_overrides_the_base_volume_and_cleans_anonymous_volumes(self):
-        process = Mock()
-        process.stdout.readline.return_value = b'{"type":"answer","text":"fixture answer"}\n'
-        tools = Mock(desktop=None, visual_library=None, events=[])
-        config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-key')
-        with patch('decklab_core.device_agent.subprocess.Popen', return_value=process) as launch, \
-             patch('decklab_core.device_agent.subprocess.run') as cleanup, \
-             patch('decklab_core.device_agent.threading.Timer'):
-            result = run(config, 'Check fixture status', tools)
-        self.assertEqual(result['answer'], 'fixture answer')
-        command = launch.call_args.args[0]
-        mounts = [command[index + 1] for index, arg in enumerate(command) if arg == '--tmpfs']
-        self.assertIn('/opt/data:ro,noexec,nosuid,nodev,size=1m', mounts)
-        name = command[command.index('--name') + 1]
-        self.assertEqual(cleanup.call_args.args[0], ['docker', 'rm', '--force', '--volumes', name])
+    def test_model_cannot_reuse_a_tool_call_id_for_another_call(self):
+        tools = self.tools('none')
+        tools.call.return_value = {'status': 'online'}
+        reply = self.response(0, tool='get_device_status')
+        with patch('decklab_core.device_agent.model_request', return_value=reply):
+            with self.assertRaisesRegex(AgentError, '无效的工具调用'):
+                run(self.config, 'Inspect', tools)
+        tools.call.assert_called_once()
 
 
 class BoardToolsTests(unittest.TestCase):

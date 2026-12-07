@@ -1,9 +1,8 @@
-"""Run a board assistant in a Docker worker with mediated tools and model access."""
+"""Model access, board authorization, and tool receipts for DeckLab AI."""
 import base64
 from contextlib import suppress
 import hashlib
 import http.client
-import io
 from ipaddress import ip_address
 import json
 import os
@@ -13,8 +12,6 @@ import secrets
 import socket
 import ssl
 import struct
-import subprocess
-import tarfile
 import threading
 import time
 import uuid
@@ -23,14 +20,12 @@ from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from .agent_tool_catalog import DESKTOP_INPUTS, tool_catalog
+from .agent_tool_catalog import DESKTOP_INPUTS
 from .desktop_actions import DesktopInputUnconfirmed, submit_desktop_input
-from .hermes_component import docker_command, docker_runtime_state, image_inputs
 from .mcp_tools.terminal import run_shared_command
 from .station_defaults import model_url
 from .terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess, TerminalHandoffUnconfirmed,
                               terminal_channel)
-from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
 
 
 LIMIT = 1024 * 1024
@@ -67,10 +62,8 @@ KEY_ALIASES = {'ctrl': 'Control_L', 'control': 'Control_L', 'control_l': 'Contro
                'prior': 'Prior', 'next': 'Next'}
 
 _slots = threading.BoundedSemaphore(2)
-_runtime_lock = threading.Lock()
 _settings_lock = threading.Lock()
 _initial_model_revision = secrets.token_hex(16)
-_runtimes = {}
 DEFAULT_URL = 'https://api.deepseek.com'
 DEFAULT_MODEL = 'deepseek-flash'
 
@@ -169,68 +162,15 @@ def save_model_settings(payload):
 
 
 def configuration():
-    image = os.environ.get('DECKLAB_DEVICE_AGENT_IMAGE', '')
-    if not image:
-        try:
-            image = image_inputs()[0]
-        except OSError:
-            return None
     model = os.environ.get('DECKLAB_DEVICE_AGENT_MODEL') or DEFAULT_MODEL
     endpoint, key = model_settings()
-    docker = docker_command()
-    if docker and key and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9./:_@-]{0,254}', image):
-        return docker, image, model, endpoint, key
-    return None
-
-
-def _prepare_runtime(docker, image):
-    state = 'docker-unavailable'
-    try:
-        state = docker_runtime_state(docker)
-        if state != 'docker-ready':
-            return
-        state = 'image-unavailable'
-        found = subprocess.run([docker, 'image', 'inspect', image], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=15)
-        if found.returncode == 0:
-            state = 'ready'
-            return
-        default_image, files = image_inputs()
-        if image != default_image:
-            return
-        context = io.BytesIO()
-        with tarfile.open(fileobj=context, mode='w') as archive:
-            for name, content in files.items():
-                item = tarfile.TarInfo(name)
-                item.size = len(content)
-                archive.addfile(item, io.BytesIO(content))
-        build = subprocess.run([docker, 'build', '--network', 'none', '--tag', image, '-'],
-                               input=context.getvalue(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=1800)
-        if build.returncode == 0:
-            state = 'ready'
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    finally:
-        with _runtime_lock:
-            _runtimes[docker, image] = state
+    if not key:
+        return None
+    return ('builtin', 'builtin', model, endpoint, key)
 
 
 def runtime_state(config, retry=False, *, wait=0):
-    if not config:
-        return 'docker-missing' if not docker_command() else 'image-unavailable'
-    runtime = config[:2]
-    with _runtime_lock:
-        state = _runtimes.get(runtime)
-        if state is None or retry and state != 'preparing':
-            state = _runtimes[runtime] = 'preparing'
-            threading.Thread(target=_prepare_runtime, args=runtime, daemon=True).start()
-    deadline = time.monotonic() + wait
-    while state == 'preparing' and time.monotonic() < deadline:
-        time.sleep(.1)
-        with _runtime_lock:
-            state = _runtimes[runtime]
-    return state
+    return 'ready' if config else 'unconfigured'
 
 
 def configuration_status(config, retry=False):
@@ -1077,181 +1017,63 @@ def visual_verdict(proposed, events, mode):
     return proposed
 
 
+def record_tool(tools, tool, arguments, key, on_event, on_frame, decision=None):
+    if decision is None:
+        decision = ' '.join(arguments.pop('reason', '').split())
+        if tool == 'type_desktop_text':
+            typed = ' '.join(arguments['text'].split())
+            if typed:
+                decision = decision.replace(typed, '…')
+        if tool == 'run_board_command':
+            decision = ''
+        decision = decision.replace(key, '…')[:200] if key else decision[:200]
+    if tool == 'manage_terminal_input':
+        arguments['reason'] = decision
+    started = time.monotonic()
+    index = len(tools.events)
+    if on_event:
+        on_event({'phase': 'tool-start', 'tool': tool, 'step': index, 'decision': decision})
+    answer = tools.call(tool, arguments)
+    trace = {k: answer[k] for k in ('id', 'state', 'outcome', 'request_id', 'frame_id', 'session_id',
+                                   'input', 'shortcut', 'channel', 'exit_code', 'sid', 'controller',
+                                   'terminal_access', 'confirmation')
+             if k in answer}
+    if terminal_channel(trace.get('sid')) in ('adb', 'ssh'):
+        trace['connection_id'] = tools.connection_id
+    if tool == 'run_board_command':
+        trace['attempts'] = [{key: attempt[key] for key in ('channel', 'outcome', 'id', 'sid') if key in attempt}
+                             for attempt in answer.get('attempts', [])]
+    if decision:
+        trace['decision'] = decision
+    if tool in ('start_visual_case_run', 'get_visual_case_run') and 'run_id' in answer:
+        trace['run_id'] = answer['run_id']
+    if tool == 'capture_desktop' and 'frame' in answer:
+        trace['frame'] = answer['frame']
+        if on_frame and on_frame(answer['frame'], answer.get('image')):
+            trace['replay_frame'] = answer['frame']['id']
+            trace['frame'] = {**answer['frame'],
+                              'image_digest': hashlib.sha256(answer['image'].encode('ascii')).hexdigest()}
+    if 'error' in answer:
+        trace['error'] = str(answer['error'])[:240]
+    tools.events.append({'tool': tool, 'ok': 'error' not in answer, **trace})
+    if on_event:
+        on_event({'phase': 'tool-end', 'step': index, 'duration_ms': round(1000 * (time.monotonic() - started)),
+                  **tools.events[-1]})
+    return answer
+
+
 def run(config, message, tools, assertion='', *, history=None, on_event=None, on_frame=None, on_output=None):
-    docker, image, model, endpoint, key = config
-    if not _slots.acquire(blocking=False):
-        raise AgentError('Agent 正在处理其他请求，请稍后重试')
-    name = 'decklab-device-agent-' + uuid.uuid4().hex
-    process = None
-    timer = None
-    mode = tools.desktop.mode if tools.desktop else 'none'
-    steps = 6
-    if assertion and mode != 'none':
-        steps = 20 if mode == 'interact' else 12
-        if mode == 'interact':
-            message += '\n\n' + GUI_SESSION_GUIDANCE
+    from .agent_turn import AgentTurn
+
+    turn = AgentTurn(config, message, tools, assertion, history=None if assertion else history,
+                     on_event=on_event, on_frame=on_frame, on_output=on_output)
     try:
-        input_limits = tools.desktop.remaining_inputs if tools.desktop else None
-        catalogue = tool_catalog(mode, bool(assertion), bool(tools.visual_library),
-                                 bool(tools.command_serial), bool(tools.terminal_serial), input_limits)
-        # The verdict is handled inside the worker. Only tools the host can
-        # execute are registered for dispatch across the process pipe.
-        schemas = {name: fields for name, (_, fields) in catalogue.items() if name != 'report_test_result'}
-        # The base image declares /opt/data as a volume. This worker stores its
-        # temporary session in /tmp, so keep /opt/data off disk as well.
-        process = subprocess.Popen([docker, 'run', '--rm', '--pull=never', '--name', name, '-i',
-                                    '--network', 'none', '--user', '65534:65534', '--cap-drop', 'ALL',
-                                    '--security-opt', 'no-new-privileges', '--read-only',
-                                    '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
-                                    '--tmpfs', '/opt/data:ro,noexec,nosuid,nodev,size=1m',
-                                    '--memory', '768m', '--pids-limit', '64', image],
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        timer = threading.Timer(120 if steps > 6 else 90, process.kill)
-        timer.daemon = True
-        timer.start()
+        if assertion:
+            from .visual_runner import run_case
 
-        def send(payload):
-            process.stdin.write(json.dumps(payload, ensure_ascii=False).encode() + b'\n')
-            process.stdin.flush()
-
-        send({'message': message, 'model': model, 'deepseek': urlsplit(endpoint).hostname == 'api.deepseek.com',
-              'history': history or [],
-              'assertion': assertion, 'steps': steps, 'tools': catalogue,
-              'input_tools': sorted(DESKTOP_INPUTS.keys() & catalogue.keys())})
-        if on_event and input_limits is not None:
-            on_event({'phase': 'tool-end', 'tool': 'visual_input_limits', 'step': 'input-limits',
-                      'ok': True, 'input_limits': dict(input_limits)})
-
-        def invoke_tool(tool, arguments, decision=None):
-            if decision is None:
-                decision = ' '.join(arguments.pop('reason', '').split())
-                if tool == 'type_desktop_text':
-                    typed = ' '.join(arguments['text'].split())
-                    if typed:
-                        decision = decision.replace(typed, '…')
-                if tool == 'run_board_command':
-                    decision = ''
-                decision = decision.replace(key, '…')[:200] if key else decision[:200]
-            if tool == 'manage_terminal_input':
-                arguments['reason'] = decision
-            started = time.monotonic()
-            index = len(tools.events)
-            if on_event:
-                on_event({'phase': 'tool-start', 'tool': tool, 'step': index, 'decision': decision})
-            answer = tools.call(tool, arguments)
-            trace = {k: answer[k] for k in ('id', 'state', 'outcome', 'request_id', 'frame_id', 'session_id',
-                                           'input', 'shortcut', 'channel', 'exit_code', 'sid', 'controller',
-                                           'terminal_access', 'confirmation')
-                     if k in answer}
-            if terminal_channel(trace.get('sid')) in ('adb', 'ssh'):
-                trace['connection_id'] = tools.connection_id
-            if tool == 'run_board_command':
-                trace['attempts'] = [{key: attempt[key] for key in ('channel', 'outcome', 'id', 'sid') if key in attempt}
-                                     for attempt in answer.get('attempts', [])]
-            if decision:
-                trace['decision'] = decision
-            if tool in ('start_visual_case_run', 'get_visual_case_run') and 'run_id' in answer:
-                trace['run_id'] = answer['run_id']
-            if tool == 'capture_desktop' and 'frame' in answer:
-                trace['frame'] = answer['frame']
-                if on_frame and on_frame(answer['frame'], answer.get('image')):
-                    trace['replay_frame'] = answer['frame']['id']
-                    trace['frame'] = {**answer['frame'],
-                                      'image_digest': hashlib.sha256(answer['image'].encode('ascii')).hexdigest()}
-            if 'error' in answer:
-                trace['error'] = str(answer['error'])[:240]
-            tools.events.append({'tool': tool, 'ok': 'error' not in answer, **trace})
-            if on_event:
-                on_event({'phase': 'tool-end', 'step': index, 'duration_ms': round(1000 * (time.monotonic() - started)),
-                          **tools.events[-1]})
-            return answer
-
-        model_calls = 0
-        for _ in range(steps * 2 + 4):
-            line = process.stdout.readline(MODEL_LIMIT + 1)
-            if not line or len(line) > MODEL_LIMIT:
-                break
-            item = json.loads(line)
-            if not isinstance(item, dict):
-                break
-            kind = item.get('type')
-            if kind == 'tool':
-                tool = item.get('name')
-                arguments = item.get('arguments', {})
-                try:
-                    answer = dispatch_tool(schemas, tool, arguments, invoke_tool)
-                except ToolUnavailable as error:
-                    raise AgentError('图形用例执行器只能使用本用例的桌面工具' if assertion else '未授权的板卡工具') from error
-                except InvalidToolArguments:
-                    answer = {'error': '工具参数与本轮定义不符', 'outcome': 'not-issued'}
-                    index = len(tools.events)
-                    tools.events.append({'tool': tool, 'ok': False, **answer})
-                    if on_event:
-                        on_event({'phase': 'tool-end', 'step': index, 'duration_ms': 0, **tools.events[-1]})
-                if (assertion and tool in DESKTOP_INPUTS and item.get('observe_after_input') is True
-                        and answer.get('outcome') == 'acknowledged' and 'error' not in answer):
-                    observation = dispatch_tool(schemas, 'capture_desktop', {},
-                        lambda name, args: invoke_tool(name, args, '查看本次已确认输入后的画面'))
-                    answer = {**answer, 'observation': observation}
-                send(answer)
-            elif kind == 'model':
-                tools.check_grant()
-                started = time.monotonic()
-                model_calls += 1
-                step = {'tool': 'call_model', 'step': f'model-{model_calls}', 'model': model}
-                if on_event:
-                    on_event(dict(step, phase='tool-start'))
-                try:
-                    body = item.get('body')
-                    if tools.command_serial and tools.terminal_serial and not assertion:
-                        body = with_terminal_handoff_guidance(body)
-                    if on_output is None:
-                        reply = model_request(endpoint, key, model, body)
-                    else:
-                        on_output('')
-                        reply = model_request(endpoint, key, model, body, on_output=on_output)
-                except AgentError as error:
-                    if on_event:
-                        on_event(dict(step, phase='tool-end', ok=False, error=str(error),
-                                      duration_ms=round(1000 * (time.monotonic() - started))))
-                    raise
-                if on_event:
-                    on_event(dict(step, phase='tool-end', ok=True,
-                                  duration_ms=round(1000 * (time.monotonic() - started))))
-                send(reply)
-            elif kind == 'answer' and isinstance(item.get('text'), str):
-                tools.check_grant()
-                result = {'answer': item['text'], 'tools': tools.events}
-                if assertion:
-                    result['verdict'] = visual_verdict(item.get('verdict'), tools.events, mode)
-                    if result['verdict'] != item.get('verdict'):
-                        result['answer'] = '缺少最终截图或已确认的输入回执，无法判定。'
-                return result
-            else:
-                break
-        raise AgentError('Agent 未完成，请检查 Docker 镜像和模型连接')
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        raise AgentError('无法启动或读取 Docker Agent') from error
+            return run_case(turn)
+        while not turn.done:
+            turn.advance(turn.method)
+        return turn.result
     finally:
-        if timer:
-            timer.cancel()
-        try:
-            if process:
-                with suppress(OSError):
-                    process.stdin.close()
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-                finally:
-                    process.stdout.close()
-                subprocess.run([docker, 'rm', '--force', '--volumes', name], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=5, check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        finally:
-            try:
-                tools.return_borrowed_inputs()
-            finally:
-                _slots.release()
+        turn.close()

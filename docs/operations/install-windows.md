@@ -1,22 +1,18 @@
 # Windows 安装和升级
 
-DeckLab 的 Windows x64 工位安装器包含主程序、网页、MCP、ADB、Fastboot 和刷机所需的运行时。DeckLab 自动使用安装目录下的 ADB。下载并运行 [Windows 工位安装器](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-station-windows-x64-setup.exe)，选择控制机上的安装目录。
+下载并运行 [Windows x64 完整安装器](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)。网页、终端、MCP、ADB、Fastboot、刷机、远程桌面、设备助手与图形用例随包安装。
 
-在安装完成页启动 DeckLab，或从开始菜单选择本机访问。默认入口是 `http://127.0.0.1:8898/`。接入串口板卡后，在页内按 COM 端口或板卡名称查找。使用刷机 USB 时，需要板通过数据线进入下载模式，控制机还须能访问该 USB 接口。[设备身份](../modules/device-identity.md) · [硬件控制](../modules/hardware-control.md)
+安装后从开始菜单打开 DeckLab，默认入口是 `http://127.0.0.1:8898/`。接入串口后按 COM 端口或板卡名称查找。外置板控驱动可在「系统配置 → 插件市场」安装。[设备身份](../modules/device-identity.md) · [硬件控制](../modules/hardware-control.md)
 
-串口、ADB、SSH、刷机和 HTTP MCP 安装后即可使用。首次需要 RDP 或 VNC 时，在工位本机网页打开设备的「桌面」，按提示从同一渠道补装同版本桌面组件。离线安装和已有完整包的升级可使用 [Windows 完整安装器](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)。
-
-在内部轻量工位的本机网页打开「用例库 → TitanX 团队用例 → 工位接入」，按提示安装同版本的 TitanX 组件，再选择实验室和本机板卡。没有当前安装目录的写入权限时，可使用同渠道完整安装器。离线轻量工位可用 `decklab.exe update --titanx-archive <文件> --sha256 <发布摘要>` 补装。[工位设置](../modules/titanx-workbench.md)
-
-已安装 TitanX 的内部工位用同渠道的完整安装器升级。完整安装器提供新版本的 Edge，沿用原有工位配置、板卡分配和任务记录。
-
-Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用 TitanX 组件提供的 `sh` 和 `case-cli.exe`。设备助手、图形用例和选用容器的上位机用例需要 Linux 容器引擎。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
+TitanX 若选中依赖容器的上位机用例，请按用例需要安装相应运行环境。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
 
 ## 联网安装容器引擎
 
-可在 DeckLab 安装向导的完成页勾选 Rancher Desktop，也可运行官方安装器。启动 Rancher Desktop 后，选择 **dockerd (moby)** 容器引擎。只使用 DeckLab 时可以关闭 Rancher Desktop 的 Kubernetes。用运行 DeckLab 的 Windows 账号执行 `docker info --format '{{.OSType}}'`，返回 `linux` 后即可启用设备助手。切换容器引擎后，在当前引擎重新准备或导入同版本 Hermes 镜像。[Rancher Desktop 安装](https://docs.rancherdesktop.io/getting-started/installation/) · [容器引擎选项](https://docs.rancherdesktop.io/ui/preferences/container-engine/general/)
+可在 DeckLab 安装向导的完成页勾选 Rancher Desktop，也可运行官方安装器。启动 Rancher Desktop 后，选择 **dockerd (moby)** 容器引擎。只使用 DeckLab 时可以关闭 Rancher Desktop 的 Kubernetes。用运行 DeckLab 的 Windows 账号执行 `docker info --format '{{.OSType}}'`，返回 `linux` 后可执行需要 Linux 容器的用例。[Rancher Desktop 安装](https://docs.rancherdesktop.io/getting-started/installation/) · [容器引擎选项](https://docs.rancherdesktop.io/ui/preferences/container-engine/general/)
 
 ## Windows x64 完整离线安装
+
+以下容器与 Hermes 介质步骤适用于此前的离线发行版。当前完整安装器自带设备助手和图形用例执行器。
 
 在联网准备机上取同版本、同渠道的完整安装器、安装校验回执、Hermes 镜像和离线清单，再加入清单指定的 WSL 与容器引擎安装器。Rancher Desktop 介质使用 `rancher-desktop-x64.msi`。1.19.149 发布的介质使用 `docker-desktop-x64.exe`。将[生成的介质](../development/complete-build.md#windows-x64-离线安装介质)复制到断网工位。核对来自发布渠道的脚本和清单摘要。第三方安装器由原厂或获准的组织渠道提供。
 
@@ -42,7 +38,7 @@ $Installer = ".\decklab-$Version-windows-amd64-offline.ps1"
 & $Installer -Action LoadHermes -DeckLabPath 'D:\DeckLab\decklab.exe'
 ```
 
-Windows 策略禁止运行该脚本时，核对介质的 SHA-256 和厂商签名，直接运行完整安装器、WSL MSI 和容器引擎安装器。引擎就绪后，从已安装的 DeckLab 导入 Hermes。外部模型服务仍需工位可访问。[微软的 WSL 离线安装文档](https://learn.microsoft.com/en-us/windows/wsl/install#offline-install) · [Rancher Desktop 断网运行](https://docs.rancherdesktop.io/how-to-guides/running-air-gapped/) · [Hermes 导入](../modules/agent-access.md#从离线镜像启用设备助手)
+Windows 策略禁止运行该脚本时，核对介质的 SHA-256 和厂商签名，直接运行完整安装器、WSL MSI 和容器引擎安装器。引擎就绪后，从已安装的 DeckLab 导入 Hermes。外部模型服务仍需工位可访问。[微软的 WSL 离线安装文档](https://learn.microsoft.com/en-us/windows/wsl/install#offline-install) · [Rancher Desktop 断网运行](https://docs.rancherdesktop.io/how-to-guides/running-air-gapped/) · [历史离线镜像构建](../development/complete-build.md#独立-hermes-离线镜像)
 
 ## 局域网访问
 
@@ -69,6 +65,8 @@ Windows 策略禁止运行该脚本时，核对介质的 SHA-256 和厂商签名
 从远程登录会话运行安装器时，如果 DeckLab 正在另一个 Windows 登录会话中运行，安装器会在复制文件前指出占用。先在原会话关闭 DeckLab，再重新运行安装器。
 
 ## 独立更新网页
+
+完整版默认将网页、采集器和 Agent 分进程运行。已有工位整包升级后，下次启动也使用分进程模式，并沿用原数据和端口。明确选择过单进程模式的工位会保留该设置。开始菜单和桌面快捷方式沿用原来的启动方式。
 
 使用 Windows 标准账户运行分离工位时，可以从该工位的原发布渠道安装匹配的 Web 组件。下载、校验与暂存期间网页继续运行。启用时只更换 Web 进程，采集进程、终端连接、板卡后台任务和日志继续。设备助手和图形用例在独立 Agent 进程继续执行，刷新网页后可以查看原运行记录。
 

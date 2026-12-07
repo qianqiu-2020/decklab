@@ -32,6 +32,10 @@ def main():
     parser.add_argument('--opensbi', type=Path, required=True, help='OpenSBI fw_dynamic.bin started by SPL before U-Boot')
     parser.add_argument('--opensbi-sha256', required=True)
     parser.add_argument('--usb2-compatible', action='store_true', help='build the optional K3 USB 2.0 download loader')
+    parser.add_argument('--log-max-level', type=int, choices=range(10),
+                        help='compile main U-Boot logs up to this level for a diagnostic build')
+    parser.add_argument('--log-default-level', type=int, choices=range(10),
+                        help='override the main U-Boot console threshold for a diagnostic build')
     args = parser.parse_args()
     if digest(args.opensbi) != args.opensbi_sha256:
         parser.error('OpenSBI checksum mismatch')
@@ -52,6 +56,18 @@ def main():
                 archive.extractall(source)
             speed_patch = Path(__file__).resolve().parents[1] / 'packaging/flash-components/common/flash-loaders/patches' / '0002-k3-ram-fastboot-speed-follows-oem-speed.patch'
             logging_profile = speed_patch.parent.parent / 'LOGGING.config'
+            if args.log_max_level is not None or args.log_default_level is not None:
+                logging = logging_profile.read_text()
+                for name, level in (('LOG_MAX_LEVEL', args.log_max_level),
+                                    ('LOG_DEFAULT_LEVEL', args.log_default_level)):
+                    if level is None:
+                        continue
+                    logging, count = re.subn(
+                        rf'^CONFIG_{name}=\d+$', f'CONFIG_{name}={level}', logging, flags=re.MULTILINE)
+                    if count != 1:
+                        raise RuntimeError(f'expected exactly one CONFIG_{name} in the logging profile')
+                logging_profile = work / logging_profile.name
+                logging_profile.write_text(logging)
             if args.usb2_compatible:
                 subprocess.run(['patch', '--batch', '--forward', '-p1', '-i', str(speed_patch)], cwd=source, check=True)
             profile = source / 'configs/decklab-k3-download.config'

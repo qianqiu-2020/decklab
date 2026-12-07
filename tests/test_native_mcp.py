@@ -2065,6 +2065,23 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(current['url'], original if web_status == 200 else changed)
                 self.assertEqual(current['key'], secret)
 
+    def test_board_control_plugin_market_is_shared_with_owner_mcp(self):
+        route = '/api/plugins/board-control'
+        fixture_plugin = {'id': 'modbus-driver', 'state': 'installing'}
+        with self.https_owner_gateway() as (fixture, _, rpc, _), \
+                mock.patch('decklab_core.driver_components.install', return_value=fixture_plugin) as install:
+            def tool(token, name, **arguments):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
+
+            self.assertIn('error', tool(fixture.token, 'list_board_control_plugins'))
+            self.assertIn('error', tool(fixture.token, 'install_board_control_plugin', plugin_id='modbus-driver'))
+            install.assert_not_called()
+            observed = tool(fixture.owner_token, 'list_board_control_plugins')['result']['structuredContent']
+            self.assertEqual(observed, api_request(fixture.url, route, fixture.owner_token)[1])
+            accepted = tool(fixture.owner_token, 'install_board_control_plugin', plugin_id='modbus-driver')
+            self.assertEqual(accepted['result']['structuredContent'], fixture_plugin)
+            self.assertEqual(install.call_args.args[1], 'modbus-driver')
+
     def test_device_assistant_model_key_setup_and_rotation_share_the_web_revision(self):
         from decklabctl import Client, ClientError
 

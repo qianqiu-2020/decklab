@@ -45,7 +45,7 @@ def default_start(installation, base):
     if (base / LEGACY).exists():
         return False
     if metadata.get('profile') == 'complete':
-        return _remembered_split(base)
+        return metadata.get('process_model') == 'split' or _remembered_split(base)
     return (metadata.get('profile') == 'station' and metadata.get('process_model') == 'split'
             and not metadata.get('titanx_worker')
             and ((base / RECEIPT).is_file() or not (base / 'registry.sqlite3').exists()))

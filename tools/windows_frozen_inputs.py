@@ -11,13 +11,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.bundle_manifest import create, verify
 from tools.windows_app_sources import DISK_SOURCES, application_names, stage_archive
+from tools.frontend_assets import prepare_frontend
 
 
 STATIC_FILES = {
     name: name for name in (
         'index.html', 'static', 'vendor', 'decklab_core/ramboot-root.sh',
         'decklab_core/ramboot-buildroot-init.sh', *sorted(DISK_SOURCES),
-        'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py',
     )
 }
 NODE_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
@@ -112,6 +112,7 @@ def terminal_worker_receipt(bundle):
 
 
 def stage(bundle, terminal_worker=None):
+    prepare_frontend(ROOT)
     internal = bundle / '_internal'
     stage_archive(ROOT, internal)
     for source, target in STATIC_FILES.items():

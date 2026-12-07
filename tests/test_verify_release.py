@@ -13,7 +13,8 @@ import zipfile
 from tools.verify_release import check_windows_receipt, checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
 from tools.build_third_party_notices import markdown_receipt, VENDOR
 from tools.build_linux_mcp import SOURCES, TARGET_SCRIPTS
-from tools.verify_release import FRONTEND_COMPONENT_FILES, check_linux_go_payload, check_windows_sdk, main, verify_frontend_components
+from tools.verify_release import (check_linux_go_payload, check_windows_sdk, frontend_component_files, main,
+                                  verify_frontend_components)
 
 
 class ReleaseVerificationTests(unittest.TestCase):
@@ -35,6 +36,7 @@ class ReleaseVerificationTests(unittest.TestCase):
     def test_local_windows_build_retains_only_verified_installer_receipt(self):
         from tools import build_local_release
         from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, worker_name
+        from tools.build_visual_runner import source_digests
 
         installer = self.root / 'candidate.exe'
         installer.write_bytes(b'exact installer')
@@ -46,6 +48,8 @@ class ReleaseVerificationTests(unittest.TestCase):
             'platform': 'windows-amd64', 'installer_bytes': installer.stat().st_size,
             'native_gateway_station_registry': True, 'native_gateway_sources_sha256': 'a' * 64,
             'terminal_engine': 'go',
+            'visual_runner': {'engine': 'praisonai-rust', 'sha256': 'd' * 64, 'simulated_case_passed': True,
+                              'bytes': 3000000, 'sources': source_digests()},
             'terminal_worker': {'directory': '_internal/terminal-worker', 'xterm_go_revision': XTERM_GO_REVISION,
                                 'manifest_sha256': 'b' * 64,
                                 'files': dict.fromkeys(NOTICES | {worker_name('windows-amd64')}, 'c' * 64)},
@@ -70,12 +74,14 @@ class ReleaseVerificationTests(unittest.TestCase):
             self.assertEqual(list(output.parent.iterdir()), [output])
 
     def test_installed_component_entry_pages_runtime_and_license_match_release(self):
-        for name in FRONTEND_COMPONENT_FILES:
+        files = frontend_component_files()
+        self.assertIn('static/app.js', files)
+        for name in files:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
         verify_frontend_components(self.root)
-        for name in FRONTEND_COMPONENT_FILES:
+        for name in files:
             with self.subTest(name=name):
                 path = self.root / name
                 path.write_bytes(b'different')
@@ -328,6 +334,70 @@ class ReleaseVerificationTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'verified predecessor receipt'):
                         inspect_components(version, 'community', **inputs, web_predecessors=loaded)
 
+    def test_complete_release_accepts_predecessor_web_pairs_without_split_installers(self):
+        from decklab_core.control_server import ControlHandler
+        from decklab_core.updates import component_name
+        from tools.build_web_assets import build
+        from tools.check_release_editions import inspect_candidate
+        from tools.verify_release import (inspect_web_update, make_web_predecessor_receipt, release_file,
+                                          web_predecessor_installer_name)
+
+        self.fixture()
+        previous, version = '1.18.0', '1.19.0'
+        base = self.root / 'earlier'
+        (base / '_internal').mkdir(parents=True)
+        for name, content in {
+            'installation.json': json.dumps({'version': previous, 'profile': 'complete'}),
+            'package-version.txt': previous,
+            'release-edition.txt': 'community',
+            '_internal/release-edition.txt': 'community',
+            '.collector-build-id': 'a' * 64,
+            '.agent-build-id': 'b' * 64,
+            'decklab.exe': 'MZ installed predecessor host',
+        }.items():
+            (base / name).write_text(content, encoding='ascii')
+        (self.root / 'index.html').write_bytes(b'reviewed browser')
+        approved = {'index.html': hashlib.sha256(b'reviewed browser').hexdigest()}
+        receipts, web_files = {}, []
+        center = self.root / f'decklab-center-{version}.pyz'
+        center.write_bytes(b'center')
+        windows = self.root / self.receipt
+        windows.write_text(json.dumps(dict(json.loads(windows.read_text()), profile='complete', platform='windows-amd64')))
+        with (patch.object(ControlHandler, 'allowed_static', ()),
+              patch('tools.verify_release.inspect_linux_packages'),
+              patch('tools.check_release_editions.inspect_linux_packages')):
+            for platform in ('linux', 'windows'):
+                archive = self.root / component_name(platform + '-web-assets', version)
+                metadata = archive.with_suffix('.json')
+                build(self.root, base, version, archive, {'index.html'}, platform=platform, metadata_output=metadata)
+                proof = inspect_web_update(archive, version, 'community', platform, base, source_digests=approved)
+                installer = base / web_predecessor_installer_name(platform, 'complete', previous)
+                installer.write_bytes(b'MZ approved predecessor installer')
+                receipts[platform] = make_web_predecessor_receipt(
+                    proof, platform, 'community', 'complete', base, installer, release_file(installer)['sha256'], '1' * 40)
+                web_files.extend((archive.name, metadata.name))
+
+            self.write_checksums('SHA256SUMS.txt', [*self.artifacts, center.name, *web_files])
+            options = {'require_web_components': True, 'web_predecessors': receipts, 'web_source_digests': approved}
+            with patch('tools.verify_release.inspect_center'), patch('tools.verify_release.inspect_components') as split:
+                inspect_release(self.root, version, **options)
+                split.assert_called_once()
+                self.assertNotIn('linux_dir', split.call_args.kwargs)
+                self.assertNotIn('windows_dir', split.call_args.kwargs)
+            paired = inspect_candidate(self.root, version, 'community', release_file(center), **options)
+            self.assertEqual(set(paired['linux']), {'complete'})
+            self.assertEqual(set(paired['windows']), {'complete'})
+            self.assertEqual({item['name'] for kind, item in paired['assets'].items() if '-web-' in kind}, set(web_files))
+            with self.assertRaisesRegex(ValueError, 'verified predecessor receipt: windows'):
+                inspect_release(self.root, version, **dict(options, web_predecessors={'linux': receipts['linux']}))
+            self.write_checksums('SHA256SUMS.txt', [*self.artifacts, center.name, *web_files[:-1]])
+            with self.assertRaisesRegex(ValueError, 'release checksum file set mismatch'):
+                inspect_release(self.root, version, **options)
+            metadata.write_bytes(metadata.read_bytes() + b'\n')
+            self.write_checksums('SHA256SUMS.txt', [*self.artifacts, center.name, *web_files])
+            with self.assertRaisesRegex(ValueError, 'differs from its verified predecessor receipt'):
+                inspect_release(self.root, version, **options)
+
     def test_aliases_must_match_and_installer_receipt_is_bound_to_exact_file(self):
         self.fixture()
         (self.root / 'decklab_latest_amd64.deb').write_bytes(b'different deb')
@@ -447,6 +517,27 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'lacks the Go station registry build'):
             check_windows_receipt(path, report['version'], report['sha256'], 'community', station_registry=True)
 
+    def test_windows_visual_runner_receipt_must_match_reviewed_sources(self):
+        self.fixture()
+        path = self.root / self.receipt
+        report = json.loads(path.read_text())
+        reviewed = {'Cargo.toml': 'a' * 64, 'Cargo.lock': 'b' * 64, 'src/main.rs': 'c' * 64}
+        args = (path, report['version'], report['sha256'], 'community')
+        with self.assertRaisesRegex(ValueError, 'matching PraisonAI'):
+            check_windows_receipt(*args, visual_sources=reviewed)
+        report['visual_runner'] = {'engine': 'praisonai-rust', 'sha256': 'd' * 64, 'simulated_case_passed': True,
+                                   'bytes': 3000000, 'sources': {**reviewed, 'Cargo.lock': 'e' * 64}}
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, 'matching PraisonAI'):
+            check_windows_receipt(*args, visual_sources=reviewed)
+        report['visual_runner']['sources'] = reviewed
+        path.write_text(json.dumps(report))
+        self.assertEqual(check_windows_receipt(*args, visual_sources=reviewed), report)
+        report['visual_runner']['simulated_case_passed'] = False
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, 'matching PraisonAI'):
+            check_windows_receipt(*args, visual_sources=reviewed)
+
     def test_windows_desktop_sdk_matches_profile_receipts_and_archive(self):
         content = b'fixture installed runtime manifest'
         checksum = hashlib.sha256(content).hexdigest()
@@ -540,7 +631,8 @@ class ReleaseVerificationTests(unittest.TestCase):
 
     def test_strict_cli_propagates_source_and_optional_windows_manifest(self):
         sources = {'main.go': 'f'*64}
-        common = ['verify_release.py', str(self.root), '--version', '1.19.117', '--require-go-terminal']
+        common = ['verify_release.py', str(self.root), '--version', '1.19.117',
+                  '--require-go-terminal', '--require-visual-runner']
         manifest = self.root / 'windows-source.json'
         with patch('tools.verify_release.terminal_source_digests', return_value=sources), patch('builtins.print'):
             with patch('sys.argv', [*common, '--windows-terminal-manifest', str(manifest),
@@ -550,12 +642,14 @@ class ReleaseVerificationTests(unittest.TestCase):
                 main()
                 self.assertEqual(release.call_args.kwargs, dict(require_esphome_board_driver=True,
                                                              require_web_components=True, terminal_sources=sources,
-                                                             windows_terminal_manifest=manifest))
+                                                             windows_terminal_manifest=manifest,
+                                                             require_visual_runner=True))
             for extra in ([], ['--desktop-component', str(self.root / 'desktop.deb')]):
                 with self.subTest(args=extra), patch('sys.argv', [*common, '--linux-package', *extra]), \
                         patch('tools.verify_release.inspect_linux_packages') as package:
                     main()
                     self.assertEqual(package.call_args.kwargs['terminal_sources'], sources)
+                    self.assertTrue(package.call_args.kwargs['require_visual_runner'])
 
     def linux_runtime(self, architecture='amd64'):
         runtime = self.root / ('runtime-' + architecture)

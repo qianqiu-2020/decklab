@@ -342,6 +342,16 @@ async function until(check, description) {
   await require('./browser_boot_compare')({evaluate, rpc, until});
   await evaluate(`window.beforeLoginSettingsFetch = window.fetch;
     window.fetch = (url, init) => {
+      if (url === '/api/plugins/board-control') {
+        const base = {id:'modbus-driver',label:'Modbus 继电器',error:''};
+        if (init?.method === 'POST') {
+          window.installedPlugin = JSON.parse(init.body).id;
+          return Promise.resolve(Response.json({...base,state:'installing'}));
+        }
+        return Promise.resolve(Response.json({available:true, plugins:[{...base,
+          state:window.installedPlugin ? 'installed' : 'available',
+          manifest:window.installedPlugin ? '/fixture/drivers/manifest.json' : ''}]}));
+      }
       if (url !== '/api/settings' || init) return beforeLoginSettingsFetch(url, init);
       const environment = {PROBE:'linux', PROBE_COMMAND:'', AUTO_CONFIGURE_SSH:window.legacyRootSsh,
         LOG_RETENTION_DAYS:'0', LOG_RETENTION_KEEP_MARKED:'1',
@@ -380,6 +390,14 @@ async function until(check, description) {
     assert.deepEqual(await evaluate('Array.from(document.querySelector("#setting-log-retention-keep-marked").options, x => [x.value, x.textContent])'),
       [['0', '关闭'], ['1', '开启']]);
     assert.equal(await evaluate('document.querySelector("#setting-log-retention-keep-marked").value'), '1');
+    if (legacy === 'true') {
+      await evaluate('document.querySelector("#settings-tab-plugins").click()');
+      await until(() => evaluate('!!document.querySelector("#settings-panel-plugins section button")'), 'board plugin catalog');
+      await evaluate('document.querySelector("#settings-panel-plugins section button").click()');
+      await until(() => evaluate('document.querySelector("#settings-panel-plugins input")?.value === "/fixture/drivers/manifest.json"'),
+        'board plugin installation receipt');
+      assert.equal(await evaluate('window.installedPlugin'), 'modbus-driver');
+    }
     await evaluate('document.querySelector(".settings-header button").click()');
     await until(() => evaluate('!document.querySelector(".settings-dialog")'), 'settings dialog closed');
   }
@@ -1141,18 +1159,38 @@ async function until(check, description) {
       if (url.pathname === '/api/device-agent' && options?.method === 'POST') {
         const req = JSON.parse(options.body);
         window.lastAssistantRequest = req;
+        window.assistantStepRequests = [];
         const turn = {id:req.request_id, message:req.message, state:'running', started:Date.now(),
           events:[{phase:'tool-start', step:'model-1', tool:'call_model'}]};
         if (!sessions[req.chat_id]) sessions[req.chat_id] = {
           chat:{id:req.chat_id,title:req.message,source:'web',target:'',board:'',updated:time},turns:[]};
         sessions[req.chat_id].turns.push(turn);
-        return new Promise(resolve => setTimeout(() => {
-          turn.state = 'completed'; turn.answer = '工位在线。'; turn.completed = Date.now();
-          turn.events.push({phase:'tool-end', step:'model-1', tool:'call_model', ok:true, duration_ms:1200},
-            {phase:'tool-end', step:0, tool:'list_devices', ok:true, duration_ms:12});
-          sessionStorage.setItem('demo-agent-chats', JSON.stringify(sessions));
-          resolve(Response.json({chat_id:req.chat_id, turn_id:req.request_id}));
+        if (!req.browser_execution) return Promise.resolve(Response.json({error:'网页未启用逐步执行'}, {status:400}));
+        return Promise.resolve(Response.json({chat_id:req.chat_id, turn_id:req.request_id,
+          browser_step:0, browser_method:'model', browser_token:'a'.repeat(32)}));
+      }
+      if (url.pathname === '/api/device-agent/step' && options?.method === 'POST') {
+        const step = JSON.parse(options.body), req = window.lastAssistantRequest;
+        if (step.request_id !== req.request_id || step.token !== 'a'.repeat(32))
+          return Promise.resolve(Response.json({error:'步骤编号不符'}, {status:409}));
+        window.assistantStepRequests.push([step.step, step.method]);
+        const turn = sessions[req.chat_id].turns.find(item => item.id === req.request_id);
+        if (step.step === 0 && step.method === 'model') return new Promise(resolve => setTimeout(() => {
+          turn.events.push({phase:'tool-end', step:'model-1', tool:'call_model', ok:true, duration_ms:1200});
+          resolve(Response.json({browser_step:1,browser_method:'tools/call',browser_token:'a'.repeat(32)}));
         }, 1700));
+        if (step.step === 1 && step.method === 'tools/call') {
+          if (!turn.events.some(event => event.tool === 'list_devices')) {
+            turn.events.push({phase:'tool-end', step:0, tool:'list_devices', ok:true, duration_ms:12});
+            return Promise.reject(new TypeError('Simulated lost response after execution'));
+          }
+          return Promise.resolve(Response.json({browser_step:2,browser_method:'model',browser_token:'a'.repeat(32)}));
+        }
+        if (step.step !== 2 || step.method !== 'model')
+          return Promise.resolve(Response.json({error:'步骤顺序不符'}, {status:409}));
+        turn.state = 'completed'; turn.answer = '工位在线。'; turn.completed = Date.now();
+        sessionStorage.setItem('demo-agent-chats', JSON.stringify(sessions));
+        return Promise.resolve(Response.json({chat_id:req.chat_id, turn_id:req.request_id}));
       }
       if (url.pathname === '/api/device-agent/check' && options?.method === 'POST')
         return Promise.resolve(Response.json({ready:false,answer:'模型服务连接或响应超时'}));
@@ -1365,6 +1403,8 @@ async function until(check, description) {
     'demoAssistantTurnRead.turnId === lastAssistantRequest.request_id'));
   await until(() => evaluate('document.querySelector("#device-agent-log").textContent.includes("工位在线")'),
     'assistant result');
+  assert.deepEqual(await evaluate('assistantStepRequests'),
+    [[0,'model'],[1,'tools/call'],[1,'tools/call'],[2,'model']]);
   await rpc('Page.reload');
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'reloaded assistant');
   await evaluate('document.querySelector("#b-device-agent").click()');

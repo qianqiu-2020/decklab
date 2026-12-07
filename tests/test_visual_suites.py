@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 
+from praison_fixture import visual_runner_fixture
 from test_desktop import setup
 from test_flash_discovery_integration import api_request, automatic_flashing
 from decklab_core.device_agent_chats import ChatError
@@ -24,6 +25,56 @@ def write_desktop_catalogue(directory):
 
 
 class VisualSuiteTests(unittest.TestCase):
+    def test_background_case_uses_praison_and_persists_original_screenshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write_desktop_catalogue(directory)
+            service = VisualSuites(directory)
+            case = service.save_case({'title': 'Visible desktop', 'steps': 'Take a screenshot',
+                                      'assertion': 'The desktop is visible'})
+            board = {'key': 'fixture', 'serial': 'BOARD-FIXTURE', 'connection_id': 'original-link'}
+            proof = {'id': 'f' * 32, 'generation': 2, 'token': 'p' * 43}
+            grants = Mock()
+            grants.lookup.return_value = {'actor': 'test-scheduler'}
+            run_id = '9' * 32
+            png = b64encode(b'\x89PNG\r\n\x1a\noriginal').decode()
+            frame = {'id': 'before-input', 'width': 1280, 'height': 800}
+            finished = threading.Event()
+            write = service._write
+
+            def observe(target, record):
+                write(target, record)
+                if record['state'] != 'running':
+                    finished.set()
+
+            def capture(tools, name, arguments):
+                self.assertEqual((name, arguments), ('capture_desktop', {}))
+                tools.desktop.screenshot = {'frame': frame, 'png_base64': png}
+                return {'frame': frame, 'image': png}
+
+            def reply(name, args):
+                return {'body': {'choices': [{'message': {'tool_calls': [{'id': name,
+                    'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}]}}]}}
+
+            config = ('builtin', 'builtin', 'fixture-model', 'https://model.example.test', 'fixture-key')
+            with visual_runner_fixture(), patch.object(service, '_write', observe), \
+                    patch('decklab_core.visual_suites.check_visual_model'), \
+                    patch('decklab_core.visual_suites.BoardTools.selected_board', return_value=board), \
+                    patch('decklab_core.visual_suites.BoardTools.call', autospec=True, side_effect=capture), \
+                    patch('decklab_core.visual_suites.collector_lease', return_value={'execution_lease': proof}), \
+                    patch('decklab_core.visual_suites.DesktopTurn.open_reserved'), \
+                    patch('decklab_core.visual_suites.DesktopTurn.close', return_value=True), \
+                    patch('decklab_core.device_agent.model_request', side_effect=[
+                        reply('capture_desktop', {}), reply('report_test_result', {'verdict': 'PASS', 'reason': 'Seen'})]):
+                service.start(dict(run_id=run_id, case_id=case['id'], stage='desktop', execution_lease=proof,
+                                   revision=catalogue(directory)['revision']), 'test-scheduler', board, Mock(),
+                              grants, 'fixture-grant', Mock(), config)
+                self.assertTrue(finished.wait(3))
+            saved = VisualSuites(directory)
+            result = saved.status(run_id, 'test-scheduler')
+            self.assertEqual(result['state'], 'completed', result)
+            self.assertEqual(result['results'][0]['verdict'], 'PASS')
+            self.assertEqual(saved.replay(run_id, case['id'], board['serial'], frame['id'])['png_base64'], png)
+
     def test_wait_for_desktop_change_checks_each_distinct_capture(self):
         desktop = Mock()
         first = {'image': b64encode(b'first').decode()}

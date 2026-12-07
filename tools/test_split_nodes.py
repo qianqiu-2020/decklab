@@ -17,6 +17,8 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.frontend_assets import prepare_frontend
 
 
 def port():
@@ -59,6 +61,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path)
     args = parser.parse_args()
+    if args.exe is None:
+        prepare_frontend()
     backend = control = None
     with tempfile.TemporaryDirectory(prefix='decklab-split-') as directory:
         base = Path(directory)

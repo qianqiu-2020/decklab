@@ -2,6 +2,7 @@
 from pathlib import Path
 from urllib.request import Request, urlopen
 from contextlib import closing
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -16,6 +17,49 @@ def identifier(n):
 
 
 class DeviceAgentChatTests(unittest.TestCase):
+    def test_browser_advances_each_model_and_tool_step_and_retries_without_repeating_input(self):
+        path = '/api/device-agent'
+        chat_id, request_id = map(identifier, (691, 692))
+        payload = {'chat_id': chat_id, 'request_id': request_id, 'message': 'Read the current board',
+                   'browser_execution': True}
+        config = ('builtin', 'builtin', 'fixture', 'https://example.test', 'fixture-key')
+        calls = [{'id': 'tool-1', 'type': 'function', 'function': {'name': 'list_devices', 'arguments': '{}'}}]
+        responses = [{'body': {'choices': [{'message': {'tool_calls': calls}}]}},
+                     {'body': {'choices': [{'message': {'content': 'Finished'}}]}}]
+        with tempfile.TemporaryDirectory() as directory, automatic_flashing([]) as f, \
+             patch('decklab_core.control_server.BASE', directory), \
+             patch('decklab_core.device_agent.configuration', return_value=config), \
+             patch('decklab_core.device_agent.model_request', side_effect=responses) as model, \
+             patch('decklab_core.device_agent.BoardTools.call', return_value={'devices': []}) as tool:
+            call = lambda route, body: api_request(f.url, route, f.token, body)
+            status, start = call(path, payload)
+            self.assertEqual((status, start['browser_step'], start['browser_method']), (202, 0, 'model'))
+            self.assertEqual(call(path, payload), (202, start))
+            model.assert_not_called()
+            tool.assert_not_called()
+            route = path + '/step'
+            step = {'request_id': request_id, 'step': 0, 'method': 'model', 'token': start['browser_token']}
+            token, _ = f.grants.issue('device', 'fixture-serial')
+            self.assertEqual(api_request(f.url, route, token, step)[0], 403)
+            self.assertEqual(call(route, {**step, 'token': identifier(1)})[0], 403)
+            self.assertEqual(call(route, {**step, 'step': 1})[0], 409)
+            status, planned = call(route, step)
+            self.assertEqual((status, planned), (200, {'browser_step': 1, 'browser_method': 'tools/call',
+                                                      'browser_token': start['browser_token']}))
+            tool.assert_not_called()
+            perform = dict(step, step=1, method='tools/call')
+            receipt = call(route, perform)
+            self.assertEqual(call(route, perform), receipt)
+            tool.assert_called_once_with('list_devices', {})
+            status, result = call(route, dict(step, step=2))
+            self.assertEqual((status, result['answer']), (200, 'Finished'))
+            self.assertNotIn(config[4], json.dumps(result))
+            _, history = api_request(f.url, path + '/chats', f.token, query={'chat_id': chat_id, 'turn_id': request_id})
+            self.assertNotIn(start['browser_token'], json.dumps(history))
+            self.assertEqual(history['turn']['state'], 'completed')
+            self.assertEqual([event['tool'] for event in history['turn']['events'] if event['phase'] == 'tool-end'],
+                             ['call_model', 'list_devices', 'call_model'])
+
     def test_old_turn_remains_readable_after_request_fingerprint_upgrade(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'chats.sqlite3'

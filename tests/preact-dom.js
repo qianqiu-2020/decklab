@@ -1,4 +1,5 @@
 // DOM operations used by Preact, shared by the two browser-free workstation tests.
+require('../tools/prepare_frontend');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');

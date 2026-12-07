@@ -9,12 +9,10 @@ CI jobs and agents. Serial capture and background tasks continue when the browse
 
 ## Install and open a board
 
-Install one package on the computer physically connected to the boards. For a
-new workstation, choose a `decklab-station` package when the [release page](https://github.com/qianqiu-2020/decklab/releases/latest)
-offers one. The release also has direct links for the [Windows x64 full installer](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)
-and [Ubuntu amd64 full package](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb).
-On Ubuntu, install the downloaded `.deb` with `sudo apt install ./decklab_latest_amd64.deb`
-for the full package or `sudo apt install ./decklab-station_latest_amd64.deb` for the light package.
+Install one complete package on the computer physically connected to the boards.
+Choose the [Windows x64 installer](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)
+or the [Ubuntu amd64 package](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb).
+On Ubuntu, run `sudo apt install ./decklab_latest_amd64.deb`.
 On Windows, run the installer and start DeckLab from the Start menu. Open
 `http://127.0.0.1:8898/`. From another computer, use the authenticated LAN address
 shown by DeckLab.
@@ -35,33 +33,24 @@ or the [Windows upgrade instructions](docs/operations/install-windows.md#升级�
 
 ## How workstation interfaces call each other
 
-### Browser, external MCP and built-in Hermes
+### Browser assistant, background tests and external MCP
 
 ```mermaid
-flowchart TB
-    Browser["Browser or script"] -->|"HTTP /api/..."| Web["Workstation Web · checks credentials"]
-    Remote["External Hermes or another MCP client"] -->|"Streamable HTTP /mcp"| Web
-    Web -->|"Forward /mcp over host loopback"| Gateway["Go MCP gateway"]
-    Gateway -->|"Tool catalog and calls over process pipes"| Adapter["Tool adapter in the Web process"]
-    Adapter -->|"Other calls use the original credential"| Web
-    Adapter -->|"Device directory and capabilities"| Station
-    Web -->|"Device APIs"| Station["Station hardware backend"]
-    Web -->|"Start the device assistant or a graphical test"| Runner["Host agent execution service"]
-    subgraph Container["Per-turn Hermes container"]
-        Hermes["Built-in Hermes"] -->|"Streamable HTTP /mcp over container loopback"| Tools["MCP endpoint with per-turn tools"]
-    end
-    Runner -.->|"Starts container"| Hermes
-    Tools -->|"Tool requests over container process pipes"| Runner
-    Runner -->|"Device APIs within the turn's grant"| Station
+flowchart LR
+    Browser["Browser assistant"] -->|"Advances model and tool steps"| Web["Workstation Web · credential checks"]
+    Cases["Graphical test library"] -->|"Submits a background job"| Web
+    Client["External AI client"] -->|"Streamable HTTP /mcp"| Web
+    Web -->|"Forwards /mcp"| Gateway["Go MCP gateway"]
+    Gateway -->|"Tool adapter · original credential"| Station["Station hardware backend"]
+    Web -->|"Assistant steps and test jobs"| Runner["AI execution service"]
+    Runner -->|"HTTPS model requests"| Provider["Model provider"]
+    Runner -->|"Tools authorized for the current turn"| Station
+    Runner -->|"Chat, steps and original screenshots"| Archive["Workstation archive"]
 ```
 
-The workstation publishes one `/mcp` URL. Built-in Hermes runs without network
-access and connects to an endpoint on its own loopback interface. The host agent
-execution service supplies the tools for the turn, forwards board operations and
-records the results. Both paths use Streamable HTTP and reach the same hardware
-backend through separate tool handlers. The diagram shows the current source's
-pipe connection to the Go gateway. See the
-[internal interfaces](docs/modules/architecture.md#这些内部接口分别做什么) for older gateways.
+The browser advances interactive chats. The workstation continues graphical
+test jobs after the browser closes. Model keys are stored on the workstation.
+External clients such as Codex can connect to the workstation's `/mcp` URL.
 
 ### How the hardware backend captures output and runs tasks
 
@@ -109,56 +98,17 @@ See [resource scheduling](docs/modules/fleet.md) and
 
 ## Which release files do I need?
 
-```text
-Install on Windows or Ubuntu
-├── Light station package     Web, serial, ADB, SSH, flashing and HTTP MCP
-│   └── Optional desktop add-on, same version and channel, for RDP and VNC
-└── Full installer            Workstation and desktop in one download
+| Install DeckLab | File |
+| --- | --- |
+| Windows x64 | `decklab-VERSION-windows-x64-setup.exe` |
+| Ubuntu amd64 | `decklab_VERSION_amd64.deb` |
 
-Add features or deploy separately
-├── Board control              ESPHome or Modbus driver for the workstation OS
-├── AI features                Docker and the Hermes runtime, as needed
-├── Resource scheduling        Standalone center package
-└── Web-only distribution      Web ZIP and its compatibility JSON
+The installer includes remote desktop, the browser assistant and background
+graphical tests. Install optional board control drivers from **System Settings → Plugin Market**.
+Use the separate resource center package when deploying a scheduler. Fixed
+download links point to the versioned installers. Each release channel has its
+own verified installers and updates. [Build and publish](docs/operations/release.md)
 
-Ubuntu 22.04 offline kit
-└── Install script and manifest
-    ├── Same-channel station and desktop packages
-    ├── APT archive with system and Docker Engine dependencies
-    └── Hermes image archive for local import
-```
-
-Stable download names point to the versioned installers. Checksum files and
-installation verification records are for verifying releases. On Windows, the
-[complete offline kit](docs/operations/install-windows.md#windows-x64-完整离线安装)
-uses the full installer, the Hermes image and separately sourced WSL and Docker
-Desktop installers. GitHub carries the community edition. An organization can
-build its own edition from the reviewed public core with private inputs and
-publish it on a separate update channel. [Build and publish](docs/operations/release.md)
-
-### Recognize the files by name
-
-`VERSION` stands for a release number such as `1.19.135`. Both `x64` and
-`amd64` mean 64-bit x86. For a new workstation, pick one of the first two rows.
-
-| Purpose | Windows x64 | Ubuntu amd64 |
-| --- | --- | --- |
-| Light workstation | `decklab-VERSION-station-windows-x64-setup.exe` | `decklab-station_VERSION_amd64.deb` |
-| Full workstation with remote desktop | `decklab-VERSION-windows-x64-setup.exe` | `decklab_VERSION_amd64.deb` |
-| Add remote desktop to a light workstation | `decklab-VERSION-desktop-windows-amd64.zip` | `decklab-desktop_VERSION_amd64.deb` |
-| Update the Web layer separately | `decklab-VERSION-web-windows-amd64.zip` | `decklab-web-assets_VERSION_amd64.zip` |
-
-The `desktop` add-on handles board display, keyboard and mouse over RDP or
-VNC. The light workstation already provides the DeckLab Web page, terminals,
-flashing and MCP. A `web` update can include DeckLab's HTML, scripts, styles
-and Web service code. The Web ZIP needs its matching compatibility JSON.
-[Remote desktop and protocols](docs/modules/remote-desktop.md)
-
-Modbus is an industrial device protocol. DeckLab's `modbus-driver` sends
-serial commands to a Modbus RTU relay to reset a board. Use
-`esphome-board-driver` with the corresponding ESPHome serial controller.
-Pick the driver by controller hardware and the archive by workstation OS.
-[Install board-control drivers](docs/modules/hardware-control.md)
 
 ## Choose the operation
 

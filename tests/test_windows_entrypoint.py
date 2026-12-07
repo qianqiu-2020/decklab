@@ -272,7 +272,7 @@ class WindowsSplitRoleTests(unittest.TestCase):
                     server.shutdown()
                     daemon.join(timeout=4)
 
-    def test_default_split_profile_keeps_existing_installations_on_their_selected_process_model(self):
+    def test_station_package_keeps_existing_installations_on_their_selected_process_model(self):
         from decklab_core import windows_station
 
         with tempfile.TemporaryDirectory() as directory:
@@ -292,9 +292,34 @@ class WindowsSplitRoleTests(unittest.TestCase):
             self.assertTrue(windows_station.default_start(root, base))
             profile(titanx_worker=True)
             self.assertFalse(windows_station.default_start(root, base))
-            profile(profile='complete')
-            self.assertFalse(windows_station.default_start(root, base))
             profile()
+            windows_station.select_legacy(base)
+            self.assertFalse(windows_station.default_start(root, base))
+
+    def test_complete_install_adopts_split_after_upgrade_unless_explicitly_disabled(self):
+        from decklab_core import windows_station
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / 'data'
+            base.mkdir()
+            manifest = root / 'installation.json'
+            manifest.write_text(json.dumps({'profile': 'complete', 'titanx_worker': True}))
+            self.assertFalse(windows_station.default_start(root, base))
+
+            manifest.write_text(json.dumps({'profile': 'complete', 'process_model': 'split', 'titanx_worker': True}))
+            self.assertTrue(windows_station.default_start(root, base))
+            (base / 'registry.sqlite3').touch()
+            self.assertTrue(windows_station.default_start(root, base))
+
+            receipt = base / windows_station.RECEIPT
+            receipt.write_text(json.dumps({'state': 'starting'}))
+            self.assertTrue(windows_station.default_start(root, base))
+            manifest.write_text(json.dumps({'profile': 'complete', 'titanx_worker': True}))
+            self.assertFalse(windows_station.default_start(root, base))
+            receipt.write_text(json.dumps({'state': 'stopped', 'preferred_launch': 'split'}))
+            self.assertTrue(windows_station.default_start(root, base))
+            manifest.write_text(json.dumps({'profile': 'complete', 'process_model': 'split', 'titanx_worker': True}))
             windows_station.select_legacy(base)
             self.assertFalse(windows_station.default_start(root, base))
 

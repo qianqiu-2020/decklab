@@ -43,6 +43,16 @@ class ReleaseEditionTests(unittest.TestCase):
     def test_all_four_profiles_share_sources(self):
         self.assertTrue(self.report(self.candidates())['application_matches'])
 
+    def test_two_complete_only_editions_compare_without_debug_profiles(self):
+        candidates = self.candidates()
+        for candidate in candidates.values():
+            candidate['linux'].pop('station')
+            candidate['windows'].pop('station')
+        report = self.report(candidates)
+        self.assertTrue(report['application_matches'])
+        self.assertEqual(set(report['source_digests']['python']),
+                         {'public-commit', 'windows-community-complete', 'windows-internal-complete'})
+
     def worker(self, platform, sources):
         name = worker_name(platform)
         return {'worker': name, 'platform': platform, 'go_version': 'go1.25.1', 'source': sources,
@@ -62,6 +72,28 @@ class ReleaseEditionTests(unittest.TestCase):
             (native / 'main.go').write_text('local edits')
             digest = hashlib.sha256(b'original\n').hexdigest()
             self.assertEqual(public_terminal_sources(root, 'HEAD'), {k: digest for k in ('main.go', 'go.mod', 'xterm-go.patch')})
+
+    def test_pinned_visual_runner_returns_committed_fingerprints(self):
+        from tools.check_release_editions import public_visual_runner, VISUAL_RUNNER_SOURCES
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            native = root / 'native/visual-runner'
+            (native / 'src').mkdir(parents=True)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            def commit(message):
+                subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+                subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                                'commit', '-qm', message], cwd=root, check=True)
+            (root / 'README.md').write_text('old package')
+            commit('old')
+            self.assertIsNone(public_visual_runner(root, 'HEAD'))
+            for name in VISUAL_RUNNER_SOURCES:
+                (native / name).write_bytes(name.encode())
+            commit('new')
+            (native / 'src/main.rs').write_text('local edits')
+            self.assertEqual(public_visual_runner(root, 'HEAD'),
+                             {name: hashlib.sha256(name.encode()).hexdigest() for name in VISUAL_RUNNER_SOURCES})
 
     def test_native_profiles_bind_pinned_source_and_same_platform_payloads(self):
         sources = {'main.go': '0' * 64}
@@ -498,6 +530,35 @@ class ReleaseEditionTests(unittest.TestCase):
             self.assertEqual(public_sources(root, commit), (commit, sources, digest))
             with self.assertRaisesRegex(ValueError, 'root of its own checkout'):
                 public_sources(root / 'static', commit)
+
+    def test_public_source_builds_untracked_browser_bundles_from_the_reviewed_commit(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('decklab_demo.py', 'decklab_mcp.py', 'decklabctl.py', 'decklab_windows.py', 'decklab.py',
+                         'index.html', 'decklab_core/app.py', 'frontend/src/app.ts', 'static/app.css',
+                         'vendor/browser.js'):
+                path = root / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text(name)
+            git = ['git', '-C', str(root)]
+            subprocess.run([*git, 'init', '--quiet'], check=True)
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*git, '-c', 'user.name=Tester', '-c', 'user.email=operator@example.test',
+                            'commit', '-qm', 'source fixture'], check=True)
+            (root / 'frontend/src/app.ts').write_text('unreviewed source')
+            (root / 'static/app.js').write_text('unreviewed bundle')
+
+            def build_archived_frontend(archive):
+                source = (archive / 'frontend/src/app.ts').read_bytes()
+                (archive / 'static').mkdir()
+                (archive / 'static/app.js').write_bytes(source)
+
+            with patch('tools.check_release_editions.prepare_frontend', side_effect=build_archived_frontend):
+                commit, reference, _ = public_sources(root, 'HEAD')
+            self.assertEqual(reference['static/app.js'], hashlib.sha256(b'frontend/src/app.ts').hexdigest())
+            windows = community_windows_checkout(root, commit, reference, {})
+            self.assertEqual(windows['rows']['browser']['static/app.js'], reference['static/app.js'])
+            self.assertNotIn('static/app.js', windows['changes'])
 
     def test_shipped_sources_include_frontend_and_backend_but_not_station_config(self):
         with TemporaryDirectory() as tmp:

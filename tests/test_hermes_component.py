@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from decklab_core import __version__, device_agent, hermes_component, updates
+from decklab_core import __version__, hermes_component, updates
 from tools import build_hermes_component
 from tools.verify_release import inspect_hermes_archive
 
@@ -187,9 +187,9 @@ class HermesComponentTests(unittest.TestCase):
             (0, b'windows\r\n', b'', 'docker-linux-required'),
             (0, b'linux\r\n', b'', 'docker-ready'),
         ):
-            with self.subTest(state=state), patch.object(device_agent.subprocess, 'run',
+            with self.subTest(state=state), patch.object(hermes_component.subprocess, 'run',
                         return_value=subprocess.CompletedProcess([], code, out, err)):
-                self.assertEqual(device_agent.docker_runtime_state('docker'), state)
+                self.assertEqual(hermes_component.docker_runtime_state('docker'), state)
 
     def test_windows_docker_cli_can_be_discovered_without_a_process_path_refresh(self):
         for variable, relative in (
@@ -203,19 +203,19 @@ class HermesComponentTests(unittest.TestCase):
                     patch.object(hermes_component.shutil, 'which', return_value=None) as which, \
                     patch.dict(hermes_component.os.environ, {variable: directory}, clear=True):
                 path = Path(directory) / relative
-                self.assertIsNone(device_agent.docker_command())
+                self.assertIsNone(hermes_component.docker_command())
                 path.parent.mkdir(parents=True)
                 path.touch()
-                self.assertEqual(device_agent.docker_command(), str(path))
+                self.assertEqual(hermes_component.docker_command(), str(path))
                 with patch.object(hermes_component.sys, 'platform', 'linux'):
-                    self.assertIsNone(device_agent.docker_command())
+                    self.assertIsNone(hermes_component.docker_command())
                 which.return_value = str(Path(directory) / 'from-path/docker.exe')
-                self.assertEqual(device_agent.docker_command(), which.return_value)
+                self.assertEqual(hermes_component.docker_command(), which.return_value)
 
     def test_docker_desktop_does_not_consult_relative_fallback_directories(self):
         with patch.object(hermes_component.sys, 'platform', 'win32'), \
                 patch.object(hermes_component.shutil, 'which', return_value=None), \
                 patch.dict(hermes_component.os.environ, {'LOCALAPPDATA': 'relative'}, clear=True), \
                 patch.object(Path, 'is_file') as is_file:
-            self.assertIsNone(device_agent.docker_command())
+            self.assertIsNone(hermes_component.docker_command())
             is_file.assert_not_called()

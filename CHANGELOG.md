@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+## [1.19.153] - 2026-12-08
+
+### Added
+
+- 工位继续在后台运行图形用例。完整安装包内置 PraisonAI Rust 执行器，图形用例无需容器引擎，可查看实时步骤和归档回放。
+- 网页系统配置可以查看、安装和移除支持的板控驱动。MCP 提供对应的工位管理工具。
+
+### Changed
+
+- 网页设备助手由当前浏览器推进模型和工具请求，工位保留会话及步骤记录。图形用例可以在关闭网页后继续执行。
+- Ubuntu 和 Windows 以各自的完整安装包为主。Windows 新装和整包升级时默认独立运行网页、采集器和图形用例执行服务，保留用户明确选择的单进程设置。
+- 测试和打包从 TypeScript 生成网页资源。源码开发模式会在首次成功构建后启动，后续修改页面可直接刷新查看。
+
 ## [1.19.152] - 2026-12-07
 
 ### Fixed
@@ -744,7 +757,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.152...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.153...HEAD
+[1.19.153]: https://github.com/qianqiu-2020/decklab/compare/v1.19.152...v1.19.153
 [1.19.152]: https://github.com/qianqiu-2020/decklab/compare/v1.19.150...v1.19.152
 [1.19.150]: https://github.com/qianqiu-2020/decklab/compare/v1.19.149...v1.19.150
 [1.19.149]: https://github.com/qianqiu-2020/decklab/releases/tag/v1.19.149

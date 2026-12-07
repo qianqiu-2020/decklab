@@ -4,16 +4,10 @@
 
 ## 安装并打开网页
 
-新工位默认安装 `decklab-station`。这个包能发现板卡、使用共享终端、刷机和连接 MCP。
-需要 RDP 或 VNC 时，在控制机本机打开设备的「桌面」，按提示从同一渠道补装同版本的 `decklab-desktop`。
-已有完整包的工位可沿用 [完整 Debian 包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb) 升级。内部安装从组织渠道获取对应软件包。需要在断网的 Ubuntu Server 22.04 amd64 上安装工位、桌面和 Docker Engine 时，可使用[离线安装介质](#ubuntu-2204-离线安装)。
-
-内部新工位可在本机打开「用例库 → TitanX 团队用例 → 工位接入」，按提示安装同版本的 TitanX 组件。也可在控制机运行 `sudo decklab-update --install-titanx`。离线安装时使用同版本的 `decklab-titanx` Debian 包。
-
-下载 [Ubuntu amd64 工位包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-station_latest_amd64.deb)，在控制机运行以下命令。
+下载 [Ubuntu amd64 完整安装包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb)，在控制机运行以下命令。内部工位从组织渠道获取同平台完整包。远程桌面、设备助手和图形用例随包安装。外置板控驱动可在「系统配置 → 插件市场」安装。
 
 ```sh
-sudo apt install ./decklab-station_latest_amd64.deb
+sudo apt install ./decklab_latest_amd64.deb
 systemctl status decklab decklab-collector
 sudo decklab-access
 ```
@@ -21,6 +15,8 @@ sudo decklab-access
 `decklab-access` 显示网页入口。如果浏览器也在控制机上，默认地址为 `http://127.0.0.1:8898/`。需要从其他电脑访问时，先在[主机环境变量](../reference/environment.md)里核对监听地址和访问凭据，再使用 DeckLab 生成的分享链接。
 
 ### Ubuntu 22.04 离线安装
+
+以下流程适用于此前提供工位分包、桌面分包和 Hermes 的历史发行版。当前完整包可在系统依赖已就绪的主机离线安装。
 
 发布版本提供离线介质时，从同一渠道的版本记录取齐以下文件，连同该渠道发布的校验摘要复制到断网控制机的同一目录。
 
@@ -41,7 +37,7 @@ sudo decklab-access
 
 `--verify-only` 可只核对介质和目标系统。安装脚本使用介质锁定的上游依赖版本，再安装工位、桌面，以及内部介质选入的 TitanX。目标系统应与介质的 Jammy amd64 依赖组合匹配。已有系统软件包与介质版本冲突时，先核对当前已安装版本和发布记录。
 
-管理员需为运行 `decklab-agent-runner.service` 的 `decklab` 账号明确配置所选 Docker 引擎的访问权限。Docker 组、套接字权限和 systemd 设置由管理员管理。引擎和权限已经就绪时，可以给安装脚本加 `--import-hermes`。也可以在安装后按设备助手文档使用已校验的归档导入同一引擎。模型调用仍需访问已配置的模型服务。[配置 Docker 与导入 Hermes](../modules/agent-access.md#从离线镜像启用设备助手)
+管理员需为运行 `decklab-agent-runner.service` 的 `decklab` 账号明确配置所选 Docker 引擎的访问权限。Docker 组、套接字权限和 systemd 设置由管理员管理。引擎和权限已经就绪时，可以给安装脚本加 `--import-hermes`。也可以在安装后按设备助手文档使用已校验的归档导入同一引擎。模型调用仍需访问已配置的模型服务。[历史离线镜像构建](../development/complete-build.md#独立-hermes-离线镜像)
 
 ## 服务与文件
 
@@ -61,7 +57,7 @@ sudo decklab-access
 
 ## Upgrade an existing installation
 
-将新版 Debian 包安装到原控制机。安装器比较采集器的构建指纹。只更新网页或 Web 接口时，Web 重启，采集器与 Agent 执行服务继续运行。首次从 Web 内执行迁移到独立服务，先等正在执行的 Agent 对话和图形用例结束。随包更新 Hermes 容器内的脚本后，新任务使用新版镜像，已启动的任务沿用原镜像。更新宿主 Agent 执行服务的程序时，可在其任务结束后重启 `decklab-agent-runner.service` 加载新版。采集器或它依赖的共享代码发生变化时，先结束或暂停刷机、老化等硬件任务，保存原任务记录后再升级。
+将新版 Debian 包安装到原控制机。安装器比较采集器的构建指纹。只更新网页或 Web 接口时，Web 重启，采集器与 Agent 执行服务继续运行。首次从 Web 内执行迁移到独立服务，先等正在执行的 Agent 对话和图形用例结束。更新宿主 Agent 执行服务的程序时，可在其任务结束后重启 `decklab-agent-runner.service` 加载新版。采集器或它依赖的共享代码发生变化时，先结束或暂停刷机、老化等硬件任务，保存原任务记录后再升级。
 
 已运行的 TitanX Edge 在安装期间继续处理现有作业。更新 Edge 本身时，等工位作业结束后再重启 `decklab-titanx.service` 加载新程序。
 

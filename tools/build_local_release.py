@@ -53,7 +53,7 @@ def build_linux(args, extra, version):
     if not args.release_compression:
         recipe.append('--local-fast')
     arch = run('dpkg', '--print-architecture', capture_output=True, text=True).stdout.strip()
-    verification = ['--edition', args.edition, '--require-go-terminal']
+    verification = ['--edition', args.edition, '--require-go-terminal', '--require-visual-runner']
     if args.edition == 'internal':
         verification.append('--require-internal-flash')
     packages = []
@@ -124,7 +124,8 @@ def verify_windows_installer(installer, version, edition, profile):
         receipt = Path(temporary) / name
         run('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
             '-File', 'tools/test_windows_installer.ps1', '-ReceiptPath', str(receipt), *flags)
-        verified = check_windows_receipt(receipt, version, expected['sha256'], edition, station_registry=True)
+        verified = check_windows_receipt(receipt, version, expected['sha256'], edition, station_registry=True,
+                                         require_visual_runner=True)
         if (verified.get('profile') != profile or verified.get('terminal_engine') != 'go'
                 or verified.get('platform') != 'windows-amd64' or verified.get('installer_bytes') != expected['bytes']):
             raise ValueError('Windows installer verification returned inconsistent installer metadata.')
@@ -146,7 +147,7 @@ def artifact(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--edition', choices=('community', 'internal'), required=True)
-    parser.add_argument('--profile', choices=('station', 'complete', 'both'), default='station')
+    parser.add_argument('--profile', choices=('station', 'complete', 'both'), default='complete')
     parser.add_argument('--terminal-worker', type=Path, required=True)
     parser.add_argument('--release-compression', action='store_true', help='use the normal archive compression level')
     parser.add_argument('--verify-windows-installer', action='store_true',

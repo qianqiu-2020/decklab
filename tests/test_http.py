@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import pathlib
+import sys
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -20,6 +21,11 @@ from decklab_core import control_server as control
 from decklab_core.agent_grants import AgentGrantStore, attach_agent_grants
 from decklab_core import transport as tr
 from decklab_core.models import Board
+from tools.frontend_assets import prepare_frontend
+
+
+def setUpModule():
+    prepare_frontend()
 
 
 class HandlerTests(unittest.TestCase):
@@ -73,6 +79,30 @@ class HandlerTests(unittest.TestCase):
         handler.wfile.write.side_effect = OSError('unrelated error')
         with self.assertRaisesRegex(OSError, 'unrelated error'):
             handler._json(200, {})
+
+    def test_web_update_over_station_without_board_plugins_returns_unavailable(self):
+        with mock.patch.dict(sys.modules, {'decklab_core.driver_components': None}):
+            handler = self.control_handler('/api/plugins/board-control')
+            handler._private_web_authorized = mock.Mock(return_value=True)
+            handler._board_driver_components()
+            status, result = self.result(handler)
+            self.assertEqual(status, 200)
+            self.assertEqual((result['available'], result['plugins']), (False, []))
+            self.assertIn('升级工位安装包', result['unavailable_reason'])
+            handler.wfile.seek(0)
+            handler.wfile.truncate()
+            handler._board_driver_components(write=True)
+            self.assertEqual(self.result(handler), (409, {'error': result['unavailable_reason'], 'code': 'conflict'}))
+
+    def test_web_update_over_station_without_agent_steps_returns_not_found(self):
+        handler = self.control_handler('/api/device-agent/step')
+        handler._private_web_authorized = mock.Mock(return_value=True)
+        payload = json.dumps({'request_id': 'f' * 32, 'token': 'a' * 32, 'step': 0, 'method': 'model'}).encode()
+        handler.headers = {'Content-Type': 'application/json', 'Content-Length': str(len(payload))}
+        handler.rfile = io.BytesIO(payload)
+        with mock.patch.dict(sys.modules, {'decklab_core.agent_turn': None}):
+            handler._device_agent_step()
+        self.assertEqual(self.result(handler), (404, {'error': '当前工位的设备助手尚未提供分步执行', 'code': 'not-found'}))
 
     def test_visual_history_preserves_remote_runner_state_on_both_platforms(self):
         run_id = 'a' * 32

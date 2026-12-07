@@ -143,9 +143,12 @@ def check_packaged_terminal(base, expected_worker, system_root):
     with urlopen(base + '/healthz', timeout=5) as response:
         host = int(json.load(response)['pid'])
     powershell = system_root / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    command = ("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
-               f"Get-CimInstance Win32_Process -Filter \"ParentProcessId = {host} AND Name = 'decklab-terminal-worker.exe'\""
-               ' | Select-Object -ExpandProperty ExecutablePath')
+    process_source = str(ROOT / 'packaging/windows-process-launch.cs').replace("'", "''")
+    command = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+               f"Add-Type -Path '{process_source}'; "
+               'Get-Process -Name decklab-terminal-worker -ErrorAction SilentlyContinue | '
+               f'Where-Object {{ ([DeckLab.Setup.ProcessLaunch]::Read($_)).ParentProcessId -eq {host} }} | '
+               'Select-Object -ExpandProperty Path')
     found = subprocess.check_output([str(powershell), '-NoProfile', '-NonInteractive', '-Command', command],
                                     encoding='utf-8', timeout=15).splitlines()
     if len(found) != 1 or Path(found[0]).resolve() != expected_worker:
@@ -184,8 +187,10 @@ def check_packaged_demo(executable):
             finally:
                 if process.poll() is None:
                     if os.name == 'nt':
-                        subprocess.run(['taskkill.exe', '/pid', str(process.pid), '/t', '/f'],
-                                       stdout=subprocess.DEVNULL, check=False)
+                        stopped = subprocess.run(['taskkill.exe', '/pid', str(process.pid), '/t', '/f'],
+                                                 stdout=subprocess.DEVNULL, check=False)
+                        if stopped.returncode and process.poll() is None:
+                            process.terminate()
                     else:
                         process.terminate()
                     process.wait(timeout=10)

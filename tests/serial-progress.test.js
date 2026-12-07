@@ -1,4 +1,5 @@
 'use strict';
+require('../tools/prepare_frontend');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');

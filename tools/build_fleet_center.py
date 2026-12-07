@@ -1,16 +1,22 @@
 """Build the standalone resource center for hosts with Python 3.10 or newer."""
 import argparse
 import os
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.frontend_assets import prepare_frontend
+
 ASSETS = ('__init__.py', '__main__.py', 'frontend.py', 'http.py', 'mcp.py', 'store.py',
           'ui/index.html', 'ui/app.js', 'ui/style.css')
 
 
 def build(output):
+    if (ROOT / 'frontend/build.mjs').is_file():
+        prepare_frontend(ROOT)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     name = None

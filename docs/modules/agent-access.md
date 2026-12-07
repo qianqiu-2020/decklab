@@ -241,33 +241,15 @@ Ctrl-C 请求取消并报告任务 ID；若查询断网，任务不会被自动�
 见 [硬件扩展](hardware-control.md) 和 [HTTP 接口](../reference/http-api.md)。
 ## 网页设备助手
 
-DeckLab 可在 Windows 和 Linux 上通过本机 Docker 运行设备助手。助手通过窗格读取当前实例的设备状态。勾选串口共享后，本轮可读取同一连接最近 4 KiB 的输出。「会话」可查看网页聊天、诊断和图形测试记录。网页会话可在刷新后继续，自动化会话可查看原结果。打开一轮可查看模型请求和设备工具的状态、耗时及失败原因。
+在网页顶部打开「设备助手」，在「模型设置」保存模型地址和 API Key。支持兼容 Chat Completions 的 HTTPS 地址。模型密钥保留在工位，浏览器通过同源请求推进模型与设备工具调用。
 
-在网页顶部打开「设备助手」，在「模型设置」保存 DeepSeek API 地址和 Key。默认模型为 `deepseek-flash`。首次启用时 Web 服务准备 Hermes 镜像，界面会显示准备状态。首次发送后可在本轮的「请求模型」查看模型服务是否响应。支持 `https://api.deepseek.com`、兼容 HTTPS 服务的基础地址，以及完整的 `/chat/completions` 地址。无密码模式可在控制机本机使用，有密码模式需要主访问凭证。 [DeepSeek 图像输入](https://api-docs.deepseek.com/guides/vision/)
+助手只操作本轮选择并授权的板卡。勾选串口共享后，可读取该连接最近 4 KiB 的输出。桌面截图交给配置的视觉模型，点击和拖动使用原图坐标。网页丢失步骤响应时使用原步骤编号取回回执。关闭页面会停止推进聊天，已保存的回复和步骤留在「会话」。如果还有已发出的设备操作，工位在该步骤返回后清理临时占用。
 
-运行 DeckLab Web 的账号需要能调用本机 Docker。Linux 可使用该账号自己的 rootless Docker，Windows 推荐使用 Rancher Desktop 的 dockerd (moby) 引擎。Windows 和 Linux 共用同一个 Linux 容器镜像。Hermes 通过 MCP 调用当前请求获准使用的 DeckLab 工具。板卡由宿主采集器管理。模型密钥存放在 DeckLab 运行数据目录，Web 服务转发模型请求。[Windows 容器引擎配置](../operations/install-windows.md#联网安装容器引擎) · [高级配置项](../reference/environment.md#host-paths-listening-and-authentication)
-
-Debian 包的 `decklab-agent-runner.service` 以 `decklab` 系统账号运行。管理员应先确认该账号能访问选定的 Docker 引擎。使用已有的 rootless Docker 时，可在执行服务的 systemd drop-in 中设置 `DOCKER_HOST=unix:///实际的/docker.sock`。Docker Socket 的授权由管理员管理。设备助手的模型设置仍只有地址与 Key。Web 重启时，已提交的对话和用例由执行服务继续运行，可通过原会话或运行编号查看。
-
-选中配置了 `allow_agent` 的板卡，可在发送前给本轮授权截图，或授权截图、点击和按键。截图将交给配置的视觉模型，点击坐标使用原图像素。助手只使用当前连接和自己的桌面会话，已有会话冲突由原操作者处理。输入使用 DeckLab 的任务回执，本轮结束后撤销临时授权并关闭会话。
-
-### 从离线镜像启用设备助手
-
-Ubuntu 和 Windows x64 可以使用同一个与当前版本匹配的 Hermes 镜像归档。准备好 Docker 的 Linux 引擎后，用可访问执行服务所用引擎的账号导入归档及发布摘要。
-
-```sh
-decklab-update --hermes-image decklab-1.19.117-hermes-linux-amd64.tar.gz --sha256 <发布摘要>
-```
-
-```powershell
-.\decklab.exe update --hermes-image decklab-1.19.117-hermes-linux-amd64.tar.gz --sha256 <发布摘要>
-```
-
-导入会核对归档 SHA-256、当前版本内置 worker 对应的标签，以及引擎的 CPU 架构。完成后在「设备助手 → 模型设置」选择「重新准备环境」。镜像可由本地文件导入，模型请求仍使用配置的模型服务。
+图形用例由工位后台执行。每项模型用例启动一个随包提供的 PraisonAI Rust 进程，通过仅在本机生效的临时授权调用截图、桌面输入和判定工具。DeckLab 持有板卡占用、给模型提供原尺寸截图，并保存输入、截图与回执。每项用例完成后退出该进程，下一项从自己的定义和画面开始。关闭网页后可以用原运行编号回来查看进度、判定和回放。运行时无需 Docker。
 
 ### 其他 Agent 调用 DeckLab
 
-侧栏直接调用 DeckLab。TitanX 和外部 Agent 可以通过 Streamable HTTP 调用 `/mcp`。DeckLab 核对板卡身份、连接和操作权限。`diagnose_board` 使用网页配置的模型，读取缓存的板卡状态，可按本次请求共享近期串口输出。 [接口与参数](../reference/http-api.md#browser-device-assistant)
+Codex、TitanX 和其他外部客户端通过 Streamable HTTP 调用工位的 `/mcp`，使用客户端自己的模型与会话。DeckLab 核对板卡身份、连接和操作权限。`diagnose_board` 使用网页配置的模型，读取缓存的板卡状态，可按本次请求共享近期串口输出。 [接口与参数](../reference/http-api.md#browser-device-assistant)
 
 在目标板页面打开「AI 接入」，选择「远程 MCP」和当前设备，复制生成的 JSON。填写 Multica 运行时可访问的 DeckLab HTTPS 地址。生成的配置包含 `mcpServers`、`type: http` 和目标板的 Bearer 令牌。可在 Multica 新建或更新 Agent 时使用 `--mcp-config-file` 导入。文件仅供管理员读取。已有其他 MCP 服务时，将 DeckLab 项加入原配置后再导入。 [Multica 的 ACP 和 MCP 配置](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md)
 

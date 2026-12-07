@@ -12,6 +12,11 @@ import zipfile
 from decklab_fleet.http import FleetHTTP
 from decklab_fleet.store import FleetStore
 from tools.build_fleet_center import build as build_center
+from tools.frontend_assets import prepare_frontend
+
+
+def setUpModule():
+    prepare_frontend()
 
 
 class FleetFrontendTests(unittest.TestCase):

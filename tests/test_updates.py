@@ -113,6 +113,28 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(Path(command[-1]), download.call_args.args[1])
         self.assertEqual(run.call_args.kwargs['env']['DEBIAN_FRONTEND'], 'noninteractive')
 
+    def test_formal_complete_update_migrates_an_existing_station_with_only_decklab_removals(self):
+        version = '1.20.0'
+        with patch.object(updates, 'station_profile', return_value=True):
+            package = updates.upgrade_package(self.release(), version, None, 'linux')
+        self.assertEqual(package['name'], updates.package_name('linux', version))
+        for removed, accepted in (('decklab-desktop', True), ('unrelated', False)):
+            with self.subTest(removed=removed), patch.object(updates, 'station_profile', return_value=True), \
+                    patch.object(updates, 'packaged_update_base', return_value=None), \
+                    patch.object(updates, 'download_package'), \
+                    patch.object(updates.subprocess, 'check_output', side_effect=[
+                        '1.19.0', 'decklab', version, 'amd64', 'community',
+                        f'Remv decklab-station [1.19.0]\nRemv {removed} [1.19.0]\n']), \
+                    patch.object(updates.subprocess, 'run') as run:
+                if accepted:
+                    updates.install_linux(package, version)
+                    self.assertIn('--no-purge', run.call_args.args[0])
+                    self.assertEqual(run.call_args.args[0][-2], 'install')
+                else:
+                    with self.assertRaisesRegex(updates.UpdateError, 'APT'):
+                        updates.install_linux(package, version)
+                    self.assertEqual(run.call_count, 1)  # Only the version comparison.
+
     def test_titanx_component_install_checks_the_channel_before_downloading(self):
         with patch.object(updates, 'packaged_update_base', return_value=None), \
                 patch.object(updates, 'station_profile', return_value=True), \

@@ -1,15 +1,12 @@
 import {spawnSync} from 'node:child_process';
-import {existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {bundleAssets, bundleFleetDashboard} from './emit-assets.mjs';
+import {banner, bundleAssets, bundleFleetDashboard} from './emit-assets.mjs';
 
-const check = process.argv[2] === '--check';
-if (process.argv.length !== (check ? 3 : 2)) {
-  throw new Error('Usage: node frontend/build.mjs [--check]');
-}
 const staticDir = new URL('../static/', import.meta.url);
+const fleetDirectory = new URL('../decklab_fleet/ui/', import.meta.url);
 const fleetDashboard = new URL('../decklab_fleet/ui/app.js', import.meta.url);
 const stationPage = new URL('../index.html', import.meta.url);
 
@@ -23,12 +20,14 @@ try {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error('TypeScript compilation failed');
 
-  const stale = [];
   const emitted = new Map(readdirSync(output, {recursive:true})
     .filter(file => file.endsWith('.js'))
     .map(file => [file.split(sep).join('/'), readFileSync(join(output, file), 'utf8')]));
   const bundles = bundleAssets(emitted);
-  const handWritten = readdirSync(staticDir).filter(file => file.endsWith('.js') && !bundles.has(file));
+  mkdirSync(staticDir, {recursive:true});
+  mkdirSync(fleetDirectory, {recursive:true});
+  const obsolete = readdirSync(staticDir).filter(file => file.endsWith('.js') && !bundles.has(file));
+  const handWritten = obsolete.filter(file => !readFileSync(new URL(file, staticDir), 'utf8').startsWith(banner));
   if (handWritten.length) throw new Error(`Remove station scripts without TypeScript sources: ${handWritten.join(', ')}`);
   const page = readFileSync(stationPage, 'utf8');
   for (const [, file] of page.matchAll(/<script\b[^>]*\bsrc=["']\/static\/([^"']+\.js)["']/g)) {
@@ -37,15 +36,11 @@ try {
   const assets = [...bundles].map(([file, contents]) => [new URL(file, staticDir), contents]);
   assets.push([fleetDashboard, bundleFleetDashboard()]);
   for (const [target, contents] of assets) {
-    if (check) {
-      // Git for Windows may materialize the same checked-in text with CRLF.
-      const current = existsSync(target) ? readFileSync(target, 'utf8').replace(/\r\n/g, '\n') : '';
-      if (current !== contents) stale.push(fileURLToPath(target));
-    } else {
-      writeFileSync(target, contents);
-    }
+    writeFileSync(target, contents);
   }
-  if (stale.length) throw new Error(`Run npm --prefix frontend run build to update: ${stale.join(', ')}`);
+  for (const file of obsolete) {
+    rmSync(new URL(file, staticDir));
+  }
 } finally {
   rmSync(output, {recursive: true, force: true});
 }

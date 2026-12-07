@@ -49,6 +49,13 @@ def build_record(repo, commit, tree, artifacts):
         raise ValueError('Gateway package file set differs from reviewed commit')
     components = {}
     for component, items in COMPONENTS.items():
+        if component == 'fleet-center' and not git('ls-tree', '--name-only', commit, '--', 'decklab_fleet/ui/app.js'):
+            # New releases derive the bundle from the reviewed frontend tree.
+            frontend = git('ls-tree', '-r', '--name-only', commit, '--', 'frontend').decode().splitlines()
+            if 'frontend/package-lock.json' not in frontend:
+                raise ValueError('The reviewed fleet build has no locked frontend inputs')
+            items = (*(name for name in items if name != 'decklab_fleet/ui/app.js'),
+                     'index.html', 'tools/frontend_assets.py', *frontend)
         sources = {}
         for item in items:
             expected = sha(git('show', commit + ':' + item))

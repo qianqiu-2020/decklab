@@ -12,14 +12,16 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from decklab_core.updates import package_name, version_key
+from decklab_core.updates import component_name, package_name, version_key
 from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
 from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker_source, check_worker_provenance,
                                          terminal_source_digests)
+from tools.build_visual_runner import BUILD_SOURCES as VISUAL_RUNNER_SOURCES
+from tools.frontend_assets import asset_digests, prepare_frontend
 from tools.install_components import INTERNAL_FLASH_CAPABILITIES
 from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_source_digest, browser_source_files,
-                                  check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
+                                  check_windows_receipt, fingerprint, inspect_complete_web_pair, inspect_components, inspect_linux_packages,
                                   read_web_predecessors, release_file, source_digest)
 from tools.windows_app_sources import ENTRY_MODULES, INSTALLED_SOURCE_ROWS_SCHEMA
 from tools.windows_frozen_inputs import NODE_SCRIPTS
@@ -52,6 +54,18 @@ def public_sources(repository, revision):
                     sources[item.name] = fingerprint(archive.extractfile(item))['sha256']
         if process.wait():
             raise ValueError('Could not read the pinned public source')
+    # Older tags carry their browser bundles as blobs. New tags carry the
+    # locked TypeScript build and are checked against a fresh build of it.
+    if 'static/app.js' not in sources:
+        with TemporaryDirectory(prefix='decklab-public-frontend-') as folder:
+            root = Path(folder)
+            contents = subprocess.check_output([*git, 'archive', '--format=zip', commit, '--',
+                                                'frontend', 'index.html'])
+            with ZipFile(BytesIO(contents)) as archive:
+                archive.extractall(root)
+            prepare_frontend(root)
+            sources.update({name: digest for name, digest in asset_digests(root).items()
+                            if name.startswith('static/')})
     python = {name: digest for name, digest in sources.items()
               if name in windows or name.startswith('decklab_core/') and name.endswith('.py')}
     del sources['decklab_windows.py']  # Windows-only executable entry point.
@@ -68,12 +82,27 @@ def build_public_center(repository, commit, version):
         preact = 'vendor/preact'
         if subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', preact]).strip():
             inputs.append(preact)
+        if not subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', 'decklab_fleet/ui/app.js']):
+            inputs.extend(['frontend', 'index.html', 'tools/frontend_assets.py'])
         subprocess.run([*git, 'archive', '--format=zip', '--output', str(archive), commit, *inputs], check=True)
         with ZipFile(archive) as source:
             source.extractall(root)
         center = root / f'decklab-center-{version}.pyz'
         subprocess.run([sys.executable, '-I', str(root / 'tools/build_fleet_center.py'), str(center)], check=True)
         return release_file(center)
+
+
+def public_visual_runner(repository, commit):
+    git = ['git', '--no-replace-objects', '-C', str(repository)]
+    directory = 'native/visual-runner'
+    files = set(subprocess.check_output([*git, 'ls-tree', '-r', '--name-only', commit, '--', directory],
+                                        text=True).splitlines())
+    if not files:
+        return None
+    if not all(f'{directory}/{name}' in files for name in VISUAL_RUNNER_SOURCES):
+        raise ValueError('The pinned visual runner source is incomplete')
+    return {name: sha256(subprocess.check_output([*git, 'cat-file', 'blob', f'{commit}:{directory}/{name}'])).hexdigest()
+            for name in VISUAL_RUNNER_SOURCES}
 
 
 def public_native_gateway(repository, commit, *, with_build_mode=False):
@@ -147,6 +176,9 @@ def community_windows_checkout(repository, commit, reference, windows_rows):
     rows = {'python': dict(windows_rows), 'browser': browser_source_files(reference)}
     changes = {}
     git = ['git', '--no-replace-objects', '-C', str(repository)]
+    static_blobs = set(subprocess.check_output(
+        [*git, 'ls-tree', '-r', '--name-only', commit, '--', 'static'], text=True).splitlines())
+    compiled_assets = 'static/app.js' not in static_blobs
     for kind, entries in rows.items():
         for path, original in entries.items():
             if kind == 'python':
@@ -155,6 +187,10 @@ def community_windows_checkout(repository, commit, reference, windows_rows):
                 allowed = (path == 'index.html' or path in LEGACY_WINDOWS_CHECKOUT_ASSETS or
                            (path.startswith('static/') and PurePosixPath(path).suffix in BROWSER_CHECKOUT_SUFFIXES))
             if not allowed:
+                continue
+            if compiled_assets and path.startswith('static/') and path.endswith('.js') and path not in static_blobs:
+                # Generated output uses LF on both systems. The reference
+                # digest comes from public_sources(), not Windows checkout conversion.
                 continue
             raw = subprocess.check_output([*git, 'cat-file', 'blob', f'{commit}:{path}'])
             if sha256(raw).hexdigest() != original:
@@ -177,7 +213,8 @@ def xterm_go_license_checkout(repository):
 
 def inspect_candidate(directory, version, edition, public_center, *, collect_native=False, collect_rows=False,
                       terminal_sources=None, windows_terminal_manifest=None, station_registry=False,
-                      require_web_components=False, web_source_digests=None, web_predecessors=None):
+                      require_web_components=False, web_source_digests=None, web_predecessors=None,
+                      visual_sources=None):
     linux = directory / package_name('linux', version)
     windows = directory / package_name('windows', version)
     assets = {'linux': release_file(linux), 'windows': release_file(windows)}
@@ -187,27 +224,40 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
     verify_flash_executor = edition == 'internal'
     complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native,
                                       terminal_sources=terminal_sources, terminal_manifests=linux_workers,
-                                      station_registry=station_registry, verify_flash_executor=verify_flash_executor)
+                                      station_registry=station_registry, verify_flash_executor=verify_flash_executor,
+                                      visual_sources=visual_sources)
     station = {}
     complete_name = WINDOWS_COMPLETE_RECEIPT
     complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'],
-                                             edition, station_registry=station_registry)
+                                             edition, station_registry=station_registry, visual_sources=visual_sources)
     complete_receipt_file = release_file(directory / complete_name)
-    assets.update(inspect_components(version, edition, directory, directory, station_sources=station,
-                                    native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK),
-                                    terminal_sources=terminal_sources, terminal_manifests=linux_workers,
-                                    windows_terminal_manifest=windows_terminal_manifest, station_registry=station_registry,
-                                    require_web_components=require_web_components, web_source_digests=web_source_digests,
-                                    web_predecessors=web_predecessors, verify_flash_executor=verify_flash_executor))
+    split_artifacts = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
+    split = any((directory / component_name(kind, version)).exists() for kind in split_artifacts)
+    if split:
+        assets.update(inspect_components(version, edition, directory, directory, station_sources=station,
+                                        native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK),
+                                        terminal_sources=terminal_sources, terminal_manifests=linux_workers,
+                                        windows_terminal_manifest=windows_terminal_manifest, station_registry=station_registry,
+                                        require_web_components=require_web_components, web_source_digests=web_source_digests,
+                                        web_predecessors=web_predecessors, verify_flash_executor=verify_flash_executor,
+                                        visual_sources=visual_sources))
+    else:
+        for platform in ('linux', 'windows'):
+            assets.update(inspect_complete_web_pair(directory, version, edition, platform,
+                                                     required=require_web_components,
+                                                     predecessor=(web_predecessors or {}).get(platform),
+                                                     source_digests=web_source_digests))
     assets['center'] = release_file(directory / public_center['name'])
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
     receipts = {}
     rows = {}
-    station_receipt = check_windows_receipt(directory / STATION_RECEIPT, version, assets['windows-station']['sha256'],
-                                            edition, station_registry=station_registry)
-    for profile, name, receipt in (('complete', complete_name, complete_receipt),
-                                   ('station', STATION_RECEIPT, station_receipt)):
+    profiles = [('complete', complete_name, complete_receipt)]
+    if split:
+        station_receipt = check_windows_receipt(directory / STATION_RECEIPT, version, assets['windows-station']['sha256'],
+                                               edition, station_registry=station_registry, visual_sources=visual_sources)
+        profiles.append(('station', STATION_RECEIPT, station_receipt))
+    for profile, name, receipt in profiles:
         if receipt.get('profile') != profile or receipt.get('platform') != 'windows-amd64':
             raise ValueError('Expected matching Windows profile and platform: ' + name)
         if verify_flash_executor:
@@ -232,7 +282,10 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
             rows[profile] = {'python': receipt.get('application_source_files'),
                              'browser': receipt.get('browser_source_files'),
                              'receipt': release_file(directory / name)}
-    return {'assets': assets, 'linux': {'complete': complete, 'station': station}, 'windows': receipts,
+    linux_sources = {'complete': complete}
+    if split:
+        linux_sources['station'] = station
+    return {'assets': assets, 'linux': linux_sources, 'windows': receipts,
             'windows_complete_receipt': complete_receipt_file,
             'native': native, 'windows_rows': rows, 'terminal_workers': {'linux': linux_workers, 'windows': windows_workers}}
 
@@ -326,7 +379,7 @@ def source_rows(candidates, reference, windows, community_checkout=None):
     proven = {}
     discrepancies = {}
     for edition, result in candidates.items():
-        for profile in ('complete', 'station'):
+        for profile in result['linux']:
             linux = linux_rows(result['linux'][profile])
             windows_rows = (result.get('windows_rows') or {}).get(profile, {})
             for platform, observed in (('linux', linux), ('windows', windows_rows)):
@@ -356,7 +409,7 @@ def terminal_rows(candidates, sources, xterm_checkout=None):
         workers = {}
         for edition in ('community', 'internal'):
             result = candidates[edition]
-            for profile in ('complete', 'station'):
+            for profile in result['linux']:
                 manifest = (result.get('terminal_workers') or {}).get(platform, {}).get(profile)
                 check_worker_provenance(manifest, platform + '-amd64', sources)
                 asset = platform + ('-station' if profile == 'station' else '')
@@ -504,12 +557,14 @@ def main():
                     if args.community_windows_checkout_crlf else None)
         xterm_checkout = xterm_go_license_checkout(args.xterm_go_source) if args.xterm_go_source else None
         terminal = public_terminal_sources(args.public_source, commit) if args.require_go_terminal else None
+        visual_sources = public_visual_runner(args.public_source, commit)
         candidates = {edition: inspect_candidate(getattr(args, edition), args.version, edition, center,
                                                 collect_native=native is not None, collect_rows=rows is not None,
                                                 terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest,
                                                 station_registry=station_registry,
                                                 require_web_components=args.require_web_components,
-                                                web_source_digests=reference, web_predecessors=web_predecessors[edition])
+                                                web_source_digests=reference, web_predecessors=web_predecessors[edition],
+                                                visual_sources=visual_sources)
                       for edition in ('community', 'internal')}
         directories = {name: getattr(args, name) for name in candidates}
         for driver, required in ((MODBUS, args.require_modbus_driver), (ESPHOME, args.require_esphome_board_driver)):
@@ -522,6 +577,8 @@ def main():
             candidates[edition]['assets'].update(offline)
         report = compare(args.version, candidates, commit, reference, python, native, rows, terminal,
                          community_checkout=checkout, xterm_checkout=xterm_checkout)
+        if visual_sources is not None:
+            report['visual_runner_sources'] = visual_sources
         if any(web_predecessors.values()):
             report['web_predecessors'] = web_predecessors
         if verify_windows_offline:

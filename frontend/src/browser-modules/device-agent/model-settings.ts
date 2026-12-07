@@ -1,4 +1,4 @@
-export type Action = 'config' | 'check' | 'runtime';
+export type Action = 'config' | 'check';
 
 export interface Runtime {
   available?: boolean;
@@ -25,16 +25,14 @@ interface Props {
   action: Action | null;
   configured: boolean;
   available: boolean;
-  preparing: boolean;
   status: string;
   url: string;
   editUrl(url: string): void;
   save(url: string, key: string): void;
   check(): void;
-  retry(): void;
 }
 
-export function Settings({action, configured, available, preparing, status, url, editUrl, save, check, retry}: Props) {
+export function Settings({action, configured, available, status, url, editUrl, save, check}: Props) {
   const {h, Fragment} = window.preact;
   const busy = action !== null;
   function submit(event: import('preact').TargetedEvent<HTMLFormElement>) {
@@ -58,8 +56,6 @@ export function Settings({action, configured, available, preparing, status, url,
         maxLength:4096, required:!configured, disabled:action === 'config', placeholder:configured ? '已保存，留空沿用' : ''}),
       h('p', {id:'device-agent-runtime', className:'log-note', role:'status'}, status),
       h('div', {className:'device-agent-controls'},
-        h('button', {id:'device-agent-runtime-retry', type:'button', disabled:busy,
-          hidden:!configured || available || preparing, onClick:retry}, '重新准备环境'),
         h('button', {id:'device-agent-check', type:'button', disabled:busy || !available, onClick:check}, '检查图形模型'),
         h('button', {id:'device-agent-save', type:'submit', className:'pri', disabled:busy}, '保存'))));
 }
@@ -68,36 +64,27 @@ export function createDeviceAgentModelSettings(options: Options) {
   const {h, render} = window.preact;
   const route = '/api/device-agent';
   const runtimeLabels: Record<string, string> = {
-    ready:'Hermes 容器已就绪', unconfigured:'填写模型地址和 API Key 后即可启用',
-    'docker-missing':'请在控制机安装 Docker，再重新准备环境。',
-    'docker-unavailable':'无法连接控制机的 Docker 引擎，启动后重新准备环境。',
-    'docker-permission-denied':'设备助手没有访问 Docker 引擎的权限，请联系控制机管理员。',
-    'docker-linux-required':'请将 Docker 切换到 Linux 容器模式，再重新准备环境。',
-    'image-unavailable':'Hermes 镜像准备失败。请核对镜像来源，或导入同版离线镜像后重新准备环境。',
-    preparing:'正在准备 Hermes 容器，首次启用需要下载镜像…',
+    ready:'已配置模型', unconfigured:'填写模型地址和 API Key 后即可启用',
   };
   let runtime: Runtime = {}, draft = '', status = '';
-  let action: Action | null = null, generation = 0, preparing: number | undefined;
+  let action: Action | null = null, generation = 0;
   const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
   function paint() {
     render(h(Settings, {action, available:runtime.available === true,
-      configured:runtime.configured === true, preparing:runtime.runtime === 'preparing', status, url:draft,
-      editUrl:url => { draft = url; }, save, check:() => update('check'), retry:() => update('runtime')}), options.host());
+      configured:runtime.configured === true, status, url:draft,
+      editUrl:url => { draft = url; }, save, check:() => update('check')}), options.host());
   }
 
   function show(data: Runtime, fill: boolean, notice?: string) {
     runtime = data;
-    clearTimeout(preparing);
     if (fill) draft = data.url || '';
     status = notice || runtimeLabels[data.runtime || ''] || '';
     paint();
     options.onRuntime();
-    if (runtime.runtime === 'preparing') preparing = window.setTimeout(() => load(false), 1500);
   }
 
   function clear() {
-    clearTimeout(preparing);
     ++generation;
     action = null;
     runtime = {};
@@ -138,11 +125,9 @@ export function createDeviceAgentModelSettings(options: Options) {
   }
 
   async function update(next: Action, payload: object = {}, requestId?: string) {
-    if (action || !options.isAllowed() || next === 'check' && !runtime.available ||
-        next === 'runtime' && (!runtime.configured || runtime.available || runtime.runtime === 'preparing')) return;
+    if (action || !options.isAllowed() || next === 'check' && !runtime.available) return;
     action = next;
     const request = ++generation;
-    clearTimeout(preparing);
     if (next === 'check') status = '正在用样图检查已保存的模型…';
     paint();
     try {
@@ -152,8 +137,7 @@ export function createDeviceAgentModelSettings(options: Options) {
       } else {
         const data = await options.api<Runtime>(route + '/' + next, payload);
         if (request !== generation) return;
-        if (next === 'config') saved(data);
-        else show(data, false);
+        saved(data);
       }
     } catch (error) {
       if (request !== generation || denied(error)) return;

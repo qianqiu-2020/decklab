@@ -1,5 +1,9 @@
 # 完整包构建
 
+Ubuntu 和 Windows 构建机需安装 Node.js 22 与 npm。打包入口按 `frontend/package-lock.json` 安装构建依赖，从 TypeScript 自动生成浏览器资源，并将结果放入成品。调度中心容器在独立的 Node.js 构建阶段生成网页。
+
+正式发布每个平台使用一个完整安装包。轻装工位和独立桌面包可用于构建调试。完整包内的网页助手和图形用例使用既有进程和依赖。外置板控驱动独立构建，由工位的插件市场按需安装。
+
 完整安装包含 DeckLab、刷机执行器、K1/K3 临时加载器、远程桌面运行库、MCP 服务及第三方声明。Windows 安装器另含 USB 驱动和 Python 运行时。正式的 Ubuntu 和 Windows 包自带 Go 终端解析器。Ubuntu 需要 22.04 或更高版本的系统依赖。
 
 内部工位包可通过 Linux 构建参数 `--fleet-center-url https://fleet.example.test:8900`，或 Windows 参数 `-FleetCenterURL https://fleet.example.test:8900` 预填资源中心。使用组织 CA 时，同时指定 `--fleet-center-ca <PEM 文件>` 或 `-FleetCenterCA <PEM 文件>`。两个平台均只允许内部发行渠道携带这份配置。没有已确定的中心地址时省略这些参数。社区包和内部包的管理员都可在部署时设置自己的中心。详见[工位注册](../modules/fleet.md#预填工位的中心地址)。
@@ -9,6 +13,10 @@
 使用工作流固定的公开组件归档及 SHA-256。脚本校对归档内容和目标 CPU 架构，再套用当前提交中审查过的刷机材料。
 构建机需要与 `native/mcp-gateway/go.mod` 兼容的 Go 工具链。构建器从当前源码生成对应平台的 HTTP MCP 网关，并收集实际链接模块与 Go 的许可文件。
 Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验程序内嵌模块、四份板端脚本、VNC 帧和 RDP 协商。Windows 在 x64 Windows 上使用 Python 3.12 和 Inno Setup 6。
+
+完整版打包入口使用 Rust 1.94.1 编译 PraisonAI 图形用例执行器。构建机需运行 `rustup toolchain install 1.94.1 --profile minimal`。Ubuntu 构建机使用 `libssl-dev`，Windows 构建机使用 Visual Studio 的 C++ 构建工具。Cargo 按 `native/visual-runner/Cargo.lock` 取依赖；构建产物和依赖许可证随安装包交付。
+
+单独开发图形用例时，可运行 `python3 tools/build_visual_runner.py --platform linux-amd64 --output build/visual-runner-local`。将 `DECKLAB_TEST_VISUAL_RUNNER` 指向输出中的可执行文件，再运行 `PYTHONPATH=tests python3 -m unittest test_device_agent.LightweightAgentTests test_visual_suites`，即可用模拟桌面和模型验证执行及回放。
 
 把组件放在 `build/install-components/<平台>/`，本地 Debian 包和 Windows 安装器都输出到 `dist/`。运行目录与构建目录独立。
 
@@ -33,7 +41,7 @@ Linux 正式包的构建机需安装 `dpkg`、GNU `binutils`（提供 `ar`）和
 
 ### 独立 Hermes 离线镜像
 
-先在构建机准备当前版本的 Hermes 镜像。下列命令从选定 Docker 引擎导出与随包 worker 匹配的 Linux amd64 镜像。第一条命令输出镜像标签、编号、大小和 SHA-256。第二条命令无需 Docker，用同版本工作树核对成品和发布摘要。
+维护历史离线包时，先在对应历史版本的工作树准备 Hermes 镜像。下列命令从选定 Docker 引擎导出与随包 worker 匹配的 Linux amd64 镜像。第一条命令输出镜像标签、编号、大小和 SHA-256。第二条命令无需 Docker，用同版本工作树核对成品和发布摘要。
 
 ```sh
 python3 tools/build_hermes_component.py dist/decklab-1.19.117-hermes-linux-amd64.tar.gz
@@ -45,7 +53,7 @@ Windows 和 Ubuntu 工位可以共用这份可选归档。发布包含此组件�
 
 ### Windows x64 离线安装介质
 
-在一个本地目录中准备同版、同渠道的完整 Windows 安装器和 `windows-install-verification.json`，以及已审核的独立 Hermes 镜像。联网准备机从原厂或获准的组织渠道取得 Rancher Desktop x64 MSI 和 WSL x64 MSI，分别保存为 `rancher-desktop-x64.msi`、`wsl-x64.msi`。对照原厂发布摘要，并在可信的 Windows 上验证签名和时间戳。需要准备 Docker Desktop 介质时，使用 `docker-desktop-x64.exe` 并将下例的 `--rancher-sha256` 换成 `--docker-sha256`。
+为仍使用 Hermes 的历史版本重建离线介质时，使用对应版本的工作树。在一个本地目录中准备同版、同渠道的完整 Windows 安装器和 `windows-install-verification.json`，以及已审核的独立 Hermes 镜像。联网准备机从原厂或获准的组织渠道取得 Rancher Desktop x64 MSI 和 WSL x64 MSI，分别保存为 `rancher-desktop-x64.msi`、`wsl-x64.msi`。对照原厂发布摘要，并在可信的 Windows 上验证签名和时间戳。需要准备 Docker Desktop 介质时，使用 `docker-desktop-x64.exe` 并将下例的 `--rancher-sha256` 换成 `--docker-sha256`。
 
 ```sh
 python3 tools/windows_offline.py "$OFFLINE_DIRECTORY" --version "$VERSION" --edition "$EDITION" \
@@ -126,7 +134,6 @@ python3 tools/build_web_assets.py --installation /path/to/unpacked/usr/lib/deckl
 
 验证跨版 Web 组件时，用旧工位包的启动器和运行依赖加载新组件，再读回已结束图形用例的状态、回放和原图。图形归档沿用原执行服务的记录格式和读取接口，进行中的用例仍由工位原执行服务确认状态。
 
-若工位管理员已批准使用系统 Docker 服务，构建合并部署的私有工位包时可加 `--device-agent-docker-group`，为 Web 服务装入 `SupplementaryGroups=docker`。准备和升级这类包都使用该选项。使用 rootless Docker 的工位沿用管理员设置的 `DOCKER_HOST`。
 
 ## Windows x64
 
@@ -177,6 +184,8 @@ Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESK
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。
 
 已确认使用 LPDDR5 的 K3 板可用 `tools/build_k3_fsbl.py --lpddr5-only --spl-loglevel 7` 构建详细日志版的 USB 下载 FSBL。沿用 `flash-loaders/k3/SOURCE-OFFER.txt` 中的源码、配置与工具链。将产物放入独立的加载器目录，更新清单中 `families.k3.fsbl` 的 SHA-256 并移除该条目的 `training_slots`，再通过 `DECKLAB_FLASH_LOADERS` 指向该清单。此版本需要现场重新训练内存，仅适用于 LPDDR5 板。一般工位使用同时支持两种内存的随包版本。
+
+需要从主 U-Boot 启动时就抓取 USB 调试日志，可在原构建参数上为 `tools/build_ram_loaders.py` 增加 `--log-default-level 7`，并将输出保存在独立的诊断目录。随包主 U-Boot 已编入 7 级日志，串口默认显示到 6 级。已启动的临时主 U-Boot 也可执行 `log level 7` 打开调试输出。要在启动时输出 8 级日志，使用 `--log-max-level 8 --log-default-level 8`。这些设置只影响主 U-Boot。
 
 ## 原生 Go 终端解析器
 

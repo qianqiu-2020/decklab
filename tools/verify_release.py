@@ -32,21 +32,26 @@ from tools.build_terminal_worker import (check_windows_worker_source, check_work
                                          terminal_source_digests, verify_worker)
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, validate as inspect_desktop_runtime
 from tools.build_fleet_center import build as build_center
+from tools.frontend_assets import prepare_frontend
 from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name as driver_archive
 from tools.build_modbus_driver import verify_archive as verify_driver_archive
 from decklab_core.version import __version__
 
-FRONTEND_COMPONENT_FILES = (
-    'index.html', 'static/app.css',
-    *(path.relative_to(ROOT).as_posix() for path in sorted((ROOT / 'static').glob('*.js'))),
-    'vendor/preact/preact.umd.js', 'vendor/preact/LICENSE', 'vendor/preact/source.json',
-)
 WINDOWS_DESKTOP_SDK = 'desktop_runtime_manifest_sha256'
+
+
+def frontend_component_files():
+    prepare_frontend(ROOT)
+    return (
+        'index.html', 'static/app.css',
+        *(path.relative_to(ROOT).as_posix() for path in sorted((ROOT / 'static').glob('*.js'))),
+        'vendor/preact/preact.umd.js', 'vendor/preact/LICENSE', 'vendor/preact/source.json',
+    )
 
 
 def verify_frontend_components(resources):
     """Compare every application script, including on-demand components, against this release."""
-    for name in FRONTEND_COMPONENT_FILES:
+    for name in frontend_component_files():
         path = resources / name
         if not path.is_file() or path.is_symlink() or path.read_bytes() != (ROOT / name).read_bytes():
             raise ValueError('Installed frontend resource differs from the release checkout: ' + name)
@@ -190,7 +195,7 @@ def inspect_edition(resources):
 
 
 def check_windows_receipt(path, version, digest, edition, *, terminal_sources=None, windows_terminal_manifest=None,
-                          station_registry=False):
+                          station_registry=False, require_visual_runner=False, visual_sources=None):
     report = json.loads(Path(path).read_text(encoding='utf-8'))
     if (not isinstance(report, dict) or report.get('schema') != 1 or report.get('version') != version
             or report.get('sha256') != digest or report.get('edition') != edition
@@ -200,6 +205,17 @@ def check_windows_receipt(path, version, digest, edition, *, terminal_sources=No
     if station_registry and (report.get('native_gateway_station_registry') is not True
                              or not re.fullmatch(r'[0-9a-f]{64}', str(report.get('native_gateway_sources_sha256')))):
         raise ValueError('Windows installed-file verification lacks the Go station registry build')
+    if require_visual_runner or visual_sources is not None:
+        from tools.build_visual_runner import source_digests as visual_source_digests
+
+        expected = visual_source_digests() if visual_sources is None else visual_sources
+        runner = report.get('visual_runner')
+        if (not isinstance(runner, dict) or runner.get('engine') != 'praisonai-rust'
+                or not re.fullmatch(r'[0-9a-f]{64}', str(runner.get('sha256')))
+                or type(runner.get('bytes')) is not int or runner['bytes'] <= 0
+                or runner.get('simulated_case_passed') is not True
+                or runner.get('sources') != expected):
+            raise ValueError('Windows installed-file verification lacks the matching PraisonAI runner build')
     if version_key(version) >= (1, 19, 111):
         if any(report.get(key) != expected for key, expected in markdown_receipt(VENDOR).items()):
             raise ValueError('Windows installed-file verification lacks matching Markdown browser bundle and notices')
@@ -293,7 +309,8 @@ def check_linux_go_payload(root, packages):
 
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
                            terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY,
-                           hermes_inputs=None, web_compatibility=None, verify_flash_executor=False):
+                           hermes_inputs=None, web_compatibility=None, verify_flash_executor=False,
+                           require_visual_runner=False, visual_sources=None):
     profile = 'station' if addon else 'complete'
     inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
@@ -301,6 +318,10 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
         installation = inspect_complete_install(root, 'linux-amd64', profile=profile)
         code = root / 'usr/lib/decklab'
+        if require_visual_runner or visual_sources is not None:
+            from tools.build_visual_runner import verify as verify_visual_runner
+
+            verify_visual_runner(code, 'linux-amd64', expected_sources=visual_sources)
         if verify_flash_executor:
             verify_internal_flash_executor(root / 'usr/libexec/decklab/decklab-flash', 'linux-amd64', code)
         if web_compatibility is not None:
@@ -581,6 +602,30 @@ def inspect_linux_web_assets(path, version, edition):
     return inspect_web_assets(path, version, edition)
 
 
+def inspect_predecessor_web_pair(directory, version, edition, platform, predecessor, *, source_digests=None):
+    kind = platform + '-web-assets'
+    archive = Path(directory) / component_name(kind, version)
+    metadata = archive.with_suffix('.json')
+    verified = inspect_web_assets(archive, version, edition, platform, station=predecessor['base'],
+                                  require_runtime=False, source_digests=source_digests)
+    binding = release_file(metadata)
+    if verified != predecessor['archive'] or binding != predecessor['metadata']:
+        raise ValueError('Published Web pair differs from its verified predecessor receipt: ' + platform)
+    return {kind: verified, kind + '-metadata': binding}
+
+
+def inspect_complete_web_pair(directory, version, edition, platform, *, required=False, predecessor=None,
+                              source_digests=None):
+    archive = Path(directory) / component_name(platform + '-web-assets', version)
+    metadata = archive.with_suffix('.json')
+    if predecessor is None:
+        if not required and not any(path.exists() or path.is_symlink() for path in (archive, metadata)):
+            return {}
+        raise ValueError('Web attachments alongside complete installers need a verified predecessor receipt: ' + platform)
+    return inspect_predecessor_web_pair(directory, version, edition, platform, predecessor,
+                                        source_digests=source_digests)
+
+
 def check_windows_sdk(archive, station_manifest, complete_manifest):
     if complete_manifest is not None and complete_manifest != station_manifest:
         raise ValueError('Windows complete and station installs used different desktop SDK inputs')
@@ -597,7 +642,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
                        native_sources=None, windows_sdk_manifest=None, terminal_sources=None,
                        windows_terminal_manifest=None, terminal_manifests=None, windows_terminal_files=None,
                        station_registry=PACKAGE_STATION_REGISTRY, require_web_components=False, web_source_digests=None,
-                       web_predecessors=None, verify_flash_executor=False):
+                       web_predecessors=None, verify_flash_executor=False, require_visual_runner=False,
+                       visual_sources=None):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -613,14 +659,16 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
             result = inspect_linux_packages(station, version, edition, desktop, collect_sources=station_sources is not None,
                                             native_sources=native_sources, terminal_sources=terminal_sources,
                                             terminal_manifests=terminal_manifests, station_registry=station_registry,
-                                            web_compatibility=web_compatibility, verify_flash_executor=verify_flash_executor)
+                                            web_compatibility=web_compatibility, verify_flash_executor=verify_flash_executor,
+                                            require_visual_runner=require_visual_runner, visual_sources=visual_sources)
             if station_sources is not None:
                 station_sources.update(result)
         else:
             report = check_windows_receipt(station.with_name(STATION_RECEIPT), version,
                                            files['windows-station']['sha256'], edition, terminal_sources=terminal_sources,
                                            windows_terminal_manifest=windows_terminal_manifest,
-                                           station_registry=station_registry)
+                                           station_registry=station_registry,
+                                           require_visual_runner=require_visual_runner, visual_sources=visual_sources)
             if web_compatibility is not None:
                 host_digest = report.get('web_host_sha256')
                 if not isinstance(host_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', host_digest):
@@ -664,18 +712,16 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
         web_assets = Path(directory) / component_name(web_kind, version)
         web_metadata = web_assets.with_suffix('.json')
         if earlier is not None:
-            # Fingerprint both attachments and recheck their payload with the release checkout.
-            files[web_kind] = inspect_web_assets(web_assets, version, edition, platform, station=earlier['base'],
-                                                 require_runtime=False, source_digests=web_source_digests)
-            if files[web_kind] != earlier['archive'] or release_file(web_metadata) != earlier['metadata']:
-                raise ValueError('Published Web pair differs from its verified predecessor receipt: ' + platform)
-        elif require_web_components or web_assets.is_file():
-            files[web_kind] = inspect_web_assets(web_assets, version, edition, platform, station=web_compatibility,
-                                                 source_digests=web_source_digests)
-        if web_metadata.is_file():
-            if web_kind not in files:
-                raise ValueError('Web component metadata needs its matching archive')
-            files[web_kind + '-metadata'] = release_file(web_metadata)
+            files.update(inspect_predecessor_web_pair(directory, version, edition, platform, earlier,
+                                                      source_digests=web_source_digests))
+        else:
+            if require_web_components or web_assets.is_file():
+                files[web_kind] = inspect_web_assets(web_assets, version, edition, platform, station=web_compatibility,
+                                                     source_digests=web_source_digests)
+            if web_metadata.is_file():
+                if web_kind not in files:
+                    raise ValueError('Web component metadata needs its matching archive')
+                files[web_kind + '-metadata'] = release_file(web_metadata)
         components.update(files)
     return components
 
@@ -683,7 +729,7 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
 def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False,
                     *, require_esphome_board_driver=False, require_web_components=False, terminal_sources=None,
                     windows_terminal_manifest=None, terminal_manifests=None, web_predecessors=None,
-                    web_source_digests=None):
+                    web_source_digests=None, require_visual_runner=False):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
     directory = Path(directory)
@@ -716,13 +762,19 @@ def inspect_release(directory, version, require_components=False, require_center
         names = [component_name(platform + '-' + role, version) for role in ('station', 'desktop')]
         if platform == 'windows':
             names.append(STATION_RECEIPT)
-        for role in ('web-assets', 'web-assets-metadata'):
-            web_asset = component_name(platform + '-' + role, version)
-            if require_web_components or (directory / web_asset).is_file():
-                names.append(web_asset)
-        if require_components or require_web_components or any((directory / name).exists() for name in names):
+        predecessor = (web_predecessors or {}).get(platform)
+        if require_components or any((directory / name).exists() for name in names):
             component_dirs[platform + '_dir'] = directory
+            for role in ('web-assets', 'web-assets-metadata'):
+                web_asset = component_name(platform + '-' + role, version)
+                if require_web_components or predecessor is not None or (directory / web_asset).is_file():
+                    names.append(web_asset)
             extra_files.extend(names)
+        else:
+            web = inspect_complete_web_pair(directory, version, 'community', platform,
+                                            required=require_web_components, predecessor=predecessor,
+                                            source_digests=web_source_digests)
+            extra_files.extend(item['name'] for item in web.values())
     checksums(directory, 'SHA256SUMS.txt', (deb, setup, windows_receipt, *aliases, *extra_files))
     for alias, canonical in aliases.items():
         if release_file(directory / alias)['sha256'] != release_file(directory / canonical)['sha256']:
@@ -738,18 +790,19 @@ def inspect_release(directory, version, require_components=False, require_center
             raise ValueError('installer is not a Windows executable')
     report = check_windows_receipt(directory / windows_receipt, version, digest, 'community',
                                    terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest,
-                                   station_registry=PACKAGE_STATION_REGISTRY)
+                                   station_registry=PACKAGE_STATION_REGISTRY, require_visual_runner=require_visual_runner)
     if report.get('profile', 'complete') != 'complete':
         raise ValueError('Expected Windows complete installer receipt')
 
     if terminal_sources is not None and terminal_manifests is None:
         terminal_manifests = {}
     inspect_linux_packages(directory / deb, version, 'community', terminal_sources=terminal_sources,
-                           terminal_manifests=terminal_manifests)
+                           terminal_manifests=terminal_manifests, require_visual_runner=require_visual_runner)
     inspect_components(version, 'community', **component_dirs, windows_sdk_manifest=report.get(WINDOWS_DESKTOP_SDK),
                        terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest,
                        terminal_manifests=terminal_manifests, require_web_components=require_web_components,
                        web_predecessors=web_predecessors, web_source_digests=web_source_digests,
+                       require_visual_runner=require_visual_runner,
                        windows_terminal_files=(
                            report['terminal_worker']['files'] if terminal_sources is not None else None))
     if (terminal_sources is not None and 'linux_dir' in component_dirs
@@ -797,6 +850,8 @@ def main():
                         help='require independently installable ESPHome board drivers for both platforms')
     parser.add_argument('--require-go-terminal', action='store_true',
                         help='require the verified Go terminal worker from this checkout in every selected installer')
+    parser.add_argument('--require-visual-runner', action='store_true',
+                        help='require the bundled PraisonAI graphical case runner in complete installers')
     parser.add_argument('--require-internal-flash', action='store_true',
                         help='run --capabilities on the reviewed internal Debian flash executor without opening USB')
     parser.add_argument('--windows-terminal-manifest', type=Path,
@@ -804,6 +859,8 @@ def main():
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
     parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
+    if args.require_visual_runner and (args.web_component or args.hermes_image or args.ubuntu_offline or args.windows_offline):
+        parser.error('--require-visual-runner verifies the current station installer')
     if args.require_internal_flash and (not args.linux_package or args.edition != 'internal'):
         parser.error('--require-internal-flash needs --linux-package --edition internal on the matching build host')
     if args.web_component and args.base_installation is None:
@@ -881,7 +938,8 @@ def main():
             return
         if args.linux_package:
             inspect_linux_packages(args.directory, args.version, args.edition, args.desktop_component,
-                                   terminal_sources=terminal_sources, verify_flash_executor=args.require_internal_flash)
+                                   terminal_sources=terminal_sources, verify_flash_executor=args.require_internal_flash,
+                                   require_visual_runner=args.require_visual_runner)
             print('Debian package verification passed')
             return
         if args.desktop_component or args.edition != 'community':
@@ -893,7 +951,8 @@ def main():
         result = inspect_release(args.directory, args.version, args.require_components, args.require_center,
                                  args.require_modbus_driver, require_esphome_board_driver=args.require_esphome_board_driver,
                                  require_web_components=args.require_web_components, terminal_sources=terminal_sources,
-                                 windows_terminal_manifest=args.windows_terminal_manifest, **web_options)
+                                 windows_terminal_manifest=args.windows_terminal_manifest,
+                                 require_visual_runner=args.require_visual_runner, **web_options)
     except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)
     print('Release verified: %s; %s bundle files; %s distribution notice sets' %

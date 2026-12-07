@@ -8,6 +8,7 @@ OWNER_TOOLS = frozenset({
     'get_station_settings', 'preview_station_settings', 'save_station_settings', 'activate_station_settings',
     'export_station_settings', 'get_device_preferences', 'change_device_preferences',
     'check_station_update', 'get_station_update_status', 'get_desktop_component', 'get_station_diagnostics',
+    'list_board_control_plugins', 'install_board_control_plugin',
 })
 
 
@@ -83,6 +84,12 @@ class StationAccess:
         if 'local_install' in result:
             result['local_install'] = False
         return result
+
+    def board_control_plugins(self, token=None):
+        return self.client(token).request('/api/plugins/board-control')
+
+    def install_board_control_plugin(self, plugin_id, token=None):
+        return self.client(token).request('/api/plugins/board-control', payload={'id': plugin_id}, exact_payload=True)
 
     def diagnostics(self, token=None):
         client = self.client(token)
@@ -185,6 +192,17 @@ def register_station_tools(server, access, Context, read_only, write, call, owne
     def get_desktop_component(ctx: Context, include_package: bool = False) -> dict[str, Any]:
         """Owner only. Check whether the workstation needs the matching desktop component. Set include_package to resolve the Web download and its SHA-256 from the release channel. Start installation on the workstation and read its receipt with get_station_update_status."""
         return owner_call(ctx, access.desktop_component, include_package=include_package)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def list_board_control_plugins(ctx: Context) -> dict[str, Any]:
+        """Owner only. List the same optional board control plugins and installation states shown by the Web plugin market."""
+        return owner_call(ctx, access.board_control_plugins)
+
+    @server.tool(annotations=write, structured_output=True)
+    def install_board_control_plugin(plugin_id: Literal['modbus-driver', 'esphome-board-driver'],
+                                     ctx: Context) -> dict[str, Any]:
+        """Owner only. Queue one fixed plugin from this station's current release channel and version. Check list_board_control_plugins for its installation state and manifest before binding a controller."""
+        return owner_call(ctx, access.install_board_control_plugin, plugin_id=plugin_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_station_diagnostics(ctx: Context) -> dict[str, Any]:

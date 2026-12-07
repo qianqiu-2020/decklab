@@ -1,0 +1,4 @@
+PraisonAI release source for the Rust praisonai and praisonai-derive 0.2.0 crates.
+The crates' .cargo_vcs_info.json identifies Git commit 1bdd7cf16a86eede1b3a4a437f606817e4ade5c6.
+The repository's MIT license at that commit is available at
+https://github.com/MervinPraison/PraisonAI/blob/1bdd7cf16a86eede1b3a4a437f606817e4ade5c6/LICENSE

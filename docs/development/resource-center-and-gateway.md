@@ -2,7 +2,7 @@
 
 The resource center runs on Python 3.10 or newer with the standard library and SQLite. Build it with `python3 tools/build_fleet_center.py decklab-center.pyz`. The application version comes from the checkout that builds the archive.
 
-The dashboard lives in `frontend/src/browser-modules/fleet-dashboard/`. Its entry manages the project and allocation lifecycle, its Preact view renders project state, and its terminal watcher resumes reads from the last confirmed cursor. Run `npm --prefix frontend run build` to type-check and regenerate the browser assets. Run `node tools/demo_smoke.js --fleet-only` to exercise project login, allocation, and observation of a terminal opened through Streamable HTTP MCP against a local simulated station. The standalone archive includes the generated JavaScript and a local copy of Preact.
+The dashboard lives in `frontend/src/browser-modules/fleet-dashboard/`. Its entry manages the project and allocation lifecycle, its Preact view renders project state, and its terminal watcher resumes reads from the last confirmed cursor. Packaging and tests build the browser assets automatically. Run `python3 tools/frontend_assets.py` to build them separately. Run `node tools/demo_smoke.js --fleet-only` to exercise project login, allocation, and observation of a terminal opened through Streamable HTTP MCP against a local simulated station. The standalone archive includes the generated JavaScript and a local copy of Preact.
 
 ```sh
 python3 decklab-center.pyz --db center.sqlite3 serve

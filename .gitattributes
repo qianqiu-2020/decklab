@@ -5,7 +5,7 @@
 /packaging/device-agent.Dockerfile text eol=lf
 /tools/device_agent_worker.py text eol=lf
 /index.html text eol=lf
-/static/*.js text eol=lf
+/frontend/** text eol=lf
 /static/*.css text eol=lf
 /static/*.sh text eol=lf
 /static/*.svg text eol=lf
@@ -31,6 +31,7 @@ vendor/markdown-it/** -text -whitespace
 vendor/python/** -text
 # The prepared desktop SDK records these source bytes on both build hosts.
 native/freerdp/** text eol=lf
+native/visual-runner/** text eol=lf
 # Unified diff context includes the original Go indentation.
 native/terminal-worker/*.patch text eol=lf -whitespace
 

@@ -53,7 +53,6 @@ def development_handler(base, source, assets):
                 try:
                     client = (assets / 'reload-client.js').read_text(encoding='utf-8')
                 except FileNotFoundError:
-                    # The source page is still usable if the first edit cannot compile.
                     client = None
                 if client:
                     script = f'<script data-revision="{escape(revision(), quote=True)}">{client}</script>'
@@ -89,6 +88,10 @@ def main():
         parser.error('--native-gateway must be an executable file')
     if args.native_registry and gateway is None:
         parser.error('--native-registry requires --native-gateway')
+    if args.dev_assets is None and (source / 'frontend/build.mjs').is_file():
+        from tools.frontend_assets import prepare_frontend
+
+        prepare_frontend(source)
     # Set paths before importing modules whose constants read the environment.
     with tempfile.TemporaryDirectory(prefix='decklab-demo-') as temporary:
         os.environ['DECKLAB_BASE'] = temporary

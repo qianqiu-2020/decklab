@@ -9,7 +9,7 @@ import unittest
 
 from decklab_core import control_server, static_assets
 from decklab_core.httpd import BoundedThreadingTCPServer
-from tools.verify_release import FRONTEND_COMPONENT_FILES
+from tools.verify_release import frontend_component_files
 
 
 class StaticCompressionTests(unittest.TestCase):
@@ -148,6 +148,7 @@ class StaticCompressionTests(unittest.TestCase):
             self.assertIsNone(headers['Vary'])
 
     def test_frontend_component_scripts_are_served_from_the_workstation(self):
+        component_files = frontend_component_files()
         self.handler.static_root = Path(__file__).resolve().parents[1]
         status, _, page = self.read('/')
         self.assertEqual(status, 200)
@@ -156,7 +157,7 @@ class StaticCompressionTests(unittest.TestCase):
         lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')
         self.assertEqual(entry_status, 200)
-        for relative in FRONTEND_COMPONENT_FILES:
+        for relative in component_files:
             if not relative.endswith('.js'):
                 continue
             with self.subTest(relative=relative):

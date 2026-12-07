@@ -263,6 +263,10 @@ try {
     if ($ParamikoSource) { $noticeArguments += @('--paramiko-source', $ParamikoSource) }
     & $python @noticeArguments
     if ($LASTEXITCODE -ne 0) { throw 'Third-party notice collection failed; refusing to publish incomplete packages.' }
+    if (-not $CoreOnly) {
+        & $python tools/build_visual_runner.py --platform windows-amd64 --output $bundle
+        if ($LASTEXITCODE -ne 0) { throw 'PraisonAI graphical case runner build failed.' }
+    }
     $gateway = Join-Path $bundle 'decklab-mcp-gateway.exe'
     $gatewayNotices = Join-Path $bundle 'third-party\mcp-gateway'
     if ($NativeGateway) {
@@ -320,12 +324,12 @@ try {
             if (Test-Path -LiteralPath (Join-Path $bundle $name)) { throw 'Lightweight Windows bundle contains a TitanX runtime.' }
         }
         $installation.profile = 'station'
-        $installation | Add-Member -NotePropertyName process_model -NotePropertyValue 'split'
         if ($TitanXTools) { $installation | Add-Member -NotePropertyName titanx_component -NotePropertyValue $true }
     }
     $terminalEngine = if ($TerminalWorker) { 'go' } else { 'node' }
     $installation | Add-Member -NotePropertyName terminal_engine -NotePropertyValue $terminalEngine
     if ($installation.profile -in @('station', 'complete')) {
+        $installation | Add-Member -NotePropertyName process_model -NotePropertyValue 'split'
         $installation | Add-Member -NotePropertyName terminal_audit_default -NotePropertyValue 'per-board-fresh'
         $installation | Add-Member -NotePropertyName registry_owner_default -NotePropertyValue 'go'
         $installation | Add-Member -NotePropertyName web_runtime_mcp -NotePropertyValue $true

@@ -25,6 +25,8 @@ from tools.package_flash_loaders import publish as publish_flash_loaders
 from tools.build_linux_mcp import DESKTOP_RUNTIME, MACHINES, validate_runtime
 from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, REGISTRY_MODULE_FILES, build as build_gateway
 from tools.build_terminal_worker import stage_worker
+from tools import build_visual_runner
+from tools.frontend_assets import prepare_frontend
 from tools.stage_platform_tools import stage as stage_platform_tools
 
 
@@ -33,7 +35,7 @@ TITANX_UNITS = ('decklab-titanx.service', 'decklab-titanx-prepare.service',
                 'decklab-titanx-boards.path', 'decklab-titanx-boards.service')
 
 
-WEB_AGENT_MODULES = frozenset({'agent_tool_catalog.py', 'device_agent.py', 'device_agent_chats.py', 'visual_suites.py',
+WEB_AGENT_MODULES = frozenset({'agent_tool_catalog.py', 'agent_turn.py', 'device_agent.py', 'device_agent_chats.py', 'visual_suites.py', 'visual_runner.py',
                                'visual_login.py', 'visual_fixtures.py', 'visual_frames.py'})
 NODE_TERMINAL_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
 NATIVE_COLLECTOR_PACKAGES = (
@@ -42,15 +44,15 @@ NATIVE_COLLECTOR_PACKAGES = (
 )
 
 
-def agent_build_id(docker_group, root=ROOT):
-    modules = WEB_AGENT_MODULES | {'agent_grants.py', 'control_server.py', 'desktop_actions.py',
-                                  'httpd.py', 'hermes_component.py'}
+def agent_build_id(root=ROOT, *, visual_runner=None):
+    modules = WEB_AGENT_MODULES | {'agent_grants.py', 'control_server.py', 'desktop_actions.py', 'httpd.py'}
     sources = [root / 'decklab_core' / name for name in modules]
-    sources.extend(root / name for name in ('decklabctl.py', 'packaging/decklab-agent-runner.service',
-                                            'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py'))
-    digest = hashlib.sha256(bytes([bool(docker_group)]))
+    sources.extend(root / name for name in ('decklabctl.py', 'packaging/decklab-agent-runner.service'))
+    digest = hashlib.sha256()
     for path in sorted(sources):
         digest.update(path.relative_to(root).as_posix().encode('utf-8') + b'\0' + path.read_bytes() + b'\0')
+    if visual_runner:
+        digest.update(bytes.fromhex(visual_runner['sha256']))
     return digest.hexdigest()
 
 
@@ -222,9 +224,9 @@ def stage_desktop_runtime(source, destination, inventory):
 
 def build(output, version, runtime=None, flash_executor=None, flash_notices=None, flash_loaders=None,
           complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
-          visual_cases=None, visual_fixtures=None, device_agent_docker_group=False, nexus_update_base=None,
+          visual_cases=None, visual_fixtures=None, nexus_update_base=None,
           nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None, legacy_components=None,
-          terminal_worker=None, station_defaults=None):
+          terminal_worker=None, station_defaults=None, visual_runner=None, compile_visual_runner=False):
     if separate_desktop and not complete:
         raise ValueError('separate desktop installation requires the complete flashing inputs')
     if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None) and not nexus_update_base:
@@ -267,6 +269,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
     if flash_notices is not None and executor_metadata is None:
         raise ValueError('flash notices require an explicit flash executor')
     notices = flash_notice_files(flash_notices) if flash_notices is not None else None
+    prepare_frontend(ROOT)
     output.mkdir(parents=True, exist_ok=True)
     package_name = 'decklab-station' if separate_desktop else 'decklab'
     artifact = output.resolve() / ('%s_%s_%s.deb' % (package_name, version, architecture))
@@ -286,6 +289,11 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         edition = 'internal' if nexus_update_base else 'community'
         update_dir = stage / 'usr/lib/decklab'
         update_dir.mkdir(parents=True, exist_ok=True)
+        visual_runner_receipt = None
+        if visual_runner is not None:
+            visual_runner_receipt = build_visual_runner.stage(visual_runner, update_dir, 'linux-' + architecture)
+        elif compile_visual_runner:
+            visual_runner_receipt = build_visual_runner.build('linux-' + architecture, update_dir)
         worker_manifest = None
         if terminal_worker is not None:
             installed_worker = update_dir / 'terminal-worker'
@@ -331,10 +339,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                 put(lz4 / name, 'usr/share/doc/decklab/ramboot-lz4/' + name)
         build_id = collector_build_id(terminal_worker_manifest=worker_manifest, fresh_board_audit=complete,
                                       gateway_inventory=gateway_inventory)
-        runner_id = agent_build_id(device_agent_docker_group)
-        for name in ('decklab.py', 'decklab_demo.py', 'decklabctl.py', 'decklab_mcp.py',
-                     'index.html',
-                     'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py'):
+        runner_id = agent_build_id(visual_runner=visual_runner_receipt)
+        for name in ('decklab.py', 'decklab_demo.py', 'decklabctl.py', 'decklab_mcp.py', 'index.html'):
             put(name, 'usr/lib/decklab/' + name)
         write('usr/lib/decklab/.collector-build-id', build_id + '\n')
         write('usr/lib/decklab/.agent-build-id', runner_id + '\n')
@@ -375,8 +381,6 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
               0o755)
         put('packaging/decklab.service', 'lib/systemd/system/decklab.service')
         put('packaging/decklab-agent-runner.service', 'lib/systemd/system/decklab-agent-runner.service')
-        if device_agent_docker_group:
-            write('lib/systemd/system/decklab-agent-runner.service.d/60-docker.conf', '[Service]\nSupplementaryGroups=docker\n')
         put('packaging/decklab-collector.service', 'lib/systemd/system/decklab-collector.service')
         put('packaging/decklab-web.service', 'lib/systemd/system/decklab-web.service')
         put('packaging/decklab-backend.service', 'lib/systemd/system/decklab-backend.service')
@@ -441,17 +445,19 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         if embeds_titanx and not bundled_tools:
             flash_dependency += ', adb'
         desktop_dependency = ', libstdc++6, libgcc-s1' if desktop_runtime.is_dir() and not separate_desktop else ''
+        visual_dependency = ', libssl3 | libssl3t64' if visual_runner_receipt else ''
         recommends = '' if bundled_tools or embeds_titanx else 'Recommends: adb\n'
-        conflicts = 'seriald, decklab' if separate_desktop else 'seriald, decklab-station, decklab-desktop'
+        conflicts = 'seriald, decklab' if separate_desktop else 'seriald, decklab-station, decklab-desktop, decklab-titanx'
+        replaces = 'seriald' if separate_desktop else conflicts
         provides = 'Provides: decklab-station-%s (= %s)\n' % (edition, version) if separate_desktop else ''
         terminal_dependency = 'nodejs (>= 12), ' if worker_manifest is None else ''
         write('DEBIAN/control', (
             f'Package: {package_name}\nVersion: {version}\nSection: admin\nPriority: optional\n'
             f'Installed-Size: {installed_kib(stage)}\n'
             f'Architecture: {architecture}\nDeckLab-Edition: {edition}\n{provides}Conflicts: {conflicts}\n'
-            'Replaces: seriald\nMaintainer: DeckLab contributors <root@localhost>\n'
+            f'Replaces: {replaces}\nMaintainer: DeckLab contributors <root@localhost>\n'
             f'Depends: libc6 (>= 2.35), python3 (>= 3.10), python3-cryptography, {terminal_dependency}'
-            f'openssh-client, sshpass, sudo, adduser, init-system-helpers{flash_dependency}{desktop_dependency}\n'
+            f'openssh-client, sshpass, sudo, adduser, init-system-helpers{flash_dependency}{desktop_dependency}{visual_dependency}\n'
             f'{recommends}Description: Persistent serial board registry and shared agent console\n'
             ' Serial capture, web terminals, agent operation history and Streamable HTTP MCP.\n'
         ))
@@ -509,6 +515,7 @@ if __name__ == '__main__':
     parser.add_argument('--version', default=__version__)
     parser.add_argument('--runtime', type=Path, help='prepared architecture-specific desktop runtime')
     parser.add_argument('--terminal-worker', type=Path, help='verified native terminal worker bundle for this package')
+    parser.add_argument('--visual-runner', type=Path, help='reuse the compiled PraisonAI runner and notices for this platform')
     parser.add_argument('--components-manifest', type=Path, help='hash-pinned standalone installation input manifest')
     parser.add_argument('--core-only', action='store_true', help='explicit compatibility/CI build without integrated flashing; not a complete standalone installer')
     parser.add_argument('--separate-desktop', action='store_true',
@@ -526,8 +533,6 @@ if __name__ == '__main__':
     parser.add_argument('--fleet-center-url', help='default resource center origin for an internal station')
     parser.add_argument('--fleet-center-ca', type=Path, help='additional PEM CA for that HTTPS center only')
     parser.add_argument('--station-defaults', type=Path, help='organization model and image URLs for an internal release')
-    parser.add_argument('--device-agent-docker-group', action='store_true',
-                        help='grant the Agent runner access to an existing Docker group on a private station')
     args = parser.parse_args()
     if args.core_only and any((args.components_manifest, args.flash_executor, args.flash_notices, args.flash_loaders)):
         parser.error('--core-only cannot be combined with flashing components')
@@ -536,8 +541,8 @@ if __name__ == '__main__':
                 complete=not args.core_only, components_manifest=args.components_manifest, local_fast=args.local_fast,
                 titanx_tools=args.titanx_tools, bundle_platform_tools=not args.core_only,
                 visual_cases=args.visual_cases, visual_fixtures=args.visual_fixtures,
-                device_agent_docker_group=args.device_agent_docker_group,
                 nexus_update_base=args.nexus_update_base, nexus_update_ca=args.nexus_update_ca,
                 separate_desktop=args.separate_desktop, fleet_center_url=args.fleet_center_url,
                 fleet_center_ca=args.fleet_center_ca, legacy_components=args.legacy_components,
-                terminal_worker=args.terminal_worker, station_defaults=args.station_defaults))
+                terminal_worker=args.terminal_worker, station_defaults=args.station_defaults,
+                visual_runner=args.visual_runner, compile_visual_runner=not args.core_only))

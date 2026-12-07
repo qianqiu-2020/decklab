@@ -1,4 +1,4 @@
-"""Build the scoped MCP tool catalogue on the station for a Hermes turn."""
+"""Build the scoped MCP tool catalogue for a device or graphical turn."""
 from .desktop_actions import PUBLIC_INPUT_FIELDS
 
 

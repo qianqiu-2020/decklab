@@ -607,7 +607,22 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     const viewing = () => chatVisible() && id === active;
     const current = () => viewing() && epoch === chatEpoch;
     try {
-      const data = await api<{history_error?: string}>('/api/device-agent', payload);
+      type TurnProgress = {browser_step?: number; browser_method?: 'model' | 'tools/call';
+        browser_token?: string; history_error?: string};
+      async function advance(path: string, body: object) {
+        try {
+          return await api<TurnProgress>(path, body);
+        } catch (error) {
+          if (error instanceof AgentRequestError) throw error;
+          // The server returns the same receipt for a repeated step number.
+          return api<TurnProgress>(path, body);
+        }
+      }
+      let data = await advance('/api/device-agent', {...payload, browser_execution:true});
+      while (typeof data.browser_step === 'number' && data.browser_method && data.browser_token) {
+        data = await advance('/api/device-agent/step', {request_id:payload.request_id,
+          step:data.browser_step, method:data.browser_method, token:data.browser_token});
+      }
       pending.delete(id);
       if (viewing()) {
         await loadChat(id);

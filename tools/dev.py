@@ -71,8 +71,7 @@ def serve(node, port, scratch, native_gateway, *, native_registry=False):
     frontend = subprocess.Popen([node, str(ROOT / 'frontend' / 'dev.mjs'), str(scratch)], cwd=ROOT)
     backend = None
     try:
-        initial_build_deadline = time.monotonic() + 6
-        while not (scratch / 'revision.json').is_file() and time.monotonic() < initial_build_deadline:
+        while not (scratch / 'revision.json').is_file():
             if frontend.poll() is not None:
                 return frontend.returncode
             time.sleep(POLL_INTERVAL)

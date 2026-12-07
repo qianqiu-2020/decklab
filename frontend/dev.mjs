@@ -27,7 +27,7 @@ function replace(filename, contents) {
 }
 
 function publish() {
-  if (ready) replace(resolve(target, 'revision.json'), JSON.stringify(revision));
+  replace(resolve(target, 'revision.json'), JSON.stringify(revision));
 }
 
 function reportDiagnostic(diagnostic) {
@@ -78,14 +78,12 @@ function rebuild(builder) {
     compiledFiles = files;
     bundles = next;
     if (changed) revision.reload++;
+    if (changed || !ready) {
+      publish();
+      ready = true;
+    }
   } catch (error) {
     process.stderr.write(String(error) + '\n');
-  } finally {
-    // A development page can start with the checked-in JS while the first edit is invalid.
-    if (changed || !ready) {
-      ready = true;
-      publish();
-    }
   }
 }
 
@@ -108,7 +106,7 @@ function record(path) {
     for (const path of styles) revision.styles[path] = (revision.styles[path] || 0) + 1;
     styles.clear();
     refreshPage = false;
-    publish();
+    if (ready) publish();
   }, 45);
 }
 

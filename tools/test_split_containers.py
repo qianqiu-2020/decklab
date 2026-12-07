@@ -9,12 +9,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.frontend_assets import prepare_frontend
 
 
 def docker(*args):
@@ -22,6 +25,7 @@ def docker(*args):
 
 
 def main():
+    prepare_frontend()
     suffix = uuid.uuid4().hex[:10]
     network = 'decklab-split-' + suffix
     names = [network + '-' + role for role in ('backend', 'web', 'images')]

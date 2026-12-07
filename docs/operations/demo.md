@@ -9,14 +9,17 @@ npm --prefix frontend ci
 python3 tools/dev.py
 ```
 
-Open **http://127.0.0.1:8899/** or pass `--port` to run another local instance.
+Open **http://127.0.0.1:8899/** after the first successful build, or pass
+`--port` to run another local instance. If the initial sources contain a syntax
+error, the watcher reports it in the terminal and starts the demo after a valid save.
 Save TypeScript or HTML to refresh the browser. Saving a stylesheet
 updates it in the open page. The TypeScript compiler keeps its project state
 between edits, checks syntax and writes development assets to a temporary
 directory. The station's browser entries are bundled together in one pass and
 only changed files are written. The same watcher compiles the browser reload
-client for development. Run `npm --prefix frontend run build` to check types
-and update the generated files in `static/` before committing them.
+client for development. The test, demo and packaging commands build the
+browser scripts from the locked TypeScript sources. To build just the browser
+scripts, run `python3 tools/frontend_assets.py` from the checkout.
 
 Saving Python, including the MCP adapter and its station API client, restarts
 the simulated backend on the same address. The open page
@@ -44,10 +47,11 @@ From a checkout, run:
 python3 decklab_demo.py
 ```
 
-Open **http://127.0.0.1:8899/**. Linux needs Python 3.10+ only. Windows source
-runs also need the normal Windows Python dependencies; packaged Windows builds
-include them and can run `decklab.exe demo`. On Ubuntu packages, use
-`python3 /usr/lib/decklab/decklab_demo.py`.
+Open **http://127.0.0.1:8899/**. A source checkout needs Python 3.10+, Node.js,
+and npm to generate the browser assets. Windows source runs also need the normal
+Windows Python dependencies. An installed package includes the browser assets.
+Run `decklab.exe demo` on Windows or `python3 /usr/lib/decklab/decklab_demo.py`
+on Ubuntu.
 Use `--port 8900` to choose another port. Stop with Ctrl+C.
 
 The demo always binds loopback and creates a new temporary data directory.

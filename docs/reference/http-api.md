@@ -823,7 +823,7 @@ terminal line limit. Task-based clients handle this adaptation automatically.
 ## Browser device assistant
 
 `GET /api/device-agent` returns `available`, `configured`, `url`, and
-the Hermes container's `runtime` state. `POST /api/device-agent/config`
+the model readiness `runtime` state. `POST /api/device-agent/config`
 accepts a model service `url` and `key`. A blank `key` retains the credential
 only for the same HTTPS origin. Responses never include the API key.
 When status includes `model_url_guard=true`, clients can supply the last
@@ -836,12 +836,18 @@ HTTP 409. A successful save uses the request ID as the new `config_revision`.
 If the reply is lost, GET the current status and check that revision before
 submitting anything again. The revision contains no key material.
 These endpoints require the main Web credential, or loopback access on an
-instance that has no access credential set. DeckLab prepares the local Linux
-container after configuration.
+instance that has no access credential set.
 
-`POST /api/device-agent/runtime` retries Docker and packaged Hermes image preparation
-for the existing model configuration. It requires primary Web access and an empty
-JSON object (`{}`). It does not accept model credentials or an image path.
+`POST /api/device-agent/runtime` refreshes the saved model readiness status for
+older clients. It requires primary Web access and an empty JSON object.
+
+The browser can send `browser_execution: true` to `POST /api/device-agent` to
+begin a turn without calling the model. An accepted request returns
+`browser_step`, `browser_method`, and a transient `browser_token`. Use
+`POST /api/device-agent/step` with `request_id`, `step`, `method`, and `token`
+to perform the next step. Repeating the same
+step returns the original receipt without re-executing a tool. The final
+response contains the archived answer.
 `POST /api/device-agent/check` checks the configured model with a generated
 image and one expected tool call. The main Web credential may send an empty
 JSON object. A device grant supplies its `key` and current `connection_id`.
@@ -1387,3 +1393,12 @@ Managed external devices query the **original console**, not DeckLab, at `GET /a
 Go 工位可在同一路由管理自定义 Fastboot。`sequence-list` 读取工位命令库。`sequence-save` 接收 `name` 和 `script`，编辑时另传 `id` 和 `revision`。`sequence-delete` 接收 `id` 和 `revision`。执行器声明 `custom_fastboot_sequence` 时，主访问身份可用 `sequence-run` 提交 `id`、`revision`、`target_id`、`target_generation` 和唯一的 `request_id`。接口返回 202 和 `flash.operation=fastboot-sequence` 的任务记录。`GET /api/flash-events` 读取 `sequence-step` 记录。出现提交超时，应按原 `request_id` 和 USB 目标查询。命令格式见[自定义 Fastboot](../modules/flashing.md#自定义-fastboot)。
 
 Go 工位在刷机执行器声明板载身份能力时提供读取和修改。读取按物理 USB 口识别设备，支持空白或重复序列号。写入前会校验同一连接的读取回执并更新连接代号，执行器再核对读取摘要。相同的 `request_id` 和请求内容返回原任务。写入结果无法确认时，原任务保留端口占用，直到通过 `POST /api/flash-recovery` 确认恢复。
+
+### Board control plugins
+
+`GET /api/plugins/board-control` lists the optional board control plugins on the
+local workstation. `POST /api/plugins/board-control` accepts a catalogue `id` and
+queues installation of the matching archive from the installed channel and
+version. Poll the same GET endpoint for installation state and the installed
+manifest path. Both require the main Web credential. A split Web node reports
+availability on the local node only.

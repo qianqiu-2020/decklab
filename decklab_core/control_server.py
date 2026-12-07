@@ -50,6 +50,7 @@ VISUAL_CASE_ROUTES = VISUAL_CASE_ARCHIVE_READS | {'/api/visual-case-catalog'}
 VISUAL_CASE_DEFINITION = '/api/visual-case-definition'
 AGENT_GET_ROUTES = VISUAL_CASE_ROUTES | {'/api/device-agent', '/api/device-agent/chats', '/api/device-agent/frame'}
 AGENT_POST_ROUTES = frozenset(('/api/device-agent', '/api/device-agent/config', '/api/device-agent/runtime', '/api/device-agent/check',
+                              '/api/device-agent/step',
                               '/api/board-agent', '/api/board-visual-test', '/api/visual-case-run', VISUAL_CASE_DEFINITION))
 
 
@@ -813,6 +814,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._visual_case_runs(route, write=write)
         if route == '/api/device-agent/check':
             return self._device_agent_check()
+        if route == '/api/device-agent/step':
+            return self._device_agent_step()
         scope = {'/api/board-agent': 'diagnostics', '/api/board-visual-test': 'visual'}.get(route, 'owner')
         return self._device_agent_request(write=write, scope=scope, configure=route == '/api/device-agent/config',
                                           retry=route == '/api/device-agent/runtime')
@@ -1159,7 +1162,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             runtime = runtime_state(config, wait=5) if config or model_settings()[1] else 'unconfigured'
             if runtime != 'ready':
                 return self._json(200, {'ready': False, 'runtime': runtime,
-                                        'answer': '设备助手运行环境未就绪，请核对模型设置和 Docker 状态'})
+                                        'answer': '设备助手的模型未配置，请核对模型设置'})
             check_visual_model(config)
         except ModelServiceError as error:
             return self._json(200, {'ready': False, 'runtime': 'ready', 'model_error': error.details,
@@ -1167,6 +1170,41 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         except AgentError as error:
             return self._json(error.status, {'error': str(error)})
         return self._json(200, {'ready': True, 'runtime': 'ready', 'answer': '已验证图片读取和工具调用'})
+
+    def _device_agent_step(self):
+        from .device_agent import AgentError
+        from .device_agent_chats import ChatError, checked_id
+
+        if not self._private_web_authorized():
+            return self._json(403, {'error': '只有主访问凭证可以使用设备助手'})
+        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self._json(400, {'error': '需要 application/json 请求'})
+        try:
+            payload = self._small_json_body(512)
+            turn_id = checked_id(payload.get('request_id'))
+            step, method = payload.get('step'), payload.get('method')
+            token = checked_id(payload.get('token'))
+            if type(step) is not int or step < 0 or method not in ('model', 'tools/call'):
+                raise ValueError
+        except (ChatError, ValueError, UnicodeDecodeError):
+            return self._json(400, {'error': '设备助手步骤无效'})
+        # A Web component can be activated over an older station's Agent.
+        try:
+            from .agent_turn import browser_turn
+        except ModuleNotFoundError as error:
+            if error.name != 'decklab_core.agent_turn':
+                raise
+            return self._json(404, {'error': '当前工位的设备助手尚未提供分步执行'})
+        entry = browser_turn(turn_id)
+        if entry is None:
+            return self._json(404, {'error': '本轮已结束，请查看原会话'})
+        if not hmac.compare_digest(token, entry.token):
+            return self._json(403, {'error': '此浏览器未启动该设备助手会话'})
+        try:
+            status, result = entry.advance(step, method)
+        except AgentError as error:
+            return self._json(error.status, {'error': str(error)})
+        return self._json(status, result)
 
     def _device_agent_request(self, write=False, *, scope='owner', configure=False, retry=False):
         from .device_agent import (AgentError, BoardTools, DESKTOP_MODES, DesktopTurn, ModelEndpointChanged, ModelServiceError,
@@ -1209,8 +1247,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         runtime = runtime_state(config, wait=5 if reserved else 0) if config else 'unavailable'
         runtime_result = None
         if runtime != 'ready':
-            message = ('Hermes 容器尚未就绪，请在设备助手的模型设置中查看状态' if config else
-                       '控制机尚未配置设备助手，或未安装 Docker')
+            message = '控制机尚未配置设备助手模型'
             if not reserved:
                 return self._json(503, {'error': message})
             runtime_result = {'verdict': 'INCONCLUSIVE', 'answer': message, 'tools': [],
@@ -1234,6 +1271,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             include_screenshot = payload.get('include_screenshot', False)
             initial_setup = payload.get('initial_setup', False)
             stream_answer = payload.get('stream_answer', False)
+            browser_execution = payload.get('browser_execution', False)
             proof = payload.get('execution_lease') if reserved else None
             if (not isinstance(message, str) or not 1 <= len(message.strip()) <= 2000
                     or not isinstance(key, str) or len(key) > 256
@@ -1253,6 +1291,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     or type(include_screenshot) is not bool or include_screenshot and not reserved
                     or type(initial_setup) is not bool or initial_setup and not reserved
                     or type(stream_answer) is not bool or stream_answer and (delegated or assertion)
+                    or type(browser_execution) is not bool or browser_execution and (delegated or assertion)
                     or run_title is not None and (not reserved or chat_id is None or not isinstance(run_title, str)
                                                   or not 1 <= len(run_title.strip()) <= 80)
                     or delegated and not reserved and (turn_id is not None or chat_id is not None)
@@ -1295,12 +1334,21 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if source == 'web':
                 arguments = (key, generation, share, desktop_mode, allow_visual_cases, allow_board_commands,
                              share_terminal, stream_answer)
+                if browser_execution:
+                    arguments += (browser_execution,)
                 fingerprint = hashlib.sha256(json.dumps(arguments).encode()).hexdigest()
             existing, history = chats.begin(chat_id, turn_id, source, target, binding, message.strip(),
                                             title=run_title, request_fingerprint=fingerprint)
             if existing is not None:
                 if reserved:
                     raise ChatError('图形测试已登记，请使用原会话和消息编号查看结果')
+                if browser_execution and config[0] == 'builtin':
+                    from .agent_turn import browser_turn
+
+                    entry = browser_turn(turn_id)
+                    if entry is not None:
+                        return self._json(202, {'chat_id': chat_id, 'turn_id': turn_id,
+                                                **entry.resume()})
                 return self._json(202 if existing['state'] == 'running' else 200,
                                   {'chat_id': chat_id, 'turn_id': turn_id, 'turn': existing})
             if allow_board_commands:
@@ -1330,6 +1378,33 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if now - last_preview >= .18:
                 last_preview = now
                 chats.partial_answer(turn_id, text.replace(config[4], '…') if config[4] else text)
+
+        def finish(result, status):
+            try:
+                chats.finish(turn_id, result, status)
+            except (OSError, sqlite3.Error):
+                result['history_error'] = '远程操作已结束，会话记录写入失败'
+            result.update(chat_id=chat_id, turn_id=turn_id)
+            return status, result
+
+        if browser_execution and config[0] == 'builtin':
+            from .agent_turn import AgentTurn, start_browser_turn
+
+            def finish_browser(result, status):
+                if tools.desktop:
+                    result['desktop_cleanup_confirmed'] = tools.desktop.close()
+                return finish(result, status)
+
+            try:
+                turn = AgentTurn(config, message.strip(), tools, history=history,
+                                 on_event=lambda event: chats.event(turn_id, event),
+                                 on_frame=lambda frame, image: chats.save_frame(turn_id, frame, image),
+                                 on_output=save_partial if stream_answer else None)
+            except AgentError as error:
+                status, result = finish_browser({'error': str(error)}, error.status)
+                return self._json(status, result)
+            state = start_browser_turn(turn_id, turn, finish_browser)
+            return self._json(202, {'chat_id': chat_id, 'turn_id': turn_id, **state})
 
         try:
             if runtime_result:
@@ -1363,7 +1438,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if not cleanup and 'verdict' in result:
                 result['verdict'] = 'INCONCLUSIVE'
         if reserved and config:
-            result['agent_runtime'] = {'model': config[2], 'image': config[1]}
+            if config[0] == 'builtin':
+                from .visual_runner import ENGINE
+
+                result['agent_runtime'] = {'model': config[2], 'engine': ENGINE}
+            else:
+                result['agent_runtime'] = {'model': config[2], 'image': config[1]}
         if input_limits is not None:
             result['input_limits'] = input_limits
         if reserved and tools.desktop and tools.desktop.include_screenshot:
@@ -1371,11 +1451,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 result['screenshot'] = tools.desktop.screenshot
             if tools.desktop.intermediate_screenshots:
                 result['screenshots_before_input'] = tools.desktop.intermediate_screenshots
-        try:
-            chats.finish(turn_id, result, status)
-        except (OSError, sqlite3.Error):
-            result['history_error'] = '远程操作已结束，会话记录写入失败'
-        result.update(chat_id=chat_id, turn_id=turn_id)
+        status, result = finish(result, status)
         return self._json(status, result)
 
     def _settings_request(self, write=False):
@@ -1389,6 +1465,37 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._json(503, {'error': '当前运行方式未启用系统配置'})
         with self.settings.guard:
             return self._settings_request_locked(write)
+
+    def _board_driver_components(self, write=False):
+        from .updates import platform_name
+
+        if not self._private_web_authorized():
+            return self._json(403, {'error': '需要主访问凭证才能管理板控插件'})
+        try:
+            from .driver_components import install, status
+        except ModuleNotFoundError as error:
+            if error.name != 'decklab_core.driver_components':
+                raise
+            reason = '当前工位版本尚未提供板控插件在线安装，请升级工位安装包。'
+            if write:
+                return self._json(409, {'error': reason})
+            return self._json(200, {'available': False, 'plugins': [], 'unavailable_reason': reason})
+        target = platform_name()
+        available = not self.collector_link and target in ('linux', 'windows')
+        if not write:
+            return self._json(200, {'available': available, 'plugins': status(BASE) if available else []})
+        if not available:
+            return self._json(409, {'error': '请在连接控制器的板卡后端安装插件'})
+        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self._json(400, {'error': '需要 application/json 请求'})
+        try:
+            payload = self._small_json_body(512)
+            if payload.keys() != {'id'}:
+                raise ValueError
+            result = install(BASE, payload['id'], target)
+        except (ValueError, UnicodeDecodeError):
+            return self._json(400, {'error': '请选择工位支持的板控插件'})
+        return self._json(202, result)
 
     def _settings_request_locked(self, write=False):
         try:
@@ -1931,6 +2038,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return proxy(self)
         if route == '/api/settings':
             return self._settings_request()
+        if route == '/api/plugins/board-control':
+            return self._board_driver_components()
         if route == '/api/fleet-node':
             return fleet_settings(self)
         if route == '/api/board-visual-test':
@@ -2088,6 +2197,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._web_rollback(write=True)
         if route == '/api/settings':
             return self._settings_request(write=True)
+        if route == '/api/plugins/board-control':
+            return self._board_driver_components(write=True)
         if route == '/api/fleet-node':
             return fleet_settings(self, write=True)
         if route in AGENT_POST_ROUTES:

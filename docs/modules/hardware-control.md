@@ -71,7 +71,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 板卡同时保存了 USB 串口接线和 Home Assistant 网络接线时，DeckLab 优先用串口。串口动作尚未发送且控制器不可用时，DeckLab 使用同一板卡在 Home Assistant 上已绑定的槽位，沿用该接线的权限。「电源与启动」的按钮下方显示该动作配置的通路。执行回执确认所用通路后，弹窗状态和任务详情会显示它。动作结果未知时，弹窗保留已记录的通路和原任务入口。DeckLab 识别 `board_N_reset`、`board_N_fastboot_mode`，以及槽位 0 的 `board_0_power_on` 和 `board_0_power_off`。槽位 0 也支持同一控制器下成对注册的 `board_0_power_key` 按钮和 `board_0_power_key_duration` 时长设置。DeckLab 按请求设定并读回 1、3 或 8 秒，再按一次电源键。已开始写串口或结果未知时，先查看原任务和板卡状态再决定是否重试。
 
-需要独立部署时，也可安装同版 ESPHome 板控驱动。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由外置驱动独占，板卡自己的日志串口继续由采集器读取。
+需要独立部署时，在本机「系统配置 → 插件市场」安装同版 ESPHome 板控或 Modbus 驱动。安装完成后，把页面显示的清单路径填到外置板控配置的 `manifest` 字段，再配置实际槽位和控制串口。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由外置驱动独占，板卡自己的日志串口继续由采集器读取。
 
 ```json
 {

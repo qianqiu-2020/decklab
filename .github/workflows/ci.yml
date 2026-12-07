@@ -69,6 +69,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/setup-go@v5
         with:
           go-version-file: native/mcp-gateway/go.mod
@@ -100,6 +103,10 @@ jobs:
         run: python tools/ci_ubuntu_network.py --repair --hosts ${{ matrix.archive_hosts }}
       - name: Install static PNG build dependencies
         run: sudo apt-get install -y gcc-11 musl-tools libdeflate-dev
+      - name: Prepare the graphical case runner toolchain
+        run: |
+          rustup toolchain install 1.94.1 --profile minimal
+          sudo apt-get install -y libssl-dev
       - name: Prepare reviewed complete-install inputs
         env:
           DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_LINUX_AMD64_URL || secrets.COMPONENTS_LINUX_AMD64_URL || 'https://github.com/qianqiu-2020/decklab/releases/download/components-1.14.0/decklab-components-1.14.0-linux-amd64.zip' }}
@@ -110,7 +117,7 @@ jobs:
       - name: Build the matching Debian architecture package
         run: |
           python tools/build_deb.py --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --terminal-worker build/terminal-worker-linux --output dist
-          python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --require-go-terminal
+          python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --require-go-terminal --require-visual-runner
       - name: Verify native archive search, registry, flash calibration and MCP replay from the package
         run: |
           # The registry tests also exercise the Windows serial scan.
@@ -121,10 +128,13 @@ jobs:
           DECKLAB_TEST_NATIVE_GATEWAY="$package_root/usr/lib/decklab/decklab-mcp-gateway" PYTHONPATH=tests \
             python -m unittest test_native_archive_search test_native_registry_owner test_native_flash_calibration \
             test_native_mcp.InstalledGatewayTests.test_replay_image_preserves_mime_type_through_go_transport
+          DECKLAB_TEST_VISUAL_RUNNER="$package_root/usr/lib/decklab/decklab-visual-runner" PYTHONPATH=tests \
+            python -m unittest test_device_agent.LightweightAgentTests \
+            test_visual_suites.VisualSuiteTests.test_background_case_uses_praison_and_persists_original_screenshot
       - name: Build and verify a separate desktop component
         run: |
           python tools/build_deb.py --separate-desktop --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --terminal-worker build/terminal-worker-linux --output dist
-          python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb --require-go-terminal
+          python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb --require-go-terminal --require-visual-runner
           python tools/test_deb_container.py --image ubuntu:22.04 --package dist/decklab-station_*_amd64.deb --desktop-component dist/decklab-desktop_*_amd64.deb --expect-registry-owner go
       - name: Check fresh installs on Ubuntu 22.04 and 24.04 in parallel
         run: |
@@ -293,10 +303,8 @@ jobs:
       - run: python -m pip install 'pyserial>=3.5,<4' 'paramiko>=3.4,<5'
       - run: python -m pip install -r requirements-mcp.txt
       - run: python tools/check_public_docs.py
-      - name: Check generated TypeScript browser assets
-        run: |
-          npm --prefix frontend ci --ignore-scripts
-          npm --prefix frontend run check
+      - name: Build TypeScript browser assets
+        run: python tools/frontend_assets.py
       - run: node tests/frontend.test.js && node tests/image-store.test.js
       - run: node tests/share.test.js && node tests/flashing.test.js && node tests/desktop.test.js
       - run: node tests/browser-process.test.js

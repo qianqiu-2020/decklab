@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | 板卡管理和故障排查 | 开发者打开 DeckLab 对应设备页 | DeckLab 上位机采集日志并执行获授权的设备操作 | DeckLab 设备页看现场、日志和操作回执，原 TitanX 测试记录可附设备链接和排查证据 |
 | 现有 TitanX 团队用例 | DeckLab 操作者在设备页选板、选用例和轮数 | TitanX 在指定 edge 工位运行现有用例 | DeckLab 任务显示 TitanX 计划和逐轮结果，原执行记录在 TitanX |
-| 图形用例 | TitanX 派发已有类型的 PC Shell 用例 | Edge 在原板卡占用内提交 DeckLab 注册用例，DeckLab 运行 Hermes 和桌面工具 | TitanX 保留状态、退出码和 DeckLab 运行编号，DeckLab 用例库保留完整回放 |
+| 图形用例 | TitanX 派发已有类型的 PC Shell 用例 | Edge 在原板卡占用内提交 DeckLab 注册用例，DeckLab 后台运行图形用例与桌面工具 | TitanX 保留状态、退出码和 DeckLab 运行编号，DeckLab 用例库保留完整回放 |
 
 DeckLab 网页和现有团队用例接口可用于工位联调。板卡管理组件按工位交接。图形用例接入使用现有的 PC Shell 派发和 Edge 的受管本地接口。
 
@@ -148,7 +148,7 @@ Go 工位会在向 TitanX 创建计划及请求启动前保存原任务。提交
 
 为板卡保存桌面入口和所需的设备授权，在 DeckLab「用例库 → 图形用例」确定用例 ID。TitanX 创建 PC Shell 用例并选 ADB 通道，以便使用 Edge 已有的受管主机用例派发。通过 `CASE_CLI_VISUAL_ENDPOINT` 提交用例 ID，由 DeckLab 按板卡的实际配置选择 VNC 或 RDP。Edge 用原作业的板卡授权和占用调用图形用例接口，把运行编号、判定和退出码写回 TitanX。开发者在 DeckLab 用例库查看同一编号的执行记录和回放。
 
-执行器继续使用 DeckLab 配好的 Hermes 镜像和模型。原编号用于回查传输失败，桌面清理未确认时保留原占用。首个接入范围是单项已登录桌面用例。[执行接口](../reference/http-api.md#registered-graphical-cases)
+执行器使用 DeckLab 配置的模型和本轮授权的桌面工具。原编号用于回查传输失败，桌面清理未确认时保留原占用。首个接入范围是单项已登录桌面用例。[执行接口](../reference/http-api.md#registered-graphical-cases)
 
 ### 准备上位机和目标桌面
 

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,13 +18,13 @@ from tools.collect_windows_notices import verify as verify_notices
 from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition, verify_frontend_components
 from tools.verify_release import browser_source_files, source_digest
 from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, verify_gateway
+from tools.build_visual_runner import binary_name as visual_runner_binary, verify as verify_visual_runner
 from tools.installed_desktop_check import check_pixel_executable
 from tools.install_components import verify_internal_flash_executor
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST
 from tools.windows_desktop_component import verify as verify_desktop_component
 from decklab_core.titanx_component import DIRECTORY as TITANX_ADDON, installed as installed_titanx
 from decklab_core.version import __version__
-from decklab_core.hermes_component import image_inputs
 
 
 def inspect(installation, installer, staging, station_desktop=None, station_titanx=None):
@@ -44,6 +45,8 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
         if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
             raise ValueError('Installed source differs from release checkout: ' + relative)
     layout = inspect_complete_install(installation, 'windows-amd64', profile)
+    if layout.get('process_model') != 'split':
+        raise ValueError('Fresh Windows installations must start the split station by default')
     flash_executor = None
     if edition == 'internal':
         flash_executor = verify_internal_flash_executor(
@@ -76,18 +79,13 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
         raise ValueError('Windows third-party source and notice inventory is incomplete')
     browser = browser_source_files({path.removeprefix('_internal/'): item['sha256']
                                     for path, item in manifest['files'].items() if path.startswith('_internal/')})
-    _, hermes_inputs = image_inputs()
-    _, installed_hermes_inputs = image_inputs(installation / '_internal')
-    if installed_hermes_inputs != hermes_inputs:
-        raise ValueError('Installed Hermes worker files differ from the source matching the offline image')
-    hermes_workers = {name: hashlib.sha256(content).hexdigest() for name, content in installed_hermes_inputs.items()}
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
               'installed_source_rows_schema': INSTALLED_SOURCE_ROWS_SCHEMA,
               'native_gateway_sources_sha256': gateway['source']['sha256'],
               'native_gateway_station_registry': gateway.get('station_registry', False),
               'browser_sources_sha256': source_digest(browser), 'browser_source_files': browser,
               **markdown, **frozen, 'native_source_archive': notices['native_source_archive'],
-              'hermes_worker_files': hermes_workers,
+              'process_model': layout['process_model'],
               'version': __version__, 'edition': edition,
               'titanx_worker': bundled_titanx, 'titanx_component': separate_titanx,
               'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
@@ -96,6 +94,12 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
               'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
     report['terminal_engine'] = terminal_engine
+    runner = verify_visual_runner(installation, 'windows-amd64')
+    visual_tests = dict(os.environ, PYTHONPATH=str(source_root / 'tests'),
+                        DECKLAB_TEST_VISUAL_RUNNER=str(installation.resolve() / visual_runner_binary('windows-amd64')))
+    subprocess.run([sys.executable, '-B', '-m', 'unittest', 'test_device_agent.LightweightAgentTests'],
+                   cwd=source_root, env=visual_tests, check=True, timeout=120)
+    report['visual_runner'] = {**runner, 'simulated_case_passed': True}
     if flash_executor is not None:
         report['flash_executor'] = flash_executor
     if terminal_worker is not None:

@@ -3,6 +3,7 @@ import {configuration, documentChanges, documentText, fieldChanges, fill, groupP
   maskedValue, relation, type DraftState} from './draft';
 import {FleetSharing} from './fleet-sharing';
 import {HostPage} from './host-form';
+import {DriverPlugins} from './driver-plugins';
 import {createSettingsClient, type Field, type NodeTarget, type PreferencesSnapshot, type SettingsSnapshot} from './client';
 import * as packFiles from './transfer';
 import type {BrowserPreferences, JSONObject, SettingsPack} from './transfer';
@@ -302,7 +303,8 @@ function SettingsLayout({view}: {view: View}) {
           setIncludePreferences:value => { view.includePreferences = value; draw(view); },
           importPack:file => whileReady(view, () => importFile(view, file)),
           exportPack:includeSecrets => whileReady(view, () => download(view, includeSecrets)),
-        }) : view.fleetVisited && h(FleetSharing, {ref:view.fleet, active:view.page === 'fleet'});
+        }) : id === 'plugins' ? view.page === id && h(DriverPlugins, {api:view.api}) :
+          view.fleetVisited && h(FleetSharing, {ref:view.fleet, active:view.page === 'fleet'});
       return h('section', {key:id, className:'settings-pane', id:'settings-panel-' + id, role:'tabpanel',
         'aria-labelledby':'settings-tab-' + id, hidden:view.page !== id}, content);
     })));
@@ -313,7 +315,7 @@ function SettingsFooter({view}: {view: View}) {
   const dirty = !!hostDraft(view), pending = snapshot.active_revision !== snapshot.revision;
   const saved = dirty ? '有未保存的配置' : pending
     ? snapshot.restart_available ? '已保存，待重启' : '已保存，请手动重启服务' : '配置已生效';
-  return h('footer', {className:'settings-footer', hidden:view.page === 'fleet'},
+  return h('footer', {className:'settings-footer', hidden:view.page === 'fleet' || view.page === 'plugins'},
     h('strong', {className:'settings-save-state', role:'status'}, saved),
     h('p', {className:'settings-status', role:'status', 'data-error':String(view.error)}, view.status),
     h('div', {className:'settings-actions'},
@@ -358,7 +360,7 @@ function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnap
       titles.push([id, title]);
     }
   }
-  if (target === 'web') titles.push(['fleet','资源共享']);
+  if (target === 'web') titles.push(['fleet','资源共享'], ['plugins','插件市场']);
   titles.push(['transfer','导入与导出']);
   const error = ['failed', 'unknown', 'interrupted'].includes(snapshot.activation?.state || '');
   const view: View = {dialog, target, actions, api, snapshot, fields:available, nextLoginId:0, titles,

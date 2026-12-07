@@ -6,13 +6,15 @@ permissions:
   contents: read
 jobs:
   publish:
-    # Resolve the offline package closure with the same APT version as the kit.
     runs-on: ubuntu-22.04
     permissions:
       actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/setup-go@v5
         with:
           go-version-file: native/mcp-gateway/go.mod
@@ -35,29 +37,7 @@ jobs:
             test -n "$run_id" || { echo "No accepted $workflow run for $GITHUB_SHA"; exit 1; }
             gh run download "$run_id" --name "$artifact" --dir packages
           done
-      - name: Stage an explicitly selected Ubuntu offline kit
-        if: vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          OFFLINE_RUN_ID: ${{ vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID }}
-        run: |
-          set -euo pipefail
-          [[ "$OFFLINE_RUN_ID" =~ ^[0-9]+$ ]]
-          workflow_id=$(gh api "repos/$GH_REPO/actions/workflows/ubuntu-offline-kit.yml" --jq .id)
-          gh api "repos/$GH_REPO/actions/runs/$OFFLINE_RUN_ID" \
-              | jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" \
-                '.workflow_id == $workflow and .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success"' > /dev/null
-          version=${GITHUB_REF_NAME#v}
-          prefix="decklab-$version-ubuntu-jammy-amd64"
-          staging=$(mktemp -d)
-          trap 'rm -rf -- "$staging"' EXIT
-          gh run download "$OFFLINE_RUN_ID" --name decklab-ubuntu-offline-jammy-amd64 --dir "$staging"
-          for file in "$prefix-offline.json" "$prefix-install.sh" "$prefix-apt.tar.gz" "decklab-$version-hermes-linux-amd64.tar.gz"; do
-            test -f "$staging/$file" && test ! -L "$staging/$file" && test ! -e "packages/$file"
-            mv "$staging/$file" "packages/$file"
-          done
-      - name: Stage explicitly selected earlier-station Web pairs
+      - name: Stage approved Web updates for the current published installers
         if: vars.DECKLAB_UBUNTU_WEB_RUN_ID != '' || vars.DECKLAB_WINDOWS_WEB_RUN_ID != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -66,6 +46,10 @@ jobs:
           WINDOWS_WEB_RUN_ID: ${{ vars.DECKLAB_WINDOWS_WEB_RUN_ID }}
         run: |
           set -euo pipefail
+          if [[ ! "$LINUX_WEB_RUN_ID" =~ ^[0-9]+$ || ! "$WINDOWS_WEB_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "Select verified Web update runs for both Ubuntu and Windows."
+            exit 1
+          fi
           version=${GITHUB_REF_NAME#v}
           staging=$(mktemp -d)
           trap 'rm -rf -- "$staging"' EXIT
@@ -82,20 +66,18 @@ jobs:
               artifact=decklab-windows-web-earlier-station
               stem="decklab-${version}-web-windows-amd64"
             fi
-            [[ -n "$run_id" ]] || continue
-            [[ "$run_id" =~ ^[0-9]+$ ]]
             workflow_id=$(gh api "repos/$GH_REPO/actions/workflows/$workflow" --jq .id)
             gh api "repos/$GH_REPO/actions/runs/$run_id" \
               | jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" \
                 '.workflow_id == $workflow and .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success"' > /dev/null
-            directory="$staging/$platform"
-            gh run download "$run_id" --name "$artifact" --dir "$directory"
+            input="$staging/$platform"
+            gh run download "$run_id" --name "$artifact" --dir "$input"
             for file in "$stem.zip" "$stem.json" predecessor-release.json; do
-              test -f "$directory/$file" && test ! -L "$directory/$file"
+              test -f "$input/$file" && test ! -L "$input/$file"
             done
-            jq -e --arg platform "$platform" '.platform == $platform' "$directory/predecessor-release.json" > /dev/null
-            mv -- "$directory/$stem.zip" "$directory/$stem.json" packages/
-            mv -- "$directory/predecessor-release.json" "packages/.web-predecessors/$platform.json"
+            jq -e --arg platform "$platform" '.platform == $platform' "$input/predecessor-release.json" > /dev/null
+            mv -- "$input/$stem.zip" "$input/$stem.json" packages/
+            mv -- "$input/predecessor-release.json" "packages/.web-predecessors/$platform.json"
           done
       - name: Extract checked-out release notes
         run: python3 tools/release_notes.py release-notes.md
@@ -110,47 +92,41 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          cd packages
           version=${GITHUB_REF_NAME#v}
           linux=decklab_${version}_amd64.deb
           windows=decklab-${version}-windows-x64-setup.exe
-          linux_station=decklab-station_${version}_amd64.deb
-          windows_station=decklab-${version}-station-windows-x64-setup.exe
-          cp "$linux" decklab_latest_amd64.deb
-          cp "$windows" decklab-windows-x64-setup.exe
-          cp "$linux_station" decklab-station_latest_amd64.deb
-          cp "$windows_station" decklab-station-windows-x64-setup.exe
-          assets=("$linux" "$windows" decklab_latest_amd64.deb decklab-windows-x64-setup.exe windows-install-verification.json
-                  "$linux_station" decklab-station_latest_amd64.deb "decklab-desktop_${version}_amd64.deb"
-                  "$windows_station" decklab-station-windows-x64-setup.exe "decklab-${version}-desktop-windows-amd64.zip"
-                  windows-station-install-verification.json "decklab-center-${version}.pyz"
+          mkdir publish
+          assets=("$linux" "$windows" windows-install-verification.json "decklab-center-${version}.pyz"
                   "decklab-modbus-driver-${version}-linux-amd64.tar.gz" "decklab-modbus-driver-${version}-windows-amd64.zip"
                   "decklab-esphome-board-driver-${version}-linux-amd64.tar.gz" "decklab-esphome-board-driver-${version}-windows-amd64.zip")
-          assets+=("decklab-web-assets_${version}_amd64.zip" "decklab-web-assets_${version}_amd64.json"
-                   "decklab-${version}-web-windows-amd64.zip" "decklab-${version}-web-windows-amd64.json")
-          # Optional attachments prepared from the accepted Linux packages.
-          offline="decklab-${version}-ubuntu-jammy-amd64"
-          if [[ -e "$offline-offline.json" || -e "$offline-install.sh" || -e "$offline-apt.tar.gz" ]]; then
-            hermes="decklab-${version}-hermes-linux-amd64.tar.gz"
-            for file in "$offline-offline.json" "$offline-install.sh" "$offline-apt.tar.gz" "$hermes"; do
-              test -f "$file" || { echo "Incomplete Ubuntu offline staging, missing $file"; exit 1; }
-              assets+=("$file")
-            done
+          web_args=()
+          predecessor_args=()
+          if [[ -d packages/.web-predecessors ]]; then
+            assets+=("decklab-web-assets_${version}_amd64.zip" "decklab-web-assets_${version}_amd64.json"
+                     "decklab-${version}-web-windows-amd64.zip" "decklab-${version}-web-windows-amd64.json")
+            predecessor_args=(--public-source-commit "$GITHUB_SHA"
+                              --web-predecessor ../packages/.web-predecessors/linux.json
+                              --web-predecessor ../packages/.web-predecessors/windows.json)
+            web_args=(--require-web-components "${predecessor_args[@]}")
           fi
+          for asset in "${assets[@]}" "$windows.sha256"; do
+            cp "packages/$asset" publish/
+          done
+          cd publish
+          cp "$linux" decklab_latest_amd64.deb
+          cp "$windows" decklab-windows-x64-setup.exe
+          assets+=(decklab_latest_amd64.deb decklab-windows-x64-setup.exe)
           sha256sum "$linux" > linux-SHA256SUMS.txt
           sha256sum "${assets[@]}" > SHA256SUMS.txt
-          web_args=()
-          for receipt in .web-predecessors/*.json; do
-            if [[ -f "$receipt" ]]; then
-              web_args+=(--web-predecessor "$receipt")
-            fi
-          done
+          python3 ../tools/verify_release.py . --version "$version" --require-center \
+            --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner "${web_args[@]}"
           if (( ${#web_args[@]} )); then
-            web_args+=(--public-source-commit "$GITHUB_SHA")
+            python3 ../tools/check_web_predecessors.py --version "$version" "${predecessor_args[@]}"
           fi
-          python3 ../tools/verify_release.py . --version "$version" --require-components --require-center \
-            --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-web-components "${web_args[@]}"
-          if (( ${#web_args[@]} )); then
-            python3 ../tools/check_web_predecessors.py --version "$version" "${web_args[@]}"
-          fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file ../release-notes.md --title "DeckLab $GITHUB_REF_NAME" "${assets[@]}" "$windows.sha256" SHA256SUMS.txt linux-SHA256SUMS.txt
+          downloads="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"
+          {
+            printf '## Install DeckLab\n\n[Windows x64](%s/%s) · [Ubuntu amd64](%s/%s)\n\n' \
+              "$downloads" "$windows" "$downloads" "$linux"
+            cat ../release-notes.md
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file notes.md --title "DeckLab $GITHUB_REF_NAME" "${assets[@]}" "$windows.sha256" SHA256SUMS.txt linux-SHA256SUMS.txt

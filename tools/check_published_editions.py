@@ -354,14 +354,14 @@ def read_candidate(path, version):
     commit = report.get('public_commit')
     if not isinstance(commit, str) or not GIT_OBJECT_ID.fullmatch(commit):
         raise ValueError('Candidate report needs the full reviewed public commit')
-    required = {'linux', 'windows', 'center', *COMPONENTS}
+    complete = {'linux', 'windows', 'center'}
     for edition in ('community', 'internal'):
         names = set(report['assets'][edition])
         names.difference_update(OPTIONAL_COMPONENTS)
         names.difference_update(OFFLINE_ASSETS.values())
         if edition == 'internal':
             names.difference_update(PRIVATE_COMPONENTS)
-        if names != required:
+        if names not in (complete, complete.union(COMPONENTS)):
             raise ValueError('Candidate report must contain both complete distributions')
     if shared_modbus_differences(report['assets']):
         raise ValueError('Candidate report must contain the same two Modbus archives in both editions')
@@ -379,7 +379,7 @@ def main():
                         help='internal installation resources containing the packaged update channel and CA')
     parser.add_argument('--candidates', type=Path, help='JSON output from check_release_editions.py')
     parser.add_argument('--verify-downloads', action='store_true',
-                        help='verify the downloaded attachments and the public SHA256SUMS.txt')
+                        help='read back GitHub release attachments and verify SHA256SUMS.txt')
     args = parser.parse_args()
     try:
         updates.version_key(args.version)
@@ -398,8 +398,7 @@ def main():
         base = channel['nexus_base']
         opener = partial(updates.open_nexus, base=base, config_root=args.internal_config)
         channels['internal'] = audit_channel(base + '/latest.json', f'{base}/v{args.version}/release.json',
-                                             opener, base, args.version, candidates.get('internal'),
-                                             downloads=args.verify_downloads)
+                                             opener, base, args.version, candidates.get('internal'))
     except (OSError, ValueError) as exc:
         failure = {'status': 'request_error', 'error': type(exc).__name__, 'stage': 'installed_config'}
         channels['internal'] = {'latest': failure, 'requested': failure}

@@ -17,6 +17,7 @@ from decklab_core.updates import component_name, version_key
 from decklab_core.web_assets import (MANIFEST, MAX_BYTES, MAX_FILES, MAX_MANIFEST, WEB_MODULES, WEB_MCP_MODULES, asset_name,
                                      compatibility, installation_supports_web_mcp, release_binding)
 from decklab_core.web_settings import _atomic, _bytes
+from tools.frontend_assets import prepare_frontend
 
 
 def write_entry(bundle, name, data):
@@ -37,6 +38,8 @@ def build(source, installation, version, output, required, *, include_runtime=Fa
         raise ValueError('Invalid Web version or browser asset list')
     if metadata_output is not None and metadata_output.resolve() == output.resolve():
         raise ValueError('Web component metadata and archive need distinct output files')
+    if (source / 'frontend/build.mjs').is_file():
+        prepare_frontend(source)
     files = {}
     total = 0
     output.parent.mkdir(parents=True, exist_ok=True)

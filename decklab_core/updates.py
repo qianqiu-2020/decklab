@@ -280,6 +280,8 @@ def upgrade_package(data, version, base, target):
         # A complete installer preserves Windows add-ons across native setup.
         return release_package(data, version, base, target)
     package = release_package(data, version, base, target, target + '-station')
+    if package is None:
+        return release_package(data, version, base, target)
     if package and target == 'linux' and desktop_installed(target):
         desktop = release_package(data, version, base, target, 'linux-desktop')
         if not desktop:
@@ -431,18 +433,19 @@ def install_linux(package, version, *, install_context=nullcontext(), desktop_on
     base_name = 'decklab-station' if station else 'decklab'
     installed = subprocess.check_output(
         ['/usr/bin/dpkg-query', '-W', '-f=${Version}', base_name], text=True).strip()
+    migrate = station and not (desktop_only or titanx_only) and package['name'] == package_name('linux', version)
     if desktop_only or titanx_only:
         if not station or installed != version or version != __version__:
             raise UpdateError('组件须与已安装工位的版本一致')
         packages = [('decklab-titanx' if titanx_only else 'decklab-desktop', package)]
     else:
         subprocess.run(['/usr/bin/dpkg', '--compare-versions', version, 'gt', installed], check=True)
-        packages = [(base_name, package)]
-        if station and desktop_installed('linux'):
+        packages = [('decklab' if migrate else base_name, package)]
+        if station and not migrate and desktop_installed('linux'):
             if not package.get('desktop'):
                 raise UpdateError('缺少已安装桌面组件的配套更新')
             packages.append(('decklab-desktop', package['desktop']))
-        if station and titanx_installed():
+        if station and not migrate and titanx_installed():
             if not package.get('titanx'):
                 raise UpdateError('缺少已安装 TitanX 组件的配套更新')
             # The matching addon must own the files before the station preinst
@@ -465,7 +468,18 @@ def install_linux(package, version, *, install_context=nullcontext(), desktop_on
                     raise UpdateError('Debian 包名、版本、架构或发行渠道与所选更新不符')
             files.append(str(destination))
         with install_context:
-            if len(files) == 1:
+            if migrate:
+                obsolete = {'decklab-station', 'decklab-desktop', 'decklab-titanx'}
+                apt = ['/usr/bin/apt-get', '-y', '--no-purge', '--no-install-recommends',
+                       '-o', 'Dpkg::Options::=--force-confold']
+                env = {**os.environ, 'DEBIAN_FRONTEND': 'noninteractive', 'LC_ALL': 'C'}
+                plan = subprocess.check_output([*apt, '-s', 'install', files[0]], text=True, env=env)
+                removals = {row.split()[1].split(':')[0] for row in plan.splitlines() if row.startswith('Remv ')}
+                if ('decklab-station' not in removals or removals - obsolete
+                        or any(row.startswith('Purg ') for row in plan.splitlines())):
+                    raise UpdateError('APT 迁移计划与预期不同，请检查待移除的软件包')
+                subprocess.run([*apt, 'install', files[0]], check=True, env=env)
+            elif len(files) == 1:
                 subprocess.run(
                     ['/usr/bin/apt-get', '-y', '--no-remove', '--no-install-recommends',
                      '-o', 'Dpkg::Options::=--force-confold', 'install', files[0]],

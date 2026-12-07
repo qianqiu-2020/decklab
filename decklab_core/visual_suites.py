@@ -523,7 +523,9 @@ class VisualSuites:
                 if runtime_state(config, wait=5) != 'ready':
                     raise AgentError('设备助手运行环境尚未就绪')
                 check_visual_model(config)
-                record['agent_runtime'] = {'model': config[2], 'image': config[1]}
+                from .visual_runner import ENGINE
+
+                record['agent_runtime'] = {'model': config[2], 'engine': ENGINE}
             if bearer is None:
                 bearer, own_grant = grants.issue('device', identity['serial'], ttl=7200)
             grant = grants.lookup(bearer)
@@ -571,7 +573,7 @@ class VisualSuites:
                 activity['desktop_handoff'] = {'boot_id': expected_session[0], 'session': expected_session[1]}
                 record.pop('current_case', None)
                 self._write(directory, record)
-            record['model'] = {'name': config[2], 'image': config[1]}
+            record['model'] = {'name': config[2], 'engine': record['agent_runtime']['engine']}
             fixtures = {case['fixture'] for case in visual_cases if case['fixture'] and not requirement(case)}
             media_paths, media_errors = {}, {}
             if fixtures:

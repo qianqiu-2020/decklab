@@ -2,13 +2,15 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from decklab_core import updates
-from tools.check_published_editions import audit_channel, read_candidate, read_release, summarize
+from tools.check_published_editions import audit_channel, main, read_candidate, read_release, summarize
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
 
@@ -348,6 +350,33 @@ class PublishedEditionTests(unittest.TestCase):
                 read_candidate(path, self.version)
             with self.assertRaisesRegex(ValueError, 'requested version'):
                 read_candidate(path, '2.0.0')
+
+    def test_complete_candidates_can_include_web_pairs_without_split_installers(self):
+        report = {'schema': 1, 'version': self.version, 'application_matches': True, 'public_commit': self.commit}
+        assets = {role: {} for role in ('linux', 'windows', 'center', 'linux-web-assets', 'linux-web-assets-metadata',
+                                        'windows-web-assets', 'windows-web-assets-metadata')}
+        report['assets'] = {'community': assets, 'internal': assets.copy()}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            path.write_text(json.dumps(report))
+            self.assertEqual(read_candidate(path, self.version)['assets'], report['assets'])
+            report['assets']['internal']['linux-station'] = {}
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'complete distributions'):
+                read_candidate(path, self.version)
+
+    def test_cli_verifies_github_downloads_and_uses_nexus_release_metadata(self):
+        published = {'status': 'published', 'version': self.version, 'assets': self.metadata()['packages']}
+        state = {'latest': published, 'requested': published}
+        with (patch.object(sys, 'argv', ['check', '--version', self.version, '--internal-config', '.',
+                                         '--verify-downloads']),
+              patch.object(updates, 'packaged_update_channel', return_value={'nexus_base': self.base}),
+              patch('tools.check_published_editions.audit_channel', return_value=state) as audit,
+              redirect_stdout(io.StringIO())):
+            self.assertEqual(main(), 0)
+        github, nexus = audit.call_args_list
+        self.assertTrue(github.kwargs['downloads'])
+        self.assertFalse(nexus.kwargs.get('downloads', False))
 
     def test_candidate_with_matching_assets_must_pass_public_source_comparison(self):
         assets = {role: {} for role in ('linux', 'windows', 'center', 'linux-station', 'linux-desktop',

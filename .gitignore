@@ -22,6 +22,11 @@ dist/
 decklab-installed/
 seriald-installed/
 
+# Browser bundles are generated for tests and distribution.
+/static/*.js
+/decklab_fleet/ui/app.js
+/native/visual-runner/target/
+
 # Development environments and runtime credentials
 .venv/
 venv/

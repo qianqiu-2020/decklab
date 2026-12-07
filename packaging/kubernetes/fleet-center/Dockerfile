@@ -1,8 +1,17 @@
 ARG PYTHON_IMAGE=python:3.12-slim
+FROM node:22-alpine AS browser
+WORKDIR /source
+COPY frontend/package.json frontend/package-lock.json frontend/
+RUN npm --prefix frontend ci --include=dev --ignore-scripts --no-audit --no-fund
+COPY frontend/ frontend/
+COPY index.html ./
+RUN node frontend/build.mjs
+
 FROM ${PYTHON_IMAGE} AS builder
 WORKDIR /source
-COPY tools/build_fleet_center.py tools/
+COPY tools/build_fleet_center.py tools/frontend_assets.py tools/
 COPY decklab_fleet decklab_fleet/
+COPY --from=browser /source/decklab_fleet/ui/app.js decklab_fleet/ui/
 COPY decklab_core/version.py decklab_core/tool_dispatch.py decklab_core/
 COPY vendor/preact/preact.umd.js vendor/preact/LICENSE vendor/preact/source.json vendor/preact/
 COPY LICENSE NOTICE ./
