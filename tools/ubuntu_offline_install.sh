@@ -11,6 +11,10 @@ if [ "$#" -gt 1 ]; then
     echo 'Choose one optional argument.' >&2
     exit 2
 fi
+if [ -n "${complete:-}" ] && $import_hermes; then
+    echo 'This installation kit uses the bundled graphical runner.' >&2
+    exit 2
+fi
 
 . /etc/os-release
 if [ "${ID:-}" != ubuntu ] || [ "${VERSION_ID:-}" != 22.04 ] ||
@@ -57,6 +61,10 @@ apt-get -o Dir::Etc::main=/dev/null -o Dir::Etc::parts=- -o Dir::Etc::preference
     -o Dir::State::lists="$work/apt-lists" -o Dir::Cache="$work" -o Dir::Cache::archives="$work/packages" \
     --assume-yes --no-install-recommends --no-remove --no-download install "$@"
 
+if [ -n "${complete:-}" ]; then
+    dpkg -i "$bundle_dir/$complete"
+    exit 0
+fi
 set -- "$station" "$desktop"
 if [ -n "${titanx:-}" ]; then set -- "$@" "$titanx"; fi
 dpkg -i "$@"

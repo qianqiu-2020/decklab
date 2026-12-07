@@ -135,9 +135,9 @@ python3 tools/check_published_editions.py --version "$VERSION" \
 
 启用 `--verify-downloads` 时，工具还会下载 GitHub 的 `SHA256SUMS.txt`，核对文件自身的大小和摘要，并把安装包、固定下载别名及组件的条目与发布元数据逐项对照。传入 `--candidates` 的正式验收必须包含该摘要文件。缺项、重复条目或摘要不同均记入 `published_checksum`，并使下载验收失败。内部渠道以 Nexus 版本记录中的 SHA-256 为准。
 
-维护旧版 Ubuntu 离线介质时，可手动运行「Ubuntu offline release kit」，填写同一提交的 Linux
-回归运行编号和已审核的 APT 归档、Hermes 镜像地址及 SHA-256。工作流从对应回归取工位包和桌面包，
-核对依赖后将四个文件保存在 `decklab-ubuntu-offline-jammy-amd64` 构建产物中。
+发布 Ubuntu 离线介质时，手动运行「Ubuntu offline release kit」，填写同一提交的 Linux 回归运行编号，以及已审核的 Ubuntu APT 归档地址和 SHA-256。工作流使用该回归的完整 deb，把离线清单、安装脚本和依赖归档存入 `decklab-ubuntu-offline-jammy-amd64`。在断网的 Jammy amd64 环境验收后，用仓库变量 `DECKLAB_UBUNTU_OFFLINE_RUN_ID` 选择该次运行。标签工作流会核对提交号，以及离线清单与同版完整 deb 的绑定，把三份附件纳入草稿和发布摘要。变量留空时沿用常规发布流程。
+
+内部版用同一公共提交的构建工具和同渠道完整 deb 生成介质。两个渠道的 APT 依赖一致时复用已核对的归档。双渠道核验仍需分别匹配各自完整 deb 的版本与摘要。[离线介质构建](../development/complete-build.md#ubuntu-2204-离线安装介质)
 
 ### Desktop components on an installed station
 

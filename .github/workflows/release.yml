@@ -37,6 +37,27 @@ jobs:
             test -n "$run_id" || { echo "No accepted $workflow run for $GITHUB_SHA"; exit 1; }
             gh run download "$run_id" --name "$artifact" --dir packages
           done
+      - name: Stage the approved Ubuntu offline kit
+        if: vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ubuntu-offline-kit.yml" --jq .id)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" '
+              .workflow_id == $workflow and .head_sha == $sha and .head_branch == "main" and
+              .event == "workflow_dispatch" and .conclusion == "success"
+            ' > /dev/null
+          gh run download "$RUN_ID" --name decklab-ubuntu-offline-jammy-amd64 --dir packages/.offline
+          prefix="decklab-${GITHUB_REF_NAME#v}-ubuntu-jammy-amd64"
+          for suffix in offline.json install.sh apt.tar.gz; do
+            file="packages/.offline/$prefix-$suffix"
+            test -f "$file" && test ! -L "$file"
+            mv -- "$file" packages/
+          done
       - name: Stage approved Web updates for the current published installers
         if: vars.DECKLAB_UBUNTU_WEB_RUN_ID != '' || vars.DECKLAB_WINDOWS_WEB_RUN_ID != ''
         env:
@@ -101,6 +122,10 @@ jobs:
                   "decklab-esphome-board-driver-${version}-linux-amd64.tar.gz" "decklab-esphome-board-driver-${version}-windows-amd64.zip")
           web_args=()
           predecessor_args=()
+          if [[ -d packages/.offline ]]; then
+            prefix="decklab-$version-ubuntu-jammy-amd64"
+            assets+=("$prefix-offline.json" "$prefix-install.sh" "$prefix-apt.tar.gz")
+          fi
           if [[ -d packages/.web-predecessors ]]; then
             assets+=("decklab-web-assets_${version}_amd64.zip" "decklab-web-assets_${version}_amd64.json"
                      "decklab-${version}-web-windows-amd64.zip" "decklab-${version}-web-windows-amd64.json")

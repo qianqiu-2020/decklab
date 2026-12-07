@@ -99,8 +99,8 @@ def _versions(rows):
     return ''.join(f"{row['package']}={row['version']}\n" for row in rows).encode('ascii')
 
 
-def _manifest(rows):
-    return {'schema': 1, 'platform': PLATFORM, 'sources': list(SOURCES), 'baseline': BASELINE,
+def _manifest(rows, sources=SOURCES):
+    return {'schema': 1, 'platform': PLATFORM, 'sources': list(sources), 'baseline': BASELINE,
             'packages': sorted(rows, key=lambda row: row['package'])}
 
 
@@ -108,10 +108,10 @@ def _index_path(source, index):
     return index.removeprefix(source['inrelease'].removesuffix('InRelease'))
 
 
-def _metadata_limits():
+def _metadata_limits(sources=SOURCES):
     limits = {MANIFEST: MAX_MANIFEST, VERSIONS: MAX_METADATA, BASELINE_STATUS: MAX_METADATA}
-    limits.update({keyring: MAX_METADATA for keyring in KEYRINGS})
-    for source in SOURCES:
+    for source in sources:
+        limits[source['keyring']] = MAX_METADATA
         limits[source['inrelease']] = MAX_METADATA
         limits.update({index: MAX_PACKAGE for index in source['indices']})
     return limits
@@ -121,12 +121,12 @@ def _validate_manifest(document):
     if (not isinstance(document, dict) or
             set(document) != {'schema', 'platform', 'sources', 'baseline', 'packages'} or
             type(document['schema']) is not int or document['schema'] != 1 or document['platform'] != PLATFORM or
-            document['sources'] != list(SOURCES) or document['baseline'] != BASELINE):
+            document['sources'] not in (list(SOURCES), list(SOURCES[1:])) or document['baseline'] != BASELINE):
         raise ValueError('invalid Ubuntu offline APT manifest')
     rows = document['packages']
     if not isinstance(rows, list) or not 1 <= len(rows) <= 512:
         raise ValueError('invalid Ubuntu offline package list')
-    indices = {index for source in SOURCES for index in source['indices']}
+    indices = {index for source in document['sources'] for index in source['indices']}
     docker_indices = set(SOURCES[0]['indices'])
     seen = {}
     for row in rows:
@@ -143,7 +143,7 @@ def _validate_manifest(document):
         if (row['package'] in ENGINE_PACKAGES) != (row['index'] in docker_indices):
             raise ValueError('unexpected Docker package source')
         seen[row['package']] = row
-    if list(seen) != sorted(seen) or not ENGINE_PACKAGES <= set(seen):
+    if list(seen) != sorted(seen) or (len(document['sources']) == len(SOURCES) and not ENGINE_PACKAGES <= set(seen)):
         raise ValueError('incomplete or unsorted Ubuntu offline package list')
 
 
@@ -221,12 +221,12 @@ def _signed_records(paths, home, source, requests):
     return records
 
 
-def _records(paths, home, rows):
+def _records(paths, home, rows, sources):
     requests = {}
     for row in rows:
         requests.setdefault(row['index'], set()).add(row['upstream_path'])
     records = {}
-    for source in SOURCES:
+    for source in sources:
         records.update(_signed_records(paths, home, source, requests))
     return records
 
@@ -251,15 +251,15 @@ def _verify(paths, document, home):
     if _digest(paths[BASELINE_STATUS])[0] != BASELINE['status_sha256']:
         raise ValueError('Ubuntu offline APT baseline status changed')
     rows = document['packages']
-    _verify_packages(paths, rows, _records(paths, home, rows))
+    _verify_packages(paths, rows, _records(paths, home, rows, document['sources']))
 
 
-def _staged(staging):
+def _staged(staging, sources=SOURCES):
     indices = staging / 'indices'
     deps = staging / 'packages'
     if any(path.is_symlink() or not path.is_dir() for path in (staging, indices, deps)):
         raise ValueError('missing Ubuntu offline staging directories')
-    paths = {name: _regular(indices, inputs[0]) for name, inputs in KEYRINGS.items()}
+    paths = {name: _regular(indices, KEYRINGS[name][0]) for name in {source['keyring'] for source in sources}}
     paths[BASELINE_STATUS] = _regular(staging, 'stock-dpkg-status')
     releases = _json(_regular(staging, 'signed-index-receipt.json').read_bytes())
     staged_index_names = {}
@@ -268,7 +268,7 @@ def _staged(staging):
         raise ValueError('invalid staged Ubuntu offline signed index receipt')
     for release in releases:
         components = release['packages']
-        source = next((src for src in SOURCES if src['suite'] == release['suite']
+        source = next((src for src in sources if src['suite'] == release['suite']
                        and set(components) == {_index_path(src, name) for name in src['indices']}), None)
         if source is None or source['inrelease'] in stage_sources:
             raise ValueError('invalid or duplicate staged Ubuntu offline index')
@@ -280,7 +280,7 @@ def _staged(staging):
                 raise ValueError('duplicate staged Ubuntu offline index filename')
             paths[member] = _regular(indices, name)
             staged_index_names[name] = member
-    if len(stage_sources) != len(SOURCES):
+    if len(stage_sources) != len(sources):
         raise ValueError('missing staged Ubuntu offline signed indexes')
     rows = []
     for record in _json(_regular(staging, 'apt-package-receipt.json').read_bytes()):
@@ -299,7 +299,7 @@ def _staged(staging):
         row['upstream_path'] = upstream_path
         paths['packages/' + row['filename']] = _regular(deps, row['filename'])
         rows.append(row)
-    document = _manifest(rows)
+    document = _manifest(rows, sources)
     _validate_manifest(document)
     staged_versions = _regular(staging, 'upstream-package-versions.txt').read_text(encoding='ascii').splitlines()
     if sorted(staged_versions) != sorted(_versions(document['packages']).decode('ascii').splitlines()):
@@ -314,14 +314,15 @@ def _tar_info(name, size):
     return info
 
 
-def build_dependencies(staging: Path, output: Path) -> dict:
+def build_dependencies(staging: Path, output: Path, *, include_engine=True) -> dict:
     """Verify staged provenance and atomically write the deterministic dependency archive."""
-    paths, document = _staged(staging)
+    sources = SOURCES if include_engine else SOURCES[1:]
+    paths, document = _staged(staging, sources)
     metadata = {MANIFEST: (json.dumps(document, sort_keys=True, indent=2) + '\n').encode(),
                 VERSIONS: _versions(document['packages'])}
     sizes = {name: path.stat().st_size for name, path in paths.items()}
     sizes.update({name: len(payload) for name, payload in metadata.items()})
-    limits = _metadata_limits()
+    limits = _metadata_limits(sources)
     limits.update({'packages/' + row['filename']: row['bytes'] for row in document['packages']})
     if (sum(sizes.values()) > MAX_TOTAL or
             any(not 0 < size <= limits[name] for name, size in sizes.items())):
@@ -398,6 +399,7 @@ def _extract_dependency_members(archive, work):
                 raw = _read_member(handle, member)
                 manifest = _json(raw)
                 _validate_manifest(manifest)
+                expected = _metadata_limits(manifest['sources'])
                 expected.update({'packages/' + row['filename']: row['bytes'] for row in manifest['packages']})
                 target.write_bytes(raw)
             else:

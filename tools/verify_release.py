@@ -753,7 +753,8 @@ def inspect_release(directory, version, require_components=False, require_center
     if any((directory / offline[role]).exists() for role in ('manifest', 'installer', 'apt')):
         info = inspect_ubuntu_offline(directory, version, 'community', terminal_sources=terminal_sources)
         extra_files.extend(info['assets'][role]['name'] for role in (
-            'linux-offline-manifest', 'linux-offline-installer', 'linux-offline-apt', 'linux-hermes-image'))
+            'linux-offline-manifest', 'linux-offline-installer', 'linux-offline-apt', 'linux-hermes-image')
+                           if role in info['assets'])
     center = directory / f'decklab-center-{version}.pyz'
     if require_center or center.exists():
         extra_files.append(center.name)

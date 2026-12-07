@@ -19,10 +19,10 @@ class OfflineKitTests(unittest.TestCase):
         self.addCleanup(area.cleanup)
         self.root = Path(area.name)
 
-    def write_manifest(self, edition='community', titanx=False):
+    def write_manifest(self, edition='community', titanx=False, *, complete=False):
         path = self.root / offline.offline_names(VERSION)['manifest']
         files = {role: {'name': name, 'sha256': 'a' * 64, 'size': 10}
-                 for role, name in offline.file_names(VERSION, titanx).items()}
+                 for role, name in offline.file_names(VERSION, titanx, complete=complete).items()}
         path.write_text(json.dumps({'schema': 1, 'platform': offline.TARGET,
                                     'version': VERSION, 'edition': edition, 'files': files}))
         return path
@@ -63,6 +63,21 @@ class OfflineKitTests(unittest.TestCase):
         self.assertIn('--print-uris', command)
         self.assertIn('--download-only', command)
         self.assertIn('Dir::State::status=' + str(self.root / 'apt-baseline.status'), command)
+
+    def test_complete_kit_uses_one_application_package_and_ubuntu_sources(self):
+        manifest = self.write_manifest(complete=True)
+        files = offline.read_manifest(manifest, VERSION, 'community')
+        self.assertEqual(set(files), {'complete', 'apt', 'installer'})
+        self.assertEqual(files['complete']['name'], 'decklab_1.19.117_amd64.deb')
+        installer = offline.installer_bytes(VERSION, 'community', files)
+        self.assertNotIn(b'download.docker.com', installer)
+        self.assertIn(b'--no-download install', installer)
+        changed = json.loads(manifest.read_text())
+        changed['files']['hermes'] = {'name': offline.offline_names(VERSION)['hermes'], 'sha256': 'a' * 64,
+                                       'size': 10}
+        manifest.write_text(json.dumps(changed))
+        with self.assertRaisesRegex(ValueError, 'member list mismatch'):
+            offline.read_manifest(manifest, VERSION, 'community')
 
     @unittest.skipUnless(shutil.which('sh') and shutil.which('sha256sum'), 'requires POSIX sh and sha256sum')
     def test_generated_installer_is_deterministic_and_rejects_tamper_before_apt(self):

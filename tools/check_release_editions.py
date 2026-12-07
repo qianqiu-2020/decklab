@@ -324,15 +324,17 @@ def inspect_shared_ubuntu_offline(directories, version, candidates, *, required=
 
     assets = {edition: inspect_ubuntu_offline(directory, version, edition)['assets']
               for edition, directory in directories.items()}
+    if ('linux-hermes-image' in assets['community']) != ('linux-hermes-image' in assets['internal']):
+        raise ValueError('Both editions must use the same Ubuntu offline installation profile')
     for role in ('linux-offline-apt', 'linux-hermes-image'):
-        if assets['community'][role] != assets['internal'][role]:
+        if assets['community'].get(role) != assets['internal'].get(role):
             raise ValueError('Both editions must deliver the same Ubuntu offline asset: ' + role)
 
-    package_roles = ('linux-station', 'linux-desktop', 'linux-titanx')
+    package_roles = ('linux', 'linux-station', 'linux-desktop', 'linux-titanx')
     for edition, inspected in assets.items():
         expected = candidates[edition]['assets']
         for role in package_roles:
-            if role == 'linux-titanx' and role not in inspected:
+            if role not in inspected:
                 continue
             if inspected[role] != expected.get(role):
                 raise ValueError('Ubuntu offline package differs from the verified release: ' + edition + ' ' + role)

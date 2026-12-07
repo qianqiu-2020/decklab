@@ -16,7 +16,17 @@ sudo decklab-access
 
 ### Ubuntu 22.04 离线安装
 
-以下流程适用于此前提供工位分包、桌面分包和 Hermes 的历史发行版。当前完整包可在系统依赖已就绪的主机离线安装。
+系统依赖已经安装时，直接使用同渠道的完整 deb。需要在全新 Ubuntu 22.04 amd64 工位离线安装时，取齐同一版本的完整 deb、离线清单、APT 依赖归档和安装脚本。对照发布渠道的 SHA-256 核对每份文件，再将四份文件放入断网工位上的同一个目录。
+
+```sh
+sh "./decklab-${VERSION}-ubuntu-jammy-amd64-install.sh" --verify-only
+sudo sh "./decklab-${VERSION}-ubuntu-jammy-amd64-install.sh"
+systemctl status decklab decklab-collector
+```
+
+将 `VERSION` 设为介质上的版本号。安装脚本使用介质里的 Ubuntu 依赖。图形用例使用 deb 内置的执行器，调用模型仍需要能访问已配置的模型服务。[离线介质构建](../development/complete-build.md#ubuntu-2204-离线安装介质)
+
+#### 历史分包介质
 
 发布版本提供离线介质时，从同一渠道的版本记录取齐以下文件，连同该渠道发布的校验摘要复制到断网控制机的同一目录。
 

@@ -14,14 +14,6 @@ on:
         description: Reviewed SHA-256 of the APT dependency archive
         required: true
         type: string
-      hermes_archive_url:
-        description: HTTPS URL of the reviewed Hermes Linux amd64 image archive
-        required: true
-        type: string
-      hermes_archive_sha256:
-        description: Reviewed SHA-256 of the Hermes image archive
-        required: true
-        type: string
 permissions:
   contents: read
   actions: read
@@ -33,18 +25,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Stage the accepted community packages and pinned inputs
+      - name: Stage the accepted community package and pinned dependencies
         env:
           GH_TOKEN: ${{ github.token }}
           LINUX_RUN_ID: ${{ inputs.linux_run_id }}
           APT_URL: ${{ inputs.apt_archive_url }}
           APT_SHA256: ${{ inputs.apt_archive_sha256 }}
-          HERMES_URL: ${{ inputs.hermes_archive_url }}
-          HERMES_SHA256: ${{ inputs.hermes_archive_sha256 }}
         run: |
           set -euo pipefail
           [[ "$LINUX_RUN_ID" =~ ^[0-9]+$ ]]
-          [[ "$APT_SHA256" =~ ^[a-f0-9]{64}$ && "$HERMES_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$APT_SHA256" =~ ^[a-f0-9]{64}$ ]]
           workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml" --jq .id)
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN_ID" |
             jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" '
@@ -54,16 +44,12 @@ jobs:
           version=$(python3 -c 'from decklab_core import __version__; print(__version__)')
           mkdir -p build/offline-inputs build/offline-release
           gh run download "$LINUX_RUN_ID" --repo "$GITHUB_REPOSITORY" --name decklab-linux-amd64 --dir build/offline-inputs
-          for package in "decklab-station_${version}_amd64.deb" "decklab-desktop_${version}_amd64.deb"; do
-            mv "build/offline-inputs/$package" build/offline-release/
-          done
+          mv "build/offline-inputs/decklab_${version}_amd64.deb" build/offline-release/
           prefix="build/offline-release/decklab-$version"
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 \
             --output "$prefix-ubuntu-jammy-amd64-apt.tar.gz" -- "$APT_URL"
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 \
-            --output "$prefix-hermes-linux-amd64.tar.gz" -- "$HERMES_URL"
           sha256sum --check <<< "$APT_SHA256  $prefix-ubuntu-jammy-amd64-apt.tar.gz"
-          python3 tools/ubuntu_offline.py build/offline-release --version "$version" --edition community --hermes-sha256 "$HERMES_SHA256"
+          python3 tools/ubuntu_offline.py build/offline-release --version "$version" --edition community --complete
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-ubuntu-offline-jammy-amd64
@@ -73,4 +59,3 @@ jobs:
             build/offline-release/*-offline.json
             build/offline-release/*-install.sh
             build/offline-release/*-apt.tar.gz
-            build/offline-release/*-hermes-linux-amd64.tar.gz

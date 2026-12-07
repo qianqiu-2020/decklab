@@ -287,6 +287,22 @@ class ReleaseEditionTests(unittest.TestCase):
                     paired()
                 inspected['internal'][role] = original
 
+    def test_complete_ubuntu_offline_kit_binds_each_channel_to_its_full_deb(self):
+        directories = {edition: Path(edition) for edition in ('community', 'internal')}
+        candidates = {}
+        inspected = {}
+        for edition, digest in (('community', 'a' * 64), ('internal', 'b' * 64)):
+            package = {'name': 'decklab_1.2.3_amd64.deb', 'size': 10, 'sha256': digest}
+            candidates[edition] = {'assets': {'linux': package}}
+            inspected[edition] = {'assets': {'linux': package, 'linux-offline-apt': {'sha256': 'c' * 64}}}
+        with patch('tools.ubuntu_offline.inspect_ubuntu_offline',
+                   side_effect=lambda directory, version, edition: inspected[edition]):
+            assets = inspect_shared_ubuntu_offline(directories, '1.2.3', candidates, required=True)
+            self.assertEqual(set(assets['internal']), {'linux-offline-apt'})
+            inspected['internal']['assets']['linux'] = inspected['community']['assets']['linux']
+            with self.assertRaisesRegex(ValueError, 'verified release: internal linux'):
+                inspect_shared_ubuntu_offline(directories, '1.2.3', candidates, required=True)
+
     def test_missing_or_different_file_and_stale_receipt_distinguished(self):
         editions = self.candidates()
         editions['internal']['linux']['station']['static/new.js'] = '9' * 64
