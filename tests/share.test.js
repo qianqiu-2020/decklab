@@ -6,7 +6,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {prepareElements, loadPreact} = require('./preact-dom');
 
-const script = fs.readFileSync(path.join(__dirname, '../static/share.js'), 'utf8');
+const scripts = ['ui-common.js', 'share.js'].map(name => ({
+  name,
+  source: fs.readFileSync(path.join(__dirname, '../static', name), 'utf8'),
+}));
 const station = 'https://station.example.test:9443';
 const local = 'http://127.0.0.1:8898';
 const lan = 'http://192.0.2.161:8898';
@@ -151,7 +154,9 @@ async function fixture(access = {}, origin = local) {
   };
   context.window = context;
   loadPreact(context);
-  vm.runInNewContext(script, context, {filename:'static/share.js'});
+  for (const {name, source} of scripts) {
+    vm.runInNewContext(source, context, {filename:'static/' + name});
+  }
   await tick();
   function byId(id) {
     const node = document.getElementById(id);
