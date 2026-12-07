@@ -46,6 +46,7 @@ def docker_command():
         # An already running DeckLab host retains its original PATH.
         for variable, relative in (
             ('ProgramFiles', 'Rancher Desktop/resources/resources/win32/bin/docker.exe'),
+            ('LOCALAPPDATA', 'Programs/Rancher Desktop/resources/resources/win32/bin/docker.exe'),
             ('ProgramFiles', 'Docker/Docker/resources/bin/docker.exe'),
             ('LOCALAPPDATA', 'Programs/DockerDesktop/resources/bin/docker.exe'),
         ):

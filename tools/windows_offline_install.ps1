@@ -125,11 +125,18 @@ switch ($Action) {
         $previousPath = $env:Path
         try {
             if ($Files.ContainsKey('rancher')) {
-                $rancherBin = Join-Path $env:ProgramFiles 'Rancher Desktop\resources\resources\win32\bin'
-                $dockerPath = Join-Path $rancherBin 'docker.exe'
-                if (-not (Test-Path -LiteralPath $dockerPath -PathType Leaf)) {
+                $dockerPath = @(
+                    if ($env:ProgramFiles) {
+                        Join-Path $env:ProgramFiles 'Rancher Desktop\resources\resources\win32\bin\docker.exe'
+                    }
+                    if ($env:LOCALAPPDATA) {
+                        Join-Path $env:LOCALAPPDATA 'Programs\Rancher Desktop\resources\resources\win32\bin\docker.exe'
+                    }
+                ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+                if (-not $dockerPath) {
                     throw 'Install Rancher Desktop from this kit first.'
                 }
+                $rancherBin = [IO.Path]::GetDirectoryName($dockerPath)
                 $env:DOCKER_CONTEXT = $null
                 $env:DOCKER_HOST = 'npipe:////./pipe/docker_engine'
                 $env:Path = "$rancherBin;$previousPath"

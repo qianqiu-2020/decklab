@@ -194,10 +194,11 @@ class HermesComponentTests(unittest.TestCase):
     def test_windows_docker_cli_can_be_discovered_without_a_process_path_refresh(self):
         for variable, relative in (
             ('ProgramFiles', 'Rancher Desktop/resources/resources/win32/bin/docker.exe'),
+            ('LOCALAPPDATA', 'Programs/Rancher Desktop/resources/resources/win32/bin/docker.exe'),
             ('ProgramFiles', 'Docker/Docker/resources/bin/docker.exe'),
             ('LOCALAPPDATA', 'Programs/DockerDesktop/resources/bin/docker.exe'),
         ):
-            with self.subTest(variable=variable), TemporaryDirectory() as directory, \
+            with self.subTest(variable=variable, relative=relative), TemporaryDirectory() as directory, \
                     patch.object(hermes_component.sys, 'platform', 'win32'), \
                     patch.object(hermes_component.shutil, 'which', return_value=None) as which, \
                     patch.dict(hermes_component.os.environ, {variable: directory}, clear=True):

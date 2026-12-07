@@ -542,7 +542,8 @@ end;
 function CanInstallRancherDesktop: Boolean;
 begin
   Result := FileExists(WingetPath('')) and
-    not FileExists(ExpandConstant('{pf64}\Rancher Desktop\Rancher Desktop.exe'));
+    not FileExists(ExpandConstant('{pf64}\Rancher Desktop\Rancher Desktop.exe')) and
+    not FileExists(ExpandConstant('{localappdata}\Programs\Rancher Desktop\Rancher Desktop.exe'));
 end;
 #endif
 
