@@ -65,7 +65,7 @@ python3 tools/check_web_predecessors.py --version "$VERSION" --public-source-com
 
 Windows Web 组件使用 `python3 tools/build_web_assets.py --platform windows --installation <旧版安装目录> --version <组件版本>`。安装目录来自已审核的原渠道分离工位包。附带 `--include-runtime` 时，ZIP 也包含 Web 服务代码。ZIP 和同名 JSON 对应 `windows-web-assets` 和 `windows-web-assets-metadata`。发布后回读两份文件的摘要，按 [Windows 独立更新流程](install-windows.md#独立更新网页)验收切换及回滚。
 
-Windows 完整离线介质依赖已审核的同渠道完整包、Hermes 镜像和本地厂商安装文件。按[离线构建流程](../development/complete-build.md#windows-x64-离线安装介质)记录清单和 SHA-256，在断网 Windows 核对操作系统、WSL 及 Docker Desktop 的 Linux 引擎，验证当前工位账户导入 Hermes 和两种 Agent worker。组织分发的第三方文件按其授权来源交付，发布标签流水线只处理正常 DeckLab 附件。
+Windows 完整离线介质依赖已审核的同渠道完整包、Hermes 镜像和本地厂商安装文件。按[离线构建流程](../development/complete-build.md#windows-x64-离线安装介质)记录清单和 SHA-256，在断网 Windows 核对操作系统、WSL 及清单指定的 Linux 容器引擎，验证当前工位账户导入 Hermes 和两种 Agent worker。组织分发的第三方文件按其授权来源交付，发布标签流水线只处理正常 DeckLab 附件。
 
 先按[刷机实板回归](release-acceptance.md#刷机实板回归)核对候选与上一已验收版本的差异。刷机、内存启动及其依赖有改动时，用草稿里的候选包跑完九项实板回归，归档记录并运行 `tools/check_flash_release.py`。相关功能与交付组件保持一致时，沿用上一轮实板回执，可以抽测。安装和下载验收通过后，发布负责人在 GitHub 将草稿发布并设为 Latest。检查版本化下载和固定下载别名，确认两平台的轻量包及完整包均指向本次发布。检查旧版包时使用该标签内的校验工具。
 
@@ -120,7 +120,7 @@ python3 tools/check_release_editions.py --version "$VERSION" \
 
 该命令从公共提交直接读取源码，逐文件对照两渠道完整包、工位包内的 Linux 应用和浏览器文件。Windows 安装回执保存安装器摘要和逐文件摘要。Python 摘要来自安装后的源档案及其逐模块 PYZ 核验，浏览器摘要来自安装目录的实测文件。核对报告列出公共提交期望的逐文件摘要和两个平台各完整包、工位包的实际摘要。Linux 的逐文件证据来自解包校验后的 Debian 载荷。桌面组件和中心包沿用各自的发行验收。原生组件、驱动、组织配置及更新地址沿用所属渠道的构建输入与发行验收。代码有差异或关键回执缺失时，命令以非零状态退出并报告差异。本地记录说明候选包与公共提交的对应关系；各渠道发布后的版本和附件仍须从 GitHub Release 和 Nexus 版本清单分别回读。
 
-核对两渠道的 Windows 本地完整离线介质时，在同一命令追加 `--require-windows-offline` 以及 `--windows-offline-docker-sha256`、`--windows-offline-wsl-sha256`、`--windows-offline-hermes-sha256`。三个摘要取自已审核的共用厂商和镜像输入。介质默认与各渠道成品同目录，也可用 `--community-windows-offline` 和 `--internal-windows-offline` 指定独立目录。工具核对两份介质的清单和安装脚本，并将每份完整安装器及其安装回执与对应渠道的候选成品逐字节配对。报告的 `windows_offline` 记录本地介质，正式发布附件继续由 `assets` 记录。断网 Windows 的实装和厂商签名验收仍沿用[离线安装流程](install-windows.md#windows-x64-完整离线安装)。
+核对两渠道的 Windows 本地完整离线介质时，在同一命令追加 `--require-windows-offline` 以及 `--windows-offline-rancher-sha256`、`--windows-offline-wsl-sha256`、`--windows-offline-hermes-sha256`。Docker Desktop 介质用 `--windows-offline-docker-sha256` 填写容器引擎摘要。三个摘要取自已审核的共用厂商和镜像输入。介质默认与各渠道成品同目录，也可用 `--community-windows-offline` 和 `--internal-windows-offline` 指定独立目录。工具核对两份介质的清单和安装脚本，并将每份完整安装器及其安装回执与对应渠道的候选成品逐字节配对。报告的 `windows_offline` 记录本地介质，正式发布附件继续由 `assets` 记录。断网 Windows 的实装和厂商签名验收仍沿用[离线安装流程](install-windows.md#windows-x64-完整离线安装)。
 
 默认逐字节核对。如果待核验的社区 Windows 安装器及回执来自已确认会将检出文本转为 CRLF 的 GitHub Actions 构建，可显式传入 `--community-windows-checkout-crlf`。工具从固定公共提交的 Git blob 计算确切的 CRLF 字节摘要，仅用于社区 Windows 回执中的应用 Python、项目网页文本及三项明确列出的旧 xterm 网页资产。报告保留原始摘要、换行转换后的摘要、完整的安装回执摘要及实际安装器摘要。其他上游资源和二进制仍逐字节核对。若同次构建还转换了原生终端的 xterm-go 许可证，可在原参数中再加 `--xterm-go-source <固定版本的上游 Git 仓库>`。工具读取已审核的固定上游 Git 对象，核对原始摘要，再计算该许可证的 CRLF 摘要。终端程序、Go 版本和其余许可证保持原样核对。
 

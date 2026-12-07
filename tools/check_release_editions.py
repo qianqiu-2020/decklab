@@ -462,7 +462,9 @@ def main():
                         help='community Windows offline staging (defaults to --community)')
     parser.add_argument('--internal-windows-offline', type=Path, metavar='DIR',
                         help='internal Windows offline staging (defaults to --internal)')
-    parser.add_argument('--windows-offline-docker-sha256', help='approved SHA-256 for the Docker Desktop installer')
+    engine = parser.add_mutually_exclusive_group()
+    engine.add_argument('--windows-offline-docker-sha256', help='approved SHA-256 for the Docker Desktop installer')
+    engine.add_argument('--windows-offline-rancher-sha256', help='approved SHA-256 for the Rancher Desktop x64 MSI')
     parser.add_argument('--windows-offline-wsl-sha256', help='approved SHA-256 for the WSL MSI')
     parser.add_argument('--windows-offline-hermes-sha256', help='approved SHA-256 for the shared Hermes archive')
     parser.add_argument('--require-go-terminal', action='store_true',
@@ -480,12 +482,13 @@ def main():
         parser.error('--xterm-go-source requires --community-windows-checkout-crlf and --require-go-terminal')
     if (args.community_web_predecessor or args.internal_web_predecessor) and not args.require_web_components:
         parser.error('Web predecessor receipts require --require-web-components')
+    runtime = 'rancher' if args.windows_offline_rancher_sha256 else 'docker'
     windows_offline_checks = {role + '_sha256': getattr(args, 'windows_offline_' + role + '_sha256')
-                              for role in ('docker', 'wsl', 'hermes')}
+                              for role in (runtime, 'wsl', 'hermes')}
     verify_windows_offline = (args.require_windows_offline or args.community_windows_offline
                               or args.internal_windows_offline or any(windows_offline_checks.values()))
     if verify_windows_offline and not all(OFFLINE_SHA256.fullmatch(value or '') for value in windows_offline_checks.values()):
-        parser.error('Windows offline verification needs approved --windows-offline-{docker,wsl,hermes}-sha256 digests')
+        parser.error('Windows offline verification needs approved WSL, Hermes and container installer SHA-256 digests')
     try:
         version_key(args.version)
         if args.community.resolve() == args.internal.resolve():

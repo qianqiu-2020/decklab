@@ -80,6 +80,21 @@ class OfflineWindowsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'vendor package format'):
             self.verify()
 
+    def test_rancher_kit_binds_the_selected_container_installer(self):
+        rancher = windows_offline.VENDOR['rancher'][2] + b'fixture msi'
+        self.write('rancher', rancher)
+        checks = {**self.hashes, 'rancher_sha256': hashlib.sha256(rancher).hexdigest()}
+        with self.assertRaisesRegex(ValueError, 'exactly one'):
+            windows_offline.build_windows_offline(self.root, __version__, 'community', **checks)
+        del checks['docker_sha256']
+        report = windows_offline.build_windows_offline(self.root, __version__, 'community', **checks)
+        self.assertEqual(report['files']['rancher']['sha256'], checks['rancher_sha256'])
+        self.assertNotIn('docker', report['files'])
+        self.assertEqual(windows_offline.inspect_windows_offline(self.root, __version__, 'community', **checks), report)
+        self.write('rancher', self.path('rancher').read_bytes() + b'tampered')
+        with self.assertRaisesRegex(ValueError, 'approved SHA-256'):
+            windows_offline.inspect_windows_offline(self.root, __version__, 'community', **checks)
+
     def test_launcher_must_match_checked_manifest_and_recipe(self):
         self.build()
         self.write('launcher', b'other launcher')

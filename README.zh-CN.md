@@ -91,7 +91,7 @@ Ubuntu 22.04 离线介质
     └── Hermes 镜像归档，供本地导入
 ```
 
-固定下载名对应同版安装包，摘要和安装回执用于发布核验。[Windows 完整离线介质](docs/operations/install-windows.md#windows-x64-完整离线安装)另需原厂提供的 WSL 和 Docker Desktop 安装文件。GitHub 发布社区版，组织可从同一公共源码构建内部版，私有配置在打包时注入，使用独立更新渠道。[构建与发布流程](docs/operations/release.md)
+固定下载名对应同版安装包，摘要和安装回执用于发布核验。[Windows 完整离线介质](docs/operations/install-windows.md#windows-x64-完整离线安装)另需发布清单指定的 WSL 和容器引擎安装文件。GitHub 发布社区版，组织可从同一公共源码构建内部版，私有配置在打包时注入，使用独立更新渠道。[构建与发布流程](docs/operations/release.md)
 
 ### 按文件名选包
 

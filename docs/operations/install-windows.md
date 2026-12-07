@@ -18,29 +18,31 @@ Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用
 
 ## Windows x64 完整离线安装
 
-以下步骤适用于使用 Docker Desktop 制作的 Windows 离线介质，例如 1.19.149。在联网准备机上取同版本、同渠道的完整安装器、安装校验回执和 Hermes 镜像，再加入发布清单指定的 Docker Desktop x64 安装器与 WSL x64 MSI。将[生成的介质](../development/complete-build.md#windows-x64-离线安装介质)复制到断网工位。核对来自发布渠道的生成脚本和清单摘要。第三方安装器由原厂或获准的组织渠道提供。
+在联网准备机上取同版本、同渠道的完整安装器、安装校验回执、Hermes 镜像和离线清单，再加入清单指定的 WSL 与容器引擎安装器。Rancher Desktop 介质使用 `rancher-desktop-x64.msi`。1.19.149 发布的介质使用 `docker-desktop-x64.exe`。将[生成的介质](../development/complete-build.md#windows-x64-离线安装介质)复制到断网工位。核对来自发布渠道的脚本和清单摘要。第三方安装器由原厂或获准的组织渠道提供。
 
-用日常运行 DeckLab 的 Windows 账户登录桌面，在 PowerShell 中打开介质目录，将下面的版本号换成介质版本。校验会核对各文件的 SHA-256，并调用 Windows 验证 Docker Desktop 和 WSL 的 Authenticode 发布者签名。Windows 缺少可信证书链时，请使用组织认可的证书配置。
-
-```powershell
-.\decklab-1.19.117-windows-amd64-offline.ps1
-.\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallDeckLab
-```
-
-需要设备助手或图形用例时，先按微软文档启用 `VirtualMachinePlatform` Windows 功能，并按提示重启。回到同一账户的桌面后运行以下命令。WSL MSI 可按系统要求请求管理员权限。Docker Desktop 的安装向导可能等待桌面确认。首次启动 Docker Desktop 时，请审核其许可及组织登录要求。
+用日常运行 DeckLab 的 Windows 账户登录桌面，在 PowerShell 中打开介质目录，将下面的版本号换成介质版本。校验会核对各文件的 SHA-256，并调用 Windows 验证 WSL 和所选容器引擎安装器的厂商签名。Windows 缺少可信证书链时，请使用组织认可的证书配置。
 
 ```powershell
-.\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallWsl
-.\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallDocker
+$Version = '<介质版本>'
+$Installer = ".\decklab-$Version-windows-amd64-offline.ps1"
+& $Installer
+& $Installer -Action InstallDeckLab
 ```
 
-启动 Docker Desktop，等待本机 Linux 容器引擎就绪。然后以同一账户导入 Hermes，路径换成安装向导所选目录。若脚本报告 `decklab.exe` 摘要不符，请先运行这套介质的 `InstallDeckLab`，再导入 Hermes。
+需要设备助手或图形用例时，先按微软文档启用 Windows 的「虚拟机平台」和「适用于 Linux 的 Windows 子系统」，并按提示重启。回到同一账户的桌面后安装 WSL 和清单指定的容器引擎。Windows 可能请求管理员权限。下例使用 Rancher Desktop，Docker Desktop 介质用 `-Action InstallDocker`。
 
 ```powershell
-.\decklab-1.19.117-windows-amd64-offline.ps1 -Action LoadHermes -DeckLabPath 'D:\DeckLab\decklab.exe'
+& $Installer -Action InstallWsl
+& $Installer -Action InstallRancherDesktop
 ```
 
-Windows 策略禁止运行该脚本时，核对介质的 SHA-256 和厂商签名，直接运行完整安装器、WSL MSI 和 Docker Desktop 安装器。启动 Docker Desktop 后，从已安装的 DeckLab 导入 Hermes。外部模型服务仍需工位可访问。[微软的 WSL 离线安装文档](https://learn.microsoft.com/en-us/windows/wsl/install#offline-install) · [Docker 的 Windows 安装文档](https://docs.docker.com/desktop/setup/install/windows-install/) · [Hermes 导入](../modules/agent-access.md#从离线镜像启用设备助手)
+启动 Rancher Desktop，选择 **dockerd (moby)** 并关闭 Kubernetes，或在同一账户运行 `rdctl start --container-engine.name=moby --kubernetes.enabled=false`。Docker Desktop 介质启动 Docker Desktop 的 Linux 容器模式。等本机引擎就绪后，以同一账户导入 Hermes，路径换成安装向导所选目录。若脚本报告 `decklab.exe` 摘要不符，请先运行这套介质的 `InstallDeckLab`。
+
+```powershell
+& $Installer -Action LoadHermes -DeckLabPath 'D:\DeckLab\decklab.exe'
+```
+
+Windows 策略禁止运行该脚本时，核对介质的 SHA-256 和厂商签名，直接运行完整安装器、WSL MSI 和容器引擎安装器。引擎就绪后，从已安装的 DeckLab 导入 Hermes。外部模型服务仍需工位可访问。[微软的 WSL 离线安装文档](https://learn.microsoft.com/en-us/windows/wsl/install#offline-install) · [Rancher Desktop 断网运行](https://docs.rancherdesktop.io/how-to-guides/running-air-gapped/) · [Hermes 导入](../modules/agent-access.md#从离线镜像启用设备助手)
 
 ## 局域网访问
 

@@ -22,6 +22,7 @@ INSTALLER = ROOT / 'tools/windows_offline_install.ps1'
 HERMES_IMPORTER = 'decklab_core/hermes_component.py'
 VENDOR = {
     'docker': ('docker-desktop-x64.exe', 2 * 1024**3, bytes.fromhex('4d5a')),
+    'rancher': ('rancher-desktop-x64.msi', 2 * 1024**3, bytes.fromhex('d0cf11e0a1b11ae1')),
     'wsl': ('wsl-x64.msi', 1024**3, bytes.fromhex('d0cf11e0a1b11ae1')),
 }
 SHA256 = re.compile(r'[a-fA-F0-9]{64}')
@@ -68,7 +69,7 @@ def inspect_vendor(path, role, sha256):
     return entry
 
 
-def _document(directory, version, edition, *, docker_sha256, wsl_sha256, hermes_sha256,
+def _document(directory, version, edition, *, wsl_sha256, hermes_sha256, docker_sha256=None, rancher_sha256=None,
               terminal_sources=None, windows_terminal_manifest=None):
     from tools.verify_release import check_windows_receipt, inspect_hermes_archive, release_file
 
@@ -76,6 +77,9 @@ def _document(directory, version, edition, *, docker_sha256, wsl_sha256, hermes_
         raise ValueError('Windows offline kit must match the checkout version and selected release edition')
     if not SHA256.fullmatch(hermes_sha256 or ''):
         raise ValueError('Provide the approved SHA-256 for the Hermes image')
+    if bool(docker_sha256) == bool(rancher_sha256):
+        raise ValueError('Provide the approved SHA-256 for exactly one Windows container installer')
+    runtime = 'rancher' if rancher_sha256 else 'docker'
     names = offline_names(version)
     setup = release_file(regular_file(directory / names['setup']))
     receipt = regular_file(directory / names['receipt'], 2 * 1024 ** 2)
@@ -99,7 +103,7 @@ def _document(directory, version, edition, *, docker_sha256, wsl_sha256, hermes_
     files = {
         'setup': setup,
         'receipt': release_file(receipt),
-        'docker': inspect_vendor(directory / names['docker'], 'docker', docker_sha256),
+        runtime: inspect_vendor(directory / names[runtime], runtime, rancher_sha256 or docker_sha256),
         'wsl': inspect_vendor(directory / names['wsl'], 'wsl', wsl_sha256),
     }
     hermes = inspect_hermes_archive(directory / names['hermes'], version, hermes_sha256)
@@ -157,12 +161,15 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path, help='local staging with complete setup, exact receipt, Hermes and vendor prerequisites')
     parser.add_argument('--version', required=True)
     parser.add_argument('--edition', choices=('community', 'internal'), required=True)
-    parser.add_argument('--docker-sha256', required=True, help='official or organization-approved Docker Desktop SHA-256')
+    engine = parser.add_mutually_exclusive_group(required=True)
+    engine.add_argument('--docker-sha256', help='official or organization-approved Docker Desktop SHA-256')
+    engine.add_argument('--rancher-sha256', help='official or organization-approved Rancher Desktop x64 MSI SHA-256')
     parser.add_argument('--wsl-sha256', required=True, help='official or organization-approved standalone x64 WSL MSI SHA-256')
     parser.add_argument('--hermes-sha256', required=True, help='approved SHA-256 of the shared Hermes archive')
     args = parser.parse_args()
     try:
         result = build_windows_offline(args.directory, args.version, args.edition, docker_sha256=args.docker_sha256,
+                                       rancher_sha256=args.rancher_sha256,
                                        wsl_sha256=args.wsl_sha256, hermes_sha256=args.hermes_sha256)
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Windows offline build failed: {error}\n')

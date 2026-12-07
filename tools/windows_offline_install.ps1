@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Verify', 'InstallDeckLab', 'InstallWsl', 'InstallDocker', 'LoadHermes')]
+    [ValidateSet('Verify', 'InstallDeckLab', 'InstallWsl', 'InstallDocker', 'InstallRancherDesktop', 'LoadHermes')]
     [string]$Action = 'Verify',
     [string]$DeckLabPath
 )
@@ -23,6 +23,7 @@ function Get-AssetSha256([string]$Path) {
 
 function Get-CheckedAsset([string]$Role) {
     $entry = $Files[$Role]
+    if (-not $entry) { throw "This kit does not contain the $Role installer." }
     $path = Join-Path $PSScriptRoot $entry.Name
     $item = Get-Item -LiteralPath $path
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -47,7 +48,7 @@ $isAmd64 = ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64' -and -not $env:PROCESSOR_ARC
 if (-not $isAmd64) {
     throw 'This kit requires native amd64 Windows PowerShell.'
 }
-if ($Action -in @('InstallDeckLab', 'InstallDocker') -and (Get-Process -Id $PID).SessionId -eq 0) {
+if ($Action -in @('InstallDeckLab', 'InstallDocker', 'InstallRancherDesktop') -and (Get-Process -Id $PID).SessionId -eq 0) {
     throw 'Run this action from the signed-in Windows desktop. The installer needs a visible window.'
 }
 
@@ -56,6 +57,7 @@ switch ($Action) {
         foreach ($role in ($Files.Keys | Sort-Object)) {
             $asset = Get-CheckedAsset $role
             if ($role -eq 'docker') { Assert-Publisher $asset @('Docker Inc', 'Docker Inc.') }
+            if ($role -eq 'rancher') { Assert-Publisher $asset @('SUSE LLC') }
             if ($role -eq 'wsl') { Assert-Publisher $asset @('Microsoft Corporation') }
             Write-Output "$role OK"
         }
@@ -85,6 +87,19 @@ switch ($Action) {
         $result = Start-Process -FilePath $dockerSetup -Wait -PassThru -ArgumentList 'install', '--user', '--backend=wsl-2'
         if ($result.ExitCode -ne 0) { throw "Docker Desktop setup exit code $($result.ExitCode)" }
     }
+    'InstallRancherDesktop' {
+        $msi = Get-CheckedAsset 'rancher'
+        Assert-Publisher $msi @('SUSE LLC')
+        & (Join-Path $env:SystemRoot 'System32\wsl.exe') --version
+        if ($LASTEXITCODE -ne 0) { throw 'Install WSL and enable Virtual Machine Platform first.' }
+        $result = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -Wait -PassThru `
+            -ArgumentList "/i `"$msi`" WSLINSTALLED=1 /norestart"
+        if ($result.ExitCode -eq 3010) {
+            Write-Output 'Restart Windows before continuing.'
+        } elseif ($result.ExitCode -ne 0) {
+            throw "Rancher Desktop setup exit code $($result.ExitCode)"
+        }
+    }
     'LoadHermes' {
         if (-not $DeckLabPath) { throw 'Provide the path to the installed decklab.exe with -DeckLabPath.' }
         $installation = Get-Item -LiteralPath $DeckLabPath
@@ -104,30 +119,47 @@ switch ($Action) {
             throw 'Installed decklab.exe differs from the complete setup verified for this kit. Install DeckLab from this kit first.'
         }
         $image = Get-CheckedAsset 'hermes'
-        # Force Desktop's local Linux daemon, independently of a remote Docker host in the shell.
+        # Select the kit's local Linux daemon even if the shell normally uses a remote context.
         $previousContext = $env:DOCKER_CONTEXT
         $previousHost = $env:DOCKER_HOST
+        $previousPath = $env:Path
         try {
-            $env:DOCKER_CONTEXT = 'desktop-linux'
-            $env:DOCKER_HOST = $null
-            $docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue
-            if ($docker) {
-                $dockerPath = $docker.Source
-            } else {
-                $dockerPath = Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\resources\bin\docker.exe'
+            if ($Files.ContainsKey('rancher')) {
+                $rancherBin = Join-Path $env:ProgramFiles 'Rancher Desktop\resources\resources\win32\bin'
+                $dockerPath = Join-Path $rancherBin 'docker.exe'
                 if (-not (Test-Path -LiteralPath $dockerPath -PathType Leaf)) {
-                    $dockerPath = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
+                    throw 'Install Rancher Desktop from this kit first.'
                 }
-            }
-            $endpoint = & $dockerPath context inspect desktop-linux --format '{{.Endpoints.docker.Host}}'
-            if ($LASTEXITCODE -ne 0 -or $endpoint -ne 'npipe:////./pipe/dockerDesktopLinuxEngine') {
-                throw 'Start Docker Desktop in Linux containers mode under this Windows account.'
+                $env:DOCKER_CONTEXT = $null
+                $env:DOCKER_HOST = 'npipe:////./pipe/docker_engine'
+                $env:Path = "$rancherBin;$previousPath"
+                $engine = & $dockerPath info --format '{{.OSType}}|{{.OperatingSystem}}'
+                if ($LASTEXITCODE -ne 0 -or $engine -notlike 'linux|Rancher Desktop*') {
+                    throw 'Start Rancher Desktop with the dockerd (moby) engine under this Windows account.'
+                }
+            } else {
+                $env:DOCKER_CONTEXT = 'desktop-linux'
+                $env:DOCKER_HOST = $null
+                $docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue
+                if ($docker) {
+                    $dockerPath = $docker.Source
+                } else {
+                    $dockerPath = Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\resources\bin\docker.exe'
+                    if (-not (Test-Path -LiteralPath $dockerPath -PathType Leaf)) {
+                        $dockerPath = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
+                    }
+                }
+                $endpoint = & $dockerPath context inspect desktop-linux --format '{{.Endpoints.docker.Host}}'
+                if ($LASTEXITCODE -ne 0 -or $endpoint -ne 'npipe:////./pipe/dockerDesktopLinuxEngine') {
+                    throw 'Start Docker Desktop in Linux containers mode under this Windows account.'
+                }
             }
             & $installation.FullName update --hermes-image $image --sha256 $Files.hermes.Sha256
             if ($LASTEXITCODE -ne 0) { throw "Hermes import exit code $LASTEXITCODE" }
         } finally {
             $env:DOCKER_CONTEXT = $previousContext
             $env:DOCKER_HOST = $previousHost
+            $env:Path = $previousPath
         }
     }
 }

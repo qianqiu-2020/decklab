@@ -45,13 +45,13 @@ Windows 和 Ubuntu 工位可以共用这份可选归档。发布包含此组件�
 
 ### Windows x64 离线安装介质
 
-在一个本地目录中准备同版、同渠道的完整 Windows 安装器和 `windows-install-verification.json`，以及已审核的独立 Hermes 镜像。联网准备机从原厂或获准的组织渠道取得完整的 Docker Desktop x64 EXE 和 WSL x64 MSI。对照原厂发布摘要并在可信的 Windows 上验证签名和时间戳。将两者分别保存为 `docker-desktop-x64.exe`、`wsl-x64.msi`。组织提供共享安装脚本时，按原有方法从组织取得可独立安装的厂商文件，离线介质使用这些本地文件。
+在一个本地目录中准备同版、同渠道的完整 Windows 安装器和 `windows-install-verification.json`，以及已审核的独立 Hermes 镜像。联网准备机从原厂或获准的组织渠道取得 Rancher Desktop x64 MSI 和 WSL x64 MSI，分别保存为 `rancher-desktop-x64.msi`、`wsl-x64.msi`。对照原厂发布摘要，并在可信的 Windows 上验证签名和时间戳。需要准备 Docker Desktop 介质时，使用 `docker-desktop-x64.exe` 并将下例的 `--rancher-sha256` 换成 `--docker-sha256`。
 
 ```sh
 python3 tools/windows_offline.py "$OFFLINE_DIRECTORY" --version "$VERSION" --edition "$EDITION" \
-  --docker-sha256 "$DOCKER_SHA256" --wsl-sha256 "$WSL_SHA256" --hermes-sha256 "$HERMES_SHA256"
+  --rancher-sha256 "$RANCHER_SHA256" --wsl-sha256 "$WSL_SHA256" --hermes-sha256 "$HERMES_SHA256"
 python3 tools/verify_release.py "$OFFLINE_DIRECTORY" --version "$VERSION" --edition "$EDITION" \
-  --windows-offline --docker-sha256 "$DOCKER_SHA256" --wsl-sha256 "$WSL_SHA256" --sha256 "$HERMES_SHA256"
+  --windows-offline --rancher-sha256 "$RANCHER_SHA256" --wsl-sha256 "$WSL_SHA256" --sha256 "$HERMES_SHA256"
 ```
 
 生成的 `decklab-<版本>-windows-amd64-offline.json` 和同名 `.ps1` 绑定完整包、已安装文件回执、Hermes 镜像和两个厂商安装文件。构建时从完整包回执核对冻结的 Hermes 导入器、构建脚本和 worker，并将 `decklab.exe` 摘要写入清单及启动器。导入 Hermes 前，启动器再次核对实际运行的 `decklab.exe`。执行厂商安装文件前，脚本复核已审核的摘要、Windows 信任的 Authenticode 签名及发布者身份。完整介质的第三方附件可在本地准备，与公开附件分开交付。[断网工位安装步骤](../operations/install-windows.md#windows-x64-完整离线安装)

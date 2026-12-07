@@ -783,7 +783,9 @@ def main():
     parser.add_argument('--web-predecessor', type=Path, action='append', default=[],
                         help='earlier-base Web receipt to use when verifying the tagged release (repeatable)')
     parser.add_argument('--sha256', help='published SHA-256 for the Hermes image in the selected verification mode')
-    parser.add_argument('--docker-sha256', help='approved Docker Desktop archive SHA-256 for a Windows offline kit')
+    engine = parser.add_mutually_exclusive_group()
+    engine.add_argument('--docker-sha256', help='approved Docker Desktop archive SHA-256 for a Windows offline kit')
+    engine.add_argument('--rancher-sha256', help='approved Rancher Desktop x64 MSI SHA-256 for a Windows offline kit')
     parser.add_argument('--wsl-sha256', help='approved WSL x64 MSI SHA-256 for a Windows offline kit')
     parser.add_argument('--require-components', action='store_true', help='require both station and desktop packages on both platforms')
     parser.add_argument('--require-center', action='store_true', help='require the independent resource center zipapp')
@@ -819,9 +821,9 @@ def main():
         parser.error('--sha256 requires Hermes or offline kit verification')
     if (args.hermes_image or args.windows_offline) and not args.sha256:
         parser.error('this verification mode requires --sha256 for the Hermes archive')
-    if args.windows_offline and not (args.docker_sha256 and args.wsl_sha256):
-        parser.error('--docker-sha256 and --wsl-sha256 are required together for --windows-offline')
-    if not args.windows_offline and (args.docker_sha256 or args.wsl_sha256):
+    if args.windows_offline and not ((args.docker_sha256 or args.rancher_sha256) and args.wsl_sha256):
+        parser.error('--windows-offline requires --wsl-sha256 and either --rancher-sha256 or --docker-sha256')
+    if not args.windows_offline and (args.docker_sha256 or args.rancher_sha256 or args.wsl_sha256):
         parser.error('vendor prerequisite digests require --windows-offline')
     if args.windows_terminal_manifest and (not args.require_go_terminal or args.linux_package):
         parser.error('--windows-terminal-manifest requires Windows release verification with --require-go-terminal')
@@ -864,7 +866,8 @@ def main():
             print(json.dumps(inspect_windows_offline(args.directory, args.version, args.edition,
                                                       terminal_sources=terminal_sources,
                                                       windows_terminal_manifest=args.windows_terminal_manifest,
-                                                      docker_sha256=args.docker_sha256, wsl_sha256=args.wsl_sha256,
+                                                      docker_sha256=args.docker_sha256, rancher_sha256=args.rancher_sha256,
+                                                      wsl_sha256=args.wsl_sha256,
                                                       hermes_sha256=args.sha256), indent=2, sort_keys=True))
             return
         if args.ubuntu_offline:
