@@ -5156,15 +5156,19 @@ test('tasks awaiting cancellation show unknown progress and cannot be cancelled 
 
 test('runtime diagnostics are on demand and separate the web and collector status', async () => {
   const h = harness();
-  assert.equal(h.requests.some(r => ['/healthz', '/api/health'].includes(r.url)), false);
+  assert.equal(h.requests.some(r => ['/healthz', '/api/health', '/api/diagnostics'].includes(r.url)), false);
   h.get('b-system-diagnostics').click();
   h.take('/healthz').resolve({version: '1.19.8', backend_transport: 'local',
     listeners:{http_port:8898, https:{state:'failed', port:8443, phase:'bind'}}});
   h.take('/api/health').resolve({}, 502);
+  h.take('/api/diagnostics').resolve({management:[
+    {id:'0000123412341234', provider:'redfish', state:'processor-absent'},
+  ]});
   await drain();
   const report = h.get('diagnostics-body').textContent;
   assert.match(report, /网页服务.*1\.19\.8.*采集与归档.*HTTP 502/);
   assert.match(report, /HTTP 监听端口8898.*启动失败.*8443.*绑定端口/);
+  assert.match(report, /管理控制器.*Redfish.*0000123412341234.*处理器缺失/);
   assert.equal(h.get('diagnostics-refresh').disabled, false);
 });
 
@@ -5269,15 +5273,18 @@ test('native diagnostic close clears the report and rejects an earlier dialog re
   const open = () => h.get('b-system-diagnostics').click();
   open();
   const previousWeb = h.take('/healthz'), previousCollector = h.take('/api/health');
+  const previousManagement = h.take('/api/diagnostics');
   dialog.close();
   dialog.emit('close');
   assert.equal(h.get('diagnostics-body').textContent, '');
   open();
   h.take('/healthz').resolve({version:'current-web'});
   h.take('/api/health').resolve({version:'current-collector'});
+  h.take('/api/diagnostics').resolve({management:[]});
   await drain();
   previousWeb.resolve({version:'previous-web'});
   previousCollector.resolve({version:'previous-collector'});
+  previousManagement.resolve({management:[{id:'previous-management',provider:'redfish',state:'verified'}]});
   await drain();
   assert.match(h.get('diagnostics-body').textContent, /current-web.*current-collector/);
   assert.doesNotMatch(h.get('diagnostics-body').textContent, /previous-/);

@@ -16,6 +16,22 @@ interface CollectorHealth {
   storage?: {free?: number; total?: number};
   log_errors?: unknown[];
 }
+interface ManagementDiagnostic {
+  id: string;
+  provider: string;
+  state: string;
+  checked_at?: number;
+}
+const managementStates = {
+  pending: '等待首次检查',
+  verified: '身份已核实',
+  'mapping-verified': '管理记录已匹配',
+  'identity-unverified': '目标身份无法核实',
+  'processor-absent': '控制器报告处理器缺失，无法核实身份',
+  'certificate-unverified': '控制器证书无法验证',
+  'read-failed': '无法读取控制器',
+};
+
 export async function load(
   request: <T>(url: string) => Promise<T>,
   origin: string,
@@ -23,6 +39,7 @@ export async function load(
 ): Promise<Report> {
   const results = await Promise.allSettled([
     request<WebHealth>('/healthz'), request<CollectorHealth>('/api/health'),
+    request<{management?: ManagementDiagnostic[]}>('/api/diagnostics'),
   ]);
   const web = results[0].status === 'fulfilled' ? results[0].value || {} : {};
   const collector = results[1].status === 'fulfilled' ? results[1].value || {} : {};
@@ -44,5 +61,16 @@ export async function load(
     ['日志磁盘剩余', size(storage.free)], ['日志磁盘容量', size(storage.total)],
     ['日志错误数', Array.isArray(collector.log_errors) ? collector.log_errors.length : ''],
     ['读取失败', sideError(results[1])]]);
+  if (results[2].status === 'fulfilled') {
+    const targets = results[2].value?.management;
+    if (Array.isArray(targets)) {
+      section('管理控制器', targets.map(target => [
+        (target.provider === 'redfish' ? 'Redfish' : 'BMC') + ' · ' + target.id,
+        [known(managementStates, target.state), time(target.checked_at)].filter(Boolean).join(' · '),
+      ]));
+    }
+  } else {
+    section('管理控制器', [['读取失败', sideError(results[2])]]);
+  }
   return {sections};
 }

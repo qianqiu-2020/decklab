@@ -211,6 +211,33 @@ class LogMaintenance:
         return result
 
 
+MANAGEMENT_ERRORS = {
+    'Redfish TLS certificate could not be verified': 'certificate-unverified',
+    'Redfish processor is absent; asset identity could not be verified': 'processor-absent',
+    'Redfish processor identity changed or unavailable': 'identity-unverified',
+    'Redfish system identity changed': 'identity-unverified',
+    'Redfish system or chassis mapping changed': 'identity-unverified',
+    'Redfish chassis identity changed': 'identity-unverified',
+    'configured Redfish system no longer matches the registered board': 'identity-unverified',
+}
+
+
+def diagnostic_id(identity):
+    return hashlib.sha256(identity.encode('utf-8')).hexdigest()[:16]
+
+
+def management_diagnostic(serial, provider, status):
+    if not status:
+        state = 'pending'
+    elif status.get('reachable'):
+        state = 'verified'
+        if provider == 'bmc':
+            state = 'mapping-verified' if status.get('identity_verified') else 'identity-unverified'
+    else:
+        state = MANAGEMENT_ERRORS.get(status.get('error'), 'read-failed')
+    return {'id': diagnostic_id(serial), 'provider': provider, 'state': state, 'checked_at': status.get('checked_at')}
+
+
 def diagnostic_summary(manager, root, started):
     """Allowlist only: no raw exceptions, labels, addresses, paths, commands or credentials."""
     devices = manager.all_devices()
@@ -224,7 +251,7 @@ def diagnostic_summary(manager, root, started):
         info = device.probe_info if isinstance(device.probe_info, dict) else {}
         status = info.get('identity_status')
         boards.append({
-            'id': hashlib.sha256(identity.encode('utf-8')).hexdigest()[:16],
+            'id': diagnostic_id(identity),
             'online': bool(device.present), 'identified': bool(device.serial),
             'identity_status': status if status in ('confirmed', 'provisional') else 'unidentified',
             'serial_logging_ok': not bool(device.log_error),
@@ -232,8 +259,10 @@ def diagnostic_summary(manager, root, started):
             'adb_sessions': len(adb), 'adb_log_errors': sum(bool(s.log_error) for s in adb),
         })
     maintenance = manager.maintenance
+    management = getattr(manager, 'management_diagnostics', None)
     return {'format_version': 1, 'version': __version__, 'platform': sys.platform,
             'python': '%d.%d.%d' % sys.version_info[:3],
             'uptime': max(0, time.time() - started),
             'storage': disk_status(root, maintenance.policy),
-            'retention': maintenance.snapshot(), 'boards': boards}
+            'retention': maintenance.snapshot(), 'boards': boards,
+            'management': [management_diagnostic(*row) for row in management()] if management else []}

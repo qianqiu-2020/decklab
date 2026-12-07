@@ -3,6 +3,7 @@ package redfish
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -42,6 +43,8 @@ var (
 	ErrSystemMapping     = errors.New("Redfish system or chassis mapping changed")
 	ErrChassisIdentity   = errors.New("Redfish chassis identity changed")
 	ErrProcessorIdentity = errors.New("Redfish processor identity changed or unavailable")
+	ErrProcessorAbsent   = errors.New("Redfish processor is absent; asset identity could not be verified")
+	ErrTLSVerification   = errors.New("Redfish TLS certificate could not be verified")
 	ErrResetCapability   = errors.New("Redfish system does not advertise the requested reset type")
 )
 
@@ -160,7 +163,12 @@ func Prepare(ctx context.Context, target Target) (*Session, Inspection, error) {
 }
 
 func (session *Session) get(ctx context.Context, path string) (map[string]any, error) {
-	return session.client.Object(ctx, http.MethodGet, path, nil, session.authorization)
+	object, err := session.client.Object(ctx, http.MethodGet, path, nil, session.authorization)
+	var certificateError *tls.CertificateVerificationError
+	if errors.As(err, &certificateError) {
+		return nil, ErrTLSVerification
+	}
+	return object, err
 }
 
 // Power sends exactly the reset type discovered by Prepare for this session.
@@ -267,9 +275,15 @@ func (session *Session) checkProcessor(ctx context.Context, systemPath string) e
 	if err != nil {
 		return err
 	}
-	if !target.pathMatches(processor["@odata.id"], path) || text(processor["Id"]) != target.ProcessorID ||
-		text(processor["ProcessorType"]) != "CPU" || text(processor["SerialNumber"]) != target.ProcessorSerialNumber ||
-		text(field(processor["Status"], "State")) != "Enabled" {
+	if !target.pathMatches(processor["@odata.id"], path) || text(processor["Id"]) != target.ProcessorID {
+		return ErrProcessorIdentity
+	}
+	state := text(field(processor["Status"], "State"))
+	if state == "Absent" {
+		return ErrProcessorAbsent
+	}
+	if text(processor["ProcessorType"]) != "CPU" || text(processor["SerialNumber"]) != target.ProcessorSerialNumber ||
+		state != "Enabled" {
 		return ErrProcessorIdentity
 	}
 	return nil

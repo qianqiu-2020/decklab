@@ -253,7 +253,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/operation` | Active console lease and optional input owner |
 | POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
-| GET `/api/diagnostics` | Sanitized platform diagnostic summary; unavailable to single-board grants |
+| GET `/api/diagnostics` | Sanitized platform diagnostic summary. `management` lists verification states for configured management targets, including unregistered targets; unavailable to single-board grants. |
 
 `GET /api/session` also supports `window=page` or `window=tail` with `max_bytes`
 between 1 and 65536. Polling returns immediately by default. With the original

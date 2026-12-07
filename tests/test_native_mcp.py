@@ -2783,11 +2783,16 @@ class InstalledGatewayTests(unittest.TestCase):
             fixture.control.https_status = {
                 'state': 'failed', 'port': 8444, 'phase': 'certificate', 'error': 'private certificate detail',
             }
-            report = payload(tool('get_station_diagnostics'))
-            status, web_report = api_request(fixture.url, '/api/diagnostics', fixture.owner_token)
+            management = [('fixture-rack-asset', 'redfish', {'reachable': False, 'checked_at': 123,
+                          'error': 'Redfish processor is absent; asset identity could not be verified'})]
+            with mock.patch.object(fixture.manager, 'management_diagnostics', return_value=management):
+                report = payload(tool('get_station_diagnostics'))
+                status, web_report = api_request(fixture.url, '/api/diagnostics', fixture.owner_token)
             self.assertEqual(status, 200, web_report)
-            for name in ('version', 'boards', 'retention'):
+            for name in ('version', 'boards', 'retention', 'management'):
                 self.assertEqual(report[name], web_report[name])
+            self.assertEqual(report['management'][0]['state'], 'processor-absent')
+            self.assertNotIn('fixture-rack-asset', json.dumps(report))
             status, web_health = api_request(fixture.url, '/healthz', fixture.owner_token)
             self.assertEqual(status, 200, web_health)
             self.assertEqual(report['web'], {

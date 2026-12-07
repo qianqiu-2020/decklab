@@ -14,6 +14,7 @@ _CONFLICTS = {
     b'Redfish system or chassis mapping changed',
     b'Redfish chassis identity changed',
     b'Redfish processor identity changed or unavailable',
+    b'Redfish processor is absent; asset identity could not be verified',
     b'Redfish system does not advertise the requested reset type',
 }
 
@@ -34,8 +35,11 @@ class RedfishSession:
     def _receive(self):
         channel, data = self.transport._checked_frame(self._check_time)
         self.check()
-        if channel == _CONTROL_CONFLICT and data in _CONFLICTS:
-            raise TaskError(data.decode('ascii'), 409)
+        if channel == _CONTROL_CONFLICT:
+            if data in _CONFLICTS:
+                raise TaskError(data.decode('ascii'), 409)
+            if data == b'Redfish TLS certificate could not be verified':
+                raise TaskError(data.decode('ascii'), 502)
         return channel, data
 
     def inspect(self, target):

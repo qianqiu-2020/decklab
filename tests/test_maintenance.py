@@ -204,13 +204,16 @@ class MaintenanceTests(unittest.TestCase):
                                   'model': 'secret-model', 'identity_status': 'confirmed'}
         self.device.log_error = 'secret-token /private/data'
         self.device.ssh_sessions['sid'] = types.SimpleNamespace(log_error='secret-ssh-password')
-        result = diagnostic_summary(self.manager, str(self.root), self.now)
+        management = [('secret-slot', 'bmc', {'reachable': False, 'error': 'secret-token /private/data'})]
+        with mock.patch.object(self.manager, 'management_diagnostics', create=True, return_value=management):
+            result = diagnostic_summary(self.manager, str(self.root), self.now)
         encoded = json.dumps(result)
         for secret in ('secret', '/private/data', 'private board output', '/secret/tty'):
             self.assertNotIn(secret, encoded)
         self.assertFalse(result['boards'][0]['serial_logging_ok'])
         self.assertEqual(result['boards'][0]['ssh_log_errors'], 1)
         self.assertEqual(len(result['boards'][0]['id']), 16)
+        self.assertEqual(result['management'][0]['state'], 'read-failed')
 
     def test_policy_rejects_invalid_values_before_running(self):
         for value in ('-1', 'nan', '1.5', '36501', ''):

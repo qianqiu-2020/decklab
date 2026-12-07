@@ -71,7 +71,7 @@ class NativeRedfishTests(test_redfish.RedfishTests):
             config = self.config(server)
             untrusted = redfish_actions(dict(config, ca_file=''))['power-on']
             action = redfish_actions(config)['power-on']
-            with self.assertRaisesRegex(TaskError, '^Redfish discovery failed$'):
+            with self.assertRaisesRegex(TaskError, '^Redfish TLS certificate could not be verified$'):
                 untrusted.target.inspect(lambda: None)
             self.assertEqual(requests, [])
             path = action.target.path
@@ -132,7 +132,7 @@ class NativeRedfishTests(test_redfish.RedfishTests):
             action = redfish_actions(config)['power-on']
             notifications = []
             systems[action.target.path + '/Processors/cpu0']['Status'] = {'State': 'Absent'}
-            with self.assertRaisesRegex(TaskError, 'identity changed or unavailable'):
+            with self.assertRaisesRegex(TaskError, 'processor is absent'):
                 action.run(lambda: None, outcome=notifications.append)
             self.assertEqual(notifications, [])
             self.assertEqual({method for method, _, _ in requests}, {'GET'})

@@ -12,6 +12,7 @@ from unittest import mock
 import decklabctl
 from decklab_core.devices import Manager
 from decklab_core.hardware import HardwareBook
+from decklab_core.maintenance import diagnostic_summary
 from decklab_core.redfish import redfish_actions
 from decklab_core.storage import Store
 from decklab_core.tasks import TaskError
@@ -223,11 +224,33 @@ class RedfishTests(unittest.TestCase):
                 with self.subTest(update=update):
                     systems[processor_path] = dict(asset, **update)
                     outcomes = []
-                    with self.assertRaisesRegex(TaskError, '^Redfish processor identity changed or unavailable$'):
+                    message = ('Redfish processor is absent; asset identity could not be verified'
+                               if update.get('Status') == {'State': 'Absent'}
+                               else 'Redfish processor identity changed or unavailable')
+                    with self.assertRaisesRegex(TaskError, '^' + message + '$'):
                         action.run(lambda: None, outcome=outcomes.append)
                     self.assertEqual(outcomes, [])
             self.assertEqual({(method, route) for method, route, _ in requests},
                              {('GET', path), ('GET', path + '/ResetActionInfo'), ('GET', processor_path)})
+
+    def test_management_diagnostics_explain_absence_before_registering_board(self):
+        with rack() as (server, systems, requests):
+            serial = 'private-asset'
+            control = self.processor_config(server, systems)
+            manager = Manager(None, hardware=HardwareBook({'boards': {serial: {'control': control}}}))
+            self.addCleanup(manager.close)
+            target = manager.hardware.management_targets[serial]
+            system = systems[target.path + '/Processors/cpu0']
+            system['Status'] = {'State': 'Absent'}
+            self.assertEqual(diagnostic_summary(manager, self.secret.parent, 0)['management'][0]['state'], 'pending')
+            manager._poll_management_target(serial, target)
+            result = diagnostic_summary(manager, self.secret.parent, 0)
+            self.assertFalse(result['boards'])
+            self.assertEqual(result['management'][0]['state'], 'processor-absent')
+            self.assertEqual(result['management'][0]['provider'], 'redfish')
+            for private in (serial, PROCESSOR_ASSETS[0], str(self.secret), control['url']):
+                self.assertNotIn(private, json.dumps(result))
+            self.assertTrue(all(method == 'GET' for method, _, _ in requests))
 
     def test_processor_pinned_module_publishes_stable_id_and_uses_normal_board_task(self):
         with rack() as (server, systems, requests):

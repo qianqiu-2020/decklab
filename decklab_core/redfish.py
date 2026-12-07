@@ -8,6 +8,7 @@ import re
 import ssl
 import time
 from urllib.parse import urlsplit
+from urllib.error import URLError
 from urllib.request import build_opener, HTTPSHandler, ProxyHandler, Request
 from uuid import UUID
 
@@ -111,7 +112,13 @@ class RedfishTarget:
             req = Request(self.origin + path, data=data, headers=headers)
             if before_send is not None:
                 before_send()
-            with opener.open(req, timeout=min(5, remaining)) as response:
+            try:
+                response = opener.open(req, timeout=min(5, remaining))
+            except URLError as error:
+                if body is None and isinstance(error.reason, ssl.SSLCertVerificationError):
+                    raise TaskError('Redfish TLS certificate could not be verified', 502) from None
+                raise
+            with response:
                 if body is not None:
                     if response.status not in (200, 202, 204):
                         raise ValueError('invalid Redfish action receipt')
@@ -170,8 +177,11 @@ class RedfishTarget:
             processor = request(processor_path)
             status = processor.get('Status')
             if (processor.get('@odata.id') not in (processor_path, self.origin + processor_path)
-                    or processor.get('Id') != self.processor_id or processor.get('ProcessorType') != 'CPU'
-                    or processor.get('SerialNumber') != self.processor_serial_number
+                    or processor.get('Id') != self.processor_id):
+                raise TaskError('Redfish processor identity changed or unavailable', 409)
+            if isinstance(status, dict) and status.get('State') == 'Absent':
+                raise TaskError('Redfish processor is absent; asset identity could not be verified', 409)
+            if (processor.get('ProcessorType') != 'CPU' or processor.get('SerialNumber') != self.processor_serial_number
                     or not isinstance(status, dict) or status.get('State') != 'Enabled'):
                 raise TaskError('Redfish processor identity changed or unavailable', 409)
         state = system.get('PowerState')

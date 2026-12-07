@@ -206,6 +206,12 @@ class Manager:
             with self.lock:
                 self._management_polling.discard(serial)
 
+    def management_diagnostics(self):
+        with self.lock:
+            return [(serial, 'bmc' if isinstance(target, BmcTarget) else 'redfish',
+                     dict(self.management_status.get(serial, {})))
+                    for serial, target in sorted(self.hardware.management_targets.items())]
+
     def _register_observed_bmc(self, serial, target):
         registry = self.board_registry
         if registry is None:

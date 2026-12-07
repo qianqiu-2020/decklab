@@ -206,5 +206,5 @@ def register_station_tools(server, access, Context, read_only, write, call, owne
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_station_diagnostics(ctx: Context) -> dict[str, Any]:
-        """Owner only. Read Web version and listeners, collector health and the sanitized board summary. If a route is unavailable, read_errors reports which part failed and the others remain available."""
+        """Owner only. Read Web and collector health, the sanitized board summary, and verification states for configured management targets, including targets not registered as boards yet. If a route is unavailable, read_errors reports which part failed."""
         return owner_call(ctx, access.diagnostics)

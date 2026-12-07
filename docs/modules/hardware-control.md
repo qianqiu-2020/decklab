@@ -151,6 +151,8 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 随安装包提供的 Go 工位进程负责 Redfish 的 HTTPS 查询和电源控制。采集器先记录已下发，再授权工位进程向核实的目标发送一次请求。掉线后按原任务查询结果。缺少这项能力的旧工位进程继续使用原来的 Redfish 客户端。
 
+设备尚未出现在列表中时，从「运行状态 → 管理控制器」查看最近一次探测。控制器证书无法验证、处理器缺失和目标身份无法核实分别显示。工位级 MCP 工具 `get_station_diagnostics` 返回相同的状态和检查时间。诊断报告用同一个摘要编号关联设备和管理目标。
+
 ## 只读观察 SpacemiT BMC 槽位
 
 资产台账只授予观察权限时，在硬件配置的 `boards` 下以已核对的板卡序列号为键，填写 `control.provider: "bmc"`、控制器 URL、台账板名 `board`、`module_index`、`usb_port` 和 `credentials_file`。设置 `observe_only: true` 和 `actions: []`。凭据放在服务账户可读的私有 JSON 文件，Linux 权限为 0600。保存配置后应用采集器设置。
