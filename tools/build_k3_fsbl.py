@@ -11,8 +11,9 @@ space of the training firmware of the other DDR generation (the vendor's
 and embeds it for later loads of the same board. Nothing is written to the
 board: the FSBL only runs from SRAM.
 
-The build records the image offsets of both training-firmware arrays
-(training_slots) so the host can embed a result without rebuilding.
+The dual-DDR build records the image offsets of both training-firmware arrays
+(training_slots) so the host can embed a result without rebuilding. The
+LPDDR5-only diagnostic build omits these slots and trains DDR in SRAM.
 """
 import argparse
 import hashlib
@@ -24,7 +25,6 @@ import tarfile
 import tempfile
 
 BOOTROM_LIMIT = 475136
-SPL_LOGLEVEL = 3  # 4 and above exceed the SRAM link region on the bundled K3 build.
 
 
 def digest(path):
@@ -60,6 +60,9 @@ def main():
     parser.add_argument('--cross-compile', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--config', type=Path, help='use a reviewed FSBL configuration as the build baseline')
+    parser.add_argument('--lpddr5-only', action='store_true', help='omit LPDDR4X support and embedded training slots')
+    parser.add_argument('--spl-loglevel', type=int, choices=range(8), default=3,
+                        help='SPL console log level (default: 3)')
     parser.add_argument('--jobs', type=int, default=8)
     args = parser.parse_args()
     if args.output.exists():
@@ -79,14 +82,19 @@ def main():
                 shutil.copyfile(args.config, source / '.config')
             else:
                 subprocess.run(make + ['k3_defconfig'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
-            subprocess.run([str(source / 'scripts/config'), '--file', str(source / '.config'),
-                            '--set-str', 'LOCALVERSION', '-decklab-ram',
-                            '--set-val', 'SPL_LOGLEVEL', str(SPL_LOGLEVEL)], check=True)
+            settings = [str(source / 'scripts/config'), '--file', str(source / '.config'),
+                        '--set-str', 'LOCALVERSION', '-decklab-ram',
+                        '--set-val', 'SPL_LOGLEVEL', str(args.spl_loglevel)]
+            if args.lpddr5_only:
+                settings += ['--enable', 'K3_DDR_LPDDR5', '--disable', 'K3_DDR_LPDDR4X']
+            subprocess.run(settings, check=True)
             subprocess.run(make + ['olddefconfig'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
             configuration = set((source / '.config').read_text().splitlines())
-            required = {'CONFIG_TARGET_SPACEMIT_K3=y', f'CONFIG_SPL_LOGLEVEL={SPL_LOGLEVEL}'}
+            lpddr4x = '# CONFIG_K3_DDR_LPDDR4X is not set' if args.lpddr5_only else 'CONFIG_K3_DDR_LPDDR4X=y'
+            required = {'CONFIG_TARGET_SPACEMIT_K3=y', f'CONFIG_SPL_LOGLEVEL={args.spl_loglevel}',
+                        'CONFIG_K3_DDR_LPDDR5=y', lpddr4x}
             if not required <= configuration:
-                raise RuntimeError('K3 FSBL configuration or SPL log level was not applied')
+                raise RuntimeError('K3 FSBL configuration, DDR type or SPL log level was not applied')
             subprocess.run(make + ['-j%d' % args.jobs], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
         fsbl = source / 'FSBL.bin'
         if not 0 < fsbl.stat().st_size <= BOOTROM_LIMIT:
@@ -94,14 +102,15 @@ def main():
         image = fsbl.read_bytes()
         if b'U-Boot SPL 2022.10-decklab-ram' not in image or b'DDR quick boot consume' not in image:
             raise RuntimeError('FSBL lacks the DeckLab version or quick-boot path')
-        slots = training_slots(args.cross_compile + 'nm', source / 'spl/u-boot-spl', image)
+        slots = {} if args.lpddr5_only else training_slots(args.cross_compile + 'nm', source / 'spl/u-boot-spl', image)
         (args.output / 'k3').mkdir()
         shutil.copyfile(fsbl, args.output / 'k3/FSBL.bin')
         shutil.copyfile(source / '.config', args.output / 'FSBL-CONFIGURATION.txt')
     (args.output / 'BUILD-INPUT.json').write_text(json.dumps({
         'uboot_commit': commit, 'source_patches': [], 'cross_compile': args.cross_compile,
         'configuration': args.config.name if args.config else 'k3_defconfig',
-        'localversion': '-decklab-ram', 'spl_loglevel': SPL_LOGLEVEL, 'training_slots': slots,
+        'localversion': '-decklab-ram', 'spl_loglevel': args.spl_loglevel, 'lpddr5_only': args.lpddr5_only,
+        **({'training_slots': slots} if slots else {}),
         'fsbl_sha256': digest(args.output / 'k3/FSBL.bin')}, indent=2) + '\n')
     print(args.output / 'k3/FSBL.bin')
 

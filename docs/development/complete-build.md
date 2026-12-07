@@ -176,6 +176,8 @@ Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESK
 
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。
 
+已确认使用 LPDDR5 的 K3 板可用 `tools/build_k3_fsbl.py --lpddr5-only --spl-loglevel 7` 构建详细日志版的 USB 下载 FSBL。沿用 `flash-loaders/k3/SOURCE-OFFER.txt` 中的源码、配置与工具链。将产物放入独立的加载器目录，更新清单中 `families.k3.fsbl` 的 SHA-256 并移除该条目的 `training_slots`，再通过 `DECKLAB_FLASH_LOADERS` 指向该清单。此版本需要现场重新训练内存，仅适用于 LPDDR5 板。一般工位使用同时支持两种内存的随包版本。
+
 ## 原生 Go 终端解析器
 
 Go 和 Node.js 解析器通过相同的本机终端协议与采集器通信。串口、SSH、ADB 和网页会话沿用原来的入口。正式构建在两平台为各自的完整包和工位包使用同一份 Go 解析器和源文件清单。内外两渠道应复用同一份已核对的对应平台目录。
