@@ -117,6 +117,10 @@ assert ('rdp-sources.zip' in layout.__file__) == bool(int(sys.argv[2]))
             read.assert_not_called()
 
     def test_station_update_preserves_installed_component_and_refuses_an_incomplete_set(self):
+        # This fixture models a station with only the desktop component installed.
+        patcher = mock.patch.object(updates, 'titanx_installed', return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         folder = self.root / 'mcp-runtime'
         folder.mkdir()
         (folder / 'decklab-mcp-worker').touch()
