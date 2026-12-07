@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Push-Location $root
 try {
+    & $Python tools/frontend_assets.py
+    if ($LASTEXITCODE -ne 0) { throw 'Browser and terminal asset build failed.' }
     if ($PackagingOnly) {
         $suites = @('test_windows_portable', 'test_windows_entrypoint', 'test_windows_web_update',
                     'test_windows_offline', 'test_bundle_manifest')
