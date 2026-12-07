@@ -1,6 +1,9 @@
 # Windows and Linux release receipts verify these checked-out source bytes.
 /decklab*.py text eol=lf
 /decklab_core/**/*.py text eol=lf
+# The Hermes image tag includes both of these exact byte streams.
+/packaging/device-agent.Dockerfile text eol=lf
+/tools/device_agent_worker.py text eol=lf
 /index.html text eol=lf
 /static/*.js text eol=lf
 /static/*.css text eol=lf
