@@ -22,7 +22,7 @@ NOTICES = 'third-party/visual-runner'
 # The two published PraisonAI crates omit their upstream license file.
 PRAISON_LICENSE = ROOT / 'packaging/third-party/praisonai-0.2.0/LICENSE'
 PRAISON_LICENSE_SHA256 = '92abc5cac5659c5c583aed07c427b61e5999989b5d98d18ec56451913f53b167'
-BUILD_SOURCES = ('Cargo.toml', 'Cargo.lock', 'src/main.rs')
+BUILD_SOURCES = ('Cargo.toml', 'Cargo.lock', 'src/main.rs', '.cargo/config.toml')
 LICENSE_ARCHIVE = 'licenses.zip'
 
 
@@ -96,6 +96,10 @@ def verify(directory, platform, *, expected_sources=None):
     verify_binary(binary, platform)
     if not os.access(binary, os.X_OK) or binary.is_symlink():
         raise ValueError('Graphical case runner is not executable')
+    if platform == 'windows-amd64':
+        imports = binary.read_bytes().lower()
+        if any(name in imports for name in (b'vcruntime140.dll\0', b'vcruntime140_1.dll\0')):
+            raise ValueError('Windows graphical case runner needs the Microsoft C runtime linked statically')
     data = json.loads((notices / 'source.json').read_text(encoding='ascii'))
     if (data['schema'] != 1 or data['engine'] != 'praisonai-rust' or data['platform'] != platform
             or data['binary_sha256'] != sha256(binary)

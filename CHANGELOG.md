@@ -6,7 +6,7 @@
 
 ## [Unreleased]
 
-## [1.19.154] - 2026-12-08
+## [1.19.155] - 2026-12-08
 
 ### Added
 
@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Windows 安装后可直接运行图形用例，无需另外安装 Microsoft Visual C++ 运行库。
 - 文件传输记录会显示板卡拒绝 SSH 登录等具体原因，方便检查对应板卡的连接设置。
 - 分离部署的 Web 和 MCP 可在采集节点安装板控插件，使用采集节点当前版本和发行渠道。
 
@@ -773,8 +774,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.154...HEAD
-[1.19.154]: https://github.com/qianqiu-2020/decklab/compare/v1.19.153...v1.19.154
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.155...HEAD
+[1.19.155]: https://github.com/qianqiu-2020/decklab/compare/v1.19.153...v1.19.155
 [1.19.153]: https://github.com/qianqiu-2020/decklab/compare/v1.19.152...v1.19.153
 [1.19.152]: https://github.com/qianqiu-2020/decklab/compare/v1.19.150...v1.19.152
 [1.19.150]: https://github.com/qianqiu-2020/decklab/compare/v1.19.149...v1.19.150

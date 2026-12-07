@@ -140,8 +140,11 @@ def run_case(turn):
             raise AgentError('无法启动图形用例执行器，请检查安装包', 503) from error
         with process:
             try:
-                with process.stdin:
-                    process.stdin.write(json.dumps(bridge.config()).encode())
+                try:
+                    with process.stdin:
+                        process.stdin.write(json.dumps(bridge.config()).encode())
+                except BrokenPipeError as error:
+                    raise AgentError('图形用例执行器在启动时退出，请检查安装包', 503) from error
                 while process.poll() is None and bridge.error is None and time.monotonic() < turn.deadline:
                     bridge.handle_request()
                 if bridge.error is not None:
