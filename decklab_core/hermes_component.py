@@ -43,11 +43,14 @@ def image_inputs(root=None):
 def docker_command():
     docker = shutil.which('docker')
     if not docker and sys.platform == 'win32':
-        # An already running DeckLab host does not receive Docker Desktop's
-        # updated PATH after a user installs it.
-        for variable, location in (('ProgramFiles', 'Docker/Docker'), ('LOCALAPPDATA', 'Programs/DockerDesktop')):
+        # An already running DeckLab host retains its original PATH.
+        for variable, relative in (
+            ('ProgramFiles', 'Rancher Desktop/resources/resources/win32/bin/docker.exe'),
+            ('ProgramFiles', 'Docker/Docker/resources/bin/docker.exe'),
+            ('LOCALAPPDATA', 'Programs/DockerDesktop/resources/bin/docker.exe'),
+        ):
             root = Path(os.environ.get(variable, ''))
-            candidate = root / location / 'resources/bin/docker.exe'
+            candidate = root / relative
             if root.is_absolute() and candidate.is_file():
                 return str(candidate)
     return docker

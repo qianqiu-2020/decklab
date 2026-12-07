@@ -146,7 +146,7 @@ Edge 沿用本次作业的占用和已核实的板卡连接。DeckLab 截图、�
 
 ### 按用例选择 Docker 环境
 
-Windows 工位使用 Docker Desktop 的 Linux 容器模式。板卡的 COM、USB ADB 和刷机接口由 Windows 原生 DeckLab 管理，容器通过当前 Edge 作业访问。Linux 工位使用 Edge 进程可访问的 Docker 引擎。给 Edge 设置 `DECKLAB_TITANX_CASE_IMAGES`，值为空格分隔的本地镜像名。Windows 由启动 DeckLab 的进程传给 Edge，Linux 服务可通过 `decklab-titanx.service` 的 drop-in 设置。空值时仍可运行普通 `sh` 用例。
+Windows 工位可使用 Rancher Desktop 的 dockerd (moby) 引擎。板卡的 COM、USB ADB 和刷机接口由 Windows 原生 DeckLab 管理，容器通过当前 Edge 作业访问。Linux 工位使用 Edge 进程可访问的 Docker 引擎。给 Edge 设置 `DECKLAB_TITANX_CASE_IMAGES`，值为空格分隔的本地镜像名。Windows 由启动 DeckLab 的进程传给 Edge，Linux 服务可通过 `decklab-titanx.service` 的 drop-in 设置。空值时仍可运行普通 `sh` 用例。[Windows 容器引擎配置](../operations/install-windows.md#联网安装容器引擎)
 
 在构建目录中放入同版本、与 Docker 引擎架构匹配的 Linux `case-cli`，可用 `packaging/titanx-case.Dockerfile` 在已有工具镜像上组装。下面示例使用带 Python 的基础镜像。
 

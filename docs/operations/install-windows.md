@@ -10,11 +10,15 @@ DeckLab 的 Windows x64 工位安装器包含主程序、网页、MCP、ADB、Fa
 
 已安装 TitanX 的内部工位用同渠道的完整安装器升级。完整安装器提供新版本的 Edge，沿用原有工位配置、板卡分配和任务记录。
 
-Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用 TitanX 组件提供的 `sh` 和 `case-cli.exe`。需要 Linux 工具的用例可单独选用 Docker Desktop 的 Linux 容器，继续通过本机 DeckLab 操作板卡。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
+Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用 TitanX 组件提供的 `sh` 和 `case-cli.exe`。设备助手、图形用例和选用容器的上位机用例需要 Linux 容器引擎。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
+
+## 联网安装容器引擎
+
+可在 DeckLab 安装向导的完成页勾选 Rancher Desktop，也可运行官方安装器。启动 Rancher Desktop 后，选择 **dockerd (moby)** 容器引擎。只使用 DeckLab 时可以关闭 Rancher Desktop 的 Kubernetes。用运行 DeckLab 的 Windows 账号执行 `docker info --format '{{.OSType}}'`，返回 `linux` 后即可启用设备助手。切换容器引擎后，在当前引擎重新准备或导入同版本 Hermes 镜像。[Rancher Desktop 安装](https://docs.rancherdesktop.io/getting-started/installation/) · [容器引擎选项](https://docs.rancherdesktop.io/ui/preferences/container-engine/general/)
 
 ## Windows x64 完整离线安装
 
-在联网准备机上取同版本、同渠道的完整安装器、安装校验回执和 Hermes 镜像，再加入已审核的 Docker Desktop x64 安装器与 WSL x64 MSI。将[生成的介质](../development/complete-build.md#windows-x64-离线安装介质)复制到断网工位。核对来自发布渠道的生成脚本和清单摘要。第三方安装器由原厂或获准的组织渠道提供。安装向导中的公司共享脚本或 WinGet 选项适用于联网配置。
+以下步骤适用于使用 Docker Desktop 制作的 Windows 离线介质，例如 1.19.149。在联网准备机上取同版本、同渠道的完整安装器、安装校验回执和 Hermes 镜像，再加入发布清单指定的 Docker Desktop x64 安装器与 WSL x64 MSI。将[生成的介质](../development/complete-build.md#windows-x64-离线安装介质)复制到断网工位。核对来自发布渠道的生成脚本和清单摘要。第三方安装器由原厂或获准的组织渠道提供。
 
 用日常运行 DeckLab 的 Windows 账户登录桌面，在 PowerShell 中打开介质目录，将下面的版本号换成介质版本。校验会核对各文件的 SHA-256，并调用 Windows 验证 Docker Desktop 和 WSL 的 Authenticode 发布者签名。Windows 缺少可信证书链时，请使用组织认可的证书配置。
 

@@ -152,7 +152,7 @@ python tools/build_local_release.py --edition community --profile both --termina
 
 私有 Windows 安装包可用 `-StationDefaults <JSON>` 填入 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 的 HTTPS 默认地址。已有用户设置优先。带此配置的安装器会优先推荐空闲空间最多的非系统、非 C 盘固定磁盘，升级沿用原安装目录。
 
-`-StationDockerInstaller <UNC 批处理路径>` 在安装向导的完成页提供「运行公司 Docker Desktop 安装程序」。接入能访问该共享的网络后勾选此项并点击完成。已有可用的 Docker Desktop 时直接点击完成即可。未指定组织脚本时，若检测到可用的 WinGet 且 Docker Desktop 尚未安装，完成页会提供 WinGet 安装选项。两种选项默认均不勾选。设备助手使用 Linux 容器，Docker Desktop 的 WSL 2 环境和组织许可按其官方要求处理。
+`-StationDockerInstaller <UNC 批处理路径>` 在安装向导的完成页提供「运行公司容器组件安装程序」。接入能访问该共享的网络后勾选此项并点击完成。使用组织脚本迁移到 Rancher Desktop 时，更新构建所用的私有脚本。未指定组织脚本时，若检测到可用的 WinGet 且 Rancher Desktop 尚未安装，完成页会提供 Rancher Desktop 安装选项。两种选项默认均不勾选。[Windows 容器引擎配置](../operations/install-windows.md#联网安装容器引擎)
 
 Windows 完整安装提供勾选安装 USB 驱动和稍后安装入口。优先复用已安装的相同驱动；否则请求管理员确认，由已受信任的目录签名或官方签名的安装器安装。DeckLab 脚本不自行向系统根证书库导入证书。
 

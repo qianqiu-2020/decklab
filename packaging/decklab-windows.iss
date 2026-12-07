@@ -168,24 +168,20 @@ english.UnknownUpdateLauncher=Setup could not identify how to restart the curren
 chinesesimplified.UnknownUpdateLauncher=无法识别当前 DeckLab 的启动方式。请通过开始菜单的 DeckLab 快捷方式启动后再更新。
 english.StationStillRunning=DeckLab could not confirm that the workstation and its workers stopped. Check running tasks and board ownership before retrying.
 chinesesimplified.StationStillRunning=安装器未确认工位和后台程序都已停止。请检查在途任务和板卡占用后再试。
-#ifdef PrivateStation
 #ifdef StationDockerInstaller
-english.InstallDockerDesktop=Run the company Docker Desktop installer (optional)
-chinesesimplified.InstallDockerDesktop=运行公司 Docker Desktop 安装程序（设备助手 · 可选）
+english.InstallContainerRuntime=Run the company container runtime installer (optional)
+chinesesimplified.InstallContainerRuntime=运行公司容器组件安装程序（设备助手 · 可选）
 #else
-english.InstallDockerDesktop=Install Docker Desktop for the device assistant (optional)
-chinesesimplified.InstallDockerDesktop=为设备助手安装 Docker Desktop（可选）
-#endif
+english.InstallContainerRuntime=Install Rancher Desktop for the device assistant (optional)
+chinesesimplified.InstallContainerRuntime=为设备助手安装 Rancher Desktop（可选）
 #endif
 
 [Run]
 Filename: "{code:HostProgram}"; Parameters: "{code:HostArguments}"; WorkingDir: "{app}"; Check: ResumeHost; Flags: nowait runasoriginaluser
-#ifdef PrivateStation
 #ifdef StationDockerInstaller
-Filename: "{sys}\cmd.exe"; Parameters: "{code:DockerInstallerCommand}"; WorkingDir: "{app}"; Description: "{cm:InstallDockerDesktop}"; Flags: postinstall unchecked skipifsilent runasoriginaluser
+Filename: "{sys}\cmd.exe"; Parameters: "{code:DockerInstallerCommand}"; WorkingDir: "{app}"; Description: "{cm:InstallContainerRuntime}"; Flags: postinstall unchecked skipifsilent runasoriginaluser
 #else
-Filename: "{code:WingetPath}"; Parameters: "install --id Docker.DockerDesktop --exact --source winget --interactive"; Description: "{cm:InstallDockerDesktop}"; Check: CanInstallDockerDesktop; Flags: postinstall unchecked skipifsilent runasoriginaluser
-#endif
+Filename: "{code:WingetPath}"; Parameters: "install --id SUSE.RancherDesktop --exact --source winget --interactive"; Description: "{cm:InstallContainerRuntime}"; Check: CanInstallRancherDesktop; Flags: postinstall unchecked skipifsilent runasoriginaluser
 #endif
 Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Start-decklab-LAN.ps1"""; WorkingDir: "{app}"; Description: "{cm:LaunchProtectedLAN}"; Check: OfferDefaultStart; Flags: postinstall nowait skipifsilent runasoriginaluser
 
@@ -524,6 +520,7 @@ begin
     end;
   end;
 end;
+#endif
 
 #ifdef StationDockerInstaller
 function DockerInstallerCommand(Param: String): String;
@@ -542,13 +539,11 @@ begin
   Result := ExpandConstant('{localappdata}\Microsoft\WindowsApps\winget.exe');
 end;
 
-function CanInstallDockerDesktop: Boolean;
+function CanInstallRancherDesktop: Boolean;
 begin
   Result := FileExists(WingetPath('')) and
-    not FileExists(ExpandConstant('{pf64}\Docker\Docker\Docker Desktop.exe')) and
-    not FileExists(ExpandConstant('{localappdata}\Programs\DockerDesktop\Docker Desktop.exe'));
+    not FileExists(ExpandConstant('{pf64}\Rancher Desktop\Rancher Desktop.exe'));
 end;
-#endif
 #endif
 
 function DefaultInstallDir(Param: String): String;

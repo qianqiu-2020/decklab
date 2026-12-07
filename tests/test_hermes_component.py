@@ -191,13 +191,17 @@ class HermesComponentTests(unittest.TestCase):
                         return_value=subprocess.CompletedProcess([], code, out, err)):
                 self.assertEqual(device_agent.docker_runtime_state('docker'), state)
 
-    def test_docker_desktop_can_be_discovered_without_a_process_path_refresh(self):
-        for variable, location in (('ProgramFiles', 'Docker/Docker'), ('LOCALAPPDATA', 'Programs/DockerDesktop')):
+    def test_windows_docker_cli_can_be_discovered_without_a_process_path_refresh(self):
+        for variable, relative in (
+            ('ProgramFiles', 'Rancher Desktop/resources/resources/win32/bin/docker.exe'),
+            ('ProgramFiles', 'Docker/Docker/resources/bin/docker.exe'),
+            ('LOCALAPPDATA', 'Programs/DockerDesktop/resources/bin/docker.exe'),
+        ):
             with self.subTest(variable=variable), TemporaryDirectory() as directory, \
                     patch.object(hermes_component.sys, 'platform', 'win32'), \
                     patch.object(hermes_component.shutil, 'which', return_value=None) as which, \
                     patch.dict(hermes_component.os.environ, {variable: directory}, clear=True):
-                path = Path(directory) / location / 'resources/bin/docker.exe'
+                path = Path(directory) / relative
                 self.assertIsNone(device_agent.docker_command())
                 path.parent.mkdir(parents=True)
                 path.touch()

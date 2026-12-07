@@ -245,7 +245,7 @@ DeckLab 可在 Windows 和 Linux 上通过本机 Docker 运行设备助手。助
 
 在网页顶部打开「设备助手」，在「模型设置」保存 DeepSeek API 地址和 Key。默认模型为 `deepseek-flash`。首次启用时 Web 服务准备 Hermes 镜像，界面会显示准备状态。首次发送后可在本轮的「请求模型」查看模型服务是否响应。支持 `https://api.deepseek.com`、兼容 HTTPS 服务的基础地址，以及完整的 `/chat/completions` 地址。无密码模式可在控制机本机使用，有密码模式需要主访问凭证。 [DeepSeek 图像输入](https://api-docs.deepseek.com/guides/vision/)
 
-运行 DeckLab Web 的账号需要能调用本机 Docker。Linux 可使用该账号自己的 rootless Docker，Windows 使用 Docker Desktop 的 Linux 容器模式。Windows 和 Linux 共用同一个 Linux 容器镜像。Hermes 通过 MCP 调用当前请求获准使用的 DeckLab 工具。板卡由宿主采集器管理。模型密钥存放在 DeckLab 运行数据目录，Web 服务转发模型请求。[高级配置项](../reference/environment.md#host-paths-listening-and-authentication)
+运行 DeckLab Web 的账号需要能调用本机 Docker。Linux 可使用该账号自己的 rootless Docker，Windows 推荐使用 Rancher Desktop 的 dockerd (moby) 引擎。Windows 和 Linux 共用同一个 Linux 容器镜像。Hermes 通过 MCP 调用当前请求获准使用的 DeckLab 工具。板卡由宿主采集器管理。模型密钥存放在 DeckLab 运行数据目录，Web 服务转发模型请求。[Windows 容器引擎配置](../operations/install-windows.md#联网安装容器引擎) · [高级配置项](../reference/environment.md#host-paths-listening-and-authentication)
 
 Debian 包的 `decklab-agent-runner.service` 以 `decklab` 系统账号运行。管理员应先确认该账号能访问选定的 Docker 引擎。使用已有的 rootless Docker 时，可在执行服务的 systemd drop-in 中设置 `DOCKER_HOST=unix:///实际的/docker.sock`。Docker Socket 的授权由管理员管理。设备助手的模型设置仍只有地址与 Key。Web 重启时，已提交的对话和用例由执行服务继续运行，可通过原会话或运行编号查看。
 
