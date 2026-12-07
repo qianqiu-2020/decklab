@@ -738,7 +738,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             else:
                 state = self.server.open_update_installer(payload['version'])
         except SettingsError as error:
-            return self._json(error.status, {'error': str(error)})
+            failure = {'error': str(error)}
+            if error.blocking_task_id:
+                failure['blocking_task_id'] = error.blocking_task_id
+            return self._json(error.status, failure)
         except UpdateError as error:
             return self._json(409, {'error': str(error)})
         except OSError:

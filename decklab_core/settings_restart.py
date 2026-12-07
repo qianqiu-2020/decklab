@@ -24,6 +24,7 @@ _BLOCKERS = {
     '还有 API 操作未完成，请稍后重试': 'active-api',
     '后台任务仍在运行，请结束后再应用配置': 'active-tasks',
     '存在刷机占用或恢复保留，请先处理': 'board-holds',
+    '存在设备操作占用或恢复保留，请先处理': 'board-holds',
     '串口有进行中的操作或输入占用，请先释放': 'serial-occupied',
     '文件传输仍在运行': 'file-transfer',
     'SSH 仍在建立连接': 'session-starting',
@@ -140,6 +141,8 @@ def activation_status(server):
 
 @contextmanager
 def idle_collector(server, *, allowed_posts=0, task_message='后台任务仍在运行，请结束后再应用配置'):
+    from .tasks import TaskError, TASK_ID
+
     manager = server.manager
     tasks = manager.tasks
     with server.configuration_gate, tasks._lock:
@@ -151,10 +154,11 @@ def idle_collector(server, *, allowed_posts=0, task_message='后台任务仍在�
         if native is None:
             from .board_maintenance import maintenance_for
             maintenance = maintenance_for(manager)
-            if maintenance is not None and maintenance.holds():
-                raise SettingsError('存在刷机占用或恢复保留，请先处理', 423)
+            holds = maintenance.holds() if maintenance else []
+            if holds:
+                task_id = next((row['task_id'] for row in holds if TASK_ID.fullmatch(row['task_id'])), None)
+                raise SettingsError('存在刷机占用或恢复保留，请先处理', 423, blocking_task_id=task_id)
         else:
-            from .tasks import TaskError
             try:
                 activity = native.station_activity()
             except TaskError as error:
@@ -162,7 +166,8 @@ def idle_collector(server, *, allowed_posts=0, task_message='后台任务仍在�
             if activity['active_tasks']:
                 raise SettingsError(task_message, 423)
             if activity['resource_holds']:
-                raise SettingsError('存在设备操作占用或恢复保留，请先处理', 423)
+                raise SettingsError('存在设备操作占用或恢复保留，请先处理', 423,
+                                    blocking_task_id=activity.get('blocking_task_id'))
             if activity['board_input_leases']:
                 raise SettingsError('存在板卡输入占用或待恢复租约，请先处理', 423)
         for device in manager.all_devices():

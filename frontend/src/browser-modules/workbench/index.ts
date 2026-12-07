@@ -85,7 +85,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
     }
   });
-  const webUpdate = webUpdateModule.create(access.refresh);
+  const webUpdate = webUpdateModule.create(access.refresh, id => diagnostics.task(null, id));
   const sessionList: SessionList = sessionModules.createSessionList({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },

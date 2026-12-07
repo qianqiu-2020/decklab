@@ -58,7 +58,21 @@
   }
 
   // src/browser-modules/web-update/view.ts
-  function UpdateDialog({ offer, rollbackVersion, rollbackBusy, busy, hidePackage, hideWeb, installStatus, following, close, check, start, copy }) {
+  function UpdateDialog({
+    offer,
+    rollbackVersion,
+    rollbackBusy,
+    busy,
+    hidePackage,
+    hideWeb,
+    installStatus,
+    following,
+    reviewBlockingTask,
+    close,
+    check,
+    start,
+    copy
+  }) {
     const { h: h2, Fragment } = window.preact;
     const { notes, web, webStatus, pkg } = offer;
     const command = pkg && !pkg.windows ? "sudo decklab-update " + pkg.version : "";
@@ -143,11 +157,20 @@
         }, "回滚网页"))
       ),
       h2("p", { id: "update-install-status", role: "status", hidden: !installStatus }, installStatus),
-      h2("div", { className: "agent-share-actions" }, h2(
-        "button",
-        { id: "update-check", type: "button", disabled: busy && !following, onClick: check },
-        following ? "检查进度" : "检查更新"
-      ))
+      h2(
+        "div",
+        { className: "agent-share-actions" },
+        reviewBlockingTask && h2("button", {
+          id: "update-review-blocking-task",
+          type: "button",
+          onClick: reviewBlockingTask
+        }, "任务详情"),
+        h2(
+          "button",
+          { id: "update-check", type: "button", disabled: busy && !following, onClick: check },
+          following ? "检查进度" : "检查更新"
+        )
+      )
     );
   }
   function RefreshNotice({ label, version, reload }) {
@@ -172,11 +195,12 @@
   function message(error) {
     return error instanceof Error ? error.message : String(error);
   }
-  function create(refreshAccess) {
+  function create(refreshAccess, openTaskDetails) {
     const { byId: $, fetch, copyText } = window.DeckLabUI;
     const dialog = $("update-dialog");
     const refreshNotice = $("web-refresh-notice"), trigger = $("decklab-version");
     let offer = { status: "" }, installStatus = "", hidePackage = false, hideWeb = false;
+    let blockingTaskId;
     let rollback, checkingRollback;
     let checking, starting = false, installing = null;
     let pagePackage, pageWeb;
@@ -204,6 +228,7 @@
         installStatus,
         rollbackVersion: rollback?.version,
         rollbackBusy: starting || !!installing,
+        reviewBlockingTask: blockingTaskId && openTaskDetails ? reviewBlockingTask : void 0,
         following: !!installing,
         close,
         check,
@@ -212,6 +237,11 @@
           if (command) void copyText(command);
         }
       }), dialog);
+    }
+    function reviewBlockingTask() {
+      if (!blockingTaskId || !openTaskDetails) return;
+      close();
+      openTaskDetails(blockingTaskId);
     }
     function discardCheck() {
       checking?.abort();
@@ -260,6 +290,7 @@
       const request = checking = new AbortController();
       offer = { status: "正在检查更新…" };
       installStatus = "";
+      blockingTaskId = void 0;
       hidePackage = hideWeb = false;
       void checkRollback();
       draw();
@@ -286,6 +317,7 @@
       const version = restoring ? selectedRollback?.version : web ? !hideWeb && offer.web?.version : !hidePackage && offer.pkg?.local && offer.pkg.version;
       if (!dialog.open || !version || !restoring && checking || starting || installing) return;
       starting = true;
+      blockingTaskId = void 0;
       installStatus = restoring ? "正在回滚网页…" : web ? "正在下载并校验网页组件…" : "正在下载并校验安装包…";
       draw();
       const attempt = {
@@ -306,6 +338,7 @@
         const result = await response.json().catch(() => ({}));
         if (!response.ok && response.status < 500) {
           installStatus = result.error || (restoring ? "启动网页回滚失败" : "启动更新失败");
+          if (response.status === 423 && typeof result.blocking_task_id === "string" && /^[0-9a-f]{24}$/.test(result.blocking_task_id)) blockingTaskId = result.blocking_task_id;
           if (restoring) void checkRollback();
           return;
         }

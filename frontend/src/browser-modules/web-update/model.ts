@@ -18,7 +18,10 @@ export interface CheckResponse {
   web_update_status?: WebUpdateStatus;
   error?: string;
 }
-export interface Receipt {version?: string; component?: string; state?: string; error?: string; exit_code?: number; updated?: number}
+export interface Receipt {
+  version?: string; component?: string; state?: string; error?: string; exit_code?: number; updated?: number;
+  blocking_task_id?: string;
+}
 export interface Access {
   version?: string;
   package_version?: string;

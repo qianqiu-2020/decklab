@@ -16,10 +16,11 @@ const baseline = '1.19.116', latest = '1.20.0';
 const fullPackageURL = platform === 'linux' ? 'https://updates.example.test/decklab_1.20.0_amd64.deb'
   : 'https://updates.example.test/decklab-1.20.0-windows-x64-setup.exe';
 const installs = [], access = [], checks = [], errors = [];
+const blockedTask = '0123456789abcdef01234567', taskReads = [];
 const rollbacks = [];
 const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[reference](https://docs.example.test/release)\n\n![sample](/inert-update-image)\n\n<i data-note>raw text</i>';
 let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
-let holdInstall = false, deferredInstall, dropWebReply = false;
+let holdInstall = false, deferredInstall, dropWebReply = false, blockPackage = false;
 let rollbackOffer, dropRollbackReply = false;
 let windowsWebStatus, webOffered = false;
 let accessOverride = {}, accessStatus = 200;
@@ -34,7 +35,7 @@ function json(response, payload, status = 200) {
 
 const server = http.createServer(async (request, response) => {
   try {
-    const {pathname} = new URL(request.url, 'http://127.0.0.1');
+    const {pathname, searchParams} = new URL(request.url, 'http://127.0.0.1');
     if (pathname === '/api/access') {
       const result = {version:baseline, package_version:baseline, collector_version:baseline,
         web_component_version:webStatus === 'installed' ? latest : baseline};
@@ -57,6 +58,10 @@ const server = http.createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (blockPackage && !body.component) {
+        assert.equal(body.version, latest);
+        return json(response, {error:'存在设备操作占用或恢复保留，请先处理', blocking_task_id:blockedTask}, 423);
+      }
       installs.push({method:request.method, type:request.headers['content-type'], body});
       if (body.component === 'web') {
         webStatus = 'downloading';
@@ -89,6 +94,11 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       return json(response, {state:'install-started', version:rollbackOffer.version, component:'web-rollback'});
+    }
+    if (pathname === '/api/task') {
+      taskReads.push(searchParams.get('id'));
+      return json(response, {task:{id:blockedTask, kind:'hardware-enter-download', state:'failed',
+        outcome:'unknown', actor:'web', progress:{}, result:{cleanup_confirmed:false}}});
     }
     if (pathname === '/inert-update-image') errors.push('release notes requested an image');
     if (pathname.startsWith('/api/')) return json(response, {devices:[]});
@@ -226,6 +236,18 @@ const server = http.createServer(async (request, response) => {
   await rpc('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
   await until('!document.getElementById("update-dialog").open', 'Escape closes the update dialog');
   assert.equal(await evaluate('document.activeElement.id'), 'decklab-version');
+  blockPackage = true;
+  await press('decklab-version');
+  await until(element('update-open-installer') + '?.checkVisibility()', 'package offer before recovery refusal');
+  await press('update-open-installer');
+  await until(element('update-review-blocking-task') + '?.checkVisibility()', 'blocking task link');
+  await press('update-review-blocking-task');
+  await wait(() => taskReads.length === 1, 'load the exact original task');
+  assert.deepEqual(taskReads, [blockedTask]);
+  assert.equal(await evaluate(element('update-dialog') + '.open'), false);
+  await until(element('diagnostics-dialog') + '.open', 'original task details dialog');
+  await press('diagnostics-close');
+  blockPackage = false;
   webOffered = true;
   await press('decklab-version');
   const webButton = element('update-open-web'), fullButton = element('update-open-installer');

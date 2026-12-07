@@ -14,7 +14,9 @@ import unittest
 from unittest import mock
 from types import SimpleNamespace
 
-from decklab_core.settings_restart import SettingsActivation, activation_status, configure_collector, configure_control
+from decklab_core.control_server import ControlHandler
+from decklab_core.native_registry_owner import NativeRegistryOwner
+from decklab_core.settings_restart import SettingsActivation, activation_status, configure_collector, configure_control, idle_collector
 from decklab_core.tasks import RegistryUnavailable
 from decklab_core.web_settings import WebSettings, SettingsError
 
@@ -118,6 +120,34 @@ class RestartAdmissionTests(unittest.TestCase):
         self.assertFalse(self.server.restart_requested)
         self.assertFalse(self.tasks._closing)
         self.server.shutdown.assert_not_called()
+
+    def test_installer_refusal_points_to_detached_recovery_task(self):
+        task_id = '0123456789abcdef01234567'
+        activity = {'active_tasks': False, 'resource_holds': True, 'board_input_leases': False}
+        native = SimpleNamespace(_require_board_runtime=lambda: None,
+                                 _call=lambda *_: {'activity': activity})
+        native.station_activity = lambda: NativeRegistryOwner.station_activity(native)
+        self.tasks.registry_owner = native
+        started = mock.Mock()
+
+        def install(version):
+            with idle_collector(self.server):
+                started(version)
+
+        origin = 'http://127.0.0.1:8898'
+        handler = SimpleNamespace(server=SimpleNamespace(open_update_installer=install),
+                                  headers={'Origin': origin, 'Content-Type': 'application/json'},
+                                  _local_update_origin=lambda: origin,
+                                  _small_json_body=lambda **_: {'version': '1.19.149'},
+                                  _json=lambda status, payload: (status, payload))
+        for expected in (None, task_id):
+            with self.subTest(blocking_task_id=expected):
+                if expected:
+                    activity['blocking_task_id'] = expected
+                status, body = ControlHandler._open_update_installer(handler)
+                self.assertEqual(status, 423)
+                self.assertEqual(body.get('blocking_task_id'), expected)
+        started.assert_not_called()
 
     def test_stale_revision_is_refused(self):
         with self.assertRaises(SettingsError):

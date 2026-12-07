@@ -10,13 +10,15 @@ interface DialogProps {
   hideWeb: boolean;
   installStatus: string;
   following: boolean;
+  reviewBlockingTask?(): void;
   close(): void;
   check(): void;
   start(component: Component): void;
   copy(command: string): void;
 }
 
-export function UpdateDialog({offer, rollbackVersion, rollbackBusy, busy, hidePackage, hideWeb, installStatus, following, close, check, start, copy}: DialogProps) {
+export function UpdateDialog({offer, rollbackVersion, rollbackBusy, busy, hidePackage, hideWeb, installStatus,
+  following, reviewBlockingTask, close, check, start, copy}: DialogProps) {
   const {h, Fragment} = window.preact;
   const {notes, web, webStatus, pkg} = offer;
   const command = pkg && !pkg.windows ? 'sudo decklab-update ' + pkg.version : '';
@@ -57,7 +59,9 @@ export function UpdateDialog({offer, rollbackVersion, rollbackBusy, busy, hidePa
         disabled:rollbackBusy, 'aria-describedby':'update-rollback-target update-rollback-continuity',
         onClick:() => start('web-rollback')}, '回滚网页'))),
     h('p', {id:'update-install-status', role:'status', hidden:!installStatus}, installStatus),
-    h('div', {className:'agent-share-actions'}, h('button', {id:'update-check', type:'button', disabled:busy && !following, onClick:check},
+    h('div', {className:'agent-share-actions'}, reviewBlockingTask && h('button', {id:'update-review-blocking-task',
+      type:'button', onClick:reviewBlockingTask}, '任务详情'),
+      h('button', {id:'update-check', type:'button', disabled:busy && !following, onClick:check},
       following ? '检查进度' : '检查更新')));
 }
 

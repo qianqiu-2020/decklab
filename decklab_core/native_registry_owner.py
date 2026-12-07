@@ -910,8 +910,12 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         result = self._call('station-activity', {}).get('activity')
         fields = {'active_tasks', 'resource_holds', 'board_input_leases'}
-        if (not isinstance(result, dict) or result.keys() != fields
-                or any(type(value) is not bool for value in result.values())):
+        if (not isinstance(result, dict) or not fields <= result.keys() <= fields | {'blocking_task_id'}
+                or any(type(result[key]) is not bool for key in fields)):
+            raise _unavailable()
+        if 'blocking_task_id' in result and (not result['resource_holds']
+                or not isinstance(result['blocking_task_id'], str)
+                or not TASK_ID.fullmatch(result['blocking_task_id'])):
             raise _unavailable()
         return result
 

@@ -405,8 +405,8 @@ func TestStationActivityIncludesDurableWorkWithoutADeviceView(t *testing.T) {
 	conn, _ := boardJournalFixture(t)
 	ctx := t.Context()
 	for _, query := range []string{
-		"INSERT INTO tasks (id,kind,state) VALUES ('detached','flash','interrupted')",
-		"INSERT INTO flash_resource_holds VALUES ('usb:offline','detached','recovery',1)",
+		"INSERT INTO tasks (id,kind,state) VALUES ('0123456789abcdef01234567','flash','interrupted')",
+		"INSERT INTO flash_resource_holds VALUES ('usb:offline','0123456789abcdef01234567','recovery',1)",
 		"UPDATE board_input_owners SET state='recovery'",
 		"INSERT INTO tasks (id,kind,state) VALUES ('pending','desktop-input','queued')",
 	} {
@@ -420,8 +420,9 @@ func TestStationActivityIncludesDurableWorkWithoutADeviceView(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reply registryReply
+	want := stationActivity{ActiveTasks: true, ResourceHolds: true, BoardInputLeases: true, BlockingTaskID: "0123456789abcdef01234567"}
 	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || reply.Status != 200 ||
-		reply.Activity == nil || *reply.Activity != (stationActivity{true, true, true}) {
+		reply.Activity == nil || *reply.Activity != want {
 		t.Fatalf("registry omitted persisted activity: %s (%v)", output.Bytes(), err)
 	}
 	for _, query := range []string{

@@ -64,7 +64,21 @@
   }
 
   // src/browser-modules/web-update/view.ts
-  function UpdateDialog({ offer, rollbackVersion, rollbackBusy, busy, hidePackage, hideWeb, installStatus, following, close, check, start, copy }) {
+  function UpdateDialog({
+    offer,
+    rollbackVersion,
+    rollbackBusy,
+    busy,
+    hidePackage,
+    hideWeb,
+    installStatus,
+    following,
+    reviewBlockingTask,
+    close,
+    check,
+    start,
+    copy
+  }) {
     const { h: h37, Fragment: Fragment35 } = window.preact;
     const { notes, web, webStatus, pkg } = offer;
     const command = pkg && !pkg.windows ? "sudo decklab-update " + pkg.version : "";
@@ -149,11 +163,20 @@
         }, "回滚网页"))
       ),
       h37("p", { id: "update-install-status", role: "status", hidden: !installStatus }, installStatus),
-      h37("div", { className: "agent-share-actions" }, h37(
-        "button",
-        { id: "update-check", type: "button", disabled: busy && !following, onClick: check },
-        following ? "检查进度" : "检查更新"
-      ))
+      h37(
+        "div",
+        { className: "agent-share-actions" },
+        reviewBlockingTask && h37("button", {
+          id: "update-review-blocking-task",
+          type: "button",
+          onClick: reviewBlockingTask
+        }, "任务详情"),
+        h37(
+          "button",
+          { id: "update-check", type: "button", disabled: busy && !following, onClick: check },
+          following ? "检查进度" : "检查更新"
+        )
+      )
     );
   }
   function RefreshNotice({ label: label2, version, reload }) {
@@ -178,11 +201,12 @@
   function message(error) {
     return error instanceof Error ? error.message : String(error);
   }
-  function create(refreshAccess) {
+  function create(refreshAccess, openTaskDetails) {
     const { byId: $7, fetch: fetch6, copyText } = window.DeckLabUI;
     const dialog = $7("update-dialog");
     const refreshNotice = $7("web-refresh-notice"), trigger = $7("decklab-version");
     let offer = { status: "" }, installStatus = "", hidePackage = false, hideWeb = false;
+    let blockingTaskId;
     let rollback, checkingRollback;
     let checking, starting = false, installing = null;
     let pagePackage, pageWeb;
@@ -210,6 +234,7 @@
         installStatus,
         rollbackVersion: rollback?.version,
         rollbackBusy: starting || !!installing,
+        reviewBlockingTask: blockingTaskId && openTaskDetails ? reviewBlockingTask : void 0,
         following: !!installing,
         close,
         check,
@@ -218,6 +243,11 @@
           if (command) void copyText(command);
         }
       }), dialog);
+    }
+    function reviewBlockingTask() {
+      if (!blockingTaskId || !openTaskDetails) return;
+      close();
+      openTaskDetails(blockingTaskId);
     }
     function discardCheck() {
       checking?.abort();
@@ -266,6 +296,7 @@
       const request = checking = new AbortController();
       offer = { status: "正在检查更新…" };
       installStatus = "";
+      blockingTaskId = void 0;
       hidePackage = hideWeb = false;
       void checkRollback();
       draw4();
@@ -292,6 +323,7 @@
       const version = restoring ? selectedRollback?.version : web ? !hideWeb && offer.web?.version : !hidePackage && offer.pkg?.local && offer.pkg.version;
       if (!dialog.open || !version || !restoring && checking || starting || installing) return;
       starting = true;
+      blockingTaskId = void 0;
       installStatus = restoring ? "正在回滚网页…" : web ? "正在下载并校验网页组件…" : "正在下载并校验安装包…";
       draw4();
       const attempt = {
@@ -312,6 +344,7 @@
         const result = await response.json().catch(() => ({}));
         if (!response.ok && response.status < 500) {
           installStatus = result.error || (restoring ? "启动网页回滚失败" : "启动更新失败");
+          if (response.status === 423 && typeof result.blocking_task_id === "string" && /^[0-9a-f]{24}$/.test(result.blocking_task_id)) blockingTaskId = result.blocking_task_id;
           if (restoring) void checkRollback();
           return;
         }
@@ -22808,7 +22841,7 @@
         if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
       }
     });
-    const webUpdate2 = webUpdate.create(access.refresh);
+    const webUpdate2 = webUpdate.create(access.refresh, (id) => diagnostics2.task(null, id));
     const sessionList = terminalSessions.createSessionList({
       current: function() {
         return terminalView.current;

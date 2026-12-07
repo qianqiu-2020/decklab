@@ -17,9 +17,10 @@ from .network import station_https_origin
 
 
 class SettingsError(ValueError):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, *, blocking_task_id=None):
         super().__init__(message)
         self.status = status
+        self.blocking_task_id = blocking_task_id
 
 
 DEFAULTS = {

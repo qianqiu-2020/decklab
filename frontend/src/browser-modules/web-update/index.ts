@@ -8,11 +8,12 @@ const rollbackPath = '/api/update-web-rollback';
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
-function create(refreshAccess: () => void) {
+function create(refreshAccess: () => void, openTaskDetails?: (id: string) => void) {
   const {byId: $, fetch, copyText} = window.DeckLabUI;
   const dialog = $('update-dialog') as HTMLDialogElement;
   const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version');
   let offer: Offer = {status:''}, installStatus = '', hidePackage = false, hideWeb = false;
+  let blockingTaskId: string | undefined;
   let rollback: RollbackCandidate | undefined, checkingRollback: AbortController | undefined;
   let checking: AbortController | undefined, starting = false, installing: Install | null = null;
   let pagePackage: string | undefined, pageWeb: string | null | undefined;
@@ -34,7 +35,13 @@ function create(refreshAccess: () => void) {
   function draw() {
     render(h(UpdateDialog, {offer, busy:!!checking || starting || !!installing, hidePackage, hideWeb, installStatus,
       rollbackVersion:rollback?.version, rollbackBusy:starting || !!installing,
+      reviewBlockingTask:blockingTaskId && openTaskDetails ? reviewBlockingTask : undefined,
       following:!!installing, close, check, start, copy:command => { if (command) void copyText(command); }}), dialog);
+  }
+  function reviewBlockingTask() {
+    if (!blockingTaskId || !openTaskDetails) return;
+    close();
+    openTaskDetails(blockingTaskId);
   }
   // A closed dialog can discard an offer lookup. An installation already
   // requested on this host continues to follow its original access receipt.
@@ -80,6 +87,7 @@ function create(refreshAccess: () => void) {
     const request = checking = new AbortController();
     offer = {status:'正在检查更新…'};
     installStatus = '';
+    blockingTaskId = undefined;
     hidePackage = hideWeb = false;
     void checkRollback();
     draw();
@@ -105,6 +113,7 @@ function create(refreshAccess: () => void) {
       : !hidePackage && offer.pkg?.local && offer.pkg.version;
     if (!dialog.open || !version || (!restoring && checking) || starting || installing) return;
     starting = true;
+    blockingTaskId = undefined;
     installStatus = restoring ? '正在回滚网页…' : web ? '正在下载并校验网页组件…' : '正在下载并校验安装包…';
     draw();
     const attempt: Install = {version, component, restart:web ? undefined : offer.pkg?.windows ? 'windows' : 'linux',
@@ -120,6 +129,8 @@ function create(refreshAccess: () => void) {
       const result: Receipt = await response.json().catch(() => ({}));
       if (!response.ok && response.status < 500) {
         installStatus = result.error || (restoring ? '启动网页回滚失败' : '启动更新失败');
+        if (response.status === 423 && typeof result.blocking_task_id === 'string'
+            && /^[0-9a-f]{24}$/.test(result.blocking_task_id)) blockingTaskId = result.blocking_task_id;
         if (restoring) void checkRollback();
         return;
       }
