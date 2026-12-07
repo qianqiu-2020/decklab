@@ -124,9 +124,26 @@ class StationProbe:
     def upstream_access(self):
         self.credential_challenge({'Host': urlsplit(self.origin).netloc, 'X-Forwarded-Proto': 'https'})
 
+    def external_challenge(self):
+        try:
+            self.credential_challenge()
+        except CheckError as challenge_error:
+            health = None
+            try:
+                with self.request('/healthz') as response:
+                    if response.status == 200 and response.headers.get_content_type() == 'application/json':
+                        body = response.read(4097)
+                        if len(body) <= 4096:
+                            health = json.loads(body)
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            if isinstance(health, dict) and health.get('service') == 'decklab-fleet':
+                raise CheckError('This HTTPS origin serves the DeckLab scheduling center. Use the station HTTPS address.') from None
+            raise challenge_error from None
+
     def access(self, owner, *, read_only_relay=False):
         # A valid organization certificate also covers an origin routed to Fleet.
-        self.credential_challenge()
+        self.external_challenge()
         with self.request('/api/access', owner) as response:
             require(response.status == 200, f'Station access API returned HTTP {response.status}')
             access = read_json(response)
@@ -227,6 +244,7 @@ def main():
     parser.add_argument('--owner-token-file', type=Path)
     parser.add_argument('--device-token-file', type=Path)
     parser.add_argument('--serial')
+    parser.add_argument('--check-origin', action='store_true', help='Verify external TLS and the station credential challenge without credentials')
     parser.add_argument('--read-only-relay', action='store_true', help='Check an outbound read-only relay')
     parser.add_argument('--ca-file', type=Path, help='Client CA PEM, or the pinned upstream CA in upstream mode')
     parser.add_argument('--upstream-ip', type=ip_address, help='Station address as reached by the gateway')
@@ -234,6 +252,9 @@ def main():
     parser.add_argument('--upstream-name', help='Station certificate name checked by the gateway')
     args = parser.parse_args()
     credentials = (args.owner_token_file, args.device_token_file, args.serial)
+    if args.check_origin and (any(credentials) or args.upstream_ip or args.upstream_name
+                              or args.upstream_port is not None or args.read_only_relay):
+        parser.error('--check-origin checks the external URL without credentials or upstream options')
     if args.upstream_ip:
         if args.read_only_relay:
             parser.error('--read-only-relay only applies to an external relay origin')
@@ -242,7 +263,7 @@ def main():
         port = 8444 if args.upstream_port is None else args.upstream_port
         if not 1 <= port <= 65535:
             parser.error('--upstream-port must be between 1 and 65535')
-    elif args.upstream_name or args.upstream_port is not None or not all(credentials):
+    elif not args.check_origin and (args.upstream_name or args.upstream_port is not None or not all(credentials)):
         parser.error('external mode requires --owner-token-file, --device-token-file and --serial')
     try:
         if args.upstream_ip:
@@ -251,6 +272,10 @@ def main():
             probe.upstream_access()
             result = {'upstream_ip': str(args.upstream_ip), 'upstream_port': port,
                       'verified_name': args.upstream_name, 'upstream_http_status': 401}
+        elif args.check_origin:
+            probe = StationProbe(args.origin, args.ca_file)
+            probe.external_challenge()
+            result = {'external_http_status': 401, 'station_authentication_required': True}
         else:
             probe = StationProbe(args.origin, args.ca_file)
             owner = load_token(args.owner_token_file)

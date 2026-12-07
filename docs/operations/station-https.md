@@ -106,6 +106,8 @@ printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"%s"}}'
 
 ## 从另一台电脑验收
 
+分配入口后，可以先用 `python3 tools/check_station_https.py https://station.example.test --check-origin` 验证证书和工位登录响应。这一步无需凭据。若地址仍通往调度中心，工具会提示核对工位域名。
+
 在已有授权的测试工位创建单板 Agent 授权。在远端电脑准备两个受保护的文本文件，分别存放 Web 主访问凭证和单板 Agent 令牌。运行：
 
 ```sh

@@ -196,6 +196,10 @@ class StationUpstreamTests(unittest.TestCase):
                 endpoint.stream_done = threading.Event()
                 endpoint.stream_done.set()
                 origin = f'https://localhost:{endpoint.server_address[1]}'
+                preflight = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
+                    '--ca-file', str(trust), '--check-origin'], check=True, capture_output=True, text=True, timeout=8)
+                self.assertTrue(json.loads(preflight.stdout)['station_authentication_required'])
+                self.assertEqual(requests, [])
                 result = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
                     '--ca-file', str(trust), '--owner-token-file', str(owner_file), '--device-token-file',
                     str(device_file), '--serial', SERIAL, '--read-only-relay'], check=True, capture_output=True,
@@ -224,6 +228,12 @@ class StationUpstreamTests(unittest.TestCase):
             def do_GET(self):
                 requests.append((self.path, self.headers.get('Authorization'),
                                  self.headers.get('X-Forwarded-Proto')))
+                if self.path == '/healthz':
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(b'{"service":"decklab-fleet","api_version":1}')
+                    return
                 self.send_response(401)
                 self.send_header('WWW-Authenticate', 'Bearer realm="DeckLab Fleet"')
                 self.end_headers()
@@ -236,9 +246,13 @@ class StationUpstreamTests(unittest.TestCase):
             trust.write_text(ssl.DER_cert_to_PEM_cert(ca))
             with listening(Fleet, cert) as endpoint:
                 origin = f'https://localhost:{endpoint.server_address[1]}'
-                with self.assertRaisesRegex(CheckError, 'credential challenge'):
+                with self.assertRaisesRegex(CheckError, 'scheduling center'):
                     StationProbe(origin, trust).access(OWNER)
-            self.assertEqual(requests, [('/api/access', None, None)])
+                preflight = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
+                    '--ca-file', str(trust), '--check-origin'], capture_output=True, text=True, timeout=8)
+                self.assertEqual(preflight.returncode, 1)
+                self.assertIn('scheduling center', preflight.stderr)
+            self.assertEqual(requests, [('/api/access', None, None), ('/healthz', None, None)] * 2)
 
     def test_uses_gateway_certificate_name_and_public_host_without_credentials(self):
         requests = []
