@@ -53,6 +53,10 @@ Windows 和 Ubuntu 工位可以共用这份可选归档。发布包含此组件�
 
 ### Windows x64 离线安装介质
 
+对当前完整安装器，离线介质使用同渠道正式安装文件和 SHA-256。验收在断网的 Windows x64 上用干净账户运行安装器，确认网页可打开、MCP 可初始化，且安装目录中的图形用例执行器能启动。[Windows 离线安装](../operations/install-windows.md#windows-x64-完整离线安装)
+
+#### 重建历史 Hermes 介质
+
 为仍使用 Hermes 的历史版本重建离线介质时，使用对应版本的工作树。在一个本地目录中准备同版、同渠道的完整 Windows 安装器和 `windows-install-verification.json`，以及已审核的独立 Hermes 镜像。联网准备机从原厂或获准的组织渠道取得 Rancher Desktop x64 MSI 和 WSL x64 MSI，分别保存为 `rancher-desktop-x64.msi`、`wsl-x64.msi`。对照原厂发布摘要，并在可信的 Windows 上验证签名和时间戳。需要准备 Docker Desktop 介质时，使用 `docker-desktop-x64.exe` 并将下例的 `--rancher-sha256` 换成 `--docker-sha256`。
 
 ```sh
