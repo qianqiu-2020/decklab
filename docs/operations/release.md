@@ -67,7 +67,7 @@ Windows Web 组件使用 `python3 tools/build_web_assets.py --platform windows -
 
 Windows 完整离线介质依赖已审核的同渠道完整包、Hermes 镜像和本地厂商安装文件。按[离线构建流程](../development/complete-build.md#windows-x64-离线安装介质)记录清单和 SHA-256，在断网 Windows 核对操作系统、WSL 及 Docker Desktop 的 Linux 引擎，验证当前工位账户导入 Hermes 和两种 Agent worker。组织分发的第三方文件按其授权来源交付，发布标签流水线只处理正常 DeckLab 附件。
 
-用草稿里的候选包跑完[九项实板回归](release-acceptance.md#每版实板回归)，归档已审阅记录并运行 `tools/check_flash_release.py`。两类检查均通过后，发布负责人才能在 GitHub 将草稿发布并设为 Latest。检查版本化下载和固定下载别名，确认两平台的轻量包及完整包均指向本次发布。检查旧版包时使用该标签内的校验工具。
+先按[刷机实板回归](release-acceptance.md#刷机实板回归)核对候选与上一已验收版本的差异。刷机、内存启动及其依赖有改动时，用草稿里的候选包跑完九项实板回归，归档记录并运行 `tools/check_flash_release.py`。相关功能与交付组件保持一致时，沿用上一轮实板回执，可以抽测。安装和下载验收通过后，发布负责人在 GitHub 将草稿发布并设为 Latest。检查版本化下载和固定下载别名，确认两平台的轻量包及完整包均指向本次发布。检查旧版包时使用该标签内的校验工具。
 
 ## 本地打包与计时
 
