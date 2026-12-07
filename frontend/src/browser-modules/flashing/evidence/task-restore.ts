@@ -173,6 +173,7 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
     recoverPreview(id: string, target: Target, sequence: number): Promise<unknown>;
     recoverWrite(target: Target, sequence: number, id: string): Promise<unknown>;
     enumerate(): Promise<{targets: Target[]}>;
+    waitForProbe(target: Target): Promise<void>;
     openFast(target: Target, record: Task): Promise<unknown>;
     boardName(): string;
     nextDownloadEpoch(): void;
@@ -215,6 +216,8 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
       if (matches.length !== 1) throw changed();
       const [target] = matches;
       if (target.stream_flash_extended !== true) throw new Error(options.translate('当前刷机工具不支持内置分区表。'));
+      await options.waitForProbe(target);
+      if (!stillCurrent()) return;
       close();
       await options.openFast({...target, target_id:id, target_generation:generation}, record);
     }

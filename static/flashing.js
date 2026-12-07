@@ -5885,6 +5885,22 @@
     };
     function createTargetEntry2(options) {
       const { translate, status } = options;
+      const pendingProbes = /* @__PURE__ */ new Map();
+      const probeKey = (target) => JSON.stringify([idOf(target), generationOf(target)]);
+      function probe(target) {
+        const key = probeKey(target);
+        const pending = pendingProbes.get(key);
+        if (pending) return pending;
+        const started = options.request("/api/flash-target", options.scope(target)).finally(() => pendingProbes.delete(key));
+        pendingProbes.set(key, started);
+        return started;
+      }
+      async function waitForProbe(target) {
+        try {
+          await pendingProbes.get(probeKey(target));
+        } catch (_) {
+        }
+      }
       function capabilityReason(capabilities) {
         const reason = capabilities?.reason;
         const message = translate(reason ? reasons[reason] || reason : "此设备尚未配置刷机执行器。");
@@ -5932,7 +5948,7 @@
             status("设备未连接，原任务待处理");
             return;
           }
-          const result = probed || await options.request("/api/flash-target", options.scope(selected));
+          const result = probed || await probe(selected);
           if (!current()) return;
           const resolved = result.target || target, resolvedGeneration = generationOf(resolved);
           const capabilities = result.capabilities || result;
@@ -6035,7 +6051,7 @@
           if (current()) status(errorText(error));
         }
       }
-      return { select, choose, loadOpened, capabilityReason };
+      return { select, choose, loadOpened, capabilityReason, waitForProbe };
     }
     function createConnectedTarget2(options) {
       const { image, firmware, targets, status } = options;
@@ -7187,6 +7203,8 @@
         if (matches.length !== 1) throw changed();
         const [target] = matches;
         if (target.stream_flash_extended !== true) throw new Error(options.translate("当前刷机工具不支持内置分区表。"));
+        await options.waitForProbe(target);
+        if (!stillCurrent()) return;
         close();
         await options.openFast({ ...target, target_id: id, target_generation: generation }, record);
       }
@@ -10495,6 +10513,7 @@
       recoverPreview: previewRestore.recover,
       recoverWrite: taskObservation.findOriginal,
       enumerate: downloadTargets.enumerate,
+      waitForProbe: targetEntry.waitForProbe,
       openFast: function(target, record) {
         return open(target, record, false, "fast");
       },

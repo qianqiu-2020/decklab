@@ -100,6 +100,23 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
 
   function createTargetEntry(options: Options) {
     const {translate, status} = options;
+    const pendingProbes = new Map<string, Promise<FlashTargetProbe>>();
+    const probeKey = (target: FlashBoard) => JSON.stringify([idOf(target), generationOf(target)]);
+
+    function probe(target: FlashBoard) {
+      const key = probeKey(target);
+      const pending = pendingProbes.get(key);
+      if (pending) return pending;
+      const started = options.request<FlashTargetProbe>('/api/flash-target', options.scope(target))
+        .finally(() => pendingProbes.delete(key));
+      pendingProbes.set(key, started);
+      return started;
+    }
+
+    async function waitForProbe(target: FlashBoard) {
+      // The original selection reports probe errors. History still verifies the live attachment.
+      try { await pendingProbes.get(probeKey(target)); } catch (_) {}
+    }
 
     function capabilityReason(capabilities: FlashCapabilities | null) {
       const reason = capabilities?.reason;
@@ -138,7 +155,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
         // A running task owns the USB endpoint; avoid a competing capability probe after refresh.
         if (await history() || !current()) return;
         if (selected.present === false) { status('设备未连接，原任务待处理'); return; }
-        const result = probed || await options.request<FlashTargetProbe>('/api/flash-target', options.scope(selected));
+        const result = probed || await probe(selected);
         if (!current()) return;
         const resolved = result.target || target, resolvedGeneration = generationOf(resolved);
         const capabilities = result.capabilities || result;
@@ -230,7 +247,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       } catch (error) { if (current()) status(errorText(error)); }
     }
 
-    return {select, choose, loadOpened, capabilityReason};
+    return {select, choose, loadOpened, capabilityReason, waitForProbe};
   }
 
   function createConnectedTarget(options: ConnectedOptions) {

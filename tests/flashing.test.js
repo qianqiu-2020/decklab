@@ -4887,6 +4887,27 @@ test('flash history refuses an incomplete attachment or ambiguous USB discovery'
   }
 });
 
+test('flash history waits for an in-flight USB probe before reopening the write confirmation', async () => {
+  const h = harness(), record = streamHistoryRecord('b'.repeat(24));
+  h.api.open(scopedUSB, null, false, 'fast');
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const probe = h.take('/api/flash-target');
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:[record]}); await drain();
+  const row = h.get('fl-history-list').children[0];
+  row.children.find(node => node.textContent === '继续确认分区表').click();
+  h.take('/api/flash-discover').resolve({targets:[scopedUSB]}); await drain();
+  assert.equal(h.get('fl-history-dialog').open, true);
+  assert.equal(h.get('fl-stream-use-builtin').hidden, true);
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'), false);
+
+  probe.resolve({target:scopedUSB, capabilities:usbCapabilities}); await drain();
+  h.take('/api/flash-events').resolve({events:[]}); await drain();
+  assert.equal(h.get('fl-history-dialog').open, false);
+  assert.equal(h.get('fl-stream-use-builtin').hidden, false);
+  assert.match(h.get('fl-task-id').textContent, new RegExp(record.id));
+});
+
 test('only the latest history click may reopen a built-in flash review', async () => {
   const h = harness(), second = {...scopedUSB,target_id:'another-usb',target_generation:'another-generation'};
   const firstRecord = streamHistoryRecord('b'.repeat(24)), secondRecord = streamHistoryRecord('c'.repeat(24), second);

@@ -857,7 +857,7 @@ function create(options: FlashingOptions) {
       return {board:board, sequence:sequence, busy:busy, flow:flow, requestId:requestId, previewRequestId:previewRequestId};
     },
     control:downloadControl, recoverLaunch:deviceLaunch.recover, recoverPreview:previewRestore.recover, recoverWrite:taskObservation.findOriginal,
-    enumerate:downloadTargets.enumerate,
+    enumerate:downloadTargets.enumerate, waitForProbe:targetEntry.waitForProbe,
     openFast:function (target, record) { return open(target, record, false, 'fast'); },
     boardName:pageBoardName, nextDownloadEpoch:function () { ++downloadEpoch; }, downloadReview:downloadReview, translate:translate
   });
