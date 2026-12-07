@@ -154,6 +154,39 @@ class InputOwnershipTests(unittest.TestCase):
                     self.assertEqual(result.payload['code'], 'input-audit-unconfirmed')
                 self.assertEqual(os.read(master, 2) if select.select([master], [], [], .05)[0] else b'', expected)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'uses an isolated POSIX pseudo-terminal')
+    def test_pending_web_uart_checks_reservation_before_and_after_open(self):
+        import pty
+        import tty
+        from decklab_core.tasks import TaskError
+
+        registry = mock.Mock(supports_board=True)
+        tasks = types.SimpleNamespace(registry_owner=registry, _lock=threading.RLock(),
+                                      store=types.SimpleNamespace())
+        self.device.manager = types.SimpleNamespace(store=None, tasks=tasks)
+        actions = DeviceActions(self.device.manager)
+        master, reader = pty.openpty()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, master)
+        tty.setraw(reader)
+        self.device.fd = reader
+        stat = os.fstat(reader)
+        self.device.identity = stat.st_dev, stat.st_ino, stat.st_rdev
+        request = {'sid': 'serial', 'data': 'x', 'client_id': 'page-1'}
+        check = mock.call('serial-access', serial='', actor='service', client_id='', task_id='',
+                          connection_id=self.device.connection_id, uart_path=self.device.by_path)
+        held = TaskError('pending UART is reserved for slot identification', 423)
+        with tempfile.TemporaryDirectory() as folder, mock.patch('decklab_core.device.BY_PATH', folder):
+            (Path(folder) / self.device.by_path).symlink_to(os.ttyname(reader))
+            for checks, status, expected in (([held], 423, b''), ([{}, held], 503, b''), ([{}, {}], 200, b'x')):
+                with self.subTest(status=status):
+                    registry.board_lease.reset_mock()
+                    registry.board_lease.side_effect = checks
+                    result = actions.execute('session-send', request, self.device, registry_wait_outside_maintenance=True)
+                    self.assertEqual(result.status, status, result.payload)
+                    self.assertEqual(registry.board_lease.call_args_list, [check] * len(checks))
+                    self.assertEqual(os.read(master, 1) if select.select([master], [], [], .05)[0] else b'', expected)
+
     def test_probe_transfer_and_direct_command_cannot_bypass_reservation(self):
         self.transactions.claim('owner')
         with mock.patch.object(self.device, '_run_cmd_locked') as command:

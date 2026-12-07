@@ -149,8 +149,8 @@ class SerialTransactions:
         manager = getattr(self.device, 'manager', None)
         native = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
         task = getattr(self._local, 'task', None)
-        # A task needs its own hold exemption. An unknown board has no lease row.
-        return (getattr(native, 'supports_board', False) is True and self.device.serial
+        # A task that owns a hold needs the task-aware maintenance check.
+        return (getattr(native, 'supports_board', False) is True
                 and actor == self.source_actor == 'web' and getattr(self._local, 'web_serial_input', False)
                 and (task is None or not task[3]))
 
@@ -165,7 +165,9 @@ class SerialTransactions:
         manager = getattr(self.device, 'manager', None)
         board_owner = ownership_for(manager)
         native = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
-        if registry_wait_outside_maintenance and self.native_web_input(actor):
+        # Pending UARTs have no board lease. Their maintenance check still
+        # fences reservations for the exact connection and path before writes.
+        if registry_wait_outside_maintenance and self.device.serial and self.native_web_input(actor):
             self.check_task_attachment()
             board_owner.check_serial_write(self.device.serial, client_id, self.device.connection_id,
                                            self.device.by_path)
