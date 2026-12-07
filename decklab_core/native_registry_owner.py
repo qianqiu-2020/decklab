@@ -155,6 +155,7 @@ class NativeRegistryOwner:
         self._requests = queue.SimpleQueue()
         self._pending = {}
         self._parallel_audit = False
+        self._parallel_audit_prepare = False
         self._audit_slots = threading.BoundedSemaphore(MAX_PARALLEL_AUDITS)
 
     def _station_held(self):
@@ -223,6 +224,7 @@ class NativeRegistryOwner:
                 self._abort('invalid-ready-reply')
             self.ready = reply
             self._parallel_audit = production and self._schema == 17 and reply.get('terminal_audit_parallel') is True
+            self._parallel_audit_prepare = self._parallel_audit and reply.get('terminal_audit_prepare_parallel') is True
         except BaseException:
             self.close()
             raise
@@ -487,13 +489,13 @@ class NativeRegistryOwner:
             self._abort(reason)
         return reply['status']
 
-    def _record_parallel_audit(self, fields):
+    def _call_parallel_audit(self, operation, fields):
         if not self._audit_slots.acquire(timeout=ADMISSION_TIMEOUT):
-            raise RegistryOutcomeUnknown(None, 'terminal-audit')
+            raise _unavailable()
         try:
             if reason := self._attachment_loss():
                 self._abort(reason)
-            reply = self._dispatch(dict(fields, version=VERSION, operation='terminal-audit-record'),
+            reply = self._dispatch(dict(fields, version=VERSION, operation=operation),
                                    time.monotonic() + TIMEOUT)
             status = self._reply_status(reply)
             if status in (400, 409, 429, 503):
@@ -501,8 +503,6 @@ class NativeRegistryOwner:
             if status != 200:
                 self._abort()
             return reply.get('terminal_audit')
-        except RegistryUnavailable:
-            raise RegistryOutcomeUnknown(None, 'terminal-audit') from None
         finally:
             self._audit_slots.release()
 
@@ -987,7 +987,12 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         fields = dict(fields, action=action)
         if self._parallel_audit and action == 'record' and fields.get('sid') == 'serial' and fields.get('audit_key'):
-            reply = self._record_parallel_audit(fields)
+            try:
+                reply = self._call_parallel_audit('terminal-audit-record', fields)
+            except RegistryUnavailable:
+                raise RegistryOutcomeUnknown(None, 'terminal-audit') from None
+        elif self._parallel_audit_prepare and action == 'prepare':
+            reply = self._call_parallel_audit('terminal-audit-prepare', fields)
         else:
             reply = self._call('terminal-audit', fields,
                                mutates=action in ('prepare', 'record')).get('terminal_audit')

@@ -242,11 +242,16 @@ func (a *terminalInputAudit) prepare(ctx context.Context, serial string) (string
 		_, err := readTerminalAuditBoard(ctx, a.main, serial)
 		return "", err
 	}
-	key, err := a.ensureRoute(ctx, serial)
+	job, err := a.admitPrepare(ctx, terminalInputAuditRequest{Action: "prepare", Serial: serial})
 	if err != nil {
 		return "", err
 	}
-	db, err := a.files.open(ctx, key, "rw")
+	result, err := job.run(ctx)
+	return result.AuditKey, err
+}
+
+func (a *terminalInputAudit) prepareShard(ctx context.Context, serial, key string, snapshot terminalAuditFileSnapshot) (string, error) {
+	db, err := a.files.openChecked(ctx, key, "rw", snapshot)
 	if err != nil {
 		return "", err
 	}

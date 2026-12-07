@@ -10,6 +10,7 @@ import (
 )
 
 const terminalAuditRecordOperation = "terminal-audit-record"
+const terminalAuditPrepareOperation = "terminal-audit-prepare"
 const maxParallelTerminalAudits = 32
 
 // TerminalAuditParallel is only installed by the guarded production owner.
@@ -48,38 +49,58 @@ func (writes *terminalShardWrites) reserve(key string) (<-chan struct{}, func())
 	}
 }
 
-type terminalShardRecord struct {
-	key    string
-	commit func(context.Context) error
+type terminalShardWork struct {
+	key string
+	run func(context.Context) (terminalInputAuditReply, error)
 }
 
 type parallelTerminalAudit struct {
-	guard  TerminalAuditParallel
-	writes *terminalShardWrites
-	admit  func(context.Context, terminalInputAuditRequest) (terminalShardRecord, error)
+	guard   TerminalAuditParallel
+	writes  *terminalShardWrites
+	record  func(context.Context, terminalInputAuditRequest) (terminalShardWork, error)
+	prepare func(context.Context, terminalInputAuditRequest) (terminalShardWork, error)
 }
 
-func (a *terminalInputAudit) admitRecord(ctx context.Context, req terminalInputAuditRequest) (terminalShardRecord, error) {
+func (a *terminalInputAudit) admitRecord(ctx context.Context, req terminalInputAuditRequest) (terminalShardWork, error) {
 	if !a.writeShards || req.Action != "record" || req.SID != "serial" || req.AuditKey == "" || !validTerminalAuditRequest(req) {
-		return terminalShardRecord{}, terminalAuditInvalid
+		return terminalShardWork{}, terminalAuditInvalid
 	}
 	key, err := a.establishedRecordKey(ctx, req)
 	if err != nil {
-		return terminalShardRecord{}, a.report(err)
+		return terminalShardWork{}, a.report(err)
 	}
 	snapshot, err := a.files.check(key)
 	if err != nil {
-		return terminalShardRecord{}, a.report(err)
+		return terminalShardWork{}, a.report(err)
 	}
 	// The detached worker only touches this shard. It cannot use a.main.
-	return terminalShardRecord{key: key, commit: func(ctx context.Context) error {
+	return terminalShardWork{key: key, run: func(ctx context.Context) (terminalInputAuditReply, error) {
 		if err := a.files.recheck(snapshot, key); err != nil {
-			return a.report(err)
+			return terminalInputAuditReply{}, a.report(err)
 		}
 		if err := a.recordShard(ctx, req, key, snapshot); err != nil {
-			return a.report(err)
+			return terminalInputAuditReply{}, a.report(err)
 		}
-		return a.report(a.files.recheck(snapshot, key))
+		return terminalInputAuditReply{}, a.report(a.files.recheck(snapshot, key))
+	}}, nil
+}
+
+func (a *terminalInputAudit) admitPrepare(ctx context.Context, req terminalInputAuditRequest) (terminalShardWork, error) {
+	if !a.writeShards || req.Action != "prepare" || !validTerminalAuditRequest(req) {
+		return terminalShardWork{}, terminalAuditInvalid
+	}
+	// Resolve the route on the registry thread before opening a shard off-thread.
+	key, err := a.ensureRoute(ctx, req.Serial)
+	if err != nil {
+		return terminalShardWork{}, a.report(err)
+	}
+	snapshot, err := a.files.check(key)
+	if err != nil {
+		return terminalShardWork{}, a.report(err)
+	}
+	return terminalShardWork{key: key, run: func(ctx context.Context) (terminalInputAuditReply, error) {
+		ticket, err := a.prepareShard(ctx, req.Serial, key, snapshot)
+		return terminalInputAuditReply{AuditKey: ticket}, a.report(err)
 	}}, nil
 }
 
@@ -125,7 +146,8 @@ func (dispatch *registryAuditDispatch) writeAndRetire(reply registryReply, retir
 	return nil
 }
 
-func (dispatch *registryAuditDispatch) start(header registryHeader, line []byte) error {
+func (dispatch *registryAuditDispatch) start(header registryHeader, line []byte,
+	admit func(context.Context, terminalInputAuditRequest) (terminalShardWork, error)) error {
 	reply := registryReply{Version: RegistryProtocolVersion, Sequence: header.Sequence,
 		ReceiptReply: readFailure(400, "invalid registry request")}
 	var frame struct {
@@ -144,7 +166,7 @@ func (dispatch *registryAuditDispatch) start(header registryHeader, line []byte)
 		return dispatch.write(reply)
 	}
 	ctx, cancel := context.WithTimeout(dispatch.ctx, registryRequestTimeout)
-	job, err := dispatch.audit.admit(ctx, frame.terminalInputAuditRequest)
+	job, err := admit(ctx, frame.terminalInputAuditRequest)
 	if err != nil {
 		defer cancel()
 		<-dispatch.slots
@@ -167,26 +189,26 @@ func (dispatch *registryAuditDispatch) start(header registryHeader, line []byte)
 			// the previous same-shard request has stopped touching the file.
 			<-previous
 		}
-		dispatch.commit(ctx, reply, job, retire)
+		dispatch.execute(ctx, reply, job, retire)
 	})
 	return nil
 }
 
-func (dispatch *registryAuditDispatch) commit(ctx context.Context, reply registryReply, job terminalShardRecord, retire func()) {
+func (dispatch *registryAuditDispatch) execute(ctx context.Context, reply registryReply, job terminalShardWork, retire func()) {
 	reply.ReceiptReply = readFailure(503, terminalAuditUnavailable.Detail)
 	if ctx.Err() == nil {
 		if err := dispatch.audit.guard.Confirm(); err != nil {
 			dispatch.fail(errors.Join(errRegistryGuard, err))
 			return
 		}
-		err := job.commit(ctx)
+		result, err := job.run(ctx)
 		if err := dispatch.audit.guard.Confirm(); err != nil {
 			dispatch.fail(errors.Join(errRegistryGuard, err))
 			return
 		}
 		if err == nil && ctx.Err() == nil {
 			reply.ReceiptReply = ReceiptReply{Status: 200}
-			reply.TerminalAudit = &terminalInputAuditReply{}
+			reply.TerminalAudit = &result
 		}
 	}
 	_ = dispatch.writeAndRetire(reply, retire)

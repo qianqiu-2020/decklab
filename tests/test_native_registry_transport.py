@@ -40,23 +40,27 @@ metadata = {name: request[name] for name in ('version', 'epoch', 'application_id
 metadata.update(guarded=True, sqlite='fixture', sqlite_source_id='fixture')
 write(dict(metadata, status='prepared'))
 assert read() == dict(version=metadata['version'], operation='activate', epoch=metadata['epoch'])
-if sys.argv[1] == 'parallel':
+if sys.argv[1] != 'legacy':
     metadata['terminal_audit_parallel'] = True
+if sys.argv[1] == 'parallel-prepare':
+    metadata['terminal_audit_prepare_parallel'] = True
 write(dict(metadata, status='ready', recovered=0))
 '''
 
 
 class NativeRegistryTransportTests(unittest.TestCase):
     @contextmanager
-    def owner(self, program, *, parallel=True, schema=17, clean_exit=True):
+    def owner(self, program, *, parallel=True, parallel_prepare=False, schema=17, clean_exit=True):
         with tempfile.TemporaryDirectory(prefix='decklab-registry-pipe-') as directory:
             root = Path(directory)
             (root / 'registry.sqlite3').touch()
             station = SimpleNamespace(path=root / 'collector.lock', file=None, native_attachment=True)
             owner = NativeRegistryOwner(sys.executable, station, schema, runtime='production')
-            with subprocess.Popen([sys.executable, '-B', '-u', '-c', PEER + dedent(program),
-                                   'parallel' if parallel else 'legacy'], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE) as peer:
+            capability = 'parallel' if parallel else 'legacy'
+            if parallel_prepare:
+                capability = 'parallel-prepare'
+            with subprocess.Popen([sys.executable, '-B', '-u', '-c', PEER + dedent(program), capability],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
                 guard = Mock()
                 guard.start_worker.return_value = (peer, {})
                 try:
@@ -238,6 +242,27 @@ class NativeRegistryTransportTests(unittest.TestCase):
             with self.subTest(schema=schema, parallel=parallel, sid=sid, ticket=bool(ticket)), \
                     self.owner(program, parallel=parallel, schema=schema) as owner:
                 self.assertEqual(self.record(owner, 'BOARD-A', sid, ticket), {'audit_key': ''})
+
+    def test_audit_preparations_pipeline_and_report_denial_before_input(self):
+        program = '''
+            early, late = sorted((read(), read()), key=lambda request: request['serial'])
+            assert early['operation'] == late['operation'] == 'terminal-audit-prepare'
+            assert early['serial'] == 'BOARD-A' and late['serial'] == 'BOARD-B'
+            write(dict(version=1, status=503, sequence=late['sequence'], detail='audit unavailable'))
+            query = read()
+            assert query['operation'] == 'terminal-audit' and query['action'] == 'commands'
+            reply(query, terminal_audit={'audit_key': '', 'commands': []})
+            reply(early, terminal_audit={'audit_key': 'BOARD-A-ticket'})
+            assert sys.stdin.buffer.read() == b''
+        '''
+        with self.owner(program, parallel_prepare=True) as owner, ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(owner.terminal_audit, 'prepare', serial='BOARD-A')
+            with self.assertRaises(RegistryUnavailable):
+                owner.terminal_audit('prepare', serial='BOARD-B')
+            self.assertFalse(pending.done())
+            self.assertEqual(owner.terminal_audit('commands', serial='BOARD-B'),
+                             {'audit_key': '', 'commands': []})
+            self.assertEqual(pending.result(timeout=5), {'audit_key': 'BOARD-A-ticket'})
 
     def test_bad_or_lost_reply_fails_all_pending_audits_without_replay(self):
         program = '''

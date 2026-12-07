@@ -310,7 +310,8 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			defer audit.close()
 			board.terminalAudit = audit.handle
 			if guard := config[0].Parallel; config[0].PerBoard && guard != nil && guard.Confirm != nil && guard.Interrupt != nil {
-				board.parallelAudit = &parallelTerminalAudit{guard: *guard, writes: &audit.shardWrites, admit: audit.admitRecord}
+				board.parallelAudit = &parallelTerminalAudit{guard: *guard, writes: &audit.shardWrites,
+					record: audit.admitRecord, prepare: audit.admitPrepare}
 			}
 		}
 	}
@@ -477,7 +478,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
-			case "terminal-audit", terminalAuditRecordOperation, "terminal-journal":
+			case "terminal-audit", terminalAuditRecordOperation, terminalAuditPrepareOperation, "terminal-journal":
 				requestLimit = maxTerminalAuditRequestBytes
 			case "check-control-wiring":
 				requestLimit = maxControlWiringRequestBytes
@@ -489,11 +490,20 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			return errRegistryFrame
 		}
 		previous = header.Sequence
-		if header.Operation == terminalAuditRecordOperation && dispatch != nil {
-			if err := dispatch.start(header, line); err != nil {
-				return err
+		if dispatch != nil {
+			var admit func(context.Context, terminalInputAuditRequest) (terminalShardWork, error)
+			switch header.Operation {
+			case terminalAuditRecordOperation:
+				admit = dispatch.audit.record
+			case terminalAuditPrepareOperation:
+				admit = dispatch.audit.prepare
 			}
-			continue
+			if admit != nil {
+				if err := dispatch.start(header, line, admit); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		requestCtx, cancel := context.WithTimeoutCause(ctx, registryRequestTimeout, errRegistryRequestDeadline)
 		reply, err := handleRegistryRequest(requestCtx, header, line, query, mutate, desktop, board, recoverOperation)

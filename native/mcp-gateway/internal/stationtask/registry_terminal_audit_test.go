@@ -73,6 +73,18 @@ func (peer parallelAuditPeer) record(t *testing.T, sequence uint64, operation, s
 	}
 }
 
+func (peer parallelAuditPeer) prepare(t *testing.T, sequence uint64, serial string) {
+	t.Helper()
+	frame := struct {
+		registryHeader
+		terminalInputAuditRequest
+	}{registryHeader{RegistryProtocolVersion, sequence, terminalAuditPrepareOperation},
+		terminalInputAuditRequest{Action: "prepare", Serial: serial}}
+	if err := json.NewEncoder(peer.input).Encode(frame); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (peer parallelAuditPeer) expect(t *testing.T, sequence uint64, status int) registryReply {
 	t.Helper()
 	select {
@@ -114,16 +126,16 @@ func TestParallelRegistryAuditDurableOrderAndLegacyInterop(t *testing.T) {
 	release := make(chan struct{})
 	board := &boardRegistryHandlers{terminalAudit: audit.handle, parallelAudit: &parallelTerminalAudit{
 		guard: TerminalAuditParallel{Confirm: func() error { return nil }}, writes: &audit.shardWrites,
-		admit: func(ctx context.Context, req terminalInputAuditRequest) (terminalShardRecord, error) {
+		record: func(ctx context.Context, req terminalInputAuditRequest) (terminalShardWork, error) {
 			job, err := audit.admitRecord(ctx, req)
 			if err == nil && req.Actor == "first" {
-				original := job.commit
-				job.commit = func(ctx context.Context) error {
+				original := job.run
+				job.run = func(ctx context.Context) (terminalInputAuditReply, error) {
 					select {
 					case <-release:
 						return original(ctx)
 					case <-ctx.Done():
-						return ctx.Err()
+						return terminalInputAuditReply{}, ctx.Err()
 					}
 				}
 			}
@@ -208,11 +220,64 @@ func TestParallelRegistryAuditRejectsReplacedFileAndOldPeer(t *testing.T) {
 	if err := os.WriteFile(path, clone, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := job.commit(t.Context()); !errors.Is(err, terminalAuditUnavailable) {
+	if _, err := job.run(t.Context()); !errors.Is(err, terminalAuditUnavailable) {
 		t.Fatalf("admitted record accepted replaced inode: %v", err)
 	}
 	if got := terminalAuditActors(t, audit, key); got != "" {
 		t.Fatalf("replacement received audit: %q", got)
+	}
+}
+
+func TestParallelAuditPrepareDoesNotBlockOtherBoardOrAcknowledgeReplacedFile(t *testing.T) {
+	audit := terminalAuditFixture(t, 17, true)
+	ticket := terminalAuditPrepare(t, audit, "BOARD-A")
+	key, _ := audit.checkTicket("BOARD-A", ticket)
+	release := make(chan struct{})
+	board := &boardRegistryHandlers{parallelAudit: &parallelTerminalAudit{
+		guard: TerminalAuditParallel{Confirm: func() error { return nil }}, writes: &audit.shardWrites,
+		prepare: func(ctx context.Context, req terminalInputAuditRequest) (terminalShardWork, error) {
+			job, err := audit.admitPrepare(ctx, req)
+			if err == nil && req.Serial == "BOARD-A" {
+				original := job.run
+				job.run = func(ctx context.Context) (terminalInputAuditReply, error) {
+					select {
+					case <-release:
+						return original(ctx)
+					case <-ctx.Done():
+						return terminalInputAuditReply{}, ctx.Err()
+					}
+				}
+			}
+			return job, err
+		},
+	}}
+	peer := startParallelAuditPeer(t, t.Context(), board, nil)
+	peer.prepare(t, 1, "BOARD-A")
+	peer.prepare(t, 2, "BOARD-B")
+	response := peer.expect(t, 2, 200)
+	if response.TerminalAudit == nil {
+		t.Fatal("other board did not receive an audit ticket")
+	}
+	if _, ok := audit.checkTicket("BOARD-B", response.TerminalAudit.AuditKey); !ok {
+		t.Fatal("other board received the wrong ticket")
+	}
+	path, err := audit.files.path(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, clone, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if response := peer.expect(t, 1, 503); response.TerminalAudit != nil {
+		t.Fatal("a replaced audit file received a ticket")
 	}
 }
 
@@ -224,8 +289,8 @@ func TestParallelRegistryAuditBoundsWritesAndStopsOnBrokenReply(t *testing.T) {
 	entered := make(chan struct{})
 	board := &boardRegistryHandlers{parallelAudit: &parallelTerminalAudit{
 		guard: TerminalAuditParallel{Confirm: func() error { return nil }}, writes: &writes,
-		admit: func(context.Context, terminalInputAuditRequest) (terminalShardRecord, error) {
-			return terminalShardRecord{key: "test-shard", commit: func(ctx context.Context) error {
+		record: func(context.Context, terminalInputAuditRequest) (terminalShardWork, error) {
+			return terminalShardWork{key: "test-shard", run: func(ctx context.Context) (terminalInputAuditReply, error) {
 				select {
 				case <-entered:
 				default:
@@ -233,9 +298,9 @@ func TestParallelRegistryAuditBoundsWritesAndStopsOnBrokenReply(t *testing.T) {
 				}
 				select {
 				case <-stop:
-					return nil
+					return terminalInputAuditReply{}, nil
 				case <-ctx.Done():
-					return ctx.Err()
+					return terminalInputAuditReply{}, ctx.Err()
 				}
 			}}, nil
 		},
@@ -277,10 +342,10 @@ func TestParallelRegistryAuditDoesNotAcknowledgeAfterOwnerChanges(t *testing.T) 
 				return nil
 			}
 		}}, writes: &writes,
-		admit: func(context.Context, terminalInputAuditRequest) (terminalShardRecord, error) {
-			return terminalShardRecord{key: "test-shard", commit: func(context.Context) error {
+		record: func(context.Context, terminalInputAuditRequest) (terminalShardWork, error) {
+			return terminalShardWork{key: "test-shard", run: func(context.Context) (terminalInputAuditReply, error) {
 				close(committed)
-				return nil
+				return terminalInputAuditReply{}, nil
 			}}, nil
 		},
 	}}

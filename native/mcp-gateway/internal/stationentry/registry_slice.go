@@ -324,6 +324,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		Recovered             *int   `json:"recovered,omitempty"`
 		Guarded               bool   `json:"guarded,omitempty"`
 		TerminalAuditParallel bool   `json:"terminal_audit_parallel,omitempty"`
+		AuditPrepareParallel  bool   `json:"terminal_audit_prepare_parallel,omitempty"`
 		AtomicTransferResults bool   `json:"atomic_transfer_results,omitempty"`
 		AtomicTransferLeases  bool   `json:"atomic_transfer_leases,omitempty"`
 		DesktopClipboard      bool   `json:"desktop_clipboard,omitempty"`
@@ -385,6 +386,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 			Interrupt: interruptInput,
 		}
 		ready.TerminalAuditParallel = true
+		ready.AuditPrepareParallel = true
 	}
 	ready.Recovered = recovered
 	ready.AtomicTransferResults = attach.Runtime == stationRuntime || production
