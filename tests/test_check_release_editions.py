@@ -79,7 +79,6 @@ class ReleaseEditionTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             native = root / 'native/visual-runner'
-            (native / 'src').mkdir(parents=True)
             subprocess.run(['git', 'init', '-q', str(root)], check=True)
             def commit(message):
                 subprocess.run(['git', 'add', '.'], cwd=root, check=True)
@@ -89,7 +88,9 @@ class ReleaseEditionTests(unittest.TestCase):
             commit('old')
             self.assertIsNone(public_visual_runner(root, 'HEAD'))
             for name in VISUAL_RUNNER_SOURCES:
-                (native / name).write_bytes(name.encode())
+                source = native / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(name.encode())
             commit('new')
             (native / 'src/main.rs').write_text('local edits')
             self.assertEqual(public_visual_runner(root, 'HEAD'),
