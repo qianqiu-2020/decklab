@@ -14,8 +14,10 @@ User=decklab-titanx
 StateDirectory=decklab-titanx
 WorkingDirectory=/var/lib/decklab-titanx
 Environment=PATH=/usr/lib/decklab/platform-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONPATH=/usr/lib/decklab
 LoadCredential=edge.yaml:/run/decklab-titanx-config/edge.yaml
-ExecStart=/usr/libexec/decklab/titanx/edge ${CREDENTIALS_DIRECTORY}/edge.yaml
+ExecCondition=/bin/sh -c 'test -x /usr/libexec/decklab/titanx/edge || test -x /var/lib/decklab-titanx-runtime/edge'
+ExecStart=/usr/bin/python3 -m decklab_core.titanx_linux ${CREDENTIALS_DIRECTORY}/edge.yaml
 Restart=on-failure
 RestartSec=5
 PrivateDevices=yes

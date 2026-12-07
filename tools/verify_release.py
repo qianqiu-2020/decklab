@@ -357,13 +357,18 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         if delivery is not None:
             worker = root / 'usr/libexec/decklab/titanx'
             system = root / 'lib/systemd/system'
-            has_titanx = (worker.exists() or any((system / name).exists() for name in TITANX_UNITS)
-                          or (system / 'decklab.service.wants/decklab-titanx.service').is_symlink())
-            if (delivery not in ('none', 'embedded', 'separate')
-                    or (delivery == 'embedded') != has_titanx
+            units = [(system / name).is_file() for name in TITANX_UNITS]
+            link = system / 'decklab.service.wants/decklab-titanx.service'
+            bundled_units = delivery in ('embedded', 'retained')
+            if (delivery not in ('none', 'embedded', 'separate', 'retained')
+                    or (delivery == 'embedded') != worker.exists()
+                    or any(present != bundled_units for present in units)
+                    or bundled_units != link.is_symlink()
+                    or bundled_units and link.readlink() != Path('../decklab-titanx.service')
+                    or (root / 'var/lib/decklab-titanx-runtime').exists()
                     or (delivery == 'embedded') != installation.get('titanx_worker')
                     or (delivery == 'separate' and (edition != 'internal' or profile != 'station'))
-                    or (delivery == 'embedded' and (edition != 'internal' or profile != 'complete'))):
+                    or (bundled_units and (edition != 'internal' or profile != 'complete'))):
                 raise ValueError('Debian TitanX payload differs from its delivery profile')
         if addon:
             inspect_debian_metadata(addon, 'decklab-desktop', version, edition)

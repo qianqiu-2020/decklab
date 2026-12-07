@@ -11,5 +11,10 @@ if [ "$1" = purge ]; then
   deb-systemd-helper purge decklab-collector.service >/dev/null || true
   deb-systemd-helper purge decklab-usb-throughput.socket >/dev/null || true
   deb-systemd-helper purge decklab-update.socket >/dev/null || true
+  titanx_runtime=${DPKG_ROOT:-}/var/lib/decklab-titanx-runtime
+  if [ -d "$titanx_runtime" ] && [ ! -L "$titanx_runtime" ]; then
+    rm -f "$titanx_runtime/edge" "$titanx_runtime/case-cli"
+    rmdir "$titanx_runtime" 2>/dev/null || true
+  fi
 fi
 # Registry and logs deliberately survive remove/purge for operator-controlled retention.

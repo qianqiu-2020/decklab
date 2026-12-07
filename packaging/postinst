@@ -25,7 +25,9 @@ case "$1" in
         systemctl reset-failed decklab-agent-runner.service
       fi
     fi
-    if [ -x /usr/libexec/decklab/titanx/edge ]; then
+    titanx=false
+    if [ -x /usr/libexec/decklab/titanx/edge ] || [ -x /var/lib/decklab-titanx-runtime/edge ]; then
+      titanx=true
       install -d -o decklab -g decklab -m 0700 /var/lib/decklab-workbench
     fi
     adduser decklab dialout
@@ -153,14 +155,14 @@ case "$1" in
           service_action start decklab-collector.service
           $deferred || echo "decklab: collector started (was not running)"
         fi
-        if [ -e /lib/systemd/system/decklab-titanx.path ]; then
+        if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
           deb-systemd-helper enable decklab-titanx.path decklab-titanx-boards.path >/dev/null
         fi
         deb-systemd-helper enable decklab-update.socket >/dev/null
         service_action start decklab-update.socket
         refresh_agent decklab.service
         service_action restart decklab.service
-        if [ -e /lib/systemd/system/decklab-titanx.path ]; then
+        if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
           # Restart the config watchers. Edge owns active jobs and picks up the
           # installed binary when it next starts.
           service_action restart decklab-titanx.path

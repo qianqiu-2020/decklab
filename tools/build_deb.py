@@ -308,6 +308,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         write_packaged_defaults(update_dir, station_defaults)
         stage_legacy_components(update_dir, edition, legacy_components)
         titanx_as_addon = bool(titanx_tools and separate_desktop)
+        retains_titanx = edition == 'internal' and complete and not separate_desktop and not titanx_tools
         titanx_stage = Path(folder) / 'titanx' if titanx_as_addon else stage
         if titanx_tools:
             bundle = Path(titanx_tools)
@@ -326,12 +327,13 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                 put(binary, target, 0o755, root=titanx_stage)
                 if hashlib.sha256((titanx_stage / target).read_bytes()).hexdigest() != expected:
                     raise ValueError('TitanX component changed while packaging')
+            write('usr/share/doc/decklab/titanx-components.json', json.dumps(manifest, indent=2) + '\n', root=titanx_stage)
+        if titanx_tools or retains_titanx:
             for unit in TITANX_UNITS:
                 put('packaging/' + unit, 'lib/systemd/system/' + unit, root=titanx_stage)
             wants = titanx_stage / 'lib/systemd/system/decklab.service.wants'
             wants.mkdir(exist_ok=True)
             (wants / 'decklab-titanx.service').symlink_to('../decklab-titanx.service')
-            write('usr/share/doc/decklab/titanx-components.json', json.dumps(manifest, indent=2) + '\n', root=titanx_stage)
         if lz4 is not None:
             put(lz4 / 'lz4', 'usr/lib/decklab/ramboot-tools/lz4', 0o755)
             (stage / 'usr/lib/decklab/ramboot-tools/lz4cat').symlink_to('lz4')
@@ -399,7 +401,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             'terminal_engine': 'go' if worker_manifest is not None else 'node',
             **({'terminal_audit_default': 'per-board-fresh'} if complete else {}),
             **({'registry_owner_default': 'go'} if complete and PACKAGE_STATION_REGISTRY else {}),
-            'titanx_delivery': 'separate' if titanx_as_addon else 'embedded' if titanx_tools else 'none',
+            'titanx_delivery': ('separate' if titanx_as_addon else 'embedded' if titanx_tools
+                                else 'retained' if retains_titanx else 'none'),
             'flash_executor': '/usr/libexec/decklab/decklab-flash' if flash_executor else '',
             'ram_loaders': '/usr/lib/decklab/flash-loaders/manifest.json' if flash_loaders else ''}, indent=2) + '\n')
         if flash_loaders is not None:
@@ -428,7 +431,10 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             example.write_text(json.dumps(configuration, indent=2) + '\n')
         preinst = ((ROOT / 'packaging/preinst').read_text().replace('@COLLECTOR_BUILD_ID@', build_id)
                    .replace('@AGENT_BUILD_ID@', runner_id).replace('@RELEASE_EDITION@', edition)
-                   .replace('@TITANX_VERSION@', version if separate_desktop else ''))
+                   .replace('@TITANX_VERSION@', version if separate_desktop else '')
+                   .replace('@RETAIN_TITANX@', 'yes' if retains_titanx else 'no')
+                   .replace('@TITANX_RETENTION_SOURCE@', (ROOT / 'decklab_core/titanx_linux.py').read_text().rstrip()
+                            if retains_titanx else ''))
         write('DEBIAN/preinst', preinst, 0o755)
         for name in ('postinst', 'prerm', 'postrm'):
             put('packaging/' + name, 'DEBIAN/' + name, 0o755)

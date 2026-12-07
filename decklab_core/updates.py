@@ -237,7 +237,8 @@ def titanx_installed(target='linux'):
     if target == 'windows':
         from .titanx_component import DIRECTORY, EDGE
         return any((installation_root() / folder / EDGE).is_file() for folder in ('titanx', DIRECTORY))
-    return (installation_root() / '../../libexec/decklab/titanx/edge').is_file()
+    from .titanx_linux import worker_path
+    return worker_path() is not None
 
 
 def release_package(data, version, base, target, component=None):

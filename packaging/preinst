@@ -34,6 +34,14 @@ if [ "$1" = upgrade ]; then
       exit 1
     fi
   fi
+  if [ '@RETAIN_TITANX@' = yes ] && [ -x "${DPKG_ROOT:-}/usr/libexec/decklab/titanx/edge" ]; then
+    owner=$(dpkg-query -S /usr/libexec/decklab/titanx/edge 2>/dev/null || true)
+    if [ "$owner" = "$installed_package: /usr/libexec/decklab/titanx/edge" ]; then
+      /usr/bin/python3 -I - --retain "${DPKG_ROOT:-/}" "$installed_package" <<'DECKLAB_RETAIN_TITANX'
+@TITANX_RETENTION_SOURCE@
+DECKLAB_RETAIN_TITANX
+    fi
+  fi
   installed_id_file=${DECKLAB_INSTALLED_BUILD_ID_FILE:-/usr/lib/decklab/.collector-build-id}
   restart_marker=${DECKLAB_RESTART_MARKER:-/run/decklab-collector-restart-required}
   old_id=$(cat "$installed_id_file" 2>/dev/null || true)

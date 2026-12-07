@@ -12,6 +12,7 @@ import threading
 from contextlib import contextmanager
 
 from . import titanx_workbench as worker
+from .titanx_linux import worker_path
 from .tasks import TaskError
 from .titanx_enroll import archive_matches, pending_slot, pending_status, read_pending, registration_target, report_matches
 from .team_cases import TeamCases
@@ -24,7 +25,7 @@ _STATION_LOCK = threading.Lock()
 def available(runtime=None):
     if sys.platform == 'win32':
         return runtime is not None
-    return Path('/usr/libexec/decklab/titanx/edge').is_file() and worker.GUI_CONFIG.parent.is_dir()
+    return worker_path() is not None and worker.GUI_CONFIG.parent.is_dir()
 
 
 def platform(settings):

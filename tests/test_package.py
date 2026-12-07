@@ -117,6 +117,7 @@ class PackageTests(unittest.TestCase):
                            'nexus_update_base': 'https://updates.example.test/repository/software/decklab'}
                 complete = build(root / 'dist', version, **options)
                 station = build(root / 'dist', version, separate_desktop=True, **options)
+                retention = build(root / 'upgrade', version, **{**options, 'titanx_tools': None})
 
             addon = station.with_name(f'decklab-titanx_{version}_amd64.deb')
             for package, mode, embedded in ((complete, 'embedded', True), (station, 'separate', False)):
@@ -162,6 +163,32 @@ class PackageTests(unittest.TestCase):
             status.write_text(current + 'Package: decklab-titanx\nStatus: install ok unpacked\nArchitecture: amd64\n'
                               f'Version: {version}\nDeckLab-Edition: internal\nDescription: fixture\n')
             subprocess.run(command, env=env, check=True)
+            self.assertEqual(config.read_bytes(), b'{"test": "retained"}\n')
+
+            # The previous main package owned both executables. Preinst must
+            # verify them before dpkg drops its old file list.
+            info_dir = admin / 'info'
+            info_dir.mkdir()
+            (info_dir / 'decklab.list').write_text('/usr/libexec/decklab/titanx/edge\n'
+                                                  '/usr/libexec/decklab/titanx/case-cli\n')
+            status.write_text(current.replace('decklab-station', 'decklab'))
+            retained_control = root / 'retained-control'
+            subprocess.run(['dpkg-deb', '-e', retention, retained_control], check=True)
+            command[1] = retained_control / 'preinst'
+            env['DPKG_MAINTSCRIPT_PACKAGE'] = 'decklab'
+            retained = installed / 'var/lib/decklab-titanx-runtime'
+            packaged = installed / 'usr/libexec/decklab/titanx'
+            original = (packaged / 'edge').read_bytes()
+            (packaged / 'edge').write_bytes(b'tampered')
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertIn('differs from its package manifest', result.stderr)
+            self.assertFalse(retained.exists())
+            (packaged / 'edge').write_bytes(original)
+            subprocess.run(command, env=env, check=True)
+            subprocess.run(command, env=env, check=True)
+            for name in manifest:
+                self.assertEqual(hashlib.sha256((retained / name).read_bytes()).hexdigest(), manifest[name])
             self.assertEqual(config.read_bytes(), b'{"test": "retained"}\n')
 
     def test_desktop_package_hardlinks_only_matching_library_bytes_and_modes(self):
