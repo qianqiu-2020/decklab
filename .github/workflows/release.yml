@@ -6,7 +6,8 @@ permissions:
   contents: read
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    # Resolve the offline package closure with the same APT version as the kit.
+    runs-on: ubuntu-22.04
     permissions:
       actions: read
       contents: write
