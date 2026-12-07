@@ -9,6 +9,21 @@ import (
 	"testing"
 )
 
+func TestTransferReceiptPreservesSafeSSHLoginFailures(t *testing.T) {
+	for _, message := range []string{
+		"本板 SSH 连接或认证失败，请核对 SSH 设置与服务状态",
+		"板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存",
+		"板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略",
+	} {
+		if recorded := transferRecordedError(message, false); recorded != message {
+			t.Errorf("transfer receipt lost the SSH diagnostic: got %q, want %q", recorded, message)
+		}
+	}
+	if recorded := transferRecordedError("ssh: unexpected diagnostic contains private details", false); recorded != "file transfer failed" {
+		t.Errorf("unexpected diagnostic should be replaced with the generic transfer error: got %q", recorded)
+	}
+}
+
 func TestTransferAdmissionChecksBothAttachmentsBeforeDispatch(t *testing.T) {
 	conn, board := boardJournalFixture(t)
 	ctx := t.Context()

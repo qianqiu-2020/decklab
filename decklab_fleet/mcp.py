@@ -29,7 +29,8 @@ def tool(description, properties=None, required=()):
 
 
 TOOLS = {
-    'list_nodes': tool('List the registered nodes visible to this project, including nodes with no shared devices.'),
+    'list_nodes': tool('List the registered nodes visible to this project, including nodes with no shared devices '
+                       'and station versions when reported.'),
     'list_resources': tool('List resources shared with this project, their capabilities and availability.'),
     'list_allocations': tool('List resource requests and confirmed leases belonging to this project.'),
     'request_allocation': tool('Queue a resource request. Wait for node confirmation before submitting operations.',

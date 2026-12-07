@@ -71,7 +71,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 板卡同时保存了 USB 串口接线和 Home Assistant 网络接线时，DeckLab 优先用串口。串口动作尚未发送且控制器不可用时，DeckLab 使用同一板卡在 Home Assistant 上已绑定的槽位，沿用该接线的权限。「电源与启动」的按钮下方显示该动作配置的通路。执行回执确认所用通路后，弹窗状态和任务详情会显示它。动作结果未知时，弹窗保留已记录的通路和原任务入口。DeckLab 识别 `board_N_reset`、`board_N_fastboot_mode`，以及槽位 0 的 `board_0_power_on` 和 `board_0_power_off`。槽位 0 也支持同一控制器下成对注册的 `board_0_power_key` 按钮和 `board_0_power_key_duration` 时长设置。DeckLab 按请求设定并读回 1、3 或 8 秒，再按一次电源键。已开始写串口或结果未知时，先查看原任务和板卡状态再决定是否重试。
 
-需要独立部署时，在本机「系统配置 → 插件市场」安装同版 ESPHome 板控或 Modbus 驱动。安装完成后，把页面显示的清单路径填到外置板控配置的 `manifest` 字段，再配置实际槽位和控制串口。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由外置驱动独占，板卡自己的日志串口继续由采集器读取。
+在「系统配置 → 插件市场」可安装同版 ESPHome 板控或 Modbus 驱动。Web 和采集器分别部署时，Web 将请求转交给采集节点，由采集节点按自己的版本和发行渠道下载并校验。安装完成后，把页面显示的采集节点清单路径填到该节点外置板控配置的 `manifest` 字段，再配置实际槽位和控制串口。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由外置驱动独占，板卡自己的日志串口继续由采集器读取。
 
 ```json
 {
@@ -139,7 +139,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 ## 通过 Redfish 管理机柜服务器
 
-管理员在工位的硬件配置中为每台服务器填写 BMC HTTPS 地址、Redfish ComputerSystem 的 `Id`、`UUID` 和该工位的凭据文件路径。纯管理网设备可用系统 UUID 作为 `boards` 中的键。凭据文件使用 `{"username":"…","password":"…"}` 格式，Linux 文件权限为 0600。使用组织 CA 时，可用 `ca_file` 指向 PEM 证书。完整字段见[双向核对服务器身份的配置示例](../../examples/hardware-redfish.json)。
+管理员在工位的硬件配置中为每台服务器填写 BMC HTTPS 地址、Redfish ComputerSystem 的 `Id`、`UUID` 和该工位的凭据文件路径。纯管理网设备可用系统 UUID 作为 `boards` 中的键。凭据文件使用 `{"username":"…","password":"…"}` 格式，Linux 文件权限为 0600。URL 的主机名或 IP 必须与证书中的名称匹配。使用组织 CA 或经过管理员独立核实的自签证书时，可用 `ca_file` 指向 PEM 文件。完整字段见[双向核对服务器身份的配置示例](../../examples/hardware-redfish.json)。
 
 对于没有系统 UUID 的机型，将 `system_uuid` 换成 `chassis_id`、`chassis_uuid` 和 `serial_number`。工位逐项核对系统与机箱的关联、机箱 UUID 和机器序列号，槽位换机后需重新登记。
 

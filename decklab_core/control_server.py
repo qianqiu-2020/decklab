@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from http.cookies import SimpleCookie
+from contextlib import closing
 from functools import partial
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -1467,35 +1468,43 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._settings_request_locked(write)
 
     def _board_driver_components(self, write=False):
-        from .updates import platform_name
-
         if not self._private_web_authorized():
             return self._json(403, {'error': '需要主访问凭证才能管理板控插件'})
+        if write and self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self._json(400, {'error': '需要 application/json 请求'})
+        route = '/api/plugins/board-control'
         try:
-            from .driver_components import install, status
-        except ModuleNotFoundError as error:
-            if error.name != 'decklab_core.driver_components':
-                raise
+            with closing(self._collector_connection(5)) as connection:
+                connection.request('GET', route)
+                reply = connection.getresponse()
+                raw = reply.read(16385)
+                if len(raw) > 16384:
+                    raise ValueError()
+                status, payload = reply.status, load_object(raw)
+        except (OSError, http.client.HTTPException, ValueError):
+            return self._json(503, {'error': '无法读取采集器的板控插件目录'})
+        if status == 404 and payload.get('code') == 'not-found':
+            # A Web-only update can leave the previous same-host collector
+            # running. Its shared data directory still supports local installs.
+            # Probe with GET before submitting any installation request.
+            if self.collector_link is None:
+                try:
+                    from .driver_components import market_request
+                except ModuleNotFoundError as error:
+                    if error.name != 'decklab_core.driver_components':
+                        raise
+                else:
+                    result = market_request(BASE, self.headers, self.rfile if write else None)
+                    return self._json(result.status, result.payload)
             reason = '当前工位版本尚未提供板控插件在线安装，请升级工位安装包。'
             if write:
                 return self._json(409, {'error': reason})
             return self._json(200, {'available': False, 'plugins': [], 'unavailable_reason': reason})
-        target = platform_name()
-        available = not self.collector_link and target in ('linux', 'windows')
-        if not write:
-            return self._json(200, {'available': available, 'plugins': status(BASE) if available else []})
-        if not available:
-            return self._json(409, {'error': '请在连接控制器的板卡后端安装插件'})
-        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
-            return self._json(400, {'error': '需要 application/json 请求'})
-        try:
-            payload = self._small_json_body(512)
-            if payload.keys() != {'id'}:
-                raise ValueError
-            result = install(BASE, payload['id'], target)
-        except (ValueError, UnicodeDecodeError):
-            return self._json(400, {'error': '请选择工位支持的板控插件'})
-        return self._json(202, result)
+        if status == 401 and self.collector_link:
+            return self._json(503, {'error': '后端节点认证失败，请检查节点间访问密钥', 'code': 'backend-unavailable'})
+        if write and status == 200:
+            return self._proxy()
+        return self._json(status, payload)
 
     def _settings_request_locked(self, write=False):
         try:

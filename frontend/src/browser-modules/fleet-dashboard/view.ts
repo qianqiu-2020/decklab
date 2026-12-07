@@ -67,7 +67,8 @@ function NodeList({items}: {items: NodeSummary[]}) {
   if (!items.length) return h('li', null, '尚无已注册的节点。');
   return items.map(node => {
     const state = node.revoked ? '已撤销' : !node.online ? '离线' : node.paused ? '暂停接单' : '在线';
-    return h('li', {key: node.id}, [node.name, node.pool === 'rack' ? '机房' : '个人工位', state].join(' · '));
+    return h('li', {key: node.id},
+      [node.name, node.pool === 'rack' ? '机房' : '个人工位', state, node.version ? 'v' + node.version : '版本未上报'].join(' · '));
   });
 }
 

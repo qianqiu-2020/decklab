@@ -9,7 +9,10 @@ import threading
 import zipfile
 
 from . import updates
+from .artifact_actions import body_limit
 from .external_control import ExternalDriver
+from .request_json import load_object
+from .results import response
 from .version import __version__
 
 
@@ -96,6 +99,34 @@ def _status(base, name, label):
 def status(base):
     with _guard:
         return [_status(base, name, values[0]) for name, values in DRIVERS.items()]
+
+
+def market_request(base, headers, body=None):
+    """Run the plugin market on the node that owns the controller."""
+    target = updates.platform_name()
+    available = target in ('linux', 'windows')
+    if body is None:
+        return response(200, {'available': available, 'plugins': status(base) if available else []})
+    if not available:
+        return response(409, {'error': '请在连接控制器的板卡后端安装插件'})
+    if headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+        return response(400, {'error': '需要 application/json 请求'})
+    try:
+        length = int(headers.get('Content-Length') or 0)
+        if headers.get('Transfer-Encoding') or not 0 < length <= body_limit('/api/plugins/board-control'):
+            raise ValueError
+        raw = body.read(length)
+        if len(raw) != length:
+            raise ValueError
+        payload = load_object(raw)
+        if payload.keys() != {'id'}:
+            raise ValueError
+        result = install(base, payload['id'], target)
+    except (ValueError, UnicodeDecodeError):
+        return response(400, {'error': '请选择工位支持的板控插件'})
+    except TimeoutError:
+        return response(408, {'error': '读取板控插件请求超时'})
+    return response(202, result)
 
 
 def install(base, name, target):

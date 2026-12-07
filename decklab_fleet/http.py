@@ -118,7 +118,9 @@ class FleetHandler(BaseHTTPRequestHandler):
             elif path == '/api/fleet/unenroll' and method == 'POST':
                 response = store.unenroll(token, self.body())
             elif path == '/api/fleet/sync' and method == 'POST':
-                response = store.sync(token, self.body(limit=8 * 1024 * 1024))
+                versions = self.headers.get_all('X-DeckLab-Station-Version') or []
+                response = store.sync(token, self.body(limit=8 * 1024 * 1024),
+                                      version=versions[0] if len(versions) == 1 else None)
             elif path == '/api/fleet/resources' and method == 'GET':
                 response = store.resources(token)
             elif path == '/api/fleet/nodes' and method == 'GET':

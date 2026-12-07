@@ -11,6 +11,8 @@ import zipfile
 
 from decklab_fleet.http import FleetHTTP
 from decklab_fleet.store import FleetStore
+from decklab_core.fleet_node import center_post
+from decklab_core.version import __version__
 from tools.build_fleet_center import build as build_center
 from tools.frontend_assets import prepare_frontend
 
@@ -64,6 +66,38 @@ class FleetFrontendTests(unittest.TestCase):
         self.assertEqual(denied[0], 401)
         self.assertEqual(self.rpc('initialize', {}, {'Content-Type': 'application/json'})[0], 401)
         self.assertEqual(self.rpc('tools/list', {}, dict(self.headers, Origin='https://other.example.test'))[0], 403)
+
+    def test_station_versions_follow_the_latest_sync_and_project_scope(self):
+        origin = 'http://127.0.0.1:%d' % self.server.server_address[1]
+        route = '/api/fleet/sync'
+        heartbeat = {'resources': [], 'receipts': [], 'paused': False}
+        old = 'legacy-station-token'.ljust(40, 'x')
+        current = 'current-station-token'.ljust(40, 'x')
+        foreign = 'foreign-station-token'.ljust(40, 'x')
+        for project, name, token in (('frontend-project', 'Legacy', old), ('frontend-project', 'Current', current),
+                                     ('other', 'Foreign', foreign)):
+            invitation = self.store.invite(project, 'personal')
+            self.store.enroll(invitation, {'token': token, 'name': name})
+        old_headers = dict(self.headers, Authorization='Bearer ' + old)
+        self.assertEqual(self.request('POST', route, heartbeat, old_headers)[0], 200)
+        self.assertEqual(center_post(origin, route, current, heartbeat), {'commands': []})
+        center_post(origin, route, foreign, heartbeat)
+
+        def visible():
+            status, _, data = self.request('GET', '/api/fleet/nodes', headers=self.headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(data), self.tool('list_nodes', {})['structuredContent'])
+            return {row['name']: row.get('version') for row in json.loads(data)['nodes']}
+
+        self.assertEqual(visible(), {'Legacy': None, 'Current': __version__})
+        current_headers = dict(self.headers, Authorization='Bearer ' + current)
+        malformed = dict(current_headers, **{'X-DeckLab-Station-Version': 'invalid-version'})
+        self.assertEqual(self.request('POST', route, heartbeat, malformed)[0], 200)
+        self.assertEqual(visible(), {'Legacy': None, 'Current': None})
+        center_post(origin, route, current, heartbeat)
+        self.assertEqual(visible(), {'Legacy': None, 'Current': __version__})
+        self.assertEqual(self.request('POST', route, heartbeat, current_headers)[0], 200)
+        self.assertEqual(visible(), {'Legacy': None, 'Current': None})
 
     def test_standalone_dashboard_carries_the_same_local_preact_and_license(self):
         output = Path(self.temp.name) / 'center.pyz'

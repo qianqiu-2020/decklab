@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS invites(token TEXT PRIMARY KEY, project TEXT NOT NULL
     expires INTEGER NOT NULL, node TEXT);
 CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, project TEXT NOT NULL,
     pool TEXT NOT NULL, name TEXT NOT NULL, seen INTEGER NOT NULL, paused INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS node_versions(node TEXT PRIMARY KEY, version TEXT NOT NULL, seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS resources(node TEXT NOT NULL, id TEXT NOT NULL, serial TEXT NOT NULL,
     model TEXT NOT NULL, caps TEXT NOT NULL, available INTEGER NOT NULL, connection TEXT NOT NULL,
     PRIMARY KEY(node,id));
@@ -217,10 +218,13 @@ class FleetStore:
 
     def _nodes(self, db, project):
         cutoff = int(self.clock()) - self.heartbeat_timeout
-        rows = db.execute('SELECT * FROM nodes WHERE project=? ORDER BY name,id', (project,))
+        rows = db.execute("""SELECT n.*, v.version FROM nodes n
+            LEFT JOIN node_versions v ON v.node=n.id AND v.seen=n.seen
+            WHERE n.project=? ORDER BY n.name,n.id""", (project,))
         return [{'id': r['id'], 'name': r['name'], 'pool': r['pool'], 'paused': bool(r['paused']),
                  'revoked': bool(r['revoked']), 'last_seen': r['seen'],
-                 'online': not r['revoked'] and r['seen'] > cutoff} for r in rows]
+                 'online': not r['revoked'] and r['seen'] > cutoff,
+                 **({'version': r['version']} if r['version'] is not None else {})} for r in rows]
 
     def project_nodes(self, project):
         with self.transaction() as db:
@@ -291,7 +295,7 @@ class FleetStore:
                 encode(caps(item['capabilities'])), item['available'],
                 text(item['connection_id']) if item['connection_id'] else '')
 
-    def sync(self, token, body):
+    def sync(self, token, body, *, version=None):
         with self.transaction() as db:
             node = db.execute('SELECT * FROM nodes WHERE token=? AND revoked=0', (token_hash(token),)).fetchone()
             if not node:
@@ -308,6 +312,14 @@ class FleetStore:
             node_id = node['id']
             now = int(self.clock())
             db.execute('UPDATE nodes SET seen=?,paused=? WHERE id=?', (now, body['paused'], node_id))
+            # Keep the original nodes table layout so a previous center can
+            # enroll and sync stations after a center rollback.
+            if isinstance(version, str) and re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}', version):
+                db.execute("""INSERT INTO node_versions(node,version,seen) VALUES (?,?,?)
+                    ON CONFLICT(node) DO UPDATE SET version=excluded.version, seen=excluded.seen""",
+                    (node_id, version, now))
+            else:
+                db.execute('DELETE FROM node_versions WHERE node=?', (node_id,))
             db.execute('DELETE FROM resources WHERE node=?', (node_id,))
             db.executemany('INSERT INTO resources VALUES (?,?,?,?,?,?,?)',
                            ((node_id, *row) for row in resources))

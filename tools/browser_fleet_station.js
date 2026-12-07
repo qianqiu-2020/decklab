@@ -18,6 +18,12 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
   await wait('document.querySelector("#status").textContent.includes("无法连接项目")', 'report an invalid project credential');
   await signIn(token);
   await wait('document.querySelector("#resources").textContent.includes("DEMO-002")', 'load the authorized project');
+  const directory = await api('/nodes');
+  assert.equal(directory.nodes.length, 1);
+  assert.match(directory.nodes[0].version, /^\d+\.\d+\.\d+$/);
+  assert.deepEqual(await mcp('list_nodes', {}), directory);
+  await wait('document.querySelector("#nodes").textContent.includes(' + JSON.stringify('v' + directory.nodes[0].version) + ')',
+    'display the version advertised by the station');
   assert.ok(await evaluate('!document.querySelector("[name=token]")?.value && !localStorage.length && !sessionStorage.length'));
   await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:844, deviceScaleFactor:1, mobile:true});
   assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth && document.querySelector("#request-form").checkVisibility()'),

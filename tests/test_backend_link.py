@@ -1,5 +1,5 @@
 """Real authenticated HTTPS across isolated Web/backend stores; no tty or USB I/O."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import http.client
 import json
 import os
@@ -130,6 +130,34 @@ class SplitNodeTests(unittest.TestCase):
             self.assertEqual(code, 200, result)
             self.assertEqual(api_request(f.url, '/api/devices', token)[0], 401)
             self.assertEqual(control_server.mcp_station_query(f.control, '/api/devices', token, False).status, 401)
+
+    def test_board_plugin_market_installs_on_hardware_backend(self):
+        route = '/api/plugins/board-control'
+        plugin = {'id': 'esphome-board-driver', 'state': 'installing'}
+        with split_nodes(self.certificate, self.key) as f, \
+                mock.patch('decklab_core.web.BASE', str(f.base / 'backend')), \
+                mock.patch('decklab_core.control_server.BASE', str(f.base / 'web')), \
+                mock.patch('decklab_core.driver_components.updates.platform_name', return_value='linux'), \
+                mock.patch('decklab_core.driver_components.install', return_value=plugin) as install, \
+                mock.patch('decklab_core.driver_components.status', return_value=[plugin]) as catalog:
+            code, grant = api_request(f.url, '/api/agent-share', f.token, {'scope': 'all'})
+            self.assertEqual(code, 200, grant)
+            self.assertEqual(api_request(f.url, route, grant['token'])[0], 403)
+            self.assertEqual(api_request(f.url, route, grant['token'], {'id': plugin['id']})[0], 403)
+            with closing(f.link.connection()) as backend:
+                backend.request('GET', route, headers={'X-DeckLab-Actor': 'agent/test'})
+                denied = backend.getresponse()
+                self.assertEqual(denied.status, 403)
+                denied.read()
+            install.assert_not_called()
+            catalog.assert_not_called()
+            self.assertEqual(api_request(f.url, route, f.token, {'id': plugin['id'], 'path': '/tmp'})[0], 400)
+            install.assert_not_called()
+            self.assertEqual(api_request(f.url, route, f.token), (200, {'available': True, 'plugins': [plugin]}))
+            self.assertEqual(api_request(f.url, route, f.token, {'id': plugin['id']}), (202, plugin))
+            self.assertTrue(catalog.call_args_list)
+            self.assertTrue(all(call.args == (str(f.base / 'backend'),) for call in catalog.call_args_list))
+            install.assert_called_once_with(str(f.base / 'backend'), plugin['id'], 'linux')
 
     def test_revocation_retries_after_control_store_reopens_and_https_recovers(self):
         with split_nodes(self.certificate, self.key) as f:

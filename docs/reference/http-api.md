@@ -1397,8 +1397,11 @@ Go 工位在刷机执行器声明板载身份能力时提供读取和修改。�
 ### Board control plugins
 
 `GET /api/plugins/board-control` lists the optional board control plugins on the
-local workstation. `POST /api/plugins/board-control` accepts a catalogue `id` and
-queues installation of the matching archive from the installed channel and
-version. Poll the same GET endpoint for installation state and the installed
-manifest path. Both require the main Web credential. A split Web node reports
-availability on the local node only.
+hardware-owning workstation. `POST /api/plugins/board-control` accepts a catalogue
+`id` and queues installation of the matching archive from that workstation's
+installed channel and version. Poll the same GET endpoint for installation
+state and the manifest path on the hardware-owning workstation. Both require
+the main Web credential.
+
+The Web node forwards these requests to the collector over its private
+connection. A split deployment uses the existing authenticated HTTPS link.

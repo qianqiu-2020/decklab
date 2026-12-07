@@ -13,7 +13,7 @@ from urllib.parse import urlparse, parse_qs, quote
 
 from . import platform_tools
 from .compat import LegacyRequest
-from .config import BY_PATH, LOG_ROOT, RESCUE_BIN
+from .config import BASE, BY_PATH, LOG_ROOT, RESCUE_BIN
 from .transport import try_rescue
 from .log_archive import read_epoch, search_epochs
 from .boot_compare import compare_boots
@@ -199,6 +199,21 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
+    def _board_driver_components(self, write=False):
+        if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
+            return self._json(403, {'error': '需要主访问凭证才能管理板控插件'})
+        try:
+            from .driver_components import market_request
+        except ModuleNotFoundError as error:
+            if error.name != 'decklab_core.driver_components':
+                raise
+            reason = '当前工位版本尚未提供板控插件在线安装，请升级工位安装包。'
+            if write:
+                return self._json(409, {'error': reason})
+            return self._json(200, {'available': False, 'plugins': [], 'unavailable_reason': reason})
+        result = market_request(BASE, self.headers, self.rfile if write else None)
+        return self._json(result.status, result.payload)
+
     def do_GET(self):
         self.response_key = None
         self._reading, self._read_guard = True, None
@@ -213,6 +228,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(200, {'revision': getattr(self.server, 'settings_revision', None),
                                     'wiring_revision': getattr(getattr(self.manager, 'control_slots', None), 'active_revision', None),
                                     'restarting': getattr(self.server, 'restart_requested', False)})
+
+        if route == '/api/plugins/board-control':
+            return self._board_driver_components()
 
         if route == '/api/capabilities':
             result = capabilities()
@@ -673,6 +691,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         self.response_key = None
         self._reading, self._read_guard = False, None
         route = urlparse(self.path).path
+        if route == '/api/plugins/board-control':
+            return self._board_driver_components(write=True)
         try:
             n = int(self.headers.get('Content-Length') or 0)
             limit = body_limit(route)

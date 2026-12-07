@@ -82,17 +82,35 @@ class HandlerTests(unittest.TestCase):
 
     def test_web_update_over_station_without_board_plugins_returns_unavailable(self):
         with mock.patch.dict(sys.modules, {'decklab_core.driver_components': None}):
-            handler = self.control_handler('/api/plugins/board-control')
-            handler._private_web_authorized = mock.Mock(return_value=True)
-            handler._board_driver_components()
+            handler = self.handler('/api/plugins/board-control')
+            handler.do_GET()
             status, result = self.result(handler)
             self.assertEqual(status, 200)
             self.assertEqual((result['available'], result['plugins']), (False, []))
             self.assertIn('升级工位安装包', result['unavailable_reason'])
             handler.wfile.seek(0)
             handler.wfile.truncate()
-            handler._board_driver_components(write=True)
+            handler.do_POST()
             self.assertEqual(self.result(handler), (409, {'error': result['unavailable_reason'], 'code': 'conflict'}))
+
+    def test_web_update_keeps_plugin_installation_for_previous_local_collector(self):
+        route = '/api/plugins/board-control'
+        installer = {'id': 'modbus-driver', 'state': 'installing'}
+        body = json.dumps({'id': installer['id']}).encode()
+        handler = self.control_handler(route)
+        handler._private_web_authorized = mock.Mock(return_value=True)
+        handler.headers = {'Content-Type': 'application/json', 'Content-Length': str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        connection = mock.Mock()
+        handler._collector_connection = mock.Mock(return_value=connection)
+        connection.getresponse.return_value = SimpleNamespace(
+            status=404, read=io.BytesIO(b'{"error":"not found","code":"not-found"}').read)
+        with mock.patch('decklab_core.driver_components.install', return_value=installer) as install:
+            handler._board_driver_components(write=True)
+        self.assertEqual(self.result(handler), (202, installer))
+        connection.request.assert_called_once_with('GET', route)
+        install.assert_called_once()
+        self.assertEqual(install.call_args.args[1], installer['id'])
 
     def test_web_update_over_station_without_agent_steps_returns_not_found(self):
         handler = self.control_handler('/api/device-agent/step')

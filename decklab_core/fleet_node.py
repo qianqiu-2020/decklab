@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from .fleet_defaults import center_origin, center_tls_context, deployment_center, same_origin
 from .fleet_node_execution import FleetError, StationExecutor, valid_id
 from .storage import _private_registry_files
+from .version import __version__
 from .web_settings import _disk_lock
 
 
@@ -25,7 +26,10 @@ def center_post(origin, route, token, payload, *, defaults=('', None)):
         conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=12)
     try:
         body = json.dumps(payload, ensure_ascii=False).encode()
-        conn.request('POST', route, body, {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
+        headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}
+        if route == '/api/fleet/sync':
+            headers['X-DeckLab-Station-Version'] = __version__
+        conn.request('POST', route, body, headers)
         response = conn.getresponse()
         if response.status not in (200, 201):
             raise FleetError('中心请求未获确认（HTTP %d）' % response.status, response.status)

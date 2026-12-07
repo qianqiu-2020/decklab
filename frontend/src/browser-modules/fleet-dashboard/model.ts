@@ -2,7 +2,9 @@ export interface Resource {
   id: string; node_id: string; serial: string; model: string; node_name: string;
   capabilities: string[]; online: boolean; conflict: boolean; paused: boolean; available: boolean;
 }
-export interface NodeSummary {id: string; name: string; pool: string; online: boolean; paused: boolean; revoked: boolean}
+export interface NodeSummary {
+  id: string; name: string; pool: string; online: boolean; paused: boolean; revoked: boolean; version?: string;
+}
 export interface Allocation {
   id: string; state: string; model: string; serial: string | null; capabilities: string[]; expires: number | null;
   task_serial_archive?: boolean;
