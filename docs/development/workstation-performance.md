@@ -130,6 +130,13 @@ python3 tools/benchmark_terminal.py --source /usr/lib/decklab --sessions 32 --ro
 
 `p95_feed_ms` 从提交一块输出到解析结果返回。终端输入到真实开发板回显的时间需要另外通过正常 Web 入口测量。脚本在读取两次屏幕快照后再采样一次内存，便于区分输出解析和旁观造成的开销。
 
+Linux 工位可先用本地伪串口复现 Web 输入和回显延迟。工具使用实际安装包的 Web、采集器和 Go 注册库，通过原串口读取通路取得回显，检查每条输入都有持久审计。`--scratch-parent` 指向要测量的磁盘，工具结束后会清理临时数据。该方法用于复现性能，实体板的回显还需另测。
+
+```sh
+python3 tools/benchmark_serial_input.py --source /usr/lib/decklab --sessions 4 --rounds 20
+python3 tools/benchmark_serial_input.py --source /usr/lib/decklab --sessions 32 --rounds 20
+```
+
 ### 重跑设备目录基准
 
 在装有 Chromium 和 Node.js 22 或更新版本的开发机运行。两次使用相同浏览器、窗口和模拟数据，以两版源码分别提供页面和样式。
