@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.150] - 2026-12-07
+
+### Added
+
+- Windows 安装器可选安装 Rancher Desktop。离线介质可以校验 Rancher Desktop 和 WSL 安装器，并把 Hermes 导入本机 Moby 引擎。
+
+### Fixed
+
+- 工位整包升级遇到未释放的板卡任务时，可以从更新提示打开原任务详情。
+- Windows 和 Linux 构建使用相同的 Hermes 源文件字节，便于两个平台共用离线镜像。
+
 ## [1.19.149] - 2026-12-07
 
 ### Changed
@@ -720,7 +731,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.149...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.150...HEAD
+[1.19.150]: https://github.com/qianqiu-2020/decklab/compare/v1.19.149...v1.19.150
 [1.19.149]: https://github.com/qianqiu-2020/decklab/releases/tag/v1.19.149
 [1.19.148]: https://github.com/qianqiu-2020/decklab/releases/tag/v1.19.148
 [1.19.135]: https://github.com/qianqiu-2020/decklab/compare/v1.19.134...v1.19.135
