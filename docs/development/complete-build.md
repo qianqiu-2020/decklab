@@ -14,7 +14,7 @@ Ubuntu 和 Windows 构建机需安装 Node.js 22 与 npm。打包入口按 `fron
 构建机需要与 `native/mcp-gateway/go.mod` 兼容的 Go 工具链。构建器从当前源码生成对应平台的 HTTP MCP 网关，并收集实际链接模块与 Go 的许可文件。
 Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验程序内嵌模块、四份板端脚本、VNC 帧和 RDP 协商。Windows 在 x64 Windows 上使用 Python 3.12 和 Inno Setup 6。
 
-完整版打包入口使用 Rust 1.94.1 编译 PraisonAI 图形用例执行器。构建机需运行 `rustup toolchain install 1.94.1 --profile minimal`。Ubuntu 构建机使用 `libssl-dev`，Windows 构建机使用 Visual Studio 的 C++ 构建工具。Cargo 按 `native/visual-runner/Cargo.lock` 取依赖；构建产物和依赖许可证随安装包交付。
+完整版打包入口使用 Rust 1.94.1 编译 PraisonAI 图形用例执行器。编译主机需运行 `rustup toolchain install 1.94.1 --profile minimal`。Ubuntu 构建机使用 `libssl-dev`，Windows 构建机使用 Visual Studio 的 C++ 构建工具。Cargo 按 `native/visual-runner/Cargo.lock` 取依赖，构建产物和依赖许可证随安装包交付。Ubuntu 的 `--visual-runner` 和 Windows 的 `-VisualRunner` 可复用已审核的同平台目录。打包器会重新核对二进制、当前源码、依赖锁文件和许可证的摘要。
 
 单独开发图形用例时，可运行 `python3 tools/build_visual_runner.py --platform linux-amd64 --output build/visual-runner-local`。将 `DECKLAB_TEST_VISUAL_RUNNER` 指向输出中的可执行文件，再运行 `PYTHONPATH=tests python3 -m unittest test_device_agent.LightweightAgentTests test_visual_suites`，即可用模拟桌面和模型验证执行及回放。
 

@@ -2,7 +2,7 @@
 param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [switch]$ValidateRuntime, [string]$ParamikoSource,
       [string]$FlashExecutor, [string]$FlashNotices, [string]$FlashLoaders,
       [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime, [switch]$WithoutDesktop, [string]$NativeGateway,
-      [string]$TerminalWorker,
+      [string]$TerminalWorker, [string]$VisualRunner,
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
       [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents,
       [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
@@ -44,6 +44,8 @@ $desktopSnapshot = $null
 if ($CoreOnly -and ($FlashExecutor -or $FlashNotices -or $FlashLoaders -or $FlashDriver -or $FlashComponents)) {
     throw 'CoreOnly cannot be combined with flashing components.'
 }
+if ($CoreOnly -and $VisualRunner) { throw 'CoreOnly cannot include a graphical case runner.' }
+if ($VisualRunner) { $VisualRunner = (Resolve-Path -LiteralPath $VisualRunner).Path }
 if (-not $CoreOnly) {
     if ($FlashExecutor -or $FlashNotices -or $FlashLoaders -or $FlashDriver) {
         if (-not ($FlashExecutor -and $FlashNotices -and $FlashLoaders -and $FlashDriver) -or $FlashComponents) {
@@ -264,8 +266,10 @@ try {
     & $python @noticeArguments
     if ($LASTEXITCODE -ne 0) { throw 'Third-party notice collection failed; refusing to publish incomplete packages.' }
     if (-not $CoreOnly) {
-        & $python tools/build_visual_runner.py --platform windows-amd64 --output $bundle
-        if ($LASTEXITCODE -ne 0) { throw 'PraisonAI graphical case runner build failed.' }
+        $runnerArgs = @('tools/build_visual_runner.py', '--platform', 'windows-amd64', '--output', $bundle)
+        if ($VisualRunner) { $runnerArgs += @('--reuse', $VisualRunner) }
+        & $python @runnerArgs
+        if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the verified PraisonAI graphical case runner.' }
     }
     $gateway = Join-Path $bundle 'decklab-mcp-gateway.exe'
     $gatewayNotices = Join-Path $bundle 'third-party\mcp-gateway'
