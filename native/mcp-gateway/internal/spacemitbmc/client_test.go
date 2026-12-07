@@ -87,3 +87,17 @@ func TestObserveUsesOneBasicReadAndReportsOnlyVerifiedAvailability(t *testing.T)
 		})
 	}
 }
+
+func TestObserveRejectsInventoryPlaceholderAsExpectedSerial(t *testing.T) {
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		fmt.Fprint(w, `{"code":0,"data":{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2","status":"offline","serial":"UnKnow"}}`)
+	}))
+	defer server.Close()
+	target := Target{Origin: server.URL, Board: "board-1", ModuleIndex: 2, USBPort: "3-4.2",
+		ExpectedSerial: "UnKnow", Username: "fixture", Password: "fixture-password", TimeoutMS: 1000}
+	if got := Observe(context.Background(), target); got != (Observation{Availability: "unknown"}) || reads.Load() != 0 {
+		t.Fatalf("placeholder observation = %+v, %d requests", got, reads.Load())
+	}
+}

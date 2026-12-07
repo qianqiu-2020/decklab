@@ -136,6 +136,7 @@ class BoardControlTests(unittest.TestCase):
                 {'SN': {'control': dict(read_only, allow_agent=True)}},
                 {'SN ': {'control': read_only}},
                 {'unknown': {'control': read_only}},
+                {'UnKnow': {'control': read_only}},
                 {'000000': {'control': read_only}},
                 {'SN': {'control': read_only, 'reset': {'argv': [os.path.abspath(__file__)]}}},
                 {'SN': {'control': read_only}, 'other': {'control': self.config}},

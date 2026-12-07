@@ -21,7 +21,7 @@ def usable_serial(value):
     if not isinstance(value, str):
         return False
     value = value.strip()
-    if value.lower() in ('', 'unknown', 'none', 'null', 'n/a', '0123456789abcdef'):
+    if value.lower() in ('', 'unknown', 'unknow', 'none', 'null', 'n/a', '0123456789abcdef'):
         return False
     if re.fullmatch(r'0[xX][0fF]+|0+|[fF]+', value):
         return False

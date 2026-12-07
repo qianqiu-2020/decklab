@@ -57,6 +57,7 @@ func (target Target) ValidObservation() bool {
 	serial := target.ExpectedSerial
 	return target.validIdentity() && target.Action == "" && !strings.Contains(target.Username, ":") &&
 		len(serial) <= 100 && strings.TrimSpace(serial) == serial &&
+		!strings.EqualFold(serial, "unknown") && !strings.EqualFold(serial, "unknow") &&
 		!strings.ContainsFunc(serial, func(ch rune) bool { return ch < 32 })
 }
 
