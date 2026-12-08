@@ -714,6 +714,18 @@ test('version dialog selects the host installer and does not offer a downgrade',
   assert.equal(h.get('decklab-version').classList.contains('has-update'), false);
 });
 
+test('the installed administrator page checks for a new version with the dialog closed', async () => {
+  const h = harness();
+  h.take('/api/access').resolve({version:'1.19.160', package_version:'1.19.160', admin_signed_in:true});
+  await drain();
+  assert.equal(h.get('update-dialog').open, undefined);
+  h.take('/api/update-check').resolve({current:'1.19.160',latest:'1.19.161',available:true,platform:'linux',
+    package:{url:'https://updates.example.test/decklab_1.19.161_amd64.deb'}});
+  await drain();
+  assert.equal(h.get('decklab-version').textContent, 'v1.19.160');
+  assert.equal(h.get('decklab-version').classList.contains('has-update'), true);
+});
+
 test('closing a pending update check cannot restore an obsolete installation offer after reopening', async () => {
   const h = harness();
   h.get('decklab-version').click();

@@ -49,14 +49,16 @@ function Test-RunningUpgrade {
                         continue
                     }
                     $setupPage = Invoke-WebRequest "$stationUrl/" -UseBasicParsing -TimeoutSec 5
-                    if ($setupPage.BaseResponse.ResponseUri.AbsolutePath -ne '/setup') { throw 'First launch did not present setup.' }
+                    $setupUri = $setupPage.BaseResponse.ResponseUri
+                    if (!$setupUri) { $setupUri = $setupPage.BaseResponse.RequestMessage.RequestUri }
+                    if ($setupUri.AbsolutePath -ne '/setup') { throw 'First launch did not present setup.' }
                     $null = Invoke-WebRequest "$stationUrl/setup" -UseBasicParsing -Method Post -TimeoutSec 5 `
                         -Headers @{Origin = $stationUrl} -ContentType 'application/x-www-form-urlencoded' `
                         -Body @{password = $ownerPassword; confirm = $ownerPassword}
                 }
             }
             if ($health.version -eq $version -and $station.state -eq 'running' -and $station.web_port -eq $port -and
-                $station.bind -eq '0.0.0.0' -and $station.web_pid -eq $health.pid -and
+                $station.bind -eq '127.0.0.1' -and $station.web_pid -eq $health.pid -and
                 $station.supervisor_pid -gt 0 -and $station.supervisor_pid -ne $PreviousPid) {
                 $running = Get-Process -Id $station.supervisor_pid -ErrorAction SilentlyContinue
                 $workers = @($station.web_pid, $station.backend_pid, $station.agent_pid)
@@ -78,7 +80,7 @@ function Test-RunningUpgrade {
     }
 
     $hostProcess = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
-        -ArgumentList '--port', $port, '--no-browser'
+        -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
     try {
         $before = Get-RunningHost 0
         if ($before.supervisor_pid -ne $hostProcess.Id) { throw 'The running installation was not the test host.' }
@@ -248,7 +250,9 @@ try {
         Write-Host "Shortcut $($_.Name): target=$($shortcut.TargetPath); args=$($shortcut.Arguments); icon=$($shortcut.IconLocation)"
         if ($shortcut.TargetPath -like '*Start-decklab*.cmd') { $shortcut }
     })
-    if ($launchLinks.Count -ne 3) { throw "Expected three start-menu launch shortcuts; found $($launchLinks.Count) in $group." }
+    if ($launchLinks.Count -ne 1 -or !(Same-FilePath $launchLinks[0].TargetPath "$target\Start-decklab-LAN.cmd")) {
+        throw "Expected one start-menu launch shortcut for password-protected LAN access in $group."
+    }
     if (-not (Test-Path -LiteralPath $desktopLink)) { throw 'Desktop shortcut is missing.' }
     $desktopShortcut = $shell.CreateShortcut($desktopLink)
     if (-not (Same-FilePath $desktopShortcut.TargetPath "$target\Start-decklab-LAN.cmd")) {
