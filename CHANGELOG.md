@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.156] - 2026-12-08
+
+### Changed
+
+- 刷机工作区按需加载。加载失败可重试，切换板卡后会丢弃旧的打开请求。
+- 安装包只交付工作台实际使用的前端脚本。Ubuntu 22.04 可从完整 Debian 包生成含系统依赖的离线安装介质。
+- 减少串口输入检查板卡占用所需的数据库查询。
+
+### Fixed
+
+- 工位诊断显示管理控制器的证书、板卡身份和处理器识别问题。管理控制器返回的占位序列号不能用于确认板卡身份。
+
 ## [1.19.155] - 2026-12-08
 
 ### Added
@@ -774,7 +786,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.155...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.156...HEAD
+[1.19.156]: https://github.com/qianqiu-2020/decklab/compare/v1.19.155...v1.19.156
 [1.19.155]: https://github.com/qianqiu-2020/decklab/compare/v1.19.153...v1.19.155
 [1.19.153]: https://github.com/qianqiu-2020/decklab/compare/v1.19.152...v1.19.153
 [1.19.152]: https://github.com/qianqiu-2020/decklab/compare/v1.19.150...v1.19.152
