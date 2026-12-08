@@ -133,6 +133,7 @@ def verify_linux_installer(args, packages, version):
             raise ValueError('The predecessor changed during upgrade acceptance.')
         checks.append({'profile': 'complete', 'environment': 'ubuntu-systemd-vm',
                        'image_sha256': args.linux_vm_sha256.lower(), 'https_after_restart': True,
+                       'https_across_version_upgrade': predecessor is not None,
                        'upgrade_from': predecessor})
     if args.profile in ('station', 'both'):
         start = 1 if args.profile == 'both' else 0

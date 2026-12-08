@@ -156,7 +156,7 @@ def check_image_workspace():
     assert ready() == first
 
 @contextmanager
-def https_acceptance():
+def https_acceptance(config):
     if not pathlib.Path('/tmp/decklab-https-acceptance').is_file():
         yield lambda: None
         return
@@ -170,8 +170,7 @@ def https_acceptance():
     sys.path.insert(0, '/usr/lib/decklab')
     from decklab_core.web_tls import local_certificate
 
-    drop_in = pathlib.Path('/run/systemd/system/decklab.service.d/https-acceptance.conf')
-    drop_in.parent.mkdir(parents=True, exist_ok=True)
+    original = config.read_bytes()
     with tempfile.TemporaryDirectory(prefix='decklab-https-proxy-') as directory:
         proxy_cert, proxy_root = local_certificate(pathlib.Path(directory), {'127.0.0.3'})
         proxy_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -197,11 +196,10 @@ def https_acceptance():
             worker = threading.Thread(target=proxy.serve_forever)
             worker.start()
             try:
-                with drop_in.open('x') as config_override:
-                    config_override.write('[Service]\nEnvironment=DECKLAB_HTTPS_CERT_MODE=self-signed\n'
-                                          f'Environment=DECKLAB_HTTPS_PORT={port}\n'
-                                          'Environment=DECKLAB_HTTPS_LISTEN_ADDRESSES=127.0.0.1,127.0.0.2\n')
-                command('systemctl', 'daemon-reload')
+                config.write_bytes(original +
+                                   ('\nDECKLAB_HTTPS_CERT_MODE=self-signed\n'
+                                    f'DECKLAB_HTTPS_PORT={port}\n'
+                                    'DECKLAB_HTTPS_LISTEN_ADDRESSES=127.0.0.1,127.0.0.2\n').encode())
                 command('systemctl', 'restart', 'decklab.service')
 
                 def verify():
@@ -225,8 +223,7 @@ def https_acceptance():
             finally:
                 proxy.shutdown()
                 worker.join()
-                drop_in.unlink(missing_ok=True)
-                command('systemctl', 'daemon-reload')
+                config.write_bytes(original)
 
 subprocess.run(['apt-get', 'update', '-qq'], check=True)
 previous = pathlib.Path('/tmp/decklab-previous.deb').is_file()
@@ -255,23 +252,27 @@ os.chmod(marker, 0o660)
 config = pathlib.Path('/etc/decklab/decklab.env')
 saved = config.read_bytes() + b'\n# VM conffile preservation\n'
 config.write_bytes(saved)
-if previous:
+
+def upgrade_previous(first, check_https, expected_config):
     original_version = installed_version()
+    new_version = command('dpkg-deb', '-f', '/tmp/decklab.deb', 'Version').strip()
+    command('dpkg', '--compare-versions', original_version, 'lt', new_version)
     wrong_edition = pathlib.Path('/tmp/decklab-other-edition.deb')
     if wrong_edition.is_file():
         rejected = subprocess.run(['dpkg', '--force-confold', '-i', str(wrong_edition)],
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         assert rejected.returncode != 0 and 'DeckLab edition mismatch' in rejected.stdout, rejected.stdout
         assert installed_version() == original_version and fingerprint.read_bytes() == installed_id
-        assert config.read_bytes() == saved and marker.read_text() == 'preserve runtime across service upgrades'
+        assert config.read_bytes() == expected_config and marker.read_text() == 'preserve runtime across service upgrades'
         assert ready() == first
+        check_https()
         print('PASS: the alternate edition was rejected before changing the predecessor', flush=True)
     # Jammy APT needs its local file transport even with every remote dependency
     # already cached. The guest has no default routes at this point.
     upgrade = command('apt-get', 'install', '-y', '-o', 'Acquire::Retries=0',
                       '-o', 'Dpkg::Options::=--force-confold', '/tmp/decklab.deb')
     print(upgrade, flush=True)
-    assert installed_version() == command('dpkg-deb', '-f', '/tmp/decklab.deb', 'Version').strip()
+    assert installed_version() == new_version
     collector_changed = fingerprint.read_bytes() != installed_id
     upgraded = ready()
     if collector_changed:
@@ -282,24 +283,28 @@ if previous:
         assert 'collector kept running (collector code unchanged)' in upgrade
         assert upgraded == first
         print('PASS: real systemd upgrade retains collector when its fingerprint is unchanged', flush=True)
-    assert config.read_bytes() == saved
+    assert config.read_bytes() == expected_config
     assert marker.read_text() == 'preserve runtime across service upgrades'
     assert not pathlib.Path('/run/decklab-collector-restart-required').exists()
-    first = upgraded
+    check_https()
     print(f'PASS: upgrade from {original_version} to {installed_version()} preserves configuration and runtime data', flush=True)
-agent_ready()
-check_mcp()
-if pathlib.Path('/tmp/installed_image_workspace_check.py').is_file():
-    check_image_workspace()
-account = pwd.getpwnam('decklab')
-control_pid = command('systemctl', 'show', '-p', 'MainPID', '--value', 'decklab.service').strip()
-assert pathlib.Path('/proc/' + control_pid).stat().st_uid == account.pw_uid
-for unit in ('decklab.service', 'decklab-collector.service'):
-    assert command('systemctl', 'is-active', unit).strip() == 'active'
-subprocess.run(['decklabctl', 'devices'], env=dict(os.environ, DECKLAB_TOKEN=owner_password), check=True)
-credentials('seed')
-check_web_component()
-with https_acceptance() as check_https:
+    return upgraded
+
+with https_acceptance(config) as check_https:
+    if previous:
+        first = upgrade_previous(first, check_https, config.read_bytes())
+    agent_ready()
+    check_mcp()
+    if pathlib.Path('/tmp/installed_image_workspace_check.py').is_file():
+        check_image_workspace()
+    account = pwd.getpwnam('decklab')
+    control_pid = command('systemctl', 'show', '-p', 'MainPID', '--value', 'decklab.service').strip()
+    assert pathlib.Path('/proc/' + control_pid).stat().st_uid == account.pw_uid
+    for unit in ('decklab.service', 'decklab-collector.service'):
+        assert command('systemctl', 'is-active', unit).strip() == 'active'
+    subprocess.run(['decklabctl', 'devices'], env=dict(os.environ, DECKLAB_TOKEN=owner_password), check=True)
+    credentials('seed')
+    check_web_component()
     unchanged = install('/tmp/decklab.deb')
     assert 'collector kept running (collector code unchanged)' in unchanged
     assert ready() == first
@@ -397,7 +402,7 @@ def main():
     parser.add_argument('--web-metadata', type=Path, help='reviewed metadata for --web-archive')
     parser.add_argument('--image-workspace', action='store_true', help='exercise local image import via installed HTTPS MCP and Web')
     parser.add_argument('--https-coexistence', action='store_true',
-                        help='verify native HTTPS and a second TLS proxy after reinstall and Web restart')
+                        help='verify native HTTPS and a second TLS proxy across upgrade, reinstall and Web restart')
     args = parser.parse_args()
     if bool(args.web_archive) != bool(args.web_metadata):
         parser.error('--web-archive and --web-metadata must be provided together')

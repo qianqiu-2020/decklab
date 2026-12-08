@@ -139,6 +139,7 @@ class ReleaseVerificationTests(unittest.TestCase):
             original = receipt.read_bytes()
             evidence = json.loads(original)
             self.assertTrue(evidence['checks'][0]['https_after_restart'])
+            self.assertTrue(evidence['checks'][0]['https_across_version_upgrade'])
             self.assertEqual(evidence['checks'][0]['upgrade_from'], build_local_release.artifact(previous))
             self.assertEqual(evidence['artifacts'], [build_local_release.artifact(package)])
 
