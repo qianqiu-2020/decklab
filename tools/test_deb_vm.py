@@ -26,6 +26,9 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 import json
 
+# Measure the service actions requested by DeckLab's package scripts. Keep
+# Ubuntu's needrestart in list mode so it cannot replace the collector itself.
+os.environ['NEEDRESTART_MODE'] = 'l'
 owner_password = pathlib.Path('/etc/decklab-check-web.env').read_text().partition('=')[2].strip()
 
 def command(*args):
