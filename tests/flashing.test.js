@@ -4763,7 +4763,6 @@ test('an unidentified BootROM waits for Prepare and reuses its USB connection be
     h.get('fl-sequence-picker').value='recipe'; h.get('fl-sequence-picker').emit('change');
     h.get('fl-sequence-run').click();
     h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
-    h.take('/api/flash-target').resolve(needsIdentity); await drain();
     const read = h.take('/api/flash-target');
     assert.equal(read.payload.action,'eeprom-read');
     assert.equal(read.payload.expected_serial,controlledBoard.serial);

@@ -319,9 +319,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         if (view.page) {
           const page = view.page;
           const candidates = expectedTargetId ? targets.filter(target => idOf(target) === expectedTargetId) : targets;
-          // An explicit Prepare can inspect again. Passive scans only probe
-          // each enumeration once, even if unrelated USB devices change.
-          const match = page.serial && await findBoard(candidates, page, prepare ? new Map() : probesFor(page, targets),
+          // Prepare may read EEPROM for the already inspected BootROM.
+          // Reuse its probe as long as the connection generation is current.
+          const match = page.serial && await findBoard(candidates, page, probesFor(page, targets),
             waiting, prepare, !expectedTargetId);
           if (!waiting()) return;
           if (match) {
