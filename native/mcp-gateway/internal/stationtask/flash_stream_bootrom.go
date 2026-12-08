@@ -66,7 +66,7 @@ func validateBootROMStreamConfirmation(ctx context.Context, tx *sql.Tx, d flashS
 	if err != nil {
 		return err
 	}
-	prepared, _, state, _, _, err := readFlashPreview(ctx, tx, preparationID)
+	prepared, _, state, _, _, err := readFlashPreview(ctx, tx, preparationID, "web")
 	if err != nil {
 		return err
 	}

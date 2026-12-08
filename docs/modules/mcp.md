@@ -12,7 +12,7 @@ DeckLab 在工位通过 Streamable HTTP 提供 Model Context Protocol（MCP，�
 
 同机客户端可用 `http://127.0.0.1:8898/mcp`，使用单板或全设备范围的 Agent 令牌。
 跨机器访问建议选用客户端信任的 HTTPS 地址，例如 `https://decklab.example.test/mcp`。
-管理员在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」保存受信的 HTTPS 地址后，跨机器的 MCP 配置会自动使用它。可信客户端需要主访问工具时，使用文中的「主访问工具」配置。
+跨机器的分享和 MCP 配置默认使用工位已启动的 HTTPS 入口。反向代理部署时，管理员在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」保存代理的 HTTPS 地址，网页会在所有分享入口使用该地址。本机 MCP 连接仍可选择本机 HTTP 地址。可信客户端需要主访问工具时，使用文中的「主访问工具」配置。
 Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访问这个地址。
 
 ### 在板卡上运行 TitanX 团队用例
@@ -518,13 +518,13 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 4. `preview_flash` 指定 `mode="full"` 可一次预览整包，不用逐项勾选；
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
    整包可用 `firmware_artifact_id` 选择独立固件包，也可用 `firmware_table` 选择系统镜像包内的 NOR 分区表。
-   在 Go 工位使用主访问凭据、USB 目标和新的 `request_id` 提交。通过 `get_task(request_id=…)`
+   在 Go 工位使用目标板的维护者授权或主访问凭据、已核实的 USB 目标和新的 `request_id` 提交。通过 `get_task(request_id=…)`
    查看原任务，完成后读 `result.plan`。若提交应答丢失，同样按原请求编号查询。
    在启动只读存储工作区后，也可用 `preview_flash_selection` 提供镜像编号、整包模式及上述固件选择。
    若工位报告 `bootrom_preview_supported`，提交预览时可从 `loader_sources` 选择 `loader_source`。
    预览阶段只读取板上存储，可向 RAM 加载临时固件。
 5. 检查返回的写入范围、`write_layout`、擦除范围和校验要求，取得用户对具体范围的授权，
-   再用该 `plan.id`、绑定版本和唯一 `request_id` 调用 `start_flash`。
+   再用原授予的 Agent 身份、该 `plan.id`、绑定版本和唯一 `request_id` 调用 `start_flash`。任务记录保留 Agent 身份。
    任务核实了新加载器后，确认时使用 `flash.prepared_target_generation`。有备份能力的计划可按需传入
    `temporary_snapshot` 或 `retain_backup`，通过回执确认实际生成的备份。
 6. 用 `get_task(task_id)` 跟踪任务，无串口设备时省略 `device`。

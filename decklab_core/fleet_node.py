@@ -134,6 +134,26 @@ class FleetNode:
             return {**{k: cfg[k] for k in DEFAULT}, 'last_sync': self._last_sync,
                     'synced_revision': self._synced_revision, 'error': self._deployment_error or self._error}
 
+    @property
+    def deployment_center_configured(self):
+        return bool(self._defaults[0])
+
+    def certificate_identity(self, *, deployment_only=False):
+        with self._lock:
+            cfg = self._config()
+            origin = cfg['center_url']
+            if not cfg['enrolled'] or not origin.startswith('https://') or (
+                    deployment_only and (not self._defaults[0] or not same_origin(origin, self._defaults[0]))):
+                return None
+            return origin, cfg['node_id']
+
+    def request_certificate(self, identity, body):
+        with self._lock:
+            cfg = self._config()
+            if not cfg['enrolled'] or identity != (cfg['center_url'], cfg['node_id']):
+                raise FleetError('原工位登记已变更', 409)
+        return self.transport(cfg['center_url'], '/api/fleet/station-certificate', cfg['token'], body)
+
     def enroll(self, center_url, registration_code, name):
         url = center_origin(center_url)
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or any(ord(c) < 32 for c in name):

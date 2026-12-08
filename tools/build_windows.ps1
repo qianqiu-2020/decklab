@@ -6,7 +6,7 @@ param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
       [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents,
       [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
-      [string]$FleetCenterURL, [string]$FleetCenterCA, [switch]$CoreOnly)
+      [string]$FleetCenterURL, [string]$FleetCenterCA, [string]$Compiler, [switch]$CoreOnly)
 
 if ($WithoutDesktop -and $CoreOnly) { throw 'WithoutDesktop needs the station flashing bundle.' }
 if ($NativeGateway) { $NativeGateway = (Resolve-Path -LiteralPath $NativeGateway).Path }
@@ -20,6 +20,22 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+. (Join-Path $PSScriptRoot 'windows_installer_compiler.ps1')
+$Compiler = Find-InnoSetupCompiler -ExplicitPath $Compiler
+if (-not $Compiler) { throw 'Install Inno Setup 6 or pass -Compiler with the local path to ISCC.exe.' }
+$pythonCommand = if ($UseCurrentPython) { 'python.exe' } else { 'py.exe' }
+foreach ($command in @($pythonCommand, 'node.exe', 'npm.cmd', 'go.exe')) {
+    if (-not (Get-Command $command -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw "Windows build prerequisite $command is missing from PATH. Add your installed toolchain before building."
+    }
+}
+Push-Location (Join-Path $root 'native\mcp-gateway')
+try {
+    & go env GOVERSION | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The Go toolchain required to build and inspect the MCP gateway is unavailable.' }
+} finally {
+    Pop-Location
+}
 if ($TerminalWorker) {
     if (-not (Test-Path -LiteralPath $TerminalWorker -PathType Container)) {
         throw 'TerminalWorker must be the directory of a verified Windows terminal worker bundle.'
@@ -373,7 +389,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Complete bundle inventory failed.' }
 
     # Cached build inputs are compatible with the standard release compression.
-    & (Join-Path $PSScriptRoot 'build_windows_installer.ps1') -LocalFast:$FastCompression
+    & (Join-Path $PSScriptRoot 'build_windows_installer.ps1') -Compiler $Compiler -LocalFast:$FastCompression
     Write-Phase 'Windows installer complete'
 } finally {
     if ($desktopSnapshot -and (Test-Path -LiteralPath $desktopSnapshot)) {

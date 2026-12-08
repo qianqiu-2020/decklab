@@ -1,4 +1,5 @@
 """Prove one new local USB download endpoint for an issued board-control task."""
+import sys
 import time
 
 from .board_cases import adb_binding
@@ -21,6 +22,7 @@ class ControlledDownload:
         self.discovery = _discovery(self.manager)
         self.ports = []
         self.adb_port, self.adb_generation = '', None
+        self.flash_source = None
 
     def _call(self, action, **parameters):
         return self.owner.control_download(action, task_id=self.context.id, actor=self.actor, **parameters)
@@ -52,16 +54,45 @@ class ControlledDownload:
             self.adb_generation = usb_device(self.adb_port).get('generation')
             if self.adb_generation is not None:
                 self.ports = download_ports(self.adb_port)
+        if not self.ports:
+            self.flash_source = self.verified_flash_source()
+            if self.flash_source is not None:
+                self.ports = self.flash_source[0]
         if not self.ports and self.device.fd is None:
-            raise TaskError('没有可核实的实时 ADB 接口或正在采集的串口，未下发控制命令', 409)
+            raise TaskError('没有可核实的实时 USB 接口或正在采集的串口，未下发控制命令', 409)
         self._scan()
         check()
         self.recheck_source()
         self._call('prepare', serial=self.serial, connection_id=self.connection, proof=self.proof, ports=self.ports)
 
     def recheck_source(self):
-        if self.ports and usb_device(self.adb_port).get('generation') != self.adb_generation:
+        if self.flash_source is not None:
+            if self.verified_flash_source() != self.flash_source:
+                raise TaskError('已核实的刷机 USB 连接在控制器下发前发生变化', 409)
+        elif self.ports and usb_device(self.adb_port).get('generation') != self.adb_generation:
             raise TaskError('实时 ADB USB 连接在控制器下发前发生变化', 409)
+
+    def verified_flash_source(self):
+        target = self.discovery.current_for_board(self.serial)
+        if not target:
+            return None
+        target = self.discovery.public(self.discovery.get(target['target_id'], target['target_generation']))
+        if target['serial'] != self.serial or target['mode'] != 'loader':
+            return None
+        identity, device = target['identity'], target['usb']
+        if identity.get('eeprom-serial') != self.serial or identity.get('serialno') != self.serial:
+            return None
+        attachment = target['target_id'], target['target_generation']
+        if sys.platform == 'win32':
+            # Fastboot discovery fingerprints the current Windows enumeration.
+            # Before switching speeds, BootROM and a USB 2.0 loader use this path.
+            return ([device['port_path']], *attachment) if device.get('usb_address') else None
+        bus, *ports = device['port_path']
+        path = str(bus) + '-' + '.'.join(map(str, ports))
+        generation = usb_device(path).get('generation')
+        if generation and generation[1:] == tuple(device.get(key) for key in ('usb_address', 'vendor_id', 'product_id')):
+            return download_ports(path), generation, *attachment
+        return None
 
     def verify(self):
         def check():
@@ -83,7 +114,7 @@ class ControlledDownload:
                     break
                 if expired:
                     usb_observation = 'no-matching-download-device'
-                    if self.ports and usb_device(self.adb_port).get('generation') == self.adb_generation:
+                    if self.ports and self.adb_port and usb_device(self.adb_port).get('generation') == self.adb_generation:
                         usb_observation = 'original-adb-still-enumerated'
                     raise TaskError('控制请求已发出，但未发现唯一的新下载设备', 409)
                 self.context.cancelled.wait(.25)

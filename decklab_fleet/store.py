@@ -84,6 +84,10 @@ CREATE TABLE IF NOT EXISTS invites(token TEXT PRIMARY KEY, project TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, project TEXT NOT NULL,
     pool TEXT NOT NULL, name TEXT NOT NULL, seen INTEGER NOT NULL, paused INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS node_versions(node TEXT PRIMARY KEY, version TEXT NOT NULL, seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS station_certificate_names(name TEXT PRIMARY KEY, node TEXT NOT NULL,
+    position INTEGER, reserved_until INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS station_certificates(node TEXT PRIMARY KEY, request TEXT NOT NULL,
+    issued INTEGER NOT NULL, response TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS resources(node TEXT NOT NULL, id TEXT NOT NULL, serial TEXT NOT NULL,
     model TEXT NOT NULL, caps TEXT NOT NULL, available INTEGER NOT NULL, connection TEXT NOT NULL,
     PRIMARY KEY(node,id));
@@ -280,6 +284,62 @@ class FleetStore:
             db.execute('UPDATE nodes SET revoked=1,paused=1 WHERE id=?', (node_id,))
             db.execute('DELETE FROM resources WHERE node=?', (node_id,))
             return {'node_id': node_id, 'retired': True}
+
+    def assign_certificate_names(self, node_id, addresses):
+        from .certificates import certificate_name
+
+        names = list(dict.fromkeys(certificate_name(value) for value in addresses))
+        if len(names) > 8:
+            raise FleetError(400, 'too-many-station-certificate-addresses')
+        with self.transaction() as db:
+            station = db.execute('SELECT revoked FROM nodes WHERE id=?', (text(node_id),)).fetchone()
+            if not station:
+                raise FleetError(404, 'node-not-found')
+            if station['revoked'] and names:
+                raise FleetError(409, 'station-is-retired')
+            db.execute('UPDATE station_certificate_names SET position=NULL WHERE node=?', (node_id,))
+            db.execute('DELETE FROM station_certificate_names WHERE position IS NULL AND reserved_until<=?',
+                       (int(self.clock()),))
+            for index, name in enumerate(names):
+                row = db.execute('SELECT node FROM station_certificate_names WHERE name=?', (name,)).fetchone()
+                if row and row['node'] != node_id:
+                    raise FleetError(409, 'station-certificate-address-already-assigned')
+                db.execute("""INSERT INTO station_certificate_names(name,node,position) VALUES(?,?,?)
+                    ON CONFLICT(name) DO UPDATE SET position=excluded.position""", (name, node_id, index))
+        return {'node_id': node_id, 'names': names}
+
+    def station_certificate(self, token, body, issuer):
+        fields = {'csr'} if 'csr' in body else set()
+        keys(body, fields, fields)
+        with self.transaction() as db:
+            entry = db.execute('SELECT id FROM nodes WHERE token=? AND revoked=0', (token_hash(token),)).fetchone()
+            if not entry:
+                raise FleetError(401, 'invalid-token')
+            node = entry['id']
+            names = [row['name'] for row in db.execute("""SELECT name FROM station_certificate_names
+                WHERE node=? AND position IS NOT NULL ORDER BY position""", (node,))]
+            if not names or any(not issuer.allowed(name) for name in names):
+                raise FleetError(403, 'station-certificate-address-not-allowed')
+            if not fields:
+                return {'names': names}
+            request = body['csr']
+            if not isinstance(request, str) or not 1 <= len(request) <= 8192 or not request.isascii():
+                raise FleetError(400, 'invalid-station-certificate-request')
+            fingerprint = digest(encode([request, names, issuer.trust, issuer.intermediates]))
+            now = int(self.clock())
+            previous = db.execute('SELECT * FROM station_certificates WHERE node=?', (node,)).fetchone()
+            if previous and previous['request'] == fingerprint:
+                response = json.loads(previous['response'])
+                if response['expires'] > now + 3600:
+                    return response
+            if previous and previous['issued'] > now - 60:
+                raise FleetError(429, 'station-certificate-rate-limit')
+            response = {**issuer.issue(body['csr'], names, now), 'names': names}
+            db.execute('INSERT OR REPLACE INTO station_certificates VALUES(?,?,?,?)',
+                       (node, fingerprint, now, encode(response)))
+            db.execute("""UPDATE station_certificate_names SET reserved_until=max(reserved_until,?)
+                WHERE node=? AND position IS NOT NULL""", (response['expires'], node))
+            return response
 
     @staticmethod
     def _resource(item):

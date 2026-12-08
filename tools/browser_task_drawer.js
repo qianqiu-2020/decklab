@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-module.exports = async function taskDrawer({evaluate, until, boardKey, serial, otherKey, otherSerial}) {
+module.exports = async function taskDrawer({evaluate, rpc, until, saveScreenshot, boardKey, serial, otherKey, otherSerial}) {
   const inPage = (fn, ...args) => evaluate('(' + fn + ')(' + args.map(arg => JSON.stringify(arg)).join(',') + ')');
   const click = selector => inPage(selector => document.querySelector(selector).click(), selector);
   const waitText = (selector, expected) => until(() => inPage((selector, expected) =>
@@ -106,19 +106,48 @@ module.exports = async function taskDrawer({evaluate, until, boardKey, serial, o
     });
     await waitText('#d-tasks','串口');
     await click('#d-tasks .task-card-actions button:last-child');
-    await waitText('#diagnostics-body','任务通路串口');
+    await waitText('.task-report-overview','任务通路串口');
+    assert.equal(await inPage(() => document.querySelector('#diagnostics-task-technical').open), false);
+    assert.doesNotMatch(await inPage(() => document.querySelector('#diagnostics-body').innerText), /任务编号|route-fixture/);
+    await click('#diagnostics-task-technical summary');
+    assert.match(await inPage(() => document.querySelector('#diagnostics-body').innerText), /route-fixture/);
     await inPage(() => {
       const task = drawerFixture.detail;
       task.progress.stages.push({phase:'opening-ssh-terminal',at_ms:1700000001000,endpoint:'192.0.2.4'});
       Object.assign(task,{state:'completed', result:{sid:'ssh-fixture'}});
     });
-    await waitText('#diagnostics-body','任务通路串口 → SSH');
-    await waitText('#diagnostics-body','SSH · 192.0.2.4');
+    await waitText('.task-report-overview','任务通路串口 → SSH');
+    await waitText('.task-report-timeline','SSH · 192.0.2.4');
     assert.equal(await inPage(() => drawerFixture.detailReads),2,'the same detail automatically reads the final receipt');
+    assert.equal(await inPage(() => document.querySelector('#diagnostics-task-technical').open), true);
+    await click('#diagnostics-task-technical summary');
+    await inPage(() => {
+      const task = drawerFixture.detail;
+      Object.assign(task,{kind:'hardware-enter-download', state:'failed', outcome:'unknown',
+        request_id:'review-original-request',
+        error:'board control outcome unknown; inspect the original task and board before another action',
+        targets:[{serial:'DEMO-001',connection_id:'original-connection'}],
+        result:{collaborator:{name:'值班同事'},control:{provider:'home-assistant',observation:'not-checked'}},
+        progress:{phase:'checking-usb-identity',stages:[
+          {phase:'checking-board-control-target',at_ms:1700000000000},
+          {phase:'sending-board-control',at_ms:1700000001000,endpoint:'controller / slot 0'},
+          {phase:'checking-usb-identity',at_ms:1700000005000},
+        ]}});
+    });
+    await click('#diagnostics-refresh');
+    await waitText('.task-report-overview','控制结果未确认');
+    assert.doesNotMatch(await inPage(() => document.querySelector('#diagnostics-body').innerText), /review-original-request|board control outcome unknown/);
+    await saveScreenshot?.('task-details.png');
+    await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    assert.equal(await inPage(() => {
+      const dialog = document.querySelector('#diagnostics-dialog');
+      return dialog.scrollWidth <= dialog.clientWidth;
+    }), true, 'task details fit a phone without horizontal scrolling');
+    await saveScreenshot?.('task-details-mobile.png');
     await click('#diagnostics-close');
 
     return {requestedPageRetry:true, pagingDoesNotSkip:true, keptVisibleRows:true, visiblePolling:true,
-      logDownloadScope:true, staleSelectionRejected:true, liveTaskRoutes:true};
+      logDownloadScope:true, staleSelectionRejected:true, liveTaskRoutes:true, taskDetailsReadable:true};
   } finally {
     await evaluate('window.fetch = drawerFixture.original');
   }

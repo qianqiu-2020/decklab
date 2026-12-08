@@ -214,8 +214,9 @@ def _release_when_stopped(manager, task_id):
 
 
 class FlashActions:
-    def __init__(self, manager):
+    def __init__(self, manager, *, maintainer=False):
         self.manager = manager
+        self.maintainer = maintainer
         self.store = FlashStore(manager.store) if manager.store is not None else None
 
     def _owned_task(self, task_id, actor, serial=None):
@@ -422,7 +423,8 @@ class FlashActions:
                                                                            'enter-download' in control.get('actions', [])),
                                           'reason': '请先选择已核实的 USB 下载设备。'})
                 from .native_flash_probe import inspection_capabilities
-                return response(200, inspection_capabilities(_discovery(self.manager), target_id, target_generation, serial, actor))
+                return response(200, inspection_capabilities(_discovery(self.manager), target_id, target_generation,
+                                                               serial, actor, maintainer=self.maintainer))
             target = None
             discovery = _discovery(self.manager)
             if target_id is not None:
@@ -1317,8 +1319,10 @@ class FlashActions:
             input_digest = _digest(identity)
             owner = getattr(self.manager.tasks, 'registry_owner', None)
             if owner is not None:
-                if actor != 'web' or not payload.get('target_id'):
-                    raise TaskError('ordinary flashing requires an already verified local USB board', 409)
+                if actor != 'web' and not self.maintainer:
+                    raise TaskError('普通刷机需要目标板卡的维护者授权或工位主访问身份。', 403)
+                if not payload.get('target_id'):
+                    raise TaskError('普通刷机需要当前 USB 目标编号与连接代次。', 409)
                 from . import native_flash_execution
                 previous = native_flash_execution.match(owner, actor, payload.get('request_id'), input_digest)
             else:

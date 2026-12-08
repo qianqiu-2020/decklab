@@ -50,10 +50,14 @@ def skip_usb3(binding):
     if (profile.get('id') != 'auto-spacemit-gpt-v1' or profile.get('chip_family') != 'k3'
             or not profile.get('bootrom_identity')):
         return False
+    return not prefer_k3_usb3(binding)
+
+
+def prefer_k3_usb3(binding):
     from .config import SETTINGS
     settings = SETTINGS.read().get('environment', {})
     speed = settings.get('FLASH_K3_USB_SPEED', os.environ.get('DECKLAB_FLASH_K3_USB_SPEED', 'auto'))
-    return speed == 'usb2' or _usb2_port(binding, settings)
+    return speed != 'usb2' and not _usb2_port(binding, settings)
 
 
 def _port_key(port):

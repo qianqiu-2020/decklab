@@ -14,6 +14,7 @@ export interface Access {
   mcp_error?: string;
   lan_hosts?: string[];
   public_origin?: string;
+  share_https_port?: number | null;
   dedicated_https?: boolean;
   local_origin?: string;
   share_host_allowed?: boolean;

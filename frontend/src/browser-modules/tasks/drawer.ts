@@ -1,7 +1,7 @@
-import {active, createClient, errorMessage, lookup, opensTerminal, stateLabel, taskError} from './client';
+import {active, createClient, errorMessage, opensTerminal, stateLabel, taskError} from './client';
 import {adbRecoverable} from './recovery';
 import type {ConnectionOptions, Task, TaskContext, TaskStart} from './model';
-import {phaseLabel, fileTransferName, fileTransferRoute, taskTransportRoute, desktopActionLabel} from './presentation';
+import {phaseLabel, fileTransferName, fileTransferRoute, taskTransportRoute, taskName} from './presentation';
 
 interface TaskUIOptions {
   byId: (id: string) => HTMLElement;
@@ -24,13 +24,6 @@ export function createTaskDrawer(options: TaskUIOptions) {
   var $ = options.byId, client = createClient(options.fetch), request = client.request;
   const host = $('record-panel-tasks');
   const pageSize = 10;
-  var names = { 'desktop-input': '桌面输入', identify: '识别设备', 'serial-rescue': '重新连接串口',
-                'ssh-enable': '启用 SSH', 'ssh-connect': '建立 SSH',
-                'board-test': '板卡用例', 'team-plan': 'TitanX 用例', 'adb-command': 'ADB 命令', 'adb-connect': '建立 ADB 终端',
-                'image-download': '下载刷机镜像', 'image-prepare': '准备刷机镜像',
-                'hardware-power-on': '硬件上电', 'hardware-power-off': '硬件断电',
-                'hardware-wake': '硬件唤醒',
-                'hardware-reset': '硬件复位', 'hardware-enter-download': '进入下载模式', 'hardware-flash': '外部刷机', flash: '刷机', 'flash-inspect': '刷机预检', 'flash-preview': '预览刷写范围', 'ram-boot': '内存启动' };
   function scope(ctx: TaskContext | null) { return ctx ? ctx.serial ? 'serial:' + ctx.serial
     : 'connection:' + (ctx.connectionId || ctx.key) : ''; }
   function sameSelection(selected: string) { return !!selected && scope(options.getView()) === selected; }
@@ -111,8 +104,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
 
   function TaskCard({task, ctx, selected}: TaskCardProps) {
     const transferName = fileTransferName(task);
-    const title = (transferName || desktopActionLabel(task) || lookup(names, task.kind) || task.kind)
-      + ' · ' + (stateLabel(task.state) || task.state);
+    const title = taskName(task) + ' · ' + (stateLabel(task.state) || task.state);
     const reported = task.progress || {};
     const result = task.result || {};
     const route = taskTransportRoute(task);

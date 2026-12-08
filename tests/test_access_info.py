@@ -54,6 +54,20 @@ class AccessTests(unittest.TestCase):
             self.assertEqual(result['version'], __version__)
             self.assertNotIn(fixture.owner_token, json.dumps(result))
 
+    def test_access_advertises_only_a_running_network_https_listener(self):
+        from test_connection_access import protected_connection, api_request
+        with protected_connection() as fixture:
+            fixture.control.bind_host = '0.0.0.0'
+            for state, expected in [('failed', None), ('active', 8443)]:
+                fixture.control.https_status = {'state': state, 'port': 8443}
+                status, access = api_request(fixture.url, '/api/access', fixture.owner_token)
+                self.assertEqual(status, 200)
+                self.assertEqual(access['share_https_port'], expected)
+            fixture.control.bind_host = '127.0.0.1'
+            status, access = api_request(fixture.url, '/api/access', fixture.owner_token)
+            self.assertEqual(status, 200)
+            self.assertIsNone(access['share_https_port'])
+
     def test_installed_environment_is_parsed_without_shell_execution(self):
         with tempfile.TemporaryDirectory() as directory:
             file = Path(directory)/'service.env'

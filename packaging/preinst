@@ -45,9 +45,9 @@ DECKLAB_RETAIN_TITANX
   installed_id_file=${DECKLAB_INSTALLED_BUILD_ID_FILE:-/usr/lib/decklab/.collector-build-id}
   restart_marker=${DECKLAB_RESTART_MARKER:-/run/decklab-collector-restart-required}
   old_id=$(cat "$installed_id_file" 2>/dev/null || true)
-  if [ "$old_id" = "@COLLECTOR_BUILD_ID@" ]; then
-    rm -f "$restart_marker"
-  else
+  # A retry after a failed configure may compare against the already-unpacked
+  # files. postinst clears the pending restart after it services the marker.
+  if [ "$old_id" != "@COLLECTOR_BUILD_ID@" ]; then
     : > "$restart_marker"
   fi
   installed_agent_id_file=${DECKLAB_INSTALLED_AGENT_BUILD_ID_FILE:-/usr/lib/decklab/.agent-build-id}

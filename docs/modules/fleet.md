@@ -23,6 +23,35 @@ python3 -m decklab_fleet --db "$db" serve
 --key /path/to/private-key.pem --public-origin https://fleet.example.test:8900`。
 备份该私有 SQLite 数据库，中心升级时使用原路径。
 
+### 给工位签发 HTTPS 证书
+
+中心可以使用独立的站点签发 CA。中心自己的 HTTPS 证书用于确认中心身份。
+工位证书由另一个用途受限的签发者签发，工位在本地生成并保管自己的私钥。
+使用已有组织根 CA 签出的中间 CA 时，将中间证书和上级证书链及中间 CA 私钥交给中心。
+组织根私钥留在组织的证书系统里。开启签发的 Python 环境需要 `cryptography>=43`。
+
+中心启动时配置 `--station-ca-chain` 和 `--station-ca-key`，链文件从签发 CA 排到根 CA。
+用 `--station-ca-ip-range` 和 `--station-ca-dns-suffix` 限定允许签发的地址范围。
+这两个参数均可重复。配合 Kubernetes 使用时，将签发链和签发私钥挂载到
+只读 Secret，构建镜像时增加 `--build-arg ENABLE_STATION_ISSUER=1`。
+可使用 `DECKLAB_STATION_CA_CHAIN`、`DECKLAB_STATION_CA_KEY`、
+`DECKLAB_STATION_CA_IP_RANGES` 和 `DECKLAB_STATION_CA_DNS_SUFFIXES` 传递同一配置，
+多个地址范围或域名后缀用空格分隔。
+
+工位注册后，中心管理员先用 `nodes` 查到编号，再为该工位指派实际使用的 IP 或域名。
+下面用两个文档示例 IP 代表局域网和另一条可访问通路。将首选地址放在最前面。
+
+```sh
+python3 -m decklab_fleet --db "$db" station-certificate-addresses "$node_id" 192.0.2.10 198.51.100.10
+```
+
+工位在网页设置选择「由已注册的中心签发」。内部版使用随包配置的中心且证书来源为「自动」时，
+注册后即可申请。工位每分钟检查一次，证书在剩余一天时自动续期，活跃连接可以继续使用。
+同事从浏览器或 MCP 访问时，要信任签发链的根 CA。填入 IP 时，证书覆盖该 IP，
+同一证书可以覆盖工位获分配的局域网和 Tailscale 地址。
+取消分配或退休工位后，中心停止为其签发。旧证书在到期前仍能被信任，
+中心会保留相关地址直到旧证书到期。
+
 ### 在 Kubernetes 上部署团队中心
 
 仓库的 `packaging/kubernetes/fleet-center/` 提供 Deployment、HTTPS Service、

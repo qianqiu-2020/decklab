@@ -427,6 +427,13 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match the exact installer'):
             inspect_release(self.root, '1.19.0')
 
+    def test_versions_can_publish_one_installer_per_platform(self):
+        self.fixture()
+        for alias in self.aliases:
+            (self.root / alias).unlink()
+        self.write_checksums('SHA256SUMS.txt', [self.deb, self.setup, self.receipt])
+        inspect_release(self.root, '1.19.0')
+
     def test_component_release_downloads_reference_the_station_installers(self):
         self.fixture()
         station_aliases = {

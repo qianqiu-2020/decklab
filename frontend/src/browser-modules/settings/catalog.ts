@@ -5,7 +5,8 @@ export const groups: SettingGroup[] = [
     ['网页登录', ['PORT', 'BIND', 'PUBLIC_ORIGIN', 'AUTH_TOKEN', 'UI_LANGUAGE', 'SHARE_SECONDS']],
     ['团队用例（TitanX）', ['TEAM_CATALOGUE_URL', 'TEAM_CATALOGUE_TOKEN']],
     ['AI 接入（MCP）', ['MCP_ENABLED']],
-    ['高级访问设置', ['HTTPS_PORT', 'TRUST_LOOPBACK', 'MCP_PYTHON', 'MCP_ALLOWED_HOSTS', 'AGENT_TOKENS_FILE'], true, ['agent_tokens']]
+    ['HTTPS 证书', ['HTTPS_CERT_MODE', 'HTTPS_PORT', 'HTTPS_CERT', 'HTTPS_KEY'], true],
+    ['高级访问设置', ['TRUST_LOOPBACK', 'MCP_PYTHON', 'MCP_ALLOWED_HOSTS', 'AGENT_TOKENS_FILE'], true, ['agent_tokens']]
   ]],
   ['serial', '串口与登录', [
     ['串口连接', ['BAUD', 'DATA_BITS', 'PARITY', 'STOP_BITS', 'FLOW_CONTROL', 'NEWLINE']],
@@ -39,6 +40,7 @@ export const labels: Record<string, string> = {
   FLASH_LOADERS: '预备刷机环境清单',
   UI_LANGUAGE: '默认界面语言', SCROLLBACK: '实时输出缓存', SSH_LIMIT: '每设备终端会话上限', SSH_IDLE: '终端会话空闲超时（秒）', SHARE_SECONDS: '网页分享有效期（秒）',
   PORT: '监听端口', HTTPS_PORT: '内置 HTTPS 端口', BIND: '监听地址', AUTH_TOKEN: '主访问密码', TRUST_LOOPBACK: '信任本机访问（Windows）',
+  HTTPS_CERT_MODE: '证书来源', HTTPS_CERT: '证书链文件', HTTPS_KEY: '私钥文件',
   MCP_ENABLED: '启用服务端 MCP', MCP_PYTHON: 'MCP Python（留空使用内置运行时）', MCP_ALLOWED_HOSTS: 'MCP 代理域名（逗号分隔）',
   BAUD: '波特率', DATA_BITS: '数据位', PARITY: '校验位', STOP_BITS: '停止位', FLOW_CONTROL: '流控', NEWLINE: '换行方式',
   PROBE: '默认探测模式', PROBE_COMMAND: '自定义探测命令', AUTO_CONFIGURE_SSH: '允许从串口设置 root SSH',
@@ -54,6 +56,7 @@ export const labels: Record<string, string> = {
 export const docs: Record<string, string> = {profiles: '板卡配置与分配', hardware: '硬件动作', flash: '刷机绑定', desktop: '图形接入', agent_tokens: '固定 Agent 令牌'};
 export const labelsByChoice: Record<string, string> = {
   '0': '关闭', '1': '开启', 'true': '开启', 'false': '关闭', auto: '自动',
+  'center-issued': '由已注册的中心签发', provided: '使用已有证书', 'self-signed': '由工位自签',
   linux: '内置 Linux 探测', manual: '仅终端', custom: '自定义命令',
   none: '无', rtscts: '硬件（RTS/CTS）', xonxoff: '软件（XON/XOFF）',
   N: '无校验', E: '偶校验', O: '奇校验', en: 'English', 'zh-CN': '简体中文'
@@ -77,7 +80,8 @@ export const fieldHelp: Record<string, string> = {
   IMAGE_INTERNAL_DOWNLOAD:'仅自定义浏览目录时填写。',
   BIND:'127.0.0.1 仅本机访问，0.0.0.0 监听所有网卡。',
   HTTPS_PORT:'使用外部 HTTPS 代理时填 0。',
-  PUBLIC_ORIGIN:'填入同事能访问的 HTTPS 地址，供设备、日志和 MCP 分享使用。留空使用局域网地址。',
+  HTTPS_CERT_MODE:'中心签发需要工位注册，并由中心分配 IP 或域名。使用已有证书时，请填写工位上的绝对路径。',
+  PUBLIC_ORIGIN:'填入设备、日志和 MCP 共用的 HTTPS 地址。留空时优先使用中心分配的地址。',
   LOG_RETENTION_KEEP_MARKED:'保护设置了别名的日志文件及启动记录。跨天启动记录会保留涉及的所有日志文件。',
   AUTH_TOKEN:'远程管理时使用用户名 decklab 和此密码。保存并应用后生效。清空后，能访问此地址的人可以打开 DeckLab。',
   AUTO_CONFIGURE_SSH:'仅在内置 Linux 探测模式下可用。手动触发后会设置板端 root 密码和 SSH 服务策略。',

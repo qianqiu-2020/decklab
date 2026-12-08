@@ -8,7 +8,7 @@ DeckLab 是运行在 Windows 和 Ubuntu 上的开发板工作台。它统一管�
 
 ## 从一块板开始
 
-1. 在接有开发板的电脑上安装对应平台的完整包。下载 [Windows x64 安装器](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe) 或 [Ubuntu amd64 安装包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb)。Ubuntu 用 `sudo apt install ./decklab_latest_amd64.deb` 安装。
+1. 在接有开发板的电脑上安装对应平台的完整包。从[最新版发布页](https://github.com/qianqiu-2020/decklab/releases/latest)顶部选择 Windows x64 或 Ubuntu amd64。Ubuntu 用 `sudo apt install ./decklab_<版本>_amd64.deb` 安装，命令中使用实际下载的文件名。
 2. 接上串口线，在控制机打开 `http://127.0.0.1:8898/`。设备进入列表后，点开它即可看启动输出。需要从其他电脑访问时，使用控制机提供的带访问权限的局域网链接。
 3. 需要刷机时，再接 USB 刷机线。在板卡页打开「刷机与启动」，按操作选择普通刷机、URL 极速刷机或内存启动。普通刷机先预览目标盘和实际写入范围，再确认。
 

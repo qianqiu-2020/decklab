@@ -18,9 +18,11 @@ COPY LICENSE NOTICE ./
 RUN python3 -B tools/build_fleet_center.py /artifact/decklab-center.pyz
 
 FROM ${PYTHON_IMAGE}
+ARG ENABLE_STATION_ISSUER=0
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /opt/decklab-center
 COPY --from=builder /artifact/decklab-center.pyz ./
+RUN if [ "$ENABLE_STATION_ISSUER" = 1 ]; then python3 -m pip install --no-cache-dir 'cryptography==50.0.2'; fi
 RUN install -d -m 0700 -o 10001 -g 10001 /var/lib/decklab-center
 USER 10001:10001
 EXPOSE 8900/tcp

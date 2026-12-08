@@ -74,7 +74,17 @@ def links(environment, opener=None):
                 continue
             if not address.is_loopback and not address.is_unspecified and not address.is_link_local:
                 hosts.append(str(address))
-    urls = ['http://' + ('[' + h + ']' if ':' in h else h) + ':' + str(port) + path for h in dict.fromkeys(hosts)]
+    tls_port = access.get('share_https_port')
+    has_tls = type(tls_port) is int and 1 <= tls_port <= 65535
+    urls = []
+    for address in dict.fromkeys(hosts):
+        try:
+            loopback = ipaddress.ip_address(address).is_loopback
+        except ValueError:
+            loopback = address.lower() == 'localhost'
+        secure = has_tls and not loopback
+        url_host = '[' + address + ']' if ':' in address else address
+        urls.append(f'{"https" if secure else "http"}://{url_host}:{tls_port if secure else port}{path}')
     return {'urls': [public + path] if public else urls, 'expires_in': expires, 'browser_only': True}
 
 

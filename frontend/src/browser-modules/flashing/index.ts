@@ -392,10 +392,12 @@ function create(options: FlashingOptions) {
     request:client.request, scope:scope, query:query, current:same, requestId:id, clientId:options.clientId || '',
     observe:observe, operationReference:operationReference, preparedStream:preparedStream,
     prepareDevice:prepareDevice, invalidatePlan:invalidatePlan, status:status, translate:translate, ramImageStatus:ramImageStatus,
+    reprepareStream:function (target) { return prepareDevice('fast', '', undefined, target); },
     view:function () {
       return {board:board, pageBoard:pageBoard, task:task, sequence:sequence, flow:flow, busy:busy, requestId:requestId,
         open:$('flash-dialog').open, hasTarget:hasDownloadTarget(), ramSupported:!!capabilities?.ram_boot_supported,
         streamSupported:!!capabilities?.stream_flash_supported, streamPrepare:!!capabilities?.stream_prepare_only,
+        streamPreferUSB3:!!capabilities?.stream_prefer_usb3,
         bindingRevision:capabilities?.binding_revision};
     },
     setRequestId:function (value) { requestId = value; },

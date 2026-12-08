@@ -1,5 +1,10 @@
 # HTTP API reference
 
+An enrolled workstation uses the center endpoint `POST /api/fleet/station-certificate` over native HTTPS.
+Authenticate with the workstation bearer token. Send `{}` to read the assigned IP addresses or DNS names.
+Send `{"csr": "..."}` with those names in the certificate signing request to receive `chain`, `root`,
+`names` and `expires` (Unix seconds). The first assigned name becomes the suggested sharing address.
+
 Use the public control URL, normally `http://127.0.0.1:8898`. Do not expose the
 collector directly. Linux uses its private Unix socket; Windows uses the host's
 private loopback collector. Both expose the following operations through control.

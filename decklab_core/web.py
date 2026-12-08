@@ -586,8 +586,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             # Flashing belongs to the registered board across UART generations.
             # Connection-scoped grants still fail _dev's explicit generation check.
             self._read_guard = None
-            result = FlashActions(self.manager).capabilities(
-                device, self.headers.get('X-DeckLab-Actor') or 'web', target_id,
+            actor = self.headers.get('X-DeckLab-Actor') or 'web'
+            result = self._flash_actions(actor).capabilities(
+                device, actor, target_id,
                 (q.get('target_generation') or [None])[0], (q.get('serial') or [None])[0],
                 resolve_target=resolve_target)
             return self._json(result.status, result.payload)
@@ -729,6 +730,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                            or payload.get('action') in ('eeprom-read', 'eeprom-save', 'sequence-list', 'sequence-save',
                                                         'sequence-delete', 'sequence-run'))
                            or route == '/api/flash-recovery' and (payload.get('target_id') or payload.get('attempt_id')))
+            if (route == '/api/flash-plan' or route == '/api/task-start' and payload.get('kind') == 'flash'
+                    ) and not payload.get('target_id'):
+                return self._json(409, {'code': 'usb-target-required', 'error':
+                    '普通刷机需要当前 USB 目标编号与连接代次。请使用已核实的 target_id 和 target_generation。'})
             flash_review = (bool(payload.get('target_id')) and route in
                             ('/api/flash-plan', '/api/flash-stream', '/api/flash-selection', '/api/flash-calibrate'))
             host_image = route in ('/api/image-download', '/api/image-prepare', '/api/image-workspace')
@@ -780,6 +785,15 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(error.status, {'ok': False, 'error': str(error), 'code': error.code})
         except RegistryUnavailable as error:
             return self._json(error.status, {'ok': False, 'code': 'registry-unavailable', 'error': str(error)})
+
+    def _flash_actions(self, actor):
+        # This header comes from the authenticated Web-to-collector transport,
+        # never from browser input or a tool argument.
+        maintainer = (re.fullmatch(r'shared-agent/[a-f0-9]{16}', actor)
+                      and self.headers.get('X-DeckLab-Grant-Generation') == '0'
+                      and self.headers.get_all('X-DeckLab-Flash-Maintainer') == ['1']
+                      and not self.headers.get('X-DeckLab-Connection'))
+        return FlashActions(self.manager, maintainer=bool(maintainer))
 
     def _post_payload(self, route, payload):
         kind = payload.get('kind')
@@ -917,11 +931,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                                                or self.headers.get('X-DeckLab-Owner', '1') != '1'):
             return self._json(403, {'error': 'USB calibration requires the web owner'})
         if payload.get('target_id'):
-            flash = FlashActions(self.manager)
+            flash = self._flash_actions(actor)
             if route == '/api/artifact-create':
                 result = flash.artifact_create(payload, actor)
             elif route == '/api/flash-plan':
-                result = task_handler('flash-preview')(self.manager, None, payload, actor)
+                result = flash.plan(payload, None, actor)
             elif route == '/api/flash-selection':
                 result = flash.selection(payload, None, actor)
             elif route == '/api/flash-recovery':
@@ -932,7 +946,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 result = flash.calibrate(payload, None, actor)
             elif route == '/api/task-start' and payload.get('kind') == 'ram-boot':
                 result = task_handler('ram-boot')(self.manager, None, payload, actor)
-            elif route == '/api/task-start' and payload.get('kind') in ('flash', 'nor-backup'):
+            elif route == '/api/task-start' and payload.get('kind') == 'flash':
+                result = flash.start(payload, None, actor)
+            elif route == '/api/task-start' and payload.get('kind') == 'nor-backup':
                 result = TaskActions(self.manager).start(payload, None, actor)
             else:
                 return self._json(400, {'error': 'USB flash targets are not serial connections'})

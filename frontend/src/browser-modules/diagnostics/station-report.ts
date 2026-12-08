@@ -4,7 +4,8 @@ import {time, addTo, translate, known, sideError, type Report, type Section} fro
 interface WebHealth {
   version?: string;
   backend_transport?: string;
-  listeners?: {http_port?: number; https?: {state?: string; port?: number; certificate?: string; phase?: string}};
+  listeners?: {http_port?: number; https?: {state?: string; port?: number; certificate?: string; phase?: string;
+    certificate_status?: string; certificate_expires?: number}};
 }
 interface CollectorHealth {
   version?: string;
@@ -52,7 +53,13 @@ export async function load(
     ['HTTP 监听端口', listeners.http_port],
     ['内置 HTTPS', known({disabled:'未启用', active:'监听中', failed:'启动失败'}, https.state)],
     ['HTTPS 端口', https.port || null],
-    ['证书来源', known({'decklab-local':'DeckLab 本地证书', provided:'指定的证书'}, https.certificate)],
+    ['证书来源', known({'decklab-local':'DeckLab 本地证书', provided:'指定的证书',
+      'center-issued':'由已注册的中心签发'}, https.certificate)],
+    ['中心证书状态', known({active:'已启用', checking:'正在检查中心',
+      'not-enrolled':'等待工位注册', 'registration-refused':'中心拒绝工位凭据',
+      'address-not-assigned':'中心尚未授权工位地址', 'issuer-unavailable':'中心未启用签发',
+      'registration-changed':'工位注册已变更', retrying:'将重试证书申请'}, https.certificate_status)],
+    ['证书到期时间', time(https.certificate_expires)],
     ['失败阶段', known({configuration:'读取 HTTPS 配置', bind:'绑定端口', certificate:'加载或签发证书'}, https.phase)],
     ['读取失败', sideError(results[0])]]);
   section('采集与归档', [['当前版本', collector.version], ['启动时间', time(collector.started)],

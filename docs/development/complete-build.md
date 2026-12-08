@@ -159,6 +159,10 @@ python3 tools/build_web_assets.py --installation /path/to/unpacked/usr/lib/deckl
 
 Windows 工位使用 Pillow 生成 PNG 桌面截图。构建冻结运行时时排除 AVIF 插件，打包前检查冻结目录。
 
+Windows 构建入口先检查 Python、Node.js、npm、Go 和 Inno Setup 6。把已安装的命令加入
+`PATH`；Inno Setup 如果不在标准位置，可以传 `-Compiler` 指定 `ISCC.exe`。
+复用 Go 工具链与编译缓存、依赖目录和冻结运行时缓存时，保留同一构建机的用户缓存。
+
 ```powershell
 .\Build-decklab.cmd
 # 正式出包使用已准备清单和原生终端解析器

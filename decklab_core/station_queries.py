@@ -16,6 +16,8 @@ def collector_grant_headers(grant):
     headers = {'X-DeckLab-Grant-Generation': str(grant['revocation_generation'])}
     if grant['scope'] == 'connection':
         headers['X-DeckLab-Connection'] = grant['connection_id']
+    elif grant.get('role') == 'maintainer':
+        headers['X-DeckLab-Flash-Maintainer'] = '1'
     return headers
 
 

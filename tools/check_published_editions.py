@@ -25,6 +25,7 @@ UBUNTU_OFFLINE_ROLES = tuple(OFFLINE_ASSETS[key] for key in ('apt', 'manifest', 
 SHARED_UBUNTU_ROLES = (OFFLINE_ASSETS['apt'], OFFLINE_ASSETS['hermes'])
 GIT_OBJECT_ID = re.compile(r'[0-9a-f]{40}')
 CHECKSUM_MANIFEST = 'SHA256SUMS.txt'
+GITHUB_ALIAS_NAMES = set(updates.GITHUB_INSTALLER_ALIASES.values())
 MAX_CHECKSUM_MANIFEST = 128 * 1024
 CHECKSUM_LINE = re.compile(r'([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._-]*)')
 
@@ -177,6 +178,8 @@ def read_release(url, opener, base=None, requested=None):
                 if item is not None:
                     aliases[kind] = {key: item[key] for key in ('name', 'size', 'sha256')}
             result['installer_aliases'] = aliases
+            result['declares_installer_aliases'] = any(
+                item.get('name') in GITHUB_ALIAS_NAMES for item in data['assets'])
             if any(item.get('name') == CHECKSUM_MANIFEST for item in data['assets']):
                 manifest = updates.github_release_asset(data, version, CHECKSUM_MANIFEST)
                 result['checksum_manifest'] = ({key: manifest[key] for key in ('name', 'size', 'sha256')}
@@ -256,8 +259,9 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
             latest['assets'] == target['assets']
             and latest.get('default_installers') == target.get('default_installers')
             and latest.get('installer_aliases') == target.get('installer_aliases')
+            and latest.get('declares_installer_aliases') == target.get('declares_installer_aliases')
             and latest.get('checksum_manifest') == target.get('checksum_manifest'))
-    if not base and target['status'] == 'published' and (downloads or expected is not None):
+    if not base and target.get('declares_installer_aliases') and (downloads or expected is not None):
         aliases = target['installer_aliases']
         result['installer_alias_differences'] = sorted(
             kind for kind, name in updates.GITHUB_INSTALLER_ALIASES.items()

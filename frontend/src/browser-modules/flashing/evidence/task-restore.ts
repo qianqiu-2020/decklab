@@ -178,7 +178,8 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
     boardName(): string;
     nextDownloadEpoch(): void;
     downloadReview: {
-      ask(view: {title: string; description: string; label: string; board: string; choices?: DownloadChoice[]}): Promise<string | null>;
+      ask(view: {title: string; description: string; label: string; board: string; choices?: DownloadChoice[];
+        fieldLabel?: string}): Promise<string | null>;
       close(): void;
     };
     translate(message: string): string;
@@ -222,8 +223,8 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
       await options.openFast({...target, target_id:id, target_generation:generation}, record);
     }
 
-    function showDownloadDialog(title: string, description: string, label: string, choices?: DownloadChoice[]) {
-      return options.downloadReview.ask({title, description, label, board:options.boardName(), choices});
+    function showDownloadDialog(title: string, description: string, label: string, choices?: DownloadChoice[], fieldLabel?: string) {
+      return options.downloadReview.ask({title, description, label, board:options.boardName(), choices, fieldLabel});
     }
 
     function closeDownloadConfirmation() {

@@ -15,7 +15,7 @@ export const {createDeviceLaunch} = (function (browser: Window) {
   interface View {
     board: Target | null; pageBoard: Target | null; sequence: number; flow: Mode | 'normal';
     requestId: string; task: Task | null; busy: boolean; open: boolean;
-    hasTarget: boolean; ramSupported: boolean; streamSupported: boolean; streamPrepare: boolean;
+    hasTarget: boolean; ramSupported: boolean; streamSupported: boolean; streamPrepare: boolean; streamPreferUSB3: boolean;
     bindingRevision?: number;
   }
   interface LaunchOptions {
@@ -33,6 +33,7 @@ export const {createDeviceLaunch} = (function (browser: Window) {
     observe(task: Task, target: Target, sequence: number): void;
     operationReference(target: Target, ref?: string | null): string | null;
     prepareDevice(mode: Mode, action: string): Promise<boolean>;
+    reprepareStream(target: Target): Promise<boolean>;
     preparedStream(task: Task | null, target: Target): FlashStreamPreparationReceipt | null;
     invalidatePlan(): void;
     artifactId(): string;
@@ -43,7 +44,8 @@ export const {createDeviceLaunch} = (function (browser: Window) {
     disk(): string;
     resetAfter(): boolean;
     canChooseLayout(): boolean;
-    chooseLayout(title: string, description: string, label: string, choices: {value: string; text: string}[]): Promise<string | null>;
+    chooseLayout(title: string, description: string, label: string, choices: {value: string; text: string}[],
+      fieldLabel?: string): Promise<string | null>;
     translate(message: string): string;
   }
   type RequestError = Error & {status?: number; result?: object};
@@ -57,11 +59,12 @@ export const {createDeviceLaunch} = (function (browser: Window) {
       return view.open && view.flow === mode && view.board && !options.disabled(mode);
     }
 
-    function confirmedTarget(view: View, mode: Mode) {
+    function confirmedTarget(view: View, mode: Mode, reprepare = false) {
       const latest = options.view();
       // Board controls can replace the serial view with a verified USB connection.
       if (!latest.open || latest.flow !== mode || latest.pageBoard !== view.pageBoard || !latest.board) return null;
-      if ((!view.pageBoard || view.hasTarget) && latest.board !== view.board) return null;
+      if ((!view.pageBoard || view.hasTarget && !reprepare) && latest.board !== view.board) return null;
+      if (reprepare && latest.board.serial !== view.pageBoard?.serial) return null;
       return latest;
     }
 
@@ -91,9 +94,18 @@ export const {createDeviceLaunch} = (function (browser: Window) {
         return;
       }
       const draft = options.values(), disk = options.disk();
+      let reprepare = false;
+      if (view.hasTarget && view.streamPreferUSB3 && view.pageBoard?.controlled_download_supported === true) {
+        const choice = await options.chooseLayout('选择刷机 USB 速率',
+          '当前加载器使用 USB 2.0。尝试 USB 3.0 会重启此板并重新核对 USB 身份，准备完成后再确认写入。',
+          '继续', [{value:'usb3', text:'尝试 USB 3.0'}, {value:'usb2', text:'继续使用 USB 2.0'}], 'USB 速率');
+        if (!choice || !confirmedTarget(view, 'fast') || options.disabled('fast')) return;
+        reprepare = choice === 'usb3';
+        if (reprepare && !await options.reprepareStream(view.board)) return;
+      }
       if (view.pageBoard && !view.hasTarget && !await options.prepareDevice('fast',
         '当前开发板还未进入下载模式。确认后将重启此板并核对 USB。介质核对通过后，将按镜像中的分区表覆盖已选介质。')) return;
-      const latest = confirmedTarget(view, 'fast');
+      const latest = confirmedTarget(view, 'fast', reprepare);
       if (!latest) return;
       const current = options.values(), selectedDisk = options.disk();
       if (current.url !== draft.url || current.verify_archive !== draft.verify_archive || current.media.join() !== draft.media.join()) {

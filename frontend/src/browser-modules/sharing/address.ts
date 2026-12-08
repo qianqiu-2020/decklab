@@ -13,12 +13,18 @@ export function localOrigin(access: Access) {
 export function shareOrigin(access: Access) {
   if (access.public_origin) return access.public_origin;
   if (access.dedicated_https) return '';
-  if (access.share_host_allowed && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname))
-    return window.location.origin;
-  const host = access.lan_hosts?.[0];
+  const current = access.share_host_allowed &&
+    !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname) ? new URL(window.location.origin) : null;
+  if (current?.protocol === 'https:') return current.origin;
+  const host = current?.hostname || access.lan_hosts?.[0];
   if (!host) return '';
-  const url = new URL(localOrigin(access));
+  const url = current || new URL(localOrigin(access));
   url.hostname = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host;
+  const port = access.share_https_port;
+  if (typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535) {
+    url.protocol = 'https:';
+    url.port = String(port);
+  }
   return url.origin;
 }
 

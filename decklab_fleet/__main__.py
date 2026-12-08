@@ -2,6 +2,7 @@
 import argparse
 import ipaddress
 import json
+import os
 import ssl
 
 from . import __version__
@@ -25,6 +26,9 @@ def main():
     revoke.add_argument('project')
     revoke.add_argument('token_id')
     sub.add_parser('revoke-node', help='retire a node and fence uncertain allocations').add_argument('node_id')
+    addresses = sub.add_parser('station-certificate-addresses', help='assign the IP addresses and DNS names of one node')
+    addresses.add_argument('node_id')
+    addresses.add_argument('address', nargs='*', help='preferred public address first, no addresses removes the assignment')
     resolve = sub.add_parser('resolve-allocation', help='record verified physical recovery of a retired node')
     resolve.add_argument('allocation_id')
     resolve.add_argument('--stopped', action='store_true', required=True)
@@ -35,6 +39,13 @@ def main():
     serve.add_argument('--cert')
     serve.add_argument('--key')
     serve.add_argument('--public-origin', help='external HTTPS origin used in station and client settings')
+    serve.add_argument('--station-ca-chain', default=os.getenv('DECKLAB_STATION_CA_CHAIN'),
+                       help='PEM issuing CA, followed by any parent CAs and the trust root')
+    serve.add_argument('--station-ca-key', default=os.getenv('DECKLAB_STATION_CA_KEY'))
+    serve.add_argument('--station-ca-ip-range', action='append', default=os.getenv('DECKLAB_STATION_CA_IP_RANGES', '').split(),
+                       help='permitted CIDR for station certificates, repeat for additional ranges')
+    serve.add_argument('--station-ca-dns-suffix', action='append', default=os.getenv('DECKLAB_STATION_CA_DNS_SUFFIXES', '').split(),
+                       help='permitted DNS suffix for station certificates, repeat for additional suffixes')
     args = parser.parse_args()
     store = FleetStore(args.db)
     try:
@@ -50,6 +61,8 @@ def main():
             store.revoke_token(args.project, args.token_id)
         elif args.command == 'revoke-node':
             store.revoke_node(args.node_id)
+        elif args.command == 'station-certificate-addresses':
+            print(json.dumps(store.assign_certificate_names(args.node_id, args.address)))
         elif args.command == 'resolve-allocation':
             store.resolve_retired(args.allocation_id, args.reason, args.stopped)
         else:
@@ -59,7 +72,14 @@ def main():
                 parser.error('public listeners require TLS; bind to loopback behind a reverse proxy')
             if args.cert and not args.public_origin:
                 parser.error('set --public-origin for the service hostname')
-            with FleetHTTP((args.bind, args.port), store, args.public_origin, bool(args.cert)) as server:
+            if bool(args.station_ca_chain) != bool(args.station_ca_key) or args.station_ca_key and not args.cert:
+                parser.error('station issuance requires both CA files and a native HTTPS listener')
+            issuer = None
+            if args.station_ca_key:
+                from .certificates import StationIssuer
+                issuer = StationIssuer(args.station_ca_chain, args.station_ca_key,
+                                       args.station_ca_ip_range, args.station_ca_dns_suffix)
+            with FleetHTTP((args.bind, args.port), store, args.public_origin, bool(args.cert), issuer) as server:
                 if args.cert:
                     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                     context.load_cert_chain(args.cert, args.key)
@@ -71,7 +91,7 @@ def main():
                     server.serve_forever()
                 except KeyboardInterrupt:
                     pass
-    except (ValueError, FleetError) as error:
+    except (ValueError, FleetError, OSError, ImportError) as error:
         parser.error(str(error))
 
 

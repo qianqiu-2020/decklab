@@ -166,7 +166,9 @@ async function until(check, description) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial} = devices.find(device => device.key === 'demo-k3');
     const other = devices.find(device => device.key === 'demo-k1');
-    const result = await require('./browser_task_drawer')({evaluate, rpc, until, boardKey:key, serial, otherKey:other.key, otherSerial:other.serial});
+    const result = await require('./browser_task_drawer')({evaluate, rpc, until,
+      saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined,
+      boardKey:key, serial, otherKey:other.key, otherSerial:other.serial});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;

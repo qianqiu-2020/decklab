@@ -17,6 +17,46 @@ from test_flash_discovery_integration import FakeDiscoveryExecutor, usb_candidat
 
 
 class ControlledDownloadObservationTests(unittest.TestCase):
+    def test_verified_fastboot_source_requires_the_existing_usb_generation_and_eeprom_serial(self):
+        operation = ControlledDownload.__new__(ControlledDownload)
+        operation.serial = 'KNOWN-SERIAL-42'
+        operation.discovery = Mock()
+        target = {'mode': 'loader', 'target_id': 'target', 'target_generation': 'generation', 'serial': operation.serial,
+                  'identity': {'serialno': operation.serial, 'eeprom-serial': operation.serial},
+                  'usb': {'port_path': [3, 4, 1], 'usb_address': 7, 'vendor_id': 0x361c, 'product_id': 0x1001}}
+        operation.discovery.current_for_board.return_value = target
+        operation.discovery.public.return_value = target
+        generation = (44, 7, 0x361c, 0x1001)
+        with patch('decklab_core.native_control_download.usb_device', return_value={'generation': generation}) as usb, \
+                patch('decklab_core.native_control_download.download_ports', return_value=[[3, 4, 1]]):
+            operation.flash_source = operation.verified_flash_source()
+            self.assertEqual(operation.flash_source, ([[3, 4, 1]], generation, 'target', 'generation'))
+            operation.recheck_source()
+            usb.return_value = {'generation': (80, 8, 0x361c, 0x1001)}
+            with self.assertRaises(TaskError):
+                operation.recheck_source()
+            usb.return_value = {'generation': generation}
+            target['identity']['eeprom-serial'] = 'OTHER-SERIAL-42'
+            self.assertIsNone(operation.verified_flash_source())
+
+    def test_windows_uses_the_verified_fastboot_enumeration_without_linux_sysfs(self):
+        operation = ControlledDownload.__new__(ControlledDownload)
+        operation.serial = 'KNOWN-SERIAL-42'
+        operation.discovery = Mock()
+        target = {'mode': 'loader', 'target_id': 'target', 'target_generation': 'first', 'serial': operation.serial,
+                  'identity': {'serialno': operation.serial, 'eeprom-serial': operation.serial},
+                  'usb': {'port_path': [1, 2, 1], 'usb_address': 7}}
+        operation.discovery.current_for_board.return_value = target
+        operation.discovery.public.return_value = target
+        with patch('decklab_core.native_control_download.sys.platform', 'win32'), \
+                patch('decklab_core.native_control_download.usb_device') as sysfs:
+            operation.flash_source = operation.verified_flash_source()
+            self.assertEqual(operation.flash_source, ([[1, 2, 1]], 'target', 'first'))
+            target['target_generation'] = 'second'
+            with self.assertRaises(TaskError):
+                operation.recheck_source()
+            sysfs.assert_not_called()
+
     def test_timeout_records_whether_the_original_adb_remains_enumerated(self):
         generation = (44, 7, 1, 2)
         for last_seen, expected in ((generation, 'original-adb-still-enumerated'),
@@ -49,6 +89,19 @@ class DiscoveryReviewTests(unittest.TestCase):
         self.addCleanup(self.manager.close)
         self.executor = FakeDiscoveryExecutor()
         self.discovery = FlashDiscovery(self.manager, self.executor, argv=(sys.executable,))
+
+    def test_current_flash_target_uses_the_active_board_registry(self):
+        serial = 'KNOWN-SERIAL-42'
+        source = {'present': True, 'supported': True, 'serial': serial, 'console_link': None,
+                  'target_id': 'flash-target', 'target_generation': 'flash-generation'}
+        registry = Mock()
+        registry.has_conflict.return_value = False
+        with patch.object(self.discovery, 'store', None), patch.object(self.manager, 'board_registry', registry), \
+                patch.object(self.discovery, 'refresh', return_value={'available': True, 'targets': [source]}):
+            self.assertEqual(self.discovery.current_for_board(serial), {
+                'serial': serial, 'target_id': 'flash-target', 'target_generation': 'flash-generation'})
+            registry.has_conflict.return_value = True
+            self.assertIsNone(self.discovery.current_for_board(serial))
 
     def test_strong_flag_requires_matching_live_serial_and_rejects_factory_values(self):
         candidate = usb_candidate(serial='KNOWN-SERIAL-42', strong=True)

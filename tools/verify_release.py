@@ -747,7 +747,9 @@ def inspect_release(directory, version, require_components=False, require_center
     deb = f'decklab_{version}_amd64.deb'
     setup = f'decklab-{version}-windows-x64-setup.exe'
     windows_receipt = 'windows-install-verification.json'
-    aliases = {GITHUB_INSTALLER_ALIASES['windows']: setup, GITHUB_INSTALLER_ALIASES['linux']: deb}
+    aliases = {alias: package for alias, package in
+               ((GITHUB_INSTALLER_ALIASES['windows'], setup), (GITHUB_INSTALLER_ALIASES['linux'], deb))
+               if (directory / alias).exists()}
     for role in ('linux-station', 'windows-station'):
         alias = GITHUB_INSTALLER_ALIASES[role]
         if require_components or (directory / alias).exists():

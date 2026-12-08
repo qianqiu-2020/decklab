@@ -304,7 +304,7 @@ class FlashDiscovery:
     def current_for_board(self, serial):
         """Resolve a probed download target using the current USB enumeration."""
         result = self.refresh()
-        if not result['available'] or self.store.has_conflict(serial):
+        if not result['available'] or self.manager.board_registry.has_conflict(serial):
             return None
         matches = []
         for target in result['targets']:

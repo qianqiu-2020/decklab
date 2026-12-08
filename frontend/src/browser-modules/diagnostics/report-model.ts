@@ -5,16 +5,25 @@ type Value = string | number | boolean | null | undefined;
 export type Field = readonly [label: string | undefined, value: Value];
 export type Section = {title: string; fields: Field[]};
 export interface WindowLog {from?: number; to?: number; data?: string; limited?: boolean}
-export interface TaskActions {
+export interface TaskStep {label: string; at?: number; transport?: string; endpoint?: string}
+export interface TaskReport {
   id: string;
   running: boolean;
   summary: string;
+  title: string;
+  state: string;
+  tone: 'active' | 'success' | 'warning' | 'error' | 'neutral';
+  facts: Field[];
+  phase?: string;
+  error?: string;
+  progress?: {done: number; total: number};
+  steps: TaskStep[];
   serialUrl?: string;
   recovery?: import('../tasks/recovery').Snapshot & {submitted?: boolean};
 }
 export interface Report {
   sections: Section[];
-  task?: TaskActions;
+  task?: TaskReport;
   readingWindow?: boolean;
   windowLog?: WindowLog;
 }

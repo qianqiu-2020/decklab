@@ -22,6 +22,15 @@ export function errorMessage(message?: string) {
   if (message === 'execution lease requires recovery') {
     return '板卡执行占用待恢复。请联系工位管理员，核实原操作已停止后，在串口页点击「恢复执行占用」。';
   }
+  if (message === 'board operation or recovery hold is active') {
+    return '板卡有操作正在执行或等待恢复。请先查看板卡的任务记录。';
+  }
+  if (message === 'board control preflight failed; no control request sent') {
+    return '发送前检查失败，未向控制器发出指令。请核对控制器连接和槽位配置。';
+  }
+  if (message === 'board control outcome unknown; inspect the original task and board before another action') {
+    return '控制结果未确认。请先检查板卡当前状态和原任务回执，再执行下一次操作。';
+  }
   if (message === 'artifact quota exceeded') {
     return '控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。';
   }

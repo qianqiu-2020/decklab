@@ -47,6 +47,16 @@ class PublishedEditionTests(unittest.TestCase):
         data['draft'] = True
         self.assertEqual(read_release('url', lambda _: self.response(data))['status'], 'not_formal')
 
+    def test_release_without_duplicate_installers_passes_candidate_comparison(self):
+        assets = self.metadata()['packages']
+        release = self.public_release_with_aliases(assets)
+        release['assets'] = [entry for entry in release['assets'] if entry['name'] in
+                             {asset['name'] for asset in assets.values()}]
+        result = audit_channel('latest', 'tag', lambda _: self.response(release), None, self.version, assets)
+        self.assertTrue(result['latest_matches_versioned_assets'])
+        self.assertEqual(result['candidate_asset_differences'], [])
+        self.assertNotIn('installer_alias_differences', result)
+
     def test_readback_uses_versioned_urls_and_rejects_different_binary_bytes(self):
         data = self.metadata()
         package_bytes = {'linux': b'apk fixture', 'windows': b'exe fixture', 'linux-station': b'station fixture'}

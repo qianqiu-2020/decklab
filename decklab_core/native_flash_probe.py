@@ -141,7 +141,7 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
     return discovery.public(resolved)
 
 
-def inspection_capabilities(discovery, target_id, generation, serial, actor='web'):
+def inspection_capabilities(discovery, target_id, generation, serial, actor='web', *, maintainer=False):
     """Read the persisted inspection and its lease without opening hardware."""
     row = discovery.get(target_id, generation)
     if serial is not None and (row['serial'] or '') != serial:
@@ -179,7 +179,7 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
         result['ram_boot_supported'] = reason == ''
         if reason:
             result['ram_boot_reason'] = reason
-    if (actor == 'web' and bool(row['serial']) and data.get('supported') is True and profile
+    if ((actor == 'web' or maintainer) and bool(row['serial']) and data.get('supported') is True and profile
             and not discovery.manager.board_registry.has_conflict(row['serial'])):
         from .image_workspaces import public_directory_info
         from .native_flash_preview import bootrom_preview_supported, ready_loader
@@ -190,25 +190,31 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
         ready = ready_loader(binding) and data.get('mode') == 'loader'
         stream_prepare = bootrom_stream_supported(binding, data, discovery.executor)
         from .native_flash_calibration import supported as calibration_supported
-        if calibration_supported(binding, data, discovery.executor):
+        if actor == 'web' and calibration_supported(binding, data, discovery.executor):
             result['calibrate_supported'] = True
             try:
                 result['flash_configuration'] = discovery.executor.tuning(binding)
             except (OSError, ValueError, KeyError):
                 result['flash_configuration'] = None
-        if (ready or bootrom) and artifacts is not None:
+        if actor == 'web' and (ready or bootrom) and artifacts is not None:
             from .native_flash_workspace import workspace_supported
             if workspace_supported(binding, discovery.executor):
                 result.update(nor_workspace_supported=True, storage_inventory_only=False,
                               storage_inventory_preferred=bool(inventory))
-        if ((ready or stream_prepare) and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') in ('k1', 'k3')
+        if (actor == 'web' and (ready or stream_prepare) and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') in ('k1', 'k3')
                 and getattr(discovery.executor, 'supports_stream_flash', False)):
             result.update(stream_flash_supported=True, stream_prepare_only=stream_prepare,
                           stream_flash_extended=features['stream_flash_extended'])
+            if ready and profile['chip_family'] == 'k3' and result['usb_link_speed'] == 3:
+                from .flash_loaders import installed_for, prefer_k3_usb3
+                result['stream_prefer_usb3'] = (installed_for('k3') and prefer_k3_usb3(binding)
+                    and binding.serial == (data.get('identity') or {}).get('eeprom-serial'))
         if artifacts is not None and (bootrom or ready_loader(binding) and data.get('mode') != 'bootrom'):
             rows = discovery.registry_owner.transfer_artifact('scan', scan='flash-ready', after='')['rows']
             for value in rows:
                 source = value['artifact']
+                if actor != 'web' and (source.get('actor') != actor or source.get('serial') != row['serial']):
+                    continue
                 item = {key: source[key] for key in ('id', 'name', 'size', 'sha256')}
                 item.update(public_directory_info(artifacts._path(source['id'], '.bin')))
                 result['artifacts'].append(item)
@@ -217,7 +223,8 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
             result.update(supported=True, reason='', modes=data.get('modes') or ['full'], can_upload=True,
                           readback_supported=readback, verification={'required': readback},
                           reset_after_supported=bool(getattr(discovery.executor, 'supports_reset_after', False)),
-                          skip_verification_supported=bool(getattr(discovery.executor, 'supports_skip_verification', False)),
+                          skip_verification_supported=actor == 'web' and bool(
+                              getattr(discovery.executor, 'supports_skip_verification', False)),
                           image_preparation_supported=bool(getattr(discovery.executor, 'supports_image_preparation', False)))
             if bootrom:
                 from .flash_loaders import installed_for

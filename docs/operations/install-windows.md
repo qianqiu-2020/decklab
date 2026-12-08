@@ -1,6 +1,6 @@
 # Windows 安装和升级
 
-下载并运行 [Windows x64 完整安装器](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)。网页、终端、MCP、ADB、Fastboot、刷机、远程桌面、设备助手与图形用例随包安装。
+从[最新版发布页](https://github.com/qianqiu-2020/decklab/releases/latest)顶部下载并运行 Windows x64 完整安装器。网页、终端、MCP、ADB、Fastboot、刷机、远程桌面、设备助手与图形用例随包安装。
 
 安装后从开始菜单打开 DeckLab，默认入口是 `http://127.0.0.1:8898/`。接入串口后按 COM 端口或板卡名称查找。外置板控驱动可在「系统配置 → 插件市场」安装。[设备身份](../modules/device-identity.md) · [硬件控制](../modules/hardware-control.md)
 

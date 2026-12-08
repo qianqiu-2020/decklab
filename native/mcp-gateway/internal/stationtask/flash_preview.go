@@ -25,6 +25,7 @@ type flashPreviewRequest struct {
 	Action           string              `json:"action"`
 	TaskID           string              `json:"task_id"`
 	Actor            string              `json:"actor"`
+	Maintainer       bool                `json:"maintainer"`
 	ClientID         string              `json:"client_id"`
 	RequestID        string              `json:"request_id"`
 	InputDigest      string              `json:"input_digest"`
@@ -255,12 +256,12 @@ func acceptFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 	return flashPreviewReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }
 
-func readFlashPreview(ctx context.Context, tx *sql.Tx, id string) (flashPreviewBinding, map[string]json.RawMessage, string, string, bool, error) {
+func readFlashPreview(ctx context.Context, tx *sql.Tx, id, actor string) (flashPreviewBinding, map[string]json.RawMessage, string, string, bool, error) {
 	var d flashPreviewBinding
 	var document, state, client string
 	var cancelled bool
 	err := tx.QueryRowContext(ctx, `SELECT d.document,t.state,t.client_id,t.cancel_requested FROM tasks t
-		JOIN flash_details d ON t.id=d.task_id WHERE t.id=? AND t.kind='flash-preview' AND t.actor='web'`, id).
+		JOIN flash_details d ON t.id=d.task_id WHERE t.id=? AND t.kind='flash-preview' AND (?='' OR t.actor=?)`, id, actor, actor).
 		Scan(&document, &state, &client, &cancelled)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = &QueueFailure{404, "task not found"}
@@ -483,7 +484,9 @@ func recoverFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewReques
 }
 
 func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequest) (flashPreviewReply, error) {
-	if req.Actor != "web" {
+	ownerOnly := req.StreamOptions != nil || req.Action == "claims" || req.Action == "recover"
+	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) || ownerOnly ||
+		req.Action == "accept" && !req.Maintainer) {
 		return flashPreviewReply{}, &QueueFailure{403, "ordinary flash preview requires the web owner"}
 	}
 	if req.Action != "match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 || len(req.Selector) > 2048 ||
@@ -500,7 +503,11 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 		case "accept":
 			return acceptFlashPreview(ctx, tx, req, now)
 		}
-		d, fields, state, client, cancelled, err := readFlashPreview(ctx, tx, req.TaskID)
+		actor := req.Actor
+		if req.Action == "claims" || req.Action == "recover" {
+			actor = "" // The station owner can reconcile a stopped delegated task.
+		}
+		d, fields, state, client, cancelled, err := readFlashPreview(ctx, tx, req.TaskID, actor)
 		if err != nil {
 			return flashPreviewReply{}, err
 		}
@@ -579,7 +586,7 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 }
 
 func restartFlashPreview(ctx context.Context, tx *sql.Tx, id string, now float64) error {
-	d, fields, state, _, _, err := readFlashPreview(ctx, tx, id)
+	d, fields, state, _, _, err := readFlashPreview(ctx, tx, id, "")
 	if err != nil {
 		return err
 	}

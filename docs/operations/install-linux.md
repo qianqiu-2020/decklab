@@ -4,10 +4,10 @@
 
 ## 安装并打开网页
 
-下载 [Ubuntu amd64 完整安装包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb)，在控制机运行以下命令。内部工位从组织渠道获取同平台完整包。远程桌面、设备助手和图形用例随包安装。外置板控驱动可在「系统配置 → 插件市场」安装。
+从[最新版发布页](https://github.com/qianqiu-2020/decklab/releases/latest)顶部下载 Ubuntu amd64 完整安装包，在控制机安装实际下载的文件。内部工位从组织渠道获取同平台完整包。远程桌面、设备助手和图形用例随包安装。外置板控驱动可在「系统配置 → 插件市场」安装。
 
 ```sh
-sudo apt install ./decklab_latest_amd64.deb
+sudo apt install ./decklab_<版本>_amd64.deb
 systemctl status decklab decklab-collector
 sudo decklab-access
 ```

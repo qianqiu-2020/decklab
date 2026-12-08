@@ -307,12 +307,13 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
       throw new Error(options.translate('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。'));
     }
 
-    async function prepare(operation: Flow, description: string, retry?: Retry): Promise<boolean> {
+    async function prepare(operation: Flow, description: string, retry?: Retry, reprepare?: DownloadTarget): Promise<boolean> {
       const {page, epoch, capabilities, preparing} = options.view();
-      if (!retry && options.hasTarget()) return true;
+      if (!retry && !reprepare && options.hasTarget()) return true;
       if (!page) return !!capabilities;
       if (preparing || control.recoverable) return false;
       const controlled = page.controlled_download_supported === true;
+      if (reprepare && (!controlled || options.view().board !== reprepare || reprepare.serial !== page.serial)) return false;
       const current = () => {
         const view = options.view();
         return view.open && view.page === page && view.flow === operation && view.epoch === epoch;
@@ -329,14 +330,16 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
             previous.add(generationOf(retry.selected));
           }
           if (!current() || !matchesRetry(retry, options.view())) return false;
-        } else {
+        } else if (!reprepare) {
           if (!await options.discover() || !current() || options.view().task || options.view().uncertain) return false;
           if (options.hasTarget()) { control.reset(); return true; }
         }
-        const wiring = retry?.wiring || options.view().wiring;
+        const wiring = retry?.wiring || (reprepare ? await control.readWiring(page) : options.view().wiring);
+        if (reprepare && (!current() || options.view().board !== reprepare || options.view().task || options.view().uncertain))
+          return false;
         if (!wiring) throw new Error(options.translate(targets.manualMessage()));
         if (control.unresolved) throw new Error(options.translate(unmatched));
-        if (!retry && (description || controlled)) {
+        if (!retry && !reprepare && (description || controlled)) {
           const confirmed = await options.confirm('进入下载模式？',
             description || '确认后将重启此板、核对 USB 连接。', '进入下载模式并继续');
           if (confirmed === null || !current() || options.view().task || options.view().uncertain) return false;

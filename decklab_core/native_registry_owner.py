@@ -95,7 +95,9 @@ _FLASH_PROBE_ERRORS = {
 }
 _FLASH_PREPARE_ERRORS = {
     400: ('invalid USB storage inventory request', 'invalid ordinary flash request', 'invalid URL flash request or receipt'),
-    403: ('USB storage inventory requires the web owner', 'ordinary flash requires the web owner', 'URL flash requires the web owner'),
+    403: ('USB storage inventory requires the web owner', 'ordinary flash requires the web owner',
+          'ordinary flash requires a maintainer grant', 'ordinary flash requires an authorized actor',
+          'URL flash requires the web owner'),
     409: ('USB storage inventory task or attachment changed',
           'USB storage inventory requires a verified K3 flashing profile',
           'flash USB target generation or identity changed',

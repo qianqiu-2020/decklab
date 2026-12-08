@@ -98,6 +98,47 @@
   #diagnostics-body dl>:nth-last-child(-n+2){border-bottom:0}
   .diagnostics-serial{max-height:20rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;
     padding:10px 12px;background:var(--surface-2);border:1px solid var(--line);border-radius:8px}
+  .task-report-overview{--task-tone:var(--ink-2);--task-tint:var(--surface-2);
+    margin-top:14px;padding:14px 16px;border:1px solid var(--line);border-inline-start:3px solid var(--task-tone);
+    border-radius:8px;overflow-wrap:anywhere}
+  .task-report-overview[data-tone="active"]{--task-tone:var(--accent);--task-tint:var(--accent-soft)}
+  .task-report-overview[data-tone="success"]{--task-tone:var(--live);--task-tint:var(--live-soft)}
+  .task-report-overview[data-tone="warning"]{--task-tone:var(--idle);--task-tint:var(--idle-soft)}
+  .task-report-overview[data-tone="error"]{--task-tone:var(--dead);--task-tint:var(--dead-soft)}
+  .task-report-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 12px}
+  .task-report-heading h2{margin:0;font-size:20px;line-height:1.3}
+  .task-report-state{padding:2px 8px;border-radius:5px;background:var(--task-tint);color:var(--task-tone);font-weight:600}
+  .task-report-message{margin:12px 0 0;color:var(--task-tone);font-weight:600;white-space:pre-wrap}
+  .task-report-phase{margin:10px 0 0;display:flex;flex-wrap:wrap;gap:4px 8px}
+  .task-report-phase strong{color:var(--ink-2);font-weight:500}
+  .task-report-progress{display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--ink-2);font-size:12px}
+  .task-report-progress progress{width:min(100%,240px);height:8px;accent-color:var(--accent)}
+  .task-report-facts{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:13px}
+  .task-report-facts:not(:empty){margin-top:12px}
+  .task-report-facts>div{display:flex;flex-wrap:wrap;gap:0 6px;min-width:0}
+  .task-report-facts span{color:var(--ink-2)}
+  .task-report-facts strong{font-weight:500}
+  #diagnostics-body .task-report-actions{justify-content:flex-start;flex-wrap:wrap;margin-top:10px}
+  .task-report-timeline ol{list-style:none;margin:0;padding:0 0 0 5px}
+  .task-report-timeline li{position:relative;margin:0;padding:0 0 12px 15px;overflow-wrap:anywhere}
+  .task-report-timeline li:not(:last-child){border-inline-start:1px solid var(--line-strong)}
+  .task-report-timeline li:last-child{border-inline-start:1px solid transparent;padding-bottom:0}
+  .task-report-timeline li::before{content:"";position:absolute;inset-block-start:.48em;inset-inline-start:-4px;
+    width:7px;height:7px;border-radius:50%;background:var(--line-strong)}
+  .task-report-timeline li:last-child::before{background:var(--accent)}
+  .task-report-step-summary{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px}
+  .task-report-step-summary strong{font-weight:500;min-width:0}
+  .task-report-step-summary time{color:var(--ink-2);flex-shrink:0;font-size:12px;font-variant-numeric:tabular-nums}
+  .task-report-step-route{font-size:12px;color:var(--ink-2)}
+  #diagnostics-task-technical{margin-top:16px;border-top:1px solid var(--line)}
+  #diagnostics-task-technical summary{padding:10px 0;cursor:pointer;color:var(--ink-2);font-weight:600}
+  #diagnostics-status{margin:12px 0 4px;color:var(--ink-2);font-size:12px}
+  #diagnostics-status:empty{display:none}
+  @media(max-width:480px){
+    #diagnostics-dialog{padding:14px}
+    .task-report-overview{padding:12px}
+    .task-report-step-summary{flex-wrap:wrap}
+  }
   .probe-settings-dialog{width:min(720px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:auto;
     padding:22px;border:1px solid var(--line-strong);border-radius:14px;background:var(--surface);color:var(--ink)}
   .probe-settings-dialog::backdrop{background:rgba(9,23,25,.6)}

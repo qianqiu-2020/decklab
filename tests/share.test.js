@@ -399,6 +399,19 @@ async function originAndAccess() {
       assert.equal(h.byId('agent-share-endpoint').value, local + '/mcp');
     }
   }
+
+  for (const [browser, expected] of [[local, 'https://192.0.2.10:8443'],
+    ['http://100.64.0.3:8898', 'https://100.64.0.3:8443'],
+    ['https://100.64.0.3:9443', 'https://100.64.0.3:9443']]) {
+    const h = await fixture({local_origin:local, share_host_allowed:true,
+      lan_hosts:['192.0.2.10'], share_https_port:8443, collaboration_enabled:true}, browser);
+    assert.equal(archiveOrigin(h), expected);
+    await h.click('b-agent-share');
+    await h.click('agent-share-create');
+    assert.equal(config(h).url, expected + '/mcp');
+    h.change('agent-share-address-mode', 'local');
+    assert.equal(h.byId('agent-share-endpoint').value, local + '/mcp');
+  }
 }
 
 async function namedCollaborator() {

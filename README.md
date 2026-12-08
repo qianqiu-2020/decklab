@@ -10,9 +10,9 @@ CI jobs and agents. Serial capture and background tasks continue when the browse
 ## Install and open a board
 
 Install one complete package on the computer physically connected to the boards.
-Choose the [Windows x64 installer](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)
-or the [Ubuntu amd64 package](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb).
-On Ubuntu, run `sudo apt install ./decklab_latest_amd64.deb`.
+Choose Windows x64 or Ubuntu amd64 at the top of the
+[latest release](https://github.com/qianqiu-2020/decklab/releases/latest).
+On Ubuntu, run `sudo apt install ./decklab_<version>_amd64.deb` with the downloaded filename.
 On Windows, run the installer and start DeckLab from the Start menu. Open
 `http://127.0.0.1:8898/`. From another computer, use the authenticated LAN address
 shown by DeckLab.

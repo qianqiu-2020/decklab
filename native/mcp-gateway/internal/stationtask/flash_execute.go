@@ -176,7 +176,7 @@ func checkFlashExecuteAttachment(ctx context.Context, tx *sql.Tx, req flashPrepa
 	return permitProbeBoard(ctx, tx, attachment, now)
 }
 
-func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding) (flashExecutePlan, []byte, error) {
+func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding, requester string) (flashExecutePlan, []byte, error) {
 	var plan flashExecutePlan
 	var actor, serial, target, digest, raw string
 	var created float64
@@ -189,7 +189,7 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding) (fl
 		return plan, nil, err
 	}
 	hash := sha256.Sum256([]byte(raw))
-	if actor != "web" || serial != d.Serial || target != d.TargetID || d.PlanDigest != "" && digest != d.PlanDigest ||
+	if actor != requester || serial != d.Serial || target != d.TargetID || d.PlanDigest != "" && digest != d.PlanDigest ||
 		hex.EncodeToString(hash[:]) != digest || created <= 0 || d.AdmittedAt-created > 3600 || len(raw) > 1024*1024 ||
 		json.Unmarshal([]byte(raw), &plan) != nil || plan.Operation != "" || plan.Actor != actor || plan.Serial != serial ||
 		plan.TargetID != target || plan.Generation != d.effectiveGeneration() || plan.Revision < 1 || d.Revision != 0 && plan.Revision != d.Revision ||
@@ -203,7 +203,7 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding) (fl
 	}
 	// A storage workspace seals its own plan through execute-selection-plan.
 	// Outside a workspace, a completed preview task must seal the plan.
-	if plan.ExecutorPlan.Review && !d.SelectionWorkspace {
+	if (plan.ExecutorPlan.Review || requester != "web") && !d.SelectionWorkspace {
 		var sealedByPreview bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_details f JOIN tasks t ON t.id=f.task_id
 			WHERE t.kind='flash-preview' AND t.state='completed' AND t.actor=?
@@ -255,7 +255,8 @@ func verifyFlashExecuteClaims(ctx context.Context, tx *sql.Tx, id string, plan f
 		if err != nil {
 			return err
 		}
-		if row.Direction != "upload" || row.State != "claimed" || row.TaskID == nil || *row.TaskID != id ||
+		if (plan.Actor != "web" && !ownsArtifact(row, plan.Actor, &plan.Serial)) || row.Direction != "upload" ||
+			row.State != "claimed" || row.TaskID == nil || *row.TaskID != id ||
 			row.Size <= 0 || row.Received != row.Size || !desktopDigest.MatchString(row.SHA256) {
 			return flashExecuteSourceChanged
 		}
@@ -314,7 +315,7 @@ func acceptFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 			return flashPrepareReply{}, flashExecuteStale
 		}
 	}
-	plan, _, err := readyFlashPlan(ctx, tx, &d)
+	plan, _, err := readyFlashPlan(ctx, tx, &d, req.Actor)
 	if err != nil {
 		return flashPrepareReply{}, err
 	}
@@ -376,7 +377,7 @@ func readReadyFlashPlan(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 		return flashPrepareReply{}, err
 	}
 	d.USBFingerprint = fingerprint
-	_, raw, err := readyFlashPlan(ctx, tx, &d)
+	_, raw, err := readyFlashPlan(ctx, tx, &d, req.Actor)
 	if err != nil {
 		return flashPrepareReply{}, err
 	}
@@ -390,7 +391,7 @@ func readReadyFlashPlan(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	return flashPrepareReply{Plan: result}, err
 }
 
-func readFlashExecute(ctx context.Context, tx *sql.Tx, id string) (flashExecuteBinding, map[string]json.RawMessage, string, string, bool, error) {
+func readFlashExecute(ctx context.Context, tx *sql.Tx, id, actor string) (flashExecuteBinding, map[string]json.RawMessage, string, string, bool, error) {
 	var d flashExecuteBinding
 	var state, client, encoded string
 	var cancelled, matches bool
@@ -400,7 +401,7 @@ func readFlashExecute(ctx context.Context, tx *sql.Tx, id string) (flashExecuteB
 			target_id=json_extract(d.document,'$.target_id') AND generation=json_extract(d.document,'$.target_generation')) AND
 		(SELECT count(*) FROM task_board_targets WHERE task_id=t.id)=1 AND
 		EXISTS(SELECT 1 FROM task_board_targets WHERE task_id=t.id AND serial=json_extract(d.document,'$.request_serial'))
-		FROM tasks t JOIN flash_details d ON t.id=d.task_id WHERE t.id=? AND t.kind='flash' AND t.actor='web'`, id).
+		FROM tasks t JOIN flash_details d ON t.id=d.task_id WHERE t.id=? AND t.kind='flash' AND (?='' OR t.actor=?)`, id, actor, actor).
 		Scan(&state, &client, &cancelled, &encoded, &matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = &QueueFailure{404, "task not found"}
@@ -554,7 +555,7 @@ func issueFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if err := checkFlashExecuteAttachment(ctx, tx, req, d, client, now); err != nil {
 		return err
 	}
-	plan, _, err := readyFlashPlan(ctx, tx, &d)
+	plan, _, err := readyFlashPlan(ctx, tx, &d, req.Actor)
 	if err != nil {
 		return err
 	}
@@ -667,8 +668,8 @@ func finishFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	if state == "completed" {
 		action = "flash-complete"
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)",
-		d.Serial, now, "web", action, d.Attempt); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+		SELECT ?,?,actor,?,id FROM tasks WHERE id=?`, d.Serial, now, action, d.Attempt); err != nil {
 		return err
 	}
 	return finishBoardHolds(ctx, tx, d.Attempt, now, req.Cleanup)
@@ -752,7 +753,20 @@ func skipFlashExecuteVerification(ctx context.Context, tx *sql.Tx, req flashPrep
 
 func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
 	if req.Actor != "web" {
-		return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires the web owner"}
+		if !boardGrantActor.MatchString(req.Actor) {
+			return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires an authorized actor"}
+		}
+		switch req.Action {
+		case "execute-accept":
+			if !req.Maintainer {
+				return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires a maintainer grant"}
+			}
+		case "execute-match", "execute-plan", "execute-check", "execute-issue",
+			"execute-event", "execute-progress", "execute-details", "execute-finish":
+			// Every worker update below is checked against the stored actor.
+		default:
+			return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires the web owner"}
+		}
 	}
 	if req.Action != "execute-match" && req.Action != "execute-plan" && !taskReceiptID.MatchString(req.TaskID) ||
 		len(req.Error) > 2048 || len(req.Selector) > 2048 || len(req.Event) > 8192 ||
@@ -774,7 +788,11 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 		case "execute-plan":
 			return readReadyFlashPlan(ctx, tx, req, now)
 		}
-		d, details, state, client, cancelled, err := readFlashExecute(ctx, tx, req.TaskID)
+		actor := req.Actor
+		if req.Action == "execute-claims" || req.Action == "execute-recover" {
+			actor = ""
+		}
+		d, details, state, client, cancelled, err := readFlashExecute(ctx, tx, req.TaskID, actor)
 		if err != nil {
 			return flashPrepareReply{}, err
 		}
@@ -857,7 +875,7 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 }
 
 func restartFlashExecute(ctx context.Context, tx *sql.Tx, id string, now float64) error {
-	d, details, state, _, _, err := readFlashExecute(ctx, tx, id)
+	d, details, state, _, _, err := readFlashExecute(ctx, tx, id, "")
 	if err != nil {
 		return err
 	}

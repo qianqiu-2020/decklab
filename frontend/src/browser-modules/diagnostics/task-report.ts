@@ -1,4 +1,6 @@
-import {desktopActionLabel, phaseLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
+import {flashPhaseLabels} from '../flashing/evidence/phase-labels';
+import {active, errorMessage, lookup, stateLabel} from '../tasks/client';
+import {taskName, phaseLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
 import type {TaskContext} from '../tasks/model';
 import {time, translate, known, addTo, type Field, type Report, type Section} from './report-model';
 
@@ -19,9 +21,13 @@ export interface Task {
     transfer?: {source?: {channel?: string; started_at?: number}; destination?: {channel?: string; started_at?: number}}};
   targets?: {resolved_serial?: string; serial?: string; connection_id?: string}[];
   flash_targets?: {target_id?: string; generation?: string}[];
-  flash?: {slot_control?: object; identify_attachment?: object};
+  flash?: {slot_control?: object; identify_attachment?: object;
+    write_result?: FlashOperationOutcome; verify_result?: FlashOperationOutcome};
   result?: {
     code?: string;
+    collaborator?: {name: string};
+    write_result?: FlashOperationOutcome;
+    verify_result?: FlashOperationOutcome;
     action?: string;
     sid?: string;
     channel?: string;
@@ -49,21 +55,52 @@ export interface Task {
   };
 }
 
-const taskStates = {queued:'等待执行', running:'执行中', completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断'};
-const outcomes = {'not-issued':'尚未发出', issued:'请求已发出', acknowledged:'执行方已确认', observed:'已观察到结果', verified:'已校验', unknown:'结果未知'};
+const outcomes = {'not-issued':'尚未发出', issued:'请求已发出', acknowledged:'执行方已确认', observed:'已观察到结果',
+  verified:'已校验', unknown:'结果未知'};
+const writes = {'not-started':'未写盘', completed:'写入完成', partial:'部分写入', failed:'写入失败',
+  unknown:'写入结果待核实', 'unknown-or-partial':'可能部分写入，结果待确认', 'partial-or-unknown':'可能部分写入，结果待确认'};
+const verification = {verified:'校验通过', 'not-requested':'未请求', 'not-started':'未开始',
+  'not-completed':'未完成', failed:'校验失败', unavailable:'无法校验', skipped:'用户跳过，校验未完成'};
+const stageLabel = (phase?: string) => phaseLabel(phase) || lookup(flashPhaseLabels, phase) || phase;
+const outcomeStatus = (value?: FlashOperationOutcome) => typeof value === 'string' ? value : value?.status;
 
 export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t: Task,
     size: (value?: number) => string, allowRecovery: () => boolean): Report {
   const {id} = t, p = t.progress || {};
-  const kindLabel = translate(desktopActionLabel(t) || (t.kind === 'serial-rescue' ? '重新连接串口' : t.kind));
+  const kindLabel = taskName(t);
   const sections: Section[] = [], section = addTo(sections);
+  const running = active(t);
   const route = taskTransportRoute(t);
-  section('任务详情', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
-    ['发起者', t.actor], ['任务通路', route],
-    ['状态', known(taskStates, t.state)], ['执行结果', known(outcomes, t.outcome)],
-    ['阶段', translate(phaseLabel(p.phase) || p.phase || '')], ['进度', p.total && p.total > 0 ? p.done + ' / ' + p.total : ''],
-    ['提交时间', time(t.created)], ['最后更新', time(t.updated)],
-    ['取消请求', t.cancel_requested ? translate('已请求取消') : ''],
+  const state = stateLabel(t.state) || t.state || '状态未知';
+  const outcome = known(outcomes, t.outcome);
+  const phase = stageLabel(p.phase);
+  const result = t.result || {}, dl = result.download || {}, artifact = result.artifact || {};
+  const tone = t.state === 'failed' ? 'error' : t.outcome === 'unknown' || t.state === 'interrupted' ? 'warning'
+    : running ? 'active' : t.state === 'completed' ? 'success' : 'neutral';
+  const progress = typeof p.done === 'number' && Number.isFinite(p.done) && p.done >= 0 &&
+      typeof p.total === 'number' && Number.isFinite(p.total) && p.total > 0 ? {done:p.done, total:p.total} : undefined;
+  const boards = [...new Set((t.targets || []).map(target => target.resolved_serial || target.serial).filter(Boolean))];
+  const writeResult = outcomeStatus(result.write_result) || outcomeStatus(t.flash?.write_result);
+  const verifyResult = outcomeStatus(result.verify_result) || outcomeStatus(t.flash?.verify_result);
+  const observation = known({'not-checked':'板卡响应未核对', waiting:'尚未核实刷机 USB 与串口的关联',
+    'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, result.control?.observation);
+  const facts: Field[] = [
+    ['执行结果', outcome], ['板卡序列号', boards.join(' → ')], ['任务通路', route],
+    ['发起者', result.collaborator?.name || (t.actor === 'web' ? '网页' : t.actor)],
+    ['提交时间', time(t.created)], ['板卡响应', observation],
+    ['取消请求', t.cancel_requested ? '已请求取消' : ''],
+    ['最近一次恢复', t.kind === 'serial-rescue' ? result.note : ''],
+    ['写入结果', running && writeResult === 'not-started' ? '' : known(writes, writeResult)],
+    ['校验结果', running && verifyResult === 'not-started' ? '' : known(verification, verifyResult)],
+    ['文件名', artifact.name || dl.name || result.image?.name],
+  ];
+  const uncertainGuidance = t.targets?.length || t.flash_targets?.length || t.kind.startsWith('hardware-')
+    ? '请先核对板卡当前状态和本次回执，再继续操作。' : '请先核对本次任务回执，再决定是否重试。';
+  const error = errorMessage(t.error) || (t.outcome === 'unknown' ? uncertainGuidance : '');
+  section('任务记录', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
+    ['状态', state], ...facts, ['发起来源', result.collaborator?.name ? t.actor : ''],
+    ['阶段', phase], ['进度', progress ? progress.done + ' / ' + progress.total : ''],
+    ['最后更新', time(t.updated)],
     ['错误代码', t.result?.code], ['错误详情', t.error]]);
   const targets: Field[] = (t.targets || []).map(function (target) {
     return ['目标连接', [target.resolved_serial || target.serial, target.connection_id].filter(Boolean).join(' · ')];
@@ -72,7 +109,6 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     targets.push(['刷机目标', [target.target_id, target.generation].filter(Boolean).join(' · ')]);
   });
   section('任务目标', targets);
-  const result = t.result || {}, dl = result.download || {}, artifact = result.artifact || {};
   const confirmation = result.recovery_confirmation;
   const updated = t.updated;
   const slotIdentification = t.kind === 'hardware-enter-download' && !!t.flash?.slot_control;
@@ -82,8 +118,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
     && updated != null && Number.isFinite(updated) && allowRecovery();
   if (t.kind === 'serial-rescue') {
-    section('重新连接串口', [['最近一次恢复', result.note],
-      ['恢复执行占用', confirmation?.confirmed_stopped === true
+    section('重新连接串口', [['恢复执行占用', confirmation?.confirmed_stopped === true
         ? [translate('已确认'), time(confirmation.confirmed_at), confirmation.actor].filter(Boolean).join(' · ') : ''],
       ['检查原因', confirmation?.reason]]);
   }
@@ -107,26 +142,27 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
       ['控制器槽位', controller && control.slot != null ? controller + ' / ' + control.slot : ''],
       ['控制器回执', acknowledged
         ? [translate('已确认'), control.driver_receipt_id || result.driver_receipt_id].filter(Boolean).join(' · ') : ''],
-      ['板卡响应', known({'not-checked':'板卡响应未核对', waiting:'尚未核实刷机 USB 与串口的关联',
-        'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, control.observation)],
       ['核对序列号的任务', result.identity_task_id],
       ['控制耗时', Number.isFinite(result.duration_ms) ? result.duration_ms + ' ms' : '']]);
   }
-  if (Array.isArray(p.stages)) section('执行经过', p.stages.map(function (stage) {
-    return [translate(phaseLabel(stage.phase) || stage.phase),
-      [time(stage.at_ms / 1000), translate(taskStageTransport(t, stage.phase)), stage.endpoint].filter(Boolean).join(' · ')];
+  const steps = (Array.isArray(p.stages) ? p.stages : []).map(stage => ({
+    label: stageLabel(stage.phase) || stage.phase,
+    at: stage.at_ms > 0 && Number.isFinite(stage.at_ms) ? stage.at_ms / 1000 : undefined,
+    transport: taskStageTransport(t, stage.phase),
+    endpoint: stage.endpoint,
   }));
+  section('执行经过', steps.map(step => [step.label, [time(step.at), translate(step.transport), step.endpoint]
+    .filter(Boolean).join(' · ')]));
   const summary = [
-    kindLabel + ' · ' + id,
-    [known(taskStates, t.state), known(outcomes, t.outcome)].filter(Boolean).join(' · '),
+    translate(kindLabel) + ' · ' + id,
+    [translate(state), outcome].filter(Boolean).join(' · '),
     route && translate('任务通路') + ' · ' + route,
     [time(t.created), time(t.updated)].filter(Boolean).join(' → '),
-    ...(p.stages || []).map(stage =>
-      [time(stage.at_ms / 1000), translate(phaseLabel(stage.phase) || ''),
-        translate(taskStageTransport(t, stage.phase))].filter(Boolean).join(' · ')),
+    ...steps.map(step => [time(step.at), translate(step.label), translate(step.transport)].filter(Boolean).join(' · ')),
   ].filter(Boolean).join('\n');
   const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
     + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
-  return {sections, task:{id, running:t.state === 'running' || t.state === 'queued', summary, serialUrl,
+  return {sections, task:{id, title:kindLabel, state, running, tone, facts, phase, error, steps, summary, serialUrl,
+    progress: running && progress && progress.total > 1 ? progress : undefined,
     recovery:canRecover ? {id, updated, kind:t.kind, state:t.state, outcome:t.outcome} : undefined}};
 }

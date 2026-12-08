@@ -138,9 +138,6 @@ jobs:
             cp "packages/$asset" publish/
           done
           cd publish
-          cp "$linux" decklab_latest_amd64.deb
-          cp "$windows" decklab-windows-x64-setup.exe
-          assets+=(decklab_latest_amd64.deb decklab-windows-x64-setup.exe)
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           python3 ../tools/verify_release.py . --version "$version" --require-center \
             --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner "${web_args[@]}"

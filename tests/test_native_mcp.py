@@ -4438,12 +4438,14 @@ class InstalledGatewayTests(unittest.TestCase):
 
     def test_ordinary_flash_previews_use_the_same_go_task_and_firmware_choices_as_web(self):
         from decklabctl import Client, ClientError
+        from decklab_core.agent_grants import attach_agent_grants
         from decklab_core.flash_runner import LocalFlashExecutor
         from test_flash_bundle import BundleHTTPTests
         from test_native_flash_calibration import NativeFlashCalibrationTests, SCOPE
 
         station = NativeFlashCalibrationTests().station()
         with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            attach_agent_grants(fixture.manager, fixture.grants)
             BundleHTTPTests().setup(fixture)
             workspace_root = fixture.manager.artifacts.root.parent / 'flashing'
             fixture.executor.image_workspace = LocalFlashExecutor(workspace_root).image_workspace
@@ -4463,11 +4465,11 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(status, 200, probed)
             target['target_generation'] = probed['target']['target_generation']
 
-            def artifact(name, data):
+            def artifact(name, data, actor='web', serial=''):
                 artifacts = fixture.manager.artifacts
-                row = artifacts.create('upload', name, len(data), 'web')
-                artifacts.append(row['id'], 0, data)
-                return artifacts.seal(row['id'])['id']
+                row = artifacts.create('upload', name, len(data), actor, serial)
+                artifacts.append(row['id'], 0, data, actor, serial or None)
+                return artifacts.seal(row['id'], actor, serial or None)['id']
 
             image = artifact('Debian-13-GNOME-K3.tar.gz', b'system')
             firmware = artifact('Debian-13-Firmware-K3.tar.gz', b'firmware')
@@ -4480,9 +4482,9 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('structuredContent', reply.get('result', {}), reply)
                 return reply['result']['structuredContent']
 
-            def terminal(request_id):
+            def terminal(request_id, token=fixture.token):
                 for _ in range(100):
-                    task = success('get_task', request_id=request_id)['task']
+                    task = success('get_task', token=token, request_id=request_id)['task']
                     if task['state'] not in ('queued', 'running'):
                         self.assertEqual(task['state'], 'completed', task)
                         return task
@@ -4541,6 +4543,45 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(completed['id'], write['task']['id'])
             self.assertEqual([item[0]['artifact']['id'] for item in fixture.executor.executions], [image, image])
             self.assertEqual(completed['result']['verify_result'], 'verified')
+
+            maintainer, grant_row = fixture.grants.issue('device', SCOPE['serial'], role='maintainer')
+            other, _ = fixture.grants.issue('device', SCOPE['serial'], role='maintainer')
+            operator, _ = fixture.grants.issue('device', SCOPE['serial'], role='operator')
+            wrong_board, _ = fixture.grants.issue('device', 'OTHER-FIXTURE', role='maintainer')
+            source = artifact('Debian-13-GNOME-K3.tar.gz', b'delegated-system', grant_row['actor'], SCOPE['serial'])
+            for token in (operator, wrong_board):
+                rejected = tool('preview_flash', token=token, target=target, **dict(fields, artifact_id=source,
+                    request_id='unauthorized-maintainer-preview'))
+                self.assertTrue(rejected.get('error') or rejected.get('result', {}).get('isError'), rejected)
+            capabilities = success('flash_capabilities', token=maintainer, target=target)
+            self.assertTrue(capabilities['supported'])
+            self.assertEqual({row['id'] for row in capabilities['artifacts']}, {source})
+            device = fixture.manager.resolve('calibration-fixture')
+            device.present = True
+            device.board.attach(device)
+            fixture.manager.board_registry.attach_connection(device.serial, device.connection_id)
+            code, claim = api_request(fixture.url, '/api/input-claim', maintainer,
+                payload={'key':device.key, 'scope':'board', 'ttl':300})
+            self.assertEqual(code, 200, claim)
+            proof = claim['execution_lease']
+            request_id = 'scoped-maintainer-preview'
+            preview = success('preview_flash', token=maintainer, target=target, execution_lease=proof,
+                              **dict(fields, artifact_id=source, request_id=request_id))['task']
+            prepared = terminal(request_id, maintainer)
+            self.assertEqual(preview['id'], prepared['id'])
+            self.assertEqual(prepared['actor'], grant_row['actor'])
+            plan = prepared['result']['plan']
+            start = {'target':target, 'plan_id':plan['id'], 'binding_revision':plan['binding_revision'],
+                     'request_id':'scoped-maintainer-write'}
+            denied = tool('start_flash', token=other, **start)
+            self.assertTrue(denied.get('error') or denied.get('result', {}).get('isError'), denied)
+            self.assertIn('ordinary flash task, plan or attachment changed', json.dumps(denied))
+            self.assertEqual(len(fixture.executor.executions), 2)
+            accepted = success('start_flash', token=maintainer, execution_lease=proof, **start)['task']
+            completed = terminal(start['request_id'], maintainer)
+            self.assertEqual(completed['id'], accepted['id'])
+            self.assertEqual(completed['actor'], grant_row['actor'])
+            self.assertEqual(completed['result']['write_result'], 'completed')
 
     def test_mcp_read_storage_can_use_the_web_temporary_nor_snapshot(self):
         from test_native_flash_calibration import NativeFlashCalibrationTests, SCOPE

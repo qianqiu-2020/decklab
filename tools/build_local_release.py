@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -49,6 +50,11 @@ def builder_options(parser, args, extra, windows):
 
 
 def build_linux(args, extra, version):
+    missing = [command for command in ('go', 'node', 'npm', 'dpkg', 'dpkg-deb') if not shutil.which(command)]
+    if missing:
+        raise ValueError('Install the required Linux build tools before packaging: ' + ', '.join(missing))
+    subprocess.run(['go', 'env', 'GOVERSION'], cwd=ROOT / 'native/mcp-gateway', check=True, stdout=sys.stderr,
+                   env={**os.environ, 'GOWORK': 'off'})
     recipe = [sys.executable, 'tools/build_deb.py', '--terminal-worker', str(args.terminal_worker), *extra]
     if not args.release_compression:
         recipe.append('--local-fast')

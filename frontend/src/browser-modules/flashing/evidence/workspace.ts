@@ -359,6 +359,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
   interface DownloadReview {
     title: string; description: string; label: string; board: string;
     choices?: {value: string; text: string}[];
+    fieldLabel?: string;
   }
 
   function mountDownloadReview(root: HTMLDialogElement) {
@@ -379,7 +380,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
         h('div', {class:'agent-share-head'}, h('strong', {id:'fl-reenter-title'}, tr(view.title))),
         h('p', {id:'fl-reenter-board', 'data-i18n-ignore':''}, view.board),
         h('p', {id:'fl-reenter-description'}, tr(view.description)),
-        h('label', {id:'fl-builtin-layout-field', class:'ft-field', hidden:!view.choices}, tr('内置分区表'),
+        h('label', {id:'fl-builtin-layout-field', class:'ft-field', hidden:!view.choices}, tr(view.fieldLabel || '内置分区表'),
           h('select', {id:'fl-builtin-layout-choice', value:choice, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
             choice = event.currentTarget.value;
             paint(view);

@@ -28,6 +28,7 @@ DEFAULTS = {
     'BACKEND_BIND': '127.0.0.1', 'BACKEND_PORT': '8899', 'BACKEND_CERT': '', 'BACKEND_KEY': '',
     'BASE': '', 'STATIC': '', 'SOCKET': '', 'HANDOFF': '', 'BY_PATH': '',
     'RESCUE_BIN': '/usr/local/sbin/decklab-rescue.sh', 'PORT': '8898', 'HTTPS_PORT': '8443',
+    'HTTPS_CERT_MODE': 'auto', 'HTTPS_CERT': '', 'HTTPS_KEY': '',
     'BIND': '127.0.0.1', 'PUBLIC_ORIGIN': '', 'AUTH_TOKEN': '', 'AGENT_TOKENS_FILE': '',
     'TRUST_LOOPBACK': '0', 'MCP_ENABLED': '1', 'MCP_PYTHON': '',
     'MCP_ALLOWED_HOSTS': '', 'BAUD': '115200', 'DATA_BITS': '8', 'PARITY': 'N',
@@ -57,13 +58,16 @@ CHOICES = {'PARITY': ['N', 'E', 'O'], 'DATA_BITS': ['5', '6', '7', '8'],
            'MCP_ENABLED': ['0', '1'], 'TRUST_LOOPBACK': ['0', '1'], 'LOG_RETENTION_KEEP_MARKED': ['0', '1'],
            'AUTO_CONFIGURE_SSH': ['0', '1', 'false', 'true'], 'FLASH_K3_USB_SPEED': ['auto', 'usb2']}
 CHOICES['UI_LANGUAGE'] = ['auto', 'en', 'zh-CN']
+CHOICES['HTTPS_CERT_MODE'] = ['auto', 'center-issued', 'provided', 'self-signed']
 LIVE_FIELDS = {'TEAM_CATALOGUE_URL', 'TEAM_CATALOGUE_TOKEN', 'FLASH_K3_USB_SPEED', 'FLASH_USB2_PORTS'}
 SENSITIVE = {'TEAM_CATALOGUE_TOKEN', 'BACKEND_TOKEN', 'AUTH_TOKEN', 'SSH_PASSWORD', 'CONSOLE_PASSWORD'}
 CONTROL = {'BACKEND_URL', 'BACKEND_TOKEN', 'BACKEND_CA', 'PORT', 'HTTPS_PORT', 'BIND', 'PUBLIC_ORIGIN', 'AUTH_TOKEN', 'AGENT_TOKENS_FILE', 'TRUST_LOOPBACK',
-           'MCP_ENABLED', 'MCP_PYTHON', 'MCP_ALLOWED_HOSTS', 'STATIC', 'UI_LANGUAGE', 'SHARE_SECONDS'}
+           'HTTPS_CERT_MODE', 'HTTPS_CERT', 'HTTPS_KEY', 'MCP_ENABLED', 'MCP_PYTHON', 'MCP_ALLOWED_HOSTS',
+           'STATIC', 'UI_LANGUAGE', 'SHARE_SECONDS'}
 SHARED = {'BASE', 'SOCKET'}
 PATHS = {'BACKEND_CA', 'BACKEND_CERT', 'BACKEND_KEY', 'BASE', 'STATIC', 'SOCKET', 'HANDOFF', 'BY_PATH', 'RESCUE_BIN',
-         'AGENT_TOKENS_FILE', 'MCP_PYTHON', 'PROFILES', 'HARDWARE', 'FLASH', 'DESKTOP', 'FLASH_EXECUTOR', 'FLASH_LOADERS'}
+         'AGENT_TOKENS_FILE', 'MCP_PYTHON', 'PROFILES', 'HARDWARE', 'FLASH', 'DESKTOP', 'FLASH_EXECUTOR',
+         'FLASH_LOADERS', 'HTTPS_CERT', 'HTTPS_KEY'}
 REDACTED = {'$redacted': True}
 _HA_SCOPE_REF = re.compile(r'decklab-local-ha-scope-v1-[0-9a-f]{32}')
 _HA_SCOPE_LIMIT = 2 * DOCUMENT_LIMITS['hardware'] + 128 * 1024
@@ -413,6 +417,10 @@ class WebSettings:
             station_https_origin(merged['PUBLIC_ORIGIN'])
         except ValueError as error:
             raise SettingsError(str(error)) from error
+        if merged['HTTPS_CERT_MODE'] in ('auto', 'provided') and (
+                bool(merged['HTTPS_CERT']) != bool(merged['HTTPS_KEY']) or
+                merged['HTTPS_CERT_MODE'] == 'provided' and not merged['HTTPS_CERT']):
+            raise SettingsError('请同时填写 HTTPS 证书和私钥文件路径')
         try:
             if merged['TEAM_CATALOGUE_URL'] or merged['TEAM_CATALOGUE_TOKEN']:
                 from .team_cases import TeamCases

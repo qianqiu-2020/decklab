@@ -63,7 +63,8 @@ def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_
     excluded = WEB_AGENT_MODULES | {
         'admin.py', 'control_server.py', 'static_assets.py', 'web_tls.py', 'desktop_proxy.py', 'mcp_host.py', 'version.py', 'updates.py',
         'web_assets.py', 'web_assets_update.py', 'web_runtime.py', 'hermes_component.py',
-        'fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py',
+        'fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'managed_web_certificate.py',
+        'native_mcp.py',
     }
     sources = [path for path in (root / 'decklab_core').glob('*.py')
                if path.name not in excluded]

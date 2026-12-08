@@ -239,6 +239,12 @@ def _public_https_authority(authority):
     return (host, port or 443) == (expected.hostname, expected.port or 443)
 
 
+def _managed_https_origins(server):
+    managed = getattr(server, 'managed_web_certificate', None)
+    active = managed.active if managed else None
+    return active['origins'] if active and active['expires'] > time.time() else ()
+
+
 def public_mcp_host_allowed(server, authority):
     """Keep SDK DNS-rebinding protection at the public reverse-proxy boundary."""
     if server is None:
@@ -247,6 +253,10 @@ def public_mcp_host_allowed(server, authority):
         requested = _mcp_authority(authority)
         if _public_https_authority(authority):
             return True
+        for origin in _managed_https_origins(server):
+            address = urlparse(origin)
+            if (address.hostname, address.port or 443) == (requested[0], requested[1] or 443):
+                return True
     except ValueError:
         return False
     bind, port = getattr(server, 'server_address', ('127.0.0.1', 8898))[:2]
@@ -2308,6 +2318,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 scheme = 'http'  # The management URL always uses the private HTTP listener.
             elif tls:
                 listener_port = getattr(self.server, 'https_port', listener_port)
+            https = getattr(self.server, 'https_status', None) or {}
+            native_bind = getattr(self.server, 'bind_host', getattr(self.server, 'server_address', ('',))[0])
+            share_https_port = (https.get('port') if https.get('state') == 'active'
+                                and native_bind not in ('127.0.0.1', '::1', 'localhost')
+                                and not getattr(self.server, 'organization_https_bind', None) else None)
             return self._json(200, {'version': __version__,
                                     'package_version': installation_version(self.static_root),
                                     'web_component_version': self.web_assets.version if self.web_assets else None,
@@ -2331,7 +2346,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'admin_browser_session': bool(self._cookie_value(self._admin_cookie_name())
                                                                  and self._owner_authorized()),
                                     'default_language': self.default_language,
-                                    'public_origin': PUBLIC_ORIGIN,
+                                    'public_origin': PUBLIC_ORIGIN or next(iter(_managed_https_origins(self.server)), ''),
+                                    'managed_https_origins': _managed_https_origins(self.server),
+                                    'share_https_port': share_https_port,
                                     'dedicated_https': bool(getattr(self.server, 'organization_https_bind', None)),
                                     'local_origin': f'{scheme}://{local_host}:{listener_port}',
                                     'share_host_allowed': public_mcp_host_allowed(self.server, self.headers.get('Host', '')),

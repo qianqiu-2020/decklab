@@ -8,7 +8,9 @@ HTTP 默认端口为 8898，HTTPS 默认端口为 8443。两者使用同一监�
 
 可通过「系统配置 → 访问与共享 → 高级访问设置」或环境变量 `DECKLAB_HTTPS_PORT` 指定内置 HTTPS 端口。使用外部代理时，将内置 HTTPS 端口设为 0，避免重启后两者争用端口。使用组织证书时，同时设置 `DECKLAB_HTTPS_CERT` 和 `DECKLAB_HTTPS_KEY` 为证书链和私钥的 PEM 文件路径，并允许 Web 服务账号读取。HTTPS 启动失败会在服务日志记录原因，HTTP 继续可用。
 
-在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」填写同事能访问的 HTTPS 地址，例如 `https://station.example.test`。保存并应用 Web 配置后，设备、日志行、MCP 和安装器的分享链接使用这个地址。留空时使用局域网地址。同机的 MCP 客户端仍可选择「本机」。地址需要解析到该工位或其 HTTPS 代理，客户端需信任站点证书。
+在「系统配置 → 访问与共享 → HTTPS 证书」选择证书来源，也可设置 `DECKLAB_HTTPS_CERT_MODE`。默认 `auto` 优先使用已有证书；内部安装包注册到随包配置的中心后，尝试由该中心签发。选择 `center-issued` 可向自行配置的中心申请，`provided` 使用已有证书，`self-signed` 由工位生成证书。中心签发成功后，工位在同一个端口更新证书。本机仍可用 HTTP 管理。
+
+在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」可指定设备、日志行、MCP 和安装器共用的 HTTPS 地址，例如 `https://station.example.test`。保存并应用 Web 配置后生效。留空时优先使用中心证书的第一个地址，其次使用工位的局域网地址。同机的 MCP 客户端仍可选择「本机」。客户端需要能够访问该工位，并信任签发证书的根 CA。
 
 ## Web settings, export and import
 

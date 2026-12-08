@@ -87,6 +87,7 @@ interface FlashCapabilities extends FlashTargetSnapshot {
   loader_sources?: string[];
   stream_flash_supported?: boolean;
   stream_prepare_only?: boolean;
+  stream_prefer_usb3?: boolean;
   nor_workspace_supported?: boolean;
   ram_boot_supported?: boolean;
   ram_boot_reason?: string;

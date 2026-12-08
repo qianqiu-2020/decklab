@@ -9,6 +9,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit
 
 from .httpd import WebTCPServer
@@ -88,6 +89,9 @@ def local_certificate(folder, hosts):
 
 class WebTLSListener(WebTCPServer):
     def tls_context(self, request):
+        managed = self.managed.active if self.managed else None
+        if managed and managed['expires'] > time.time():
+            return managed['context']
         if self.local_identity:
             destination = str(ip_address(request.getsockname()[0]))
             if destination not in self.certificate_hosts:
@@ -112,7 +116,7 @@ class WebTLSListener(WebTCPServer):
 @contextmanager
 def https_listener(control, base):
     bind = getattr(control, 'bind_host', control.server_address[0])
-    listener = None
+    listener = managed = None
     original_handler = control.RequestHandlerClass
     phase, port = 'configuration', None
     control.https_status = {'state': 'disabled', 'port': 0}
@@ -146,9 +150,17 @@ def https_listener(control, base):
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             cert = os.environ.get('DECKLAB_HTTPS_CERT')
             key = os.environ.get('DECKLAB_HTTPS_KEY')
+            mode = os.environ.get('DECKLAB_HTTPS_CERT_MODE', 'auto')
+            if mode not in ('auto', 'center-issued', 'provided', 'self-signed'):
+                raise ValueError('invalid HTTPS certificate mode')
+            if mode in ('center-issued', 'self-signed'):
+                cert = key = None
             ca = None
             if bool(cert) != bool(key):
                 raise ValueError('set both DECKLAB_HTTPS_CERT and DECKLAB_HTTPS_KEY')
+            if mode == 'provided' and not cert:
+                raise ValueError('provided HTTPS mode requires a certificate and a private key')
+            listener.managed = None
             listener.local_identity = None
             if not cert:
                 hosts = {'localhost', '127.0.0.1', '::1', socket.gethostname()}
@@ -171,6 +183,25 @@ def https_listener(control, base):
             worker.start()
             control.https_status = {'state': 'active', 'port': port,
                                     'certificate': 'decklab-local' if ca else 'provided'}
+            fleet = getattr(control, 'fleet_node', None)
+            if ca and fleet and (mode == 'center-issued' or mode == 'auto' and fleet.deployment_center_configured):
+                from .managed_web_certificate import ManagedWebCertificate
+
+                def update_certificate(active, status):
+                    result = {
+                        'state': 'active', 'port': port, 'certificate': 'center-issued' if active else 'decklab-local',
+                        'certificate_status': status,
+                    }
+                    if active:
+                        result['certificate_expires'] = active['expires']
+                    control.https_ca = active['root'] if active else ca
+                    control.https_status = result
+
+                managed = ManagedWebCertificate(base, fleet, port, deployment_only=mode == 'auto',
+                                                update=update_certificate)
+                listener.managed = managed
+                control.managed_web_certificate = managed
+                managed.start()
             print('decklab control on https://%s:%d/' % (url_host(bind), port), flush=True)
     except (OSError, ValueError, ImportError) as error:
         if listener:
@@ -186,3 +217,5 @@ def https_listener(control, base):
             listener.shutdown()
             worker.join()
             listener.server_close()
+        if managed:
+            managed.close()

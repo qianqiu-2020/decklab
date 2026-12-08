@@ -110,7 +110,8 @@ class Preview:
             check(force=True)
             artifacts = {}
             for artifact_id in sorted(_source_ids(self.intent)):
-                artifacts[artifact_id] = self.manager.artifacts.claim(artifact_id, self.task_id, self.actor)
+                serial = None if self.actor == 'web' else self.binding.serial
+                artifacts[artifact_id] = self.manager.artifacts.claim(artifact_id, self.task_id, self.actor, serial)
                 claimed.append(artifact_id)
             source = artifacts[self.intent['artifact_id']]
             workspace = str(self.executor.image_workspace(source))
@@ -178,8 +179,10 @@ class Preview:
 def start(actions, payload, actor):
     from .flash_tasks import _digest
 
-    if actor != 'web' or not payload.get('target_id'):
-        raise TaskError('a verified local USB board is required for this preview', 409)
+    if actor != 'web' and not actions.maintainer:
+        raise TaskError('预览普通刷机需要目标板卡的维护者授权或工位主访问身份。', 403)
+    if not payload.get('target_id'):
+        raise TaskError('普通刷机预览需要当前 USB 目标编号与连接代次。', 409)
     owner = actions.manager.tasks.registry_owner
     request_id = payload.get('request_id')
     requested = {key: value for key, value in payload.items() if key not in ('request_id', 'client_id', 'key', 'actor')}
@@ -200,7 +203,7 @@ def start(actions, payload, actor):
     if (not (bootrom or ready_loader(binding) and document.get('mode') != 'bootrom')
             or type(payload.get('binding_revision')) is not int or payload['binding_revision'] != binding.binding_revision):
         raise TaskError('the verified USB loader or binding changed; refresh capabilities', 409)
-    client = payload.get('client_id', '')
+    client = payload.get('client_id', '') if actor == 'web' else ''
     if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
         raise TaskError('invalid flash client')
     intent = actions._intent(payload)
@@ -211,6 +214,7 @@ def start(actions, payload, actor):
     def accept(capacity):
         check_local_attachment(actions.manager, binding.serial, actor, client)
         return preview.call('accept', worker_capacity=capacity, request_id=request_id, input_digest=digest, client_id=client,
+                            maintainer=actions.maintainer,
                             serial=binding.serial, target_id=binding.target_id, generation=binding.target_generation,
                             proof=preview.proof, selector=_encoded(binding.device), binding_revision=binding.binding_revision)
 

@@ -21,6 +21,7 @@ type flashPrepareRequest struct {
 	Action          string           `json:"action"`
 	TaskID          string           `json:"task_id"`
 	Actor           string           `json:"actor"`
+	Maintainer      bool             `json:"maintainer"`
 	ClientID        string           `json:"client_id"`
 	RequestID       string           `json:"request_id"`
 	InputDigest     string           `json:"input_digest"`

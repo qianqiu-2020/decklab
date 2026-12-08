@@ -3686,6 +3686,46 @@ test('native controlled URL flash starts only on the exact USB generation certif
   assert.equal(stream.payload.serial,controlledBoard.serial);
 });
 
+test('URL flash can keep USB 2.0 or prepare a new USB connection before writing', async () => {
+  for (const tryUSB3 of [false, true]) {
+    const h = harness(new Map());
+    const old = {...scopedUSB, chip:'k3', mode:'loader', usb_link_speed:3};
+    const fresh = {...scopedUSB, target_generation:'usb-generation-3', chip:'k3', mode:'bootrom'};
+    h.api.open({...controlledBoard}, null, false, 'fast');
+    h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-discover').resolve({targets:[old]}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-target').resolve({target:old, capabilities:{...usbCapabilities,
+      ...old, board_serial:old.serial, stream_prefer_usb3:true}}); await drain();
+    const url = h.get('fl-fast-url');
+    url.value = 'https://images.example/os.tar.gz'; url.emit('input');
+    h.get('fl-fast-start').click();
+    assert.equal(h.get('fl-reenter-dialog').open, true);
+    assert.match(h.get('fl-reenter-dialog').textContent, /USB 速率/);
+    if (!tryUSB3) {
+      const choice = h.get('fl-builtin-layout-choice');
+      choice.value = 'usb2'; choice.emit('change');
+    }
+    h.get('fl-reenter-submit').click(); await drain();
+    if (tryUSB3) {
+      h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'native-wiring'}}); await drain();
+      const control = h.take('/api/task-start');
+      assert.equal(control.payload.resolve_flash_target, true);
+      assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'), false);
+      control.resolve({task:controlledDownloadTask(control.payload.request_id,{result:{flash_target:fresh}})});
+      await drain();
+      h.take('/api/flash-capabilities?target_id=').resolve({...usbCapabilities,...fresh,board_serial:fresh.serial,
+        stream_prepare_only:true,binding_revision:1});
+      await drain();
+      h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    }
+    const stream = h.take('/api/flash-stream');
+    assert.equal(stream.payload.target_generation, tryUSB3 ? fresh.target_generation : old.target_generation);
+    assert.equal(stream.payload.prepare_only, tryUSB3 ? true : undefined);
+  }
+});
+
 test('refresh follows the original native download task across a lost admission response', async () => {
   const storage = new Map(), h = harness(storage);
   await openWithoutUSB(h,'normal',controlledDownloadCapabilities);

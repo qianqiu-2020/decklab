@@ -257,7 +257,7 @@ func applyFlashSelection(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 			return nil, err
 		}
 		d.PlanID, d.PlanDigest = req.PlanID, req.PlanDigest
-		plan, _, err := readyFlashPlan(ctx, tx, &d)
+		plan, _, err := readyFlashPlan(ctx, tx, &d, "web")
 		if err != nil {
 			return nil, err
 		}

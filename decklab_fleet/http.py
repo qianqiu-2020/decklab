@@ -2,6 +2,7 @@
 import json
 import re
 import socket
+import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -12,9 +13,10 @@ from .store import FleetError
 class FleetHTTP(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, store, public_origin=None, secure=False):
+    def __init__(self, address, store, public_origin=None, secure=False, station_issuer=None):
         self.store = store
         self.secure = secure
+        self.station_issuer = station_issuer
         if ':' in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, FleetHandler)
@@ -117,6 +119,13 @@ class FleetHandler(BaseHTTPRequestHandler):
                 response = store.enroll(token, self.body())
             elif path == '/api/fleet/unenroll' and method == 'POST':
                 response = store.unenroll(token, self.body())
+            elif path == '/api/fleet/station-certificate' and method == 'POST':
+                issuer = self.server.station_issuer
+                if issuer is None:
+                    raise FleetError(404, 'station-certificate-service-disabled')
+                if not isinstance(self.connection, ssl.SSLSocket):
+                    raise FleetError(403, 'station-certificate-requires-tls')
+                response = store.station_certificate(token, self.body(limit=10000), issuer)
             elif path == '/api/fleet/sync' and method == 'POST':
                 versions = self.headers.get_all('X-DeckLab-Station-Version') or []
                 response = store.sync(token, self.body(limit=8 * 1024 * 1024),

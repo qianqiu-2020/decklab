@@ -80,7 +80,7 @@ def match(owner, actor, request_id, input_digest):
 
 def start(actions, payload, operation, details, client, input_digest):
     binding, actor = operation.initial_binding, operation.actor
-    if (actor != 'web' or not binding.target_id or not binding.serial or not binding.argv
+    if (not binding.target_id or not binding.serial or not binding.argv
             or not binding.device or 'usb_address' not in binding.device):
         raise TaskError('ordinary flashing requires an already verified local USB board', 409)
     record = operation.record
@@ -100,6 +100,7 @@ def start(actions, payload, operation, details, client, input_digest):
     def accept(capacity):
         check_local_attachment(manager, binding.serial, actor, client)
         return native._call('accept', task_id, worker_capacity=capacity, client_id=client, serial=binding.serial,
+                            maintainer=actions.maintainer,
                             target_id=binding.target_id, generation=binding.target_generation, proof=native.proof,
                             request_id=request_id, input_digest=input_digest, plan_id=record['plan_id'],
                             plan_digest=record['digest'], binding_revision=record['binding_revision'],

@@ -5343,7 +5343,12 @@ test('task diagnostics show original scope, uncertain outcome and recorded execu
   assert.equal(params.has('serial') || params.has('connection_id'), false);
   request.resolve({task});
   await drain();
-  assert.match(h.get('diagnostics-body').textContent, /original-request.*结果未知.*previous.*执行经过.*发送探测命令/);
+  const body = h.get('diagnostics-body');
+  assert.match(body.children[0].textContent, /识别设备.*已中断.*最后阶段.*等待探测命令完整响应.*结果未知/);
+  assert.doesNotMatch(body.children[0].textContent, /original-request|previous/);
+  assert.equal(h.get('diagnostics-task-technical').open, false);
+  assert.match(h.get('diagnostics-task-technical').textContent, /original-request.*previous/);
+  assert.match(body.children.find(child => child.className === 'task-report-timeline').textContent, /执行经过.*发送探测命令/);
 });
 
 test('task diagnostic serial readbacks stay with their report after refreshing', async () => {
@@ -5359,10 +5364,10 @@ test('task diagnostic serial readbacks stay with their report after refreshing',
   h.take('/api/task').resolve({task});
   await drain();
   const body = h.get('diagnostics-body');
-  const action = label => body.children.find(child => child.className === 'ft-actions')
+  const action = label => body.children.find(child => child.className === 'ft-actions task-report-actions')
     .children.find(child => child.textContent === label);
   action('复制脱敏摘要').click();
-  assert.match(copied, /identify · inspect[\s\S]*发送探测命令/);
+  assert.match(copied, /识别设备 · inspect[\s\S]*发送探测命令/);
   assert.doesNotMatch(copied, /fixture endpoint/);
   action('查看任务时段串口').click();
   assert.equal(action('查看任务时段串口').disabled, true);
@@ -5390,10 +5395,18 @@ test('board control task history explains how to recover a held execution reserv
   h.take('/api/devices').resolve({devices: [{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
   await drain();
   h.select('A');
-  h.take('/api/tasks').resolve({tasks: [{id:'held-board', kind:'hardware-enter-download', actor:'web',
-    state:'failed', outcome:'not-issued', error:'execution lease requires recovery'}]});
+  const task = {id:'held-board', kind:'hardware-enter-download', actor:'web',
+    state:'failed', outcome:'not-issued', error:'execution lease requires recovery',
+    result:{collaborator:{name:'协作同事'}}};
+  h.take('/api/tasks').resolve({tasks: [task]});
   await drain();
   assert.match(h.get('d-tasks').textContent, /工位管理员.*核实原操作已停止.*恢复执行占用/);
+  h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+  h.take('/api/task').resolve({task}); await drain();
+  const overview = h.get('diagnostics-body').children[0];
+  assert.match(overview.textContent, /进入下载模式失败.*请联系工位管理员.*尚未发出.*协作同事/);
+  assert.doesNotMatch(overview.textContent, /execution lease requires recovery/);
+  assert.match(h.get('diagnostics-task-technical').textContent, /execution lease requires recovery/);
 });
 
 test('board control task details show controller confirmation independently from board evidence', async () => {
@@ -5406,7 +5419,8 @@ test('board control task details show controller confirmation independently from
   h.take('/api/tasks').resolve({tasks: [task]}); await drain();
   h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
   h.take('/api/task').resolve({task}); await drain();
-  assert.match(h.get('diagnostics-body').textContent, /任务通路Home Assistant（网络）.*Fixture controller \/ 0.*控制器回执已确认.*板卡响应未核对/);
+  assert.match(h.get('diagnostics-body').children[0].textContent, /执行方已确认.*Home Assistant（网络）.*板卡响应未核对/);
+  assert.match(h.get('diagnostics-task-technical').textContent, /Fixture controller \/ 0.*控制器回执已确认/);
 });
 
 test('task transport uses both board transfer legs and the recorded desktop or terminal route', () => {
@@ -5455,13 +5469,18 @@ test('task details follow the actual serial and SSH stages live and stop on the 
   h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
   h.take('/api/task').resolve({task}); await drain();
   const body = h.get('diagnostics-body');
-  assert.match(body.textContent, /任务通路串口状态执行中/);
+  assert.match(body.children[0].textContent, /执行中.*任务通路串口/);
+  const technical = h.get('diagnostics-task-technical');
+  technical.open = true;
   h.fire(h.timer(1500)[0]); await drain();
   h.take('/api/task').resolve({task:{...task,state:'completed',result:{sid:'ssh-test'},progress:{stages:[
     ...task.progress.stages,{phase:'opening-ssh-terminal',at_ms:1700000001000,endpoint:'192.0.2.4'}]}}}); await drain();
-  assert.match(body.textContent, /任务通路串口 → SSH状态已完成/);
-  assert.match(body.textContent, /打开 SSH 终端.* · SSH · 192\.0\.2\.4/);
-  body.children.find(child => child.className === 'ft-actions').children
+  assert.match(body.children[0].textContent, /已完成.*任务通路串口 → SSH/);
+  assert.equal(h.get('diagnostics-task-technical'), technical);
+  assert.equal(technical.open, true);
+  assert.match(body.children.find(child => child.className === 'task-report-timeline').textContent,
+    /打开 SSH 终端.*SSH · 192\.0\.2\.4/);
+  body.children.find(child => child.className === 'ft-actions task-report-actions').children
     .find(child => child.textContent === '复制脱敏摘要').click();
   assert.match(copied, /任务通路 · 串口 → SSH/);
   assert.doesNotMatch(copied, /192\.0\.2\.4/);
@@ -5478,7 +5497,9 @@ test('external board control details show slot zero and its driver receipt', asy
   h.take('/api/tasks').resolve({tasks: [task]}); await drain();
   h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
   h.take('/api/task').resolve({task}); await drain();
-  assert.match(h.get('diagnostics-body').textContent, /外部程序.*esphome-board \/ 0.*控制器回执已确认 · fixture-receipt.*板卡响应未核对/);
+  assert.match(h.get('diagnostics-body').children[0].textContent, /板卡响应未核对/);
+  assert.match(h.get('diagnostics-task-technical').textContent,
+    /外部程序.*esphome-board \/ 0.*控制器回执已确认 · fixture-receipt/);
 });
 
 async function rescueDetails(task, options = {}) {
@@ -5491,7 +5512,7 @@ async function rescueDetails(task, options = {}) {
   row.children[1].children.find(child => child.textContent === '任务详情').click();
   h.take('/api/task').resolve({task}); await drain();
   const body = h.get('diagnostics-body');
-  const recovery = () => body.children.find(child => child.className === 'ft-actions').children
+  const recovery = () => body.children.find(child => child.className === 'ft-actions task-report-actions').children
     .find(child => child.textContent === '确认停止并释放板卡');
   return {h, row, body, recovery};
 }
@@ -5501,7 +5522,7 @@ test('slot identification recovery releases only the exact reviewed hardware tas
     updated:1700000000, flash:{slot_control:{slot_number:0}}, result:{cleanup_confirmed:false}};
   const reason = '原识别任务和读端均已停止';
   const {h, body} = await rescueDetails(task, {confirm:true, prompt:() => reason});
-  const recovery = () => body.children.find(child => child.className === 'ft-actions').children
+  const recovery = () => body.children.find(child => child.className === 'ft-actions task-report-actions').children
     .find(child => child.textContent === '确认停止并释放控制槽位');
   recovery().click();
   const post = h.take('/api/task-recovery');
@@ -5515,6 +5536,20 @@ test('slot identification recovery releases only the exact reviewed hardware tas
   assert.match(h.get('diagnostics-status').textContent, /原任务结果保持不变/);
   const {body:notOnboarding} = await rescueDetails({...task, flash:undefined}, {confirm:true});
   assert.doesNotMatch(notOnboarding.textContent, /确认停止并释放控制槽位/);
+});
+
+test('flash details distinguish pending cancellation from a confirmed or partial write', async () => {
+  const task = {id:'writing', kind:'flash', state:'running', outcome:'issued', cancel_requested:true,
+    flash:{write_result:{status:'not-started'}}, progress:{phase:'writing-nor', done:25, total:100}};
+  const {h, body} = await rescueDetails(task);
+  assert.match(body.children[0].textContent, /刷机执行中.*当前阶段写入 NOR25%.*已请求取消/);
+  assert.doesNotMatch(body.children[0].textContent, /未写盘/);
+  h.get('diagnostics-refresh').click();
+  h.take('/api/task').resolve({task:{...task,state:'interrupted',outcome:'unknown',
+    result:{write_result:{status:'unknown-or-partial'},verify_result:'not-completed'}}});
+  await drain();
+  assert.match(body.children[0].textContent, /已中断.*结果未知.*可能部分写入，结果待确认.*校验结果未完成/);
+  assert.doesNotMatch(body.children[0].textContent, /25%|未写盘/);
 });
 
 test('the workbench opens the wiring editor for the selected board', async () => {
@@ -5680,7 +5715,8 @@ test('authorized serial rescue diagnostics release only the reviewed task and di
     actor:'web', confirmed_at:1700000001, confirmed_stopped:true, previous_updated:task.updated, reason:reason.trim(),
   }}}});
   await drain();
-  assert.match(body.textContent, /结果未知.*helper response lost.*恢复执行占用已确认.*核对辅助程序已退出/);
+  assert.match(body.children[0].textContent, /结果未知.*helper response lost/);
+  assert.match(h.get('diagnostics-task-technical').textContent, /恢复执行占用已确认.*核对辅助程序已退出/);
   assert.match(h.get('diagnostics-status').textContent, /原任务结果保持不变/);
   assert.equal(recovery(), undefined);
   assert.equal(h.get('diagnostics-refresh').disabled, false);

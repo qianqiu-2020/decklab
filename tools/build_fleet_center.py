@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.frontend_assets import prepare_frontend
 
-ASSETS = ('__init__.py', '__main__.py', 'frontend.py', 'http.py', 'mcp.py', 'store.py',
+ASSETS = ('__init__.py', '__main__.py', 'certificates.py', 'frontend.py', 'http.py', 'mcp.py', 'store.py',
           'ui/index.html', 'ui/app.js', 'ui/style.css')
 
 
