@@ -27,6 +27,23 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_platform_tools_preflight_verifies_cached_input_before_staging(self):
+        from tools import stage_platform_tools
+
+        cache = self.root / 'build/platform-tools'
+        cache.mkdir(parents=True)
+        archive = cache / f'platform-tools_r{stage_platform_tools.VERSION}-win.zip'
+        archive.write_bytes(b'fixture archive')
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        with patch.object(stage_platform_tools, '__file__', str(self.root / 'tools/stage_platform_tools.py')), \
+                patch.dict(stage_platform_tools.INPUTS, {'win': (digest, ('adb.exe',))}), \
+                patch.object(stage_platform_tools, 'urlopen') as download:
+            self.assertEqual(stage_platform_tools.checked_archive('win'), archive)
+            archive.write_bytes(b'corrupt fixture archive')
+            with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
+                stage_platform_tools.checked_archive('win')
+            download.assert_not_called()
+
     def test_pinned_release_center_is_go_and_serves_its_bundled_web(self):
         from decklab_core.version import __version__
         from tools.build_go_fleet_center import archive_name, build

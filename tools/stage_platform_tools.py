@@ -16,8 +16,8 @@ INPUTS = {
 }
 
 
-def stage(platform, destination):
-    digest, binaries = INPUTS[platform]
+def checked_archive(platform):
+    digest, _ = INPUTS[platform]
     filename = f'platform-tools_r{VERSION}-{platform}.zip'
     cache = Path(__file__).resolve().parents[1] / 'build' / 'platform-tools'
     cache.mkdir(parents=True, exist_ok=True)
@@ -33,6 +33,12 @@ def stage(platform, destination):
         Path(temporary.name).replace(archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
         raise ValueError('Platform Tools archive digest mismatch: ' + filename)
+    return archive
+
+
+def stage(platform, destination):
+    archive = checked_archive(platform)
+    _, binaries = INPUTS[platform]
     destination.mkdir(parents=True, exist_ok=True)
     with ZipFile(archive) as package:
         for name in (*binaries, 'NOTICE.txt', 'source.properties'):

@@ -124,6 +124,10 @@ try {
     Write-Phase 'Packaging environment ready'
     $python = Join-Path $root 'build\windows-venv\Scripts\python.exe'
     $pyinstaller = Join-Path $root 'build\windows-venv\Scripts\pyinstaller.exe'
+    if (-not $CoreOnly) {
+        & $python -c 'import sys; from tools.stage_platform_tools import checked_archive; checked_archive(sys.argv[1])' win
+        if ($LASTEXITCODE -ne 0) { throw 'The pinned ADB and Fastboot archive is unavailable or invalid.' }
+    }
     $desktopArguments = @()
     if ($DesktopRuntime) {
         $desktopSnapshot = Join-Path $root ('build\desktop-runtime-freeze-' + [Guid]::NewGuid().ToString('N'))
