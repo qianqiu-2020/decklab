@@ -4052,7 +4052,7 @@ class InstalledGatewayTests(unittest.TestCase):
 
         @contextmanager
         def station():
-            with automatic_flashing([('GRAPHICS-SN', 'graphics')]) as fixture:
+            with automatic_flashing([('GRAPHICS-SN', 'graphics'), ('OTHER-GRAPHICS-SN', 'graphics-other')]) as fixture:
                 fixture.screen, _, _ = setup(fixture)
                 fixture.device = fixture.manager.resolve('graphics')
                 fixture.device.present = True
@@ -4077,15 +4077,24 @@ class InstalledGatewayTests(unittest.TestCase):
                 preview = web('preview', query=target)
                 self.assertEqual(preview.pop('png_base64', None), pixels)
                 self.assertEqual(preview['state'], expected)
-                content = watch()['result']['content']
-                self.assertEqual(json.loads(content[0]['text']), preview)
-                self.assertEqual(content[1:], [{'type': 'image', 'data': pixels, 'mimeType': 'image/png'}] if pixels else [])
+                for token in (fixture.token, maintainer):
+                    result = watch(token)['result']
+                    self.assertFalse(result.get('isError'), result)
+                    content = result['content']
+                    self.assertEqual(json.loads(content[0]['text']), preview)
+                    self.assertEqual(content[1:], [{'type': 'image', 'data': pixels, 'mimeType': 'image/png'}] if pixels else [])
 
             grant, _ = fixture.grants.issue('device', serial=device.serial)
             scoped = rpc(grant, 'tools/list', {})['result']['tools']
             self.assertNotIn('watch_desktop', {tool['name'] for tool in scoped})
             self.assertIn('error', watch(grant))
+            maintainer, _ = fixture.grants.issue('device', serial=device.serial, role='maintainer')
+            allowed = rpc(maintainer, 'tools/list', {})['result']['tools']
+            self.assertIn('watch_desktop', {tool['name'] for tool in allowed})
             self.assertTrue(watch(connection_id='replaced')['result']['isError'])
+            self.assertTrue(watch(maintainer, connection_id='replaced')['result']['isError'])
+            other = fixture.manager.resolve('graphics-other')
+            self.assertTrue(watch(maintainer, device=other.key, connection_id=other.connection_id)['result']['isError'])
             check('waiting')
             self.assertFalse(fixture.manager.desktop.sessions)
 

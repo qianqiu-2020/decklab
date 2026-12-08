@@ -5,7 +5,7 @@ from decklab_core.desktop_actions import PUBLIC_INPUT_FIELDS
 
 
 OWNER_TOOLS = frozenset({
-    'discover_desktop_endpoint', 'configure_desktop', 'watch_desktop', 'quick_open_desktop',
+    'discover_desktop_endpoint', 'configure_desktop', 'quick_open_desktop',
     'get_desktop_login_stage', 'read_desktop_clipboard', 'write_desktop_clipboard',
     'disconnect_previous_desktop',
 })
@@ -71,8 +71,8 @@ def register_desktop_tools(server, adapter, Context, read_only, write, staging, 
 
     @server.tool(annotations=read_only, structured_output=False)
     def watch_desktop(device: str, connection_id: str, ctx: Context) -> list:
-        """Observe an existing desktop like the Web spectator. Supply the current connection_id from list_devices. Returns waiting, busy, or watching with a PNG and the transport. Does not open a session or take input control. Available to the station owner."""
-        return image_result(owner_call(ctx, adapter.watch_desktop, device=device, connection_id=connection_id))
+        """Observe an existing desktop like the Web spectator. Supply the current connection_id from list_devices. Returns waiting, busy, or watching with a PNG and the transport. Does not open a session or take input control. Available to the station owner or the designated board's maintainer."""
+        return image_result(call(ctx, adapter.watch_desktop, device=device, connection_id=connection_id))
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str, control_id: str,

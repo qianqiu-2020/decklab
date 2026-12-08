@@ -1922,8 +1922,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '图形操作需要已登记板卡范围的授权'})
             if grant and grant['scope'] == 'connection' and route in ('/api/image-download', '/api/image-catalog', '/api/image-library'):
                 return self._json(403, {'error': '镜像操作需要设备或全部设备范围的授权'})
-            scoped_flash_list = (grant and grant['scope'] == 'device' and grant.get('role') == 'maintainer'
-                                 and route == '/api/flash-discover')
+            scoped_maintainer = grant and grant['scope'] == 'device' and grant.get('role') == 'maintainer'
+            scoped_flash_list = scoped_maintainer and route == '/api/flash-discover'
             if grant and grant['scope'] != 'all' and route == '/api/flash-discover' and not scoped_flash_list:
                 return self._json(403, {'code': 'usb-discovery-scope-required',
                     'error': '当前 MCP 授权无法列出未核实的 USB 设备。请让同事在网页打开目标板的「刷机工作区」，'
@@ -1936,8 +1936,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     and not (member and collaboration_allows(member, 'POST', route)
                              or fleet_browser and collaboration_allows(dict(grant, delegate=False), 'POST', route))):
                 return self._json(403, {'error': '自动连接仅限网页主操作者'})
-            if route == '/api/desktop/preview' and not (self._private_web_authorized() or member or fleet_browser):
-                return self._json(403, {'error': '旁观桌面仅限网页主操作者'})
+            if route == '/api/desktop/preview' and not (self._private_web_authorized() or member or scoped_maintainer):
+                return self._json(403, {'error': '旁观桌面需要网页协作权限或单板维护授权'})
             if route == '/api/desktop/clipboard':
                 if agent_actor or not (self._private_web_authorized() or member) or self.headers.get('Sec-Fetch-Site') == 'cross-site':
                     return self._json(403, {'error': '剪贴板仅限桌面主操作者'})
@@ -2145,7 +2145,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     terminal_read = route in ('/api/session', '/api/session-events', '/api/sessions') or (
                         route == '/api/input-owner' and ('scope', 'serial') in query)
                     verify_attachment = binding or route == '/api/team-test-cases' or (
-                        (capture or terminal_read) and grant['scope'] == 'device')
+                        (capture or terminal_read or route == '/api/desktop/preview') and grant['scope'] == 'device')
                     strip = ('serial',) if verify_attachment else ('serial', 'connection_id')
                     query = [(name, value) for name, value in query if name not in strip]
                     if grant['scope'] == 'device':
@@ -2172,6 +2172,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['X-DeckLab-Flash-Maintainer'] = '1'
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
                 headers['Range'] = self.headers['Range']
+            if route == '/api/desktop/preview' and scoped_maintainer:
+                headers['X-DeckLab-Desktop-Maintainer'] = '1'
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
                                        '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library'):
                 headers['X-DeckLab-Actor'] = agent_actor or 'web'

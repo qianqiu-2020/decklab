@@ -685,7 +685,7 @@ class DesktopSessions:
             self.close_session(session)
         return len(rows)
 
-    def execute(self, route, device, actor, payload, *, collaborator=None):
+    def execute(self, route, device, actor, payload, *, collaborator=None, allow_preview=False):
         try:
             client_id = request_client_id(payload) if actor == 'web' else ''
             if not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client_id):
@@ -693,8 +693,8 @@ class DesktopSessions:
             if route == 'sessions':
                 result = self.list(device, actor)
             elif route == 'preview':
-                if actor != 'web':
-                    raise TaskError('旁观桌面仅限网页主操作者', 403)
+                if actor != 'web' and not allow_preview:
+                    raise TaskError('旁观桌面需要网页协作权限或单板维护授权', 403)
                 if not payload.get('serial') or not payload.get('connection_id'):
                     raise TaskError('旁观桌面需要确认板号和当前连接')
                 result = self.preview(device, payload.get('connection_id'))

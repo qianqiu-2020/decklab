@@ -537,8 +537,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             device = self._dev(q)
             if not device:
                 return self._json(404, {'error': 'no such device'})
+            # The authenticated Web proxy sets this only for a single-board maintainer.
+            maintainer = self.headers.get_all('X-DeckLab-Desktop-Maintainer') == ['1']
             result = self.manager.desktop.execute(route.rsplit('/', 1)[1], device,
-                self.headers.get('X-DeckLab-Actor') or 'web', {k: v[0] for k, v in q.items()})
+                self.headers.get('X-DeckLab-Actor') or 'web', {k: v[0] for k, v in q.items()},
+                allow_preview=maintainer)
             return self._json(result.status, result.payload)
         if route == '/api/hardware':
             device = self._dev(q)
