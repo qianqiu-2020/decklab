@@ -98,6 +98,40 @@ class ReleaseVerificationTests(unittest.TestCase):
             self.assertEqual(receipt.read_bytes(), original)
             self.assertEqual(list(receipt.parent.iterdir()), [receipt])
 
+    def test_local_windows_complete_acceptance_requires_the_two_https_checks(self):
+        from tools import build_local_release, verify_release
+
+        installer = self.root / 'decklab-1.19.170-windows-x64-setup.exe'
+        previous = self.root / 'decklab-1.19.168-windows-x64-setup.exe'
+        installer.write_bytes(b'candidate installer')
+        previous.write_bytes(b'previous installer')
+        old = build_local_release.artifact(previous)
+        report = {'profile': 'complete', 'terminal_engine': 'go', 'platform': 'windows-amd64',
+                  'installer_bytes': installer.stat().st_size}
+
+        def run(*command):
+            self.assertEqual(command[-2:], ('-PreviousSetup', str(previous)))
+            output = Path(command[command.index('-ReceiptPath') + 1])
+            output.write_text(json.dumps(report), encoding='utf-8')
+
+        def verify():
+            return build_local_release.verify_windows_installer(
+                installer, '1.19.170', 'internal', 'complete', previous=previous)
+
+        with patch.object(build_local_release, 'ROOT', self.root), patch.object(build_local_release, 'run', run), \
+                patch.object(verify_release, 'check_windows_receipt', return_value=report):
+            with self.assertRaisesRegex(ValueError, 'both trusted HTTPS endpoints'):
+                verify()
+            report['running_upgrade'] = {'version': '1.19.170', 'previous_version': '1.19.168',
+                                         'https_same_port_before_and_after': True, 'verified_direct_and_proxy': True,
+                                         'saved_tls_configuration_retained': True, 'previous_setup_sha256': old['sha256']}
+            receipt = verify()
+            self.assertEqual(json.loads(receipt.read_bytes()), report)
+            previous.write_bytes(b'different baseline')
+            with self.assertRaisesRegex(ValueError, 'supplied previous release'):
+                verify()
+            self.assertEqual(list(receipt.parent.iterdir()), [receipt])
+
     def test_installed_component_entry_pages_runtime_and_license_match_release(self):
         files = frontend_component_files()
         self.assertIn('static/app.js', files)

@@ -1,9 +1,10 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
-param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath)
+param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath, [string]$PreviousSetup)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 if ($BuildWebComponent -and -not $Station) { throw 'Build the Web component from the installed station profile.' }
+if ($PreviousSetup -and $Station) { throw 'PreviousSetup needs a complete Windows installer.' }
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
 if (Test-Path $key) { throw 'Use a clean test account; an existing decklab installation is registered.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -11,18 +12,25 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $versionSource = Get-Content -LiteralPath (Join-Path $root 'decklab_core\version.py') -Raw
 if ($versionSource -notmatch "__version__\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'") { throw 'Version missing.' }
 $version = $Matches[1]
+$previousVersion = $version
+if ($PreviousSetup) {
+    $PreviousSetup = (Resolve-Path -LiteralPath $PreviousSetup).Path
+    if ((Split-Path -Leaf $PreviousSetup) -notmatch '^decklab-(\d+\.\d+\.\d+)-windows-x64-setup\.exe$' -or
+        [version]$Matches[1] -ge [version]$version) { throw 'Pass a versioned installer for an earlier complete Windows release.' }
+    $previousVersion = $Matches[1]
+}
 $prefix = if ($Station) { "decklab-$version-station" } else { "decklab-$version" }
 $setup = Join-Path $root "dist\$prefix-windows-x64-setup.exe"
 $target = Join-Path $env:TEMP ('decklab installer test ' + [guid]::NewGuid().ToString('N'))
 $uninstaller = Join-Path $target 'unins000.exe'
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DeckLab.lnk'
 if (Test-Path -LiteralPath $desktopLink) { throw 'Use a clean test account; a DeckLab desktop shortcut already exists.' }
-function Run-Setup([string[]]$Options) {
-    $process = Start-Process -FilePath $setup -ArgumentList $Options -Wait -PassThru
+function Run-Setup([string[]]$Options, [string]$Installer = $setup) {
+    $process = Start-Process -FilePath $Installer -ArgumentList $Options -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
 }
 
-function Test-RunningUpgrade {
+function Test-RunningUpgrade([string]$BeforeVersion = $version) {
     $hostExe = Join-Path $target 'decklab.exe'
     $gatewayExe = Join-Path $target 'decklab-mcp-gateway.exe'
     $stationReceipt = Join-Path $target 'data\station-processes.json'
@@ -34,7 +42,8 @@ function Test-RunningUpgrade {
     $stationUrl = "http://127.0.0.1:$port"
     $ownerPassword = 'installed Windows fixture password'
     $ownerHeaders = @{Authorization = "Bearer $ownerPassword"}
-    function Get-RunningHost([int]$PreviousPid) {
+    $expectedBind = '127.0.0.1'
+    function Get-RunningHost([int]$PreviousPid, [string]$ExpectedVersion) {
         for ($i = 0; $i -lt 60; $i++) {
             $health = $null
             $station = $null
@@ -57,8 +66,8 @@ function Test-RunningUpgrade {
                         -Body @{password = $ownerPassword; confirm = $ownerPassword}
                 }
             }
-            if ($health.version -eq $version -and $station.state -eq 'running' -and $station.web_port -eq $port -and
-                $station.bind -eq '127.0.0.1' -and $station.web_pid -eq $health.pid -and
+            if ($health.version -eq $ExpectedVersion -and $station.state -eq 'running' -and $station.web_port -eq $port -and
+                $station.bind -eq $expectedBind -and $station.web_pid -eq $health.pid -and
                 $station.supervisor_pid -gt 0 -and $station.supervisor_pid -ne $PreviousPid) {
                 $running = Get-Process -Id $station.supervisor_pid -ErrorAction SilentlyContinue
                 $workers = @($station.web_pid, $station.backend_pid, $station.agent_pid)
@@ -79,11 +88,52 @@ function Test-RunningUpgrade {
         throw "DeckLab did not start with its previous port and browser option on port $port."
     }
 
-    $hostProcess = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
-        -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
+    $proxyDir = Join-Path $env:TEMP ('decklab-https-test-' + [guid]::NewGuid().ToString('N'))
+    $tlsHelper = Join-Path $root 'tools\test_windows_upgrade_https.py'
+    $stationCa = Join-Path $target 'data\web-tls\issuer.pem'
+    $webSettings = Join-Path $target 'data\web-settings.json'
+    $previousPassword = $env:DECKLAB_TEST_HTTPS_PASSWORD
+    $proxy = $null
     try {
-        $before = Get-RunningHost 0
+        if (Test-Path -LiteralPath $webSettings) { throw 'Running upgrade requires a fresh fixture configuration.' }
+        New-Item -ItemType Directory -Path $proxyDir | Out-Null
+        $proxyError = Join-Path $proxyDir 'proxy-errors.log'
+        $proxy = Start-Process -FilePath $python -ArgumentList ('"' + $tlsHelper + '"'), ('"' + $proxyDir + '"'), ('"' + $stationCa + '"') `
+            -RedirectStandardError $proxyError -PassThru -WindowStyle Hidden
+        $portFile = Join-Path $proxyDir 'listening-port'
+        for ($i = 0; $i -lt 60 -and !(Test-Path -LiteralPath $portFile); $i++) {
+            if ($proxy.HasExited) {
+                $detail = (Get-Content -LiteralPath $proxyError -Tail 12) -join [Environment]::NewLine
+                throw "The independent HTTPS proxy exited during startup ($($proxy.ExitCode)). $detail"
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        $httpsPort = [IO.File]::ReadAllText($portFile).Trim()
+        $https = @{HTTPS_PORT = $httpsPort; HTTPS_CERT_MODE = 'self-signed'}
+        if ([version]$BeforeVersion -ge [version]'1.19.169') {
+            # The saved LAN setting takes precedence over the launch argument.
+            # The recognized no-browser command still lets Setup restart it.
+            $expectedBind = '0.0.0.0'
+            $https.BIND = $expectedBind
+            $https.HTTPS_LISTEN_ADDRESSES = '127.0.0.1'
+        }
+        @{version = 1; environment = $https} |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $webSettings -Encoding ASCII
+        $env:DECKLAB_TEST_HTTPS_PASSWORD = $ownerPassword
+
+        function Test-Https([string]$ExpectedVersion, [int]$WebPid) {
+            if ($proxy.HasExited) { throw 'The independent HTTPS proxy stopped during the installer test.' }
+            & $python $tlsHelper $proxyDir $stationCa --check $ExpectedVersion $WebPid | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw 'A trusted HTTPS endpoint did not reach the expected DeckLab host.' }
+        }
+
+        $hostProcess = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
+            -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
+        $before = Get-RunningHost 0 $BeforeVersion
         if ($before.supervisor_pid -ne $hostProcess.Id) { throw 'The running installation was not the test host.' }
+        Test-Https $BeforeVersion $before.web_pid
+        $tlsConfigHash = (Get-FileHash -LiteralPath $webSettings).Hash
+        $caHash = (Get-FileHash -LiteralPath $stationCa).Hash
         $access = Invoke-RestMethod "$stationUrl/api/access" -Headers $ownerHeaders -TimeoutSec 20
         if (!$access.admin_signed_in -or !$access.managed_auth -or !$access.mcp_enabled) {
             throw 'The running installation did not require administrator authentication or start its MCP gateway.'
@@ -107,7 +157,12 @@ function Test-RunningUpgrade {
             Get-Content -LiteralPath $log -Tail 20 | Write-Host
             throw "Automatic upgrade failed: $($installer.ExitCode)"
         }
-        $after = Get-RunningHost $before.supervisor_pid
+        $after = Get-RunningHost $before.supervisor_pid $version
+        Test-Https $version $after.web_pid
+        if ((Get-FileHash -LiteralPath $webSettings).Hash -ne $tlsConfigHash -or
+            (Get-FileHash -LiteralPath $stationCa).Hash -ne $caHash) {
+            throw 'The saved HTTPS configuration or local issuer changed during upgrade.'
+        }
         if (!$hostProcess.HasExited) { throw 'The previous DeckLab host is still running.' }
         if ($after.run_id -eq $before.run_id) { throw 'The installer did not start a new station run.' }
         if (!(Select-String -LiteralPath $log -Pattern 'Previous DeckLab station and its workers stopped\.' -Quiet)) {
@@ -120,7 +175,18 @@ function Test-RunningUpgrade {
             throw 'Automatic upgrade changed the runtime data.'
         }
         Write-Host "Automatic upgrade restarted the split station on port $port with --no-browser and retained runtime data."
+        return @{
+            previous_version = $BeforeVersion; version = $version
+            https_same_port_before_and_after = $true; saved_tls_configuration_retained = $true
+            verified_direct_and_proxy = $true; explicit_https_listen_address = $https.ContainsKey('HTTPS_LISTEN_ADDRESSES')
+        }
     } finally {
+        $env:DECKLAB_TEST_HTTPS_PASSWORD = $previousPassword
+        if ($proxy -and !$proxy.HasExited) {
+            New-Item -ItemType File -Path (Join-Path $proxyDir 'stop-proxy') -Force | Out-Null
+            if (!$proxy.WaitForExit(5000)) { & taskkill.exe /PID $proxy.Id /T /F | Out-Null }
+        }
+        if (Test-Path -LiteralPath $proxyDir) { Remove-Item -LiteralPath $proxyDir -Recurse -Force }
         Get-Process -Name decklab,decklab-mcp-gateway -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -and ((Same-FilePath $_.Path $hostExe) -or (Same-FilePath $_.Path $gatewayExe)) } |
             Stop-Process -Force -ErrorAction SilentlyContinue
@@ -284,7 +350,32 @@ try {
         & $python (Join-Path $root 'tools\build_web_assets.py') --platform windows --installation $target --version $version --output $archive --include-runtime
         if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows Web component build failed.' }
     }
-    if (!$Station) { Test-RunningUpgrade }
+    if (!$Station) {
+        $previousHash = $null
+        if ($PreviousSetup) {
+            $editionPath = Join-Path $target '_internal\release-edition.txt'
+            $expectedEdition = (Get-Content -LiteralPath $editionPath -Raw).Trim()
+            $removed = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+            if ($removed.ExitCode -ne 0) { throw 'The candidate must uninstall before installing the prior baseline.' }
+            $previousHash = (Get-FileHash -LiteralPath $PreviousSetup).Hash.ToLowerInvariant()
+            Run-Setup -Installer $PreviousSetup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+                '/SP-', '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'))
+            if ((Get-Content -LiteralPath $editionPath -Raw).Trim() -ne $expectedEdition) {
+                throw 'The prior Windows installer is from a different release channel.'
+            }
+        }
+        $upgrade = Test-RunningUpgrade $previousVersion
+        if ($previousHash) {
+            if ((Get-FileHash -LiteralPath $PreviousSetup).Hash.ToLowerInvariant() -ne $previousHash) {
+                throw 'The prior Windows installer changed during the test.'
+            }
+            $upgrade.previous_setup_sha256 = $previousHash
+        }
+        $record = Get-Content -LiteralPath $verification -Raw | ConvertFrom-Json
+        $record | Add-Member -NotePropertyName running_upgrade -NotePropertyValue $upgrade
+        $recordJson = $record | ConvertTo-Json -Depth 30
+        [IO.File]::WriteAllText((Resolve-Path -LiteralPath $verification).Path, $recordJson + "`n", [Text.UTF8Encoding]::new($false))
+    }
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw 'Uninstall failed.' }
     if (-not (Test-Path -LiteralPath $sentinel)) { throw 'Uninstall removed user data.' }

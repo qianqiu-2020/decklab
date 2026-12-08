@@ -106,7 +106,8 @@ def build_windows(args, extra, version):
         installer = DIST / f'decklab-{version}-windows-x64-setup.exe'
         packages.append(installer)
         if args.verify_windows_installer:
-            receipts.append(verify_windows_installer(installer, version, args.edition, 'complete'))
+            receipts.append(verify_windows_installer(installer, version, args.edition, 'complete',
+                                                     previous=args.windows_upgrade_from))
     if args.profile in ('station', 'both'):
         run(*recipe, '-WithoutDesktop')
         verify_stage('station')
@@ -151,7 +152,7 @@ def verify_linux_installer(args, packages, version):
     return [final]
 
 
-def verify_windows_installer(installer, version, edition, profile):
+def verify_windows_installer(installer, version, edition, profile, *, previous=None):
     from tools.verify_release import check_windows_receipt, STATION_RECEIPT
     from tools.windows_offline import RECEIPT as COMPLETE_RECEIPT
 
@@ -160,6 +161,9 @@ def verify_windows_installer(installer, version, edition, profile):
     name = STATION_RECEIPT if profile == 'station' else COMPLETE_RECEIPT
     flags = ['-Station'] if profile == 'station' else []
     expected = artifact(installer)
+    predecessor = artifact(previous) if previous else None
+    if previous:
+        flags += ['-PreviousSetup', str(previous)]
     with TemporaryDirectory(prefix='.verify-', dir=output) as temporary:
         receipt = Path(temporary) / name
         run('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -169,6 +173,14 @@ def verify_windows_installer(installer, version, edition, profile):
         if (verified.get('profile') != profile or verified.get('terminal_engine') != 'go'
                 or verified.get('platform') != 'windows-amd64' or verified.get('installer_bytes') != expected['bytes']):
             raise ValueError('Windows installer verification returned inconsistent installer metadata.')
+        if profile == 'complete':
+            upgrade = verified.get('running_upgrade') or {}
+            if (upgrade.get('version') != version or not all(upgrade.get(key) is True for key in (
+                    'https_same_port_before_and_after', 'saved_tls_configuration_retained', 'verified_direct_and_proxy'))):
+                raise ValueError('Windows upgrade did not verify both trusted HTTPS endpoints.')
+            if previous and (artifact(previous) != predecessor or upgrade.get('previous_setup_sha256') != predecessor['sha256']
+                             or upgrade.get('previous_version') == version):
+                raise ValueError('Windows upgrade did not verify the supplied previous release.')
         if artifact(installer) != expected:
             raise ValueError('The Windows installer changed while it was being verified.')
         final = output / name
@@ -197,6 +209,8 @@ def main():
     parser.add_argument('--linux-vm-sha256', help='expected SHA-256 of the Ubuntu cloud image')
     parser.add_argument('--linux-upgrade-from', type=lambda value: Path(value).resolve(),
                         help='approved prior complete Debian package for the same channel')
+    parser.add_argument('--windows-upgrade-from', type=lambda value: Path(value).resolve(),
+                        help='approved prior complete Windows installer for the same channel')
     parser.add_argument('--verify-windows-installer', action='store_true',
                         help='run the release installer checks and save receipts from a clean Windows test account')
     parser.add_argument('builder_arguments', nargs=argparse.REMAINDER, help='pass reviewed platform arguments after --')
@@ -205,6 +219,9 @@ def main():
     extra = builder_options(parser, args, args.builder_arguments, windows)
     if args.verify_windows_installer and not windows:
         parser.error('--verify-windows-installer requires Windows.')
+    if args.windows_upgrade_from and (not windows or args.profile == 'station'
+            or not (args.accept_install or args.verify_windows_installer) or not args.windows_upgrade_from.is_file()):
+        parser.error('--windows-upgrade-from requires a previous complete installer and Windows installation verification.')
     linux_vm = not windows and args.accept_install and args.profile in ('complete', 'both')
     if linux_vm:
         if not args.linux_vm_image or not args.linux_vm_image.is_file() or not args.linux_vm_sha256:

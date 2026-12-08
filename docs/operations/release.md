@@ -102,7 +102,7 @@ py -3.12 tools/build_local_release.py --edition community --profile complete --t
 
 两个平台都可以在上述命令中增加 `--accept-install`。Windows 在干净的测试账户中执行安装、运行中升级和卸载检查。Ubuntu 的完整包使用独立的 systemd 虚拟机。为它传入 `--linux-vm-image <Ubuntu 云镜像>` 和 `--linux-vm-sha256 <镜像摘要>`。需要用获准的上一版实际升级时，加 `--linux-upgrade-from <同渠道完整 Debian 包>`。Ubuntu 的工位与桌面分包使用容器验收。
 
-Ubuntu 完整包验收会让独立的 HTTPS 代理先监听，再验证两个入口在包重装和 Web 服务重启后均能通过证书校验。代理使用虚拟机内的测试证书。现场的公司域名和 Tailscale 域名另按[工位 HTTPS 验收](station-https.md#与-tailscale-serve-共用端口)核对。
+Windows 和 Ubuntu 的完整包验收都会先启动独立的 HTTPS 代理，再验证两个入口在同一端口上均能通过证书校验。验收前后核对两个入口返回的版本与 Web 进程。Windows 还核对已保存的 HTTPS 配置与签发证书是否保留。要从获准的同渠道 Windows 完整包升级，传入 `--windows-upgrade-from <上一版安装器>`。测试使用隔离环境中的证书。现场的公司域名和 Tailscale 域名另按[工位 HTTPS 验收](station-https.md#与-tailscale-serve-共用端口)核对。
 
 脚本仅在验收成功且安装器摘要吻合时写入 `build/` 的验收回执。虚拟机磁盘、测试容器和 Windows 测试安装由验收工具在退出时清理。Windows 本次创建的临时解包目录也会清理。平台工具链及经校验的运行时依赖仍可供下次构建复用。
 
