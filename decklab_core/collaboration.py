@@ -31,6 +31,10 @@ OPERATE_TASKS = frozenset((
     'hardware-power-on', 'hardware-power-off', 'hardware-wake', 'hardware-reset', 'hardware-enter-download',
 ))
 MAINTAIN_TASKS = frozenset(('flash', 'ram-boot', 'nor-backup', 'flash-inspect', 'flash-preview', 'identify'))
+FASTBOOT_PRESET_ACTIONS = frozenset(('sequence-list', 'sequence-save', 'sequence-delete'))
+FASTBOOT_SEQUENCE_ACTIONS = FASTBOOT_PRESET_ACTIONS | {'sequence-run'}
+FASTBOOT_SEQUENCE_TOOLS = frozenset(('list_fastboot_sequences', 'save_fastboot_sequence',
+                                     'delete_fastboot_sequence', 'run_fastboot_sequence'))
 
 OBSERVE_TOOLS = frozenset('''
     get_workbench_access get_capabilities list_devices hardware_actions get_input_owner get_board_usage_history
@@ -49,7 +53,7 @@ MAINTAIN_TOOLS = OPERATE_TOOLS | frozenset('''
     list_flash_targets probe_flash_target flash_capabilities read_device_storage preview_flash start_flash boot_ram
     stream_flash confirm_stream_flash_layout preview_flash_selection confirm_flash_selection get_flash_events
     create_flash_artifact download_image list_images list_downloaded_images
-'''.split())
+'''.split()) | FASTBOOT_SEQUENCE_TOOLS
 ROLE_TOOLS = dict(zip(ROLES, (OBSERVE_TOOLS, OPERATE_TOOLS, MAINTAIN_TOOLS)))
 
 
@@ -89,7 +93,9 @@ def allows(member, method, route, payload=None, *, agent=False):
         return isinstance(kind, str) and (kind in OPERATE_TASKS or command or maintainer and kind in MAINTAIN_TASKS) and not (
             payload.get('recover_from') or payload.get('association') or payload.get('init_boot_marker'))
     if name == 'flash-target' and payload is not None:
-        return maintainer and payload.get('action') in (None, 'eeprom-read')
+        action = payload.get('action')
+        return maintainer and (action in (None, 'eeprom-read') or isinstance(action, str)
+                               and action in FASTBOOT_SEQUENCE_ACTIONS)
     if name == 'image-workspace' and payload is not None:
         return maintainer and payload.get('action') == 'stage'
     if agent and name in ('adb-connect', 'ssh-connect', 'session-result'):

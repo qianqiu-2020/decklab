@@ -214,9 +214,10 @@ def _release_when_stopped(manager, task_id):
 
 
 class FlashActions:
-    def __init__(self, manager, *, maintainer=False):
+    def __init__(self, manager, *, maintainer=False, sequence_owner=''):
         self.manager = manager
         self.maintainer = maintainer
+        self.sequence_owner = sequence_owner
         self.store = FlashStore(manager.store) if manager.store is not None else None
 
     def _owned_task(self, task_id, actor, serial=None):
@@ -253,7 +254,8 @@ class FlashActions:
                         and usb.get('vendor_id') == 0x361c and usb.get('usb_address')
                         and features['eeprom_identity_supported'])
                     target.update(eeprom_identity_supported=eeprom, eeprom_identity_write_supported=eeprom)
-                    target['custom_fastboot_sequence'] = bool(actor == 'web' and target['present'] and
+                    target['custom_fastboot_sequence'] = bool(self.sequence_owner is not None and target['present'] and
+                        (not self.sequence_owner or target.get('serial')) and
                         features.get('custom_fastboot_sequence') and usb.get('usb_address') and usb.get('vendor_id') and
                         usb.get('product_id'))
                 return response(200, dict(result, targets=targets))
@@ -269,7 +271,7 @@ class FlashActions:
             if isinstance(payload, dict) and payload.get('action') in ('sequence-list', 'sequence-save',
                                                                        'sequence-delete', 'sequence-run'):
                 from .native_flash_sequence import handle
-                return handle(self.manager, _discovery(self.manager), payload, actor)
+                return handle(self.manager, _discovery(self.manager), payload, actor, sequence_owner=self.sequence_owner)
             if isinstance(payload, dict) and payload.get('action') in ('eeprom-read', 'eeprom-save'):
                 discovery = _discovery(self.manager)
                 if discovery.registry_owner is not None:
@@ -424,7 +426,8 @@ class FlashActions:
                                           'reason': '请先选择已核实的 USB 下载设备。'})
                 from .native_flash_probe import inspection_capabilities
                 return response(200, inspection_capabilities(_discovery(self.manager), target_id, target_generation,
-                                                               serial, actor, maintainer=self.maintainer))
+                                                               serial, actor, maintainer=self.maintainer,
+                                                               sequence_owner=self.sequence_owner))
             target = None
             discovery = _discovery(self.manager)
             if target_id is not None:

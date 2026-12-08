@@ -227,7 +227,7 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 		}
 	}
 	if req.Sequence != nil {
-		return claimFlashSequenceSources(ctx, tx, req.TaskID, req.Sequence.Sources, now)
+		return claimFlashSequenceSources(ctx, tx, req, now)
 	}
 	return nil
 }

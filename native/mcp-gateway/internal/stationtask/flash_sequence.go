@@ -51,8 +51,8 @@ func selectedSequenceAttachment(raw json.RawMessage) bool {
 }
 
 func matchFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeRequest) (*string, error) {
-	if req.Actor != "web" {
-		return nil, &QueueFailure{403, "custom Fastboot requires the web owner"}
+	if req.Actor != "web" && !boardGrantActor.MatchString(req.Actor) {
+		return nil, &QueueFailure{403, "custom Fastboot requires a registered maintenance identity"}
 	}
 	if !requestIDPattern.MatchString(req.RequestID) || !desktopDigest.MatchString(req.InputDigest) {
 		return nil, invalidFlashSequence
@@ -73,11 +73,12 @@ func matchFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeRequest) 
 	return &id, nil
 }
 
-func claimFlashSequenceSources(ctx context.Context, tx *sql.Tx, task string, sources []flashSequenceSource, now float64) error {
-	for _, source := range sources {
+func claimFlashSequenceSources(ctx context.Context, tx *sql.Tx, req flashProbeRequest, now float64) error {
+	for _, source := range req.Sequence.Sources {
 		result, err := tx.ExecContext(ctx, `UPDATE transfer_artifacts SET state='claimed',task_id=?,updated=?
-			WHERE id=? AND direction='upload' AND state='ready' AND received=size AND size=? AND sha256=?`,
-			task, now, source.ID, source.Size, source.SHA256)
+			WHERE id=? AND direction='upload' AND state='ready' AND received=size AND size=? AND sha256=?
+			AND (?='web' OR (actor=? AND serial=?))`,
+			req.TaskID, now, source.ID, source.Size, source.SHA256, req.Actor, req.Actor, req.Serial)
 		if err != nil {
 			return err
 		}

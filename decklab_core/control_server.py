@@ -31,7 +31,7 @@ from .web_settings import SettingsError
 from .settings_restart import activation_status, configure_control, reexecute
 from .agent_grants import AgentGrantStore, GrantRevoked
 from .access_identity import resolve as access_identity
-from .collaboration import allows as collaboration_allows
+from .collaboration import FASTBOOT_PRESET_ACTIONS, FASTBOOT_SEQUENCE_ACTIONS, allows as collaboration_allows
 from .artifact_actions import body_limit
 from .web_tls import https_listener
 from .httpd import TERMINAL_STREAM_LIMIT, WebTCPServer, admit_terminal_stream
@@ -1939,12 +1939,17 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(400, {'error': 'bad json'})
                 if any(key in discovery for key in ('host', 'port', 'provider')):
                     return self._json(403, {'error': '手工指定桌面探测目标需要主访问身份'})
-            if self.command == 'POST' and route == '/api/flash-target' and not self._owner_authorized():
+            sequence_preset = False
+            if self.command == 'POST' and route == '/api/flash-target':
                 try:
                     action = load_object(body or b'').get('action')
-                    if (action == 'eeprom-read' and not share_token
-                            or action in ('eeprom-save', 'sequence-list', 'sequence-save',
-                                          'sequence-delete', 'sequence-run')):
+                    sequence_action = isinstance(action, str) and action in FASTBOOT_SEQUENCE_ACTIONS
+                    sequence_preset = sequence_action and action in FASTBOOT_PRESET_ACTIONS
+                    sequence_maintainer = (grant and grant.get('role') == 'maintainer'
+                                           and grant['scope'] in ('device', 'all')
+                                           or member and member['role'] == 'maintainer')
+                    if not self._owner_authorized() and (action == 'eeprom-read' and not share_token
+                            or action == 'eeprom-save' or sequence_action and not sequence_maintainer):
                         return self._json(403, {'error': '此刷机操作需要主访问身份'})
                 except (ValueError, AttributeError):
                     return self._json(400, {'error': 'bad json'})
@@ -2019,9 +2024,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if grant and grant['scope'] == 'connection' and payload.get('target_id'):
                     return self._json(403, {'error': 'USB 刷机需要设备或全部设备范围的授权'})
                 if grant and grant['scope'] == 'device':
-                    if not payload.get('key') and not payload.get('target_id') and route not in ('/api/task-cancel', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete'):
+                    if not sequence_preset and not payload.get('key') and not payload.get('target_id') and route not in ('/api/task-cancel', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete'):
                         return self._json(403, {'error': '此令牌需要指定设备 key 或已核实的 USB 目标'})
-                    payload['serial'] = grant['serial']
+                    if not sequence_preset:
+                        payload['serial'] = grant['serial']
                 if grant and grant['scope'] == 'connection':
                     terminal_task = route == '/api/task-start' and payload.get('kind') in ('adb-connect', 'ssh-connect')
                     if terminal_task or route in ('/api/adb-connect', '/api/ssh-connect'):
@@ -2088,12 +2094,17 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     target_path = urlunparse(parsed._replace(query=urlencode(query)))
             headers = {'Content-Type': self.headers.get('Content-Type', 'application/json'),
                        'Content-Length': str(length)} if length else {}
-            if route in ('/api/task-start', '/api/rescue', '/api/identify'):
+            if route in ('/api/task-start', '/api/rescue', '/api/identify',
+                         '/api/flash-target', '/api/flash-capabilities', '/api/flash-discover'):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if share_creator:
                 headers['X-DeckLab-ADB-Share-Creator'] = share_creator
-            if member and self.command == 'POST':
+            flash_browser_maintainer = (member and member['role'] == 'maintainer'
+                                        and route in ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover'))
+            if member and (self.command == 'POST' or flash_browser_maintainer):
                 headers['X-DeckLab-Collaborator'] = json.dumps({'id':member['id'], 'name':member['name']}, ensure_ascii=True)
+            if flash_browser_maintainer:
+                headers['X-DeckLab-Flash-Maintainer'] = '1'
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
                 headers['Range'] = self.headers['Range']
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',

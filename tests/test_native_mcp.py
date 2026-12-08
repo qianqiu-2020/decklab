@@ -4778,6 +4778,100 @@ class InstalledGatewayTests(unittest.TestCase):
             _, web = api_request(fixture.url, '/api/flash-target', fixture.token, payload={'action': 'sequence-list'})
             self.assertEqual(web['presets'], [])
 
+    def test_scoped_maintainer_owns_fastboot_presets_and_runs_only_on_the_assigned_usb(self):
+        from decklab_core.agent_grants import attach_agent_grants
+        from decklab_core.flash_runner import LocalFlashExecutor, flash_features
+        from test_native_fastboot_sequence import FAKE_HELPER
+        from test_native_flash_calibration import NativeFlashCalibrationTests, SCOPE
+
+        with self.https_owner_gateway(NativeFlashCalibrationTests().station()) as (fixture, _, rpc, base):
+            attach_agent_grants(fixture.manager, fixture.grants)
+            helper = Path(base) / 'fastboot_fixture.py'
+            helper.write_text(FAKE_HELPER, encoding='utf-8')
+            helper.with_suffix('.release').touch()
+            fixture.manager.flash_discovery_argv = (sys.executable, str(helper))
+            fixture.executor.features = lambda argv: {**flash_features(()), 'custom_fastboot_sequence': True}
+            executor = mock.Mock(wraps=LocalFlashExecutor(Path(base) / 'flashing').fastboot_sequence)
+            fixture.executor.fastboot_sequence = executor
+            token, actor = fixture.grants.issue('device', SCOPE['serial'], role='maintainer')
+            other, _ = fixture.grants.issue('device', SCOPE['serial'], role='maintainer')
+            wrong, _ = fixture.grants.issue('device', 'OTHER-FIXTURE', role='maintainer')
+            operator, _ = fixture.grants.issue('device', SCOPE['serial'], role='operator')
+            target = {key: SCOPE[key] for key in ('target_id', 'target_generation')}
+
+            def call(tool_name, credential=token, **arguments):
+                return rpc(credential, 'tools/call', {'name':tool_name, 'arguments':arguments})
+
+            def success(tool_name, credential=token, **arguments):
+                result = call(tool_name, credential, **arguments)
+                self.assertIn('structuredContent', result.get('result', {}), result)
+                return result['result']['structuredContent']
+
+            def reject(tool_name, credential, **arguments):
+                result = call(tool_name, credential, **arguments)
+                self.assertTrue(result.get('error') or result.get('result', {}).get('isError'), result)
+
+            caps = success('flash_capabilities', target=target)
+            self.assertTrue(caps['custom_fastboot_sequence'], caps)
+            reject('list_fastboot_sequences', operator)
+            owner = success('save_fastboot_sequence', fixture.token, name='Station preset',
+                            script='fastboot getvar version-IC')['preset']
+            self.assertEqual(success('list_fastboot_sequences')['presets'], [])
+            blob = b'maintainer fixture'
+            file_id = success('create_flash_artifact', target=target, name='loader.itb', size=len(blob))['artifact']['id']
+            success('append_artifact', artifact_id=file_id, offset=0, data_b64=base64.b64encode(blob).decode())
+            success('seal_artifact', artifact_id=file_id)
+            preset = success('save_fastboot_sequence', name='Debug own board',
+                script='fastboot stage factory/loader.itb\nfastboot getvar version-IC',
+                files={'factory/loader.itb':file_id})['preset']
+            self.assertEqual(success('list_fastboot_sequences')['presets'], [preset])
+            self.assertEqual(success('list_fastboot_sequences', other)['presets'], [])
+            self.assertEqual(success('list_fastboot_sequences', fixture.token)['presets'], [owner])
+            run = dict(target=target, preset_id=preset['id'], revision=preset['revision'], request_id='maintainer-sequence-run')
+            reject('delete_fastboot_sequence', other, preset_id=preset['id'], revision=preset['revision'])
+            reject('run_fastboot_sequence', other, **run)
+            wrong_preset = success('save_fastboot_sequence', wrong, name='Other board', script='getvar:version-IC')['preset']
+            reject('run_fastboot_sequence', wrong, **dict(run, preset_id=wrong_preset['id'], revision=wrong_preset['revision']))
+            executor.assert_not_called()
+
+            device = fixture.manager.resolve('calibration-fixture')
+            device.present = True
+            device.board.attach(device)
+            fixture.manager.board_registry.attach_connection(device.serial, device.connection_id)
+            code, claim = api_request(fixture.url, '/api/input-claim', token,
+                                      payload={'key':device.key, 'scope':'board', 'ttl':300})
+            self.assertEqual(code, 200, claim)
+            run['execution_lease'] = claim['execution_lease']
+            task = success('run_fastboot_sequence', **run)['task']
+            self.assertEqual(task['actor'], actor['actor'])
+            self.assertEqual(success('run_fastboot_sequence', **run)['task']['id'], task['id'])
+            for _ in range(100):
+                task = success('get_task', task_id=task['id'])['task']
+                if task['state'] not in ('queued', 'running'):
+                    break
+                time.sleep(.025)
+            self.assertEqual(task['state'], 'completed', task)
+            executor.assert_called_once()
+            events = success('get_flash_events', target=target, task_id=task['id'])['events']
+            self.assertTrue(any(event.get('artifact', {}).get('sha256') == hashlib.sha256(blob).hexdigest()
+                                for event in events), events)
+            self.assertEqual(api_request(fixture.url, '/api/input-release', token, payload={
+                'key':device.key, 'scope':'board', 'execution_lease':claim['execution_lease']})[0], 200)
+
+            def browser(role):
+                share, _ = fixture.grants.invite_collaborator(role, role, False, 3600)
+                headers = {'Authorization':'', 'Cookie':'decklab_share=' + share}
+                return lambda payload: api_request(fixture.url, '/api/flash-target', '',
+                                                   payload=payload, headers=headers)
+
+            request = {'action':'sequence-save', 'name':'Browser preset', 'script':'getvar:version-IC'}
+            self.assertEqual(browser('operator')(request)[0], 403)
+            edit = browser('maintainer')
+            status, saved = edit(request)
+            self.assertEqual(status, 200, saved)
+            self.assertEqual(edit({'action':'sequence-list'})[1]['presets'], [saved['preset']])
+            self.assertEqual(success('list_fastboot_sequences', fixture.token)['presets'], [owner])
+
     def test_go_boot_priority_uses_the_web_inventory_and_recovers_its_exact_receipt(self):
         from test_nor_workspace import NORWorkspaceTests, WorkspaceExecutor
 

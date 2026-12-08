@@ -574,7 +574,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(200, result)
 
         if route == '/api/flash-discover':
-            result = FlashActions(self.manager).discover(self.headers.get('X-DeckLab-Actor') or 'web')
+            actor = self.headers.get('X-DeckLab-Actor') or 'web'
+            result = self._flash_actions(actor).discover(actor)
             return self._json(result.status, result.payload)
 
         if route == '/api/flash-capabilities':
@@ -793,7 +794,16 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                       and self.headers.get('X-DeckLab-Grant-Generation') == '0'
                       and self.headers.get_all('X-DeckLab-Flash-Maintainer') == ['1']
                       and not self.headers.get('X-DeckLab-Connection'))
-        return FlashActions(self.manager, maintainer=bool(maintainer))
+        sequence_owner = actor if maintainer else None
+        if actor == 'web':
+            if self.headers.get('X-DeckLab-Owner', '1') == '1':
+                sequence_owner = ''
+            elif self.headers.get_all('X-DeckLab-Flash-Maintainer') == ['1']:
+                from .collaboration import collaborator_receipt
+                member = collaborator_receipt(self.headers.get('X-DeckLab-Collaborator'))
+                if member:
+                    sequence_owner = 'collaborator/' + member['id']
+        return FlashActions(self.manager, maintainer=bool(maintainer), sequence_owner=sequence_owner)
 
     def _post_payload(self, route, payload):
         kind = payload.get('kind')
@@ -925,7 +935,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             result = ImageDownloads(self.manager).start(payload, device, actor)
             return self._json(result.status, result.payload)
         if route == '/api/flash-target':
-            result = FlashActions(self.manager).probe(payload, actor)
+            result = self._flash_actions(actor).probe(payload, actor)
             return self._json(result.status, result.payload)
         if route == '/api/flash-calibrate' and (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                                                or self.headers.get('X-DeckLab-Owner', '1') != '1'):

@@ -6,8 +6,7 @@ from typing import Any, Literal
 
 OWNER_TOOLS = frozenset({
     'inspect_flash_disks', 'prepare_stream_flash', 'confirm_prepared_stream_flash',
-    'confirm_flash_recovery', 'skip_flash_verification', 'list_fastboot_sequences',
-    'save_fastboot_sequence', 'delete_fastboot_sequence', 'run_fastboot_sequence',
+    'confirm_flash_recovery', 'skip_flash_verification',
     'read_board_eeprom', 'save_board_eeprom', 'set_boot_priority',
 })
 
@@ -191,31 +190,31 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_fastboot_sequences(ctx: Context) -> dict[str, Any]:
-        """Owner only. List the saved custom Fastboot sequence names, scripts, revision IDs and download artifacts used by the Web flash workspace."""
-        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-list')
+        """List the Fastboot sequences visible to this administrator or maintainer credential."""
+        return call(ctx, adapter.fastboot_sequences, action='sequence-list')
 
     @server.tool(annotations=staging, structured_output=True)
     def save_fastboot_sequence(name: str, script: str, ctx: Context, preset_id: str = '',
                                revision: str = '', files: dict[str, str] | None = None) -> dict[str, Any]:
-        """Owner only. Save one Fastboot step per line. Map workspace filenames to sealed upload IDs in files, then refer to them with fastboot stage FILE. fastboot continue sends Continue to the board. Legacy download IDs are also accepted. Omit preset_id and revision to create, or use both from the catalogue to update. Saving does not run a sequence."""
+        """Save a Fastboot sequence in this credential's workspace. Write one step per line. Use files to map workspace filenames to sealed uploads, then refer to them with fastboot stage FILE. Omit preset_id and revision to create, or provide both to update."""
         if bool(preset_id) != bool(revision):
             raise ToolError('Provide both preset_id and revision to update a saved sequence')
         fields = {'id': preset_id, 'revision': revision} if preset_id else {}
         if files is not None:
             fields['files'] = files
-        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-save', name=name, script=script, **fields)
+        return call(ctx, adapter.fastboot_sequences, action='sequence-save', name=name, script=script, **fields)
 
     @server.tool(annotations=write, structured_output=True)
     def delete_fastboot_sequence(preset_id: str, revision: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. Delete the saved preset at the reviewed revision. The original tasks and execution receipts remain available."""
-        return owner_call(ctx, adapter.fastboot_sequences, action='sequence-delete', id=preset_id, revision=revision)
+        """Delete a preset visible to this credential at the reviewed revision. Existing tasks retain their receipts."""
+        return call(ctx, adapter.fastboot_sequences, action='sequence-delete', id=preset_id, revision=revision)
 
     @server.tool(annotations=write, structured_output=True)
     def run_fastboot_sequence(target: FlashTarget, preset_id: str, revision: str, request_id: str,
-                              ctx: Context) -> dict[str, Any]:
-        """Owner only. Run a saved sequence on the exact USB download attachment. Review the script and confirm the specific target and revision with the user first. Steps can reset the board or write storage. Use the original request_id to recover an uncertain reply. Poll get_task and read step receipts with get_flash_events."""
-        return owner_call(ctx, adapter.run_fastboot_sequence, target=target, preset_id=preset_id,
-                          revision=revision, request_id=request_id)
+                              ctx: Context, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run a saved sequence on the exact USB download attachment. Maintainers need a previously verified, authorized board. Review the script, target, and revision with the user. Steps may reset the board or write storage. Recover an uncertain reply using the original request_id. Use get_task and get_flash_events for receipts."""
+        return call(ctx, adapter.run_fastboot_sequence, target=target, preset_id=preset_id,
+                    revision=revision, request_id=request_id, execution_lease=execution_lease)
 
     @server.tool(annotations=staging, structured_output=True)
     def read_board_eeprom(target: FlashTarget, request_id: str, ctx: Context) -> dict[str, Any]:

@@ -141,7 +141,7 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
     return discovery.public(resolved)
 
 
-def inspection_capabilities(discovery, target_id, generation, serial, actor='web', *, maintainer=False):
+def inspection_capabilities(discovery, target_id, generation, serial, actor='web', *, maintainer=False, sequence_owner=''):
     """Read the persisted inspection and its lease without opening hardware."""
     row = discovery.get(target_id, generation)
     if serial is not None and (row['serial'] or '') != serial:
@@ -169,7 +169,8 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
                 storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False,
                 eeprom_identity_supported=bool(eeprom), eeprom_identity_write_supported=bool(eeprom),
-                custom_fastboot_sequence=bool(actor == 'web' and features.get('custom_fastboot_sequence') and
+                custom_fastboot_sequence=bool(sequence_owner is not None and (not sequence_owner or row['serial'])
+                    and (actor == 'web' or sequence_owner) and features.get('custom_fastboot_sequence') and
                     all(data['device'].get(key) for key in ('vendor_id', 'product_id', 'usb_address'))))
     if (row['serial'] and data.get('supported') is True and profile.get('chip_family') in ('k1', 'k3')
             and (profile.get('ram_loader_protocol') == 'spacemit-ram-v1' or data.get('mode') == 'bootrom')

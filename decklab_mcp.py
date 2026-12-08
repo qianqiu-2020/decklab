@@ -3,7 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
-from decklab_core.collaboration import ROLE_TOOLS
+from decklab_core.collaboration import FASTBOOT_SEQUENCE_TOOLS, ROLE_TOOLS
 from dataclasses import dataclass, field
 import hashlib
 import math
@@ -95,6 +95,16 @@ TOOL_EXCLUSIONS_BY_SCOPE = {
     'device': STATION_WIDE_TOOLS,
     'connection': STATION_WIDE_TOOLS | SINGLE_BOARD_AGENT_TOOLS | IDENTIFIED_BOARD_TOOLS,
 }
+
+
+def tool_exclusions(scope):
+    base, _, role = (scope or '').partition(':')
+    excluded = TOOL_EXCLUSIONS_BY_SCOPE.get(base, frozenset())
+    if scope != 'owner' and (role != 'maintainer' or base not in ('all', 'device')):
+        excluded |= FASTBOOT_SEQUENCE_TOOLS
+    return excluded
+
+
 FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
@@ -1041,25 +1051,28 @@ class Adapter:
             client.actor = 'web'
         parameters = dict(parameters or {}, **scope)
         if post:
-            if target.target_id and client.execution_lease is None:
-                with self._lease_guard:
-                    self._prune_leases()
-                    caller = hashlib.sha256(client.token.encode()).hexdigest()
-                    has_cached = any(key[0] == caller for key in self._lease_cache)
-                if has_cached:
-                    # Resolve USB-to-board identity through the existing cached
-                    # capability query; never guess from the first cached lease.
-                    current = client.request('/api/flash-capabilities', query=scope)
-                    with self._lease_guard:
-                        cached = self._lease_cache.get((caller, current.get('board_serial')))
-                        if cached is not None:
-                            if cached['state'] != 'active':
-                                raise ClientError('Board lease is unconfirmed or expired; inspect ownership first',
-                                                  code='lease-unconfirmed')
-                            client.execution_lease = dict(cached['proof'])
+            if target.target_id:
+                self._use_cached_flash_lease(client, scope)
             with self.writing(client, identity=scope.get('target_id')):
                 return client.request(route, payload=parameters)
         return client.request(route, query=parameters)
+
+    def _use_cached_flash_lease(self, client, scope):
+        if client.execution_lease is not None:
+            return
+        with self._lease_guard:
+            self._prune_leases()
+            caller = hashlib.sha256(client.token.encode()).hexdigest()
+            has_cached = any(key[0] == caller for key in self._lease_cache)
+        if has_cached:
+            current = client.request('/api/flash-capabilities', query=scope)
+            with self._lease_guard:
+                cached = self._lease_cache.get((caller, current.get('board_serial')))
+                if cached is not None:
+                    if cached['state'] != 'active':
+                        raise ClientError('Board lease is unconfirmed or expired; inspect ownership first',
+                                          code='lease-unconfirmed')
+                    client.execution_lease = dict(cached['proof'])
 
     def flash_targets(self, token=None):
         return self.client(token).get('/api/flash-discover')
@@ -1074,6 +1087,8 @@ class Adapter:
                               'or ask the Web operator to read the board identity and click Copy USB target details.')
         request_id = validate_request_id(request_id)
         client, scope = self.flash_client(target, token)
+        if action == 'sequence-run':
+            self._use_cached_flash_lease(client, scope)
         payload = {'action': action, 'request_id': request_id, **fields, **scope}
 
         def verified(result):
@@ -1769,8 +1784,7 @@ def create_server(settings, adapter=None):
         @staticmethod
         def _unavailable_tools():
             scope = 'owner' if MCP_OWNER.get() else MCP_GRANT_SCOPE.get()
-            base, _, role = (scope or '').partition(':')
-            excluded = TOOL_EXCLUSIONS_BY_SCOPE.get(base, frozenset())
+            excluded = tool_exclusions(scope)
             return excluded if scope == 'owner' else excluded | OWNER_TOOLS
 
         @staticmethod

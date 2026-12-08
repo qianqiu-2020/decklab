@@ -11,6 +11,7 @@ import threading
 from .flash_discovery import _diagnostic, _selector
 from .flash_runner import _COMMAND_PRIVATE, flash_features
 from .flash_store import encode_document, validate_request
+from .board_ownership import ownership_for
 from .results import response
 from .tasks import TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 from .web_settings import _atomic
@@ -154,19 +155,21 @@ def retained_payload(root, artifact_id):
     return artifact_id in _preset_references(path, (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size))
 
 
-def _edit(artifacts, path, payload):
+def _edit(artifacts, path, payload, actor='web', sequence_owner=''):
     action = payload['action']
     with _LOCK:
         presets = _presets(path)
         if action == 'sequence-list':
             if set(payload) - {'action', 'actor'}:
                 raise TaskError('invalid sequence list request')
-            return response(200, {'ok': True, 'presets': sorted(presets.values(), key=lambda value: value['name'].casefold())})
+            visible = (preset for preset in presets.values() if preset.get('owner', '') == sequence_owner)
+            return response(200, {'ok': True, 'presets': sorted(visible, key=lambda value: value['name'].casefold())})
         preset_id = payload.get('id')
         if preset_id is not None and (not isinstance(preset_id, str) or not TASK_ID.fullmatch(preset_id)):
             raise TaskError('invalid Fastboot preset ID')
         previous = presets.get(preset_id)
-        if preset_id is not None and (not previous or previous['revision'] != payload.get('revision')):
+        if preset_id is not None and (not previous or previous.get('owner', '') != sequence_owner
+                                      or previous['revision'] != payload.get('revision')):
             raise TaskError('命令序列已被修改或删除，请重新读取', 409)
         if action == 'sequence-delete':
             if previous is None or set(payload) - {'action', 'actor', 'id', 'revision'}:
@@ -187,13 +190,15 @@ def _edit(artifacts, path, payload):
             preset_id = preset_id or secrets.token_hex(12)
             artifact_ids = sorted(set(files.values()) | {step['artifact_id'] for step in steps if 'artifact_id' in step})
             value = {'id': preset_id, 'name': name.strip(), 'script': script, 'artifact_ids': artifact_ids}
+            if sequence_owner:
+                value['owner'] = sequence_owner
             if files:
                 value['files'] = files
             presets[preset_id] = dict(value, revision=_digest(value))
             result = {'preset': presets[preset_id]}
         with artifacts.recovery_claim_locks((result.get('preset') or {}).get('artifact_ids', [])):
             for artifact_id in (result.get('preset') or {}).get('artifact_ids', []):
-                artifact = artifacts.get(artifact_id)
+                artifact = artifacts.get(artifact_id) if actor == 'web' else artifacts.get(artifact_id, actor)
                 if (artifact['state'] not in ('ready', 'claimed') or artifact['direction'] != 'upload'
                         or not 0 < artifact['size'] <= 1 << 30 or not _DIGEST.fullmatch(artifact.get('sha256') or '')):
                     raise TaskError(f'请重新选取文件 {artifact_id}', 409)
@@ -201,15 +206,15 @@ def _edit(artifacts, path, payload):
         return response(200, dict(result, ok=True))
 
 
-def handle(manager, discovery, payload, actor):
-    if actor != 'web':
-        raise TaskError('自定义 Fastboot 需要主访问身份', 403)
+def handle(manager, discovery, payload, actor, *, sequence_owner=''):
+    if sequence_owner is None or actor != 'web' and sequence_owner != actor:
+        raise TaskError('自定义 Fastboot 需要主访问身份或维护者授权', 403)
     artifacts, owner = manager.artifacts, discovery.registry_owner
     if owner is None or not owner.supports_board:
         raise TaskError('自定义 Fastboot 需要 Go 工位后端', 409)
     path = Path(artifacts.root).parent / 'fastboot-sequences.json'
     if payload['action'] != 'sequence-run':
-        return _edit(artifacts, path, payload)
+        return _edit(artifacts, path, payload, actor, sequence_owner)
     if set(payload) - {'action', 'actor', 'client_id', 'id', 'revision', 'target_id', 'target_generation', 'serial', 'request_id'}:
         raise TaskError('invalid Fastboot run request')
     target, generation, preset_id = (payload.get(key) for key in ('target_id', 'target_generation', 'id'))
@@ -229,10 +234,12 @@ def handle(manager, discovery, payload, actor):
         return response(202, {'ok': True, 'task': manager.tasks.store.get(original)})
     with _LOCK:
         preset = _presets(path).get(preset_id)
-    if not preset or preset['revision'] != payload.get('revision'):
+    if not preset or preset.get('owner', '') != sequence_owner or preset['revision'] != payload.get('revision'):
         raise TaskError('命令序列已被修改或删除，请重新读取', 409)
     row = discovery.get(target, generation)
     device, serial = _selector(row['document']['device']), row.get('serial') or ''
+    if sequence_owner and not serial:
+        raise TaskError('维护者只能在已核实板载身份的 USB 目标上运行自定义 Fastboot', 403)
     if payload.get('serial') not in (None, serial) or not all(device.get(key) for key in ('usb_address', 'vendor_id', 'product_id')):
         raise TaskError('USB 连接已变化，请重新选择此设备', 409)
     if not getattr(discovery.executor, 'features', flash_features)(discovery.argv).get('custom_fastboot_sequence'):
@@ -250,10 +257,12 @@ def handle(manager, discovery, payload, actor):
     scope = dict(actor=actor, task_id=task_id, target_id=target, generation=generation, serial=serial, client_id=client)
     sequence = dict(name=preset['name'], revision=preset['revision'], script=script, step_count=len(steps),
                     sources=list(sources.values()))
+    ownership = ownership_for(manager)
+    proof = ownership.proof() if ownership else None
 
     def accept(capacity):
         return owner.flash_probe('accept', **scope, worker_capacity=capacity, request_id=request_id,
-                                 input_digest=digest, fastboot_sequence=sequence)
+                                 input_digest=digest, fastboot_sequence=sequence, proof=proof)
 
     def finish(**values):
         owner.flash_probe('finish', **scope, **values)
@@ -275,7 +284,7 @@ def handle(manager, discovery, payload, actor):
                     **{key: rows[step['artifact_id']][key] for key in ('name', 'size', 'sha256')},
                 }} for step in steps]
                 check()
-                owner.flash_probe('issue', **scope)
+                owner.flash_probe('issue', **scope, proof=proof)
                 result = discovery.executor.fastboot_sequence(discovery.argv, device, wire, check, on_event=event)
             if not isinstance(result, dict) or type(result.get('steps_completed')) is not int or result['steps_completed'] != len(steps):
                 raise TaskError('刷机执行器未确认全部 Fastboot 步骤', 502)

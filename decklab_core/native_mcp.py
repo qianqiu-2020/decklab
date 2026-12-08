@@ -9,7 +9,7 @@ from types import SimpleNamespace, UnionType
 from typing import Any, Literal, Union, get_args, get_origin
 
 from decklab_mcp import (Adapter, ClientError, MCP_INSTRUCTIONS, MCP_OWNER, OWNER_TOOLS,
-                         Settings, TOOL_EXCLUSIONS_BY_SCOPE, register_tools)
+                         Settings, TOOL_EXCLUSIONS_BY_SCOPE, register_tools, tool_exclusions)
 from decklabctl import Client
 from .station_queries import STATION_QUERY_ROUTES
 from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
@@ -121,11 +121,12 @@ class ToolRegistry:
             MCP_OWNER.reset(marker)
 
     def catalog(self):
-        exclusions = {scope: sorted(names) for scope, names in TOOL_EXCLUSIONS_BY_SCOPE.items()}
+        exclusions = {scope: sorted(tool_exclusions(scope)) for scope in TOOL_EXCLUSIONS_BY_SCOPE}
         names = set(self.functions)
         for scope in ('all', 'device', 'connection'):
             for role, allowed in ROLE_TOOLS.items():
-                exclusions[scope + ':' + role] = sorted((names - allowed) | TOOL_EXCLUSIONS_BY_SCOPE[scope])
+                key = scope + ':' + role
+                exclusions[key] = sorted((names - allowed) | tool_exclusions(key))
         return {'instructions': MCP_INSTRUCTIONS, 'ownerTools': sorted(OWNER_TOOLS), 'tools': self.tools,
                 'toolExclusions': exclusions}
 
