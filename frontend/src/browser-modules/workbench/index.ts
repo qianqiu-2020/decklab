@@ -70,12 +70,13 @@ import {mountWorkbenchToolbar} from './toolbar';
       if (board) board.input_owner = owner;
     }
   });
-  let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false;
+  let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
     webUpdate.observeAccess(result);
     const recovery = result.board_recovery_authorized === true;
     const preview = result.desktop_preview_enabled === true;
+    desktopQuickConnect = result.desktop_quick_connect_enabled ?? recovery;
     $('b-usb-topology').hidden = result.usb_topology_enabled !== true;
     if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
       boardRecoveryAuthorized = recovery;
@@ -323,7 +324,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   }
   const flashing = createWorkbenchFlashEntry({
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
-    canBind: function () { return boardRecoveryAuthorized; },
+    isOwner: function () { return boardRecoveryAuthorized; },
     bindControl: function (context) {
       const ctx = terminalView.current;
       if (ctx && ctx.connectionId === context.connection_id) boardControl.bind(ctx);
@@ -350,6 +351,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   const desktop = desktopModule.create({byId:$,fetch:fetch,
     isOwner:function () { return boardRecoveryAuthorized; },
+    canQuickConnect:function () { return desktopQuickConnect; },
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
     prepareSetup:function () { ssh.close(); selectSetupSerial(); },getView:function () { return terminalView.current; }});

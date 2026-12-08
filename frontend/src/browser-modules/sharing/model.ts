@@ -19,7 +19,13 @@ export interface Access {
   share_host_allowed?: boolean;
   share_enabled?: boolean;
   agent_share_enabled?: boolean;
+  collaboration_enabled?: boolean;
+  managed_auth?: boolean;
+  admin_signed_in?: boolean;
+  admin_browser_session?: boolean;
+  collaborator?: {id: string; name: string; role: Role; delegate: boolean} | null;
 }
+export type Role = 'observer' | 'operator' | 'maintainer';
 export interface ShareLink {path: string; expires_in?: number}
 export type GrantRequest = {scope: Scope; serial: string}
   | {scope:'connection'; key: string; connection_id: string};
@@ -33,6 +39,10 @@ export interface Grant {
   key?: string;
   connection_id?: string;
   actor: string;
+  name?: string;
+  issuer?: string;
+  issuer_name?: string | null;
+  role?: Role | '';
   created: number;
   expires?: number | null;
   revoked?: number | null;

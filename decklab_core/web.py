@@ -982,8 +982,17 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     or not d.serial or payload.get('serial') != d.serial):
                 return self._json(403, {'error': '需要板卡身份和执行占用'})
             ownership.check(d.serial, actor, required=True)
+        collaborator_options = {}
+        if route in ('/api/task-start', '/api/desktop/open', '/api/desktop/quick-open'):
+            from .collaboration import collaborator_receipt
+            try:
+                collaborator = collaborator_receipt(self.headers.get('X-DeckLab-Collaborator'))
+            except (TypeError, ValueError):
+                return self._json(400, {'error':'invalid collaborator'})
+            if collaborator:
+                collaborator_options['collaborator'] = collaborator
         if route.startswith('/api/desktop/'):
-            result = self.manager.desktop.execute(route.rsplit('/', 1)[1], d, actor, payload)
+            result = self.manager.desktop.execute(route.rsplit('/', 1)[1], d, actor, payload, **collaborator_options)
             return self._json(result.status, result.payload)
         if route == '/api/artifact-create':
             result = ArtifactActions(self.manager).execute('create', payload, actor, d)
@@ -998,7 +1007,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             result = FlashActions(self.manager).recovery(payload, d, actor)
             return self._json(result.status, result.payload)
         if route == '/api/task-start':
-            result = TaskActions(self.manager).start(payload, d, actor)
+            creator = self.headers.get('X-DeckLab-ADB-Share-Creator')
+            options = {'adb_share_creator': creator} if creator else {}
+            result = TaskActions(self.manager).start(payload, d, actor, **options, **collaborator_options)
             return self._json(result.status, result.payload)
         return self._device_post(route, payload, d, actor)
 
@@ -1043,6 +1054,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(error.status, {'ok': False, 'error': str(error), 'code': error.code})
 
     def _device_post(self, route, payload, d, actor):
+        creator = self.headers.get('X-DeckLab-ADB-Share-Creator')
+        if creator:
+            sid = str(payload.get('sid') or '')
+            session = d.get_session(sid) if sid.startswith('adb') else None
+            if session is None or getattr(session, 'share_creator', '') != creator:
+                return self._json(403, {'error': '分享访客只能控制自己创建的 ADB 会话。可以旁观其他会话。'})
         actions = DeviceActions(self.manager, recover=try_rescue, recovery_binary=RESCUE_BIN)
         expected = self.headers.get('X-DeckLab-Connection') or payload.get('connection_id')
         web_serial_input = actor == 'web' and route == '/api/session-send' and payload.get('sid') == 'serial'

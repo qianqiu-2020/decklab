@@ -169,11 +169,6 @@ def https_listener(control, base):
             control.organization_https_bind = bind if dedicated_bind else None
             worker = threading.Thread(target=listener.serve_forever, name='decklab-https', daemon=True)
             worker.start()
-            if dedicated_bind and os.environ.get('DECKLAB_TRUST_LOOPBACK') == '1':
-                class LocalHTTP(original_handler):
-                    trust_loopback = True
-
-                control.RequestHandlerClass = LocalHTTP
             control.https_status = {'state': 'active', 'port': port,
                                     'certificate': 'decklab-local' if ca else 'provided'}
             print('decklab control on https://%s:%d/' % (url_host(bind), port), flush=True)

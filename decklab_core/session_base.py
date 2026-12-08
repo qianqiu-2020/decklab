@@ -41,7 +41,7 @@ def valid_ssh_password(value):
             and not any(char in value for char in '\r\n\x00'))
 
 
-def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recovery_boot=None, identify_task=None):
+def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recovery_boot=None, identify_task=None, collaborator=None):
     from .results import response
     from .tasks import RegistryUnavailable
     user = payload.get('ssh_user')
@@ -53,8 +53,9 @@ def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recover
     options = {'on_stage': on_stage} if on_stage is not None else {}
     if identify_task is not None:
         options['identify_task'] = identify_task
+    title = 'SSH · ' + collaborator['name'] if collaborator else str(payload.get('title') or '')[:2048]
     try:
-        session, err = device.ssh_connect(actor=actor, title=str(payload.get('title') or '')[:2048],
+        session, err = device.ssh_connect(actor=actor, title=title,
                                           ssh_user=user, ssh_password=password, **options)
     except SSHAuthenticationError as error:
         return response(502, {'ok': False, 'code': error.code, 'ssh_user': error.user, 'error': str(error)})
@@ -64,13 +65,16 @@ def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recover
         return response(503, {'ok': False, 'code': 'registry-unavailable', 'error': '终端会话登记未确认'})
     if not session:
         return response(502, {'ok': False, 'error': err})
+    if collaborator:
+        session.collaborator = collaborator
     note = getattr(session, 'ssh_credentials_note', '')
     return response(200, {'ok': True, 'sid': session.sid, 'ip': session.ip,
                           'persistent': bool(getattr(session, 'persistent', False)),
                           'auto_configured': bool(getattr(session, 'auto_configured', False)),
                           'ssh_credentials_saved': getattr(session, 'ssh_credentials_saved', False) is True,
                           'ssh_credentials_note': note if isinstance(note, str) else '',
-                          'device_key': device.key, 'serial': device.serial})
+                          'device_key': device.key, 'serial': device.serial,
+                          **({'collaborator':collaborator} if collaborator else {})})
 
 
 class SessionBase:
@@ -83,6 +87,7 @@ class SessionBase:
         self.user = user or os.environ.get('DECKLAB_SSH_USER', 'root')
         self.password = password if password is not None else os.environ.get('DECKLAB_SSH_PASSWORD', 'bianbu')
         self.actor, self.title, self.persistent, self.store = 'web', '', False, None
+        self.collaborator = None
         self.archive_close_confirmed = None
         self.agent_grants = None
         self.buf, self.base = bytearray(), 0
@@ -357,12 +362,17 @@ class SessionBase:
 
     def snapshot(self):
         with self.cv:
-            return {'sid': self.sid, 'kind': self.kind, 'ip': self.ip,
+            snapshot = {'sid': self.sid, 'kind': self.kind, 'ip': self.ip,
                     'actor': self.actor, 'title': self.title, 'persistent': self.persistent,
                     'log_error': self.log_error, 'transport_error': self.transport_error,
                     'alive': self.fd is not None and not self.closed,
                     'started': self.started, 'bytes': len(self.buf),
                     'terminal_state': self.terminal.metadata()}
+            if getattr(self, 'share_creator', ''):
+                snapshot['share_creator'] = self.share_creator
+            if self.collaborator:
+                snapshot['collaborator'] = self.collaborator
+            return snapshot
 
     def takeover(self, actor, client_id, revision=None):
         with self.write_lock:

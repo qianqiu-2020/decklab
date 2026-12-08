@@ -138,11 +138,16 @@ export function create(options: Options) {
     const controller = controllerOn(view, session);
     const remote = controller ? !owns(controller) : session.actor && session.actor !== 'web' && !takenOver.has(session.sid);
     const readonly = session.kind === 'log' || (active ? view.readonly ?? remote : remote);
+    const guest = window.DeckLabI18n?.translate('分享访客') || '分享访客';
+    const adbCreator = session.collaborator?.name || (session.share_creator ? guest + ' ' + session.share_creator.slice(-6)
+      : session.actor?.startsWith('device-agent/') ? '设备助手'
+      : session.actor?.startsWith('shared-agent/') ? '远程 MCP ' + session.actor.slice(-6) : '');
+    const sshCreator = session.collaborator?.name || session.actor;
     let label = session.kind === 'adb'
-      ? 'ADB · ' + (session.actor?.startsWith('device-agent/') ? '设备助手 · ' : '') + session.sid.slice(-6)
+      ? 'ADB · ' + (adbCreator ? adbCreator + ' · ' : '') + session.sid.slice(-6)
       : session.kind === 'serial' ? '串口'
       : session.kind === 'log' ? session.label || ''
-      : 'SSH ' + (session.actor ? session.actor + ' · ' : '') + (session.ip || session.sid);
+      : 'SSH ' + (sshCreator ? sshCreator + ' · ' : '') + (session.ip || session.sid);
     if (readonly) label += ' · 只读';
     if (session.log_error) label += ' · 日志写入失败';
     const hint = session.kind === 'adb' ? 'USB ADB · ' + (session.ip || '')

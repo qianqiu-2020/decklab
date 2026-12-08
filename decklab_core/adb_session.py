@@ -222,7 +222,7 @@ class AdbSession(SessionBase):
             transport.shutdown(socket.SHUT_RDWR)
 
 
-def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=None):
+def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=None, share_creator='', collaborator=None):
     serial, connection, stop = device.serial, device.connection_id, device.stop
     registry = device._sessions
     journal = terminal_journal(manager)
@@ -257,7 +257,7 @@ def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=Non
         try:
             port, endpoint, facts = resolve()
         except AdbTransportUnavailable as error:
-            if actor != 'web':
+            if actor != 'web' or share_creator or collaborator:
                 raise
             if recovery_boot:
                 port, endpoint, facts = recover_transport(device, connection, serial, recovery_boot, lambda: resolve(False),
@@ -270,6 +270,12 @@ def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=Non
             on_stage('opening-adb-terminal', port)
         session = AdbSession('adb' + secrets.token_hex(12), device, port, endpoint, facts)
         session.actor, session.title = actor, 'USB ADB'
+        if share_creator:
+            session.share_creator = share_creator
+            session.title += ' · 分享访客 ' + share_creator[-6:]
+        if collaborator:
+            session.collaborator = collaborator
+            session.title += ' · ' + collaborator['name']
         session._board_device = device
         grants = session.agent_grants = getattr(manager, 'agent_grants', None)
         control_session(session, actor, device.transactions.client_id)
@@ -297,12 +303,16 @@ def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=Non
             registry.pending -= 1
 
 
-def open_terminal(manager, device, payload, actor, *, on_stage=None, recovery_boot=None):
+def open_terminal(manager, device, payload, actor, *, on_stage=None, recovery_boot=None, share_creator='', collaborator=None):
     options = {}
     if on_stage is not None:
         options['on_stage'] = on_stage
     if recovery_boot:
         options['recovery_boot'] = recovery_boot
+    if share_creator:
+        options['share_creator'] = share_creator
+    if collaborator:
+        options['collaborator'] = collaborator
     try:
         session = connect(manager, device, payload, actor, **options)
     except AdbRecoveryNotIssued as error:
@@ -313,5 +323,9 @@ def open_terminal(manager, device, payload, actor, *, on_stage=None, recovery_bo
         return response(503, {'ok': False, 'code': 'registry-unavailable', 'error': '终端会话登记未确认'})
     except (OSError, subprocess.TimeoutExpired):
         return response(409, {'ok': False, 'error': '控制机暂时无法读取 USB 调试连接'})
-    return response(200, {'ok': True, 'sid': session.sid, 'ip': session.ip,
-                          'device_key': device.key, 'serial': device.serial})
+    result = {'ok': True, 'sid': session.sid, 'ip': session.ip, 'device_key': device.key, 'serial': device.serial}
+    if share_creator:
+        result['share_creator'] = share_creator
+    if collaborator:
+        result['collaborator'] = collaborator
+    return response(200, result)

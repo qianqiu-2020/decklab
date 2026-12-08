@@ -1663,6 +1663,29 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertIn('error', rpc(fixture.token, 'tools/call', params))
                 sample.assert_called_once()
 
+    def test_https_delegated_agent_catalog_and_dispatch_use_collaborator_role(self):
+        with self.https_owner_gateway() as (fixture, _, rpc, _):
+            store = fixture.grant_store
+            _, member = store.invite_collaborator('Operator', 'operator', True, 3600)
+            reader, _ = store.issue('all', issuer=member['id'], role='observer')
+            operator, _ = store.issue('all', issuer=member['id'])
+            maintainer, _ = store.issue('all', role='maintainer')
+
+            def advertised(token):
+                return {item['name'] for item in rpc(token, 'tools/list', {})['result']['tools']}
+
+            def call(token, name):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': {'device': fixture.device.key}})
+
+            self.assertIn('read_terminal', advertised(reader))
+            self.assertNotIn('send_input', advertised(reader))
+            self.assertIn('error', call(reader, 'send_input'))
+            self.assertIn('send_input', advertised(operator))
+            self.assertNotIn('boot_ram', advertised(operator))
+            self.assertIn('error', call(operator, 'boot_ram'))
+            self.assertIn('boot_ram', advertised(maintainer))
+            self.assertNotIn('create_agent_grant', advertised(maintainer))
+
     def test_mcp_confirms_the_archive_offer_from_a_web_identify_task(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
             device, token = fixture.device, fixture.owner_token

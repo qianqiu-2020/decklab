@@ -2194,7 +2194,7 @@ async function selectDuplicateSerialPort(h, features={}) {
 
 test('EEPROM editor remains available for duplicate serials and confirms the physical endpoint', async () => {
   let confirmation;
-  const h=harness(null,{confirm:msg=>{confirmation=msg;return true;}});
+  const h=harness(null,{isOwner:()=>true,confirm:msg=>{confirmation=msg;return true;}});
   const selected=await selectDuplicateSerialPort(h);
   h.get('fl-identity-read').click();
   const read=h.take('/api/flash-target');
@@ -2223,7 +2223,7 @@ test('EEPROM editor remains available for duplicate serials and confirms the phy
 });
 
 test('a completed identity read from the other physical port never enables EEPROM writes', async () => {
-  const h=harness(), target=await selectDuplicateSerialPort(h);
+  const h=harness(null,{isOwner:()=>true}), target=await selectDuplicateSerialPort(h);
   h.get('fl-identity-read').click();
   const request=h.take('/api/flash-target');
   request.resolve({task:{id:'crossed-read',state:'completed',result:{operation:'eeprom-read',
@@ -2236,7 +2236,7 @@ test('a completed identity read from the other physical port never enables EEPRO
 });
 
 test('read-only EEPROM keeps the original USB request after a lost acknowledgement', async () => {
-  const h=harness(), target=await selectDuplicateSerialPort(h, {eeprom_identity_write_supported:false});
+  const h=harness(null,{isOwner:()=>true}), target=await selectDuplicateSerialPort(h, {eeprom_identity_write_supported:false});
   h.get('fl-identity-read').click();
   const request=h.take('/api/flash-target');
   assert.equal(request.payload.serial,undefined);
@@ -2253,9 +2253,43 @@ test('read-only EEPROM keeps the original USB request after a lost acknowledgeme
   assert.equal(h.get('fl-identity-save').disabled,true);
 });
 
+test('a shared browser can identify an unresolved USB target but cannot edit EEPROM', async () => {
+  let copied;
+  const h = harness(null, {copyText(value) { copied = JSON.parse(value); return true; }});
+  const target = {target_id:'usb-unresolved', target_generation:'original-generation', serial:'',
+    mode:'loader', chip:'k3', present:true, usb:{port_path:[1,5]}, eeprom_identity_supported:true,
+    eeprom_identity_write_supported:true};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities:{...target, supported:false,
+    reason:'board-identity-read-required'}}); await drain();
+  assert.equal(h.get('fl-identity').open,true);
+  assert.equal(h.get('fl-identity-read').disabled,false);
+  h.get('fl-identity-read').click();
+  const denied = h.take('/api/flash-target');
+  denied.resolve({error:'此刷机操作需要主访问身份'},403); await drain();
+  assert.equal(h.get('fl-identity-status').textContent,'此刷机操作需要主访问身份');
+  h.get('fl-identity-read').click();
+  const read = h.take('/api/flash-target');
+  assert.equal(read.payload.action,'eeprom-read');
+  const resolved = {...target, target_generation:'verified-loader', serial:'BOARD-SAMPLE-01'};
+  read.resolve({task:{id:'resolved-read',state:'completed',result:{operation:'eeprom-read',
+    target_id:target.target_id,target_generation:resolved.target_generation,usb:target.usb,
+    serial:resolved.serial,mac:'02:01:02:03:04:05'}}}); await drain();
+  const probe = h.take('/api/flash-target');
+  assert.equal(probe.payload.target_generation,resolved.target_generation);
+  probe.resolve({target:resolved, capabilities:{...usbCapabilities, ...resolved}}); await drain();
+  assert.match(h.get('fl-identity-current').textContent,/BOARD-SAMPLE-01/);
+  h.get('fl-identity-copy-target').click();
+  assert.deepEqual(copied, {target_id:resolved.target_id, target_generation:resolved.target_generation, serial:resolved.serial});
+  assert.equal(h.get('fl-identity-save').hidden,true);
+  assert.equal(h.get('fl-identity-save').disabled,true);
+  assert.equal(h.requests.some(request => request.payload?.action === 'eeprom-save'),false);
+});
+
 test('an uncertain EEPROM save looks up the original receipt without submitting another write', async () => {
   let confirmations=0;
-  const h=harness(null,{confirm:()=>{confirmations++;return true;}});
+  const h=harness(null,{isOwner:()=>true,confirm:()=>{confirmations++;return true;}});
   const target=await selectDuplicateSerialPort(h, {eeprom_identity_write_supported:true});
   h.get('fl-identity-read').click();
   const result={operation:'eeprom-read',target_id:target.target_id,target_generation:target.target_generation,
@@ -3998,7 +4032,7 @@ test('legacy download preparation rejects a serial match returned for a differen
 });
 
 test('ordinary flash without remote control exposes binding and starts no board action', async () => {
-  const bindings = [], h = harness(new Map(), {canBind:()=>true,bindControl:value=>bindings.push(value.serial)});
+  const bindings = [], h = harness(new Map(), {isOwner:()=>true,bindControl:value=>bindings.push(value.serial)});
   h.api.open(controlledBoard);
   h.take('/api/flash-capabilities').resolve({...capabilities,supported:false}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
@@ -4129,7 +4163,7 @@ test('a matching USB target already in download mode bypasses hardware control',
 
 test('first-use fast flash offers binding and lets an unpaired BootROM be selected explicitly', async () => {
   const bindings = [];
-  const h = harness(new Map(), {canBind:()=>true, bindControl:board=>bindings.push(board.serial)});
+  const h = harness(new Map(), {isOwner:()=>true, bindControl:board=>bindings.push(board.serial)});
   h.api.open(controlledBoard, null, false, 'fast');
   h.take('/api/flash-capabilities').resolve({...capabilities,supported:false}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();

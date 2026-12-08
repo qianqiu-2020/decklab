@@ -19,7 +19,7 @@ function Launchers({actions, settingsOpening, settings}: {
     h('button', {id:'b-image-store', type:'button', 'aria-haspopup':'dialog', onClick:actions.openImages},
       icon('building-store'), '镜像商店'),
     h('button', {type:'button', class:'menu-trigger', popovertarget:'platform-menu',
-      'aria-controls':'platform-menu', 'aria-expanded':'false'}, icon('share'), '全站分享'),
+      'aria-controls':'platform-menu', 'aria-expanded':'false'}, icon('share'), '协作与授权'),
     h('button', {id:'b-shortcuts', type:'button', 'aria-haspopup':'dialog', 'aria-controls':'device-shortcuts',
       onClick:actions.openShortcuts}, icon('keyboard'), '快捷键'),
     h('button', {id:'b-settings', type:'button', 'aria-haspopup':'dialog',

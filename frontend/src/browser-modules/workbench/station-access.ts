@@ -4,6 +4,7 @@ import type {Access as SharingAccess} from '../sharing/model';
 export interface StationAccess extends UpdateAccess, SharingAccess {
   board_recovery_authorized?: boolean;
   desktop_preview_enabled?: boolean;
+  desktop_quick_connect_enabled?: boolean;
   usb_topology_enabled?: boolean;
 }
 

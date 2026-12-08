@@ -210,6 +210,8 @@ class DesktopSessions:
     def public(self, session):
         data = {key: session[key] for key in ('id', 'serial', 'connection_id', 'actor', 'client_id', 'display', 'login_stage',
             'display_kind', 'scale', 'created', 'needs_observation') if key in session}
+        if session.get('collaborator'):
+            data['collaborator'] = session['collaborator']
         config = session.get('config', {})
         if config.get('provider'):
             usb = 'usb_vnc_argv' in config or 'usb_rdp_endpoint' in config
@@ -253,7 +255,7 @@ class DesktopSessions:
         return result
 
     def open(self, device, actor, client_id, quick=False, *, reserved_id='', system_login=False,
-             initial_setup=False, expected_connection=None):
+             initial_setup=False, expected_connection=None, collaborator=None):
         if initial_setup and (not reserved_id or actor == 'web'):
             raise TaskError('首次设置检查需要设备助手的板卡执行占用', 403)
         stage = ''
@@ -338,14 +340,16 @@ class DesktopSessions:
                         if quick and session['connection_id'] != connection_id:
                             raise TaskError('板卡接线已变化，请关闭原会话后重新打开桌面', 409)
                         return {'session': self.public(session)}
-                    raise TaskError('该设备已有桌面会话，请协调原操作者关闭', 423)
+                    creator = (session.get('collaborator') or {}).get('name')
+                    message = '该设备已有桌面会话，请协调原操作者关闭'
+                    raise TaskError(message + (' · ' + creator if creator else ''), 423)
             # Reserve before connecting; another request cannot create a competing session.
             session = dict(id=reserved_id or 'desktop-' + secrets.token_hex(12), serial=device.serial, actor=actor,
                 connection_id=device.connection_id,
                 client_id=client_id, display=config['display'], display_kind=config['display_kind'],
                 scale=config.get('scale', 1), config=config, login_stage=stage, created=time.time(), needs_observation=True,
                 closed=False, lock=threading.RLock(), provider=None, frames={}, mode=None, ownership=None,
-                system_login=system_login,
+                system_login=system_login, collaborator=collaborator,
                 reserved=bool(reserved_id))
             self.sessions[session['id']] = session
         try:
@@ -373,6 +377,8 @@ class DesktopSessions:
         elif 'usb_vnc_argv' in config:
             self.setup.log_activity(serial, actor, 'desktop-adb', 'adb shell · wayvnc · USB 桌面已连接')
         record(config['provider'].upper() + ' · 连接已建立' + (' · ' + stage if stage else ''))
+        if collaborator:
+            self.setup.log_activity(device.serial, actor, 'desktop-connection', collaborator['name'] + ' · ' + session['id'])
         return {'session': self.public(session)}
 
     def frame(self, device, sid, actor, client_id=''):
@@ -678,7 +684,7 @@ class DesktopSessions:
             self.close_session(session)
         return len(rows)
 
-    def execute(self, route, device, actor, payload):
+    def execute(self, route, device, actor, payload, *, collaborator=None):
         try:
             client_id = payload.get('client_id', '') if actor == 'web' else ''
             if not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client_id):
@@ -723,10 +729,12 @@ class DesktopSessions:
                 system_login = payload.get('system_login', False)
                 if type(system_login) is not bool:
                     raise TaskError('system_login 必须为布尔值')
+                options = {'collaborator':collaborator} if collaborator else {}
                 result = self.open(device, actor, client_id, quick=True, system_login=system_login,
-                                   expected_connection=payload.get('connection_id'))
+                                   expected_connection=payload.get('connection_id'), **options)
             elif route == 'open':
-                result = self.open(device, actor, client_id)
+                options = {'collaborator':collaborator} if collaborator else {}
+                result = self.open(device, actor, client_id, **options)
             elif route == 'reserved-open':
                 initial_setup = payload.get('initial_setup', False)
                 system_login = payload.get('system_login', False)

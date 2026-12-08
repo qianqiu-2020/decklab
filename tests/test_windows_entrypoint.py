@@ -156,12 +156,7 @@ public class Fixture {
             subprocess.run([*powershell, '-Command', compile_child], cwd=directory,
                            check=True, capture_output=True, timeout=30)
             for code in (0, 37):
-                # Isolate credential persistence from process supervision. Windows SSH
-                # build accounts may have no DPAPI user profile.
-                token_file = Path(directory, 'data', 'lan-token.dpapi')
-                token_file.unlink(missing_ok=True)
-                command = ("function ConvertTo-SecureString { param($String, [switch]$AsPlainText, [switch]$Force) 'secure' }; "
-                           "function ConvertFrom-SecureString { process { 'fixture' } }; & $env:FIXTURE_LAUNCHER -Port 19543")
+                command = '& $env:FIXTURE_LAUNCHER -Port 19543'
                 result = subprocess.run([*powershell, '-Command', command],
                                         cwd=directory, env=dict(os.environ, FIXTURE_LAUNCHER=launcher,
                                                                 FIXTURE_HOST_EXIT=str(code)),
@@ -171,6 +166,7 @@ public class Fixture {
                     self.assertIn(b'decklab exited with code 37', result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(Path(directory, 'data', 'lan-token.dpapi').exists())
 
     def run_admin(self, arguments):
         return self.run_dispatch('admin', arguments)

@@ -145,11 +145,16 @@ class TaskActions:
             identifier = '请求编号 ' + reference['request_id']
         return response(503, dict(reference, ok=False, code=code, error='原' + operation + '结果待核对。' + identifier))
 
-    def start(self, payload, device, actor):
+    def start(self, payload, device, actor, *, adb_share_creator='', collaborator=None):
         try:
             if not isinstance(payload, dict):
                 raise TaskError('JSON object required')
             kind = payload.get('kind')
+            if adb_share_creator and (kind != 'adb-connect' or actor != 'web'
+                                      or not re.fullmatch(r'[0-9a-f]{16}', adb_share_creator)):
+                raise TaskError('共享 ADB 创建者无效', 403)
+            if collaborator and actor != 'web':
+                raise TaskError('协作者身份无效', 403)
             reader = self._receipt_reader()
             transfer = kind in FILE_TRANSFER_TASK_KINDS
             native_control = native_terminal = native_identify = False
@@ -230,6 +235,8 @@ class TaskActions:
                 # All remaining inputs, including optional SSH credentials and
                 # execution lease proofs, only enter a private HMAC in memory.
                 document = self._request_input(payload)
+                if collaborator:
+                    document['collaborator_id'] = collaborator['id']
                 store = self.tasks.transfer_store if transfer else self.tasks.store
                 input_digest = store.request_digest(document)
                 request_kind = {'kind': kind} if native_terminal or native_identify or native_ssh_enable else {}
@@ -408,6 +415,10 @@ class TaskActions:
                             context.issued()
                         if recovery_boot:
                             action_options['recovery_boot'] = recovery_boot
+                        if kind == 'adb-connect' and adb_share_creator:
+                            action_options['adb_share_creator'] = adb_share_creator
+                        if collaborator and kind in TERMINAL_OPEN_TASK_KINDS:
+                            action_options['collaborator'] = collaborator
                         result = DeviceActions(self.manager).execute(kind, request, device, actor, **action_options)
                 except TransactionError:
                     if native_terminal and not _adb_recovery_uncertain(context):
@@ -468,7 +479,9 @@ class TaskActions:
                 output = {key: value for key, value in result.payload.items() if key in (
                     'ok', 'device_key', 'serial', 'hostname', 'ips', 'sshd', 'identity_status',
                     'serial_source', 'sid', 'ip', 'auto_configured', 'already_connected',
-                    'ssh_credentials_saved', 'ssh_credentials_note')}
+                    'ssh_credentials_saved', 'ssh_credentials_note', 'share_creator', 'collaborator')}
+                if collaborator:
+                    output['collaborator'] = collaborator
                 if recovery_boot:
                     output['recover_from'] = request['recover_from']
                 if native_identify and result.payload.get('identified') is False:

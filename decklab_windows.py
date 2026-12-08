@@ -116,7 +116,7 @@ def main():
         SETTINGS.validate(SETTINGS.effective())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=int(os.environ.get('DECKLAB_PORT', '8898')))
-    parser.add_argument('--bind', default=os.environ.get('DECKLAB_BIND', '127.0.0.1'))
+    parser.add_argument('--bind', default=os.environ.get('DECKLAB_BIND', '0.0.0.0'))
     parser.add_argument('--no-browser', action='store_true')
     args = parser.parse_args()
     saved_environment = SETTINGS.read().get('environment', {})
@@ -233,7 +233,7 @@ def main():
                     os.environ.get('DECKLAB_AGENT_TOKENS_FILE', ''), AUTH_TOKEN)
                 ControlHandler.default_language = read_ui_language(BASE)
                 ControlHandler.grant_store = grants
-                ControlHandler.trust_loopback = os.environ.get('DECKLAB_TRUST_LOOPBACK') == '1'
+                ControlHandler.require_login = bool(getattr(sys, 'frozen', False))
                 # Closing the console window must not leave COM handles busy.
                 from decklab_core.console_close_windows import install as install_close_handler
                 install_close_handler(manager.release_ports, after=control.shutdown)

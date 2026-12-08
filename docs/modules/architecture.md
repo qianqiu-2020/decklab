@@ -90,7 +90,7 @@ sequenceDiagram
 | 刷机 | `flash_tasks.py`、`flash_runner.py` 将镜像检查、设备探测、计划确认和写入串起来，调用固定执行器 |
 | 工位核心与任务执行 | `native_registry_owner.py` 负责采集服务和 Go 子进程之间的调用。Go 管理设备、占用和任务记录，`tasks.py`、`transactions.py` 和 `board_maintenance.py` 协调任务执行、进度和恢复 |
 | 工位 MCP 网关与工具适配器 | `mcp_host.py` 启动 Go 网关，`native_mcp.py` 和 `decklab_mcp.py` 提供工具目录并按调用方授权调用 Web API |
-| 授权 | `agent_grants.py` 管理设备授权，`decklabctl.py` 给命令行提供受控操作 |
+| 协作与授权 | `agent_grants.py` 保存网页邀请和 Agent 授权，`collaboration.py` 集中核对网页协作者的操作权限。命令行使用同一工位的 Agent 授权 |
 | 配置和存储 | `web_settings.py`、`storage.py` 和 `schema.py` 管理配置、设备记录和数据库升级 |
 | 多工位调度 | `decklab_fleet/` 保存项目、资源分配和操作记录。`fleet_node.py` 从工位主动同步，`fleet_node_execution.py` 通过原采集器申请占用、执行操作和读取回执 |
 

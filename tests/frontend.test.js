@@ -1571,6 +1571,7 @@ test('ADB tabs open independent terminals on the selected USB board', async () =
     assert.equal(request.body.kind, 'adb-connect');
     assert.equal(request.body.serial, 'SN-A');
     assert.equal(request.body.connection_id, 'connection-A');
+    assert.equal(request.body.client_id, h.clientId);
     request.resolve({task: {id: sid, kind: 'adb-connect', state: 'completed', result: {ok: true, sid}}});
     await drain();
     h.terminals.at(-1).data('pwd\r'); await drain();
@@ -2076,7 +2077,7 @@ test('bulk close keeps serial, foreign sessions and local sessions that failed t
   const h = await setup(); h.select('A');
   h.take('/api/sessions').resolve({key: 'A', sessions: [
     {sid:'serial', kind:'serial'}, {sid:'ssh-local', kind:'ssh', actor:'web'},
-    {sid:'adb-local', kind:'adb', actor:'web'}, {sid:'ssh-agent', kind:'ssh', actor:'agent'},
+    {sid:'adb-local', kind:'adb', actor:'web', share_creator:'1234567890abcdef'}, {sid:'ssh-agent', kind:'ssh', actor:'agent'},
   ]}); await drain();
   const bar = h.get('d-tabs');
   bar.children.at(-1).children.find(button => button.textContent === '关闭全部会话').click();
@@ -2085,7 +2086,7 @@ test('bulk close keeps serial, foreign sessions and local sessions that failed t
   await drain();
   assert.equal(h.requests.some(req => !req.taken && req.url === '/api/session-close'), false);
   assert.equal(bar.children.some(button => button.textContent === 'SSH web · ssh-local'), false);
-  assert.ok(bar.children.some(button => button.textContent.startsWith('ADB ·')));
+  assert.ok(bar.children.some(button => button.textContent.startsWith('ADB · 分享访客 abcdef')));
   assert.ok(bar.children.some(button => button.textContent.includes('ssh-agent')));
   assert.ok(bar.children.some(button => button.textContent === '串口'));
   assert.match(h.get('d-status').textContent, /busy/);

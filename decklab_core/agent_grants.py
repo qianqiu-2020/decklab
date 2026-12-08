@@ -1,5 +1,6 @@
 """Persistent, revocable bearer grants for shared agent access."""
 import hashlib
+import hmac
 from contextlib import contextmanager
 import os
 import re
@@ -8,11 +9,13 @@ import sqlite3
 import threading
 import time
 from .compat import GRANT_PREFIXES
+from .collaboration import COLLABORATOR_FIELDS, ROLES, collaboration_name, collaboration_role
 from .schema import initialize
 
 
 GRANT_FIELDS = ('id,actor,scope,serial,created,expires,revoked,key,connection_id,'
-                'revocation_generation,backend_confirmed_generation')
+                'revocation_generation,backend_confirmed_generation,name,issuer,role')
+ADMIN_SESSION_SECONDS = 8 * 60 * 60
 
 
 class GrantRevoked(RuntimeError):
@@ -39,7 +42,7 @@ class AgentGrantStore:
             self.db.close()
             raise
 
-    def issue(self, scope, serial='', ttl=None, key='', connection_id=''):
+    def issue(self, scope, serial='', ttl=None, key='', connection_id='', *, name='', issuer='', role=''):
         if scope not in ('all', 'device', 'connection') or (scope == 'device' and not serial):
             raise ValueError('invalid grant scope')
         if scope == 'connection' and (not isinstance(key, str) or not key or len(key) > 256
@@ -47,6 +50,9 @@ class AgentGrantStore:
             raise ValueError('invalid connection grant target')
         if ttl is not None and (type(ttl) is not int or ttl <= 0):
             raise ValueError('invalid grant lifetime')
+        name = collaboration_name(name, required=False)
+        if not isinstance(role, str) or role and role not in ROLES:
+            raise ValueError('请选择有效的 Agent 角色')
         grant_id = secrets.token_hex(8)
         token = 'decklab-ag-' + secrets.token_urlsafe(32)
         now = int(time.time())
@@ -55,15 +61,25 @@ class AgentGrantStore:
                  'key': key if scope == 'connection' else '',
                  'connection_id': connection_id if scope == 'connection' else '',
                  'created': now, 'expires': now + ttl if ttl else None, 'revoked': None,
-                 'revocation_generation': 0, 'backend_confirmed_generation': 0}
-        with self.lock:
+                 'revocation_generation': 0, 'backend_confirmed_generation': 0, 'name': name, 'issuer': issuer, 'role': role}
+        with self.lock, self.db:
+            if issuer:
+                self.db.execute('BEGIN IMMEDIATE')
+                member = self.db.execute('SELECT role,expires FROM collaborators WHERE id=? AND revoked IS NULL '
+                                         'AND expires>? AND delegate=1', (issuer, now)).fetchone()
+                if not member:
+                    raise GrantRevoked('该协作者当前无权发放 Agent 授权')
+                grant['expires'] = min(grant['expires'] or member['expires'], member['expires'])
+                role = role or member['role']
+                if ROLES.index(role) > ROLES.index(member['role']):
+                    raise GrantRevoked('Agent 的角色不能超过授权人的权限')
+                grant['role'] = role
             self.db.execute('INSERT INTO grants '
-                            '(id,token_hash,actor,scope,serial,created,expires,revoked,key,connection_id) '
-                            'VALUES (?,?,?,?,?,?,?,?,?,?)',
+                            '(id,token_hash,actor,scope,serial,created,expires,revoked,key,connection_id,name,issuer,role) '
+                            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
                             (grant_id, hashlib.sha256(token.encode()).hexdigest(),
                              grant['actor'], scope, grant['serial'], now, grant['expires'], None,
-                             grant['key'], grant['connection_id']))
-            self.db.commit()
+                             grant['key'], grant['connection_id'], name, issuer, role))
         return token, grant
 
     def lookup(self, token):
@@ -77,10 +93,12 @@ class AgentGrantStore:
             return None
         return dict(row)
 
-    def list(self):
+    def list(self, issuer=None):
         with self.lock:
-            rows = self.db.execute('SELECT ' + GRANT_FIELDS + ' '
-                                   'FROM grants ORDER BY created DESC, id DESC LIMIT 200').fetchall()
+            where, args = (' WHERE issuer=?', (issuer,)) if issuer is not None else ('', ())
+            rows = self.db.execute('SELECT ' + GRANT_FIELDS + ',(SELECT name FROM collaborators WHERE id=grants.issuer) AS issuer_name'
+                                   ' FROM grants' + where +
+                                   ' ORDER BY created DESC, id DESC LIMIT 200', args).fetchall()
         return [dict(row) for row in rows]
 
     def revoke(self, grant_id):
@@ -88,12 +106,12 @@ class AgentGrantStore:
         result = self.revoke_request(grant_id, active_only=True)
         return result['actor'] if result else None
 
-    def revoke_request(self, grant_id, *, active_only=False):
+    def revoke_request(self, grant_id, *, active_only=False, issuer=None):
         """Commit token denial and its durable notification in one transaction."""
         with self.lock:
             row = self.db.execute('SELECT ' + GRANT_FIELDS + ' FROM grants WHERE id=?',
                                   (grant_id,)).fetchone()
-            if not row or active_only and row['revoked'] is not None:
+            if not row or active_only and row['revoked'] is not None or issuer is not None and row['issuer'] != issuer:
                 return None
             if row['revoked'] is None:
                 self.db.execute('UPDATE grants SET revoked=?,revocation_generation=revocation_generation+1 '
@@ -101,6 +119,86 @@ class AgentGrantStore:
             self.db.commit()
             return dict(self.db.execute('SELECT ' + GRANT_FIELDS + ' FROM grants WHERE id=?',
                                         (grant_id,)).fetchone())
+
+    def invite_collaborator(self, name, role, delegate, ttl):
+        name = collaboration_name(name)
+        role, delegate = collaboration_role(role, delegate)
+        if type(ttl) is not int or not 60 <= ttl <= 30 * 86400:
+            raise ValueError('邀请有效期应介于 1 分钟和 30 天之间')
+        now = int(time.time())
+        token = 'member-' + secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        member_id = secrets.token_hex(8)
+        with self.lock, self.db:
+            self.db.execute('INSERT INTO collaborators VALUES(?,?,?,?,?,?,?,NULL)',
+                            (member_id, digest, name, role, delegate, now, now + ttl))
+        return token, dict(id=member_id, name=name, role=role, delegate=delegate, created=now, expires=now + ttl, revoked=None)
+
+    def collaborator(self, token):
+        if not isinstance(token, str) or not re.fullmatch(r'member-[A-Za-z0-9_-]{43}', token):
+            return None
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with self.lock:
+            row = self.db.execute('SELECT ' + COLLABORATOR_FIELDS + ' FROM collaborators '
+                'WHERE token_hash=? AND revoked IS NULL AND expires>?', (digest, time.time())).fetchone()
+            return dict(row, delegate=bool(row['delegate'])) if row else None
+
+    def collaborators(self):
+        with self.lock:
+            rows = self.db.execute('SELECT ' + COLLABORATOR_FIELDS + ' FROM collaborators '
+                                   'ORDER BY created DESC,id DESC LIMIT 200').fetchall()
+            return [dict(row, delegate=bool(row['delegate'])) for row in rows]
+
+    def open_admin_session(self, password):
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        proof = hmac.new(password.encode(), token.encode(), hashlib.sha256).hexdigest()
+        now = int(time.time())
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM administrator_sessions WHERE expires<=?', (now,))
+            self.db.execute('INSERT INTO administrator_sessions VALUES(?,?,?)', (digest, proof, now + ADMIN_SESSION_SECONDS))
+        return token
+
+    def admin_session(self, token, password):
+        if not password or not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            return False
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with self.lock:
+            row = self.db.execute('SELECT password_proof FROM administrator_sessions WHERE token_hash=? AND expires>?',
+                                  (digest, time.time())).fetchone()
+        return bool(row and hmac.compare_digest(row['password_proof'],
+                    hmac.new(password.encode(), token.encode(), hashlib.sha256).hexdigest()))
+
+    def close_admin_session(self, token):
+        if re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            with self.lock, self.db:
+                self.db.execute('DELETE FROM administrator_sessions WHERE token_hash=?',
+                                (hashlib.sha256(token.encode()).hexdigest(),))
+
+    def change_collaborator(self, member_id, *, name='', role='', delegate=False, revoke=False):
+        if not isinstance(member_id, str) or not re.fullmatch(r'[0-9a-f]{16}', member_id):
+            raise ValueError('无效的协作者编号')
+        if not revoke:
+            name = collaboration_name(name)
+            role, delegate = collaboration_role(role, delegate)
+        now = int(time.time())
+        with self.lock, self.db:
+            if revoke:
+                cursor = self.db.execute('UPDATE collaborators SET revoked=COALESCE(revoked,?) WHERE id=?', (now, member_id))
+            else:
+                cursor = self.db.execute('UPDATE collaborators SET name=?,role=?,delegate=? '
+                    'WHERE id=? AND revoked IS NULL AND expires>?', (name, role, delegate, member_id, now))
+            if not cursor.rowcount:
+                return False
+            if revoke or not delegate:
+                self.db.execute('UPDATE grants SET revoked=?,revocation_generation=revocation_generation+1 '
+                                'WHERE issuer=? AND revoked IS NULL', (now, member_id))
+            else:
+                allowed = ROLES[:ROLES.index(role) + 1]
+                placeholders = ','.join('?' for _ in allowed)
+                self.db.execute('UPDATE grants SET revoked=?,revocation_generation=revocation_generation+1 '
+                    'WHERE issuer=? AND revoked IS NULL AND role NOT IN (' + placeholders + ')', (now, member_id, *allowed))
+            return True
 
     def pending_revocations(self):
         with self.lock:

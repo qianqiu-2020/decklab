@@ -144,11 +144,12 @@ class DeviceActions:
                               'error': '终端可能已收到输入，审计未确认。请查看原会话输出。'})
 
     def execute(self, action, payload, device, actor='web', *, on_stage=None, recovery_boot=None, identify_task=None,
-                registry_wait_outside_maintenance=False, marker_attempt=None):
+                registry_wait_outside_maintenance=False, marker_attempt=None, adb_share_creator='', collaborator=None):
         from .board_ownership import ownership_for
         ownership = ownership_for(self.manager)
         if ownership is None or not isinstance(payload, dict):
-            return self._execute(action, payload, device, actor, on_stage, recovery_boot, identify_task, marker_attempt)
+            return self._execute(action, payload, device, actor, on_stage, recovery_boot, identify_task,
+                                 marker_attempt, adb_share_creator, collaborator)
         client = payload.get('client_id', '') if actor == 'web' else ''
         data = payload.get('data')
         # Web UART input checks this owner during board admission, with the
@@ -164,12 +165,13 @@ class DeviceActions:
                         ownership.check(device.serial, actor, client, registry_wait_outside_maintenance=True)
                     else:
                         ownership.check(device.serial, actor, client)
-                return self._execute(action, payload, device, actor, on_stage, recovery_boot, identify_task, marker_attempt)
+                return self._execute(action, payload, device, actor, on_stage, recovery_boot, identify_task,
+                                     marker_attempt, adb_share_creator, collaborator)
         except TransactionError as error:
             return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
 
     def _execute(self, action, payload, device, actor='web', on_stage=None, recovery_boot=None,
-                 identify_task=None, marker_attempt=None):
+                 identify_task=None, marker_attempt=None, adb_share_creator='', collaborator=None):
         if not isinstance(payload, dict):
             return response(400, {'error': 'JSON object required'})
         if not isinstance(actor, str) or not actor or len(actor) > 80:
@@ -192,6 +194,10 @@ class DeviceActions:
                     with scope:
                         if opener:
                             options = {'identify_task': identify_task} if identify_task is not None else {}
+                            if adb_share_creator:
+                                options['share_creator'] = adb_share_creator
+                            if collaborator:
+                                options['collaborator'] = collaborator
                             return opener(self.manager, device, payload, actor, on_stage=on_stage,
                                           recovery_boot=recovery_boot, **options)
                         if web_serial_input:

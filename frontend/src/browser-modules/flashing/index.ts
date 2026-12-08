@@ -60,7 +60,7 @@ interface FlashingOptions {
   formatBytes(bytes?: number | null): string;
   copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
   clientId?: string;
-  canBind?(): boolean;
+  isOwner?(): boolean;
   bindControl(target: Board): void;
   openImageStore: ImageStore['open'];
   openImageWorkspace?: ImageWorkspaces['open'];
@@ -182,7 +182,7 @@ function create(options: FlashingOptions) {
       return !busy && !imageTransfer.active && !downloadControl.recoverable && !(task && ['queued', 'running'].includes(task.state));
     },
     isOpen:function () { return $('flash-dialog').open; },
-    canBind:function () { return !!options.canBind?.(); },
+    canBind:function () { return !!options.isOwner?.(); },
     hasTarget:hasDownloadTarget, readWiring:function (context) { return downloadControl.readWiring(context); },
     reset:resetDiscovery,
     setWiring:function (wiring) { downloadWiring = wiring; },
@@ -307,9 +307,10 @@ function create(options: FlashingOptions) {
   });
   var eeprom = mountEEPROM({
     byId:$, client:resultClient, requestId:id, scope:scope, current:same, port:targetView.portLabel, observe:observe, status:status,
+    copyText:options.copyText,
     context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy,
       identitySupported:(capabilities || board)?.eeprom_identity_supported === true,
-      identityWriteSupported:(capabilities || board)?.eeprom_identity_write_supported !== false,
+      identityWriteSupported:!!options.isOwner?.() && (capabilities || board)?.eeprom_identity_write_supported !== false,
       identityTaskResume:typeof (capabilities?.eeprom_identity_write_supported ?? board?.eeprom_identity_write_supported) === 'boolean',
       needsIdentity:capabilities?.reason === 'board-identity-read-required',
       selecting:!!task && awaitingSelection(task)}; },
@@ -561,7 +562,7 @@ function create(options: FlashingOptions) {
         busy:busy, preparing:preparingBoard, uncertain:submissionUnknown, transferring:imageTransfer.active,
         loaderSpeed:loaderLinkSpeed, wired:!!downloadWiring};
     },
-    picker:targetView.show, targets:downloadTargets, canBind:function () { return !!options.canBind?.(); },
+    picker:targetView.show, targets:downloadTargets, canBind:function () { return !!options.isOwner?.(); },
     preparationPending:preparationPending, capabilityReason:capabilityReason, ramStatus:ramImageStatus,
     writeOptions:writeOptions, savedImage:function () { return imageSelection.saved; }, image:imageInputs, firmware:firmwareInputs,
     setArtifacts:function (items) { artifacts = items; }, showFirmware:renderFirmwareOptions,

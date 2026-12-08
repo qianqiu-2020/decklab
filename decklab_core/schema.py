@@ -65,6 +65,29 @@ def _grants_revocations(db):
                'generation INTEGER NOT NULL, updated REAL NOT NULL)')
 
 
+def _grants_collaboration(db):
+    db.execute('CREATE TABLE IF NOT EXISTS collaborators (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, '
+               'name TEXT NOT NULL, role TEXT NOT NULL, delegate INTEGER NOT NULL, created INTEGER NOT NULL, '
+               'expires INTEGER NOT NULL, revoked INTEGER)')
+    columns = {row[1] for row in db.execute('PRAGMA table_info(grants)')}
+    for name in ('name', 'issuer'):
+        if name not in columns:
+            db.execute('ALTER TABLE grants ADD COLUMN ' + name + " TEXT NOT NULL DEFAULT ''")
+
+
+def _grants_roles(db):
+    columns = {row[1] for row in db.execute('PRAGMA table_info(grants)')}
+    if 'role' not in columns:
+        db.execute("ALTER TABLE grants ADD COLUMN role TEXT NOT NULL DEFAULT ''")
+        db.execute("UPDATE grants SET role=COALESCE((SELECT role FROM collaborators "
+                   "WHERE collaborators.id=grants.issuer), 'observer') WHERE issuer<>''")
+
+
+def _grants_admin_sessions(db):
+    db.execute('CREATE TABLE IF NOT EXISTS administrator_sessions '
+               '(token_hash TEXT PRIMARY KEY, password_proof TEXT NOT NULL, expires INTEGER NOT NULL)')
+
+
 def _registry_tasks(db):
     db.execute('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, kind TEXT NOT NULL, actor TEXT NOT NULL, '
                'client_id TEXT NOT NULL, state TEXT NOT NULL, progress TEXT NOT NULL, result TEXT, '
@@ -205,7 +228,8 @@ REGISTRY_MIGRATIONS = (_registry_initial, _registry_history, _registry_tasks, _r
                        _registry_log_aliases, _registry_board_usage_history, _registry_fleet_claims)
 TERMINAL_AUDIT_SCHEMA_VERSION = len(REGISTRY_MIGRATIONS) + 1
 TERMINAL_AUDIT_POLICY_TABLE = 'terminal_audit_bootstrap'
-GRANT_MIGRATIONS = (_grants_initial, _grants_connections, _grants_revocations)
+GRANT_MIGRATIONS = (_grants_initial, _grants_connections, _grants_revocations, _grants_collaboration,
+                    _grants_roles, _grants_admin_sessions)
 _SCHEMAS = {
     'registry': (0x444C5247, REGISTRY_MIGRATIONS, {
         'boards': 'serial label info first_seen last_seen last_path last_dev',
@@ -236,8 +260,10 @@ _SCHEMAS = {
     }),
     'grants': (0x444C4147, GRANT_MIGRATIONS, {
         'grants': 'id token_hash actor scope serial created expires revoked key connection_id '
-                  'revocation_generation backend_confirmed_generation',
+                  'revocation_generation backend_confirmed_generation name issuer role',
         'actor_revocations': 'actor generation updated',
+        'collaborators': 'id token_hash name role delegate created expires revoked',
+        'administrator_sessions': 'token_hash password_proof expires',
     }),
 }
 _SCHEMAS['registry-terminal-audit'] = (_SCHEMAS['registry'][0],

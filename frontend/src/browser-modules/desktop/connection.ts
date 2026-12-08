@@ -70,7 +70,7 @@ interface Options {
   current(view: Target, version: number): boolean;
   clientId?: string;
   settingsTimeout?: number;
-  isOwner(): boolean;
+  canQuickConnect(): boolean;
   sessionId(): string;
   enterSettings(): void;
   closePanel(): void;
@@ -256,7 +256,7 @@ export function createConnection(options: Options) {
 
   function openRoute(manual: boolean): 'read' | 'setup' | 'quick-open' | 'open' {
     if (!availability) return 'read';
-    if (!manual && setup()?.quick_connect && options.isOwner()) return 'quick-open';
+    if (!manual && setup()?.quick_connect && options.canQuickConnect()) return 'quick-open';
     return !availability.supported && setup() ? 'setup' : 'open';
   }
 

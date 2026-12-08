@@ -35,11 +35,13 @@ class MCPFlashTests(unittest.TestCase):
         return Adapter(Settings(fixture.url, token)), token
 
     def upload(self, adapter, target, task_id=''):
-        data = b'simulated partition replacement'
-        row = adapter.create_flash_artifact(target, 'opensbi.itb', len(data), task_id)['artifact']
-        adapter.append_artifact(row['id'], 0, base64.b64encode(data).decode())
+        data = b'simulated partition replacement' * 4096
+        prepared = adapter.create_flash_artifact(target, 'opensbi.itb', len(data), task_id)
+        row, direct = prepared['artifact'], prepared['direct_upload']
+        self.assertEqual(direct['chunk_bytes'], 1024 * 1024)
+        adapter.client().post(direct['append_path'], id=row['id'], offset=0, data_b64=base64.b64encode(data).decode())
         self.assertEqual(adapter.artifact(row['id'])['artifact']['received'], len(data))
-        sealed = adapter.seal_artifact(row['id'])['artifact']
+        sealed = adapter.client().post(direct['seal_path'], id=row['id'])['artifact']
         self.assertEqual(sealed['sha256'], hashlib.sha256(data).hexdigest())
         return sealed['id']
 
@@ -362,7 +364,7 @@ class MCPFlashTests(unittest.TestCase):
             unknown['device'] = dict(unknown['device'], port_path=[1, 6])
             fixture.executor.candidates.append(unknown)
             unbound = FlashTarget(**self.scope(next(row for row in self.discover(fixture) if not row['serial'])))
-            with self.assertRaises(ClientError):
+            with self.assertRaisesRegex(ClientError, '刷机工作区.*读取板载身份'):
                 adapter.probe_flash(unbound)
             connection, _ = fixture.grants.issue('connection', key='unused', connection_id='current-connection')
             raw = Adapter(Settings(fixture.url, connection))

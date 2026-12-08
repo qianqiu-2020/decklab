@@ -1,0 +1,106 @@
+"""Admission rules shared by the browser and its live desktop tunnel."""
+
+import json
+import re
+import unicodedata
+
+
+COLLABORATOR_FIELDS = 'id,name,role,delegate,created,expires,revoked'
+ROLES = ('observer', 'operator', 'maintainer')
+
+VIEW = frozenset((
+    'access', 'capabilities', 'devices', 'health', 'hardware', 'input-owner', 'operation', 'board-usage-history',
+    'serial', 'session', 'sessions', 'session-events', 'activity', 'commands', 'logs', 'log', 'boot-log', 'boot-search',
+    'boot-compare', 'tasks', 'task', 'desktop/sessions', 'desktop/frame', 'desktop/preview', 'desktop/stream',
+))
+OPERATOR_READ = frozenset(('desktop/clipboard', 'artifact', 'artifact-download'))
+MAINTAINER_READ = frozenset(('flash-discover', 'flash-capabilities', 'flash-events', 'image-library', 'image-catalog'))
+
+OPERATE = frozenset((
+    'send', 'input-claim', 'input-release', 'input-renew', 'operation-cancel',
+    'session-send', 'session-resize', 'session-close', 'session-takeover', 'session-release',
+    'desktop/open', 'desktop/quick-open', 'desktop/login-stage', 'desktop/input', 'desktop/close', 'desktop/clipboard',
+    'artifact-create', 'artifact-append', 'artifact-seal', 'artifact-delete', 'task-cancel',
+))
+MAINTAIN = frozenset((
+    'flash-target', 'flash-plan', 'flash-stream', 'flash-selection',
+    'image-download', 'image-prepare', 'image-workspace',
+))
+OPERATE_TASKS = frozenset((
+    'adb-connect', 'ssh-connect', 'file-upload', 'file-download', 'file-copy',
+    'hardware-power-on', 'hardware-power-off', 'hardware-wake', 'hardware-reset', 'hardware-enter-download',
+))
+MAINTAIN_TASKS = frozenset(('flash', 'ram-boot', 'nor-backup', 'flash-inspect', 'flash-preview', 'identify'))
+
+OBSERVE_TOOLS = frozenset('''
+    get_workbench_access get_capabilities list_devices hardware_actions get_input_owner get_board_usage_history
+    list_terminal_sessions read_terminal read_command_serial read_terminal_screen get_serial_capture_events
+    get_activity list_tasks get_task list_logs read_boot search_boots compare_boots read_archive_log read_log_preview
+    read_live_log_preview read_task_serial_log get_log_download create_log_line_link list_archived_commands
+    list_recorded_commands list_desktop_sessions capture_desktop
+'''.split())
+OPERATE_TOOLS = OBSERVE_TOOLS | frozenset('''
+    claim_board renew_board release_board open_desktop desktop_input close_desktop resize_terminal send_input
+    execute_command execute_adb_command execute_terminal_command close_ssh close_adb close_terminal_sessions
+    start_task create_file_artifact upload_file download_file copy_file cancel_task append_artifact seal_artifact
+    get_artifact read_download_artifact delete_artifact
+'''.split())
+MAINTAIN_TOOLS = OPERATE_TOOLS | frozenset('''
+    list_flash_targets probe_flash_target flash_capabilities read_device_storage preview_flash start_flash boot_ram
+    stream_flash confirm_stream_flash_layout preview_flash_selection confirm_flash_selection get_flash_events
+    create_flash_artifact download_image list_images list_downloaded_images
+'''.split())
+ROLE_TOOLS = dict(zip(ROLES, (OBSERVE_TOOLS, OPERATE_TOOLS, MAINTAIN_TOOLS)))
+
+
+def collaboration_name(value, *, required=True):
+    if (not isinstance(value, str) or len(value.strip()) > 64 or required and not value.strip()
+            or any(unicodedata.category(char).startswith('C') for char in value)):
+        raise ValueError('备注名应为 1 到 64 个可显示字符')
+    return value.strip()
+
+
+def collaboration_role(role, delegate):
+    if role not in ROLES or type(delegate) is not bool:
+        raise ValueError('请选择有效的协作角色')
+    return role, delegate
+
+
+def allows(member, method, route, payload=None, *, agent=False):
+    """Grant the same board capabilities to a named member or their Agent."""
+    if not route.startswith('/api/'):
+        return False
+    name = route.removeprefix('/api/')
+    role = member['role']
+    operator = role in ('operator', 'maintainer')
+    maintainer = role == 'maintainer'
+    if method == 'GET':
+        return (name in VIEW or operator and name in OPERATOR_READ or maintainer and name in MAINTAINER_READ
+                or member['delegate'] and name == 'agent-grants')
+    if name in ('agent-share', 'agent-revoke'):
+        return member['delegate']
+    if not operator:
+        return False
+    if name == 'task-start':
+        if payload is None:
+            return True  # The Web proxy checks the parsed task before forwarding.
+        kind = payload.get('kind')
+        command = agent and kind in ('serial-command', 'ssh-command', 'adb-command')
+        return isinstance(kind, str) and (kind in OPERATE_TASKS or command or maintainer and kind in MAINTAIN_TASKS) and not (
+            payload.get('recover_from') or payload.get('association') or payload.get('init_boot_marker'))
+    if name == 'flash-target' and payload is not None:
+        return maintainer and payload.get('action') in (None, 'eeprom-read')
+    if name == 'image-workspace' and payload is not None:
+        return maintainer and payload.get('action') == 'stage'
+    if agent and name in ('adb-connect', 'ssh-connect', 'session-result'):
+        return True
+    return name in OPERATE or maintainer and name in MAINTAIN
+
+
+def collaborator_receipt(header):
+    if not header:
+        return None
+    value = json.loads(header)
+    if not isinstance(value, dict) or not re.fullmatch(r'[0-9a-f]{16}', value.get('id', '')):
+        raise ValueError('invalid collaborator')
+    return {'id':value['id'], 'name':collaboration_name(value.get('name'))}

@@ -1138,24 +1138,31 @@ and `get_visual_case_run`.
 
 ## Web sharing and Agent grants
 
-Control owns GET `/api/access`, `/api/agent-grants` and POST `/api/agent-share`,
-`/api/agent-revoke`, `/api/share-link`. Agent grants cannot mint further grants.
-Authenticated browser-share recipients can manage agent grants; creating a
-browser share requires the primary credential. A browser device URL locates a
-board but does not restrict platform authorization. Agent tokens can restrict
-access to one serial. See [AGENT_ACCESS.md](../modules/agent-access.md) for sharing, revocation
+Control owns GET `/api/access`, `/api/collaborators`, `/api/agent-grants` and POST `/api/agent-share`,
+`/api/agent-revoke`, `/api/share-link`, `/api/collaborators`. Administrators manage
+browser invitations. A named collaborator with delegation permission can issue
+and revoke their own Agent grants up to their role. Agent grants cannot mint
+further grants. Browser roles apply across the station. Agent tokens can limit
+the same role to one board or connection. See [Agent access](../modules/agent-access.md) for sharing, revocation
 and command examples; do not call the collector's internal revocation endpoint.
 
 | Control route | Payload / response |
 | --- | --- |
 | GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open`, `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
-| GET `/manage` | Prompts for the primary Web credential when the browser has share-only access. After authentication, opens System Settings. |
-| POST `/api/access-password` | An authenticated direct loopback request with the matching `Origin` and an empty JSON object returns the active Web password for explicit clipboard copy. The response is never cached. |
+| GET / POST `/setup` | First-run password form and submission. Setup must use the station's direct loopback listener. |
+| GET / POST `/login` | Administrator sign-in from the station or over the network. The form submits `password` and starts a browser session. |
+| POST `/logout` | Ends the current administrator browser session. |
+| GET `/manage` | Uses administrator sign-in and opens System Settings. |
+| POST `/api/access-password` | Legacy development mode only. Returns the password to an authenticated direct loopback request with the matching `Origin` and an empty JSON object. |
 | GET `/api/agent-grants` | `grants` metadata, at most 200 newest rows; includes revoked rows and never returns token secrets |
-| POST `/api/agent-share` | `scope=all`, `device`, or `connection`; device scope requires nonempty `serial` (at most 128 characters); connection scope requires live `key` and expected `connection_id`; returns `token` once and `grant` metadata |
+| GET `/api/collaborators` | Station administrator only. Returns `members` without invitation secrets |
+| POST `/api/collaborators` | Station administrator only. `invite` takes `name`, `role` (`observer`, `operator`, `maintainer`), `ttl` in seconds and optional `delegate`. Returns `path` once. `update` takes `id`, `name`, `role`, `delegate`. `revoke` takes `id` |
+| POST `/api/agent-share` | `scope=all`, `device`, or `connection`. Optional `role` is `observer`, `operator`, or `maintainer`. Device scope requires `serial` (at most 128 characters). Connection scope requires a live `key` and expected `connection_id`. Returns `token` once and `grant` metadata. |
 | POST `/api/agent-revoke` | Grant `id` (16 lowercase hex characters); returns `id`, `revocation_generation`, `sessions_closed` and `revocation_pending`; repeat calls query/reconcile the same revocation |
 | POST `/api/share-link` | No payload required; primary credential only; returns relative `path` and `expires_in` |
 
+For installed stations, `GET /api/access` reports `managed_auth`, `admin_signed_in`,
+and `grant_role` (the Agent's role, or `null`).
 Control grant JSON bodies are limited to 64 KiB. Public grant creation does not
 accept a lifetime: it creates non-expiring revocable grants. Revocation rejects
 new authenticated operations immediately; `sessions_closed=false` means collector
@@ -1390,7 +1397,7 @@ or cleanup closes the native connection. Summaries omit keys, text and images.
 
 Managed external devices query the **original console**, not DeckLab, at `GET /api/ops/v1/devices`; activity updates go to that console's `/api/ops/v1/devices/<device>/reservations/<lease>`. These are integration dependencies, not additional DeckLab public routes. See [desktop configuration and reservation boundaries](../modules/remote-desktop.md).
 
-主访问身份可以对 `POST /api/flash-target` 提交 `action=eeprom-read` 或 `eeprom-save`，通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。以读取结果中的连接代号发起保存，保存尝试后需重新读取才能再次修改。
+主访问身份和持有效网页分享会话的浏览器可以对 `POST /api/flash-target` 提交 `action=eeprom-read`。仅主访问身份可以提交 `action=eeprom-save`。两种操作均通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。以读取结果中的连接代号发起保存，保存尝试后需重新读取才能再次修改。
 
 Go 工位可在同一路由管理自定义 Fastboot。`sequence-list` 读取工位命令库。`sequence-save` 接收 `name` 和 `script`，编辑时另传 `id` 和 `revision`。`sequence-delete` 接收 `id` 和 `revision`。执行器声明 `custom_fastboot_sequence` 时，主访问身份可用 `sequence-run` 提交 `id`、`revision`、`target_id`、`target_generation` 和唯一的 `request_id`。接口返回 202 和 `flash.operation=fastboot-sequence` 的任务记录。`GET /api/flash-events` 读取 `sequence-step` 记录。出现提交超时，应按原 `request_id` 和 USB 目标查询。命令格式见[自定义 Fastboot](../modules/flashing.md#自定义-fastboot)。
 

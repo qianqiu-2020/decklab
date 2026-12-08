@@ -2,7 +2,7 @@ import type {Task} from '../tasks/model';
 import type {Session, View} from './model';
 
 interface AdbFailure extends Error {taskId?: string; task?: Task; submissionUnknown?: boolean}
-interface AdbResult {ok?: boolean; sid?: string; ip?: string; error?: string}
+interface AdbResult {ok?: boolean; sid?: string; ip?: string; error?: string; share_creator?: string; collaborator?: Session['collaborator']}
 interface AdbOptions {
   current(): View | null;
   currentConnection(view: View, connectionId: string): boolean;
@@ -42,7 +42,7 @@ export function createAdbConnection(options: AdbOptions) {
       const sid = result.sid;
       const sessions = options.sessions();
       if (!sessions.some(session => session.sid === sid)) {
-        sessions.push({sid, kind:'adb', actor:'web', ip:result.ip});
+        sessions.push({sid, kind:'adb', actor:'web', ip:result.ip, share_creator:result.share_creator, collaborator:result.collaborator});
       }
       options.open(sid);
     } catch (error) {

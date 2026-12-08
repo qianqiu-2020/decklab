@@ -128,6 +128,30 @@ class Peer:
 
 
 class DesktopProxyTests(unittest.TestCase):
+    def test_named_browser_can_keep_watching_after_losing_desktop_control_permission(self):
+        with tunnel() as (control, backend, grants):
+            token, member = grants.invite_collaborator('Desktop tester', 'operator', False, 3600)
+            cookie = 'decklab_share=' + token
+            peer = Peer(control, cookie=cookie)
+            try:
+                peer.receive(peer.events.AcceptConnection)
+                self.assertEqual(peer.receive(peer.events.TextMessage).data, 'ready')
+                grants.change_collaborator(member['id'], name='Desktop tester', role='observer')
+                self.assertTrue(backend.closed.wait(2))
+            finally:
+                peer.close()
+            denied = Peer(control, cookie=cookie)
+            try:
+                self.assertEqual(denied.receive(denied.events.RejectConnection).status_code, 403)
+            finally:
+                denied.close()
+            viewer = Peer(control, cookie=cookie, protocols=['decklab-desktop-view-v1'])
+            try:
+                self.assertEqual(viewer.receive(viewer.events.AcceptConnection).subprotocol, 'decklab-desktop-view-v1')
+                self.assertEqual(viewer.receive(viewer.events.TextMessage).data, 'ready')
+            finally:
+                viewer.close()
+
     @mock.patch('decklab_core.control_server.public_mcp_host_allowed', return_value=False)
     def test_secondary_interface_matches_socket_and_browser_origin(self, _allowed):
         from decklab_core.desktop_proxy import public_origin

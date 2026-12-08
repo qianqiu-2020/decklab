@@ -113,8 +113,8 @@ func service(b *pipeBridge, proxyKey string) (http.Handler, error) {
 	options := &mcp.ServerOptions{Instructions: c.Instructions}
 	scoped, owner := mcp.NewServer(impl, options), mcp.NewServer(impl, options)
 	serversByGrant := make(map[string]*mcp.Server)
-	for _, scope := range []string{"all", "device", "connection"} {
-		if len(c.ToolExclusions[scope]) > 0 {
+	for scope, excluded := range c.ToolExclusions {
+		if scope != "owner" && len(excluded) > 0 {
 			serversByGrant[scope] = mcp.NewServer(impl, options)
 		}
 	}

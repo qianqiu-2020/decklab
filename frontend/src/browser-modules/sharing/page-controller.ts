@@ -1,9 +1,10 @@
 import {shareOrigin} from './address';
+import {roles} from './collaboration';
 import type {Access, Scope, SelectedBoard, ShareLink} from './model';
 import {copyShareText, errorText, reply} from './transport';
 
 export function createPageSharing(access: () => Access, accessLoaded: () => boolean, selected: SelectedBoard,
-    openAgent: (scope: Scope) => void) {
+    openAgent: (scope: Scope) => void, openCollaboration: (target?: string) => void) {
   const {h, render, Fragment} = window.preact;
   const {byId} = window.DeckLabUI;
   const siteStatus = byId('share-status'), deviceStatus = byId('device-share-status');
@@ -41,20 +42,33 @@ export function createPageSharing(access: () => Access, accessLoaded: () => bool
   }
 
   function paintPageShare() {
-    render(h(ShareLinkStatus, feedback.site), siteStatus);
+    const member = access().collaborator;
+    const memberRole = member && (window.DeckLabI18n?.translate?.(roles[member.role]) ?? roles[member.role]);
+    render(member ? h('span', {className:'collaboration-access'}, member.name + ' · ' + memberRole) : h(ShareLinkStatus, feedback.site), siteStatus);
     render(h(ShareLinkStatus, feedback.device), deviceStatus);
     const page = canPageShare(), busy = !!pendingPage;
     const agent = !!access().agent_share_enabled;
+    const collaboration = !!access().collaboration_enabled;
     const noAgent = '当前访问凭证无权生成 Agent 授权';
     render(h(Fragment, null,
-      shareButton('b-share', 'link', '网页链接（全部设备）', '创建可访问全部设备的网页链接',
-        !page, busy || !page, () => { void sharePage('site'); }),
+      shareButton('b-share', 'link', collaboration ? '管理协作与授权' : '网页链接（全部设备）',
+        '管理工位协作者和授权', !page, busy || !page, () => {
+          if (collaboration) openCollaboration(); else void sharePage('site');
+        }),
       shareButton('b-agent-share-all', 'robot', 'AI 授权（全部设备）',
-        agent ? '默认授权全部设备，可在授权范围中更改' : noAgent, false, !agent, () => openAgent('all'))),
+        agent ? '默认授权全部设备，可在授权范围中更改' : noAgent, collaboration || !agent, !agent, () => openAgent('all')),
+      access().managed_auth && !access().admin_signed_in && shareButton('b-admin-sign-in', 'lock', '管理员登录',
+        '管理员登录', false, false, () => window.location.assign('/login')),
+      access().managed_auth && access().admin_browser_session && h('form', {method:'post', action:'/logout'},
+        h('button', {type:'submit'}, '退出管理员登录'))),
     platformActions);
-    render(shareButton('b-device-share', 'link', '此设备链接（全站权限）',
-      page ? '链接默认打开此设备；网页授权仍可访问全部设备' : '当前凭证无权创建网页分享链接',
-      !accessLoaded(), busy || !page, () => { void sharePage('device'); }), deviceAction);
+    render(shareButton('b-device-share', 'link', collaboration ? '邀请协作者打开此设备' : '此设备链接（全站权限）',
+      page ? '链接默认打开此设备；网页授权适用于工位全部设备' : '当前凭证无权创建网页分享链接',
+      !accessLoaded(), busy || !page, () => {
+        const board = selected();
+        if (collaboration) { if (board) openCollaboration(board.serial || board.key); }
+        else void sharePage('device');
+      }), deviceAction);
     render(shareButton('b-agent-share', 'robot', 'AI 接入',
       agent ? '默认仅授权此设备，可在授权范围中更改' : noAgent, false, !agent, () => openAgent('device')), agentAction);
   }

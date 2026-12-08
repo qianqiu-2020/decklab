@@ -330,7 +330,8 @@ class DedicatedListenerTests(unittest.TestCase):
                 finally:
                     connection.close()
 
-            self.assertTrue(local_access()[1]['loopback_open'])
+            self.assertEqual(local_access()[0], 401)
+            self.assertEqual(local_access({'Authorization': 'Bearer ' + OWNER})[0], 200)
             self.assertEqual(local_access({'Forwarded': 'proto=https'})[0], 401)
             ca = Path(folder) / 'public-ca.pem'
             ca.write_text(ssl.DER_cert_to_PEM_cert(station.https_ca))

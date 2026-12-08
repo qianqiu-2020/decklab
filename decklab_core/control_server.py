@@ -1,7 +1,6 @@
 """Restartable TCP/static control plane that proxies API calls to the collector."""
 import argparse
 import base64
-import binascii
 import hmac
 import hashlib
 import http.client
@@ -30,12 +29,14 @@ from .compat import BEARER_GRANT_PREFIXES, GRANT_PREFIXES, LegacyRequest
 from .config import AUTH_TOKEN, BASE, SOCKET, STATIC, SETTINGS, LAUNCH_ENVIRONMENT, SHARE_SECONDS, read_ui_language
 from .web_settings import SettingsError
 from .settings_restart import activation_status, configure_control, reexecute
-from .agent_grants import AgentGrantStore
+from .agent_grants import AgentGrantStore, GrantRevoked
+from .access_identity import resolve as access_identity
+from .collaboration import allows as collaboration_allows
 from .artifact_actions import body_limit
 from .web_tls import https_listener
 from .httpd import TERMINAL_STREAM_LIMIT, WebTCPServer, admit_terminal_stream
 from .network import ip_address, lan_hosts, station_https_origin, url_host
-from . import __version__, static_assets
+from . import __version__, browser_auth, static_assets
 from .version import installation_version
 from .results import response as api_response
 from .request_json import load_object
@@ -313,7 +314,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     auth_token = AUTH_TOKEN
     agent_tokens = {}
     grant_store = None
-    trust_loopback = False
+    require_login = False
     organization_https = False
     share_seconds = SHARE_SECONDS
     default_language = ''
@@ -377,76 +378,113 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             self.close_connection = True
 
     def _owner_authorized(self):
-        value = self.headers.get('Authorization', '')
-        if value.startswith(BEARER_GRANT_PREFIXES):
-            return False
-        if not self.auth_token:
-            return True
-        if self.trust_loopback and not value and self._direct_loopback_origin():
-            return True
-        supplied = ''
-        if value.startswith('Bearer '):
-            supplied = value[7:]
-        elif value.startswith('Basic '):
-            try:
-                decoded = base64.b64decode(value[6:], validate=True).decode('utf-8')
-                user, supplied = decoded.split(':', 1)
-                if user not in ('decklab', 'seriald'):
-                    supplied = ''
-            except (binascii.Error, UnicodeDecodeError, ValueError):
-                supplied = ''
-        return hmac.compare_digest(supplied.encode('utf-8'), self.auth_token.encode('utf-8'))
+        return access_identity(self).owner
 
     def _authorized(self):
-        if self.headers.get('Authorization', '').startswith(BEARER_GRANT_PREFIXES):
-            return bool(self._agent_grant())
-        if self._owner_authorized():
-            return True
-        if self._agent_actor():
-            return True
-        if self._agent_grant():
-            return True
-        value = self.headers.get('Authorization', '')
-        if value.startswith('Bearer ') and self._valid_share(value[7:]):
-            return True
-        return self._browser_share()
+        return access_identity(self).kind != 'anonymous'
 
     def _agent_share_authorized(self):
         """Human browser collaborators may delegate board access to agents."""
-        if self.headers.get('Authorization', '').startswith(BEARER_GRANT_PREFIXES):
-            return False
-        if self._owner_authorized():
-            return True
-        value = self.headers.get('Authorization', '')
-        if value.startswith('Bearer '):
-            return self._valid_share(value[7:])
-        return self._browser_share()
+        identity = access_identity(self)
+        return bool(identity.owner or identity.member and identity.member['delegate']
+                    or identity.kind == 'legacy-share' and not self.require_login)
 
-    def _browser_share(self):
+    def _cookie_value(self, name, legacy=None):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get('Cookie', ''))
-            name = self._share_cookie_name()
-            session = cookie.get(name) or cookie.get(name.replace('decklab_', 'seriald_', 1))
+            session = cookie.get(name) or (cookie.get(legacy) if legacy else None)
         except Exception:
             session = None
-        return bool(session and self._valid_share(session.value))
+        return session.value if session else ''
+
+    def _share_cookie(self):
+        name = self._share_cookie_name()
+        return self._cookie_value(name, name.replace('decklab_', 'seriald_', 1))
+
+    def _tls_cookie(self):
+        return isinstance(getattr(self, 'connection', None), ssl.SSLSocket) or (
+            self.headers.get('X-Forwarded-Proto') == 'https' and self._configured_https_proxy())
+
+    def _admin_cookie_name(self):
+        return 'decklab_tls_admin' if self._tls_cookie() else 'decklab_admin'
+
+    def _initialize_admin_password(self, password):
+        if self.settings is None:
+            raise SettingsError('系统配置暂不可用', 503)
+        with self.settings.guard:
+            before = self.settings.snapshot(secrets=True)
+            if self.auth_token or before['configuration']['environment']['AUTH_TOKEN']:
+                raise SettingsError('管理员密码已经设置，请登录。', 409)
+            self.settings.save({'version':1, 'environment':{'AUTH_TOKEN':password}, 'documents':{}}, before['revision'])
+            ControlHandler.auth_token = type(self).auth_token = password
+            if getattr(self.server, 'settings_restart_revision', None) == before['restart_revision']:
+                active = self.settings.snapshot()
+                self.server.settings_revision = active['revision']
+                self.server.settings_restart_revision = active['restart_revision']
+
+    def _browser_share_token(self):
+        token = self._share_cookie()
+        return token if token and self._valid_share(token) else ''
+
+    def _browser_share(self):
+        return bool(self._browser_share_token())
+
+    def _browser_collaborator(self):
+        if hasattr(self, '_collaboration'):
+            return self._collaboration
+        return self._current_collaborator()
+
+    def _current_collaborator(self):
+        return access_identity(self).member
+
+    def _collaboration_denied(self, method, route):
+        self._collaboration = member = self._current_collaborator()
+        grant = self._agent_grant()
+        if grant and grant.get('role'):
+            if collaboration_allows(dict(grant, delegate=False), method, route, agent=True):
+                return False
+            self._json(403, {'code':'collaboration-permission-required',
+                             'error':'此操作超出当前 Agent 的角色权限'})
+            return True
+        named = (not self.headers.get('Authorization') and not self._owner_authorized()
+                 and self._share_cookie().startswith('member-'))
+        if not named or member is not None and collaboration_allows(member, method, route):
+            return False
+        self._json(403, {'code':'collaboration-permission-required',
+                         'error':'当前分享权限不包含此操作。请联系工位管理员调整协作权限。'})
+        return True
+
+    def _collaborators(self, *, write=False):
+        if not self._owner_authorized() or not self.grant_store or not self.auth_token:
+            return self._json(403, {'error':'工位管理员可在启用访问密码后管理协作'})
+        if not write:
+            return self._json(200, {'members':self.grant_store.collaborators()})
+        if self.headers.get('Sec-Fetch-Site') == 'cross-site':
+            return self._json(403, {'error':'请在同一工位页面管理协作'})
+        try:
+            payload = self._small_json_body()
+            action = payload.get('action')
+            if action == 'invite':
+                role = payload.get('role')
+                token, member = self.grant_store.invite_collaborator(payload.get('name'), role,
+                    payload.get('delegate', role in ('operator', 'maintainer')), payload.get('ttl', self.share_seconds))
+                return self._json(201, {'path':'/share/' + token, 'member':member})
+            if action in ('update', 'revoke'):
+                if not self.grant_store.change_collaborator(payload.get('id'), name=payload.get('name'),
+                        role=payload.get('role'), delegate=payload.get('delegate', False), revoke=action == 'revoke'):
+                    return self._json(404, {'error':'邀请不存在或已失效'})
+                return self._json(200, {'members':self.grant_store.collaborators()})
+            raise ValueError('无效的协作操作')
+        except (ValueError, UnicodeDecodeError) as error:
+            return self._json(400, {'error':str(error)})
 
     def _agent_actor(self):
-        value = self.headers.get('Authorization', '')
-        if not self.auth_token or not value.startswith('Bearer '):
-            return ''
-        token = value[7:]
-        for actor, expected in self.agent_tokens.items():
-            if hmac.compare_digest(token.encode('utf-8'), expected.encode('utf-8')):
-                return actor
-        return ''
+        identity = access_identity(self)
+        return identity.actor if identity.kind == 'service-agent' else ''
 
     def _agent_grant(self):
-        authorization = self.headers.get('Authorization', '')
-        if not self.grant_store or not authorization.startswith(BEARER_GRANT_PREFIXES):
-            return None
-        return self.grant_store.lookup(authorization[7:])
+        return access_identity(self).grant
 
     def _new_share(self):
         body = '%d.%s' % (int(time.time()) + self.share_seconds, secrets.token_urlsafe(12))
@@ -456,6 +494,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _valid_share(self, token):
         if not self.auth_token or len(token) > 160:
             return False
+        if token.startswith('member-'):
+            return bool(self.grant_store and self.grant_store.collaborator(token))
         try:
             expiry, nonce, signature = token.split('.')
             if not expiry.isdigit() or not nonce or not signature or int(expiry) < time.time():
@@ -475,12 +515,15 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         return 'decklab_tls_share' if tls else 'decklab_share'
 
     def _accept_share(self, token):
-        if not self._valid_share(token):
+        named = token.startswith('member-')
+        member = self.grant_store.collaborator(token) if named and self.auth_token and self.grant_store else None
+        if not (member if named else self._valid_share(token)):
             return self._json(403, {'error': '分享链接无效或已过期'})
         self.send_response(303)
         self.send_header('Location', '/')
         name = self._share_cookie_name()
-        max_age = max(0, int(token.split('.')[0]) - int(time.time()))
+        expires = member['expires'] if member else int(token.split('.')[0])
+        max_age = max(0, expires - int(time.time()))
         cookie = f'{name}={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax'
         self.send_header('Set-Cookie', cookie + ('; Secure' if name == 'decklab_tls_share' else ''))
         self.send_header('Cache-Control', 'no-store')
@@ -490,9 +533,16 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _require_auth(self, *, owner=False):
         if (self._owner_authorized() if owner else self._authorized()):
             return False
+        if self.require_login and not self.auth_token:
+            self._json(428, {'error':'请先在工位电脑设置管理员密码', 'code':'setup-required'})
+            return True
+        if not owner and self._share_cookie().startswith('member-') and self.command != 'HEAD':
+            self._json(401, {'error':'协作邀请已撤销或过期，请联系工位管理员', 'code':'collaboration-inactive'})
+            return True
         body = b'{"error":"authentication required","code":"unauthorized"}'
         self.send_response(401)
-        self.send_header('WWW-Authenticate', 'Basic realm="decklab", charset="UTF-8"')
+        if not self.require_login:
+            self.send_header('WWW-Authenticate', 'Basic realm="decklab", charset="UTF-8"')
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
@@ -502,6 +552,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         return True
 
     def _manage_sign_in(self):
+        if self.require_login:
+            if not self.auth_token:
+                return browser_auth.redirect(self, '/setup')
+            if not self._owner_authorized():
+                return browser_auth.redirect(self, '/login')
         if self._require_auth(owner=True):
             return
         self.send_response(303)
@@ -511,6 +566,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def _copy_access_password(self):
+        if self.require_login:
+            return self._json(403, {'error':'请使用管理员登录或发放独立授权'})
         origin = self._direct_loopback_origin()
         if not origin or self.headers.get('Origin') != origin or not self._owner_authorized():
             return self._json(403, {'error': '请在控制机的本机地址复制访问密码'})
@@ -1566,7 +1623,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if check_wiring and result['active_revision'] != result['revision'] and check_wiring(result['revision']):
                     result['active_revision'] = result['revision']
                 result['restart_available'] = callable(getattr(self.server, 'activate_settings', None))
-                result['local_password_copy_available'] = bool(self.auth_token and self._direct_loopback_origin())
+                result['local_password_copy_available'] = bool(not self.require_login and self.auth_token and self._direct_loopback_origin())
                 result['activation'] = activation_status(self.server)
                 return self._json(200, result)
             if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
@@ -1604,6 +1661,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 raise SettingsError('未知配置操作')
             incoming = payload.get('configuration')
             env = incoming.get('environment') if isinstance(incoming, dict) else None
+            if self.require_login and isinstance(env, dict) and env.get('AUTH_TOKEN') == '':
+                raise SettingsError('此工位需要管理员密码。请填写新密码或保留现有密码。')
             if isinstance(env, dict) and 'PUBLIC_ORIGIN' in env:
                 if (env['PUBLIC_ORIGIN'] != self.settings.effective()['environment']['PUBLIC_ORIGIN']
                         and (not self._private_web_authorized() or
@@ -1697,11 +1756,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         an explicit configured owner Bearer. Browser cookies, open access and
         trusted loopback do not supply owner credentials for this endpoint.
         """
-        authorization = self.headers.get('Authorization', '')
-        owner = (bool(self.auth_token) and authorization.startswith('Bearer ')
-                 and isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
-                 and self._owner_authorized())
-        grant = None if owner else self._agent_grant()
+        identity = access_identity(self)
+        owner = (identity.owner and identity.credential == 'bearer'
+                 and isinstance(getattr(self, 'connection', None), ssl.SSLSocket))
+        grant = identity.grant
         if not owner and not grant:
             self.close_connection = True
             if self.command == 'POST':
@@ -1756,7 +1814,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if owner:
                 headers['X-DeckLab-MCP-Owner'] = '1'
             elif grant:
-                headers['X-DeckLab-MCP-Grant-Scope'] = grant['scope']
+                headers['X-DeckLab-MCP-Grant-Scope'] = grant['scope'] + (':' + grant['role'] if grant.get('role') else '')
             if getattr(host, 'proxy_secret', ''):
                 headers['X-DeckLab-Gateway-Key'] = host.proxy_secret
             if length:
@@ -1810,15 +1868,20 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if grant and grant['scope'] == 'connection' and route in ('/api/image-download', '/api/image-catalog', '/api/image-library'):
                 return self._json(403, {'error': '镜像操作需要设备或全部设备范围的授权'})
             if grant and grant['scope'] != 'all' and route == '/api/flash-discover':
-                return self._json(403, {'error': '发现 USB 设备需要全部设备范围的授权'})
+                return self._json(403, {'code': 'usb-discovery-scope-required',
+                    'error': '当前 MCP 授权无法列出未核实的 USB 设备。请让同事在网页打开目标板的「刷机工作区」，'
+                             '选择实际 USB 端口并读取板载身份。核对板号后，点「复制 USB 目标信息」并交给 AI。'
+                             '也可以由主访问用户或持全部设备授权的 AI 执行 list_flash_targets。'})
             if agent_actor and route == '/api/control-slots':
                 return self._json(403, {'error': '只有管理员可以管理工位接线'})
-            if route in ('/api/desktop/quick-open', '/api/desktop/login-stage') and not self._owner_authorized():
+            member = self._browser_collaborator()
+            if (route in ('/api/desktop/quick-open', '/api/desktop/login-stage') and not self._owner_authorized()
+                    and not (member and collaboration_allows(member, 'POST', route))):
                 return self._json(403, {'error': '自动连接仅限网页主操作者'})
-            if route == '/api/desktop/preview' and not self._private_web_authorized():
+            if route == '/api/desktop/preview' and not (self._private_web_authorized() or member):
                 return self._json(403, {'error': '旁观桌面仅限网页主操作者'})
             if route == '/api/desktop/clipboard':
-                if agent_actor or not self._private_web_authorized() or self.headers.get('Sec-Fetch-Site') == 'cross-site':
+                if agent_actor or not (self._private_web_authorized() or member) or self.headers.get('Sec-Fetch-Site') == 'cross-site':
                     return self._json(403, {'error': '剪贴板仅限桌面主操作者'})
                 if self.command == 'POST' and self.headers.get_content_type() != 'application/json':
                     return self._json(400, {'error': '需要 application/json 请求'})
@@ -1841,6 +1904,23 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             body = self.rfile.read(length) if length else None
             if length and len(body) != length:
                 return self._json(400, {'error': 'incomplete body'})
+            if member and self.command == 'POST':
+                if (self.headers.get('Sec-Fetch-Site') == 'cross-site'
+                        or self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'):
+                    return self._json(403, {'error':'请在同一工位页面操作'})
+                operation = load_object(body or b'')
+                if not collaboration_allows(member, 'POST', route, operation):
+                    return self._json(403, {'code':'collaboration-permission-required', 'error':'当前分享权限不包含此操作'})
+                operation['actor'] = 'web'
+                body = json.dumps(operation, separators=(',', ':'), ensure_ascii=False).encode()
+                length = len(body)
+                if length > limit:
+                    return self._json(413, {'error':'请求内容超出大小限制'})
+            share_token = (self._browser_share_token() if self.command == 'POST'
+                           and not self.headers.get('Authorization') and not self._owner_authorized() else '')
+            share_client = None
+            if share_token and route == '/api/adb-connect':
+                return self._json(403, {'error': '请通过网页的「ADB 会话」新建共享终端'})
             if (self.command == 'POST' and route == '/api/desktop/discover'
                     and not self._owner_authorized()):
                 try:
@@ -1852,8 +1932,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if self.command == 'POST' and route == '/api/flash-target' and not self._owner_authorized():
                 try:
                     action = load_object(body or b'').get('action')
-                    if action in ('eeprom-read', 'eeprom-save', 'sequence-list', 'sequence-save',
-                                  'sequence-delete', 'sequence-run'):
+                    if (action == 'eeprom-read' and not share_token
+                            or action in ('eeprom-save', 'sequence-list', 'sequence-save',
+                                          'sequence-delete', 'sequence-run')):
                         return self._json(403, {'error': '此刷机操作需要主访问身份'})
                 except (ValueError, AttributeError):
                     return self._json(400, {'error': 'bad json'})
@@ -1874,7 +1955,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         return self._json(403, {'error': '运行团队用例需要已登记板卡的授权'})
                     if kind == 'adb-connect' and 'recover_from' in task_payload:
                         return self._json(403, {'error': 'ADB 服务恢复仅限主访问身份'})
-                    if kind in ('adb-command', 'ssh-command', 'serial-command', 'adb-connect') and not grant:
+                    if kind == 'adb-connect' and share_token and not member:
+                        share_client = task_payload.get('client_id') or ''
+                    elif kind in ('adb-command', 'ssh-command', 'serial-command', 'adb-connect') and not (grant or member):
                         return self._json(403, {'error': '板端命令需要主访问身份或 Agent 授权'})
                 except (ValueError, AttributeError):
                     return self._json(400, {'error': 'bad json'})
@@ -1889,19 +1972,37 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(400, {'error': 'bad json'})
                 if release.get('scope') == 'board' and release.get('execution_lease') is None:
                     return self._json(403, {'error': '只有主访问身份可以确认板卡占用恢复'})
-            if self.command == 'POST' and route == '/api/session-release' and not (grant or self._owner_authorized()):
-                return self._json(403, {'error': '释放共享终端需要主访问身份或设备授权'})
             if self.command == 'POST' and route in (
-                    '/api/session-send', '/api/session-resize', '/api/session-close', '/api/session-takeover', '/api/session-release'):
-                if (not grant and not self._owner_authorized()) or (grant and grant['scope'] == 'connection'):
-                    if str(load_object(body or b'').get('sid', '')).startswith('adb'):
-                        return self._json(403, {'error': 'ADB 终端需要主访问身份或板卡授权'})
+                    '/api/send', '/api/session-send', '/api/session-resize', '/api/session-close',
+                    '/api/session-takeover', '/api/session-release'):
+                command = load_object(body or b'')
+                adb = str(command.get('sid', '')).startswith('adb')
+                if member:
+                    pass  # Collector input ownership still applies to every collaborator.
+                elif adb and share_token and route != '/api/session-takeover':
+                    share_client = command.get('client_id') or ''
+                elif route == '/api/session-release' and not (grant or self._owner_authorized()):
+                    return self._json(403, {'error': '释放共享终端需要主访问身份或设备授权'})
+                elif adb and ((not grant and not self._owner_authorized()) or grant and grant['scope'] == 'connection'):
+                    return self._json(403, {'error': 'ADB 终端需要主访问身份或板卡授权'})
+            share_creator = ''
+            if share_client is not None:
+                if self.headers.get('Sec-Fetch-Site') == 'cross-site':
+                    return self._json(403, {'error': '请在同一工位页面操作共享 ADB 会话'})
+                if not isinstance(share_client, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', share_client):
+                    return self._json(400, {'error': '请从原网页打开或操作分享的 ADB 会话'})
+                share_creator = hmac.new(self.auth_token.encode(), (share_token + '\0' + share_client).encode(),
+                                         hashlib.sha256).hexdigest()[:16]
             target_path = target_override or self.path
             if self.command == 'POST' and agent_actor:
                 try:
                     payload = load_object(body or b'')
                 except (UnicodeDecodeError, ValueError, AttributeError):
                     return self._json(400, {'error': 'bad json'})
+                if grant and grant.get('role') and not collaboration_allows(
+                        dict(grant, delegate=False), 'POST', route, payload, agent=True):
+                    return self._json(403, {'code':'collaboration-permission-required',
+                                            'error':'此操作超出当前 Agent 的角色权限'})
                 if ('association' in payload and (route == '/api/identify'
                         or route == '/api/task-start')):
                     return self._json(403, {'error': 'Agent 令牌不能确认关联历史档案'})
@@ -1979,6 +2080,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                        'Content-Length': str(length)} if length else {}
             if route in ('/api/task-start', '/api/rescue', '/api/identify'):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
+            if share_creator:
+                headers['X-DeckLab-ADB-Share-Creator'] = share_creator
+            if member and self.command == 'POST':
+                headers['X-DeckLab-Collaborator'] = json.dumps({'id':member['id'], 'name':member['name']}, ensure_ascii=True)
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
                 headers['Range'] = self.headers['Range']
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
@@ -2003,6 +2108,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             timeout = 300 if slow else 30
             if grant and self._agent_grant() is None:
                 return self._json(401, {'error': 'Agent 授权已撤销或过期', 'code': 'unauthorized'})
+            if member:
+                current = self._current_collaborator()
+                if not current or not collaboration_allows(current, self.command, route,
+                        operation if self.command == 'POST' else None):
+                    return self._json(403, {'error':'协作权限已更改，请刷新页面', 'code':'collaboration-permission-required'})
             connection = self._collector_connection(timeout)
             connection.request(self.command, target_path, body=body, headers=headers)
             response = connection.getresponse()
@@ -2037,7 +2147,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     line = response.readline(65536)
                     if not line:
                         break
-                    if grant and not self._agent_grant():
+                    if (grant and not self._agent_grant() or member and not self._current_collaborator()):
                         break
                     self.wfile.write(line)
                     self.wfile.flush()
@@ -2046,7 +2156,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 chunk = response.read(65536)
                 if not chunk:
                     break
-                if route == '/api/artifact-download' and grant and not self._agent_grant():
+                if ((route == '/api/artifact-download' and grant and not self._agent_grant())
+                        or member and not self._current_collaborator()):
                     self.close_connection = True
                     break
                 self.wfile.write(chunk)
@@ -2072,6 +2183,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._accept_share(route[len('/share/'):])
         if route == '/manage':
             return self._manage_sign_in()
+        if route in ('/login', '/setup'):
+            if self.auth_token and self._owner_authorized():
+                return browser_auth.redirect(self, '/')
+            return browser_auth.page(self, 'setup' if self.require_login and not self.auth_token else 'login')
         if route == '/DeckLab-Root-CA.cer':
             ca = getattr(self.server, 'https_ca', None)
             if not ca:
@@ -2084,8 +2199,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return
         if route == '/decklabctl.py':
             return super().do_GET()
+        if route in ('/', '/index.html') and self.require_login and not self._authorized():
+            return browser_auth.redirect(self, '/login' if self.auth_token else '/setup')
         if self._require_auth():
             return
+        if route.startswith('/api/') and self._collaboration_denied('GET', route):
+            return
+        if route == '/api/collaborators':
+            return self._collaborators()
         if route == '/api/desktop/stream':
             from .desktop_proxy import proxy
             return proxy(self)
@@ -2191,15 +2312,24 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'package_version': installation_version(self.static_root),
                                     'web_component_version': self.web_assets.version if self.web_assets else None,
                                     'grant_scope': grant['scope'] if grant else None,
+                                    'grant_role': grant.get('role') or None if grant else None,
                                     'grant_expires': grant['expires'] if grant else None,
                                     'share_enabled': bool(self.auth_token and self._owner_authorized()),
+                                    'collaboration_enabled': bool(self.auth_token and self._owner_authorized() and self.grant_store),
                                     'board_recovery_authorized': self._owner_authorized(),
                                     'usb_topology_enabled': self._owner_authorized(),
-                                    'desktop_preview_enabled': self._private_web_authorized(),
+                                    'desktop_preview_enabled': bool(self._private_web_authorized() or self._browser_collaborator()),
+                                    'desktop_quick_connect_enabled': bool(self._owner_authorized() or self._browser_collaborator()
+                                        and collaboration_allows(self._browser_collaborator(), 'POST', '/api/desktop/quick-open')),
+                                    'collaborator': self._browser_collaborator(),
                                     'settings_enabled': bool(self.settings and self._owner_authorized()),
                                     'agent_share_enabled': bool(self._agent_share_authorized() and self.grant_store),
                                     'open_access': not bool(self.auth_token),
-                                    'loopback_open': bool(self.trust_loopback),
+                                    'managed_auth': self.require_login,
+                                    'loopback_open': False,
+                                    'admin_signed_in': bool(self.auth_token and self._owner_authorized()),
+                                    'admin_browser_session': bool(self._cookie_value(self._admin_cookie_name())
+                                                                 and self._owner_authorized()),
                                     'default_language': self.default_language,
                                     'public_origin': PUBLIC_ORIGIN,
                                     'dedicated_https': bool(getattr(self.server, 'organization_https_bind', None)),
@@ -2209,7 +2339,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/agent-grants':
             if not self._agent_share_authorized() or not self.grant_store:
                 return self._json(403, {'error': '需要有效的网页访问凭证才能管理 Agent 授权'})
-            return self._json(200, {'grants': self.grant_store.list()})
+            member = self._browser_collaborator()
+            return self._json(200, {'grants': self.grant_store.list(member['id'] if member else None)})
         if route == '/healthz':
             server = getattr(self, 'server', None)
             address = getattr(server, 'server_address', None)
@@ -2235,11 +2366,20 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         return self._json(404, {'error': 'not found'})
 
     def do_POST(self):
-        if urlparse(self.path).path == '/mcp':
+        route = urlparse(self.path).path
+        if route == '/mcp':
             return self._mcp_proxy()
+        if route in ('/login', '/setup', '/logout'):
+            return browser_auth.post(self, route[1:])
         if self._require_auth():
             return
-        route = urlparse(self.path).path
+        if (not self.headers.get('Authorization') and self._cookie_value(self._admin_cookie_name())
+                and self._owner_authorized() and not browser_auth.same_origin(self)):
+            return self._json(403, {'error':'请从同一工位页面提交操作'})
+        if route.startswith('/api/') and self._collaboration_denied('POST', route):
+            return
+        if route == '/api/collaborators':
+            return self._collaborators(write=True)
         if route == '/api/components/desktop/install':
             return self._open_update_installer(desktop=True)
         if route == '/api/components/titanx/install':
@@ -2275,6 +2415,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route in ('/api/agent-share', '/api/agent-revoke'):
             if not self._agent_share_authorized() or not self.grant_store:
                 return self._json(403, {'error': '需要有效的网页访问凭证才能管理 Agent 授权'})
+            member = self._browser_collaborator()
+            if member and self.headers.get('Sec-Fetch-Site') == 'cross-site':
+                return self._json(403, {'error':'请在同一工位页面管理 Agent 授权'})
             try:
                 payload = self._small_json_body()
             except (ValueError, UnicodeDecodeError):
@@ -2294,12 +2437,18 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                             return self._json(409, {'error': '设备连接已变化或未在线，请刷新后重新授权'})
                     except (OSError, http.client.HTTPException, ValueError):
                         return self._json(503, {'error': '无法核对当前设备连接'})
-                token, grant = self.grant_store.issue(scope, serial, key=key, connection_id=connection_id)
+                try:
+                    default_role = 'operator' if self.require_login and not member else ''
+                    role = payload.get('role') or default_role
+                    token, grant = self.grant_store.issue(scope, serial, key=key, connection_id=connection_id,
+                        name=payload.get('name', ''), issuer=member['id'] if member else '', role=role)
+                except (ValueError, GrantRevoked) as error:
+                    return self._json(getattr(error, 'status', 400), {'error':str(error)})
                 return self._json(200, {'token': token, 'grant': grant})
             grant_id = payload.get('id')
             if not isinstance(grant_id, str) or not re.fullmatch(r'[0-9a-f]{16}', grant_id):
                 return self._json(400, {'error': '无效的授权 ID'})
-            grant = self.grant_store.revoke_request(grant_id)
+            grant = self.grant_store.revoke_request(grant_id, issuer=member['id'] if member else None)
             if not grant:
                 return self._json(404, {'error': '授权不存在'})
             sessions_closed = self._close_revoked_sessions(grant)
@@ -2522,8 +2671,9 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
     ControlHandler.auth_token = AUTH_TOKEN
     ControlHandler.settings = SETTINGS
     ControlHandler.default_language = read_ui_language(BASE)
-    if local_station is not None:
-        ControlHandler.trust_loopback = os.environ.get('DECKLAB_TRUST_LOOPBACK') == '1'
+    ControlHandler.require_login = bool(getattr(sys, 'frozen', False)
+                                        or installation_version(Path(__file__).resolve().parents[1])
+                                        or installation_version(STATIC))
     ControlHandler.grant_store = AgentGrantStore(os.path.join(BASE, 'agent-grants.sqlite3'))
     tokens_path = os.environ.get('DECKLAB_AGENT_TOKENS_FILE', '')
     try:

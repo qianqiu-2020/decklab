@@ -14,7 +14,7 @@ import time
 import unittest
 from unittest import mock
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener, urlopen
 
 from decklab_core.storage import Store
 from decklab_core import __version__
@@ -712,10 +712,15 @@ service_action() {
             agent_path = root / 'agent'
             agent_path.mkdir(mode=0o700)
             agent_socket = agent_path / 'control.sock'
+            owner = 'packaged-station-test-password'
+            opener = build_opener()
+            opener.addheaders.append(('Authorization', 'Bearer ' + owner))
+            urlopen = opener.open
             env = dict(os.environ, PYTHONPATH=str(code), DECKLAB_BASE=str(state),
                        DECKLAB_STATIC=str(code), DECKLAB_SOCKET=str(collector_socket),
                        DECKLAB_BY_PATH=str(ports), DECKLAB_PORT=str(port), DECKLAB_BIND='127.0.0.1',
-                       DECKLAB_DEVICE_AGENT_KEY='', DECKLAB_MCP_ENABLED='1', DECKLAB_HTTPS_PORT='0')
+                       DECKLAB_DEVICE_AGENT_KEY='', DECKLAB_MCP_ENABLED='1', DECKLAB_HTTPS_PORT='0',
+                       DECKLAB_AUTH_TOKEN=owner)
             collector = subprocess.Popen(['python3', '-m', 'decklab_core.collector_server'], cwd=code, env=env,
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             control = runner = None
@@ -843,6 +848,7 @@ service_action() {
                         urlopen(url + route)
                     self.assertEqual(error.exception.code, 404)
                 cli = subprocess.run(['python3', str(code / 'decklabctl.py'), '--url', url, 'devices'],
+                                     env=dict(os.environ, DECKLAB_TOKEN=owner),
                                      capture_output=True, text=True, timeout=5)
                 self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
                 self.assertEqual(json.loads(cli.stdout)['devices'][0]['key'], 'test-board')

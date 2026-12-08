@@ -170,7 +170,7 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
     @server.tool(annotations=staging, structured_output=True)
     def create_flash_artifact(target: FlashTarget, name: str, size: int, ctx: Context,
                               task_id: str = '', execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Create an upload artifact for an image/package or partition file, not a server filesystem path. For an awaiting-selection task include task_id and its original target generation; then append chunks and seal."""
+        """Reserve an upload for an image or partition file. For a file on your computer, use the returned direct_upload paths with the same origin and Bearer token, or decklabctl flash-upload. The recipient is the station. For an awaiting-selection task include task_id and its original target generation."""
         return call(ctx, adapter.create_flash_artifact, target=target, name=name, size=size,
                     task_id=task_id, execution_lease=execution_lease)
 

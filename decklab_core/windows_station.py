@@ -436,7 +436,6 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
             web_update=update)
         local = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(bind, bind)
         try:
-            active_token = saved.get('AUTH_TOKEN', token)
             expected = None
             if components:
                 page = (asset.root if asset else root) / 'index.html'
@@ -448,6 +447,16 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
 
             def probe():
                 pid = child.pid  # The new child must bind before we send credentials.
+                active_token = settings.read().get('environment', {}).get('AUTH_TOKEN', token)
+                if not active_token:
+                    connection = http.client.HTTPConnection(local, port, timeout=1)
+                    try:
+                        connection.request('GET', '/index.html')
+                        response = connection.getresponse()
+                        if response.status == 303 and response.getheader('Location') == '/setup':
+                            return True
+                    finally:
+                        connection.close()
                 health = _request(http.client.HTTPConnection(local, port, timeout=1), '/healthz', active_token)
                 if health.get('pid') != pid:
                     return False
@@ -637,7 +646,7 @@ def _settings(base):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bind', default=os.environ.get('DECKLAB_BIND', '127.0.0.1'))
+    parser.add_argument('--bind', default=os.environ.get('DECKLAB_BIND', '0.0.0.0'))
     parser.add_argument('--port', type=int, default=int(os.environ.get('DECKLAB_PORT', '8898')))
     parser.add_argument('--no-browser', action='store_true')
     parser.add_argument('--demo', type=Path, metavar='FRESH_DATA_DIR',

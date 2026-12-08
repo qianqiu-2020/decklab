@@ -155,9 +155,7 @@ Type: files; Name: "{app}\titanx\component-manifest.json"
 Name: "{app}\data"; Flags: uninsneveruninstall
 
 [Icons]
-Name: "{group}\DeckLab - 本机访问"; Filename: "{app}\Start-decklab.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
-Name: "{group}\DeckLab - 局域网无密码"; Filename: "{app}\Start-decklab-LAN-Open.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
-Name: "{group}\DeckLab - 局域网有密码"; Filename: "{app}\Start-decklab-LAN.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
+Name: "{group}\DeckLab"; Filename: "{app}\Start-decklab-LAN.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
 Name: "{group}\DeckLab - 安装 USB 刷机驱动"; Filename: "{app}\Install-decklab-USB-Driver.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
 #endif

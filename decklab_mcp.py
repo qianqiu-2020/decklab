@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decklab_core.collaboration import ROLE_TOOLS
 from dataclasses import dataclass, field
 import hashlib
 import math
@@ -70,6 +71,9 @@ OWNER_TOOLS = frozenset({'set_log_alias',
 # These exclusions mirror unconditional Web scope checks. Board availability,
 # attachment checks and operation-specific permissions are checked at execution.
 STATION_WIDE_TOOLS = frozenset({'list_flash_targets', 'copy_file'})
+USB_TARGET_HELP = ('主访问用户或持全部设备授权的 AI 可以调用 list_flash_targets。'
+                   '单板授权请让同事在网页「刷机工作区」选中实际 USB 端口、读取板载身份，'
+                   '核对板号后点击「复制 USB 目标信息」并交给 AI。')
 DELEGATED_BOARD_TOOLS = frozenset({'diagnose_board', 'run_board_visual_test', 'get_board_visual_test'})
 SINGLE_BOARD_AGENT_TOOLS = DELEGATED_BOARD_TOOLS | frozenset({
     'check_board_visual_agent',
@@ -339,10 +343,11 @@ class Adapter:
             raise ClientError('A configured owner credential is required', status=401, code='unauthorized')
 
     def grant_scope(self, token):
-        scope = self.client(token).request('/api/access').get('grant_scope')
+        access = self.client(token).request('/api/access')
+        scope, role = access.get('grant_scope'), access.get('grant_role')
         if scope not in ('all', 'device', 'connection'):
             raise ClientError('A current DeckLab agent grant is required', status=401, code='unauthorized')
-        return scope
+        return scope + ':' + role if role in ROLE_TOOLS else scope
 
     def capabilities(self, token=None):
         return self.client(token).request('/api/capabilities')
@@ -1065,7 +1070,8 @@ class Adapter:
     def _submit_usb_operation(self, target, action, operation, request_id, token, matches, **fields):
         if (not isinstance(target, FlashTarget) or not isinstance(target.target_generation, str)
                 or not re.fullmatch(r'[0-9a-f]{24}', target.target_generation)):
-            raise ClientError('Use the exact USB target and generation returned by list_flash_targets')
+            raise ClientError('Use the exact target_id and target_generation from list_flash_targets, '
+                              'or ask the Web operator to read the board identity and click Copy USB target details.')
         request_id = validate_request_id(request_id)
         client, scope = self.flash_client(target, token)
         payload = {'action': action, 'request_id': request_id, **fields, **scope}
@@ -1123,7 +1129,7 @@ class Adapter:
 
     def probe_flash(self, target, token=None):
         if not target.target_id:
-            raise ClientError('USB capability detection requires a discovered target')
+            raise ClientError('USB 能力探测需要当前目标编号和连接代次。' + USB_TARGET_HELP)
         return self.flash_api(target, '/api/flash-target', post=True, token=token)
 
     def flash_capabilities(self, target, token=None):
@@ -1403,7 +1409,17 @@ class Adapter:
         parameters = dict(name=name, size=size)
         if task_id:
             parameters['task_id'] = task_id
-        return self.flash_api(target, '/api/artifact-create', parameters, post=True, token=token)
+        result = self.flash_api(target, '/api/artifact-create', parameters, post=True, token=token)
+        result['direct_upload'] = {
+            'method': 'POST',
+            'append_path': '/api/artifact-append',
+            'append_fields': ['id', 'offset', 'data_b64'],
+            'chunk_bytes': 1024 * 1024,
+            'seal_path': '/api/artifact-seal',
+            'seal_fields': ['id'],
+            'authorization': 'Use the same Bearer token and origin as /mcp.',
+        }
+        return result
 
     def append_artifact(self, artifact_id, offset, data_b64, token=None):
         if not isinstance(data_b64, str) or len(data_b64) > 60000:
@@ -1753,16 +1769,24 @@ def create_server(settings, adapter=None):
         @staticmethod
         def _unavailable_tools():
             scope = 'owner' if MCP_OWNER.get() else MCP_GRANT_SCOPE.get()
-            excluded = TOOL_EXCLUSIONS_BY_SCOPE.get(scope, frozenset())
+            base, _, role = (scope or '').partition(':')
+            excluded = TOOL_EXCLUSIONS_BY_SCOPE.get(base, frozenset())
             return excluded if scope == 'owner' else excluded | OWNER_TOOLS
+
+        @staticmethod
+        def _role_allows(name):
+            _, _, role = (MCP_GRANT_SCOPE.get() or '').partition(':')
+            return MCP_OWNER.get() or not role or name in ROLE_TOOLS.get(role, ())
 
         async def list_tools(self):
             tools = await super().list_tools()
             excluded = self._unavailable_tools()
-            return [tool for tool in tools if tool.name not in excluded]
+            return [tool for tool in tools if tool.name not in excluded and self._role_allows(tool.name)]
 
         async def call_tool(self, name, arguments, context=None):
-            if name in self._unavailable_tools():
+            if name in self._unavailable_tools() or not self._role_allows(name):
+                if name == 'list_flash_targets':
+                    raise ToolError('当前凭证没有枚举工位 USB 下载设备的权限。' + USB_TARGET_HELP)
                 raise ToolError('Tool unavailable for this credential')
             return await super().call_tool(name, arguments, context)
 
@@ -1778,7 +1802,10 @@ MCP_INSTRUCTIONS = (
     'Unidentified devices support raw read/send with connection_id; identification is optional. '
     'send_input only confirms byte delivery. execute_command requires an existing usable SSH configuration '
     'and a POSIX shell. Opening SSH follows the device profile and can probe or provision SSH; only do so when authorized. Check completed/exit_code/may_still_be_running. Do not replay uncertain writes. '
-    'For USB flashing use list_flash_targets then probe_flash_target, retaining exact target_id and target_generation. '
+    'Only a workstation owner or all-devices grant can list USB targets with list_flash_targets. '
+    'For a single-board grant, ask the operator to select the physical USB port in the Web flashing workspace, '
+    'read the board identity, and click Copy USB target details to provide the verified target_id and target_generation. '
+    'For a local image or test file, prefer direct_upload from create_flash_artifact instead of sending file chunks as tool arguments. '
     'Read capabilities first. Flashing and EEPROM changes require explicit user authorization of the concrete scope. '
     'Preview full-image or selected-partition writes and review the returned plan before starting/confirming. '
     'Storage reads and flashing return durable task IDs: poll get_task and use event cursors. '
@@ -2107,7 +2134,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=staging, structured_output=True)
     def append_artifact(artifact_id: str, offset: int, data_b64: str, ctx: Context,
                         execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Append up to 60000 base64 characters to an owned upload at its exact byte offset. After a lost response inspect get_artifact.received before continuing; do not blindly repeat an append."""
+        """Append up to 60000 base64 characters to an owned upload at its exact byte offset. For a local file use direct_upload from create_flash_artifact or decklabctl flash-upload to send bytes without the MCP message size limit. After a lost response inspect get_artifact.received before continuing."""
         return call(ctx, adapter.append_artifact, artifact_id=artifact_id, offset=offset,
                     data_b64=data_b64, execution_lease=execution_lease)
 

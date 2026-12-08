@@ -10,8 +10,9 @@ import threading
 import time
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .api_contract import desktop_stream_protocol
+from .api_contract import DESKTOP_VIEW_PROTOCOL, desktop_stream_protocol
 from .compat import BEARER_GRANT_PREFIXES
+from .collaboration import allows as collaboration_allows
 
 
 _SLOTS_LOCK = threading.Lock()
@@ -54,6 +55,11 @@ def proxy(handler):
     upgraded = False
     done = threading.Event()
     workers = []
+    member = handler._browser_collaborator()
+    grant = handler._agent_grant()
+    protocol = desktop_stream_protocol(handler.headers)
+    if (member or grant or {}).get('role') == 'observer' and protocol != DESKTOP_VIEW_PROTOCOL:
+        return handler._json(403, {'error':'当前邀请仅允许旁观桌面', 'code':'collaboration-permission-required'})
     with _SLOTS_LOCK:
         if not hasattr(handler.server, 'desktop_stream_slots'):
             handler.server.desktop_stream_slots = threading.BoundedSemaphore(4)
@@ -65,7 +71,6 @@ def proxy(handler):
         if (handler.headers.get('Upgrade', '').lower() != 'websocket'
                 or handler.headers.get('Transfer-Encoding') or handler.headers.get('Content-Length') not in (None, '0')):
             return handler._json(400, {'error': 'a WebSocket upgrade without a body is required'})
-        grant = handler._agent_grant()
         if handler.headers.get('Authorization', '').startswith(BEARER_GRANT_PREFIXES) and grant is None:
             return handler._json(401, {'error': 'Agent authorization expired or revoked', 'code': 'unauthorized'})
         if grant and grant['scope'] == 'connection':
@@ -103,7 +108,7 @@ def proxy(handler):
             handler.wfile.write(body)
             return
         if (response.getheader('Upgrade', '').lower() != 'websocket'
-                or response.getheader('Sec-WebSocket-Protocol') != desktop_stream_protocol(handler.headers)):
+                or response.getheader('Sec-WebSocket-Protocol') != protocol):
             return handler._json(502, {'error': 'backend did not confirm the desktop protocol'})
         upstream = connection.sock
         if upstream is None or response.fp is None:
@@ -148,7 +153,10 @@ def proxy(handler):
             workers.append(worker)
         deadline = time.monotonic() + 24 * 3600
         while not done.wait(.5):
+            current_member = handler._current_collaborator() if member else None
             if (time.monotonic() >= deadline or not handler._authorized()
+                    or member and (not current_member or not collaboration_allows(current_member, 'GET', '/api/desktop/stream')
+                                   or current_member['role'] == 'observer' and protocol != DESKTOP_VIEW_PROTOCOL)
                     or getattr(handler.server, 'restart_requested', False)):
                 done.set()
         _shutdown(handler.connection)

@@ -199,10 +199,5 @@ else:
     elif bind not in ('127.0.0.1', 'localhost'):
         print(f'  bind:  http://{url_host(bind)}:{port}/')
 PY
-    # Reuse the running service's existing share-link/cookie protocol. No node
-    # enrollment, collector restart, key copying or extra client installation.
-    if [ -d /run/systemd/system ] && ! systemctl is-enabled --quiet decklab-backend.service; then
-      /usr/bin/decklab-access --wait 20 || true
-    fi
     ;;
 esac

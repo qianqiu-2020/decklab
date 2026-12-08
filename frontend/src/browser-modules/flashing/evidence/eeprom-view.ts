@@ -9,6 +9,7 @@ interface IdentityProps {
   location: string; disabled: boolean; writeSupported: boolean; pending?: IdentityAction; current?: {serial: string; mac: string};
   field: IdentityField; value: string; hint: string; note: string;
   input(value: string): void; change(field: IdentityField): void; read(): void; save(): void;
+  copyTarget?: () => void;
 }
 export function IdentityEditor(p: IdentityProps) {
   return h(Fragment,null,
@@ -18,6 +19,7 @@ export function IdentityEditor(p: IdentityProps) {
       : p.pending === 'eeprom-read' ? '查询原读取任务' : '读取板载身份'),
     h('div',{id:'fl-identity-editor',hidden:!p.current},
       h('p',{id:'fl-identity-current',class:'log-note','data-i18n-ignore':''},p.current ? 'SN '+(p.current.serial||'—')+' · MAC '+(p.current.mac||'—') : ''),
+      p.copyTarget && h('button',{type:'button',id:'fl-identity-copy-target',onClick:p.copyTarget},'复制 USB 目标信息'),
       h('div',{class:'fl-discovery',hidden:!p.writeSupported},
         h('label',{class:'ft-field'},'修改字段',h('select',{id:'fl-identity-field',value:p.field,
           onChange:(event: Input<HTMLSelectElement>) => p.change(event.currentTarget.value === 'mac' ? 'mac' : 'serial')},

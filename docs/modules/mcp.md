@@ -476,6 +476,10 @@ USB 下载设备可独立于串口使用。首页“Agent 接入”生成的**�
 当前串口连接授权不允许刷机、EEPROM 或镜像管理。手工配置的刷机执行器仍须启用 `allow_agent`。
 Agent 只能查询或取消自己的任务、访问自己的镜像及备份；网页操作者仍可查看管理这些任务。
 
+单板授权遇到未核实的 USB 连接时，请让现场同事在网页打开目标板的「刷机工作区」，选择实际 USB 端口并读取板载身份。核对板号后，点击「复制 USB 目标信息」，把带有 `target_id` 和 `target_generation` 的信息提供给 AI。主访问用户或持全部设备授权的 AI 可以先用 `list_flash_targets` 找到下载连接。
+
+临时本地文件可以从网页「上传镜像文件」直传，或者在能读到文件的电脑上用 `decklabctl --url <工位地址> --device <板号> flash-upload <本地文件>`。通过 `DECKLAB_TOKEN` 提供同一工位的板卡授权。AI 也可以读取 `create_flash_artifact` 返回的 `direct_upload`，沿用同一工位地址和 Bearer 凭证直接上传并封存，再使用返回的文件编号。直传使用普通 HTTP 接口，可以按 1 MiB 的原始文件分块，不经过 MCP 消息。
+
 ### 自定义 Fastboot 序列
 
 主访问客户端用 `list_fastboot_sequences` 读取网页刷机工作区里的同一份序列库。`save_fastboot_sequence` 创建或更新序列，更新及 `delete_fastboot_sequence` 均须提供原序列编号和版本。需下载文件时，先上传并封存文件，再在序列里引用文件编号。

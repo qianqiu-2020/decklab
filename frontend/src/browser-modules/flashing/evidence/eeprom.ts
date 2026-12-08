@@ -29,6 +29,7 @@ export const {mountEEPROM} = (function (browser: Window) {
     refreshIdentity(board: Board, sequence: number): Promise<boolean>;
     observe(job: Task, board: Board, sequence: number): void;
     status(message: string, failed?: boolean): void;
+    copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
     client: {
       request(route: '/api/flash-target', payload: object): Promise<{task: ReadTask}>;
       request(route: `/api/task?${string}`): Promise<{task: Task; change?: Priority}>;
@@ -61,13 +62,20 @@ export const {mountEEPROM} = (function (browser: Window) {
         : identityWriteSupported ? '修改仅作用于此 USB 口上的板卡。' : '读取此 USB 口上的板载身份。')
         : tr('请让目标板进入下载模式，再按物理 USB 位置选择设备。'),
         disabled, writeSupported:identityWriteSupported, pending:pending?.action, current, field, value:draft, hint, note,
+        copyTarget:!disabled && current?.serial && current.serial === board?.serial ? () => {
+          const {target_id, target_generation, serial} = current;
+          const copied = options.copyText(JSON.stringify({target_id, target_generation, serial}, null, 2), true, identity);
+          note = tr(copied ? 'USB 目标信息已复制' : '无法复制 USB 目标信息，请重试。');
+          showIdentity();
+        } : undefined,
         input:value => { draft = value; showIdentity(); },
         change:value => { field = value; draft = ''; showIdentity(); },
         read:() => editIdentity(pending?.action === 'eeprom-save'), save:() => editIdentity(true)}), identity);
     }
     async function editIdentity(writing: boolean) {
-      const {board,sequence,identityTaskResume,needsIdentity} = options.context(), previous = receipt, original = pending;
+      const {board,sequence,identityTaskResume,identityWriteSupported,needsIdentity} = options.context(), previous = receipt, original = pending;
       if (!board?.target_id || !board.target_generation || !($('flash-dialog') as HTMLDialogElement).open
+          || writing && !original && !identityWriteSupported
           || ($(writing && !original ? 'fl-identity-save' : 'fl-identity-read') as HTMLButtonElement).disabled) return;
       const target = board.target_id, before = board.target_generation, action = writing ? 'eeprom-save' : 'eeprom-read';
       const payload = {actor:'web',target_id:target,target_generation:before,action,request_id:original?.request || options.requestId()};
@@ -111,11 +119,13 @@ export const {mountEEPROM} = (function (browser: Window) {
         if (current()) {
           const failure = error as {status?: number; task?: Task};
           if (failure.task || failure.status && failure.status < 500 && failure.status !== 408) pending = undefined;
+          const message = error instanceof Error ? error.message : String(error);
+          if (failure.status === 403 && !failure.task) { note = message; return; }
           const recovery = (identityTaskResume || original) && failure.task?.flash?.recovery_required;
           if (recovery) options.observe(failure.task!, board, sequence);
           const next = recovery ? '请先查看原任务并确认恢复。'
             : pending ? writing ? '请查询原修改任务。' : '请查询原读取任务。' : reread;
-          note = (error instanceof Error ? error.message : String(error))+' · '+tr(next);
+          note = message+' · '+tr(next);
         }
       } finally { if (options.current(board,sequence)) options.busy(false); }
     }

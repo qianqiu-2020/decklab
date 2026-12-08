@@ -302,6 +302,13 @@ class FlashActions:
                                   'error': 'USB capability probe outcome unknown; read the original task'})
         except (TaskError, TransactionError, ValueError, OSError) as error:
             result = {'ok': False, 'error': str(error)}
+            if (actor != 'web' and getattr(error, 'status', None) in (403, 409)
+                    and str(error) in ('USB flash target board identity changed',
+                                       'unidentified USB targets require the web owner')):
+                result.update(code='usb-target-verification-required',
+                              error='这次 USB 下载连接尚未核实为授权板卡。请让同事从网页「刷机工作区」'
+                                    '选择实际 USB 端口并读取板载身份，核对板号后点「复制 USB 目标信息」并交给 AI。'
+                                    '主访问用户或持全部设备授权的 AI 可用 list_flash_targets 定位。')
             if getattr(error, 'recovery_task_id', None):
                 result.update(task_id=error.recovery_task_id, recovery_required=True)
             return response(getattr(error, 'status', 503), result)

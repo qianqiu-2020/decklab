@@ -955,7 +955,7 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(self.result(handler)[0], 401)
         upstream.assert_not_called()
 
-    def test_protected_lan_allows_only_local_agents_without_token(self):
+    def test_protected_lan_requires_authentication_on_local_and_remote_addresses(self):
         local = self.control_handler('/healthz')
         local.auth_token = 'secret'
         local.trust_loopback = True
@@ -964,7 +964,7 @@ class HandlerTests(unittest.TestCase):
         local.connection = mock.Mock()
         local.connection.getsockname.return_value = ('127.0.0.1', 8898)
         local.do_GET()
-        self.assertEqual(local.send_response.call_args.args[0], 200)
+        self.assertEqual(local.send_response.call_args.args[0], 401)
         for override in ({'Forwarded': 'for=192.0.2.10'}, {'X-Forwarded-Host': 'other.example.test'},
                          {'Sec-Fetch-Site': 'cross-site'},
                          {'Host': 'station.example.test'}, {'Origin': 'https://other.example.test'},
@@ -979,6 +979,59 @@ class HandlerTests(unittest.TestCase):
         remote.do_GET()
         self.assertEqual(remote.send_response.call_args.args[0], 401)
         self.assertEqual(self.result(remote)[1]['code'], 'unauthorized')
+
+    def test_managed_browser_setup_login_and_logout_use_one_identity(self):
+        from decklab_core.web_settings import WebSettings
+        from urllib.parse import urlencode
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(control.ControlHandler, 'auth_token', ''):
+            settings = WebSettings(pathlib.Path(directory) / 'web-settings.json', {'DECKLAB_BIND':'0.0.0.0'})
+            store = AgentGrantStore(':memory:')
+            self.addCleanup(store.close)
+            password = 'test password set by installer'
+
+            def request(route, *, peer='127.0.0.1', host='127.0.0.1:8898', data=None, cookie='', origin=None):
+                handler = self.control_handler(route)
+                handler.require_login, handler.settings, handler.grant_store = True, settings, store
+                handler.server.server_address = ('0.0.0.0',8898)
+                handler.command = 'GET' if data is None else 'POST'
+                handler.client_address = (peer, 54000)
+                local = '127.0.0.1' if host.startswith('127.0.0.1:') else '192.0.2.20'
+                handler.connection = mock.Mock(getsockname=lambda: (local, 8898))
+                handler.headers = {'Host':host, 'Cookie':cookie}
+                if data is None:
+                    handler.do_GET()
+                else:
+                    body = urlencode(data).encode()
+                    handler.headers.update({'Origin':origin or 'http://' + host,
+                                            'Content-Type':'application/x-www-form-urlencoded', 'Content-Length':str(len(body))})
+                    handler.rfile = io.BytesIO(body)
+                    handler.do_POST()
+                return handler, handler.send_response.call_args.args[0], dict(call.args for call in handler.send_header.call_args_list)
+
+            _, status, headers = request('/')
+            self.assertEqual((status, headers['Location']), (303, '/setup'))
+            _, status, _ = request('/api/devices')
+            self.assertEqual(status, 428)
+            remote = {'peer':'192.0.2.100', 'host':'192.0.2.20:8898'}
+            form = {'password':password, 'confirm':password}
+            self.assertEqual(request('/setup', data=form, **remote)[1], 403)
+            self.assertEqual(request('/setup', data=form, origin='http://example.test')[1], 403)
+            _, status, headers = request('/setup', data=form)
+            self.assertEqual(status, 303)
+            self.assertIn('HttpOnly; SameSite=Strict', headers['Set-Cookie'])
+            self.assertEqual(settings.effective()['environment']['AUTH_TOKEN'], password)
+            self.assertEqual(request('/setup', data=form)[1], 403)
+            _, status, headers = request('/login', data={'password':password}, **remote)
+            self.assertEqual(status, 303)
+            session = headers['Set-Cookie'].split(';', 1)[0]
+            _, status, _ = request('/api/collaborators', cookie=session, **remote)
+            self.assertEqual(status, 200)
+            _, status, _ = request('/api/collaborators', **remote)
+            self.assertEqual(status, 401)
+            _, status, _ = request('/logout', cookie=session, data={}, **remote)
+            self.assertEqual(status, 303)
+            self.assertEqual(request('/api/collaborators', cookie=session, **remote)[1], 401)
 
     def test_share_link_grants_expiring_browser_cookie_but_cannot_create_more_links(self):
         owner = self.control_handler('/api/share-link')
@@ -1019,6 +1072,200 @@ class HandlerTests(unittest.TestCase):
             expired.headers = page.headers
             expired.do_GET()
         self.assertEqual(expired.send_response.call_args.args[0], 401)
+
+    def test_web_share_can_read_flash_identity_but_cannot_modify_it_or_run_sequences(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = AgentGrantStore(str(pathlib.Path(folder) / 'grants.sqlite3'))
+            self.addCleanup(store.close)
+            token, _ = store.issue('device', 'SN1')
+            owner = self.control_handler('/api/flash-target')
+            owner.auth_token = 'owner-secret'
+            share = owner._new_share()
+            share_headers = {'Cookie': 'decklab_share=' + share}
+            bearer = {'Authorization': 'Bearer ' + token}
+            cases = [
+                (share_headers, 'eeprom-read', 202),
+                (share_headers, 'eeprom-save', 403),
+                (share_headers, 'sequence-run', 403),
+                ({'Authorization': 'Bearer ' + share}, 'eeprom-read', 403),
+                (bearer, 'eeprom-read', 403),
+                (dict(share_headers, **bearer), 'eeprom-read', 403),
+                ({}, 'eeprom-read', 401),
+                ({'Authorization': 'Bearer owner-secret'}, 'eeprom-save', 202),
+            ]
+            for headers, action, expected in cases:
+                with self.subTest(action=action, expected=expected, headers=list(headers)):
+                    handler = self.control_handler('/api/flash-target')
+                    handler.auth_token, handler.grant_store, handler.command = owner.auth_token, store, 'POST'
+                    payload = {'action': action, 'target_id': 'physical-target',
+                               'target_generation': 'original-generation', 'request_id': 'flash-request'}
+                    body = json.dumps(payload).encode()
+                    handler.headers = dict(headers, **{'Content-Length': str(len(body))})
+                    handler.rfile = io.BytesIO(body)
+                    connection = mock.Mock()
+                    connection.getresponse.return_value = mock.Mock(
+                        status=202, read=mock.Mock(side_effect=[b'{"ok":true}', b'']))
+                    with mock.patch.object(handler, '_collector_connection', return_value=connection) as upstream:
+                        handler.do_POST()
+                    self.assertEqual(self.result(handler)[0], expected)
+                    if expected == 202:
+                        self.assertEqual(json.loads(connection.request.call_args.kwargs['body']), payload)
+                    else:
+                        upstream.assert_not_called()
+
+    def test_web_share_open_and_input_use_the_same_server_derived_adb_creator(self):
+        owner = self.control_handler('/api/task-start')
+        owner.auth_token = 'owner-secret'
+        share = owner._new_share()
+        client_id = 'browser-client-one'
+
+        def request(route, payload, expected, *, cross_site=False):
+            handler = self.control_handler(route)
+            handler.auth_token, handler.command = owner.auth_token, 'POST'
+            data = json.dumps(payload).encode()
+            handler.rfile = io.BytesIO(data)
+            handler.headers = {'Cookie': 'decklab_share=' + share, 'Content-Length': str(len(data)),
+                               'X-DeckLab-ADB-Share-Creator': 'forged-creator'}
+            if cross_site:
+                handler.headers['Sec-Fetch-Site'] = 'cross-site'
+            conn = mock.Mock()
+            conn.getresponse.return_value = mock.Mock(
+                status=200, read=mock.Mock(side_effect=[b'{"ok":true}', b'']))
+            with mock.patch.object(handler, '_collector_connection', return_value=conn) as upstream:
+                handler.do_POST()
+            self.assertEqual(self.result(handler)[0], expected)
+            if expected != 200:
+                upstream.assert_not_called()
+                return None
+            return conn.request.call_args.kwargs['headers']['X-DeckLab-ADB-Share-Creator']
+
+        opened = request('/api/task-start', {'kind': 'adb-connect', 'client_id': client_id}, 200)
+        self.assertRegex(opened, r'^[0-9a-f]{16}$')
+        self.assertEqual(request('/api/session-send', {'sid': 'adb-test', 'client_id': client_id}, 200), opened)
+        self.assertNotEqual(request('/api/session-close', {'sid': 'adb-test', 'client_id': 'other-page'}, 200), opened)
+        request('/api/task-start', {'kind': 'adb-connect', 'client_id': None}, 400)
+        request('/api/task-start', {'kind': 'adb-connect', 'client_id': client_id, 'recover_from': 'old'}, 403)
+        request('/api/task-start', {'kind': 'adb-connect', 'client_id': client_id}, 403, cross_site=True)
+        request('/api/session-takeover', {'sid': 'adb-test', 'client_id': client_id}, 403)
+
+    def test_collector_checks_the_original_adb_share_creator(self):
+        payload = {'sid': 'adb-test', 'client_id': 'browser-client-one', 'data': 'test'}
+        creator = '1234567890abcdef'
+        for stored, expected in ((creator, 200), ('0000000000000000', 403), (None, 403)):
+            with self.subTest(stored=stored):
+                handler = self.handler('/api/session-send', headers={'X-DeckLab-ADB-Share-Creator': creator})
+                self.device.get_session.return_value = SimpleNamespace(share_creator=stored)
+                with mock.patch.object(sd.DeviceActions, 'execute',
+                                       return_value=SimpleNamespace(status=200, payload={'ok': True})) as execute:
+                    handler._device_post('/api/session-send', payload, self.device, 'web')
+                self.assertEqual(self.result(handler)[0], expected)
+                self.assertEqual(execute.call_count, int(expected == 200))
+
+    def test_named_collaboration_applies_permissions_to_all_web_channels(self):
+        store = AgentGrantStore(':memory:')
+        self.addCleanup(store.close)
+        observer, _ = store.invite_collaborator('观察员', 'observer', False, 3600)
+        operator, operator_row = store.invite_collaborator('操作者', 'operator', False, 3600)
+        maintainer, _ = store.invite_collaborator('维护者', 'maintainer', True, 3600)
+
+        def request(credential, path, payload=None, authorization=None):
+            handler = self.control_handler(path)
+            handler.auth_token, handler.grant_store = 'owner-secret', store
+            handler.command = 'GET' if payload is None else 'POST'
+            data = b'' if payload is None else json.dumps(payload).encode()
+            handler.headers = {'Cookie':'decklab_share=' + credential, 'Content-Length':str(len(data)),
+                               'Content-Type':'application/json', 'X-DeckLab-Collaborator':'forged'}
+            if authorization:
+                handler.headers['Authorization'] = authorization
+            handler.rfile = io.BytesIO(data)
+            conn = mock.Mock()
+            conn.getresponse.return_value = mock.Mock(status=200, read=mock.Mock(side_effect=[b'{"ok":true}', b'']))
+            with mock.patch.object(handler, '_collector_connection', return_value=conn) as upstream:
+                (handler.do_GET if payload is None else handler.do_POST)()
+            return self.result(handler), conn.request.call_args, upstream.called
+
+        for path, payload in (
+                ('/api/session-send', {'sid':'serial', 'data':'test'}),
+                ('/api/task-start', {'kind':'adb-connect'}),
+                ('/api/task-start', {'kind':'ssh-connect'}),
+                ('/api/desktop/quick-open', {}),
+                ('/api/task-start', {'kind':'hardware-reset'}),
+                ('/api/task-start', {'kind':'file-upload', 'channel':'adb'})):
+            with self.subTest(path=path, payload=payload):
+                result, _, forwarded = request(observer, path, payload)
+                self.assertEqual(result[0], 403)
+                self.assertFalse(forwarded)
+                result, upstream, forwarded = request(operator, path, {**payload, 'actor':'forged'})
+                self.assertEqual(result[0], 200)
+                self.assertTrue(forwarded)
+                creator = json.loads(upstream.kwargs['headers']['X-DeckLab-Collaborator'])
+                self.assertEqual(creator, {'id':operator_row['id'], 'name':'操作者'})
+                self.assertEqual(json.loads(upstream.kwargs['body'])['actor'], 'web')
+        self.assertEqual(request(observer, '/api/session?sid=serial')[0][0], 200)
+        self.assertEqual(request(operator, '/api/task-start', {'kind':'ram-boot'})[0][0], 403)
+        self.assertEqual(request(maintainer, '/api/task-start', {'kind':'ram-boot'})[0][0], 200)
+        self.assertEqual(request(maintainer, '/api/flash-target', {'action':'eeprom-save'})[0][0], 403)
+        self.assertEqual(request(maintainer, '/api/settings')[0][0], 403)
+        self.assertEqual(request(operator, '/api/task-start', {'kind':'ssh-connect'}, 'Bearer invalid')[0][0], 401)
+        self.assertEqual(request(operator, '/api/task-start', {'kind':'ssh-connect'}, 'Bearer ' + operator)[0][0], 401)
+        store.change_collaborator(operator_row['id'], revoke=True)
+        self.assertEqual(request(operator, '/api/session?sid=serial')[0][0], 401)
+
+    def test_operator_issues_agent_and_http_operations_use_the_same_role(self):
+        store = AgentGrantStore(':memory:')
+        self.addCleanup(store.close)
+        invitation, issuer = store.invite_collaborator('Operator', 'operator', True, 3600)
+
+        def post(route, payload, authentication):
+            handler = self.control_handler(route)
+            handler.command, handler.auth_token, handler.grant_store, handler.require_login = 'POST', 'owner', store, True
+            body = json.dumps(payload).encode()
+            handler.headers = {'Content-Type':'application/json', 'Content-Length':str(len(body)), **authentication}
+            handler.rfile = io.BytesIO(body)
+            connection = mock.Mock()
+            connection.getresponse.return_value = mock.Mock(status=200, read=mock.Mock(side_effect=[b'{"ok":true}', b'']))
+            with mock.patch.object(handler, '_collector_connection', return_value=connection) as upstream:
+                handler.do_POST()
+            return self.result(handler), upstream.called
+
+        browser = {'Cookie':'decklab_share=' + invitation}
+        (status, issued), _ = post('/api/agent-share', {'scope':'all','name':'Operator Agent'}, browser)
+        self.assertEqual((status, issued['grant']['role'], issued['grant']['issuer']), (200,'operator',issuer['id']))
+        self.assertEqual(post('/api/agent-share', {'scope':'all','role':'maintainer'}, browser)[0][0], 403)
+        agent = {'Authorization':'Bearer ' + issued['token']}
+        for credential in (browser, agent):
+            self.assertEqual(post('/api/task-start', {'kind':'adb-connect'}, credential), ((200, {'ok':True}), True))
+            denied, forwarded = post('/api/task-start', {'kind':'ram-boot'}, credential)
+            self.assertEqual(denied[0], 403)
+            self.assertFalse(forwarded)
+        self.assertEqual(post('/api/agent-share', {'scope':'all'}, agent)[0][0], 403)
+        read_only, _ = store.issue('all', issuer=issuer['id'], role='observer')
+        denied, forwarded = post('/api/session-send', {'sid':'serial','data':'pwd'}, {'Authorization':'Bearer ' + read_only})
+        self.assertEqual(denied[0], 403)
+        self.assertFalse(forwarded)
+
+    def test_admin_can_issue_named_invitation_and_browser_accepts_it(self):
+        store = AgentGrantStore(':memory:')
+        self.addCleanup(store.close)
+        owner = self.control_handler('/api/collaborators')
+        owner.auth_token, owner.grant_store, owner.command = 'owner-secret', store, 'POST'
+        payload = json.dumps({'action':'invite', 'name':'同事甲', 'role':'operator', 'ttl':3600}).encode()
+        owner.headers = {'Authorization':'Bearer owner-secret', 'Content-Length':str(len(payload))}
+        owner.rfile = io.BytesIO(payload)
+        owner.do_POST()
+        status, invitation = self.result(owner)
+        self.assertEqual(status, 201)
+        self.assertEqual(invitation['member']['name'], '同事甲')
+        self.assertNotIn(invitation['path'].rsplit('/', 1)[-1], repr(store.collaborators()))
+
+        browser = self.control_handler(invitation['path'])
+        browser.auth_token, browser.grant_store, browser.command = owner.auth_token, store, 'GET'
+        browser.do_GET()
+        self.assertEqual(browser.send_response.call_args.args[0], 303)
+        cookies = [call.args[1] for call in browser.send_header.call_args_list if call.args[0] == 'Set-Cookie']
+        self.assertEqual(len(cookies), 1)
+        self.assertIn('HttpOnly', cookies[0])
+        self.assertTrue(cookies[0].startswith('decklab_share=member-'))
 
     def test_health_reports_running_version_and_device_states(self):
         devices = [mock.Mock(serial='SN1', present=True),

@@ -101,6 +101,7 @@ class ProtectedMCPTests(unittest.TestCase):
                                 self.assertEqual([d['key'] for d in listed.structured_content['devices']], [expected])
                                 denied = await client.call_tool('list_flash_targets', {})
                                 self.assertTrue(denied.is_error)
+                                self.assertTrue(any('复制 USB 目标信息' in getattr(item, 'text', '') for item in denied.content))
                     async def flashing():
                         async with httpx2.AsyncClient(headers={'Authorization': 'Bearer ' + all_token}) as http:
                             async with MCPClient(streamable_http_client(endpoint, http_client=http)) as client:

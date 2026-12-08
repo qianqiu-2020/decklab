@@ -50,7 +50,13 @@ def links(environment, opener=None):
         if len(raw) > 65536:
             raise ValueError('local access response exceeds size limit')
         return json.loads(raw)
-    access = request('/api/access')
+    try:
+        access = request('/api/access')
+    except HTTPError as error:
+        if error.code != 428 or token:
+            raise
+        error.close()
+        return {'urls':['http://' + authority + '/'], 'expires_in':None, 'browser_only':True, 'setup_required':True}
     # Only advertise the running configuration, including during a pending Web restart.
     public = station_https_origin(access.get('public_origin', ''))
     path, expires = '/', None
@@ -106,7 +112,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps(result))
     else:
-        print('在浏览器打开以下链接即可访问工位：')
+        print('请在控制机打开以下地址设置管理员密码。' if result.get('setup_required') else '在浏览器打开以下链接即可访问工位：')
         for url in result['urls']:
             print('  ' + url)
         if result['expires_in']:

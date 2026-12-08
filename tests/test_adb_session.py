@@ -69,10 +69,42 @@ class AdbDiagnosisTests(unittest.TestCase):
             with self.assertRaisesRegex(AdbTransportUnavailable, '当前板卡没有在线连接'):
                 connect(manager, device, payload, 'agent', on_stage=stage)
             device.console.run_idle_command.assert_not_called()
+            with self.assertRaisesRegex(AdbTransportUnavailable, '当前板卡没有在线连接'):
+                connect(manager, device, payload, 'web', on_stage=stage, share_creator='1234567890abcdef')
+            device.console.run_idle_command.assert_not_called()
         self.assertEqual(registry.pending, 0)
 
 
 class AdbTerminalTests(unittest.TestCase):
+    def test_shared_browser_creator_is_returned_and_recorded_in_terminal_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = SimpleNamespace(lock=threading.Lock(), sessions={}, pending=0)
+            device = SimpleNamespace(serial='fixture', key='fixture', label='Fixture', connection_id='connection',
+                                     stop=threading.Event(), _sessions=registry, present=True,
+                                     board=SimpleNamespace(), transactions=Mock(client_id='guest-page'),
+                                     operation_lock=threading.Lock(), reap_sessions=Mock(),
+                                     stable_dir=lambda: directory)
+            device.board.connection = device
+            store = Mock()
+            store.has_conflict.return_value = False
+            manager = SimpleNamespace(store=store, hardware=SimpleNamespace(board_tests={}))
+            creator = '1234567890abcdef'
+            payload = {'serial': device.serial, 'connection_id': device.connection_id}
+            with patch('decklab_core.platform_tools.adb_executable', return_value='/test/adb'), \
+                    patch('decklab_core.adb_session.find_transport',
+                          return_value=('2-1', '7', {'uid': '1000', 'boot_id': 'example-boot'})), \
+                    patch.object(AdbSession, 'ensure', return_value=True):
+                result = open_terminal(manager, device, payload, 'web', share_creator=creator)
+            self.assertEqual(result.status, 200)
+            self.assertEqual(result.payload['share_creator'], creator)
+            session = registry.sessions[result.payload['sid']]
+            try:
+                self.assertEqual(session.snapshot()['share_creator'], creator)
+                store.open_session.assert_called_once_with(session.sid, 'fixture', 'web',
+                                                           'USB ADB · 分享访客 abcdef', '2-1')
+            finally:
+                session.close()
+
     def test_server_without_paths_lists_only_online_usb_transports(self):
         local, peer = socket.socketpair()
         self.addCleanup(peer.close)

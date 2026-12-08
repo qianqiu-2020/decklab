@@ -31,16 +31,33 @@ function Test-RunningUpgrade {
     $listener.Start()
     try { $port = $listener.LocalEndpoint.Port }
     finally { $listener.Stop() }
+    $stationUrl = "http://127.0.0.1:$port"
+    $ownerPassword = 'installed Windows fixture password'
+    $ownerHeaders = @{Authorization = "Bearer $ownerPassword"}
     function Get-RunningHost([int]$PreviousPid) {
         for ($i = 0; $i -lt 60; $i++) {
             $health = $null
             $station = $null
             try {
-                $health = Invoke-RestMethod "http://127.0.0.1:$port/healthz" -TimeoutSec 1
+                $health = Invoke-RestMethod "$stationUrl/healthz" -Headers $ownerHeaders -TimeoutSec 1
                 $station = Get-Content -LiteralPath $stationReceipt -Raw | ConvertFrom-Json
-            } catch {}
+            } catch {
+                if ($PreviousPid -eq 0 -and [int]$_.Exception.Response.StatusCode -eq 428) {
+                    $station = Get-Content -LiteralPath $stationReceipt -Raw | ConvertFrom-Json
+                    if ($station.state -ne 'running') {
+                        Start-Sleep -Milliseconds 500
+                        continue
+                    }
+                    $setupPage = Invoke-WebRequest "$stationUrl/" -UseBasicParsing -TimeoutSec 5
+                    if ($setupPage.BaseResponse.ResponseUri.AbsolutePath -ne '/setup') { throw 'First launch did not present setup.' }
+                    $null = Invoke-WebRequest "$stationUrl/setup" -UseBasicParsing -Method Post -TimeoutSec 5 `
+                        -Headers @{Origin = $stationUrl} -ContentType 'application/x-www-form-urlencoded' `
+                        -Body @{password = $ownerPassword; confirm = $ownerPassword}
+                }
+            }
             if ($health.version -eq $version -and $station.state -eq 'running' -and $station.web_port -eq $port -and
-                $station.web_pid -eq $health.pid -and $station.supervisor_pid -gt 0 -and $station.supervisor_pid -ne $PreviousPid) {
+                $station.bind -eq '0.0.0.0' -and $station.web_pid -eq $health.pid -and
+                $station.supervisor_pid -gt 0 -and $station.supervisor_pid -ne $PreviousPid) {
                 $running = Get-Process -Id $station.supervisor_pid -ErrorAction SilentlyContinue
                 $workers = @($station.web_pid, $station.backend_pid, $station.agent_pid)
                 if ($running -and (Same-FilePath $running.Path $hostExe)) {
@@ -61,12 +78,20 @@ function Test-RunningUpgrade {
     }
 
     $hostProcess = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
-        -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
+        -ArgumentList '--port', $port, '--no-browser'
     try {
         $before = Get-RunningHost 0
         if ($before.supervisor_pid -ne $hostProcess.Id) { throw 'The running installation was not the test host.' }
-        $access = Invoke-RestMethod "http://127.0.0.1:$port/api/access" -TimeoutSec 20
-        if (!$access.mcp_enabled) { throw 'The running installation did not start its MCP gateway.' }
+        $access = Invoke-RestMethod "$stationUrl/api/access" -Headers $ownerHeaders -TimeoutSec 20
+        if (!$access.admin_signed_in -or !$access.managed_auth -or !$access.mcp_enabled) {
+            throw 'The running installation did not require administrator authentication or start its MCP gateway.'
+        }
+        try {
+            $null = Invoke-RestMethod "$stationUrl/api/access" -TimeoutSec 5
+            throw 'Loopback obtained access without a credential.'
+        } catch {
+            if ([int]$_.Exception.Response.StatusCode -ne 401) { throw }
+        }
         $log = Join-Path $target 'data\running-upgrade.log'
         $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DECKLABUPDATE=1',
             '/LOGCLOSEAPPLICATIONS', '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))

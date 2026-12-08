@@ -69,7 +69,7 @@ prepareElements(Element);
 for (const event of ['click', 'change', 'input']) Element.prototype['on' + event] = null;
 
 async function fixture(access = {}, origin = local) {
-  const requests = [], grants = [], copied = [];
+  const requests = [], grants = [], members = [], copied = [];
   let selected = boardA;
   const controls = {nativeCopies:0, rejectClipboard:false, rejectLink:false};
   const document = {
@@ -96,7 +96,7 @@ async function fixture(access = {}, origin = local) {
   document.body = document.createElement('body');
   for (const [tag, id] of [
     ['span','web-share-platform-controls'], ['span','web-share-device-control'], ['span','web-share-agent-control'],
-    ['span','share-status'], ['div','device-share-status'], ['dialog','agent-share-dialog'],
+    ['span','share-status'], ['div','device-share-status'], ['dialog','agent-share-dialog'], ['dialog','collaboration-dialog'],
   ]) {
     const node = document.createElement(tag);
     node.id = id;
@@ -127,6 +127,14 @@ async function fixture(access = {}, origin = local) {
           controls.linkGate = null;
           if (hold) await hold.promise;
           result = {path:'/share/fixture-web-link'};
+          break;
+        }
+        case '/api/collaborators': {
+          if (body?.action === 'invite') {
+            const member = {...body, id:'fixture-member-' + (members.length + 1), expires:Date.now()/1000 + body.ttl};
+            members.push(member);
+            result = {member, path:'/share/member-fixture-invite'};
+          } else result = {members:[...members]};
           break;
         }
         case '/api/agent-grants':
@@ -393,11 +401,34 @@ async function originAndAccess() {
   }
 }
 
+async function namedCollaborator() {
+  const h = await fixture({collaboration_enabled:true});
+  assert.equal(h.byId('b-agent-share-all').hidden, true);
+  await h.click('b-device-share');
+  assert.equal(h.byId('collaboration-dialog').open, true);
+  assert.equal(h.byId('collaboration-save').disabled, true);
+  h.change('collaboration-name', '同事甲', 'input');
+  h.change('collaboration-role', 'maintainer');
+  h.byId('collaboration-delegate').checked = true;
+  h.byId('collaboration-delegate').emit('change');
+  await h.click('collaboration-save');
+  const invitation = h.requests.find(request => request.method === 'POST' && request.route === '/api/collaborators');
+  assert.deepEqual(invitation.body, {action:'invite', name:'同事甲', role:'maintainer', delegate:true, ttl:604800});
+  assert.equal(h.copied.at(-1), lan + '/share/member-fixture-invite#device=SN-A');
+  assert.match(h.byId('collaboration-dialog').textContent, /同事甲/);
+  await h.click('collaboration-agent');
+  assert.equal(h.byId('agent-share-dialog').open, true);
+  h.change('agent-share-name', '同事甲的调试 Agent', 'input');
+  await h.click('agent-share-create');
+  assert.equal(h.grants[0].name, '同事甲的调试 Agent');
+}
+
 async function main() {
   await grantLifecycle();
   await grantRaces();
   await pageLinkRaces();
   await originAndAccess();
+  await namedCollaborator();
   console.log('ok - share links, scoped Streamable HTTP grants, address rules, revocation and asynchronous clipboard isolation');
 }
 

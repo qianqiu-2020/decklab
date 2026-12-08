@@ -22,7 +22,9 @@ def fleet_settings(handler, write=False):
     https = isinstance(handler.connection, ssl.SSLSocket) or handler._configured_https_proxy()
     local = handler._direct_loopback_origin()
     authorization = handler.headers.get('Authorization')
-    if authorization:
+    if handler.require_login:
+        owner = bool(handler.auth_token and handler._owner_authorized())
+    elif authorization:
         owner = handler.auth_token and handler._owner_authorized()
         if owner and not (https or local):
             return handler._json(403, {'error': '工位未确认此连接使用 HTTPS。请使用工位本机地址，或检查工位的 HTTPS 入口配置。'})

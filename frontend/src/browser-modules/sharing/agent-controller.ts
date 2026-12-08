@@ -1,6 +1,6 @@
 import {connection, localOrigin, shareOrigin} from './address';
 import {AgentSharing} from './agent-view';
-import type {Access, Board, Grant, GrantRequest, LocationMode, Scope, SelectedBoard} from './model';
+import type {Access, Board, Grant, GrantRequest, LocationMode, Role, Scope, SelectedBoard} from './model';
 import {copyShareText, errorText, reply} from './transport';
 
 interface View {
@@ -15,11 +15,13 @@ interface View {
   revoking: Set<string>;
   creating: boolean;
   issued: {token: string; id: string} | null;
+  name: string;
+  role: Role;
   endpointField?: HTMLInputElement | null;
   configField?: HTMLTextAreaElement | null;
 }
 
-export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => Access, selected: SelectedBoard) {
+export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => Access, selected: SelectedBoard, openCollaboration: () => void) {
   const {h, render} = window.preact;
   let view: View | null = null;
   dialog.textContent = '';
@@ -54,15 +56,25 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     if (view !== current) return;
     const {endpoint, error} = connection(access(), current);
     const {scope, mode, address, notice, grants, listError, revoking, creating, issued} = current;
+    const levels: Role[] = ['observer', 'operator', 'maintainer'];
+    const maxRole = access().collaborator?.role ?? 'maintainer';
+    const availableRoles = access().collaboration_enabled || access().collaborator
+      ? levels.slice(0, levels.indexOf(maxRole) + 1) : [];
+    if (availableRoles.length && !availableRoles.includes(current.role)) current.role = maxRole;
     render(h(AgentSharing, {
-      current:{scope, mode, address, notice, grants, listError, revoking, creating, issued:!!issued},
+      current:{scope, mode, address, notice, grants, listError, revoking, creating, issued:!!issued, name:current.name},
       endpoint, error, config:configText(current, endpoint), hint:grantHint(current),
       publicOrigin:!!access().public_origin, fixedOrigin:!!(access().public_origin || access().dedicated_https),
       canCreate:scope === 'all' || !!deviceGrant(current.board),
+      delegated:!!access().collaborator,
+      role:current.role, availableRoles,
+      openCollaboration:access().collaboration_enabled ? () => { dismiss(); dialog.close(); openCollaboration(); } : undefined,
       close:() => { dismiss(); dialog.close(); },
       setScope:value => { current.scope = value; current.issued = null; announce(current, ''); },
       setMode:value => chooseAddress(current, value),
       setAddress:value => { current.address = value; paint(current); },
+      setName:value => { current.name = value; current.issued = null; paint(current); },
+      setRole:value => { current.role = value; current.issued = null; paint(current); },
       setEndpointField:node => { current.endpointField = node; },
       setConfigField:node => { current.configField = node; },
       copy:config => { void copyAgent(current, config); }, issue:() => { void issue(current); },
@@ -130,7 +142,10 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     announce(current, '正在生成授权…');
     try {
       const response = await window.fetch('/api/agent-share', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body:JSON.stringify(request)});
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({...request,
+          ...(current.name.trim() ? {name:current.name.trim()} : {}),
+          ...(access().collaboration_enabled || access().collaborator ? {role:current.role} : {}),
+        })});
       const result = await reply<{token: string; grant: Grant}>(response, '授权失败');
       if (!visible(current)) return;
       if (!result.token || !result.grant?.id) throw new Error('授权失败');
@@ -185,7 +200,8 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     dismiss();
     const board = selected();
     const current: View = {board:board ? {...board} : null, scope, mode:'local', address:'', notice:'',
-      grants:null, listError:'', grantRequest:0, revoking:new Set(), creating:false, issued:null};
+      grants:null, listError:'', grantRequest:0, revoking:new Set(), creating:false, issued:null, name:'',
+      role:access().collaborator?.role ?? 'operator'};
     view = current;
     chooseAddress(current, access().dedicated_https || shareOrigin(access()) ? 'lan' : 'local');
     dialog.showModal();

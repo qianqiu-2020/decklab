@@ -4,6 +4,8 @@ export interface Session {
   sid: string;
   kind: 'serial' | 'log' | 'ssh' | 'adb';
   actor?: string;
+  share_creator?: string;
+  collaborator?: {id: string; name: string};
   alive?: boolean;
   ip?: string;
   label?: string;

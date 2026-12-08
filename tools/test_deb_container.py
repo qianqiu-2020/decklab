@@ -15,7 +15,9 @@ from build_deb import build, __version__
 
 CHECK = r'''
 import importlib.util, json, os, pathlib, pwd, signal, socket, stat, subprocess, sys, time
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 assert importlib.util.find_spec('mcp') is None, 'Target system Python must have no MCP SDK'
 assert not os.environ.get('DECKLAB_MCP_PYTHON'), 'No external MCP Python is permitted'
@@ -91,6 +93,46 @@ runtime = pathlib.Path('/usr/lib/decklab/mcp-runtime')
 if package == 'decklab-station':
     assert not runtime.exists(), 'station should run independently of the desktop worker'
 workers = []
+station_url = 'http://127.0.0.1:18898'
+owner_password = 'installed package fixture password'
+def station_request(path, timeout=3, authenticated=True, **options):
+    headers = options.pop('headers', {})
+    if authenticated:
+        headers = dict(headers, Authorization='Bearer ' + owner_password)
+    return urlopen(Request(station_url + path, headers=headers, **options), timeout=timeout)
+
+def setup_admin():
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            with station_request('/', authenticated=False) as response:
+                assert response.geturl().endswith('/setup') and '设置管理员密码'.encode() in response.read()
+            break
+        except OSError:
+            time.sleep(.1)
+    else:
+        raise AssertionError('Installed first-run page did not start')
+    try:
+        station_request('/api/devices', authenticated=False)
+    except HTTPError as error:
+        assert error.code == 428
+    else:
+        raise AssertionError('Station exposed devices before setup')
+    data = urlencode({'password':owner_password, 'confirm':owner_password}).encode()
+    with station_request('/setup', data=data, headers={'Origin':station_url,
+                         'Content-Type':'application/x-www-form-urlencoded'}, authenticated=False) as response:
+        # urlopen follows the redirect independently of the browser cookie.
+        assert response.status == 200
+    with station_request('/api/access') as response:
+        assert json.load(response)['admin_signed_in'] is True
+    try:
+        station_request('/api/devices', authenticated=False)
+    except HTTPError as error:
+        assert error.code == 401
+    else:
+        raise AssertionError('Loopback received administrator access without signing in')
+    print('PASS: first installed launch requires setup; local browser access requires authentication afterward', flush=True)
+
 os.umask(0o007)  # Match the packaged systemd units for newly created runtime files.
 def start(program):
     process = subprocess.Popen(['sudo', '-u', 'decklab', '--preserve-env', program],
@@ -111,7 +153,7 @@ def ready():
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
-            with urlopen('http://127.0.0.1:18898/api/devices', timeout=1) as response:
+            with station_request('/api/devices', timeout=1) as response:
                 assert json.load(response)['devices'] == []
             return
         except OSError:
@@ -125,8 +167,9 @@ def credentials(phase):
 try:
     collector = start('/usr/bin/decklab-collector')
     control = start('/usr/bin/decklab-control')
+    setup_admin()
     ready()
-    with urlopen('http://127.0.0.1:18898/api/health', timeout=3) as response:
+    with station_request('/api/health') as response:
         first_health = json.load(response)
     first_pid = first_health['pid']
     metadata = json.loads(pathlib.Path('/usr/lib/decklab/installation.json').read_bytes())
@@ -144,7 +187,7 @@ try:
     assert sentinel.read_text() == 'runtime data must survive'
     control = start('/usr/bin/decklab-control')
     ready()
-    with urlopen('http://127.0.0.1:18898/api/health', timeout=3) as response:
+    with station_request('/api/health') as response:
         installed_pid = json.load(response)['pid']
     assert installed_pid == first_pid
     print('PASS: unchanged collector fingerprint keeps the existing collector PID', flush=True)
@@ -179,13 +222,13 @@ try:
     assert not restart_marker.exists(), 'same-code reinstall requested a collector restart'
     control = start('/usr/bin/decklab-control')
     ready()
-    with urlopen('http://127.0.0.1:18898/api/health', timeout=3) as response:
+    with station_request('/api/health') as response:
         assert json.load(response)['pid'] == installed_pid
     assert config.read_bytes() == original + b'\n# installation preservation fixture\n'
     assert sentinel.read_text() == 'runtime data must survive'
     credentials('check')
-    subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:18898'],
-                   env=environment, check=True, timeout=30)
+    subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', station_url, '--owner-token-env', 'DECKLAB_TEST_OWNER'],
+                   env=dict(environment, DECKLAB_TEST_OWNER=owner_password), check=True, timeout=30)
     subprocess.run(['runuser', '-u', 'decklab', '--', 'python3', '/tmp/installed_desktop_check.py',
                     '--pixels-only'], env=environment, check=True, timeout=30)
     profile_path = pathlib.Path('/usr/lib/decklab/installation.json')
@@ -205,10 +248,10 @@ print('PASS: complete installation automatically discovers embedded flashing exe
         access_config = pathlib.Path('/tmp/access-fixture.env')
         access_config.write_text('DECKLAB_BASE=/data/decklab-data\nDECKLAB_BIND=127.0.0.1\nDECKLAB_PORT=18898\n')
         access = json.loads(subprocess.check_output(['/usr/bin/decklab-access', '--config', str(access_config), '--json'],env=environment,text=True))
-        assert access['urls'] == ['http://127.0.0.1:18898/'], access
-        with urlopen('http://127.0.0.1:18898/api/image-library', timeout=3) as response:
+        assert access['urls'][0].startswith(station_url + '/share/'), access.get('expires_in')
+        with station_request('/api/image-library') as response:
             assert json.load(response)['artifacts'] == []
-        with urlopen('http://127.0.0.1:18898/static/app.js', timeout=3) as response:
+        with station_request('/static/app.js') as response:
             assert b'/api/image-library' in response.read()
         print('PASS: installed browser access links, image cache API and workbench asset', flush=True)
     if addon.is_file():
@@ -241,14 +284,15 @@ print('PASS: complete installation automatically discovers embedded flashing exe
     stop(control, clean=True)
     control = start('/usr/bin/decklab-control')
     ready()
-    subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:18898'],
-                   env=environment, check=True, timeout=30)
-    with urlopen('http://127.0.0.1:18898/api/health', timeout=3) as response:
+    subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', station_url, '--owner-token-env', 'DECKLAB_TEST_OWNER'],
+                   env=dict(environment, DECKLAB_TEST_OWNER=owner_password), check=True, timeout=30)
+    with station_request('/api/health') as response:
         assert json.load(response)['pid'] == installed_pid
     credentials('check')
     assert importlib.util.find_spec('mcp') is None
     assert collector.poll() is None
-    subprocess.run(['/usr/bin/decklabctl', '--url', 'http://127.0.0.1:18898', 'devices'], check=True)
+    subprocess.run(['/usr/bin/decklabctl', '--url', station_url, 'devices'], check=True,
+                   env=dict(os.environ, DECKLAB_TOKEN=owner_password))
     subprocess.run(['/usr/bin/decklab-admin', '--help'], check=True, stdout=subprocess.DEVNULL)
     print('PASS: network-disabled service-account API/CLI/MCP and independent control restart', flush=True)
 finally:

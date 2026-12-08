@@ -41,6 +41,7 @@ export interface CommandReceipt {
   serial_window?: SerialWindow;
 }
 export interface TaskResult extends TransferRoute {
+  collaborator?: {id: string; name: string};
   action?: string;
   artifact?: {name: string; size: number};
   artifact_id?: string;

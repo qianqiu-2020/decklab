@@ -92,7 +92,7 @@ class RevocationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'current-grants.sqlite3'
             with closing(AgentGrantStore(str(path))) as original:
-                _, grant = original.issue('all')
+                _, grant = original.issue('all', role='operator')
                 original.revoke_request(grant['id'])
                 original.confirm_revocation(grant['id'], 1)
                 original.block_actor(grant['actor'], 1)
@@ -101,6 +101,7 @@ class RevocationTests(unittest.TestCase):
             with closing(AgentGrantStore(str(path))) as adopted:
                 self.assertEqual(adopted.pending_revocations(), [])
                 self.assertEqual(adopted.list()[0]['backend_confirmed_generation'], 1)
+                self.assertEqual(adopted.list()[0]['role'], 'operator')
                 with self.assertRaises(GrantRevoked):
                     adopted.check_actor(grant['actor'])
 

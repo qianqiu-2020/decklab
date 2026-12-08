@@ -1,4 +1,5 @@
 const {h, render, Fragment, createRef} = window.preact;
+import type {Session} from './model';
 const {byId: $, fetch, showTerminalStatus} = window.DeckLabUI;
 
 interface SessionTarget {
@@ -16,6 +17,7 @@ interface SshCredentials {ssh_user: string; ssh_password: string}
 interface SshResult {
   ok?: boolean; error?: string; code?: string; ssh_user?: string; sid?: string; ip?: string;
   ssh_credentials_saved?: boolean; ssh_credentials_note?: string; device_key?: string; serial?: string;
+  collaborator?: Session['collaborator'];
 }
 interface SshOptions<View extends SessionTarget> {
   board(key: string): SshBoard | undefined;
@@ -28,7 +30,7 @@ interface SshOptions<View extends SessionTarget> {
   refreshTabs(): void;
   showFailure(view: View, text: string, taskId?: string): void;
   adopt(view: View, key: string, serial?: string): void;
-  sessions(): {sid: string; kind: string; ip?: string}[];
+  sessions(): Session[];
   open(sid: string): void;
   poll(): void;
 }
@@ -203,7 +205,8 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
       }
       if (result.device_key) options.adopt(view, result.device_key, result.serial);
       const sessions = options.sessions();
-      if (!sessions.some(session => session.sid === result.sid)) sessions.push({sid:result.sid, kind:'ssh', ip:result.ip});
+      if (!sessions.some(session => session.sid === result.sid))
+        sessions.push({sid:result.sid, kind:'ssh', ip:result.ip, collaborator:result.collaborator});
       options.open(result.sid);
       showTerminalStatus(' 已连接 ' + (result.ip || '') + (result.ssh_credentials_saved
         ? ' · SSH 账号已保存' : result.ssh_credentials_note ? ' · ' + result.ssh_credentials_note : ''));

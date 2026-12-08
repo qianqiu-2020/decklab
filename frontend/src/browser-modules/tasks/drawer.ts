@@ -116,7 +116,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
     const reported = task.progress || {};
     const result = task.result || {};
     const route = taskTransportRoute(task);
-    const detail = task.actor + ' · ' + options.age(task.created)
+    const detail = (result.collaborator?.name || task.actor) + ' · ' + options.age(task.created)
       + (route ? ' · ' + route : '') + (task.cancel_requested ? ' · 已请求取消' : '');
     const output = task.error || (result.artifact ? result.artifact.name + ' · ' + result.artifact.size + ' B'
       : result.sid ? '会话 ' + result.sid : result.serial ? 'SN ' + result.serial
