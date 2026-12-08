@@ -1,5 +1,6 @@
 import type {FlashImageArtifact} from './image-inputs';
 import type {FlashWorkspaceFlow} from './workspace';
+import type {FastbootDirectory} from '../../image-store/model';
 
 /* Edit station presets and hand execution over to the existing task observer. */
 export const {mountFastbootSequence} = (function (browser: Window) {
@@ -27,7 +28,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
   function mountFastbootSequence(options: Options) {
     const host = options.host;
     let presets: Preset[] = [], selected: Preset | null = null, name = '', script = '', note = '';
-    let files: Files = {}, replaceName = '', working = false, uploading = false;
+    let files: Files = {}, replaceName = '', working = false, uploading = false, openedFromDownloads = false;
     const storage = (target: string) => 'decklab-fastboot-sequence:' + target;
     const pending = new Map<string, string>();
     const missing = new Set<string>();
@@ -160,6 +161,26 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       finally { working = false; draw(); }
     }
 
+    async function open(directory: FastbootDirectory) {
+      const {board, flow, sequence, busy, supported} = options.view();
+      if (busy || working || uploading || flow !== 'normal' || !supported || !board?.target_id)
+        throw new Error(tr('请先连接并核实当前开发板的刷机 USB。'));
+      if (selected ? draftChanged(selected) : !!(name.trim() || script.trim() || Object.keys(files).length)) {
+        if (!browser.confirm(tr('当前序列有未保存的改动，确定打开其他序列？')))
+          throw new Error(tr('仍在编辑当前序列。'));
+      }
+      const generation = board.target_generation;
+      const response = await options.request<{presets:Preset[]}>(endpoint, {action:'sequence-list'});
+      if (!options.current(board, sequence) || options.view().busy || generation !== board.target_generation)
+        throw new Error(tr('当前设备或任务状态已变化，请重新选择。'));
+      const preset = response.presets.find(item => item.id === directory.id && item.revision === directory.revision);
+      if (!preset) throw new Error(tr('序列已修改，请刷新已下载后重新选择。'));
+      presets = response.presets;
+      select(preset.id);
+      openedFromDownloads = !host.open;
+      host.open = true;
+    }
+
     async function edit(remove: boolean) {
       if (working || options.view().busy || presetChanged()) return;
       const previous = selected;
@@ -239,8 +260,12 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       } finally { working = false; draw(); }
     }
 
-    host.addEventListener('toggle', () => { if (host.open && !host.hidden) void load(); });
-    return {draw};
+    host.addEventListener('toggle', () => {
+      const refresh = host.open && !host.hidden && !openedFromDownloads;
+      openedFromDownloads = false;
+      if (refresh) void load();
+    });
+    return {draw, open};
   }
   return {mountFastbootSequence};
 })(window);

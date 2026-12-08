@@ -128,7 +128,8 @@ function create(options: FlashingOptions) {
       inspection = value; payloadCandidates = candidates;
       renderPartitions(); renderStorages(); renderReplacementInfo(review); imageInputs.applyWrite(review.verify || undefined);
     },
-    openStore:options.openImageStore, select:addSource, fullMode:function () { imageInputs.setMode('full'); },
+    openStore:options.openImageStore, openFastbootSequence:directory => sequences.open(directory),
+    select:addSource, fullMode:function () { imageInputs.setMode('full'); },
     ramStatus:ramImageStatus, waitingStatus:imageWaitingForBoard, diskStatus:diskSelectionMessage, capabilityReason:capabilityReason,
     canFallback:function () { return !!streamLayoutFallback() && !$('fl-stream-use-normal').disabled; },
     openNormal:function (origin) { return open(origin, null, false, 'normal'); },

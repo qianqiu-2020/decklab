@@ -7,7 +7,7 @@ import {browseCatalog, type CatalogUpdate} from './catalog';
 import {History, Progress, lookupDownload, submit, taskName, UnconfirmedDownload,
   type DownloadIntent, type ProgressRow as DownloadRow} from './downloads';
 import {debianCompanion, details, filterLibrary, firmwareItem, isSource, libraryChoices, packageFile, supported, type CatalogPage, type Chip,
-  type Choice, type DownloadResult, type FolderChoice, type ImageLibrary, type ImageTask, type LibraryField,
+  type Choice, type DownloadResult, type FastbootDirectory, type FolderChoice, type ImageLibrary, type ImageTask, type LibraryField,
   type Picker, type SavedView, type ScrollPosition, type Source, type StoreImage} from './model';
 
 
@@ -29,6 +29,7 @@ function create(options: Options) {
   const dialog = $('image-store-dialog') as HTMLDialogElement;
   const client = createClient(options.fetch);
   let source: Source = 'public', path = '', generation = 0, entries: StoreImage[] = [];
+  let sequences: FastbootDirectory[] = [];
   let choose: ((item: StoreImage) => void) | null = null;
   const jobs = new Map<string, Promise<DownloadResult | undefined>>();
   const pendingDownloads = new Map<string, DownloadIntent>();
@@ -233,6 +234,35 @@ function create(options: Options) {
       h('div', {class:'is-main'}, h('strong', null, item.name), h('small', null, facts.join(' · ')), annotation), action);
   }
 
+  function SequenceDirectory({directory}: {directory: FastbootDirectory}) {
+    async function openSequence() {
+      const session = selectionSession;
+      try {
+        await picker.openFastbootSequence?.(directory);
+        if (session === selectionSession && dialog.open) close();
+      } catch (error) {
+        if (session === selectionSession && dialog.open) status(errorMessage(error));
+      }
+    }
+    function downloadScript() {
+      const url = URL.createObjectURL(new Blob([directory.script], {type:'text/plain;charset=utf-8'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'fastboot.txt';
+      link.click();
+      global.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    return h('details', {class:'is-row is-sequence-directory'},
+      h('summary', null, h('strong', {'data-i18n-ignore':''}, directory.name), h('small', null, '自定义 Fastboot 序列')),
+      h('div', {class:'is-sequence-content'},
+        h('details', null, h('summary', {'data-i18n-ignore':''}, 'fastboot.txt'),
+          h('pre', {'data-i18n-ignore':''}, directory.script), button('下载命令文件', downloadScript)),
+        directory.files.length ? h('ul', {'aria-label':'序列文件'}, directory.files.map(file =>
+          h('li', {key:file}, h('code', {'data-i18n-ignore':''}, file)))) : null,
+        directory.legacy_files ? h('small', null, '此序列还通过文件编号引用了已上传的文件。') : null,
+        picker.openFastbootSequence ? button('打开序列', () => void openSequence()) : null));
+  }
+
   function imageRows(rows: StoreImage[], local: boolean) {
     const filter = search.toLowerCase();
     let matching = rows.filter(item => (local || (catalogItem(item) && item.name.toLowerCase().includes(filter)))
@@ -245,10 +275,16 @@ function create(options: Options) {
       libraryFilters = library.filters;
       libraryOptions = library.choices;
     }
-    return matching.length ? matching.map((item, index) => {
+    const directories = local && !picker.fileOnly && !picker.firmwareOnly && !picker.ramBoot
+      ? sequences.filter(directory => directory.name.toLowerCase().includes(filter)
+          || directory.files.some(file => file.toLowerCase().includes(filter))) : [];
+    const images = matching.map((item, index) => {
       const key = item.id || item.url || item.path || item.name + index;
       return item.kind === 'directory' ? h(DirectoryRow, {key, item}) : h(ImageRow, {key, item, local});
-    }) : h('p', {class:'log-note'}, local ? '没有匹配的已下载镜像。'
+    });
+    return directories.length || images.length ? [
+      ...directories.map(directory => h(SequenceDirectory, {key:'sequence-'+directory.id, directory})), ...images
+    ] : h('p', {class:'log-note'}, local ? '没有匹配的已下载镜像。'
       : picker.fileOnly ? '当前目录没有可直接替换的分区文件。' : '当前目录没有匹配的受支持镜像。');
   }
   function applyCatalog(update: CatalogUpdate) {
@@ -295,9 +331,11 @@ function create(options: Options) {
     loading = true;
     status('正在读取控制机缓存…');
     try {
-      const data = await client.request<ImageLibrary>('/api/image-library');
+      const grouped = !picker.fileOnly && !picker.firmwareOnly && !picker.ramBoot;
+      const path = grouped ? '/api/image-library?group=fastboot-sequences' : '/api/image-library';
+      const data = await client.request<ImageLibrary>(path);
       if (seq !== generation || source !== 'local') return;
-      entries = data.artifacts; draw(); status('');
+      entries = data.artifacts; sequences = data.sequences || []; draw(); status('');
       (data.tasks || []).forEach(task => follow(task));
     } catch (error) { if (seq === generation) status(errorMessage(error)); }
     finally { if (seq === generation) { loading = false; paintStore(); } }
@@ -413,6 +451,7 @@ function create(options: Options) {
   function open(onChoose?: ((item: StoreImage) => void) | null, configuration?: Picker) {
     saveView();
     ++selectionSession; picker = configuration || {}; directories = new Map(); downloaded = new Map();
+    sequences = [];
     firmwareSelections.clear();
     choose = typeof onChoose === 'function' ? onChoose : null;
     const forced = isSource(picker.source) ? picker.source : '';

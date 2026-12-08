@@ -121,7 +121,7 @@ export const {mountStreamSource} = (function (browser: Window) {
       view = next;
       const extended = options.extended(), current = values(), reason = limitation(next.diskSupported, current);
       const hint = extended ? '系统盘和 NOR 都从当前 URL 的包读取分区表与载荷。可用固件包单刷 NOR，或用混合包同时写入两种介质。'
-        : reason || (next.chipKnown ? '当前刷机工具支持从 TAR 包写入系统盘。' : '选择目标板后可查看支持的镜像和写入介质。');
+        : reason || (next.chipKnown ? '当前刷机工具支持从 TAR 包写入系统盘。' : '连接刷机 USB 后可查看设备支持的写入介质。');
       if (!painted || painted.draft !== draft || painted.locked !== next.locked || painted.extended !== extended || painted.hint !== hint) {
         painted = {draft, locked:next.locked, extended, catalogue:!!options.openStore, hint, changeCheck, changeURL, pick};
         render(h(DraftControls, painted), host);

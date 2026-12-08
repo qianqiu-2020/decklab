@@ -3,6 +3,14 @@ import type {TaskSummary} from './downloads';
 export type Source = 'public' | 'internal' | 'local';
 export type Chip = 'k1' | 'k3';
 export type LibraryField = 'chip' | 'os' | 'variant';
+export interface FastbootDirectory {
+  id: string;
+  revision: string;
+  name: string;
+  script: string;
+  files: string[];
+  legacy_files: number;
+}
 export interface StoreImage {
   name: string;
   id?: string;
@@ -20,7 +28,7 @@ export interface StoreImage {
 }
 export interface CatalogImage extends StoreImage {path: string}
 export interface CatalogPage {entries: CatalogImage[]; sources?: {id: string}[]}
-export interface ImageLibrary {artifacts: StoreImage[]; tasks?: ImageTask[]}
+export interface ImageLibrary {artifacts: StoreImage[]; tasks?: ImageTask[]; sequences?: FastbootDirectory[]}
 export interface DownloadResult {artifact?: StoreImage; download?: {name: string}; image?: {name: string}; preparation_task?: ImageTask}
 export interface ImageTask extends TaskSummary {
   progress?: {phase?: string; done?: number; total?: number};
@@ -38,6 +46,7 @@ export interface Picker {
   streamURL?: (url: string) => boolean;
   streamFirmware?: boolean;
   fromStream?: boolean;
+  openFastbootSequence?: (directory: FastbootDirectory) => Promise<void>;
 }
 export interface ScrollPosition {dialog?: number; list?: number}
 export interface SavedView {

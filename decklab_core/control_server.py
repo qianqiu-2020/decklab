@@ -2094,13 +2094,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     target_path = urlunparse(parsed._replace(query=urlencode(query)))
             headers = {'Content-Type': self.headers.get('Content-Type', 'application/json'),
                        'Content-Length': str(length)} if length else {}
-            if route in ('/api/task-start', '/api/rescue', '/api/identify',
-                         '/api/flash-target', '/api/flash-capabilities', '/api/flash-discover'):
+            flash_routes = ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover', '/api/image-library')
+            if route in ('/api/task-start', '/api/rescue', '/api/identify', *flash_routes):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if share_creator:
                 headers['X-DeckLab-ADB-Share-Creator'] = share_creator
-            flash_browser_maintainer = (member and member['role'] == 'maintainer'
-                                        and route in ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover'))
+            flash_browser_maintainer = member and member['role'] == 'maintainer' and route in flash_routes
             if member and (self.command == 'POST' or flash_browser_maintainer):
                 headers['X-DeckLab-Collaborator'] = json.dumps({'id':member['id'], 'name':member['name']}, ensure_ascii=True)
             if flash_browser_maintainer:

@@ -4827,6 +4827,19 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(success('list_fastboot_sequences')['presets'], [preset])
             self.assertEqual(success('list_fastboot_sequences', other)['presets'], [])
             self.assertEqual(success('list_fastboot_sequences', fixture.token)['presets'], [owner])
+            library = '/api/image-library?group=fastboot-sequences'
+            code, collection = api_request(fixture.url, library, token)
+            self.assertEqual(code, 200, collection)
+            self.assertEqual(collection['sequences'], [{
+                'id':preset['id'], 'name':preset['name'], 'revision':preset['revision'],
+                'script':preset['script'], 'files':['factory/loader.itb'], 'legacy_files':0,
+            }])
+            self.assertNotIn(file_id, {item['id'] for item in collection['artifacts']})
+            for credential in (other, wrong):
+                code, collection = api_request(fixture.url, library, credential)
+                self.assertEqual(code, 200, collection)
+                self.assertEqual(collection['sequences'], [])
+            self.assertEqual(api_request(fixture.url, library, operator)[0], 403)
             run = dict(target=target, preset_id=preset['id'], revision=preset['revision'], request_id='maintainer-sequence-run')
             reject('delete_fastboot_sequence', other, preset_id=preset['id'], revision=preset['revision'])
             reject('run_fastboot_sequence', other, **run)
@@ -4861,8 +4874,8 @@ class InstalledGatewayTests(unittest.TestCase):
             def browser(role):
                 share, _ = fixture.grants.invite_collaborator(role, role, False, 3600)
                 headers = {'Authorization':'', 'Cookie':'decklab_share=' + share}
-                return lambda payload: api_request(fixture.url, '/api/flash-target', '',
-                                                   payload=payload, headers=headers)
+                return lambda payload=None, route='/api/flash-target': api_request(
+                    fixture.url, route, '', payload=payload, headers=headers)
 
             request = {'action':'sequence-save', 'name':'Browser preset', 'script':'getvar:version-IC'}
             self.assertEqual(browser('operator')(request)[0], 403)
@@ -4870,6 +4883,8 @@ class InstalledGatewayTests(unittest.TestCase):
             status, saved = edit(request)
             self.assertEqual(status, 200, saved)
             self.assertEqual(edit({'action':'sequence-list'})[1]['presets'], [saved['preset']])
+            self.assertEqual([item['id'] for item in edit(route=library)[1]['sequences']], [saved['preset']['id']])
+            self.assertEqual(browser('operator')(route=library)[0], 403)
             self.assertEqual(success('list_fastboot_sequences', fixture.token)['presets'], [owner])
 
     def test_go_boot_priority_uses_the_web_inventory_and_recovers_its_exact_receipt(self):

@@ -254,7 +254,7 @@ def _legacy_library_ids(manager, actor, serial, history):
     return {'artifacts': ids, 'tasks': active}
 
 
-def library(manager, actor='web', serial=None, *, history=False):
+def library(manager, actor='web', serial=None, *, history=False, sequence_owner=None, group_sequences=False):
     owner = getattr(manager.tasks, 'registry_owner', None)
     if owner is None:
         result = _legacy_library_ids(manager, actor, serial, history)
@@ -265,8 +265,14 @@ def library(manager, actor='web', serial=None, *, history=False):
         return {'tasks': [manager.tasks.store.get(task_id) for task_id in active]}
     from .image_preparation import for_manager
     preparations = for_manager(manager)
+    members, directories = set(), []
+    if group_sequences:
+        from .native_flash_sequence import workspace_catalogue
+        members, directories = workspace_catalogue(manager.artifacts.root, sequence_owner)
     artifacts = []
     for artifact_id in result['artifacts']:
+        if artifact_id in members:
+            continue
         row = manager.artifacts.get(artifact_id, actor, None if actor == 'web' else serial)
         item = {k: row[k] for k in ('id', 'name', 'size', 'sha256', 'updated', 'serial', 'state')}
         from .image_workspaces import public_directory_info
@@ -275,7 +281,10 @@ def library(manager, actor='web', serial=None, *, history=False):
         if task:
             item['preparation_task'] = task
         artifacts.append(item)
-    return {'artifacts': artifacts, 'tasks': [manager.tasks.store.get(i) for i in active]}
+    result = {'artifacts': artifacts, 'tasks': [manager.tasks.store.get(i) for i in active]}
+    if group_sequences:
+        result['sequences'] = directories
+    return result
 
 
 def mark_downloads(manager, result, actor='web', serial=''):

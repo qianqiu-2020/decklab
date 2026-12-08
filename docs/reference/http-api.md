@@ -1297,6 +1297,10 @@ K1/K3. `refresh=1` bypasses the 60-second metadata cache. Responses contain
 metadata and `validation: preview-required`. Repository failures return 502;
 no image download or board action occurs. See [image store](../modules/image-store.md).
 `GET /api/image-library` returns ready uploads and active image tasks.
+With `group=fastboot-sequences`, it groups files attached to saved sequences into
+`sequences`. Each visible directory contains its ID, revision, script, and
+relative filenames. The Web identity or Agent grant sees only its own sequence
+directories. Normal image pickers can use the ungrouped library.
 `GET /api/image-library?history=1` returns the most recent 20 scoped download and
 preparation tasks, including failed or interrupted tasks. Scoped callers see
 the artifacts and tasks visible to their grant. URL import requires a Web operator.

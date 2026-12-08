@@ -32,6 +32,10 @@ function installFixture(serial) {
           : {supported:false, reason:'board-identity-read-required'})}});
       if (action === 'sequence-list' && fixture.sequence) return reply({presets:[fixture.sequence]});
     }
+    if (fixture.sequence && url.pathname === '/api/image-library' && url.searchParams.get('group') === 'fastboot-sequences') {
+      const {id, name, revision, script, files} = fixture.sequence;
+      return reply({artifacts:[], tasks:[], sequences:[{id, name, revision, script, files:Object.keys(files), legacy_files:0}]});
+    }
     if (method !== 'GET' && /^\/api\/(flash|task|image-prepare|nor|ram-boot)/.test(url.pathname)) {
       fixture.writes.push(method + ' ' + url.pathname);
       return Promise.resolve(Response.json({error:'simulated read-only progress test'}, {status:403}));
@@ -194,14 +198,31 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
     await rpc('Emulation.setDeviceMetricsOverride', {width:1380, height:910, deviceScaleFactor:1, mobile:false});
     await open();
     await until(() => evaluate("!document.getElementById('fl-fastboot-sequence').hidden"), 'custom workspace is available');
-    await evaluate("document.querySelector('#fl-fastboot-sequence > summary').click()");
-    await until(() => evaluate("!!document.querySelector('#fl-sequence-picker option[value=fixture-sequence]')"),
-      'custom sequence and file manifest loaded');
-    await evaluate(`(() => {
-      const select = document.getElementById('fl-sequence-picker');
-      select.value = 'fixture-sequence';
-      select.dispatchEvent(new Event('change', {bubbles:true}));
+    await evaluate("document.getElementById('fl-cache').click()");
+    await until(() => evaluate("!!document.querySelector('.is-sequence-directory')"), 'sequence directory in Downloads');
+    await evaluate("document.querySelector('.is-sequence-directory > summary').click()");
+    const directory = await evaluate(`(() => {
+      const row = document.querySelector('.is-sequence-directory');
+      const script = row.querySelector('.is-sequence-content details');
+      return {name:row.querySelector('strong').textContent, path:row.querySelector('li code').textContent,
+        filename:script.querySelector('summary').textContent, script:script.querySelector('pre').textContent};
     })()`);
+    assert.deepEqual(directory, {name:custom.name, path:'factory/u-boot.itb', filename:'fastboot.txt', script:custom.script});
+    const exported = await evaluate(`(() => {
+      const original = HTMLAnchorElement.prototype.click;
+      try {
+        let content;
+        HTMLAnchorElement.prototype.click = function () {
+          content = fetch(this.href).then(response => response.text()).then(script => ({name:this.download, script}));
+        };
+        document.querySelector('.is-sequence-content details button').click();
+        return content;
+      } finally { HTMLAnchorElement.prototype.click = original; }
+    })()`);
+    assert.deepEqual(exported, {name:'fastboot.txt', script:custom.script});
+    await evaluate("Array.from(document.querySelectorAll('.is-sequence-directory button')).find(e => e.textContent === '打开序列').click()");
+    await until(() => evaluate("!document.getElementById('image-store-dialog').open && document.getElementById('fl-fastboot-sequence').open"),
+      'Downloads opens the sequence on the selected board');
     const customView = await evaluate(`(() => ({
       script:document.getElementById('fl-sequence-script').value,
       file:document.querySelector('.fl-sequence-files li code')?.textContent,

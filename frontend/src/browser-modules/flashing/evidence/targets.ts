@@ -384,6 +384,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     const fastDisk = $('fl-fast-disk');
     const options = $('fl-fast-inventory-options');
     const versions = $('fl-fast-read-versions') as HTMLInputElement;
+    let latest: StorageView | undefined;
     function action(id: Id, label: string, hidden: boolean, disabled: boolean, run: () => void, expanded?: boolean) {
       const header = id === 'fl-prepare-board';
       const primary = header || id === 'fl-partition-read';
@@ -395,20 +396,23 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         onClick:() => { if (!disabled && (!mustBeVisible || !hidden)) run(); }},
       header ? [icon('device-usb'), h('span', {id:'fl-prepare-label'}, tr(label))] : tr(label)), slots.get(id)!);
     }
-    return function show(v: StorageView) {
+    function show(v: StorageView) {
+      latest = v;
       const normal = v.flow === 'normal', fast = v.flow === 'fast';
       const label = v.enterDownload ? '进入下载模式' : v.k1 || v.preferBackup ? '读取并备份 NOR' : '读取设备存储';
       const listHidden = v.k1 && !v.inventorySupported, listLocked = v.fast.locked || !(v.canResolve || v.fast.ready);
       const readHidden = !normal || v.devicePage || !v.normal.available || v.readPartitions;
       const disksHidden = !fast || !v.fast.system;
+      const readLabel = versions.checked ? '读取分区与系统版本' : '读取磁盘列表';
+      const fastLabel = v.enterDownload ? (versions.checked ? '进入下载模式并读取版本' : '进入下载模式并读盘')
+        : v.canResolve ? '检测刷机 USB' : readLabel;
       action('fl-prepare-board', label, !normal || !v.devicePage || !(v.enterDownload || v.normal.available && !v.readPartitions),
         v.normal.prepareLocked, () => actions.prepare(false));
       action('fl-partition-read', label, !v.readPartitions || !v.normal.available, v.normal.prepareLocked,
         () => actions.prepare(true));
       action('fl-read-nor', v.inventorySupported && !v.preferBackup ? '读取设备存储' : '读取并备份 NOR',
         readHidden, v.normal.readLocked || !normal, actions.readNormal);
-      action('fl-fast-read-disks', v.enterDownload ? '进入下载模式并读取存储' : '读取设备存储',
-        !fast || listHidden, listLocked, () => actions.readFast(versions.checked));
+      action('fl-fast-read-disks', fastLabel, !fast || listHidden, listLocked, () => actions.readFast(versions.checked));
       action('fl-fast-manual-disks', v.fast.manualOpen ? '收起手动槽位' : '手动指定槽位',
         disksHidden || !v.fast.manualSupported, listLocked, actions.toggleSlots, v.fast.manualOpen);
       actions.lockFastDisk(v.fast.locked);
@@ -424,7 +428,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       partition.hidden = !v.partitionSetup;
       $('fl-partition-list').hidden = v.partitionSetup;
       if (v.partitionSetup) render(tr(partitionNote(v)), note);
-    };
+    }
+    versions.addEventListener('change', () => { if (latest) show(latest); });
+    return show;
   }
   return {mountTargets, mountStorageControls, createTargetDiscovery};
 })(window);

@@ -165,11 +165,14 @@ export const {createStorageInventory} = (function (browser: Window) {
     }
 
     async function prepareFast(includeVersions?: boolean) {
+      const confirmation = includeVersions
+        ? '确认后将重启此板、核对 USB 连接，再读取分区与系统版本。'
+        : '确认后将重启此板、核对 USB 连接，再读取磁盘列表。';
       if (options.view().pageBoard && !options.hasTarget()
-          && !await options.prepareDevice('fast', '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再读取磁盘列表。')) return;
+          && !await options.prepareDevice('fast', confirmation)) return;
       const {board, capabilities} = options.view();
       if (!board?.target_id || !capabilities?.storage_inventory_supported) {
-        options.status('当前下载环境无法读取磁盘列表。', true);
+        options.status('当前加载器无法读取板上存储。', true);
         return;
       }
       await read(true, includeVersions);

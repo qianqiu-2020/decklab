@@ -12,7 +12,7 @@ from unittest import mock
 
 from decklab_core.collector_runtime import station_lock, station_registry
 from decklab_core.flash_runner import LocalFlashExecutor
-from decklab_core.native_flash_sequence import _edit, parse_script, retained_payload
+from decklab_core.native_flash_sequence import _edit, parse_script, retained_payload, workspace_catalogue
 from decklab_core.tasks import TaskError
 from test_connection_access import api_request
 from test_flash_discovery_integration import automatic_flashing
@@ -95,6 +95,25 @@ class FastbootSequenceTests(unittest.TestCase):
             self.assertEqual(parse_script(updated['script'], updated['files'])[0][0], {'artifact_id':second})
             self.assertTrue(retained_payload(Path(folder) / 'artifacts', second))
             self.assertFalse(retained_payload(Path(folder) / 'artifacts', first))
+
+    def test_workspace_directories_keep_same_relative_names_in_separate_sequences(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            artifacts = mock.Mock()
+            artifacts.recovery_claim_locks.return_value = nullcontext()
+            artifacts.get.return_value = {'state':'ready', 'direction':'upload', 'size':9, 'sha256':'a' * 64}
+            relative = 'factory/loader.itb'
+            presets = []
+            for name, artifact in [('Board A', 'a' * 24), ('Board B', 'b' * 24)]:
+                presets.append(_edit(artifacts, root / 'fastboot-sequences.json', {
+                    'action':'sequence-save', 'name':name, 'script':f'fastboot stage {relative}',
+                    'files':{relative:artifact},
+                }).payload['preset'])
+            members, directories = workspace_catalogue(root / 'artifacts', '')
+            self.assertEqual(members, {'a' * 24, 'b' * 24})
+            self.assertEqual([item['id'] for item in directories], [item['id'] for item in presets])
+            self.assertEqual([item['files'] for item in directories], [[relative], [relative]])
+            self.assertEqual(workspace_catalogue(root / 'artifacts', None), (members, []))
 
     @unittest.skipUnless(GATEWAY, 'set native gateway under test')
     def test_sequence_is_pinned_replayed_and_archived(self):

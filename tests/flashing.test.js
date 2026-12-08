@@ -4283,6 +4283,7 @@ test('fast flash lists verified disks from the prepared USB generation and waits
   const h = harness(new Map()); await openWithoutUSB(h, 'fast');
   h.get('fl-fast-url').value='https://images.example/os.tar.gz';
   assert.equal(h.get('fl-read-nor').hidden,true);
+  assert.equal(h.get('fl-fast-read-disks').textContent,'进入下载模式并读盘');
   await confirmDownload(h,'fl-fast-read-disks');
   const read=h.take('/api/task-start');
   assert.equal(read.payload.inventory_only,true);
@@ -4305,7 +4306,10 @@ test('fast flash lists verified disks from the prepared USB generation and waits
   assert.equal(h.get('fl-fast-start').disabled,true);
   assert.equal(h.requests.length,0);
   select.value='scsi:0'; select.emit('change');
+  assert.equal(h.get('fl-fast-read-disks').textContent,'读取磁盘列表');
   h.get('fl-fast-read-versions').checked=true;
+  h.get('fl-fast-read-versions').emit('change');
+  assert.equal(h.get('fl-fast-read-disks').textContent,'读取分区与系统版本');
   h.get('fl-fast-read-disks').click();
   const inspect=h.take('/api/task-start');
   assert.equal(inspect.payload.inventory_only,true);

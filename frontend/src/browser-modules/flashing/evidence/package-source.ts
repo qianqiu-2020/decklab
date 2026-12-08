@@ -30,6 +30,7 @@ export const {createPackageSource} = (function (browser: Window) {
     hasCapabilities: boolean; canPlan: boolean; awaitingSelection: boolean;
   }
   interface Options {
+    openFastbootSequence?: NonNullable<Parameters<FlashImageStoreOpen>[1]>['openFastbootSequence'];
     request<T extends object>(url: string, payload: object): Promise<T>;
     scope(board: Board): object;
     current(board: Board, sequence: number): boolean;
@@ -196,7 +197,8 @@ export const {createPackageSource} = (function (browser: Window) {
         if (after.flow === 'ram') { options.status(options.ramStatus()); return; }
         if (after.selecting && isPackage(artifact)) { options.fullMode(); return inspect(); }
         showChoice(artifact, after);
-      }, {...filter, serial:board.serial || '', ramBoot:selected.flow === 'ram'});
+      }, {...filter, serial:board.serial || '', ramBoot:selected.flow === 'ram',
+        openFastbootSequence:selected.flow === 'normal' ? options.openFastbootSequence : undefined});
     }
 
     async function useNormalFlash() {

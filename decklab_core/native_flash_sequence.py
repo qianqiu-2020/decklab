@@ -155,6 +155,21 @@ def retained_payload(root, artifact_id):
     return artifact_id in _preset_references(path, (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size))
 
 
+def workspace_catalogue(root, owner):
+    presets = _presets(Path(root).parent / 'fastboot-sequences.json').values()
+    members = set()
+    directories = []
+    for preset in presets:
+        artifact_ids = preset.get('artifact_ids', [])
+        members.update(artifact_ids)
+        if owner is None or preset.get('owner', '') != owner:
+            continue
+        files = preset.get('files', {})
+        directories.append({key: preset[key] for key in ('id', 'name', 'revision', 'script')}
+                           | {'files': sorted(files), 'legacy_files': len(set(artifact_ids) - set(files.values()))})
+    return members, sorted(directories, key=lambda item: (item['name'].casefold(), item['id']))
+
+
 def _edit(artifacts, path, payload, actor='web', sequence_owner=''):
     action = payload['action']
     with _LOCK:
