@@ -1149,6 +1149,8 @@ and command examples; do not call the collector's internal revocation endpoint.
 | Control route | Payload / response |
 | --- | --- |
 | GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open`, `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
+| GET `/manage` | Prompts for the primary Web credential when the browser has share-only access. After authentication, opens System Settings. |
+| POST `/api/access-password` | An authenticated direct loopback request with the matching `Origin` and an empty JSON object returns the active Web password for explicit clipboard copy. The response is never cached. |
 | GET `/api/agent-grants` | `grants` metadata, at most 200 newest rows; includes revoked rows and never returns token secrets |
 | POST `/api/agent-share` | `scope=all`, `device`, or `connection`; device scope requires nonempty `serial` (at most 128 characters); connection scope requires live `key` and expected `connection_id`; returns `token` once and `grant` metadata |
 | POST `/api/agent-revoke` | Grant `id` (16 lowercase hex characters); returns `id`, `revocation_generation`, `sessions_closed` and `revocation_pending`; repeat calls query/reconcile the same revocation |
@@ -1400,7 +1402,8 @@ Go 工位在刷机执行器声明板载身份能力时提供读取和修改。�
 hardware-owning workstation. `POST /api/plugins/board-control` accepts a catalogue
 `id` and queues installation of the matching archive from that workstation's
 installed channel and version. Poll the same GET endpoint for installation
-state and the manifest path on the hardware-owning workstation. Both require
+state, the current phase during installation, and the manifest path after
+installation on the hardware-owning workstation. Both require
 the main Web credential.
 
 The Web node forwards these requests to the collector over its private

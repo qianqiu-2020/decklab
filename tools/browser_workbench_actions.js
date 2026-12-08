@@ -64,4 +64,99 @@ module.exports = async function workbenchActions({evaluate, rpc, until}) {
   } finally {
     await evaluate('window.fetch=workbenchSettingsFetch; DeckLabI18n.setLocale("zh-CN")');
   }
+
+  await evaluate(`(() => {
+    window.manageFetch = window.fetch;
+    window.manageCopy = DeckLabUI.copyText;
+    window.fetch = async function(url, options) {
+      if (url === '/api/settings' && !options) {
+        const snapshot = await manageFetch(url).then(response => response.json());
+        return Response.json({...snapshot, local_password_copy_available:true});
+      }
+      if (url === '/api/plugins/board-control') {
+        return Response.json({error:'远程安装插件前，请先设置并应用主访问密码。', code:'owner-password-required'}, {status:403});
+      }
+      if (url === '/api/access-password' && options?.method === 'POST') {
+        if (Object.keys(JSON.parse(options.body)).length) return Response.json({error:'unexpected fields'}, {status:400});
+        return Response.json({password:'fixture-admin-password'});
+      }
+      return manageFetch(url, options);
+    };
+    DeckLabUI.copyText = text => { window.copiedFixturePassword = text; return true; };
+  })()`);
+  try {
+    await open('#b-settings', '!!document.querySelector("#settings-tab-plugins")');
+    await evaluate(selector('#settings-tab-plugins') + '.click()');
+    const configure = selector('#settings-panel-plugins [role=alert] button');
+    await until(() => evaluate(configure + '?.textContent === "设置主访问密码"'), 'remote plugin password setup');
+    await evaluate(configure + '.click()');
+    assert.equal(await focused('#setting-auth-token'), true);
+    await evaluate(`Array.from(document.querySelectorAll('#settings-panel-access button'))
+      .find(button => button.textContent === '复制当前访问密码').click()`);
+    await until(() => evaluate('window.copiedFixturePassword === "fixture-admin-password"'), 'local password copy');
+    await escape('#b-settings', '!document.querySelector(".settings-dialog[open]")');
+  } finally {
+    await evaluate('window.fetch=manageFetch; DeckLabUI.copyText=manageCopy; delete window.copiedFixturePassword');
+  }
+  await until(() => evaluate('!document.querySelector(".settings-dialog")'), 'closed settings view has been removed');
+
+  await evaluate(`(() => {
+    const original = window.fetch;
+    const fixture = window.pluginFixture = {original, submissions:[], fail:true, plugins:[
+      {id:'esphome-board-driver', label:'ESPHome 串口板控', state:'available', manifest:'', error:''},
+      {id:'modbus-driver', label:'Modbus 继电器', state:'available', manifest:'', error:''},
+    ]};
+    window.fetch = async function (url, options) {
+      if (url !== '/api/plugins/board-control') return original(url, options);
+      if (options?.method !== 'POST') {
+        const snapshot = Response.json({available:true, plugins:fixture.plugins});
+        if (!fixture.holdRead) return snapshot;
+        fixture.holdRead = false;
+        return new Promise(resolve => { fixture.releaseRead = () => resolve(snapshot); });
+      }
+      const body = JSON.parse(options.body);
+      fixture.submissions.push(body);
+      const plugin = fixture.plugins.find(item => item.id === body.id);
+      if (Object.keys(body).length !== 1 || !plugin) return Response.json({error:'unexpected plugin request'}, {status:400});
+      if (fixture.fail && body.id === 'modbus-driver') {
+        Object.assign(plugin, {state:'failed', error:'测试插件包下载失败'});
+        return Response.json({...plugin, state:'installing', phase:'preparing'}, {status:202});
+      }
+      return new Promise(resolve => { fixture.accept = () => {
+        Object.assign(plugin, {state:'installing', phase:'downloading', error:''});
+        resolve(Response.json(plugin, {status:202}));
+      }; });
+    };
+  })()`);
+  try {
+    await evaluate(selector('#b-settings') + '.click()');
+    await until(() => evaluate('!!document.querySelector(".settings-dialog[open] #settings-tab-plugins")'), 'open settings to install a plugin');
+    await evaluate(selector('#settings-tab-plugins') + '.click()');
+    const esphome = selector('[data-plugin="esphome-board-driver"]');
+    const modbus = selector('[data-plugin="modbus-driver"]');
+    const status = row => row + '?.querySelector("[role=status]")?.textContent';
+    await until(() => evaluate(status(esphome) + '==="未安装"'), 'plugin initially not installed');
+    await evaluate('pluginFixture.holdRead=true; ' + selector('#settings-panel-plugins .board-plugin-heading button') + '.click()');
+    await until(() => evaluate('!!pluginFixture.releaseRead'), 'a catalog read is pending');
+    await evaluate(esphome + '.querySelector("button").click()');
+    await until(() => evaluate(status(esphome) + '==="正在提交安装请求…" && !!pluginFixture.accept'), 'plugin submit status');
+    assert.deepEqual(await evaluate('pluginFixture.submissions'), [{id:'esphome-board-driver'}]);
+    await evaluate('pluginFixture.accept()');
+    await until(() => evaluate(status(esphome) + '==="下载并校验插件包…"'), 'plugin download phase');
+    await evaluate('pluginFixture.releaseRead(); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    assert.equal(await evaluate(status(esphome)), '下载并校验插件包…');
+    await evaluate('Object.assign(pluginFixture.plugins[0], {state:"installed",phase:"",manifest:"/var/lib/decklab/fixture/manifest.json"}); void 0');
+    await until(() => evaluate(status(esphome) + '==="已安装"'), 'plugin completion appears by polling');
+    assert.equal(await evaluate(esphome + '.querySelector("details").open'), false);
+    await evaluate(esphome + '.querySelector("summary").click()');
+    assert.equal(await evaluate(esphome + '.querySelector("input").value'), '/var/lib/decklab/fixture/manifest.json');
+    await evaluate(modbus + '.querySelector("button").click()');
+    await until(() => evaluate(status(modbus) + '==="安装失败"'), 'plugin failure appears on its own row');
+    assert.equal(await evaluate(modbus + '.querySelector("[role=alert]").textContent'), '测试插件包下载失败');
+    assert.equal(await evaluate(modbus + '.querySelector("button").textContent'), '重新安装');
+    assert.equal(await evaluate(status(esphome)), '已安装');
+    await escape('#b-settings', '!document.querySelector(".settings-dialog[open]")');
+  } finally {
+    await evaluate('window.fetch=pluginFixture.original; delete window.pluginFixture');
+  }
 };

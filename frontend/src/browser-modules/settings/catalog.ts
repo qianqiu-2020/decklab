@@ -79,6 +79,6 @@ export const fieldHelp: Record<string, string> = {
   HTTPS_PORT:'使用外部 HTTPS 代理时填 0。',
   PUBLIC_ORIGIN:'填入同事能访问的 HTTPS 地址，供设备、日志和 MCP 分享使用。留空使用局域网地址。',
   LOG_RETENTION_KEEP_MARKED:'保护设置了别名的日志文件及启动记录。跨天启动记录会保留涉及的所有日志文件。',
-  AUTH_TOKEN:'清空后，能访问此地址的人可以直接打开 DeckLab。',
+  AUTH_TOKEN:'远程管理时使用用户名 decklab 和此密码。保存并应用后生效。清空后，能访问此地址的人可以打开 DeckLab。',
   AUTO_CONFIGURE_SSH:'仅在内置 Linux 探测模式下可用。手动触发后会设置板端 root 密码和 SSH 服务策略。',
 };

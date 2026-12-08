@@ -133,8 +133,15 @@ module.exports = async function deviceRecords({evaluate, rpc, until}) {
     assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#d-info .dev-wiring-path'), node => node.textContent)`),
       ['USB 总线 3 › 主机端口 4 › 集线器端口 2','USB 总线 2 › 主机端口 3 › 集线器端口 1']);
     assert.equal(await text('#d-info .usb-topology-link-speed[data-speed-tier="super"]'), '超高速 5 Gb/s');
-    assert.equal(await text('#d-info .board-link-list dd'), '已连接 · 终端');
-    assert.match(await text('#d-info'), /板载 EEPROM.*FIXTURE-FW.*first fixture probe\nline two/s);
+    assert.equal(await text('#d-info .board-link-state'), '已连接');
+    assert.equal(await text('#d-info .board-link-capabilities'), '终端');
+    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#d-info .device-info-group h3'),
+      heading => heading.textContent)`), ['设备链路', '板卡身份', '网络与登录']);
+    assert.match(await text('#d-info .device-info-summary'), /板载 EEPROM.*FIXTURE-FW/s);
+    assert.equal(await evaluate(`document.querySelector('#d-info .device-info-probe').open`), false);
+    await click('#d-info .device-info-probe summary');
+    assert.equal(await evaluate(`document.querySelector('#d-info .device-info-probe').open`), true);
+    assert.equal(await text('#d-info .device-info-probe pre'), 'first fixture probe\nline two');
     await evaluate('recordsFixture.wiringError = true');
     await click('#d-info .dev-wiring-actions button');
     await waitText('#d-info .dev-wiring > [role="status"]','fixture binding unavailable','ADB verification error');
@@ -158,10 +165,10 @@ module.exports = async function deviceRecords({evaluate, rpc, until}) {
     assert.match(await text(sessionText + ':nth-child(3) .activity-meta'), /设备助手.*已完成.*退出码 7/);
     await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
     await paint();
-    assert.deepEqual(await evaluate(`['#d-info .dev-wiring','#d-activity .activity-row'].map(selector => {
+    assert.deepEqual(await evaluate(`['#d-info .dev-wiring','#d-info .device-info-summary','#d-activity .activity-row'].map(selector => {
       const node = document.querySelector(selector), bounds = node.getBoundingClientRect();
       return node.checkVisibility() && bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth + 1;
-    })`), [true,true], 'wiring and activity rows fit the mobile viewport');
+    })`), [true,true,true], 'wiring, device information and activity rows fit the mobile viewport');
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
     await typeFilter('adb');
     await until(() => evaluate(`document.querySelectorAll('${sessionText}').length === 2`), 'ADB filter uses the session route');

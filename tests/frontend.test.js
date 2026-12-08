@@ -1393,9 +1393,9 @@ test('provisional identity is labeled as a candidate and warns about archive pro
     alive: true, dev: '/mock/ttyUSB1', info: { serial: '0061020304050607',
       serial_source: 'soc-sysfs', identity_status: 'provisional' } }] });
   await drain(); h.select('milkv2');
-  const rows = h.get('d-info').children.map(row => row.children.map(x => x.textContent).join('='));
-  assert.ok(rows.includes('候选身份编号=0061020304050607'));
-  assert.ok(rows.some(row => row.startsWith('身份状态=待确认（直接读取 EEPROM')));
+  const info = h.get('d-info').textContent;
+  assert.match(info, /候选身份编号0061020304050607/);
+  assert.match(info, /身份状态待确认（直接读取 EEPROM/);
   const cardText = h.get('grid').children[0].children.map(x => x.textContent).join(' ');
   assert.ok(cardText.includes('尚未正式确认'));
 });
@@ -1433,12 +1433,12 @@ test('switching pending and confirmed devices never reuses identity details', as
   assert.ok(!pendingCard.children.some(x => x.textContent.includes('EEPROM 尚未写入')),
     'unprobed USB reconnect is not proof of missing EEPROM');
   h.select('known');
-  assert.ok(h.get('d-info').children.some(row => row.children[0].textContent === '身份来源'));
+  assert.match(h.get('d-info').textContent, /身份来源板载 EEPROM/);
   h.select('pending');
   assert.equal(h.get('d-info').hidden, true);
   h.select('known');
   assert.equal(h.get('d-info').hidden, false);
-  assert.ok(h.get('d-info').children.some(row => row.children[1].textContent.includes('ONIE')));
+  assert.match(h.get('d-info').textContent, /身份来源板载 EEPROM（ONIE/);
 });
 
 test('device information shows the selected board links and refreshes them when USB mode changes', async () => {
@@ -1447,12 +1447,12 @@ test('device information shows the selected board links and refreshes them when 
   const inventory = links => ({devices: [{...board, links}]});
   h.take('/api/devices').resolve(inventory({adb: {state:'connected', capabilities:['adb']}}));
   await drain(); h.select('known');
-  assert.match(h.get('d-info').textContent, /设备链路ADB已连接 · 终端/);
+  assert.match(h.get('d-info').textContent, /设备链路ADB已连接终端/);
   h.intervals.find(interval => interval.delay === 3000).fn();
   h.take('/api/devices').resolve(inventory({adb:{state:'last_seen', capabilities:[]},
     fastboot:{state:'connected', capabilities:['flash']}}));
   await drain();
-  assert.match(h.get('d-info').textContent, /ADB曾检测到Fastboot已连接 · 刷写/);
+  assert.match(h.get('d-info').textContent, /ADB曾检测到Fastboot已连接刷写/);
   assert.doesNotMatch(h.get('d-info').textContent, /ADB已连接/);
 });
 

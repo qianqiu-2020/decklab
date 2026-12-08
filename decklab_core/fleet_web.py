@@ -19,14 +19,16 @@ def fleet_registration(server, base, connection_factory):
 def fleet_settings(handler, write=False):
     from .fleet_node import FleetError
 
-    scheme = 'https' if isinstance(handler.connection, ssl.SSLSocket) else 'http'
+    https = isinstance(handler.connection, ssl.SSLSocket) or handler._configured_https_proxy()
+    local = handler._direct_loopback_origin()
     authorization = handler.headers.get('Authorization')
     if authorization:
-        owner = (handler.auth_token and handler._owner_authorized()
-                 and (scheme == 'https' or handler._direct_loopback_origin()))
+        owner = handler.auth_token and handler._owner_authorized()
+        if owner and not (https or local):
+            return handler._json(403, {'error': '工位未确认此连接使用 HTTPS。请使用工位本机地址，或检查工位的 HTTPS 入口配置。'})
     else:
         owner = (not handler._browser_share() and handler._owner_authorized()
-                 and (handler._direct_loopback_origin() or handler._tailscale_owner_authorized()))
+                 and (local or handler._tailscale_owner_authorized()))
     if not owner:
         return handler._json(403, {'error': '请从工位本机或已认证的 HTTPS 管理页面设置资源共享'})
     bearer_owner = bool(authorization and authorization.startswith('Bearer '))
@@ -36,7 +38,7 @@ def fleet_settings(handler, write=False):
     if not write:
         return handler._json(200, node.snapshot())
     origins = handler.headers.get_all('Origin', [])
-    expected_origin = scheme + '://' + handler.headers.get('Host', '').lower()
+    expected_origin = ('https://' if https else 'http://') + handler.headers.get('Host', '').lower()
     same_origin = len(origins) == 1 and origins[0].lower() == expected_origin
     explicit_client = not origins and bearer_owner
     if handler.headers.get('Sec-Fetch-Site') == 'cross-site' or not (same_origin or explicit_client):

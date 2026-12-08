@@ -39,20 +39,27 @@ class DriverComponentsTests(unittest.TestCase):
                         'size': len(data), 'digest': 'sha256:' + sha256(data).hexdigest()}]}
             ready = threading.Event()
             install = drivers._install
+            observed = []
 
-            def observe(*args):
-                install(*args)
+            def observe(base, name, target, progress):
+                def record(phase):
+                    progress(phase)
+                    observed.append((drivers.status(base)[0]['state'], drivers.status(base)[0]['phase']))
+                install(base, name, target, record)
                 ready.set()
 
             with patch.object(updates, 'packaged_update_base', return_value=None), \
                     patch.object(updates, 'component_release', return_value=release) as metadata, \
                     patch.object(updates, 'open_github', return_value=BytesIO(data)) as download, \
                     patch.object(drivers, '_install', side_effect=observe):
-                self.assertEqual(drivers.install(base, name, 'linux')['state'], 'installing')
+                pending = drivers.install(base, name, 'linux')
+                self.assertEqual((pending['state'], pending['phase']), ('installing', 'preparing'))
                 drivers.install(base, name, 'linux')
                 self.assertTrue(ready.wait(3))
                 row = drivers.install(base, name, 'linux')
                 self.assertEqual(row['state'], 'installed')
+                self.assertEqual(row['phase'], '')
+                self.assertEqual(observed, [('installing', phase) for phase in ('downloading', 'unpacking', 'installing')])
                 installed = ExternalDriver.load(row['manifest'], CONTROL_ACTIONS)
                 self.assertEqual(installed.id, ESPHOME.id)
                 self.assertEqual(Path(installed.argv[0]).read_bytes(), b'executable fixture')

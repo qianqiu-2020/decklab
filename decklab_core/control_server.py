@@ -487,8 +487,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
 
-    def _require_auth(self):
-        if self._authorized():
+    def _require_auth(self, *, owner=False):
+        if (self._owner_authorized() if owner else self._authorized()):
             return False
         body = b'{"error":"authentication required","code":"unauthorized"}'
         self.send_response(401)
@@ -500,6 +500,30 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if getattr(self, 'command', '') != 'HEAD':
             self.wfile.write(body)
         return True
+
+    def _manage_sign_in(self):
+        if self._require_auth(owner=True):
+            return
+        self.send_response(303)
+        self.send_header('Location', '/?manage=1')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def _copy_access_password(self):
+        origin = self._direct_loopback_origin()
+        if not origin or self.headers.get('Origin') != origin or not self._owner_authorized():
+            return self._json(403, {'error': '请在控制机的本机地址复制访问密码'})
+        if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
+            return self._json(400, {'error': '需要 application/json 请求'})
+        try:
+            if self._small_json_body() != {}:
+                raise ValueError()
+        except (ValueError, UnicodeError):
+            return self._json(400, {'error': '无效的访问密码请求'})
+        if not self.auth_token:
+            return self._json(409, {'error': '当前工位未设置访问密码'})
+        return self._json(200, {'password': self.auth_token})
 
     def _small_body_length(self, limit):
         if self.headers.get('Transfer-Encoding'):
@@ -566,6 +590,17 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return origin
         except (AttributeError, OSError, ValueError, IndexError):
             return None
+
+    def _configured_https_proxy(self):
+        if self.headers.get_all('X-Forwarded-Proto') != ['https']:
+            return False
+        authorities = self.headers.get_all('Host', [])
+        try:
+            return (len(authorities) == 1 and _public_https_authority(authorities[0])
+                    and ip_address(self.client_address[0]).is_loopback
+                    and ip_address(self.connection.getsockname()[0]).is_loopback)
+        except (AttributeError, OSError, ValueError, IndexError):
+            return False
 
     def _update_installer_available(self):
         available = getattr(self.server, 'update_installer_available', None)
@@ -764,6 +799,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return True
         return self._tailscale_owner_authorized()
 
+    def _management_required(self, action):
+        if not self.auth_token and self._owner_authorized():
+            return self._json(403, {'error': f'远程{action}前，请先设置并应用主访问密码。',
+                                    'code': 'owner-password-required'})
+        return self._json(403, {'error': '请先登录工位管理账号', 'code': 'owner-sign-in-required'})
+
     def _tailscale_owner_authorized(self):
         """Opt-in private Web access over the direct Tailnet listener address."""
         if self.headers.get('Authorization') or self.headers.get('Sec-Fetch-Site') == 'cross-site':
@@ -821,6 +862,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         owner = self._private_web_authorized()
         grant = self._agent_grant()
         if not owner and (not grant or grant['scope'] != 'device'):
+            if urlparse(self.path).path in VISUAL_CASE_ROUTES | {VISUAL_CASE_DEFINITION, '/api/board-visual-test'}:
+                return self._management_required('运行图形用例')
             return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
         # The assertion is set here, never carried over from caller headers.
         # The private execution service authenticates the transport and
@@ -1007,8 +1050,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
 
         owner = self._private_web_authorized()
         grant = self._agent_grant()
-        if not self.grant_store or not owner and (not grant or grant['scope'] != 'device'):
+        if not self.grant_store:
             return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
+        if not owner and (not grant or grant['scope'] != 'device'):
+            return self._management_required('运行图形用例')
         principal = 'web' if owner else grant['actor']
         service = visual_suites(BASE)
         try:
@@ -1453,7 +1498,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
 
     def _settings_request(self, write=False):
         if not self._owner_authorized():
-            return self._json(403, {'error': '只有主访问凭证可以管理系统配置'})
+            return self._json(403, {'error': '请先登录工位管理账号', 'code': 'owner-sign-in-required'})
         if dict(parse_qsl(urlparse(self.path).query)).get('target') == 'backend':
             if self.collector_link is None:
                 return self._json(409, {'error': '当前没有配置远程后端'})
@@ -1465,7 +1510,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
 
     def _board_driver_components(self, write=False):
         if not self._private_web_authorized():
-            return self._json(403, {'error': '需要主访问凭证才能管理板控插件'})
+            return self._management_required('安装插件')
         if write and self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
             return self._json(400, {'error': '需要 application/json 请求'})
         route = '/api/plugins/board-control'
@@ -1521,6 +1566,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if check_wiring and result['active_revision'] != result['revision'] and check_wiring(result['revision']):
                     result['active_revision'] = result['revision']
                 result['restart_available'] = callable(getattr(self.server, 'activate_settings', None))
+                result['local_password_copy_available'] = bool(self.auth_token and self._direct_loopback_origin())
                 result['activation'] = activation_status(self.server)
                 return self._json(200, result)
             if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
@@ -2024,6 +2070,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._mcp_proxy()
         if route.startswith('/share/'):
             return self._accept_share(route[len('/share/'):])
+        if route == '/manage':
+            return self._manage_sign_in()
         if route == '/DeckLab-Root-CA.cer':
             ca = getattr(self.server, 'https_ca', None)
             if not ca:
@@ -2202,6 +2250,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._web_rollback(write=True)
         if route == '/api/settings':
             return self._settings_request(write=True)
+        if route == '/api/access-password':
+            return self._copy_access_password()
         if route == '/api/plugins/board-control':
             return self._board_driver_components(write=True)
         if route == '/api/fleet-node':

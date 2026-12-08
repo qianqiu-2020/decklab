@@ -12,20 +12,26 @@ export interface SettingsSnapshot {
   document_names?: string[];
   remote_backend?: boolean;
   k3_usb_speed_supported?: boolean;
+  local_password_copy_available?: boolean;
 }
 export interface PreferencesSnapshot {revision: string; configuration: JSONObject}
-export interface BoardPlugin {id: string; label: string; state: string; manifest: string; error: string}
+export interface BoardPlugin {id: string; label: string; state: string; manifest: string; error: string; phase?: string}
 interface BoardPluginsSnapshot {available: boolean; plugins: BoardPlugin[]; unavailable_reason?: string}
 interface Changes {changes: string[]}
 interface SavedRevision {revision: string}
 
-export function createSettingsClient(fetcher: typeof fetch) {
-  async function request<T>(path: string, fallback: string, payload?: object, onNotFound?: T): Promise<T> {
-    const response = await fetcher(path, payload ? {method:'POST',
+export class SettingsRequestError extends Error {
+  constructor(message: string, readonly code?: string) { super(message); }
+}
+
+export function createSettingsClient(fetcher: typeof fetch, stationFetch: typeof fetch) {
+  async function request<T>(path: string, fallback: string, payload?: object, onNotFound?: T,
+                            send = fetcher): Promise<T> {
+    const response = await send(path, payload ? {method:'POST',
       headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)} : undefined);
     if (response.status === 404 && onNotFound !== undefined) return onNotFound;
-    const result: T & {error?: string} = await response.json();
-    if (!response.ok) throw new Error(result.error || fallback);
+    const result: T & {error?: string; code?: string} = await response.json();
+    if (!response.ok) throw new SettingsRequestError(result.error || fallback, result.code);
     return result;
   }
 
@@ -36,9 +42,11 @@ export function createSettingsClient(fetcher: typeof fetch) {
 
   return {
     read: (target: NodeTarget) => settings<SettingsSnapshot>(target),
+    // These station-wide requests have a strict schema and do not carry a terminal client ID.
+    accessPassword: () => request<{password: string}>('/api/access-password', '无法复制访问密码', {}, undefined, stationFetch),
     boardPlugins: () => request<BoardPluginsSnapshot>('/api/plugins/board-control', '无法读取插件目录', undefined,
-      {available:false, plugins:[], unavailable_reason:'当前工位版本尚未提供板控插件在线安装，请升级工位安装包。'}),
-    installBoardPlugin: (id: string) => request<BoardPlugin>('/api/plugins/board-control', '无法安装插件', {id}),
+      {available:false, plugins:[], unavailable_reason:'当前工位版本尚未提供板控插件在线安装，请升级工位安装包。'}, stationFetch),
+    installBoardPlugin: (id: string) => request<BoardPlugin>('/api/plugins/board-control', '无法安装插件', {id}, undefined, stationFetch),
     preview: (target: NodeTarget, revision: string, configuration: Configuration) =>
       settings<Changes>(target, {action:'preview', revision, configuration}),
     save: (target: NodeTarget, revision: string, configuration: Configuration) =>

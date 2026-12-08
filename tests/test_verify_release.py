@@ -182,6 +182,16 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.write_checksums('SHA256SUMS.txt', self.artifacts)
         self.write_checksums('linux-SHA256SUMS.txt', [self.deb])
 
+    def test_complete_release_accepts_one_checksum_manifest(self):
+        self.fixture()
+        (self.root / 'linux-SHA256SUMS.txt').unlink()
+        (self.root / (self.setup + '.sha256')).unlink()
+        with patch('tools.verify_release.inspect_linux_packages'):
+            inspect_release(self.root, '1.19.0')
+        (self.root / self.setup).write_bytes(b'MZ changed installer')
+        with self.assertRaisesRegex(ValueError, 'release checksum mismatch'):
+            inspect_release(self.root, '1.19.0')
+
     def test_independent_web_archive_must_match_the_installed_station(self):
         from decklab_core.control_server import ControlHandler
         from decklab_core.web_assets import WEB_MODULES, compatibility

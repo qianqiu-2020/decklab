@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+## [1.19.157] - 2026-12-08
+
+### Changed
+
+- 设备信息按链路、板卡身份、网络和登录分组，原始探测输出默认折叠。
+- 板控插件市场按插件显示下载校验、解压和安装状态。安装完成后可展开查看接入说明。
+- GitHub 发布附件使用统一的 SHA-256 清单。
+
+### Fixed
+
+- 网页安装板控插件时按工位接口提交，避免终端会话编号导致请求被拒绝。
+- 远程用户可以从管理入口登录。插件市场和图形用例会提示需要的访问权限。本机管理员可从设置复制工位访问密码。
+- 资源共享支持由本机反向代理提供的已配置 HTTPS 入口，保留管理员认证和页面来源校验。
+
 ## [1.19.156] - 2026-12-08
 
 ### Changed
@@ -786,7 +800,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.156...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.157...HEAD
+[1.19.157]: https://github.com/qianqiu-2020/decklab/compare/v1.19.156...v1.19.157
 [1.19.156]: https://github.com/qianqiu-2020/decklab/compare/v1.19.155...v1.19.156
 [1.19.155]: https://github.com/qianqiu-2020/decklab/compare/v1.19.153...v1.19.155
 [1.19.153]: https://github.com/qianqiu-2020/decklab/compare/v1.19.152...v1.19.153

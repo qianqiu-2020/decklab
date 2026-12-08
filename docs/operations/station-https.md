@@ -27,6 +27,8 @@ DECKLAB_HTTPS_PORT=8444
 
 网关保留客户端的 Host 和 Origin，终端流直接转发，并向工位传递桌面 WebSocket 升级。浏览器和网关分别验证自己连接的一段证书。代理请求带有固定的转发标头，工位继续只允许通过本机直连打开安装器。
 
+如果 Nginx 和 DeckLab 在同一台工位上，且由 Nginx 终止 HTTPS，可将工位对外地址设为该 HTTPS 入口的完整地址（含非默认端口）。在 Nginx 的 HTTPS `location` 中将上游指到 DeckLab 的回环地址，例如 `proxy_pass http://127.0.0.1:8898;`，保留原始 Host 和 Origin，并用 `proxy_set_header X-Forwarded-Proto $scheme;` 覆盖客户端传入的值。HTTP 入口应重定向到 HTTPS。远程管理资源共享时，工位校验主访问密码、配置的对外地址和代理的本机回环连接。提交设置还会校验页面来源。网关与工位分开部署时使用上面的双段 HTTPS 配置。
+
 直连 Nginx 示例和 Ingress 清单关闭该工位的访问日志，避免记录签名分享路径。网关错误日志、WAF 和其他审计层可能仍会记录完整请求。启用分享前，用一次性链接分别验证打开和上游不可达两种情况，确认这些日志未保留签名路径、令牌或认证头。
 
 ### 复用已经部署的 Kubernetes 入口

@@ -104,3 +104,38 @@ class FleetWebTests(unittest.TestCase):
             change.assert_not_called()
             self.assertEqual(self.request({**config, 'actor': 'web'}, **bearer), (200, {'revision': 2}))
             change.assert_called_once_with(revision=1, share_all=True, paused=False, shared_serials=[])
+
+    def test_configured_local_https_proxy_preserves_owner_and_browser_origin(self):
+        handler = self.server.RequestHandlerClass
+        handler.auth_token = 'workspace-owner-fixture'
+        basic = base64.b64encode(('decklab:' + handler.auth_token).encode()).decode()
+        authority = 'station.example.test:8443'
+        origin = 'https://' + authority
+        headers = {'Host': authority, 'Authorization': 'Basic ' + basic, 'X-Forwarded-Proto': 'https'}
+        config = {'action': 'configure', 'revision': 1, 'share_all': True, 'paused': False, 'shared_serials': []}
+        self.assertEqual(self.request(**headers)[0], 403)
+        with (patch('decklab_core.control_server.PUBLIC_ORIGIN', origin),
+              patch.object(self.server.fleet_node, 'configure', return_value={'revision': 2}) as change):
+            self.assertEqual(self.request(**headers)[0], 200)
+            for extra in ({'X-Forwarded-Proto': 'http'}, {'X-Forwarded-Proto': 'https,http'},
+                          {'Host': 'other.example.test:8443'}, {'Authorization': ''}):
+                self.assertIn(self.request(**{**headers, **extra})[0], (401, 403))
+            self.assertEqual(self.request(config, **headers)[0], 403)
+            self.assertEqual(self.request(config, Origin='http://' + authority, **headers)[0], 403)
+            self.assertEqual(self.request(config, Origin=origin, **headers, **{'Sec-Fetch-Site': 'cross-site'})[0], 403)
+            change.assert_not_called()
+            self.assertEqual(self.request(config, Origin=origin, **headers), (200, {'revision': 2}))
+            change.assert_called_once_with(revision=1, share_all=True, paused=False, shared_serials=[])
+
+    def test_https_proxy_marker_requires_loopback_at_both_ends(self):
+        handler = ControlHandler.__new__(ControlHandler)
+        handler.headers = Mock()
+        handler.headers.get_all.side_effect = lambda name, default=None: {
+            'Host': ['station.example.test'], 'X-Forwarded-Proto': ['https'],
+        }.get(name, default)
+        handler.connection = Mock()
+        with patch('decklab_core.control_server.PUBLIC_ORIGIN', 'https://station.example.test'):
+            for peer, target in (('192.0.2.12', '127.0.0.1'), ('127.0.0.1', '192.0.2.14')):
+                handler.client_address = (peer, 12345)
+                handler.connection.getsockname.return_value = (target, 8898)
+                self.assertFalse(handler._configured_https_proxy())

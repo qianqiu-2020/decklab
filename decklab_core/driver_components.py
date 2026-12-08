@@ -50,7 +50,7 @@ def _files(path, target, binary):
         return entries
 
 
-def _install(base, name, target):
+def _install(base, name, target, progress):
     channel = updates.packaged_update_base()
     release = updates.component_release(__version__, channel)
     package = updates.release_package(release, __version__, channel, target, target + '-' + name)
@@ -62,12 +62,15 @@ def _install(base, name, target):
     with tempfile.TemporaryDirectory(dir=root.parent, prefix='.install-') as temporary:
         work = Path(temporary)
         archive = work / package['name']
+        progress('downloading')
         updates.download_package(package, archive)
+        progress('unpacking')
         entries = _files(archive, target, binary)
         manifest = json.loads(entries['manifest.example.json'])
         if manifest['id'] != DRIVERS[name][1] or manifest['platforms'] != [target]:
             raise ValueError('driver manifest does not match selected plugin')
         manifest['argv'][0] = str(root / binary)
+        progress('installing')
         files = work / 'driver'
         files.mkdir()
         for file, data in entries.items():
@@ -89,10 +92,10 @@ def _install(base, name, target):
 def _status(base, name, label):
     root = driver_root(base, name)
     manifest = root / 'manifest.json'
-    state, error = _states.get((root, name), ('available', ''))
+    state, phase, error = _states.get((root, name), ('available', '', ''))
     if (root / 'receipt.json').is_file() and manifest.is_file():
-        state = 'installed'
-    return {'id': name, 'label': label, 'state': state,
+        state, phase, error = 'installed', '', ''
+    return {'id': name, 'label': label, 'state': state, 'phase': phase,
             'manifest': str(manifest) if state == 'installed' else '', 'error': error}
 
 
@@ -123,7 +126,7 @@ def market_request(base, headers, body=None):
             raise ValueError
         result = install(base, payload['id'], target)
     except (ValueError, UnicodeDecodeError):
-        return response(400, {'error': '请选择工位支持的板控插件'})
+        return response(400, {'error': '插件安装请求无效。请刷新页面后重试。'})
     except TimeoutError:
         return response(408, {'error': '读取板控插件请求超时'})
     return response(202, result)
@@ -135,9 +138,13 @@ def install(base, name, target):
     root = driver_root(base, name)
     key = root, name
 
+    def progress(phase):
+        with _guard:
+            _states[key] = 'installing', phase, ''
+
     def worker():
         try:
-            _install(base, name, target)
+            _install(base, name, target, progress)
             state = 'installed', ''
         except updates.UpdateError as error:
             state = 'failed', str(error)
@@ -145,12 +152,12 @@ def install(base, name, target):
                 zipfile.BadZipFile):
             state = 'failed', '插件下载或校验失败，请检查发布渠道和本机目录'
         with _guard:
-            _states[key] = state
+            _states[key] = state[0], '', state[1]
 
     with _guard:
         current = _status(base, name, DRIVERS[name][0])
         if current['state'] not in ('installed', 'installing'):
-            _states[key] = 'installing', ''
+            _states[key] = 'installing', 'preparing', ''
             threading.Thread(target=worker, name='board-driver-install', daemon=True).start()
-            return {**current, 'state': 'installing', 'error': ''}
+            return {**current, 'state': 'installing', 'phase': 'preparing', 'error': ''}
         return current

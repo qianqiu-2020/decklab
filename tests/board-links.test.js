@@ -71,7 +71,7 @@ for (const name of ['board-links.js', 'i18n.js']) {
 }
 function render(links) {
   const host = new Element('div');
-  return env.DeckLabBoardLinks.renderDeviceInfo(host, {}, links) ? host.children[0] : null;
+  return env.DeckLabBoardLinks.renderDeviceInfo(host, {}, links) ? host.children[0].children[0] : null;
 }
 const links = Object.assign(Object.create({inherited_link: {state: 'connected'}}), {
   serial: {state: 'connected', capabilities: ['serial']}, adb: {state: 'observed'},
@@ -88,10 +88,10 @@ const cells = list.children;
 const labels = () => cells.filter(node => node.tagName === 'dt').map(node => node.textContent);
 assert.equal(heading.textContent, '设备链路');
 assert.deepEqual(labels(), ['串口', 'ADB', 'Fastboot', 'SSH', '板卡控制', '调试网口', '<img src=x> 串口 1', 'constructor']);
-assert.equal(cells[11].textContent, '已连接 · 终端');
+assert.deepEqual(cells[11].children.map(node => node.textContent), ['已连接', '终端']);
 assert.equal(cells[11].title, 'port-3');
 assert.equal(cells[12].children.length, 0);
-assert.equal(cells[13].textContent, '已配置 · <check> · toString');
+assert.deepEqual(cells[13].children.map(node => node.textContent), ['已配置', '<check> · toString']);
 assert.equal(cells[15].textContent, '绑定冲突');
 assert.equal(render({serial: {state: 'unknown'}}), null);
 assert.equal(render(undefined), null);
@@ -101,10 +101,10 @@ assert.equal(render({serial: {label: 'UART A', state: 'configured'}}).children[1
 env.DeckLabI18n.setLocale('en');
 assert.equal(heading.textContent, 'Device connections');
 assert.deepEqual(labels(), ['Serial', 'ADB', 'Fastboot', 'SSH', 'Board control', '调试网口', '<img src=x> 串口 1', 'constructor']);
-assert.equal(cells[11].textContent, 'Connected · Terminal');
+assert.deepEqual(cells[11].children.map(node => node.textContent), ['Connected', 'Terminal']);
 env.DeckLabI18n.setLocale('zh-CN');
 assert.equal(labels()[0], '串口');
-assert.equal(cells[11].textContent, '已连接 · 终端');
+assert.deepEqual(cells[11].children.map(node => node.textContent), ['已连接', '终端']);
 
 const wired = render({control: {state:'configured', capabilities:['hardware-reset'],
   routes:{reset:['serial-relay', 'redfish']}}});

@@ -113,10 +113,11 @@ function LoginDefaults({view, controls, onChange}: DraftProps & {controls: Compo
     h('details', {className:'settings-login-overrides'}, h('summary', null, '控制机登录默认值'), controls));
 }
 
-function GroupPart({view, group, part, onChange, onOpenTitanX}: DraftProps & {
+function GroupPart({view, group, part, onChange, onOpenTitanX, onCopyPassword}: DraftProps & {
   group: string;
   part: SettingPart;
   onOpenTitanX?: () => void;
+  onCopyPassword?: () => void;
 }) {
   const [title, names, collapsed, docsToShow] = part;
   const fields = names.flatMap(name => {
@@ -133,6 +134,8 @@ function GroupPart({view, group, part, onChange, onOpenTitanX}: DraftProps & {
     title === '组织镜像' ? h('p', null, '浏览地址用于列出镜像，下载地址用于获取文件。两个地址都使用 HTTPS，并以 / 结尾。') : null,
     title === '节点间连接' ? h('p', null, '仅在 Web 与板卡后端分开部署时填写。') : null,
     title === '登录默认值' ? h(LoginDefaults, {view, controls, onChange}) : controls,
+    fields.some(field => field.name === 'AUTH_TOKEN') && onCopyPassword ?
+      h('button', {type:'button', onClick:onCopyPassword}, '复制当前访问密码') : null,
     documents.length ? h(Fragment, null,
       h('p', null, '内嵌 JSON 优先于文件路径。填写 {} 可清空对应配置。'),
       documents.map(name => h('label', {key:name}, docs[name] + '（JSON）',
@@ -140,10 +143,11 @@ function GroupPart({view, group, part, onChange, onOpenTitanX}: DraftProps & {
           onInput:(event: Input<HTMLTextAreaElement>) => { view.draft.documents[name] = event.currentTarget.value; onChange(); }})))) : null);
 }
 
-export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring}: DraftProps & {
+export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring, onCopyPassword}: DraftProps & {
   group: SettingGroup;
   onOpenTitanX?: () => void;
   onOpenWiring: () => void;
+  onCopyPassword?: () => void;
 }) {
   const [id, title] = group;
   return h(Fragment, null,
@@ -151,5 +155,6 @@ export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring}: Dr
     id === 'flash' ? h('div', {className:'settings-callout'},
       h('div', null, h('strong', null, '工位接线'), h('small', null, '将控制器槽位绑定到开发板，用于复位和进入下载模式。')),
       h('button', {type:'button', onClick:onOpenWiring}, '管理接线')) : null,
-    groupParts(group, view.fields, view.snapshot).map(part => h(GroupPart, {key:part[0], view, group:id, part, onChange, onOpenTitanX})));
+    groupParts(group, view.fields, view.snapshot).map(part => h(GroupPart, {
+      key:part[0], view, group:id, part, onChange, onOpenTitanX, onCopyPassword})));
 }

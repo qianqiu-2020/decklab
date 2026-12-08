@@ -134,14 +134,13 @@ jobs:
                               --web-predecessor ../packages/.web-predecessors/windows.json)
             web_args=(--require-web-components "${predecessor_args[@]}")
           fi
-          for asset in "${assets[@]}" "$windows.sha256"; do
+          for asset in "${assets[@]}"; do
             cp "packages/$asset" publish/
           done
           cd publish
           cp "$linux" decklab_latest_amd64.deb
           cp "$windows" decklab-windows-x64-setup.exe
           assets+=(decklab_latest_amd64.deb decklab-windows-x64-setup.exe)
-          sha256sum "$linux" > linux-SHA256SUMS.txt
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           python3 ../tools/verify_release.py . --version "$version" --require-center \
             --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner "${web_args[@]}"
@@ -154,4 +153,4 @@ jobs:
               "$downloads" "$windows" "$downloads" "$linux"
             cat ../release-notes.md
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file notes.md --title "DeckLab $GITHUB_REF_NAME" "${assets[@]}" "$windows.sha256" SHA256SUMS.txt linux-SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file notes.md --title "DeckLab $GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt

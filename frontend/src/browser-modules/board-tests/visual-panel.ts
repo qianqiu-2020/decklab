@@ -79,6 +79,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   const visualResults = $('board-tests-visual-results'), resultView = createRef<visualRuns.VisualResults>();
   let visualStage: VisualStage = 'desktop', visualCaseId = '', visualCamera = false;
   let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
+  let managementAction = '';
   let visualEditor: VisualEditor | null = null, visualSavePending = false;
   let historyRequest = 0, catalogRequest = 0;
   const login = visualLogin.create({
@@ -94,6 +95,12 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
 
   const combinedVisual = () => visualStage === 'post-setup';
   const usesLogin = () => visualStage === 'login' || combinedVisual();
+  function noticeManagement(error: ReturnType<typeof taskError>) {
+    const code = error.result && 'code' in error.result ? error.result.code : undefined;
+    managementAction = code === 'owner-password-required' ? '设置主访问密码' :
+      code === 'owner-sign-in-required' ? '管理登录' : '';
+    if (managementAction) visualCatalog = null;
+  }
   function visualSelection() {
     const cases = visualCatalog?.cases || [];
     if (!combinedVisual()) return cases.filter(item => item.session === visualStage);
@@ -173,6 +180,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
           onChange:event => { visualCamera = event.currentTarget.checked; }}), '相机已连接且只对准测试卡'),
       h(login.Form, {visible:usesLogin(), locked:visualBusy || !connected}),
       h('p', {id:'board-tests-visual-status', role:'status'}, visualStatus),
+      managementAction && h('a', {href:'/manage'}, managementAction),
       h('button', {type:'button', id:'board-tests-visual-copy-run', value:visualCopyId,
         hidden:!visualCopyId, onClick:copyVisualRun}, visualCopyLabel)), loginHost);
   }
@@ -188,12 +196,15 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       const data = await requestJSON<VisualCatalog>('/api/visual-case-catalog');
       if (!current(gen) || !visualView() || request !== catalogRequest) return;
       visualCatalog = data;
+      managementAction = '';
       if (!visualFocus) visualStatus = data.cases.length ? '' : '工位尚未载入图形用例目录';
       populateVisual(preferred);
       if (usesLogin()) await login.load();
     } catch (error) {
       if (current(gen) && visualView() && request === catalogRequest) {
-        visualStatus = taskError(error).message;
+        const failure = taskError(error);
+        visualStatus = failure.message;
+        noticeManagement(failure);
         renderVisualControls();
       }
     }
@@ -443,6 +454,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     const request = {...scope(), run_id:id, revision:visualCatalog.revision, stage:visualStage,
       case_id:visualCaseId || null, camera_test_card:visualCamera};
+    managementAction = '';
     stopVisualReads();
     const observation: VisualObservation = {id, busy:true, starting:true};
     visualLatest = visualFocus = observation;
@@ -454,6 +466,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     } catch (cause) {
       if (!current(gen) || visualLatest !== observation) return;
       const error = taskError(cause);
+      noticeManagement(error);
       observation.problem = error.message;
       const status = error.status ?? 0;
       if (status >= 400 && status < 500) {
@@ -482,6 +495,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     visualCopyId = '';
     visualCopyLabel = '复制运行编号';
     visualStatus = '';
+    managementAction = '';
     login.reset();
     visualCamera = false;
     renderVisualControls();

@@ -25,8 +25,14 @@ function controlDetails(link: BoardLink) {
     labels.push(label);
     groups.set(route, labels);
   }
-  return [...groups].map(([route, labels]) => window.preact.h('div', {key:route},
+  return [...groups].map(([route, labels]) => window.preact.h('div', {key:route, className:'board-link-route'},
     labels.join(' / ') + ' · ' + route));
+}
+
+function infoGroup(title: string, rows: Child[], className: string) {
+  const {h} = window.preact;
+  return rows.length ? h('section', {key:title, className:'device-info-group'}, h('h3', null, title),
+    h('dl', {className}, rows)) : null;
 }
 
 function boardLinks(links: Record<string, BoardLink> | undefined) {
@@ -42,12 +48,13 @@ function boardLinks(links: Record<string, BoardLink> | undefined) {
       ? link.capabilities.filter(value => typeof value === 'string').map(value => lookup(actions, value) || value)
       : [];
     const routes = kind === 'control' ? controlDetails(link) : [];
+    const state = lookup(states, link.state) || states.unknown;
+    const status = h('span', {className:'board-link-state', 'data-state':link.state}, state);
     rows.push(h(Fragment, {key:kind}, h('dt', {'data-i18n-ignore':name !== legacyLabel ? '' : undefined}, name),
-      h('dd', {title:link.location}, routes.length ? [lookup(states, link.state) || states.unknown, routes]
-        : [lookup(states, link.state) || states.unknown, ...details].join(' · '))));
+      h('dd', {title:link.location}, status, routes.length ? routes
+        : details.length ? h('span', {className:'board-link-capabilities'}, details.join(' · ')) : null)));
   }
-  return rows.length ? h('div', {key:'links'}, h('span', {className:'k'}, '设备链路'),
-    h('dl', {className:'board-link-list'}, rows)) : null;
+  return infoGroup('设备链路', rows, 'board-link-list');
 }
 interface Wiring {
   id: string;
@@ -115,24 +122,34 @@ function WiringDetails({rows, expanded, setExpanded, check, verify, translate}: 
 
 export function renderDeviceInfo(host: HTMLElement, info: DeviceInfo = {}, links?: Record<string, BoardLink>,
                                  wiring?: Wiring) {
-  const {h, render} = window.preact;
-  const linkDetails = boardLinks(links);
-  const visible = !!(linkDetails || wiring || info.serial || info.hostname || info.ips?.length || info.raw);
+  const {h, render, Fragment} = window.preact;
+  function field(label: string, value: Child, options: {mono?: boolean; highlight?: boolean} = {}) {
+    return value ? h(Fragment, {key:label}, h('dt', null, label), h('dd', {
+      className:options.mono ? 'device-info-mono' + (options.highlight ? ' device-info-key-value' : '') : undefined,
+      'data-i18n-ignore':options.mono ? '' : undefined,
+    }, value)) : null;
+  }
   const identityConfirmed = info.identity_status === 'confirmed';
-  const rows: Array<[string, string | undefined, boolean?]> = [
-    [identityConfirmed ? '板卡序列号' : '候选身份编号', info.serial, true],
-    ['身份来源', identitySources.get(info.serial_source || '')],
-    ['身份状态', !info.serial ? '' : identityConfirmed ? '已确认' : '待确认（直接读取 EEPROM 或匹配厂商固件约定后自动确认）'],
-    ['固件原始编号', info.reported_serial !== info.serial ? info.reported_serial : ''],
-    ['主机名', info.hostname], ['IP', (info.ips || []).join('   ')], ['sshd', info.sshd],
-    ['识别时间', info.ts ? new Date(info.ts * 1000).toLocaleString('zh-CN') : ''], ['最近探测输出', info.raw],
-  ];
-  render(visible ? [
+  const identity = infoGroup('板卡身份', [
+    field(identityConfirmed ? '板卡序列号' : '候选身份编号', info.serial, {mono:true, highlight:true}),
+    field('身份状态', info.serial && (identityConfirmed ? '已确认' : '待确认（直接读取 EEPROM 或匹配厂商固件约定后自动确认）')),
+    field('身份来源', identitySources.get(info.serial_source || '')),
+    field('固件原始编号', info.reported_serial !== info.serial ? info.reported_serial : '', {mono:true}),
+    field('识别时间', info.ts ? new Date(info.ts * 1000).toLocaleString() : '', {mono:true}),
+  ].filter(Boolean), 'device-info-fields');
+  const network = infoGroup('网络与登录', [
+    field('主机名', info.hostname, {mono:true}),
+    field('IP', info.ips?.length ? h('ul', {className:'device-info-addresses'},
+      info.ips.map(address => h('li', {key:address}, address))) : null, {mono:true}),
+    field('SSH 服务', info.sshd, {mono:true}),
+  ].filter(Boolean), 'device-info-fields');
+  const linkDetails = boardLinks(links);
+  const summary = linkDetails || identity || network;
+  render([
     wiring ? h('div', {key:wiring.id, className:'device-info-wiring'}, h(WiringDetails, wiring)) : null,
-    linkDetails,
-    ...rows.filter(([,value]) => value).map(([label,value,high]) => h('div', {key:label}, h('span', {className:'k'}, label),
-      h('span', {className:high ? 'v hi' : 'v', style:label === '最近探测输出' ? {whiteSpace:'pre-wrap'} : undefined,
-        'data-i18n-ignore':['身份来源','身份状态','识别时间'].includes(label) ? undefined : ''}, value))),
-  ] : null, host);
-  return visible;
+    summary ? h('div', {key:'summary', className:'device-info-summary'}, linkDetails, identity, network) : null,
+    info.raw ? h('details', {key:'probe', className:'device-info-probe'}, h('summary', null, '最近探测输出'),
+      h('pre', {'data-i18n-ignore':''}, info.raw)) : null,
+  ], host);
+  return !!(summary || wiring || info.raw);
 }

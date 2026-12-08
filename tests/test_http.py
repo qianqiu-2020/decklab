@@ -80,6 +80,79 @@ class HandlerTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'unrelated error'):
             handler._json(200, {})
 
+    def test_management_sign_in_challenges_browser_shares(self):
+        handler = self.control_handler('/manage')
+        handler.auth_token = 'fixture-admin-password'
+        handler.headers = {'Cookie': 'decklab_share=' + handler._new_share()}
+        handler.do_GET()
+        self.assertEqual(self.result(handler)[0], 401)
+        handler.send_header.assert_any_call('WWW-Authenticate', 'Basic realm="decklab", charset="UTF-8"')
+
+        handler.wfile = io.BytesIO()
+        handler.headers['Authorization'] = 'Bearer ' + handler.auth_token
+        handler.do_GET()
+        handler.send_response.assert_called_with(303)
+        handler.send_header.assert_any_call('Location', '/?manage=1')
+
+    def test_copy_access_password_requires_same_origin_loopback_and_owner(self):
+        origin = 'http://127.0.0.1:8898'
+        for peer, request_origin, auth, status in (
+                ('127.0.0.1', origin, True, 200),
+                ('192.0.2.10', origin, True, 403),
+                ('127.0.0.1', 'http://example.test', True, 403),
+                ('127.0.0.1', None, True, 403),
+                ('127.0.0.1', origin, False, 403)):
+            with self.subTest(peer=peer, request_origin=request_origin, auth=auth):
+                handler = self.control_handler('/api/access-password')
+                handler.auth_token = 'fixture-admin-password'
+                handler.trust_loopback = False
+                handler.client_address = (peer, 54000)
+                handler.connection = mock.Mock(getsockname=lambda: ('127.0.0.1', 8898))
+                handler.headers.update({'Host': '127.0.0.1:8898', 'Content-Type': 'application/json',
+                                        'Content-Length': '2'})
+                if request_origin is not None:
+                    handler.headers['Origin'] = request_origin
+                if auth:
+                    handler.headers['Authorization'] = 'Bearer ' + handler.auth_token
+                else:
+                    handler.headers['Cookie'] = 'decklab_share=' + handler._new_share()
+                handler.rfile = io.BytesIO(b'{}')
+                handler.do_POST()
+                actual, response = self.result(handler)
+                self.assertEqual(actual, status)
+                if status == 200:
+                    self.assertEqual(response, {'password': handler.auth_token})
+                    handler.send_header.assert_any_call('Cache-Control', 'no-store')
+                else:
+                    self.assertNotIn(handler.auth_token, json.dumps(response))
+
+    def test_remote_open_access_plugin_market_points_to_password_setup(self):
+        for write in (False, True):
+            handler = self.control_handler('/api/plugins/board-control')
+            handler.auth_token = ''
+            handler._direct_loopback_origin = mock.Mock(return_value=None)
+            handler._tailscale_owner_authorized = mock.Mock(return_value=False)
+            handler._collector_connection = mock.Mock()
+            handler._board_driver_components(write=write)
+            status, result = self.result(handler)
+            self.assertEqual(status, 403)
+            self.assertEqual(result['code'], 'owner-password-required')
+            handler._collector_connection.assert_not_called()
+
+    def test_remote_open_access_visual_case_does_not_forward_as_owner(self):
+        handler = self.control_handler('/api/visual-case-run')
+        handler.auth_token = ''
+        handler.headers['X-DeckLab-Runner-Owner'] = '1'
+        handler._direct_loopback_origin = mock.Mock(return_value=None)
+        handler._tailscale_owner_authorized = mock.Mock(return_value=False)
+        with mock.patch('decklab_core.control_server.UnixHTTPConnection') as connect:
+            handler._agent_execution_proxy(write=True)
+        connect.assert_not_called()
+        status, result = self.result(handler)
+        self.assertEqual(status, 403)
+        self.assertEqual(result['code'], 'owner-password-required')
+        self.assertIn('运行图形用例', result['error'])
+
     def test_web_update_over_station_without_board_plugins_returns_unavailable(self):
         with mock.patch.dict(sys.modules, {'decklab_core.driver_components': None}):
             handler = self.handler('/api/plugins/board-control')

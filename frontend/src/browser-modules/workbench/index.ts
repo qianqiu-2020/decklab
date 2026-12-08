@@ -466,12 +466,19 @@ import {mountWorkbenchToolbar} from './toolbar';
   const openShortcuts = deviceDirectoryModule.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
+  const openSettings = () => openWorkbenchSettings({openWiring: controlSlots.open, openTitanX: titanx?.open,
+    showActivation: diagnostics.activation});
   mountWorkbenchToolbar({
     openImages: () => imageStore.open(),
     openShortcuts,
-    openSettings: () => openWorkbenchSettings({openWiring: controlSlots.open, openTitanX: titanx?.open,
-      showActivation: diagnostics.activation})
+    openSettings
   });
+  if (window.location.search && new URLSearchParams(window.location.search).get('manage') === '1') {
+    const entryURL = new URL(window.location.href);
+    entryURL.searchParams.delete('manage');
+    window.history.replaceState(window.history.state, '', entryURL);
+    void openSettings();
+  }
   pollDevices();
   setInterval(function () {
     pollDevices();

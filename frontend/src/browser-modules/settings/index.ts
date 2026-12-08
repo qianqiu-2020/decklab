@@ -4,7 +4,7 @@ import {configuration, documentChanges, documentText, fieldChanges, fill, groupP
 import {FleetSharing} from './fleet-sharing';
 import {HostPage} from './host-form';
 import {DriverPlugins} from './driver-plugins';
-import {createSettingsClient, type Field, type NodeTarget, type PreferencesSnapshot, type SettingsSnapshot} from './client';
+import {createSettingsClient, SettingsRequestError, type Field, type NodeTarget, type PreferencesSnapshot, type SettingsSnapshot} from './client';
 import * as packFiles from './transfer';
 import type {BrowserPreferences, JSONObject, SettingsPack} from './transfer';
 
@@ -295,6 +295,12 @@ function SettingsLayout({view}: {view: View}) {
       const openTitanX = view.actions.openTitanX;
       const content = group ? h(HostPage, {view, group, onChange:() => changed(view),
             onOpenWiring:() => run(view, view.actions.openWiring),
+            onCopyPassword:view.target === 'web' && view.snapshot.local_password_copy_available ? () => whileReady(view, async () => {
+              const {password} = await view.api.accessPassword();
+              if (view !== session) return;
+              const copied = UI.copyText(password, true, view.dialog);
+              message(view, copied ? '已复制访问密码，登录用户名为 decklab。' : '复制失败，可以设置新的主访问密码。', !copied);
+            }) : undefined,
             onOpenTitanX:!remoteBackend && openTitanX ? () => run(view, openTitanX) : undefined}) : id === 'devices' ? h(PreferencesPage, {view})
         : id === 'transfer' ? h(packFiles.TransferPage, {
           includeBrowser:view.includeBrowser, includePreferences:view.includePreferences,
@@ -303,7 +309,10 @@ function SettingsLayout({view}: {view: View}) {
           setIncludePreferences:value => { view.includePreferences = value; draw(view); },
           importPack:file => whileReady(view, () => importFile(view, file)),
           exportPack:includeSecrets => whileReady(view, () => download(view, includeSecrets)),
-        }) : id === 'plugins' ? view.page === id && h(DriverPlugins, {api:view.api}) :
+        }) : id === 'plugins' ? view.page === id && h(DriverPlugins, {api:view.api, onSetPassword:() => {
+          setPage(view, 'access');
+          document.getElementById('setting-auth-token')?.focus();
+        }}) :
           view.fleetVisited && h(FleetSharing, {ref:view.fleet, active:view.page === 'fleet'});
       return h('section', {key:id, className:'settings-pane', id:'settings-panel-' + id, role:'tabpanel',
         'aria-labelledby':'settings-tab-' + id, hidden:view.page !== id}, content);
@@ -389,7 +398,7 @@ async function openSettings(target: NodeTarget, actions: SettingsActions) {
   opening = true;
   if (previous) { previous.busy = true; message(previous, '正在读取配置…'); }
   try {
-    const api = createSettingsClient(UI.fetch.bind(UI));
+    const api = createSettingsClient(UI.fetch.bind(UI), window.fetch.bind(window));
     const [snapshot, devicePreferences] = await Promise.all([api.read(target), api.devicePreferences().catch(() => null)]);
     if (epoch !== generation) return;
     if (target === 'web') remoteBackend = snapshot.remote_backend === true;
@@ -405,6 +414,8 @@ async function openSettings(target: NodeTarget, actions: SettingsActions) {
     if (previous && previous === session) {
       previous.busy = false;
       message(previous, errorText(error), true);
+    } else if (error instanceof SettingsRequestError && error.code === 'owner-sign-in-required') {
+      global.location.assign('/manage');
     } else global.alert(errorText(error));
   } finally {
     opening = false;

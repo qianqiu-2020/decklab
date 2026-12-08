@@ -15,13 +15,16 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
     const initialAccount = {username:'', password_saved:false, allow_mcp:false};
     let account = initialAccount;
     let launched;
-    window.visualFixture = {writes:[], reads:[], failSave:true, complete:false};
+    window.visualFixture = {writes:[], reads:[], failSave:true, complete:false, needsPassword:true};
     window.fetch = (input, options) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href);
       const method = options?.method || 'GET';
       const state = window.visualFixture;
-      if (url.pathname === '/api/visual-case-catalog')
-        return Promise.resolve(Response.json({revision:'visual-fixture', cases:[desktop,camera,login,custom]}));
+      if (url.pathname === '/api/visual-case-catalog') {
+        return Promise.resolve(state.needsPassword ? Response.json({error:'远程运行图形用例前，请先设置并应用主访问密码。',
+          code:'owner-password-required'}, {status:403}) :
+          Response.json({revision:'visual-fixture', cases:[desktop,camera,login,custom]}));
+      }
       if (url.pathname === '/api/visual-login-account') {
         if (method === 'GET') {
           state.reads.push(Object.fromEntries(url.searchParams));
@@ -70,7 +73,12 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
     document.querySelector('#b-board-tests').click();`);
   await until(() => evaluate(`Boolean(visualNode('tab'))`), 'case library');
   await evaluate(`visualNode('tab').click();`);
+  await until(() => evaluate(`document.querySelector('#board-tests-visual-feedback a[href="/manage"]')?.textContent === '设置主访问密码'`),
+    'visual catalog explains remote authentication');
+  assert.equal(await evaluate(`visualNode('run').disabled`), true);
+  await evaluate(`visualFixture.needsPassword = false; visualNode('reload').click();`);
   await until(() => evaluate(`Boolean(visualNode('case').querySelector('option[value="SCREEN"]'))`), 'visual catalog');
+  assert.equal(await evaluate(`!!document.querySelector('#board-tests-visual-feedback a[href="/manage"]')`), false);
   await evaluate(`visualChoose('case','SCREEN'); visualNode('definition').open = true;`);
   assert.equal(await evaluate(`visualNode('steps').textContent`), '检查桌面状态');
   assert.equal(await evaluate(`visualNode('assertion').textContent`), '桌面正常');

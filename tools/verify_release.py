@@ -102,6 +102,7 @@ def checksums(directory, manifest, expected, source_prefix=''):
         with (directory / name).open('rb') as artifact:
             if fingerprint(artifact)['sha256'] != digest:
                 raise ValueError('release checksum mismatch: ' + name)
+    return rows
 
 
 def inspect_linux_runtime(runtime, architecture):
@@ -786,15 +787,15 @@ def inspect_release(directory, version, require_components=False, require_center
                                             required=require_web_components, predecessor=predecessor,
                                             source_digests=web_source_digests)
             extra_files.extend(item['name'] for item in web.values())
-    checksums(directory, 'SHA256SUMS.txt', (deb, setup, windows_receipt, *aliases, *extra_files))
+    release_digests = checksums(directory, 'SHA256SUMS.txt', (deb, setup, windows_receipt, *aliases, *extra_files))
     for alias, canonical in aliases.items():
         if release_file(directory / alias)['sha256'] != release_file(directory / canonical)['sha256']:
             raise ValueError('stable download alias differs from versioned package: ' + alias)
-    checksums(directory, 'linux-SHA256SUMS.txt', [deb])
-    digest = (directory / (setup + '.sha256')).read_text(encoding='ascii').strip().lower()
-    if not re.fullmatch(r'[0-9a-f]{64}', digest):
-        raise ValueError('invalid installer checksum')
-    if hashlib.sha256((directory / setup).read_bytes()).hexdigest() != digest:
+    if (directory / 'linux-SHA256SUMS.txt').exists():
+        checksums(directory, 'linux-SHA256SUMS.txt', [deb])
+    digest = release_digests[setup]
+    windows_sidecar = directory / (setup + '.sha256')
+    if windows_sidecar.exists() and windows_sidecar.read_text(encoding='ascii').strip().lower() != digest:
         raise ValueError('installer checksum mismatch')
     with (directory / setup).open('rb') as installer:
         if installer.read(2) != b'MZ':
