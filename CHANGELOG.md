@@ -16,19 +16,13 @@
 ### Changed
 
 - Windows 和 Ubuntu 完整包在构建前检查工具链。Windows 构建可直接指定 Inno Setup 编译器路径。
-
-## [1.19.162] - 2026-12-08
+- 刷机工作区把 USB 检测、目标盘和板载维护操作分组，便于看到当前目标和可用操作。
+- 任务详情优先显示执行结果、当前或最后阶段、通路和发起人。执行步骤按时间展示，请求编号及原始回执可展开查看。
+- 刷机任务分别显示写入和校验结果。常见的板控失败给出下一步检查提示。
 
 ### Fixed
 
 - K3 使用 USB 2.0 临时加载器时，URL 极速刷机可按已核实的刷机口重新进入下载模式，接着尝试 USB 3.0，也可保留当前连接继续刷机。
-
-## [1.19.161] - 2026-12-08
-
-### Changed
-
-- 任务详情优先显示执行结果、当前或最后阶段、通路和发起人。执行步骤按时间展示，请求编号及原始回执可展开查看。
-- 刷机任务分别显示写入和校验结果。常见的板控失败给出下一步检查提示。
 
 ## [1.19.160] - 2026-12-08
 
@@ -840,7 +834,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.160...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.163...HEAD
+[1.19.163]: https://github.com/qianqiu-2020/decklab/compare/v1.19.160...v1.19.163
 [1.19.160]: https://github.com/qianqiu-2020/decklab/compare/v1.19.157...v1.19.160
 [1.19.157]: https://github.com/qianqiu-2020/decklab/compare/v1.19.156...v1.19.157
 [1.19.156]: https://github.com/qianqiu-2020/decklab/compare/v1.19.155...v1.19.156

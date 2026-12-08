@@ -53,15 +53,17 @@ export const {mountEEPROM} = (function (browser: Window) {
       const active = task?.state === 'running' || task?.state === 'queued';
       const location = board?.target_id && options.port(board);
       identity.hidden = !identitySupported || flow !== 'normal' && !needsIdentity;
+      identity.dataset.required = String(needsIdentity);
       if (needsIdentity) (identity as HTMLDetailsElement).open = true;
       const disabled = identity.hidden || busy || active || !location || !generation || board?.present === false;
       const current = receipt?.result, value = draft.trim();
       const unchanged = current && (field === 'mac' ? current.mac.toLowerCase() === value.toLowerCase() : current.serial === value);
       const hint = !identityWriteSupported || !current || disabled ? '' : !value ? '请输入新的序列号或 MAC 地址。' : unchanged ? '新值与板上当前值相同，无需写入。' : '';
       render(h(IdentityEditor,{location:location ? location+' · '+tr(active ? '请先结束当前刷机准备或等待任务完成。'
-        : identityWriteSupported ? '修改仅作用于此 USB 口上的板卡。' : '读取此 USB 口上的板载身份。')
+        : needsIdentity ? '请点击「读取板载身份」后继续。'
+          : identityWriteSupported ? '修改仅作用于此 USB 口上的板卡。' : '读取此 USB 口上的板载身份。')
         : tr('请让目标板进入下载模式，再按物理 USB 位置选择设备。'),
-        disabled, writeSupported:identityWriteSupported, pending:pending?.action, current, field, value:draft, hint, note,
+        required:needsIdentity, disabled, writeSupported:identityWriteSupported, pending:pending?.action, current, field, value:draft, hint, note,
         copyTarget:!disabled && current?.serial && current.serial === board?.serial ? () => {
           const {target_id, target_generation, serial} = current;
           const copied = options.copyText(JSON.stringify({target_id, target_generation, serial}, null, 2), true, identity);

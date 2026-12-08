@@ -301,8 +301,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     const state = view.linked ? '已连接刷机 USB' : view.preparing ? '正在准备开发板…' : view.busy ? '正在核对刷机 USB…' : '等待刷机 USB 连接';
     return h(Fragment, null,
       h('strong', {id:'fl-board-name', 'data-i18n-ignore':''}, page?.label || page?.key || ''),
-      h('small', {id:'fl-board-identity', 'data-i18n-ignore':''}, [chip, page?.serial ? 'SN ' + page.serial : tr('序列号待识别')].filter(Boolean).join(' · ')),
-      h('span', {id:'fl-board-link', role:'status', 'data-connected':view.linked ? 'true' : ''}, tr(state)));
+      h('div', {class:'fl-board-meta'},
+        h('small', {id:'fl-board-identity', 'data-i18n-ignore':''}, [chip, page?.serial ? 'SN ' + page.serial : tr('序列号待识别')].filter(Boolean).join(' · ')),
+        h('span', {id:'fl-board-link', role:'status', 'data-connected':view.linked ? 'true' : ''}, tr(state))));
   }
   function Link({view}: {view: View}) {
     const initial = view.loaderSpeed == null && view.board?.mode === 'bootrom';
@@ -347,9 +348,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       render(h('button', {id:'fl-fast-bind', type:'button', hidden:!v.offerBinding, disabled:v.bindLocked,
         onClick:() => { if (v.offerBinding && !v.linked && !v.bindLocked) options.bind(); }},
       icon('device-usb'), tr('绑定控制槽位')), binding);
-      render(h('button', {id:'fl-discover', type:'button', class:'icon-button', title:tr('重新检测 USB'),
+      render(h('button', {id:'fl-discover', type:'button', title:tr('重新检测 USB'),
         'aria-label':tr('重新检测 USB'), hidden:!v.canDiscover, disabled:v.locked,
-        onClick:() => { if (!v.locked) options.discover(); }}, icon('refresh')), discovery);
+        onClick:() => { if (!v.locked) options.discover(); }}, icon('refresh'), tr('重新检测 USB')), discovery);
     }
     return {show, targetName, portLabel, eligible, linkedSerial, inventoryKey, speedLabel};
   }

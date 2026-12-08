@@ -2264,6 +2264,8 @@ test('a shared browser can identify an unresolved USB target but cannot edit EEP
   h.take('/api/flash-target').resolve({target, capabilities:{...target, supported:false,
     reason:'board-identity-read-required'}}); await drain();
   assert.equal(h.get('fl-identity').open,true);
+  assert.equal(h.get('fl-identity').dataset.required,'true');
+  assert.match(h.get('fl-identity-location').textContent,/读取板载身份.*继续/);
   assert.equal(h.get('fl-identity-read').disabled,false);
   h.get('fl-identity-read').click();
   const denied = h.take('/api/flash-target');
@@ -2279,6 +2281,7 @@ test('a shared browser can identify an unresolved USB target but cannot edit EEP
   const probe = h.take('/api/flash-target');
   assert.equal(probe.payload.target_generation,resolved.target_generation);
   probe.resolve({target:resolved, capabilities:{...usbCapabilities, ...resolved}}); await drain();
+  assert.equal(h.get('fl-identity').dataset.required,'false');
   assert.match(h.get('fl-identity-current').textContent,/BOARD-SAMPLE-01/);
   h.get('fl-identity-copy-target').click();
   assert.deepEqual(copied, {target_id:resolved.target_id, target_generation:resolved.target_generation, serial:resolved.serial});

@@ -691,6 +691,7 @@
     '确认已超时，本次未开始写入。镜像和备份已保留；重新检测后可再次预览刷写。': 'Confirmation timed out; no writes started. Images and backups are retained. Detect the device again to prepare a new preview.',
     '未发现与优先启动介质匹配的系统盘，请选择查看。': 'No system disk matches the preferred boot medium; choose one to inspect.',
     '修改板载序列号或 MAC': 'Edit board serial or Ethernet MAC', '读取板载身份': 'Read board identity',
+    '核对板载身份': 'Verify board identity',
     '以太网基础 MAC': 'Ethernet base MAC',
     '修改字段': 'Field to change', '新值': 'New value', '确认修改': 'Confirm change',
     '正在读取板载身份…': 'Reading board identity…',

@@ -177,25 +177,30 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
 
   function BoardSection() {
     return h('section', {id:'fl-connect', class:'fl-section', 'aria-labelledby':'fl-connect-title'},
-      h('h3', {id:'fl-connect-title'}, '目标开发板'),
+      h('div', {class:'fl-board-heading'},
+        h('h3', {id:'fl-connect-title'}, '目标开发板'),
+        h('span', {id:'fl-discover-slot', style:'display:contents'})),
       h('div', {id:'fl-board-context', class:'fl-board-context', hidden:true},
         h('div', {id:'fl-board-details'}),
-        h('span', {id:'fl-prepare-board-slot', style:'display:contents'}),
+        h('div', {class:'fl-board-actions'},
+          h('span', {id:'fl-prepare-board-slot', style:'display:contents'}),
+          h('span', {id:'fl-fast-connect', style:'display:contents', hidden:true})),
         h('p', {id:'fl-storage-limit', class:'fl-hint', hidden:true})),
       h('div', {id:'fl-target-picker', class:'fl-discovery'}),
-      h('details', {id:'fl-identity', class:'fl-details', hidden:true}),
-      h('details', {id:'fl-fastboot-sequence', class:'fl-details', hidden:true}),
-      h('div', {id:'fl-fast-connect', class:'ft-actions', hidden:true}),
       h('p', {id:'fl-fast-attach-hint', class:'fl-hint', hidden:true},
         '请按物理 USB 位置确认本次目标。选择 USB 设备用于本次刷机。'),
-      h('div', {id:'fl-fast-disk', class:'fl-discovery', hidden:true},
-        h('label', {id:'fl-fast-disk-field', class:'ft-field'}),
-        h('span', {id:'fl-fast-read-disks-slot', style:'display:contents'})),
-      h('span', {id:'fl-fast-manual-disks-slot', style:'display:contents'}),
-      h('p', {id:'fl-fast-disk-status', class:'fl-hint', role:'status', hidden:true}),
-      h('div', {id:'fl-read-nor-slot', class:'fl-read-action'}),
-      h(BoardStorage, null),
-      h('span', {id:'fl-discover-slot', style:'display:contents'}));
+      h('div', {class:'fl-board-storage'},
+        h('div', {id:'fl-fast-disk', class:'fl-discovery', hidden:true},
+          h('label', {id:'fl-fast-disk-field', class:'ft-field'}),
+          h('span', {id:'fl-fast-read-disks-slot', style:'display:contents'})),
+        h('p', {id:'fl-fast-disk-status', class:'fl-hint', role:'status', hidden:true}),
+        h('div', {class:'fl-board-storage-actions'},
+          h('span', {id:'fl-fast-manual-disks-slot', style:'display:contents'}),
+          h('span', {id:'fl-read-nor-slot', style:'display:contents'})),
+        h(BoardStorage, null)),
+      h('div', {class:'fl-board-maintenance'},
+        h('details', {id:'fl-identity', class:'fl-details', hidden:true}),
+        h('details', {id:'fl-fastboot-sequence', class:'fl-details', hidden:true})));
   }
 
   function WriteSection() {

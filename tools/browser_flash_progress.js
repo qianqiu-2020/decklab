@@ -22,6 +22,14 @@ function installFixture(serial) {
     const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
     const method = options?.method || input?.method || 'GET';
     const reply = data => Promise.resolve(Response.json(data));
+    if (fixture.target && url.pathname === '/api/flash-discover' && method === 'GET') {
+      return reply({available:true, targets:[fixture.target]});
+    }
+    if (fixture.target && url.pathname === '/api/flash-target' && method === 'POST' &&
+        !JSON.parse(options.body || '{}').action) {
+      return reply({target:fixture.target, capabilities:{...fixture.target, supported:false,
+        reason:'board-identity-read-required'}});
+    }
     if (method !== 'GET' && /^\/api\/(flash|task|image-prepare|nor|ram-boot)/.test(url.pathname)) {
       fixture.writes.push(method + ' ' + url.pathname);
       return Promise.resolve(Response.json({error:'simulated read-only progress test'}, {status:403}));
@@ -131,6 +139,52 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
   await evaluate('(' + installFixture.toString() + ')(' + JSON.stringify(serial) + ')');
   try {
     await evaluate('document.querySelector(\'[data-key="demo-k3"]\').click()');
+    await open('b-device-fast-flash');
+    await until(() => evaluate("document.getElementById('fl-fast-disk').checkVisibility()"), 'system disk controls are visible');
+    for (const width of [1000, 390]) {
+      await rpc('Emulation.setDeviceMetricsOverride', {width, height:820, deviceScaleFactor:1, mobile:width < 500});
+      const layout = await evaluate(`(() => {
+        const byId = id => document.getElementById(id);
+        const card = byId('fl-connect');
+        const storage = card.querySelector('.fl-board-storage');
+        return {refreshAtHeading:!!byId('fl-discover')?.closest('.fl-board-heading'),
+          diskInStorage:storage.contains(byId('fl-fast-storage')) && storage.contains(byId('fl-fast-read-disks')),
+          maintenanceAfterStorage:storage.nextElementSibling.contains(byId('fl-identity')),
+          fits:card.scrollWidth <= card.clientWidth + 1};
+      })()`);
+      assert.deepEqual(layout, {refreshAtHeading:true, diskInStorage:true, maintenanceAfterStorage:true, fits:true});
+      if (output) {
+        const file = 'stream-target-' + width + '.png';
+        const image = await rpc('Page.captureScreenshot', {format:'png'});
+        fs.writeFileSync(path.join(output, file), Buffer.from(image.data, 'base64'));
+        receipt.screenshots.push(file);
+      }
+    }
+    await rpc('Emulation.clearDeviceMetricsOverride');
+    await close();
+    await evaluate(`flashProgressFixture.target = ${JSON.stringify({
+      target_id:'a'.repeat(24), target_generation:'b'.repeat(24), serial, chip:'k3',
+      present:true, mode:'loader', usb_link_speed:3, usb:{port_path:[2,3,1]},
+      eeprom_identity_supported:true, eeprom_identity_write_supported:true
+    })}`);
+    await open('b-device-fast-flash');
+    await until(() => evaluate("document.getElementById('fl-identity').dataset.required === 'true'"),
+      'unknown USB identity is the next action');
+    assert.deepEqual(await evaluate(`(() => {
+      const card = document.getElementById('fl-connect');
+      const identity = document.getElementById('fl-identity');
+      return {expanded:identity.open, action:identity.querySelector('#fl-identity-read').checkVisibility(),
+        storage:card.querySelector('.fl-board-storage').checkVisibility(),
+        refresh:card.querySelector('.fl-board-heading #fl-discover').checkVisibility()};
+    })()`), {expanded:true, action:true, storage:false, refresh:true});
+    if (output) {
+      const file = 'stream-target-verify-identity.png';
+      const image = await rpc('Page.captureScreenshot', {format:'png'});
+      fs.writeFileSync(path.join(output, file), Buffer.from(image.data, 'base64'));
+      receipt.screenshots.push(file);
+    }
+    await close();
+    await evaluate('flashProgressFixture.target = null');
     const now = await evaluate('Date.now()');
     await reported(normal({phase:'preparing-loader', done:0, total:0}));
     await open();
