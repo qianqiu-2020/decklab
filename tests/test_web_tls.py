@@ -64,6 +64,37 @@ class WebTLSTests(unittest.TestCase):
                 self.assertEqual(server.server_address[0], '0.0.0.0')
                 self.assertFalse(server.dual_stack)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires multiple Linux loopback addresses')
+    def test_explicit_addresses_share_port_with_other_listener_in_either_start_order(self):
+        with tempfile.TemporaryDirectory() as folder, WebTCPServer(('0.0.0.0', 0), Handler) as server:
+            server.receipt = b'same control server'
+            for proxy_first in (True, False):
+                with self.subTest(proxy_first=proxy_first), socket.socket() as proxy:
+                    if proxy_first:
+                        proxy.bind(('127.0.0.3', 0))
+                        proxy.listen()
+                        port = proxy.getsockname()[1]
+                    else:
+                        with socket.socket() as free:
+                            free.bind(('127.0.0.1', 0))
+                            port = free.getsockname()[1]
+                    with patch.dict(os.environ, DECKLAB_HTTPS_PORT=str(port), DECKLAB_HTTPS_BIND='',
+                                    DECKLAB_HTTPS_CERT='', DECKLAB_HTTPS_KEY='', DECKLAB_HTTPS_CERT_MODE='self-signed',
+                                    DECKLAB_HTTPS_LISTEN_ADDRESSES='127.0.0.1, 127.0.0.2'):
+                        with https_listener(server, folder):
+                            self.assertEqual(server.https_status['state'], 'active')
+                            if not proxy_first:
+                                proxy.bind(('127.0.0.3', port))
+                                proxy.listen()
+                            trust = ssl.create_default_context(cadata=server.https_ca)
+                            for host in ('127.0.0.1', '127.0.0.2'):
+                                conn = http.client.HTTPSConnection(host, port, context=trust, timeout=2)
+                                try:
+                                    conn.request('GET', '/')
+                                    self.assertEqual(conn.getresponse().read(), server.receipt)
+                                finally:
+                                    conn.close()
+
     def test_both_ports_reach_same_control_and_trust_survives_restart(self):
         with tempfile.TemporaryDirectory() as folder, BoundedThreadingTCPServer(('127.0.0.1', 0), Handler) as server:
             worker = threading.Thread(target=server.serve_forever)

@@ -13,7 +13,7 @@ import time
 from urllib.parse import urlsplit
 
 from .httpd import WebTCPServer
-from .network import ip_address, lan_hosts, station_https_origin, url_host
+from .network import https_listen_addresses, ip_address, lan_hosts, station_https_origin, url_host
 
 
 def local_certificate(folder, hosts):
@@ -116,7 +116,8 @@ class WebTLSListener(WebTCPServer):
 @contextmanager
 def https_listener(control, base):
     bind = getattr(control, 'bind_host', control.server_address[0])
-    listener = managed = None
+    listeners, workers = [], []
+    managed = None
     original_handler = control.RequestHandlerClass
     phase, port = 'configuration', None
     control.https_status = {'state': 'disabled', 'port': 0}
@@ -127,6 +128,9 @@ def https_listener(control, base):
                 raise ValueError('HTTPS requires a separate port in 1..65535')
             tls_handler = original_handler
             dedicated_bind = os.environ.get('DECKLAB_HTTPS_BIND', '')
+            addresses = https_listen_addresses(os.environ.get('DECKLAB_HTTPS_LISTEN_ADDRESSES', ''), bind)
+            if addresses and dedicated_bind:
+                raise ValueError('DECKLAB_HTTPS_BIND conflicts with DECKLAB_HTTPS_LISTEN_ADDRESSES')
             if dedicated_bind:
                 if not ip_address(control.server_address[0]).is_loopback:
                     raise ValueError('DECKLAB_HTTPS_BIND requires HTTP bound to loopback')
@@ -144,8 +148,8 @@ def https_listener(control, base):
 
                 tls_handler = OrganizationHTTPS
             phase = 'bind'
-            listener = WebTLSListener((bind, port), tls_handler)
-            listener.control = control
+            for host in addresses or (bind,):
+                listeners.append(WebTLSListener((host, port), tls_handler))
             phase = 'certificate'
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             cert = os.environ.get('DECKLAB_HTTPS_CERT')
@@ -160,27 +164,19 @@ def https_listener(control, base):
                 raise ValueError('set both DECKLAB_HTTPS_CERT and DECKLAB_HTTPS_KEY')
             if mode == 'provided' and not cert:
                 raise ValueError('provided HTTPS mode requires a certificate and a private key')
-            listener.managed = None
-            listener.local_identity = None
+            identity = None
+            wildcard = not addresses and bind in ('', '0.0.0.0', '::')
             if not cert:
                 hosts = {'localhost', '127.0.0.1', '::1', socket.gethostname()}
                 public = station_https_origin(os.environ.get('DECKLAB_PUBLIC_ORIGIN', ''))
                 if public:
                     hosts.add(urlsplit(public).hostname)
-                wildcard = bind in ('', '0.0.0.0', '::')
-                hosts.update(lan_hosts() if wildcard else [bind])
+                hosts.update(lan_hosts() if wildcard else addresses or (bind,))
                 identity = Path(base) / 'web-tls'
                 cert, ca = local_certificate(identity, hosts)
-                if wildcard:
-                    listener.local_identity = identity
-                    listener.certificate_hosts = hosts
-                    listener.certificate_lock = threading.Lock()
             ctx.load_cert_chain(cert, key or None)
-            listener.context = ctx
             control.https_port, control.https_ca = port, ca
             control.organization_https_bind = bind if dedicated_bind else None
-            worker = threading.Thread(target=listener.serve_forever, name='decklab-https', daemon=True)
-            worker.start()
             control.https_status = {'state': 'active', 'port': port,
                                     'certificate': 'decklab-local' if ca else 'provided'}
             fleet = getattr(control, 'fleet_node', None)
@@ -199,21 +195,34 @@ def https_listener(control, base):
 
                 managed = ManagedWebCertificate(base, fleet, port, deployment_only=mode == 'auto',
                                                 update=update_certificate)
-                listener.managed = managed
-                control.managed_web_certificate = managed
                 managed.start()
-            print('decklab control on https://%s:%d/' % (url_host(bind), port), flush=True)
+                control.managed_web_certificate = managed
+            for listener in listeners:
+                listener.control = control
+                listener.context = ctx
+                listener.managed = managed
+                listener.local_identity = identity if wildcard else None
+                if listener.local_identity:
+                    listener.certificate_hosts = hosts
+                    listener.certificate_lock = threading.Lock()
+                # Limit concurrent HTTPS requests across addresses of the same port.
+                listener._workers = listeners[0]._workers
+                worker = threading.Thread(target=listener.serve_forever, name='decklab-https', daemon=True)
+                worker.start()
+                workers.append(worker)
+                print('decklab control on https://%s:%d/' % (url_host(listener.bind_host), port), flush=True)
     except (OSError, ValueError, ImportError) as error:
-        if listener:
+        for listener in listeners:
             listener.server_close()
-            listener = None
+        listeners.clear()
+        managed = None
         control.https_status = {'state': 'failed', 'port': port, 'phase': phase}
         print('decklab: native HTTPS unavailable (%s); HTTP remains active' % error, file=sys.stderr, flush=True)
     try:
         yield
     finally:
         control.RequestHandlerClass = original_handler
-        if listener:
+        for listener, worker in zip(listeners, workers):
             listener.shutdown()
             worker.join()
             listener.server_close()

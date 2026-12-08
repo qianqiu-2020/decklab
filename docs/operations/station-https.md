@@ -19,6 +19,10 @@ DECKLAB_HTTPS_PORT=8444
 
 可以先用工位 IP 检查 8444，再分配外部域名。设置工位对外 HTTPS 地址后，网页使用此地址生成分享和 MCP 链接。核对该接口确实监听、取得可信工位 CA 并检查证书 SAN 包含选用的 IP 或名称。用该 CA 校验上游证书，请求 `/api/access` 时匿名应返回 401，主访问凭证应返回 200。再从入口控制器所在网络复查 TCP、TLS 和 401。通过后绑定获批的工位域名、网关证书、上游 CA 和访问规则，设置工位对外地址，按下文在远端电脑和实体手机验收。已有 HTTPS 端口占用、HTTP 绑定在外网地址或未配置主凭证时，专用监听启动失败，原因记录在 Web 服务日志。
 
+## 与 Tailscale Serve 共用端口
+
+工位的 HTTP 监听所有网卡时，可以在「系统配置 → 访问与共享 → HTTPS 证书」指定 HTTPS 监听地址。填写 `127.0.0.1,192.0.2.21`，把示例中的第二个地址换成工位的局域网 IP。Tailscale Serve 可以在 Tailscale IP 上使用相同的 HTTPS 端口，并转发到本机 `127.0.0.1`。保存后应用 Web 配置，再从局域网和 Tailscale 分别核对域名和证书。局域网 IP 变化时，请同步更新这项配置。
+
 ## 配置工位和网关
 
 1. 在 Web 的「系统配置 → 访问与共享 → 网页登录」配置主访问凭证，并把「工位对外地址」设为 `https://station.example.test`。对应的启动变量是 `DECKLAB_PUBLIC_ORIGIN`。应用 Web 配置，检查 `/api/access` 的 `public_origin` 和 `share_host_allowed`，并确认本机 HTTP 仍可访问。

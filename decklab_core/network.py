@@ -23,6 +23,25 @@ def url_host(host):
     return f'[{host}]' if ':' in host else host
 
 
+def https_listen_addresses(value, http_bind):
+    if not value.strip():
+        return ()
+    if http_bind not in ('', '0.0.0.0', '::'):
+        raise ValueError('只有 HTTP 监听所有网卡时，才可单独指定 HTTPS 监听地址。')
+    addresses = []
+    try:
+        for host in value.split(','):
+            address = ip_address(host.strip())
+            if address.is_unspecified or address.is_multicast or address.is_link_local or '%' in host:
+                raise ValueError()
+            addresses.append(str(address))
+        if len(addresses) > 16 or len(set(addresses)) != len(addresses):
+            raise ValueError()
+    except ValueError:
+        raise ValueError('HTTPS 监听地址应为最多 16 个互不重复的本机 IP，用英文逗号分隔。') from None
+    return tuple(addresses)
+
+
 def station_https_origin(value):
     """Normalize an administrator's external address, independent of HTTP headers."""
     if value == '':

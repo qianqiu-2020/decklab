@@ -13,7 +13,7 @@ import tempfile
 import threading
 
 from .request_json import load_object
-from .network import station_https_origin
+from .network import https_listen_addresses, station_https_origin
 
 
 class SettingsError(ValueError):
@@ -28,7 +28,7 @@ DEFAULTS = {
     'BACKEND_BIND': '127.0.0.1', 'BACKEND_PORT': '8899', 'BACKEND_CERT': '', 'BACKEND_KEY': '',
     'BASE': '', 'STATIC': '', 'SOCKET': '', 'HANDOFF': '', 'BY_PATH': '',
     'RESCUE_BIN': '/usr/local/sbin/decklab-rescue.sh', 'PORT': '8898', 'HTTPS_PORT': '8443',
-    'HTTPS_CERT_MODE': 'auto', 'HTTPS_CERT': '', 'HTTPS_KEY': '',
+    'HTTPS_CERT_MODE': 'auto', 'HTTPS_CERT': '', 'HTTPS_KEY': '', 'HTTPS_LISTEN_ADDRESSES': '',
     'BIND': '127.0.0.1', 'PUBLIC_ORIGIN': '', 'AUTH_TOKEN': '', 'AGENT_TOKENS_FILE': '',
     'TRUST_LOOPBACK': '0', 'MCP_ENABLED': '1', 'MCP_PYTHON': '',
     'MCP_ALLOWED_HOSTS': '', 'BAUD': '115200', 'DATA_BITS': '8', 'PARITY': 'N',
@@ -62,7 +62,7 @@ CHOICES['HTTPS_CERT_MODE'] = ['auto', 'center-issued', 'provided', 'self-signed'
 LIVE_FIELDS = {'TEAM_CATALOGUE_URL', 'TEAM_CATALOGUE_TOKEN', 'FLASH_K3_USB_SPEED', 'FLASH_USB2_PORTS'}
 SENSITIVE = {'TEAM_CATALOGUE_TOKEN', 'BACKEND_TOKEN', 'AUTH_TOKEN', 'SSH_PASSWORD', 'CONSOLE_PASSWORD'}
 CONTROL = {'BACKEND_URL', 'BACKEND_TOKEN', 'BACKEND_CA', 'PORT', 'HTTPS_PORT', 'BIND', 'PUBLIC_ORIGIN', 'AUTH_TOKEN', 'AGENT_TOKENS_FILE', 'TRUST_LOOPBACK',
-           'HTTPS_CERT_MODE', 'HTTPS_CERT', 'HTTPS_KEY', 'MCP_ENABLED', 'MCP_PYTHON', 'MCP_ALLOWED_HOSTS',
+           'HTTPS_CERT_MODE', 'HTTPS_CERT', 'HTTPS_KEY', 'HTTPS_LISTEN_ADDRESSES', 'MCP_ENABLED', 'MCP_PYTHON', 'MCP_ALLOWED_HOSTS',
            'STATIC', 'UI_LANGUAGE', 'SHARE_SECONDS'}
 SHARED = {'BASE', 'SOCKET'}
 PATHS = {'BACKEND_CA', 'BACKEND_CERT', 'BACKEND_KEY', 'BASE', 'STATIC', 'SOCKET', 'HANDOFF', 'BY_PATH', 'RESCUE_BIN',
@@ -415,6 +415,7 @@ class WebSettings:
         from .tasks import TaskError
         try:
             station_https_origin(merged['PUBLIC_ORIGIN'])
+            https_listen_addresses(merged['HTTPS_LISTEN_ADDRESSES'], merged['BIND'])
         except ValueError as error:
             raise SettingsError(str(error)) from error
         if merged['HTTPS_CERT_MODE'] in ('auto', 'provided') and (

@@ -1821,6 +1821,8 @@
     '每设备终端会话上限': 'Terminal sessions per device', '终端会话空闲超时（秒）': 'Terminal idle timeout (seconds)',
     '网页分享有效期（秒）': 'Web share lifetime (seconds)', '监听端口': 'Listening port',
     '内置 HTTPS 端口': 'Built-in HTTPS port', '使用外部 HTTPS 代理时填 0。': 'Enter 0 when using an external HTTPS proxy.',
+    'HTTPS 监听地址': 'HTTPS listen addresses',
+    '填写本机 IP，用英文逗号分隔。留空时沿用 HTTP 的监听地址。': 'Enter local IP addresses separated by commas. Leave blank to use the HTTP listen address.',
     'HTTPS 证书': 'HTTPS certificates', '证书链文件': 'Certificate chain file',
     '中心证书状态': 'Center certificate status', '证书到期时间': 'Certificate expires',
     '正在检查中心': 'Checking the center', '等待工位注册': 'Waiting for station enrollment',

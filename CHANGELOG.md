@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+## [1.19.169] - 2026-12-09
+
+- 支持指定内置 HTTPS 监听的工位 IP，可将同一端口上的 Tailscale 地址留给 Tailscale Serve。
+
 ## [1.19.168] - 2026-12-09
 
 - 工位接线汇总已保存的 USB 串口与 Home Assistant 槽位绑定，并可直接打开对应编辑表单。
