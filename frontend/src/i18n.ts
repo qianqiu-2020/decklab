@@ -1420,6 +1420,7 @@
     'SoC / eFuse（内核只读接口）': 'SoC / eFuse (read-only kernel interface)', '/boot 软件标记（随系统文件保留）': '/boot software marker (stored with OS files)',
     '待确认（直接读取 EEPROM 或匹配厂商固件约定后自动确认）': 'Provisional (confirmed by EEPROM or firmware evidence)',
     '当前页面': 'this page', '另一网页客户端': 'another browser client', '串口输入由 ': 'Serial input reserved by ',
+    '当前维护会话': 'this maintenance session',
     ' 占用；输出仍可共享查看': '; output remains shared', '输入占用操作失败': 'Input reservation failed',
     '已恢复共享串口输入': 'Shared serial input restored', '已占用串口输入；其他人仍可查看输出': 'Serial input reserved; others can still view output',
     '当前页面已占用串口输入': 'Serial input reserved by this page',

@@ -27,6 +27,7 @@ interface Options {
   open(sid: string): void;
   connectAdb(view: View): void;
   canConnectAdb?(view: View): boolean;
+  owns(controller: Controller | null | undefined): boolean;
   connectSsh(view: View): void;
   sshSaved(view: View): boolean;
   openSshSettings(view: View): void;
@@ -38,27 +39,6 @@ interface Options {
 
 function shared(kind: Session['kind']) { return kind === 'adb' || kind === 'ssh'; }
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : String(error); }
-function owns(controller: Controller | null | undefined) {
-  return controller?.actor === 'web' && controller.client_id === window.DeckLabUI.clientId;
-}
-function controllerName(controller: Controller | null | undefined) {
-  const translate = window.DeckLabI18n?.translate || ((value: string) => value);
-  if (!controller) return translate('空闲');
-  const actor = controller.actor || '';
-  if (actor === 'web') {
-    const label = owns(controller) ? '当前页面'
-      : controller.client_id?.startsWith('mcp-') ? '远程 MCP' : '网页客户端';
-    return translate(label) + (controller.client_id ? ' · ' + controller.client_id.slice(-6) : '');
-  }
-  if (actor.startsWith('device-agent/')) return translate('设备助手') + ' · ' + actor.slice(-6);
-  return actor;
-}
-function actionError(result: ControlReceipt) {
-  const detail = result.error || '终端操作失败';
-  const controller = result.terminal_state?.controller;
-  return controller ? detail + ' · ' + controllerName(controller) : detail;
-}
-
 function controllerOn(view: View, session: Session) {
   return view.sid === session.sid && view.sessionController !== undefined
     ? view.sessionController : session.terminal_state?.controller;
@@ -84,11 +64,32 @@ function SessionControls({state, takeOver, release}: {
 }
 
 export function create(options: Options) {
+  const {owns} = options;
   const takenOver = new Set<string>();
   const pendingControl = new Set<string>();
   const takeoverNotices = new WeakMap<View, () => boolean>();
   const controls = $('terminal-session-controls');
   let closing = false;
+
+  function controllerName(controller: Controller | null | undefined) {
+    const translate = window.DeckLabI18n?.translate || ((value: string) => value);
+    if (!controller) return translate('空闲');
+    const actor = controller.actor || '';
+    if (actor === 'web') {
+      const label = owns(controller) ? '当前页面'
+        : controller.client_id?.startsWith('mcp-') ? '远程 MCP' : '网页客户端';
+      return translate(label) + (controller.client_id ? ' · ' + controller.client_id.slice(-6) : '');
+    }
+    if (owns(controller)) return translate('当前维护会话');
+    if (actor.startsWith('device-agent/')) return translate('设备助手') + ' · ' + actor.slice(-6);
+    return actor;
+  }
+
+  function actionError(result: ControlReceipt) {
+    const detail = result.error || '终端操作失败';
+    const controller = result.terminal_state?.controller;
+    return controller ? detail + ' · ' + controllerName(controller) : detail;
+  }
 
   function canClose(view: View, session: Session) {
     if (session.kind === 'log') return true;

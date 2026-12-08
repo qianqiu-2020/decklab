@@ -57,9 +57,14 @@ import {mountWorkbenchToolbar} from './toolbar';
     diagnostics: function (ctx) { diagnostics.device(ctx); }
   });
   const renderTaskStatus = sessionModules.mountTaskStatus($('d-status'));
-  const ownsInput = sessionModules.serialInput.owns;
+  let maintenanceActor = '';
+  function ownsInput(owner: {scope?: string; actor?: string; client_id?: string} | null | undefined) {
+    if (!owner || owner.scope === 'board') return false;
+    return maintenanceActor ? owner.actor === maintenanceActor && !owner.client_id
+      : owner.actor === 'web' && owner.client_id === browser.DeckLabUI.clientId;
+  }
   const inputMode: InputMode = sessionModules.serialInput.createMode({
-    isCurrent: function (ctx) { return isCurrent(ctx); },
+    isCurrent: function (ctx) { return isCurrent(ctx); }, owns: ownsInput,
     display: function (ctx) { workspace.setDisplayContext(ctx); },
     composer: function (ctx) { if (isCurrent(ctx)) terminalView.setComposerReadonly(ctx); },
     sessionControls: function (ctx) { if (isCurrent(ctx)) terminalSessions.renderControls(ctx); },
@@ -79,6 +84,15 @@ import {mountWorkbenchToolbar} from './toolbar';
     const preview = result.desktop_preview_enabled === true;
     fastbootSequenceAuthorized = recovery || result.collaborator?.role === 'maintainer';
     desktopQuickConnect = result.desktop_quick_connect_enabled ?? recovery;
+    const actor = result.maintenance_browser_session ? result.grant_actor || '' : '';
+    if (actor !== maintenanceActor) {
+      maintenanceActor = actor;
+      const view = terminalView.current;
+      if (isCurrent(view)) {
+        if (view.sid === 'serial') inputMode.fromInventory(view, view.inputOwner);
+        else terminalSessions.renderControls(view);
+      }
+    }
     $('b-usb-topology').hidden = result.usb_topology_enabled !== true;
     if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
       boardRecoveryAuthorized = recovery;
@@ -144,6 +158,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     sessions: sessionList.sessions, setSessions: sessionList.setSessions,
+    owns: ownsInput,
     open: switchSession, connectAdb: adbConnection.connect, canConnectAdb: adbConnection.canConnect,
     connectSsh: function (ctx) { ssh.connect(ctx); },
     sshSaved: function (ctx) { return ssh.settings(ctx).saved; },

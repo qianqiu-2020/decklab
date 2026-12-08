@@ -3,7 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
-from decklab_core.collaboration import MAINTAINER_FLASH_TOOLS, ROLE_TOOLS
+from decklab_core.collaboration import MAINTAINER_FLASH_TOOLS, MAINTAINER_TERMINAL_TOOLS, ROLE_TOOLS
 from decklab_core.compat import GRANT_PREFIXES
 from dataclasses import dataclass, field
 import hashlib
@@ -37,7 +37,7 @@ from decklab_core.mcp_tools.flashing import OWNER_TOOLS as FLASH_OWNER_TOOLS
 from decklab_core.mcp_tools.flashing import FlashTarget, register_flash_tools
 from decklab_core.mcp_tools.station import OWNER_TOOLS as STATION_OWNER_TOOLS
 from decklab_core.mcp_tools.station import StationAccess, register_station_tools
-from decklab_core.mcp_tools.terminal import OWNER_TOOLS as TERMINAL_OWNER_TOOLS, register_terminal_tools
+from decklab_core.mcp_tools.terminal import register_terminal_tools
 from decklab_core.mcp_tools.terminal import close_sessions, command_serial_page, execute_in_session, read_output
 from decklab_core.mcp_tools.titanx import OWNER_TOOLS as TITANX_OWNER_TOOLS, TitanXAccess, register_titanx_tools
 from decklab_core.mcp_tools.visual_cases import OWNER_TOOLS as VISUAL_CASE_OWNER_TOOLS
@@ -67,7 +67,7 @@ OWNER_TOOLS = frozenset({'set_log_alias',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
                          'download_controller_image', 'confirm_task_recovery'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
                                                        | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS | FLASH_OWNER_TOOLS
-                                                       | TERMINAL_OWNER_TOOLS | TITANX_OWNER_TOOLS | VISUAL_CASE_OWNER_TOOLS)
+                                                       | TITANX_OWNER_TOOLS | VISUAL_CASE_OWNER_TOOLS)
 
 # These exclusions mirror unconditional Web scope checks. Board availability,
 # attachment checks and operation-specific permissions are checked at execution.
@@ -105,6 +105,8 @@ def tool_exclusions(scope):
         excluded -= {'list_flash_targets'}
     if scope != 'owner' and (role != 'maintainer' or base not in ('all', 'device')):
         excluded |= MAINTAINER_FLASH_TOOLS
+    if scope not in ('owner', 'device:maintainer'):
+        excluded |= MAINTAINER_TERMINAL_TOOLS
     return excluded
 
 
@@ -606,16 +608,28 @@ class Adapter:
         return result
 
     def terminal_control(self, device, sid, action, connection_id, control_id, observed, token=None):
-        if not isinstance(connection_id, str) or not connection_id or not control_id:
-            raise ClientError('Use the observed connection_id and this MCP client\'s control_id')
+        if not isinstance(connection_id, str) or not connection_id:
+            raise ClientError('Use the observed connection_id')
         caller = self._control_client(control_id)
         client = self.client(token, device, connection_id, writing=True)
+        if MCP_OWNER.get():
+            if not caller:
+                raise ClientError('Use this MCP client\'s control_id')
+            actor = client.actor
+        else:
+            access = client.request('/api/access')
+            actor = access.get('grant_actor')
+            if not isinstance(actor, str) or not re.fullmatch(r'shared-agent/[0-9a-f]{16}', actor):
+                raise ClientError('Terminal handoff requires a single-board maintainer grant', status=403, code='forbidden')
+        if sid == 'serial' and client.execution_lease:
+            caller['execution_lease'] = client.execution_lease
         terminal = TerminalAccess(
             lambda route, **fields: client.get(route, connection_id=connection_id, **fields),
             lambda route, **fields: client.post(route, **fields, connection_id=connection_id, **caller),
-            actor=client.actor, client_id=caller['client_id'], transport_errors=(ClientError,))
+            actor=actor, client_id=caller.get('client_id', ''), transport_errors=(ClientError,))
         try:
-            return terminal.handoff(sid, action, observed)
+            with self.writing(client):
+                return terminal.handoff(sid, action, observed)
         except InvalidTerminalHandoff as error:
             raise ClientError(str(error)) from error
         except TerminalHandoffUnconfirmed as error:
@@ -1965,7 +1979,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     register_desktop_tools(server, adapter, Context, read_only, write, staging, call, owner_call, image_result)
 
-    register_terminal_tools(server, adapter, Context, read_only, write, call, owner_call)
+    register_terminal_tools(server, adapter, Context, read_only, write, call)
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_team_test_cases(ctx: Context, device: str = '', name: str = '', page: int = 1,

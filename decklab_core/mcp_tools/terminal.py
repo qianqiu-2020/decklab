@@ -11,7 +11,6 @@ from decklab_core.terminal_access import InvalidTerminalOutput, TerminalAccess, 
 
 from . import bounded
 
-OWNER_TOOLS = frozenset({'manage_terminal_input'})
 
 COMMAND_RECEIPTS = {'serial-command': 'serial_receipt', 'adb-command': 'adb_receipt', 'ssh-command': 'ssh_receipt'}
 
@@ -138,7 +137,7 @@ def command_serial_page(client, task_id, offset, limit):
     return {**result, 'task_id': task_id, 'connection_id': connection, 'command_start_off': start}
 
 
-def register_terminal_tools(server, adapter, Context, read_only, write, call, owner_call):
+def register_terminal_tools(server, adapter, Context, read_only, write, call):
     @server.tool(annotations=read_only, structured_output=True)
     def list_terminal_sessions(device: str, ctx: Context) -> dict[str, Any]:
         """List the live serial, ADB and SSH sessions shown in the browser, including the connection ID and current input owners. Observe one with read_terminal."""
@@ -146,10 +145,11 @@ def register_terminal_tools(server, adapter, Context, read_only, write, call, ow
 
     @server.tool(annotations=write, structured_output=True)
     def manage_terminal_input(device: str, sid: str, action: Literal['claim', 'release'], connection_id: str,
-                              control_id: str, observed: int | str, ctx: Context) -> dict[str, Any]:
-        """Station owner only. Claim or give back an existing terminal's input. Keep one random 32-character lowercase hex control_id per MCP client and pass it to read_terminal and send_input. Use list_terminal_sessions first: observed is terminal_state.control_revision for ADB or SSH, or serial_input_owner.id (empty when free) for serial. Release with the post-claim value. confirmation=observed means the original session was read after a lost claim reply. Inspect before acting when ownership is stale or the result is unconfirmed."""
-        return owner_call(ctx, adapter.terminal_control, device=device, sid=sid, action=action,
-                          connection_id=connection_id, control_id=control_id, observed=observed)
+                              observed: int | str, ctx: Context, control_id: str = '',
+                              execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Claim or give back shared terminal input with a station owner or single-board maintainer credential. Station owners use a random 32-character lowercase hex control_id per MCP client and pass it to read_terminal and send_input. Maintainers have one controller per grant and omit control_id. Use list_terminal_sessions first. Supply its connection_id and the observed terminal_state.control_revision for ADB or SSH, or serial_input_owner.id (empty when free) for serial. Release with the post-claim value. confirmation=observed means the original session was read after a lost claim reply. Inspect before acting when the result is unconfirmed."""
+        return call(ctx, adapter.terminal_control, device=device, sid=sid, action=action, connection_id=connection_id,
+                    control_id=control_id, observed=observed, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_terminal(device: str, ctx: Context, sid: str = 'serial', offset: int = 0,

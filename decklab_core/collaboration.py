@@ -37,6 +37,7 @@ FASTBOOT_SEQUENCE_TOOLS = frozenset(('list_fastboot_sequences', 'save_fastboot_s
                                      'delete_fastboot_sequence', 'run_fastboot_sequence'))
 MAINTAINER_FLASH_TOOLS = FASTBOOT_SEQUENCE_TOOLS | {'inspect_flash_disks', 'set_boot_priority',
                                                    'prepare_stream_flash', 'confirm_prepared_stream_flash'}
+MAINTAINER_TERMINAL_TOOLS = frozenset({'manage_terminal_input'})
 
 OBSERVE_TOOLS = frozenset('''
     get_workbench_access get_capabilities list_devices hardware_actions get_input_owner get_board_usage_history
@@ -55,7 +56,7 @@ MAINTAIN_TOOLS = OPERATE_TOOLS | frozenset('''
     list_flash_targets probe_flash_target flash_capabilities read_device_storage preview_flash start_flash boot_ram
     stream_flash confirm_stream_flash_layout preview_flash_selection confirm_flash_selection get_flash_events
     create_flash_artifact download_image list_images list_downloaded_images
-'''.split()) | MAINTAINER_FLASH_TOOLS
+'''.split()) | MAINTAINER_FLASH_TOOLS | MAINTAINER_TERMINAL_TOOLS
 ROLE_TOOLS = dict(zip(ROLES, (OBSERVE_TOOLS, OPERATE_TOOLS, MAINTAIN_TOOLS)))
 
 

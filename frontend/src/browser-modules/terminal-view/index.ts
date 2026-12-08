@@ -119,7 +119,7 @@ function create(options: Options) {
     var isAgentSession = shared && !!selectedSession.actor
       && selectedSession.actor !== 'web' && !options.takenOver(sid);
     var sharedReadonly = hasController
-      ? control?.controller?.actor !== 'web' || control?.controller?.client_id !== global.DeckLabUI.clientId
+      ? !options.ownsInput(control?.controller)
       : isAgentSession;
     const readonly = selectedSession.kind === 'log' || sharedReadonly
       || (sid === 'serial' && !!board.input_owner && !options.ownsInput(board.input_owner));

@@ -1694,7 +1694,12 @@ class InstalledGatewayTests(unittest.TestCase):
         from decklab_core.fleet_node import FleetNode
         from decklab_core.fleet_node_execution import StationExecutor
         from decklab_core.device import Device
+        from decklab_core.session_base import SessionBase
         from decklab_core.web_tls import local_certificate
+
+        class Terminal(SessionBase):
+            def _dispose_transport(self, fd):
+                pass
 
         with self.https_owner_gateway(direct_queries=True) as (fixture, _, _, directory), ExitStack() as cleanup:
             base = Path(directory)
@@ -1833,11 +1838,107 @@ class InstalledGatewayTests(unittest.TestCase):
             tools = {item['name'] for item in catalog['result']['tools']}
             self.assertTrue({'list_devices', 'boot_ram', 'list_flash_targets', 'run_fastboot_sequence',
                              'prepare_stream_flash', 'confirm_prepared_stream_flash', 'inspect_flash_disks',
-                             'set_boot_priority'} <= tools)
+                             'set_boot_priority', 'manage_terminal_input'} <= tools)
             self.assertFalse({'create_agent_grant', 'copy_file'} & tools)
             status, devices, _ = mcp_call('tools/call', {'name':'list_devices', 'arguments':{}})
             self.assertEqual(status, 200, devices)
             self.assertEqual([item['serial'] for item in devices['result']['structuredContent']['devices']], [serial])
+            _, agent_access, _ = request(station_transport, '/api/access', tls, headers=mcp_headers)
+            agent_actor, browser_actor = agent_access['grant_actor'], access['grant_actor']
+            self.assertNotEqual(agent_actor, browser_actor)
+            browser_post = {**browser_headers, 'Origin': station_origin}
+            original = {'key': fixture.device.key, 'serial': serial, 'connection_id': fixture.device.connection_id,
+                        'client_id': 'original-browser-fixture', 'actor': 'web'}
+            post = mcp.Client.post
+
+            def run_handoff(**args):
+                return mcp_call('tools/call', {'name':'manage_terminal_input', 'arguments':args})[1]['result']
+
+            def handoff_web(route, payload, headers=browser_post):
+                return request(station_transport, route, tls, headers=headers, payload=payload)[:2]
+
+            for sid in ('serial', 'adb123', 'ssh123'):
+                with self.subTest(sid=sid):
+                    if sid == 'serial':
+                        status, owner = api_request(fixture.url, '/api/input-claim', fixture.owner_token, payload=original)
+                        self.assertEqual(status, 200, owner)
+                        claim_route, release_route = '/api/input-claim', '/api/input-release'
+                        observed = owner['input_owner']['id']
+
+                        def claim_fields(revision):
+                            return {'takeover':True, 'expected_owner':revision}
+
+                        def release_fields(revision):
+                            return {'id':revision}
+
+                        def controller(result):
+                            owner = result['input_owner']
+                            return owner, owner['id']
+                    else:
+                        terminal = Terminal(sid, '127.0.0.1', 'fixture', base)
+                        terminal.kind, terminal.fd = sid[:3], object()
+                        terminal.append_marker('shared maintenance terminal')
+                        self.assertTrue(terminal.takeover('web', original['client_id'], 0))
+                        fixture.device.ssh_sessions[sid] = terminal
+                        cleanup.callback(terminal.close)
+                        claim_route, release_route = '/api/session-takeover', '/api/session-release'
+                        observed = terminal.terminal.metadata()['control_revision']
+
+                        def claim_fields(revision):
+                            return {'sid':sid, 'control_revision':revision}
+
+                        release_fields = claim_fields
+
+                        def controller(result):
+                            state = result['terminal_state']
+                            return state['controller'], state['control_revision']
+
+                    def lose_claim_response(client, route, **fields):
+                        result = post(client, route, **fields)
+                        if route == claim_route:
+                            writes.append(route)
+                            raise mcp.ClientError('fixture lost the claim response')
+                        return result
+
+                    writes = []
+                    scope = {'device': fixture.device.key, 'connection_id': fixture.device.connection_id, 'sid': sid}
+                    with mock.patch.object(mcp.Client, 'post', lose_claim_response):
+                        claimed = run_handoff(**scope, action='claim', observed=observed)['structuredContent']
+                    self.assertEqual(writes, [claim_route])
+                    self.assertEqual(claimed['confirmation'], 'observed')
+                    owner, revision = controller(claimed)
+                    self.assertEqual((owner['actor'], owner['client_id']), (agent_actor, ''))
+
+                    browser_scope = {key:original[key] for key in ('key', 'connection_id')}
+                    refused, _ = handoff_web(release_route, {**browser_scope, **release_fields(revision)})
+                    self.assertIn(refused, (403, 409))
+                    self.assertTrue(run_handoff(**scope, action='release', observed=observed)['isError'])
+                    returned = run_handoff(**scope, action='release', observed=revision)['structuredContent']
+                    owner, revision = controller(returned)
+                    self.assertEqual((owner['actor'], owner['client_id']), ('web', original['client_id']))
+
+                    claim = {**browser_scope, **claim_fields(revision)}
+                    self.assertEqual(handoff_web(claim_route, claim, browser_headers)[0], 403)
+                    self.assertEqual(handoff_web(claim_route, {**claim, 'key':other.key,
+                                     'connection_id':other.connection_id})[0], 404)
+                    status, claimed = handoff_web(claim_route, claim)
+                    self.assertEqual(status, 200, claimed)
+                    owner, revision = controller(claimed)
+                    self.assertEqual((owner['actor'], owner['client_id']), (browser_actor, ''))
+                    if sid != 'serial':
+                        query = urlencode({**browser_scope, 'sid':sid, 'off':0, 'wait':0})
+                        status, read, _ = request(station_transport, '/api/session?' + query, tls, headers=browser_headers)
+                        self.assertEqual(status, 200, read)
+                        self.assertTrue(read['terminal_writable'])
+                    status, returned = handoff_web(release_route, {**browser_scope, **release_fields(revision)})
+                    self.assertEqual(status, 200, returned)
+                    owner, _ = controller(returned)
+                    self.assertEqual((owner['actor'], owner['client_id']), ('web', original['client_id']))
+
+            audited = {(event['actor'], event['action']) for event in fixture.manager.store.events(serial)}
+            expected_actions = ('input-claim', 'input-release', 'session-takeover', 'session-release')
+            self.assertTrue({(actor, action) for actor in (agent_actor, browser_actor)
+                             for action in expected_actions} <= audited, audited)
             self.assertEqual(exchange(agent_ticket, 'mcp')[0], 403)
             node.configure(paused=False, share_all=False, shared_serials=[serial],
                            maintenance_serials=[], revision=node.snapshot()['revision'])

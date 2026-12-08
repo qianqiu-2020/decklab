@@ -208,7 +208,7 @@ export interface Options {
   board(key: string): Board | null | undefined;
   session(sid: string): Session | null | undefined;
   takenOver(sid: string): boolean;
-  ownsInput(owner: Owner): boolean;
+  ownsInput(owner: Owner | null | undefined): boolean;
   keyboardEnabled(): boolean;
   setInputMode(ctx: View): void;
   onControlChange?(ctx: View): void;

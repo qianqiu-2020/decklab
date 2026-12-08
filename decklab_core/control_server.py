@@ -35,6 +35,7 @@ from .collaboration import FASTBOOT_PRESET_ACTIONS, FASTBOOT_SEQUENCE_ACTIONS, a
 from .artifact_actions import body_limit
 from .web_tls import https_listener
 from .httpd import TERMINAL_STREAM_LIMIT, WebTCPServer, admit_terminal_stream
+from .terminal_access import terminal_channel
 from .network import ip_address, lan_hosts, station_https_origin, url_host
 from . import __version__, browser_auth, static_assets
 from .version import installation_version
@@ -346,9 +347,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         allowed_static |= frozenset(('/vendor/novnc/source.json',))
     except (OSError, ValueError, KeyError, TypeError):
         pass  # Other services remain usable; packaging verifies the asset set.
-    agent_denied_posts = frozenset(('/api/label', '/api/switch-mode', '/api/rescue',
-                                    '/api/ssh-enable', '/api/session-takeover', '/api/session-release', '/api/probe-settings', '/api/flash-recovery',
-                                    '/api/flash-calibrate'))
+    agent_denied_posts = frozenset(('/api/label', '/api/switch-mode', '/api/rescue', '/api/ssh-enable',
+                                    '/api/probe-settings', '/api/flash-recovery', '/api/flash-calibrate'))
+    session_handoff_routes = frozenset(('/api/session-takeover', '/api/session-release'))
 
     def parse_request(self):
         if not super().parse_request():
@@ -1879,6 +1880,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             agent_actor = grant['actor'] if grant else self._agent_actor()
             fleet_browser = access_identity(self).credential == 'fleet-browser'
             if fleet_browser and self.command == 'POST' and not browser_auth.same_origin(self):
+                self.close_connection = True
+                self._discard_denied_body(4096)
                 return self._json(403, {'error': '请从当前工位页面操作'})
             try:
                 tab = read_client_id(self.headers) if self.command == 'POST' and (not agent_actor or fleet_browser) else None
@@ -1915,6 +1918,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '只有网页操作者可以管理探测命令'})
             if grant and self.command == 'POST' and route in self.agent_denied_posts:
                 return self._json(403, {'error': 'Agent 分享令牌不能执行平台管理操作'})
+            if grant and self.command == 'POST' and route in self.session_handoff_routes and not (
+                    grant['scope'] == 'device' and grant.get('role') == 'maintainer'):
+                return self._json(403, {'error': '接管或交还共享终端需要单板维护授权'})
             if grant and grant['scope'] != 'all' and route in ('/api/health', '/api/diagnostics'):
                 return self._json(403, {'error': '此令牌仅允许访问指定设备'})
             if grant and grant['scope'] == 'connection' and route == '/api/boot-compare':
@@ -2005,6 +2011,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     '/api/send', '/api/session-send', '/api/session-resize', '/api/session-close',
                     '/api/session-takeover', '/api/session-release'):
                 command = load_object(body or b'')
+                if grant and route in self.session_handoff_routes:
+                    revision, attachment = command.get('control_revision'), command.get('connection_id')
+                    if (terminal_channel(command.get('sid')) not in ('adb', 'ssh') or type(revision) is not int
+                            or not 0 <= revision < 2 ** 53 or not isinstance(attachment, str) or not attachment):
+                        return self._json(400, {'error': '需要当前连接编号、共享终端编号和终端控制版本'})
                 adb = str(command.get('sid', '')).startswith('adb')
                 if member:
                     pass  # Collector input ownership still applies to every collaborator.
@@ -2097,7 +2108,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     if binding and [v for k, v in query if k == 'serial'] != [grant['serial']]:
                         return self._json(403, {'error': '板号与授权范围不符'})
                     capture = route == '/api/activity' and ('capture', '1') in query
-                    terminal_read = route in ('/api/session', '/api/session-events', '/api/sessions')
+                    terminal_read = route in ('/api/session', '/api/session-events', '/api/sessions') or (
+                        route == '/api/input-owner' and ('scope', 'serial') in query)
                     verify_attachment = binding or route == '/api/team-test-cases' or (
                         (capture or terminal_read) and grant['scope'] == 'device')
                     strip = ('serial',) if verify_attachment else ('serial', 'connection_id')
@@ -2370,6 +2382,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'web_component_version': self.web_assets.version if self.web_assets else None,
                                     'grant_scope': grant['scope'] if grant else None,
                                     'grant_role': grant.get('role') or None if grant else None,
+                                    'grant_actor': grant['actor'] if grant and grant['scope'] == 'device'
+                                                     and grant.get('role') == 'maintainer' else None,
                                     'grant_expires': grant['expires'] if grant else None,
                                     'share_enabled': bool(self.auth_token and self._owner_authorized()),
                                     'collaboration_enabled': bool(self.auth_token and self._owner_authorized() and self.grant_store),

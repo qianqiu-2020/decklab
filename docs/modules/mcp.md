@@ -313,6 +313,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 工具可使用通过同一授权在本 MCP 进程中取得的占用，调度端也可以通过 `execution_lease` 传入原占用凭证。
 提交回执丢失后，按原 `run_id` 核对连接、用例版本和占用。运行结束后读取 `lease_reusable`，由原持有者决定是否释放占用。
 
+主访问客户端和单板维护者都可用 `manage_terminal_input` 接管、交还串口、ADB 或 SSH 输入。先通过 `list_terminal_sessions` 读取原连接编号和控制版本。单板维护者通过各自的授权标识控制终端，可继续使用 `read_terminal` 和 `send_input`。主访问客户端用 `control_id` 区分客户端。接管应答丢失时，工位会回查原会话，不会重复接管。
+
 ### 主访问工具
 
 插件市场的 `list_board_control_plugins` 与 `install_board_control_plugin` 使用网页相同的目录、发行渠道和安装回执。安装完成后可从列表读取用于板控配置的清单路径。
@@ -322,7 +324,6 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | 工具 | 用途 |
 | --- | --- |
 | `set_log_alias` | 给日志文件或单次启动设置或清除别名 |
-| `manage_terminal_input` | 接管终端输入、交还给原操作者或释放，使用网页的同一份控制记录 |
 | `disconnect_previous_desktop` | 操作者确认后，按 `list_desktop_sessions` 返回的会话编号断开原桌面连接，使用 `list_devices` 返回的当前板卡连接和自己的 `control_id`。确认断开后，用同一个 `control_id` 打开桌面。回执丢失时先回查原会话 |
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。响应丢失时按原任务编号查找确认记录 |
 | `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次或已登记板卡确认刷机、内存启动或板卡用例已停止。保存操作者的依据，保留原写入与执行结果。掉线后按原任务查询 |

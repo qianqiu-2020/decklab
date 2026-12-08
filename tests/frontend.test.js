@@ -4245,6 +4245,45 @@ test('controlled ADB labels the browser and hands the same session back to its A
   assert.equal(h.get('d-status').textContent,'正在查看任务记录','a change of controller leaves other notices visible');
 });
 
+test('a center maintenance page recognizes its grant as the serial and ADB input controller', async () => {
+  const h = harness({sse:true});
+  const actor = 'shared-agent/0000000000000001', connection = 'maintenance-usb-connection';
+  const original = {actor:'web',client_id:'original-tab'};
+  h.take('/api/access').resolve({maintenance_browser_session:true, grant_actor:actor});
+  h.take('/api/devices').resolve({devices:[{key:'A', label:'A', serial:'MAINTENANCE-FIXTURE', alive:true,
+    connection_id:connection}]});
+  await drain(); h.select('A');
+
+  const serialOwner = {id:'current-serial-owner',actor,client_id:'',return_controller:original};
+  h.streams[0].emit({...readResponse('A','',0,'serial'),input_owner:serialOwner});
+  assert.equal(h.get('d-in').disabled,false);
+  assert.equal(h.get('input-owner-label').textContent,'交还原操作者');
+  h.get('b-input-owner').click();
+  const serialRelease = h.take('/api/input-release');
+  assert.equal(serialRelease.body.id,serialOwner.id);
+  assert.equal(serialRelease.body.connection_id,connection);
+  serialRelease.resolve({ok:true,input_owner:{...original,id:'previous-serial-owner'}});
+  await drain();
+  assert.equal(h.get('d-in').disabled,true);
+
+  const sid = 'adbcafe', state = {controller:{actor,client_id:''},return_controller:original,
+    control_revision:4,release_supported:true};
+  h.take('/api/sessions').resolve({sessions:[{sid:'serial',kind:'serial'},{sid,kind:'adb',actor:'web',terminal_state:state}]});
+  await drain();
+  h.get('d-tabs').children.find(button => button.dataset.kind === 'adb').click();
+  assert.equal(h.get('d-in').disabled,false);
+  assert.equal(h.get('terminal-controller').textContent,'当前维护会话');
+  h.get('b-release-session').click();
+  const release = h.take('/api/session-release');
+  assert.equal(release.body.connection_id,connection);
+  assert.equal(release.body.control_revision,4);
+  release.resolve({ok:true,sid,terminal_writable:false,terminal_state:{...state,controller:original,
+    control_revision:5,return_controller:null}});
+  await drain();
+  assert.equal(h.get('b-release-session').hidden,true);
+  assert.equal(h.get('d-in').disabled,true);
+});
+
 test('managed snapshots preserve fragmented bytes and wait behind queued screen output', async () => {
   const h=await setup({sse:true}), terminal=h.select('A'), stream=h.streams.at(-1);
   const state={managed:true,revision:1,geometry:{cols:100,rows:30},phase:'shell',control_revision:0};

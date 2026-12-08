@@ -25,6 +25,7 @@ interface InputView extends View {
 }
 interface InputModeOptions {
   isCurrent(view: InputView): boolean;
+  owns(owner: Owner | null | undefined): boolean;
   display(view: InputView): void;
   composer(view: InputView): void;
   sessionControls(view: InputView): void;
@@ -33,12 +34,9 @@ interface InputModeOptions {
   rememberOwner(view: InputView, owner: Owner | null): void;
 }
 
-function owns(owner: Owner | null | undefined) {
-  return owner?.scope !== 'board' && owner?.actor === 'web' && owner.client_id === window.DeckLabUI.clientId;
-}
-
 function createMode(options: InputModeOptions) {
   const {showTerminalStatus} = window.DeckLabUI;
+  const {owns} = options;
 
   function renderMode(view: InputView) {
     if (!options.isCurrent(view)) return;
@@ -265,4 +263,4 @@ function create(options: Options) {
     bindPaste: (action: () => void) => { requestPaste = action; }};
 }
 
-export {create, createMode, owns};
+export {create, createMode};
