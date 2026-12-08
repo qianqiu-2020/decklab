@@ -5,7 +5,7 @@ import re
 import sys
 
 
-__version__ = '1.19.165'
+__version__ = '1.19.166'
 
 RELEASE_VERSION = re.compile(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}')
 

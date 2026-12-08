@@ -3,6 +3,9 @@ from datetime import datetime, timedelta, timezone
 import ipaddress
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 
 from .store import FleetError
 
@@ -44,6 +47,9 @@ class StationIssuer:
             raise ValueError('Configure at least one allowed station IP range or DNS suffix')
         if any(not isinstance(san_name(value), x509.DNSName) for value in self.domains):
             raise ValueError('DNS suffixes must be domain names')
+        self.openssl = shutil.which('openssl')
+        if self.openssl is None:
+            raise ValueError('Station certificate issuance requires the OpenSSL command')
         chain = x509.load_pem_x509_certificates(Path(chain_file).read_bytes())
         self.key = serialization.load_pem_private_key(Path(key_file).read_bytes(), password=None)
         self.issuer, self.root = chain[0], chain[-1]
@@ -63,6 +69,24 @@ class StationIssuer:
         self.intermediates = ''.join(cert.public_bytes(pem).decode('ascii') for cert in chain[:-1])
         self.trust = self.root.public_bytes(pem).decode('ascii')
 
+    def _verify_chain(self, leaf_pem, now):
+        # OpenSSL checks every SAN and supports leading-dot DNS subtrees in CA constraints.
+        try:
+            with tempfile.TemporaryDirectory(prefix='decklab-verify-') as directory:
+                root = Path(directory) / 'root.pem'
+                root.write_text(self.trust, encoding='ascii')
+                command = [self.openssl, 'verify', '-trusted', str(root), '-purpose', 'sslserver',
+                           '-x509_strict', '-auth_level', '2', '-attime', str(now)]
+                if self.intermediates:
+                    chain = root.with_name('intermediates.pem')
+                    chain.write_text(self.intermediates, encoding='ascii')
+                    command.extend(['-untrusted', str(chain)])
+                result = subprocess.run(command, input=leaf_pem, capture_output=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            raise FleetError(503, 'station-certificate-verifier-unavailable') from None
+        if result.returncode != 0:
+            raise FleetError(403, 'station-certificate-outside-issuer-constraints')
+
     def allowed(self, name):
         try:
             address = ipaddress.ip_address(name)
@@ -75,7 +99,6 @@ class StationIssuer:
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.x509.oid import ExtendedKeyUsageOID
-        from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 
         if not names or any(not self.allowed(name) for name in names):
             raise FleetError(403, 'station-certificate-address-not-allowed')
@@ -106,11 +129,7 @@ class StationIssuer:
                                       critical=False)
                        .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
                        .sign(self.key, hashes.SHA256()))
-        policy = PolicyBuilder().store(Store([self.root])).time(now)
-        try:
-            for name in expected:
-                policy.build_server_verifier(name).verify(certificate, self.chain[:-1])
-        except VerificationError:
-            raise FleetError(403, 'station-certificate-outside-issuer-constraints') from None
-        return {'chain': certificate.public_bytes(serialization.Encoding.PEM).decode('ascii') + self.intermediates,
+        leaf_pem = certificate.public_bytes(serialization.Encoding.PEM)
+        self._verify_chain(leaf_pem, int(now.timestamp()))
+        return {'chain': leaf_pem.decode('ascii') + self.intermediates,
                 'root': self.trust, 'expires': int(expires.timestamp())}

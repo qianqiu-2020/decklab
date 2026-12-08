@@ -1,4 +1,7 @@
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import http.client
+from ipaddress import ip_network
 import json
 import os
 from pathlib import Path
@@ -63,14 +66,84 @@ class FleetCertificatesTests(unittest.TestCase):
     def request(self, origin, route, token, payload):
         return center_post(origin, route, token, payload, defaults=(self.origin, self.issuer.trust))
 
+    def use_constrained_issuer(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+
+        now = datetime.fromtimestamp(self.now, timezone.utc)
+        root_key, issuer_key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
+        root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Test root')])
+        issuer_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Test station issuer')])
+
+        def ca(subject, key, issuer, issuer_key, depth):
+            return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(key.public_key())
+                    .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
+                    .not_valid_after(now + timedelta(days=30)).add_extension(x509.BasicConstraints(True, depth), True)
+                    .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, None, None), True)
+                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), False))
+
+        constraints = x509.NameConstraints(
+            [x509.DNSName('.stations.example.test'), x509.IPAddress(ip_network('192.0.2.0/25'))],
+            [x509.DNSName('reserved.stations.example.test')],
+        )
+        root = ca(root_name, root_key, root_name, root_key, 1).sign(root_key, hashes.SHA256())
+        intermediate = (ca(issuer_name, issuer_key, root_name, root_key, 0)
+                        .add_extension(constraints, True).sign(root_key, hashes.SHA256()))
+        pem = serialization.Encoding.PEM
+        chain_file, key_file = self.base / 'station-chain.pem', self.base / 'station-issuer-key.pem'
+        chain_file.write_bytes(intermediate.public_bytes(pem) + root.public_bytes(pem))
+        key_file.write_bytes(issuer_key.private_bytes(
+            pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        self.server.station_issuer = StationIssuer(chain_file, key_file, ['192.0.2.0/24'], ['example.test'])
+        return root.public_bytes(pem).decode('ascii')
+
+    def test_auto_issue_constrained_dns_and_ip_and_activate_https(self):
+        root = self.use_constrained_issuer()
+        names = ['pico.stations.example.test', 'pico.lab.stations.example.test', '192.0.2.15']
+        self.store.assign_certificate_names(self.node_id, names)
+        self.names = names
+        self.assert_native_listener_serves_certificate(root, (
+            ('DNS', names[0]), ('DNS', names[1]), ('IP Address', names[2]),
+        ))
+
+    def test_deny_outside_ca_constraints_even_when_assigned(self):
+        self.use_constrained_issuer()
+        trust = ssl.create_default_context(cadata=self.issuer.trust)
+        with closing(http.client.HTTPSConnection(*self.server.server_address, context=trust, timeout=3)) as connection:
+            for name in ('stations.example.test', 'pico.other.example.test', 'pico.notstations.example.test',
+                         'reserved.stations.example.test', '192.0.2.200'):
+                with self.subTest(name=name):
+                    names = ['pico.stations.example.test', name]
+                    self.store.assign_certificate_names(self.node_id, names)
+                    connection.request('POST', '/api/fleet/station-certificate',
+                                       json.dumps({'csr': self.make_csr(names)}),
+                                       {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.token})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(json.load(response)['error'], 'station-certificate-outside-issuer-constraints')
+
+    def test_station_rejects_issued_certificate_outside_ca_constraints(self):
+        self.use_constrained_issuer()
+        self.store.assign_certificate_names(self.node_id, ['pico.stations.example.test', 'stations.example.test'])
+        with patch.object(self.server.station_issuer, '_verify_chain', return_value=None):
+            self.managed.refresh()
+        self.assertEqual(self.updates[-1], (None, 'retrying'))
+        self.assertFalse(self.managed.path.exists())
+
     def test_issue_renew_and_stop_after_revocation(self):
+        root = self.use_constrained_issuer()
+        self.names = ['pico.stations.example.test', '192.0.2.15']
+        self.store.assign_certificate_names(self.node_id, self.names)
         self.managed.refresh()
         original, status = self.updates[-1]
         self.assertEqual(status, 'active')
-        self.assertEqual(original['origins'], ('https://192.0.2.15:8443', 'https://198.51.100.15:8443'))
+        self.assertEqual(original['origins'], ('https://pico.stations.example.test:8443', 'https://192.0.2.15:8443'))
         self.assertIsNotNone(self.managed._install_from_disk(self.managed.identity()))
 
-        # Verify the installed server key and IP SAN using a real OpenSSL handshake.
+        # Verify the installed server key and both SAN types using a real TLS connection.
         ready = []
         with socket.create_server(('127.0.0.1', 0)) as listener:
             listener.settimeout(3)
@@ -82,11 +155,11 @@ class FleetCertificatesTests(unittest.TestCase):
             worker = threading.Thread(target=receive_tls)
             worker.start()
             try:
-                trust = ssl.create_default_context(cadata=self.issuer.trust)
+                trust = ssl.create_default_context(cadata=root)
                 with socket.create_connection(listener.getsockname(), timeout=3) as raw:
                     with trust.wrap_socket(raw, server_hostname=self.names[0]) as peer:
                         self.assertEqual(peer.getpeercert()['subjectAltName'],
-                                         tuple(('IP Address', name) for name in self.names))
+                                         (('DNS', self.names[0]), ('IP Address', self.names[1])))
                         peer.sendall(b'X')
             finally:
                 worker.join(4)
@@ -110,11 +183,18 @@ class FleetCertificatesTests(unittest.TestCase):
         self.managed.refresh()
         self.assertEqual(self.updates[-1], (None, 'registration-refused'))
 
-    def test_reject_requests_for_another_address_or_project_token(self):
+    @staticmethod
+    def make_csr(names):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
 
+        key = ec.generate_private_key(ec.SECP256R1())
+        return (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([]))
+                .add_extension(x509.SubjectAlternativeName([san_name(name) for name in names]), critical=True)
+                .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode('ascii'))
+
+    def test_reject_requests_for_another_address_or_project_token(self):
         route = '/api/fleet/station-certificate'
         with self.assertRaises(FleetError) as rejected:
             self.request(self.origin, route, self.store.project_token('team'), {})
@@ -123,12 +203,8 @@ class FleetCertificatesTests(unittest.TestCase):
                                    {'name': 'second station', 'token': 'd' * 40})['node_id']
         with self.assertRaisesRegex(CenterError, 'already-assigned'):
             self.store.assign_certificate_names(second, self.names)
-        key = ec.generate_private_key(ec.SECP256R1())
-        csr = (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([]))
-               .add_extension(x509.SubjectAlternativeName([san_name('192.0.2.99')]), critical=True)
-               .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode('ascii'))
         with self.assertRaises(FleetError) as rejected:
-            self.request(self.origin, route, self.token, {'csr': csr})
+            self.request(self.origin, route, self.token, {'csr': self.make_csr(['192.0.2.99'])})
         self.assertEqual(rejected.exception.status, 400)
         self.store.assign_certificate_names(self.node_id, ['203.0.113.15'])
         with self.assertRaises(FleetError) as rejected:
@@ -149,6 +225,9 @@ class FleetCertificatesTests(unittest.TestCase):
                 worker.join()
 
     def test_native_listener_activates_signed_addresses(self):
+        self.assert_native_listener_serves_certificate(self.issuer.trust, tuple(('IP Address', n) for n in self.names))
+
+    def assert_native_listener_serves_certificate(self, root, expected_sans):
         from http.server import SimpleHTTPRequestHandler
 
         with socket.create_server(('127.0.0.1', 0)) as available:
@@ -163,7 +242,8 @@ class FleetCertificatesTests(unittest.TestCase):
                         time.sleep(.02)
                     self.assertEqual(web.https_status['certificate'], 'center-issued')
                     self.assertTrue(public_mcp_host_allowed(web, f'{self.names[0]}:{port}'))
-                    trust = ssl.create_default_context(cadata=web.https_ca)
-                    with socket.create_connection(('127.0.0.1', port), timeout=2) as raw:
-                        with trust.wrap_socket(raw, server_hostname=self.names[0]) as secured:
-                            self.assertIn(('IP Address', self.names[0]), secured.getpeercert()['subjectAltName'])
+                    trust = ssl.create_default_context(cadata=root)
+                    for name in self.names:
+                        with socket.create_connection(('127.0.0.1', port), timeout=2) as raw:
+                            with trust.wrap_socket(raw, server_hostname=name) as secured:
+                                self.assertEqual(expected_sans, secured.getpeercert()['subjectAltName'])

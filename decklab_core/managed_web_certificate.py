@@ -35,6 +35,29 @@ def san_names(names):
     return values
 
 
+def verify_tls_chain(server_context, root_pem, name):
+    # Exercise the actual server context without opening a listener. OpenSSL
+    # checks the entire chain and all SAN constraints during the handshake.
+    trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    trust.verify_flags |= ssl.VERIFY_X509_STRICT
+    trust.load_verify_locations(cadata=root_pem)
+    client_to_server, server_to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = trust.wrap_bio(server_to_client, client_to_server, server_hostname=name)
+    server = server_context.wrap_bio(client_to_server, server_to_client, server_side=True)
+    for _ in range(8):
+        try:
+            client.do_handshake()
+        except ssl.SSLWantReadError:
+            pass
+        try:
+            server.do_handshake()
+        except ssl.SSLWantReadError:
+            continue
+        client.do_handshake()
+        return
+    raise ssl.SSLError('Station certificate validation handshake did not complete')
+
+
 class ManagedWebCertificate:
     def __init__(self, base, fleet, port, *, deployment_only, update):
         self.path = Path(base) / 'web-tls' / 'center-server.pem'
@@ -111,7 +134,6 @@ class ManagedWebCertificate:
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
-        from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 
         key = ec.generate_private_key(ec.SECP256R1())
         pem = serialization.Encoding.PEM
@@ -132,12 +154,6 @@ class ManagedWebCertificate:
             raise ValueError('Invalid certificate address extension') from None
         if certificate.public_key() != key.public_key() or response.get('expires') != expires or received_names != expected:
             raise ValueError('Issued certificate differs from the station request')
-        try:
-            policy = PolicyBuilder().store(Store([root]))
-            for name in expected:
-                policy.build_server_verifier(name).verify(certificate, chain[1:])
-        except VerificationError:
-            raise ValueError('The issued certificate does not verify against the center CA') from None
         # OpenSSL ignores the metadata line preceding the PEM. Publish metadata,
         # certificate chain and local key in one atomic replacement.
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -155,6 +171,9 @@ class ManagedWebCertificate:
                 stream.flush()
                 os.fsync(stream.fileno())
             context.load_cert_chain(temporary)
+            # Every SAN already matches the request. The handshake checks the
+            # first name as a peer identity and applies CA constraints to all.
+            verify_tls_chain(context, root.public_bytes(pem).decode('ascii'), names[0])
             os.replace(temporary, self.path)
         finally:
             temporary.unlink(missing_ok=True)

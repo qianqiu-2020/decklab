@@ -28,7 +28,7 @@ python3 -m decklab_fleet --db "$db" serve
 中心可以使用独立的站点签发 CA。中心自己的 HTTPS 证书用于确认中心身份。
 工位证书由另一个用途受限的签发者签发，工位在本地生成并保管自己的私钥。
 使用已有组织根 CA 签出的中间 CA 时，将中间证书和上级证书链及中间 CA 私钥交给中心。
-组织根私钥留在组织的证书系统里。开启签发的 Python 环境需要 `cryptography>=43`。
+组织根私钥留在组织的证书系统里。中心开启签发需要 `cryptography>=43` 和 `openssl` 命令。
 
 中心启动时配置 `--station-ca-chain` 和 `--station-ca-key`，链文件从签发 CA 排到根 CA。
 用 `--station-ca-ip-range` 和 `--station-ca-dns-suffix` 限定允许签发的地址范围。
@@ -37,6 +37,8 @@ python3 -m decklab_fleet --db "$db" serve
 可使用 `DECKLAB_STATION_CA_CHAIN`、`DECKLAB_STATION_CA_KEY`、
 `DECKLAB_STATION_CA_IP_RANGES` 和 `DECKLAB_STATION_CA_DNS_SUFFIXES` 传递同一配置，
 多个地址范围或域名后缀用空格分隔。
+证书链中的名称约束也会生效。例如 `.stations.example.test` 允许其子域，
+像 `pico.stations.example.test`，父域 `stations.example.test` 本身仍在该约束范围之外。
 
 工位注册后，中心管理员先用 `nodes` 查到编号，再为该工位指派实际使用的 IP 或域名。
 下面用两个文档示例 IP 代表局域网和另一条可访问通路。将首选地址放在最前面。
