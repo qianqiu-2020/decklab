@@ -89,6 +89,14 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     let refresh: {view: DiscoveryView} | null = null;
     let rejected: {serial: string | undefined; id: string | undefined; generation: string | undefined} | null = null;
     const attemptedIdentity = new WeakMap<FlashBoard, Map<string, string>>();
+    const verifiedPorts = new WeakMap<FlashBoard, string>();
+
+    function rememberVerifiedPort(target: FlashBoard) {
+      const page = options.view().page;
+      const port = portOf(target);
+      if (page?.serial && target.serial === page.serial && linkedSerial(target) === page.serial && port)
+        verifiedPorts.set(page, port);
+    }
 
     function rejectIdentity(target: FlashBoard, board: FlashBoard) {
       rejected = {serial:board.serial, id:idOf(target), generation:generationOf(target)};
@@ -149,18 +157,24 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const wiring = context.usb_wiring?.flash;
       const savedPort = wiring?.state === 'verified' || wiring?.state === 'last_verified'
         ? wiring.path?.replace('-', '.') : '';
-      const knownPort = (target: FlashBoard) => target.last_verified_serial
-        ? target.last_verified_serial === context.serial
-        : !!savedPort && (portOf(target) === savedPort || target.usb_companion_path?.join('.') === savedPort);
+      const workspacePort = verifiedPorts.get(context);
+      const atPort = (target: FlashBoard, port?: string) =>
+        !!port && (portOf(target) === port || target.usb_companion_path?.join('.') === port);
+      const portPriority = (target: FlashBoard) => {
+        if (target.last_verified_serial && target.last_verified_serial !== context.serial) return 0;
+        if (atPort(target, workspacePort)) return 2;
+        return target.last_verified_serial || atPort(target, savedPort) ? 1 : 0;
+      };
       const unverified = candidates.filter(target => eligible(target, context)
         && (!linkedSerial(target) || rejectedFor(target, context)));
-      const known = unverified.filter(knownPort);
+      const bestPriority = Math.max(0, ...unverified.map(portPriority));
+      const known = unverified.filter(target => bestPriority > 0 && portPriority(target) === bestPriority);
       const canIdentify = (target: FlashBoard) => {
         if (known.length) return known.length === 1 && known[0] === target;
         return unverified.length === 1 && unverified[0] === target && !target.last_verified_serial
           && (target.mode === 'loader' || prepare && context.controlled_download_supported !== true);
       };
-      candidates.sort((left, right) => Number(knownPort(right)) - Number(knownPort(left)));
+      candidates.sort((left, right) => portPriority(right) - portPriority(left));
 
       // BootROM may have no serial in its USB descriptor. Identity must come
       // from a probe of this exact attachment, never from the number of devices.
@@ -172,7 +186,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         if (rejectedFor(candidate, context)) {
           // The normal capability probe already failed for this attachment.
           // An explicit Prepare may verify it in place, if the wiring points here.
-          if (!prepare || !knownPort(candidate)) continue;
+          if (!prepare || !canIdentify(candidate)) continue;
         } else {
           if (attempted.has(generation)) continue;
           attempted.add(generation);
@@ -327,7 +341,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       }
     }
 
-    return {discover, refreshUSB, enumerate, findBoard, manualMessage, resetHints, rejectIdentity,
+    return {discover, refreshUSB, enumerate, findBoard, manualMessage, resetHints, rejectIdentity, rememberVerifiedPort,
       get targets() { return targets; },
       get manual() { return manual; },
       allowManual(value: boolean) { manual = value; },

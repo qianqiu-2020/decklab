@@ -4814,7 +4814,7 @@ test('a failed automatic identity read can recover after the same USB port recon
 
 async function nextSequenceAfterLostIdentity(knownPort) {
   const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true, confirm:() => true});
-  const page = knownPort ? {...controlledBoard, usb_wiring:{flash:{state:'last_verified', path:'3-4.2'}}} : controlledBoard;
+  const page = knownPort === 'saved' ? {...controlledBoard, usb_wiring:{flash:{state:'last_verified', path:'3-4.2'}}} : controlledBoard;
   await openWithoutUSB(h, 'normal', controlledDownloadCapabilities, page);
   const editor = h.get('fl-fastboot-sequence');
   editor.open = true; editor.emit('toggle');
@@ -4825,7 +4825,9 @@ async function nextSequenceAfterLostIdentity(knownPort) {
   choose('first');
   const start = await startControlledDownload(h, 'fl-sequence-run');
   start.resolve({task:controlledDownloadTask(start.payload.request_id)}); await drain();
-  await adoptControlledDownload(h, {...verifiedDownloadCapabilities, custom_fastboot_sequence:true});
+  const previousPort = {workspace:[3,4,2], companion:[4,2,2]}[knownPort];
+  await adoptControlledDownload(h, {...verifiedDownloadCapabilities, custom_fastboot_sequence:true,
+    ...(previousPort ? {usb:{port_path:previousPort}} : {})});
   h.get('fl-sequence-run').click();
   const first = h.take('/api/flash-target');
   assert.equal(first.payload.action, 'sequence-run');
@@ -4833,7 +4835,8 @@ async function nextSequenceAfterLostIdentity(knownPort) {
     flash:{operation:'fastboot-sequence'},result:{steps_completed:1}}}); await drain();
   h.take('/api/flash-events?id=first-run').resolve({events:[]}); await drain();
   h.get('fl-new').click();
-  const returned = {...scopedUSB, mode:'bootrom', target_generation:'returned-bootrom', usb:{port_path:[3,4,2]}};
+  const returned = {...scopedUSB, mode:'bootrom', target_generation:'returned-bootrom', usb:{port_path:[3,4,2]},
+    ...(knownPort === 'companion' ? {usb_companion_path:[4,2,2]} : {})};
   h.take('/api/flash-discover').resolve({targets:[returned]}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   const rejected = h.take('/api/flash-target');
@@ -4877,23 +4880,25 @@ test('the next Fastboot sequence offers board control when the returned BootROM 
 });
 
 test('the next Fastboot sequence verifies the returned BootROM at its known port without a board-control reset', async () => {
-  const {h, returned} = await nextSequenceAfterLostIdentity(true);
-  const read = h.take('/api/flash-target');
-  assert.equal(read.payload.action, 'eeprom-read');
-  assert.equal(read.payload.target_generation, returned.target_generation);
-  assert.equal(read.payload.expected_serial, controlledBoard.serial);
-  const verified = {...returned, target_generation:'verified-loader', mode:'loader', supported:true};
-  read.resolve({task:{id:'verified', state:'completed', result:{...verified, operation:'eeprom-read'}}}); await drain();
-  h.take('/api/flash-target').resolve({target:verified, capabilities:{...usbCapabilities,...verified,
-    custom_fastboot_sequence:true}}); await drain();
-  h.take('/api/tasks').resolve({tasks:[]}); await drain();
-  assert.equal(h.get('fl-reenter-dialog').open, false);
-  assert.equal(h.get('fl-sequence-run').textContent, '运行序列');
-  assert.equal(h.requests.length, 0);
-  h.get('fl-sequence-run').click();
-  const run = h.take('/api/flash-target');
-  assert.equal(run.payload.id, 'second');
-  assert.equal(run.payload.target_generation, verified.target_generation);
+  for (const knownPort of ['saved', 'workspace', 'companion']) {
+    const {h, returned} = await nextSequenceAfterLostIdentity(knownPort);
+    const read = h.take('/api/flash-target');
+    assert.equal(read.payload.action, 'eeprom-read');
+    assert.equal(read.payload.target_generation, returned.target_generation);
+    assert.equal(read.payload.expected_serial, controlledBoard.serial);
+    const verified = {...returned, target_generation:'verified-loader', mode:'loader', supported:true};
+    read.resolve({task:{id:'verified', state:'completed', result:{...verified, operation:'eeprom-read'}}}); await drain();
+    h.take('/api/flash-target').resolve({target:verified, capabilities:{...usbCapabilities,...verified,
+      custom_fastboot_sequence:true}}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    assert.equal(h.get('fl-reenter-dialog').open, false);
+    assert.equal(h.get('fl-sequence-run').textContent, '运行序列');
+    assert.equal(h.requests.length, 0);
+    h.get('fl-sequence-run').click();
+    const run = h.take('/api/flash-target');
+    assert.equal(run.payload.id, 'second');
+    assert.equal(run.payload.target_generation, verified.target_generation);
+  }
 });
 
 test('Fastboot uses the original task after the response times out on the selected USB', async () => {

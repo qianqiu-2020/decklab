@@ -248,7 +248,10 @@ function create(options: FlashingOptions) {
     clearManualChoice:clearTargetSelection,
     manualAllowed:function () { return downloadTargets.manual; }, eligible:targetView.eligible, linkedSerial:targetView.linkedSerial,
     showCapabilities:function (value) { capabilities = value; connectedTarget.renderCapabilities(value); },
-    showAttachment:function (selected) { connectedTarget.showAttachment(selected); },
+    showAttachment:function (selected) {
+      downloadTargets.rememberVerifiedPort(selected);
+      connectedTarget.showAttachment(selected);
+    },
     discover:discover, paint:updateControls, hasTarget:hasDownloadTarget,
     readWiring:function (page) { return downloadControl.readWiring(page); },
     showWiring:function (wiring) { downloadWiring = wiring; updateControls(); },
