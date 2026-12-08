@@ -59,8 +59,8 @@ export function createPageSharing(access: () => Access, accessLoaded: () => bool
         agent ? '默认授权全部设备，可在授权范围中更改' : noAgent, collaboration || !agent, !agent, () => openAgent('all')),
       access().managed_auth && !access().admin_signed_in && shareButton('b-admin-sign-in', 'lock', '管理员登录',
         '管理员登录', false, false, () => window.location.assign('/login')),
-      access().managed_auth && access().admin_browser_session && h('form', {method:'post', action:'/logout'},
-        h('button', {type:'submit'}, '退出管理员登录'))),
+      (access().maintenance_browser_session || access().managed_auth && access().admin_browser_session) && h('form', {method:'post', action:'/logout'},
+        h('button', {type:'submit'}, access().maintenance_browser_session ? '退出板卡维护' : '退出管理员登录'))),
     platformActions);
     render(shareButton('b-device-share', 'link', collaboration ? '邀请协作者打开此设备' : '此设备链接（全站权限）',
       page ? '链接默认打开此设备；网页授权适用于工位全部设备' : '当前凭证无权创建网页分享链接',

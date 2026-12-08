@@ -33,6 +33,7 @@ type claims struct {
 	Resource   string `json:"resource_id"`
 	Serial     string `json:"serial"`
 	Connection string `json:"connection_id"`
+	Station    string `json:"station_origin"`
 	Purpose    string `json:"purpose"`
 	Role       string `json:"role"`
 	Nonce      string `json:"nonce"`
@@ -84,7 +85,7 @@ func (s *Signer) Issue(target store.MaintenanceTarget, purpose string, now time.
 	expires := now.Add(exchangeLifetime).Unix()
 	message, err := json.Marshal(claims{Version: 1, Issuer: s.issuer, Project: target.Project,
 		Node: target.Node, Resource: target.Resource, Serial: target.Serial, Connection: target.Connection,
-		Purpose: purpose, Role: "maintainer", Nonce: base64.RawURLEncoding.EncodeToString(nonce),
+		Station: target.Origin, Purpose: purpose, Role: "maintainer", Nonce: base64.RawURLEncoding.EncodeToString(nonce),
 		Issued: now.Unix(), Expires: expires})
 	if err != nil {
 		return Ticket{}, err

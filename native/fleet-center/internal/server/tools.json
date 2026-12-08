@@ -512,5 +512,37 @@
       "additionalProperties": false
     },
     "operation": "terminal-close"
+  },
+  {
+    "name": "request_maintenance_access",
+    "description": "Request a one-time board-maintainer ticket for the selected station and board. For MCP, POST the ticket and purpose to station_origin + '/fleet-maintenance' over trusted HTTPS. Use the returned Bearer token at the workstation MCP URL. For Web, open station_origin + '/fleet-maintenance#purpose=web&ticket=' + the URL-encoded ticket. Tickets expire in two minutes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Station node ID from list_resources."
+        },
+        "resource_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact board resource ID from that node."
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "web",
+            "mcp"
+          ]
+        }
+      },
+      "required": [
+        "node_id",
+        "resource_id",
+        "purpose"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

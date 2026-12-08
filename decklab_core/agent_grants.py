@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from .compat import GRANT_PREFIXES
+from .compat import FLEET_GRANT_PREFIX, GRANT_PREFIXES
 from .collaboration import COLLABORATOR_FIELDS, ROLES, collaboration_name, collaboration_role
 from .schema import initialize
 
@@ -38,11 +38,16 @@ class AgentGrantStore:
         try:
             self.schema_backup = initialize(self.db, path, 'grants')
             self.db.execute('PRAGMA journal_mode=WAL')
+            # A separate credential prefix and an additive table let an older
+            # Web build reopen the database without accepting these grants.
+            self.db.execute('CREATE TABLE IF NOT EXISTS fleet_maintenance_redemptions '
+                            '(nonce TEXT PRIMARY KEY, grant_id TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL, '
+                            'purpose TEXT NOT NULL, ticket_expires INTEGER NOT NULL)')
         except Exception:
             self.db.close()
             raise
 
-    def issue(self, scope, serial='', ttl=None, key='', connection_id='', *, name='', issuer='', role=''):
+    def issue(self, scope, serial='', ttl=None, key='', connection_id='', *, name='', issuer='', role='', fleet=None):
         if scope not in ('all', 'device', 'connection') or (scope == 'device' and not serial):
             raise ValueError('invalid grant scope')
         if scope == 'connection' and (not isinstance(key, str) or not key or len(key) > 256
@@ -54,7 +59,7 @@ class AgentGrantStore:
         if not isinstance(role, str) or role and role not in ROLES:
             raise ValueError('请选择有效的 Agent 角色')
         grant_id = secrets.token_hex(8)
-        token = 'decklab-ag-' + secrets.token_urlsafe(32)
+        token = (FLEET_GRANT_PREFIX if fleet else 'decklab-ag-') + secrets.token_urlsafe(32)
         now = int(time.time())
         grant = {'id': grant_id, 'actor': 'shared-agent/' + grant_id,
                  'scope': scope, 'serial': serial if scope == 'device' else '',
@@ -63,6 +68,18 @@ class AgentGrantStore:
                  'created': now, 'expires': now + ttl if ttl else None, 'revoked': None,
                  'revocation_generation': 0, 'backend_confirmed_generation': 0, 'name': name, 'issuer': issuer, 'role': role}
         with self.lock, self.db:
+            if fleet:
+                if scope != 'device' or role != 'maintainer' or not ttl or issuer or serial != fleet.serial:
+                    raise ValueError('invalid maintenance grant')
+                self.db.execute('BEGIN IMMEDIATE')
+                if fleet.expires <= now:
+                    raise GrantRevoked('维护票据已过期，请回中心重新获取')
+                self.db.execute('DELETE FROM fleet_maintenance_redemptions WHERE ticket_expires<=? AND NOT EXISTS ('
+                                'SELECT 1 FROM grants WHERE grants.id=grant_id AND grants.expires>?)', (now, now))
+                if not self.db.execute(
+                        'INSERT OR IGNORE INTO fleet_maintenance_redemptions VALUES(?,?,?,?,?)',
+                        (fleet.nonce, grant_id, fleet.node, fleet.purpose, fleet.expires)).rowcount:
+                    raise GrantRevoked('维护票据已使用，请回中心重新获取')
             if issuer:
                 self.db.execute('BEGIN IMMEDIATE')
                 member = self.db.execute('SELECT role,expires FROM collaborators WHERE id=? AND revoked IS NULL '
@@ -89,9 +106,13 @@ class AgentGrantStore:
         with self.lock:
             row = self.db.execute('SELECT ' + GRANT_FIELDS + ' '
                                   'FROM grants WHERE token_hash=?', (digest,)).fetchone()
-        if not row or row['revoked'] is not None or (row['expires'] is not None and row['expires'] <= time.time()):
-            return None
-        return dict(row)
+            if not row or row['revoked'] is not None or (row['expires'] is not None and row['expires'] <= time.time()):
+                return None
+            if not token.startswith(FLEET_GRANT_PREFIX):
+                return dict(row)
+            fleet = self.db.execute('SELECT node_id, purpose FROM fleet_maintenance_redemptions WHERE grant_id=?',
+                                    (row['id'],)).fetchone()
+            return dict(row, fleet_maintenance=dict(fleet)) if fleet else None
 
     def list(self, issuer=None):
         with self.lock:

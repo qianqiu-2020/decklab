@@ -20,7 +20,7 @@ function mount(root: HTMLElement) {
 
   const watch = createTerminalWatch({canWatch, output:() => watchOutput.current, changed:paint, message});
   const actions = {
-    submitLogin, submitRequest, submitLease, submitOperation, selectAllocation, selectCommand, release, followReceipt, toggleWatching,
+    submitLogin, submitRequest, submitLease, submitOperation, selectAllocation, selectCommand, release, followReceipt, toggleWatching, openMaintenance,
     logout:() => reset(),
     refresh:() => { void refresh(); },
     selectOperation(kind: Operation) { operation = kind; paint(); },
@@ -193,6 +193,29 @@ function mount(root: HTMLElement) {
         authenticating = false;
         paint();
       }
+    }
+  }
+
+  async function openMaintenance(resource: Resource, purpose: 'web' | 'mcp') {
+    const owner = project;
+    if (!owner) return;
+    // Reserve the tab synchronously so the browser allows the click to open it.
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) { message('浏览器拦截了维护窗口，请允许弹窗后重试。', true); return; }
+    tab.opener = null;
+    try {
+      const data = await request<{station_origin: string; ticket: string}>(owner.token, '/maintenance-tickets',
+        {node_id:resource.node_id, resource_id:resource.id, purpose});
+      if (owner !== project) { tab.close(); return; }
+      const station = new URL(data.station_origin);
+      if (station.protocol !== 'https:' || station.username || station.password || station.pathname !== '/'
+          || station.search || station.hash) throw new Error('中心返回的工位 HTTPS 地址无效');
+      const page = new URL('/fleet-maintenance', station);
+      page.hash = new URLSearchParams({ticket:data.ticket, purpose}).toString();
+      tab.location.replace(page.href);
+    } catch (error) {
+      tab.close();
+      if (owner === project) message('无法获取板卡维护权限 · ' + errorText(error), true);
     }
   }
 

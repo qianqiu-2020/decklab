@@ -8,6 +8,7 @@ interface Actions {
   submitLogin: Submit; submitRequest: Submit; submitLease: Submit; submitOperation: Submit;
   logout(): void;
   refresh(): void;
+  openMaintenance(resource: Resource, purpose: 'web' | 'mcp'): void;
   release(): void;
   selectAllocation(id: string): void;
   selectCommand(id: string): void;
@@ -52,14 +53,18 @@ function SelectableList<Item extends {id: string}>({items, selected, title, choo
       onClick: () => choose(item.id)}, title(item))));
 }
 
-function ResourceRows({items}: {items: Resource[]}) {
+function ResourceRows({items, openMaintenance}: {items: Resource[]; openMaintenance: Actions['openMaintenance']}) {
   if (!items.length) return h('tr', null, h('td', {colSpan: 4}, '当前项目没有已共享的资源。'));
   return items.map(resource => {
     const state = !resource.online ? '节点离线' : resource.conflict ? '身份冲突' : resource.paused ? '暂停接单'
       : resource.available ? '可申请' : '不可分配';
+    const maintenance = resource.online && !resource.conflict && !resource.paused && resource.capabilities.includes('board-maintainer');
     return h('tr', {key: resource.node_id + '/' + resource.id},
       h('td', null, resource.model || resource.id, h('small', null, resource.serial || resource.id)),
-      h('td', null, resource.node_name), h('td', null, resource.capabilities.join(' · ')), h('td', null, state));
+      h('td', null, resource.node_name), h('td', null, resource.capabilities.filter(name => name !== 'board-maintainer').join(' · ')),
+      h('td', null, state, maintenance && h('small', null,
+        h('button', {type:'button', onClick:() => openMaintenance(resource, 'web')}, '打开维护网页'),
+        h('button', {type:'button', onClick:() => openMaintenance(resource, 'mcp')}, '获取 MCP 权限'))));
   });
 }
 
@@ -160,7 +165,7 @@ function Dashboard(props: DashboardProps) {
       h('button', {id: 'refresh', type: 'button', onClick: actions.refresh}, '刷新')),
     h('section', {className: 'panel table-wrap', 'aria-label': '共享资源'},
       h('table', null, h('thead', null, h('tr', null, ['设备', '所属节点', '能力', '状态'].map(label => h('th', {key: label}, label)))),
-        h('tbody', {id: 'resources'}, h(ResourceRows, {items: resources})))),
+        h('tbody', {id: 'resources'}, h(ResourceRows, {items: resources, openMaintenance:actions.openMaintenance})))),
     h('details', {className: 'panel', id: 'node-panel'}, h('summary', null, '项目节点'),
       h('ul', {id: 'nodes'}, h(NodeList, {items: nodes}))),
     h('section', {className: 'panel', 'aria-labelledby': 'request-title'},

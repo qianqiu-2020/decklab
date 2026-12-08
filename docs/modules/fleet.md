@@ -15,8 +15,23 @@ docker run --rm decklab-center:go-candidate --version
 python3 tools/benchmark_fleet_center.py
 ```
 
-上述构建产物用于隔离验收。正式部署继续使用本页后续的命令。候选中心可为工位明确开放的
-单板签发短期维护票据，票据区分网页与 MCP 用途。工位端的票据兑换及网页入口仍待接通。
+上述构建产物用于隔离验收。正式部署继续使用本页后续的命令。
+
+### 从中心维护单块板卡
+
+Go 中心通过 `--maintenance-signing-key` 或 `DECKLAB_MAINTENANCE_SIGNING_KEY` 指定
+专用的 Ed25519 PEM 私钥。可以用 `openssl genpkey -algorithm ED25519` 生成，部署时
+把密钥作为 Kubernetes Secret 只读挂载给中心。中心需要通过 HTTPS 提供此功能。
+
+中心管理员先为工位登记其 HTTPS 域名，工位管理员在「系统配置 → 资源共享」选择
+允许从中心维护的板卡。项目用户可在中心资源页面打开维护网页或领取 MCP 权限。
+工位在兑换时检查当前板卡身份和工位设置。票据两分钟内只能兑换一次。取得的工位权限
+有效十五分钟，范围为该板卡，工位暂停共享或撤销该板的维护许可后即失效。
+
+通过中心 MCP 调用 `request_maintenance_access` 也可获取票据。选择 `mcp` 用途后，
+向响应中的工位 HTTPS 地址提交 `POST /fleet-maintenance`，JSON 包含 `ticket` 和
+`purpose: "mcp"`，再用返回的 URL 和令牌访问工位 MCP。网页票据通过浏览器页内片段传递，
+兑换完成后建立工位网页会话。
 
 ## 启动中心
 

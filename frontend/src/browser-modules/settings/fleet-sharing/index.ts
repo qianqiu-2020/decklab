@@ -29,7 +29,7 @@ function inventory(station: Station, signal: AbortSignal): BoardChoices | Promis
 export class FleetSharing extends Component<SharingProps, SharingState> {
   state: SharingState = {
     station: null, busy: true, stale: false, message: '正在读取共享设置…', version: 0,
-    devices: new Map(), inventoryError: false, paused: false, shareAll: false, selected: new Set(),
+    devices: new Map(), inventoryError: false, paused: false, shareAll: false, selected: new Set(), maintenance: new Set(),
   };
   private form = createRef<HTMLFormElement>();
   private pending: AbortController | null = null;
@@ -96,15 +96,16 @@ export class FleetSharing extends Component<SharingProps, SharingState> {
 
   private applyStation(station: Station, choices: BoardChoices, message: string) {
     this.setState(({version}) => ({station, ...choices, version: version + 1, stale: false,
-      paused: station.paused, shareAll: station.share_all, selected: new Set(station.shared_serials), message}));
+      paused: station.paused, shareAll: station.share_all, selected: new Set(station.shared_serials), maintenance: new Set(station.maintenance_serials || []), message}));
   }
 
   private payload(): EnrollRequest | ConfigureRequest | undefined {
-    const {station, shareAll, paused, selected} = this.state;
+    const {station, shareAll, paused, selected, maintenance} = this.state;
     if (!station || !this.form.current) return;
     if (station.enrolled) {
       return {action: 'configure', revision: station.revision, paused, share_all: shareAll,
-        shared_serials: Array.from(selected).sort()};
+        shared_serials: Array.from(selected).sort(),
+        ...(station.maintenance_serials ? {maintenance_serials: [...maintenance].filter(serial => shareAll || selected.has(serial)).sort()} : {})};
     }
     const inputs = this.form.current.elements;
     const inputValue = (name: 'center_url' | 'station_name' | 'registration_code') =>
@@ -123,7 +124,8 @@ export class FleetSharing extends Component<SharingProps, SharingState> {
     }
     return data.paused !== station.paused || data.share_all !== station.share_all ||
       data.shared_serials.length !== station.shared_serials.length ||
-      station.shared_serials.some(serial => !this.state.selected.has(serial));
+      station.shared_serials.some(serial => !this.state.selected.has(serial)) ||
+      (data.maintenance_serials ?? []).join('\0') !== (station.maintenance_serials ?? []).join('\0');
   }
 
   private async update(payload?: StationRequest) {
@@ -172,6 +174,11 @@ export class FleetSharing extends Component<SharingProps, SharingState> {
             const next = new Set(selected);
             if (checked) next.add(serial); else next.delete(serial);
             return {selected: next};
+          }),
+          onMaintenance: (serial, checked) => this.setState(({maintenance}) => {
+            const next = new Set(maintenance);
+            if (checked) next.add(serial); else next.delete(serial);
+            return {maintenance:next};
           })}) : h(Registration, {station}),
         stale && h('p', {role: 'alert'}, '其他客户端已更新共享设置。刷新状态后再保存。'),
         h('div', {class: 'settings-actions'},

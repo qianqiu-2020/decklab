@@ -17,6 +17,8 @@ import (
 //go:embed tools.json
 var toolsJSON []byte
 
+type maintenanceTransportKey struct{}
+
 type toolDefinition struct {
 	Name        string             `json:"name"`
 	Description string             `json:"description"`
@@ -31,6 +33,9 @@ func (s *Server) mcp() (http.Handler, error) {
 	}
 	protocol := mcp.NewServer(&mcp.Implementation{Name: "DeckLab Fleet", Version: s.options.Version}, nil)
 	for _, entry := range catalog {
+		if entry.Name == "request_maintenance_access" && s.options.Maintenance == nil {
+			continue
+		}
 		if entry.Name == "" || entry.Schema == nil {
 			return nil, errors.New("invalid center tool catalog")
 		}
@@ -89,7 +94,7 @@ func (s *Server) mcp() (http.Handler, error) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, defaultBodyLimit)
-		transport.ServeHTTP(w, r)
+		transport.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), maintenanceTransportKey{}, r.TLS != nil)))
 	}), nil
 }
 
@@ -100,6 +105,13 @@ func mcpError(message string) *mcp.CallToolResult {
 func (s *Server) callTool(ctx context.Context, token string, entry toolDefinition, args map[string]any, raw json.RawMessage) (envelope, error) {
 	id, _ := args["allocation_id"].(string)
 	switch entry.Name {
+	case "request_maintenance_access":
+		var input maintenanceRequest
+		if err := json.Unmarshal(raw, &input); err != nil {
+			return nil, &store.Error{Status: 400, Code: "invalid-fields"}
+		}
+		secure, _ := ctx.Value(maintenanceTransportKey{}).(bool)
+		return s.issueMaintenance(ctx, secure, token, input)
 	case "list_nodes":
 		items, err := s.store.Nodes(ctx, token)
 		return envelope{"nodes": items}, err

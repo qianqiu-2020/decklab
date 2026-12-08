@@ -10,9 +10,10 @@ import (
 )
 
 type SyncRequest struct {
-	Resources []ResourceInput `json:"resources"`
-	Paused    *bool           `json:"paused"`
-	Receipts  []Receipt       `json:"receipts"`
+	Resources         []ResourceInput `json:"resources"`
+	Paused            *bool           `json:"paused"`
+	Receipts          []Receipt       `json:"receipts"`
+	MaintenanceOrigin string          `json:"maintenance_origin,omitempty"`
 }
 
 type Receipt struct {
@@ -99,6 +100,9 @@ func (s *Store) Sync(ctx context.Context, token, version string, request SyncReq
 					return nil, err
 				}
 			}
+		}
+		if err := setMaintenanceOrigin(ctx, tx, node, request.MaintenanceOrigin); err != nil {
+			return nil, err
 		}
 		for _, receipt := range request.Receipts {
 			if err := s.receive(ctx, tx, node, receipt); err != nil {

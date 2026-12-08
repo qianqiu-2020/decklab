@@ -5,7 +5,8 @@ import binascii
 from dataclasses import dataclass
 import hmac
 
-from .compat import BEARER_GRANT_PREFIXES
+from .compat import BEARER_GRANT_PREFIXES, FLEET_GRANT_PREFIX
+from .fleet_maintenance import COOKIE, station_grant
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,9 @@ def resolve(handler):
     if handler.require_login and not password:
         return Identity()
     if auth.startswith(BEARER_GRANT_PREFIXES):
-        grant = store.lookup(auth[7:]) if store else None
+        if auth[7:].startswith(FLEET_GRANT_PREFIX) and not (handler._tls_cookie() or handler._direct_loopback_origin()):
+            return Identity()
+        grant = station_grant(getattr(handler, 'server', None), store, auth[7:], 'mcp')
         return Identity('agent', 'grant', grant=grant, actor=grant['actor']) if grant else Identity()
     if not password:
         return Identity('administrator', 'open-development') if not handler.require_login else Identity()
@@ -51,6 +54,12 @@ def resolve(handler):
         admin = handler._cookie_value(handler._admin_cookie_name())
         if admin and store and store.admin_session(admin, password):
             return Identity('administrator', 'session')
+        secure = getattr(handler, '_tls_cookie', None)
+        fleet_token = handler._cookie_value(COOKIE) if secure and secure() else ''
+        if fleet_token:
+            grant = station_grant(getattr(handler, 'server', None), store, fleet_token, 'web')
+            if grant:
+                return Identity('board-maintainer', 'fleet-browser', grant=grant, actor=grant['actor'])
         token = handler._share_cookie()
         if token.startswith('member-'):
             member = store.collaborator(token) if store else None

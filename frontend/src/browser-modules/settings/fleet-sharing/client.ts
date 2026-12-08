@@ -5,6 +5,7 @@ export interface Station {
   paused: boolean;
   share_all: boolean;
   shared_serials: string[];
+  maintenance_serials?: string[];
   revision: number;
   last_sync: number;
   synced_revision?: number | null;
@@ -24,6 +25,7 @@ export interface ConfigureRequest {
   paused: boolean;
   share_all: boolean;
   shared_serials: string[];
+  maintenance_serials?: string[];
 }
 
 interface UnenrollRequest {

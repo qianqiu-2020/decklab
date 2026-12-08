@@ -1686,6 +1686,162 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIn('boot_ram', advertised(maintainer))
             self.assertNotIn('create_agent_grant', advertised(maintainer))
 
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_GO_CENTER'), 'Go resource center not built')
+    def test_center_maintenance_tickets_grant_only_one_board_on_https_web_and_native_mcp(self):
+        import subprocess
+        from decklab_core.control_server import collector_connection
+        from decklab_core.fleet_maintenance import COOKIE, verify_ticket
+        from decklab_core.fleet_node import FleetNode
+        from decklab_core.fleet_node_execution import StationExecutor
+        from decklab_core.device import Device
+        from decklab_core.web_tls import local_certificate
+
+        with self.https_owner_gateway(direct_queries=True) as (fixture, _, _, directory), ExitStack() as cleanup:
+            base = Path(directory)
+            serial = 'FLEET-MAINT-01'
+            record = fixture.manager.store.bind({'serial': serial, 'serial_source': 'device-tree',
+                'identity_status': 'confirmed'}, fixture.device.by_path, fixture.device.dev, 'fixture-board')
+            fixture.device.record = record
+            fixture.device.probe_info = record['info']
+            fixture.device.board.attach(fixture.device)
+            fixture.manager.boards[serial] = fixture.device.board
+            other = Device('other-fleet-usb', 'FAKE-COM8', fixture.manager)
+            other.record = fixture.manager.store.bind({'serial':'FLEET-OTHER-01', 'serial_source':'device-tree',
+                'identity_status':'confirmed'}, other.by_path, other.dev, 'other-board')
+            other.probe_info = other.record['info']
+            other.fd, other.present = 98764, True
+            other.board.attach(other)
+            fixture.manager.devices[other.by_path] = other
+            fixture.manager.boards[other.serial] = other.board
+            cleanup.callback(setattr, other, 'fd', None)
+            port = fixture.control.https_port
+            station_origin = f'https://station.example.test:{port}'
+            station_transport = f'https://127.0.0.1:{port}'
+            cleanup.enter_context(mock.patch('decklab_core.control_server.PUBLIC_ORIGIN', station_origin))
+            tls = ssl.create_default_context(cadata=fixture.control.https_ca)
+            self.assertEqual(fixture.device.snapshot()['info']['identity_status'], 'confirmed')
+
+            db = base / 'fleet-center.sqlite'
+            signer = base / 'maintenance-key.pem'
+            subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', str(signer)], check=True)
+            cert, root = local_certificate(base / 'center-ca', {'127.0.0.1'})
+            with socket.socket() as free:
+                free.bind(('127.0.0.1', 0))
+                center_port = free.getsockname()[1]
+            center_address = f'https://127.0.0.1:{center_port}'
+            center = [os.environ['DECKLAB_TEST_GO_CENTER'], '--db', str(db)]
+            project = subprocess.check_output(center + ['project-token', 'fixture-project'], text=True).strip()
+            invite = subprocess.check_output(center + ['invite', 'fixture-project'], text=True).strip()
+            process = subprocess.Popen(center + ['serve', '--port', str(center_port),
+                '--cert', str(cert), '--key', str(cert), '--public-origin', center_address,
+                '--maintenance-signing-key', str(signer)])
+            def stop_center():
+                process.terminate()
+                process.wait(timeout=10)
+            cleanup.callback(stop_center)
+            root_pem = ssl.DER_cert_to_PEM_cert(root)
+            trust = ssl.create_default_context(cadata=root_pem)
+
+            def request(base_url, route, context, *, payload=None, headers=None):
+                data = None if payload is None else json.dumps(payload).encode()
+                req = Request(base_url + route, data, headers={'Content-Type': 'application/json', **(headers or {})})
+                try:
+                    with urlopen(req, context=context, timeout=4) as reply:
+                        return reply.status, json.load(reply), reply.headers
+                except HTTPError as reply:
+                    return reply.code, json.load(reply), reply.headers
+
+            for _ in range(75):
+                try:
+                    if request(center_address, '/healthz', trust)[0] == 200:
+                        break
+                except OSError:
+                    pass
+                if process.poll() is not None:
+                    self.fail('Go center exited before listening')
+                time.sleep(.05)
+            else:
+                self.fail('Go center did not listen')
+            node = FleetNode(base / 'enrolled-station', lambda timeout: collector_connection(
+                fixture.control.RequestHandlerClass.collector_socket, timeout=timeout),
+                maintenance_origin=lambda: station_origin)
+            cleanup.callback(node.close)
+            node.start = lambda: node
+            node._defaults = (center_address, root_pem)
+            fixture.control.fleet_node = node
+            state = node.enroll(center_address, invite, 'Fixture workstation')
+            subprocess.run(center + ['station-certificate-addresses', state['node_id'], 'station.example.test'],
+                           check=True, stdout=subprocess.DEVNULL)
+            node.configure(paused=False, share_all=False, shared_serials=[serial],
+                           maintenance_serials=[serial], revision=state['revision'])
+            node.sync()
+
+            def ticket(purpose):
+                status, value, _ = request(center_address, '/api/fleet/maintenance-tickets', trust,
+                    headers={'Authorization': 'Bearer ' + project},
+                    payload={'node_id': state['node_id'], 'resource_id': serial, 'purpose': purpose})
+                self.assertEqual(status, 200, value)
+                self.assertEqual(value['station_origin'], station_origin)
+                return value['ticket']
+
+            station_host = {'Host': urlsplit(station_origin).netloc}
+            def exchange(value, purpose):
+                return request(station_transport, '/fleet-maintenance', tls,
+                    headers={**station_host, 'Origin': station_origin},
+                    payload={'ticket': value, 'purpose': purpose})
+
+            browser_ticket = ticket('web')
+            self.assertEqual(exchange(browser_ticket, 'mcp')[0], 403)
+            version, claims, signature = browser_ticket.split('.')
+            forged = f'{version}.{claims}.{"A" if signature[0] != "A" else "B"}{signature[1:]}'
+            self.assertEqual(exchange(forged, 'web')[0], 403)
+            expires = json.loads(base64.urlsafe_b64decode(claims + '=' * (-len(claims) % 4)))['expires']
+            with mock.patch('decklab_core.fleet_node.verify_ticket',
+                            side_effect=lambda *args: verify_ticket(*args, now=expires)):
+                self.assertEqual(exchange(browser_ticket, 'web')[0], 403)
+            with mock.patch.object(StationExecutor, 'devices', return_value={serial: {'connection_id': 'replaced'}}):
+                self.assertEqual(exchange(browser_ticket, 'web')[0], 409)
+            status, browser, headers = exchange(browser_ticket, 'web')
+            self.assertEqual(status, 200, browser)
+            self.assertNotIn('token', browser)
+            cookie = headers['Set-Cookie']
+            for attribute in (COOKIE + '=', 'Secure', 'HttpOnly', 'SameSite=Strict'):
+                self.assertIn(attribute, cookie)
+            browser_headers = {**station_host, 'Cookie': cookie.split(';', 1)[0]}
+            _, access, _ = request(station_transport, '/api/access', tls, headers=browser_headers)
+            self.assertTrue(access['maintenance_browser_session'])
+            self.assertEqual(access['grant_scope'], 'device')
+            self.assertEqual(access['grant_role'], 'maintainer')
+            self.assertFalse(access['settings_enabled'])
+            self.assertEqual(request(station_transport, '/api/settings', tls, headers=browser_headers)[0], 403)
+            status, devices, _ = request(station_transport, '/api/devices', tls, headers=browser_headers)
+            self.assertEqual(status, 200, devices)
+            self.assertEqual([device['serial'] for device in devices['devices']], [serial])
+            self.assertEqual(exchange(browser_ticket, 'web')[0], 403)
+
+            agent_ticket = ticket('mcp')
+            status, agent, _ = exchange(agent_ticket, 'mcp')
+            self.assertEqual(status, 200, agent)
+            self.assertEqual(agent['url'], station_origin + '/mcp')
+            mcp_headers = {**station_host, 'Authorization': 'Bearer ' + agent['token'],
+                           'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25'}
+            def mcp_call(method, params):
+                return request(station_transport, '/mcp', tls, headers=mcp_headers,
+                               payload={'jsonrpc':'2.0', 'id':10, 'method':method, 'params':params})
+            status, catalog, _ = mcp_call('tools/list', {})
+            self.assertEqual(status, 200, catalog)
+            tools = {item['name'] for item in catalog['result']['tools']}
+            self.assertTrue({'list_devices', 'boot_ram', 'list_flash_targets', 'run_fastboot_sequence'} <= tools)
+            self.assertFalse({'create_agent_grant', 'copy_file'} & tools)
+            status, devices, _ = mcp_call('tools/call', {'name':'list_devices', 'arguments':{}})
+            self.assertEqual(status, 200, devices)
+            self.assertEqual([item['serial'] for item in devices['result']['structuredContent']['devices']], [serial])
+            self.assertEqual(exchange(agent_ticket, 'mcp')[0], 403)
+            node.configure(paused=False, share_all=False, shared_serials=[serial],
+                           maintenance_serials=[], revision=node.snapshot()['revision'])
+            self.assertEqual(mcp_call('tools/list', {})[0], 401)
+            self.assertEqual(request(station_transport, '/api/devices', tls, headers=browser_headers)[0], 401)
+
     def test_mcp_confirms_the_archive_offer_from_a_web_identify_task(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
             device, token = fixture.device, fixture.owner_token

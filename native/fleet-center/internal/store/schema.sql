@@ -22,3 +22,4 @@ CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, allocation TEXT NOT NUL
 CREATE INDEX IF NOT EXISTS node_mail ON commands(node,status);
 CREATE TABLE IF NOT EXISTS handles(allocation TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
     PRIMARY KEY(allocation,kind,value));
+CREATE TABLE IF NOT EXISTS maintenance_origins(node TEXT PRIMARY KEY, origin TEXT NOT NULL, hostname TEXT NOT NULL);

@@ -42,7 +42,8 @@ from .results import response as api_response
 from .request_json import load_object
 from .request_client import CLIENT_ID_HEADER, read_client_id, valid_client_id
 from .mcp_host import MCPHost, local_control_url
-from .fleet_web import fleet_registration, fleet_settings
+from .fleet_web import fleet_registration, fleet_settings, maintenance_exchange
+from .fleet_maintenance import station_grant
 from .backend_link import BackendLink
 from .station_queries import collector_grant_headers, read_station_query, scoped_device_directory
 
@@ -112,7 +113,7 @@ def mcp_station_query(server, route, token, owner):
         authorized = (bool(config.auth_token) and not token.startswith(GRANT_PREFIXES)
                       and hmac.compare_digest(token.encode('utf-8'), config.auth_token.encode('utf-8')))
     else:
-        grant = config.grant_store.lookup(token) if config.grant_store else None
+        grant = station_grant(server, config.grant_store, token, 'mcp')
         authorized = grant is not None
     if not authorized:
         return api_response(401, {'error': 'A current agent grant or HTTPS owner Bearer is required'})
@@ -1770,7 +1771,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         identity = access_identity(self)
         owner = (identity.owner and identity.credential == 'bearer'
                  and isinstance(getattr(self, 'connection', None), ssl.SSLSocket))
-        grant = identity.grant
+        grant = identity.grant if identity.credential != 'fleet-browser' else None
+        if grant and grant.get('fleet_maintenance') and not self._tls_cookie():
+            grant = None
         if not owner and not grant:
             self.close_connection = True
             if self.command == 'POST':
@@ -1874,15 +1877,20 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if self.headers.get('Authorization', '').startswith(BEARER_GRANT_PREFIXES) and grant is None:
                 return self._json(401, {'error': 'Agent 授权已撤销或过期', 'code': 'unauthorized'})
             agent_actor = grant['actor'] if grant else self._agent_actor()
+            fleet_browser = access_identity(self).credential == 'fleet-browser'
+            if fleet_browser and self.command == 'POST' and not browser_auth.same_origin(self):
+                return self._json(403, {'error': '请从当前工位页面操作'})
             try:
-                tab = read_client_id(self.headers) if self.command == 'POST' and not agent_actor else None
+                tab = read_client_id(self.headers) if self.command == 'POST' and (not agent_actor or fleet_browser) else None
             except ValueError as error:
                 return self._json(400, {'error': str(error)})
             if grant and grant['scope'] == 'connection' and route.startswith('/api/desktop/'):
                 return self._json(403, {'error': '图形操作需要已登记板卡范围的授权'})
             if grant and grant['scope'] == 'connection' and route in ('/api/image-download', '/api/image-catalog', '/api/image-library'):
                 return self._json(403, {'error': '镜像操作需要设备或全部设备范围的授权'})
-            if grant and grant['scope'] != 'all' and route == '/api/flash-discover':
+            scoped_flash_list = (grant and grant['scope'] == 'device' and grant.get('role') == 'maintainer'
+                                 and route == '/api/flash-discover')
+            if grant and grant['scope'] != 'all' and route == '/api/flash-discover' and not scoped_flash_list:
                 return self._json(403, {'code': 'usb-discovery-scope-required',
                     'error': '当前 MCP 授权无法列出未核实的 USB 设备。请让同事在网页打开目标板的「刷机工作区」，'
                              '选择实际 USB 端口并读取板载身份。核对板号后，点「复制 USB 目标信息」并交给 AI。'
@@ -1891,9 +1899,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '只有管理员可以管理工位接线'})
             member = self._browser_collaborator()
             if (route in ('/api/desktop/quick-open', '/api/desktop/login-stage') and not self._owner_authorized()
-                    and not (member and collaboration_allows(member, 'POST', route))):
+                    and not (member and collaboration_allows(member, 'POST', route)
+                             or fleet_browser and collaboration_allows(dict(grant, delegate=False), 'POST', route))):
                 return self._json(403, {'error': '自动连接仅限网页主操作者'})
-            if route == '/api/desktop/preview' and not (self._private_web_authorized() or member):
+            if route == '/api/desktop/preview' and not (self._private_web_authorized() or member or fleet_browser):
                 return self._json(403, {'error': '旁观桌面仅限网页主操作者'})
             if route == '/api/desktop/clipboard':
                 if agent_actor or not (self._private_web_authorized() or member) or self.headers.get('Sec-Fetch-Site') == 'cross-site':
@@ -2067,7 +2076,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 length = len(body)
                 if length > limit:
                     return self._json(413, {'error': 'body must be at most %d bytes' % limit})
-            elif grant and grant['scope'] != 'all' and route not in ('/api/devices', '/api/capabilities'):
+            elif grant and grant['scope'] != 'all' and not scoped_flash_list and route not in ('/api/devices', '/api/capabilities'):
                 parsed = urlparse(self.path)
                 query = parse_qsl(parsed.query, keep_blank_values=True)
                 if route == '/api/boot-compare':
@@ -2108,8 +2117,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if share_creator:
                 headers['X-DeckLab-ADB-Share-Creator'] = share_creator
             flash_browser_maintainer = member and member['role'] == 'maintainer' and route in flash_routes
-            if member and (self.command == 'POST' or flash_browser_maintainer):
-                headers['X-DeckLab-Collaborator'] = json.dumps({'id':member['id'], 'name':member['name']}, ensure_ascii=True)
+            participant = grant if fleet_browser else member
+            if participant and (self.command == 'POST' or flash_browser_maintainer):
+                headers['X-DeckLab-Collaborator'] = json.dumps({'id':participant['id'], 'name':participant['name']}, ensure_ascii=True)
             if flash_browser_maintainer:
                 headers['X-DeckLab-Flash-Maintainer'] = '1'
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
@@ -2151,6 +2161,16 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if grant and grant['scope'] != 'all' and route == '/api/devices' and response.status == 200:
                 directory = scoped_device_directory(response, grant)
                 return self._json(directory.status, directory.payload)
+            if scoped_flash_list and response.status == 200:
+                raw = response.read(4 * 1024 * 1024 + 1)
+                if len(raw) > 4 * 1024 * 1024:
+                    return self._json(503, {'error': 'USB 清单暂时不可用'})
+                targets = load_object(raw).get('targets', [])
+                if not isinstance(targets, list) or not self._agent_grant():
+                    return self._json(403, {'error': '板卡授权已变更'})
+                scoped = [row for row in targets if isinstance(row, dict) and row.get('serial') == grant['serial']
+                          and (row.get('console_link') or {}).get('state') not in ('mismatch', 'ambiguous')]
+                return self._json(200, {'targets': scoped})
             streaming = events and response.status == 200
             if streaming:
                 if not admit_terminal_stream(self):
@@ -2207,6 +2227,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         route = urlparse(self.path).path
         if route == '/mcp':
             return self._mcp_proxy()
+        if route == '/fleet-maintenance':
+            return maintenance_exchange(self)
         if route.startswith('/share/'):
             return self._accept_share(route[len('/share/'):])
         if route == '/manage':
@@ -2325,7 +2347,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/settings-health':
             return self._json(404, {'error': 'not found'})
         if route == '/api/access':
-            grant = self._agent_grant()
+            identity = access_identity(self)
+            grant = identity.grant
+            maintainer = identity.credential == 'fleet-browser'
             receipts = self._update_receipts(include_error=True) if self._local_update_origin() else {}
             tls = isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
             scheme = 'https' if tls else 'http'
@@ -2351,10 +2375,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'collaboration_enabled': bool(self.auth_token and self._owner_authorized() and self.grant_store),
                                     'board_recovery_authorized': self._owner_authorized(),
                                     'usb_topology_enabled': self._owner_authorized(),
-                                    'desktop_preview_enabled': bool(self._private_web_authorized() or self._browser_collaborator()),
-                                    'desktop_quick_connect_enabled': bool(self._owner_authorized() or self._browser_collaborator()
+                                    'desktop_preview_enabled': bool(self._private_web_authorized() or maintainer or self._browser_collaborator()),
+                                    'desktop_quick_connect_enabled': bool(self._owner_authorized() or maintainer or self._browser_collaborator()
                                         and collaboration_allows(self._browser_collaborator(), 'POST', '/api/desktop/quick-open')),
-                                    'collaborator': self._browser_collaborator(),
+                                    'collaborator': ({'id': grant['id'], 'name': grant['name'], 'role': grant['role'], 'delegate': False}
+                                                     if maintainer else self._browser_collaborator()),
                                     'settings_enabled': bool(self.settings and self._owner_authorized()),
                                     'agent_share_enabled': bool(self._agent_share_authorized() and self.grant_store),
                                     'open_access': not bool(self.auth_token),
@@ -2363,6 +2388,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'admin_signed_in': bool(self.auth_token and self._owner_authorized()),
                                     'admin_browser_session': bool(self._cookie_value(self._admin_cookie_name())
                                                                  and self._owner_authorized()),
+                                    'maintenance_browser_session': maintainer,
                                     'default_language': self.default_language,
                                     'public_origin': PUBLIC_ORIGIN or next(iter(_managed_https_origins(self.server)), ''),
                                     'managed_https_origins': _managed_https_origins(self.server),
@@ -2404,6 +2430,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         route = urlparse(self.path).path
         if route == '/mcp':
             return self._mcp_proxy()
+        if route == '/fleet-maintenance':
+            return maintenance_exchange(self, write=True)
         if route in ('/login', '/setup', '/logout'):
             return browser_auth.post(self, route[1:])
         if self._require_auth():
@@ -2749,7 +2777,8 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
                     lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
                 print('decklab control on http://%s:%d/' % (url_host(args.bind), server.server_address[1]), flush=True)
                 try:
-                    with fleet_registration(server, BASE, connection), https_listener(server, BASE):
+                    with fleet_registration(server, BASE, connection, maintenance_origin=lambda: (
+                            PUBLIC_ORIGIN or next(iter(_managed_https_origins(server)), ''))), https_listener(server, BASE):
                         if ready is not None:
                             ready(server)
                         server.serve_forever()

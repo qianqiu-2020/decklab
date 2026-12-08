@@ -11,7 +11,9 @@ import time
 from urllib.parse import urlsplit
 
 from .fleet_defaults import center_origin, center_tls_context, deployment_center, same_origin
-from .fleet_node_execution import FleetError, StationExecutor, valid_id
+from .fleet_node_execution import FleetError, StationExecutor, resource_id, valid_id
+from .fleet_maintenance import CAPABILITY, SESSION_SECONDS, enabled, verify_ticket
+from .network import station_https_origin
 from .storage import _private_registry_files
 from .version import __version__
 from .web_settings import _disk_lock
@@ -25,14 +27,22 @@ def center_post(origin, route, token, payload, *, defaults=('', None)):
     else:
         conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=12)
     try:
-        body = json.dumps(payload, ensure_ascii=False).encode()
+        body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode()
         headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}
         if route == '/api/fleet/sync':
             headers['X-DeckLab-Station-Version'] = __version__
-        conn.request('POST', route, body, headers)
+        conn.request('GET' if payload is None else 'POST', route, body, headers)
         response = conn.getresponse()
         if response.status not in (200, 201):
-            raise FleetError('中心请求未获确认（HTTP %d）' % response.status, response.status)
+            error = response.read(4097)
+            code = ''
+            if len(error) <= 4096:
+                try:
+                    code = json.loads(error).get('error', '')
+                except (ValueError, AttributeError, UnicodeError):
+                    pass
+            raise FleetError('中心请求未获确认（HTTP %d）' % response.status, response.status,
+                             code if isinstance(code, str) else '')
         raw = response.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             raise ValueError()
@@ -49,14 +59,16 @@ def center_post(origin, route, token, payload, *, defaults=('', None)):
 
 
 DEFAULT = {'enrolled': False, 'name': '', 'center_url': '', 'node_id': '', 'paused': False,
-           'share_all': False, 'shared_serials': [], 'revision': 0}
+           'share_all': False, 'shared_serials': [], 'maintenance_serials': [], 'revision': 0}
 
 
 class FleetNode:
-    def __init__(self, base, connection_factory, *, transport=None, interval=5):
+    def __init__(self, base, connection_factory, *, transport=None, interval=5, maintenance_origin=None):
         self.path = Path(base) / 'fleet-node.sqlite3'
         self.transport = transport or self._post
         self.interval = interval
+        self._maintenance_origin = maintenance_origin or (lambda: '')
+        self._maintenance_support = (None, 0., False)
         self._factory = connection_factory
         self._lock = threading.RLock()
         self._poll_lock = threading.Lock()
@@ -186,7 +198,7 @@ class FleetNode:
             self._wake.set()
         return self.snapshot()
 
-    def configure(self, *, paused, share_all, shared_serials, revision):
+    def configure(self, *, paused, share_all, shared_serials, revision, maintenance_serials=None):
         if (type(paused) is not bool or type(share_all) is not bool or type(revision) is not int
                 or not isinstance(shared_serials, list) or len(shared_serials) > 1024
                 or any(not isinstance(sn, str) or not sn or len(sn.encode()) > 160
@@ -196,7 +208,15 @@ class FleetNode:
             cfg = self._config()
             if not cfg['enrolled'] or cfg['revision'] != revision:
                 raise FleetError('工位配置已变化，请刷新后重试', 409)
+            maintenance = cfg['maintenance_serials'] if maintenance_serials is None else maintenance_serials
+            if (not isinstance(maintenance, list) or len(maintenance) > 1024
+                    or any(not isinstance(sn, str) or not sn or len(sn) > 128 or not sn.isprintable() for sn in maintenance)):
+                raise FleetError('无效的维护授权设备配置')
+            if maintenance and not cfg['center_url'].startswith('https://'):
+                raise FleetError('维护授权需要受信的 HTTPS 中心')
+            maintained = sorted(sn for sn in set(maintenance) if share_all or sn in shared_serials)
             cfg.update(paused=paused, share_all=share_all, shared_serials=sorted(set(shared_serials)),
+                       maintenance_serials=maintained,
                        revision=revision + 1)
             self._save(cfg)
         self._wake.set()
@@ -279,8 +299,28 @@ class FleetNode:
                 pending = [json.loads(row[0]) for row in self._db.execute(
                     'SELECT receipt FROM commands WHERE pending=1 AND receipt IS NOT NULL ORDER BY rowid LIMIT 1')]
             resources = executor.inventory(cfg)
-            answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], {
-                'resources': resources, 'paused': cfg['paused'], 'receipts': pending})
+            message = {'resources': resources, 'paused': cfg['paused'], 'receipts': pending}
+            origin = station_https_origin(self._maintenance_origin()) if cfg['maintenance_serials'] else ''
+            if origin and any(enabled(cfg, item['serial']) for item in resources):
+                # Negotiate without touching the command mailbox. A rollback to
+                # an older center continues regular station scheduling.
+                if self._supports_maintenance(cfg):
+                    for item in resources:
+                        if enabled(cfg, item['serial']):
+                            item['capabilities'] = sorted({*item['capabilities'], CAPABILITY})
+                    message['maintenance_origin'] = origin
+            try:
+                answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], message)
+            except FleetError as error:
+                if ('maintenance_origin' not in message or error.status != 400 or error.code != 'invalid-fields'):
+                    raise
+                # The old center rejects unknown fields before consuming receipts.
+                self._maintenance_support = (self._maintenance_registration(cfg), time.monotonic() + 30, False)
+                del message['maintenance_origin']
+                for item in resources:
+                    if CAPABILITY in item['capabilities']:
+                        item['capabilities'].remove(CAPABILITY)
+                answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], message)
             commands = answer.get('commands')
             if not isinstance(commands, list) or len(commands) > 1:
                 raise FleetError('中心返回的操作队列无效', 502)
@@ -300,6 +340,62 @@ class FleetNode:
             if commands and not self._stop.is_set():
                 return executor.process(commands[0], self._config_locked) is not None
             return False
+
+    @staticmethod
+    def _maintenance_registration(cfg):
+        return cfg['center_url'], cfg['node_id'], cfg['revision']
+
+    def _supports_maintenance(self, cfg):
+        registration = self._maintenance_registration(cfg)
+        cached, expires, supported = self._maintenance_support
+        if cached == registration and time.monotonic() < expires:
+            return supported
+        supported = bool(self._maintenance_key(cfg, optional=True))
+        self._maintenance_support = (registration, time.monotonic() + 30, supported)
+        return supported
+
+    def _maintenance_key(self, cfg, *, optional=False):
+        try:
+            result = self.transport(cfg['center_url'], '/api/fleet/maintenance-key', cfg['token'], None)
+        except FleetError:
+            if optional:
+                return ''
+            raise
+        if result.get('algorithm') != 'Ed25519' or not isinstance(result.get('public_key'), str):
+            if optional:
+                return ''
+            raise FleetError('中心没有返回有效的维护签名密钥', 502)
+        return result['public_key']
+
+    def maintenance_origin_is(self, origin):
+        registered = station_https_origin(self._maintenance_origin())
+        return bool(registered and same_origin(registered, origin))
+
+    def maintenance_allowed(self, node, serial):
+        with self._lock:
+            cfg = self._config()
+            return cfg['node_id'] == node and enabled(cfg, serial)
+
+    def redeem_maintenance(self, value, purpose, station, grant_store):
+        with self._lock:
+            cfg = self._config()
+            if not cfg['enrolled'] or not cfg['center_url'].startswith('https://') or not cfg['maintenance_serials']:
+                raise FleetError('此工位未启用中心维护授权', 403, 'station-maintenance-not-enabled')
+            executor = StationExecutor(self._db, self._factory, self._lock)
+        key = self._maintenance_key(cfg)
+        ticket = verify_ticket(value, key, cfg['center_url'], station, cfg['node_id'], purpose)
+        if not enabled(cfg, ticket.serial):
+            raise FleetError('当前板卡未开放维护', 403, 'station-maintenance-not-enabled')
+        device = executor.devices().get(ticket.serial)
+        if not device or device['connection_id'] != ticket.connection or resource_id(device) != ticket.resource:
+            raise FleetError('板卡接线已变化，请从中心重新获取权限', 409, 'maintenance-binding-changed')
+        with _disk_lock(self.path.with_suffix('.settings')), self._lock:
+            current = self._config()
+            if current['revision'] != cfg['revision'] or current['node_id'] != ticket.node:
+                raise FleetError('工位配置已变化，请从中心重新获取权限', 409, 'maintenance-binding-changed')
+            token, result = grant_store.issue('device', ticket.serial, ttl=SESSION_SECONDS,
+                                               name=f'中心维护 · {ticket.project[:48]}', role='maintainer', fleet=ticket)
+        return token, result
 
     def _config_locked(self):
         with self._lock:

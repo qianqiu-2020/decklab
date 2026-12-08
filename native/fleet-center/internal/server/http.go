@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -362,21 +363,26 @@ func (s *Server) maintenanceKey(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, envelope{"algorithm": "Ed25519", "public_key": s.options.Maintenance.PublicKey()}, err)
 }
 
-func (s *Server) maintenanceTicket(w http.ResponseWriter, r *http.Request) {
-	type request struct {
-		Node     string `json:"node_id"`
-		Resource string `json:"resource_id"`
-		Purpose  string `json:"purpose"`
+type maintenanceRequest struct {
+	Node     string `json:"node_id"`
+	Resource string `json:"resource_id"`
+	Purpose  string `json:"purpose"`
+}
+
+func (s *Server) issueMaintenance(ctx context.Context, secure bool, token string, input maintenanceRequest) (envelope, error) {
+	if !secure {
+		return nil, &store.Error{Status: 403, Code: "maintenance-requires-https"}
 	}
-	withBody(s, w, r, defaultBodyLimit, func(token string, input request) (envelope, error) {
-		if r.TLS == nil {
-			return nil, &store.Error{Status: 403, Code: "maintenance-requires-https"}
-		}
-		target, err := s.store.MaintenanceTarget(r.Context(), token, input.Node, input.Resource)
-		if err != nil {
-			return nil, err
-		}
-		ticket, err := s.options.Maintenance.Issue(target, input.Purpose, time.Now())
-		return envelope{"ticket": ticket.Value, "expires": ticket.Expires}, err
+	target, err := s.store.MaintenanceTarget(ctx, token, input.Node, input.Resource)
+	if err != nil {
+		return nil, err
+	}
+	ticket, err := s.options.Maintenance.Issue(target, input.Purpose, time.Now())
+	return envelope{"ticket": ticket.Value, "expires": ticket.Expires, "station_origin": target.Origin}, err
+}
+
+func (s *Server) maintenanceTicket(w http.ResponseWriter, r *http.Request) {
+	withBody(s, w, r, defaultBodyLimit, func(token string, input maintenanceRequest) (envelope, error) {
+		return s.issueMaintenance(r.Context(), r.TLS != nil, token, input)
 	})
 }

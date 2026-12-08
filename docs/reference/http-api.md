@@ -32,6 +32,12 @@ credential can repeat the retirement request after a lost reply to recover that
 confirmation. Projects use the center's `/mcp` or `/api/fleet/resources` and
 `/api/fleet/allocations`. [Center deployment and usage](../modules/fleet.md)
 
+The Go center's optional board-maintenance service exposes `GET /api/fleet/maintenance-key`
+to enrolled stations for ticket verification. `POST /api/fleet/maintenance-tickets` issues
+a one-time ticket to a project for a single board that the station has opted in. Redeem
+it on the assigned workstation over HTTPS at `POST /fleet-maintenance` with `ticket`
+and `purpose` (`web` or `mcp`). [Board maintenance](../modules/fleet.md#从中心维护单块板卡)
+
 ## ADB discovery rounds
 
 Collectors with `hardware.adb_discovery_scan` support shared discovery.

@@ -45,6 +45,10 @@ func TestMaintainerTicketIsScopedToFreshOptInBoardAndPurpose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const station = "https://station.example.test:8443"
+	if _, err := db.AssignCertificateNames(ctx, node, []string{"station.example.test"}); err != nil {
+		t.Fatal(err)
+	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -67,9 +71,9 @@ func TestMaintainerTicketIsScopedToFreshOptInBoardAndPurpose(t *testing.T) {
 		t.Fatal(err)
 	}
 	boolValue, model, connection := false, "Pico", "fixture-uart"
-	sync := func(paused bool, caps []string) {
+	sync := func(paused bool, caps []string, advertised string) {
 		t.Helper()
-		_, err := db.Sync(ctx, nodeToken, "", store.SyncRequest{Paused: &paused, Receipts: []store.Receipt{},
+		_, err := db.Sync(ctx, nodeToken, "", store.SyncRequest{Paused: &paused, MaintenanceOrigin: advertised, Receipts: []store.Receipt{},
 			Resources: []store.ResourceInput{{ID: "board1", Serial: "EXAMPLE-BOARD", Model: &model, Connection: &connection,
 				Available: &boolValue, Capabilities: caps}}})
 		if err != nil {
@@ -93,11 +97,13 @@ func TestMaintainerTicketIsScopedToFreshOptInBoardAndPurpose(t *testing.T) {
 		return out
 	}
 	request := `{"node_id":"` + node + `","resource_id":"board1","purpose":"web"}`
-	sync(false, []string{"serial"})
+	sync(false, []string{"serial"}, station)
 	call("POST", "/api/fleet/maintenance-tickets", owner, request, 403)
-	sync(true, []string{"serial", store.MaintainerCapability})
+	sync(true, []string{"serial", store.MaintainerCapability}, station)
 	call("POST", "/api/fleet/maintenance-tickets", owner, request, 409)
-	sync(false, []string{"serial", store.MaintainerCapability})
+	sync(false, []string{"serial", store.MaintainerCapability}, "https://unassigned.example.test")
+	call("POST", "/api/fleet/maintenance-tickets", owner, request, 409)
+	sync(false, []string{"serial", store.MaintainerCapability}, station)
 	call("POST", "/api/fleet/maintenance-tickets", outside, request, 404)
 	call("POST", "/api/fleet/maintenance-tickets", nodeToken, request, 401)
 	call("GET", "/api/fleet/maintenance-key", owner, "", 401)
@@ -122,7 +128,7 @@ func TestMaintainerTicketIsScopedToFreshOptInBoardAndPurpose(t *testing.T) {
 		t.Fatal(err)
 	}
 	if claims["node_id"] != node || claims["serial"] != "EXAMPLE-BOARD" || claims["connection_id"] != connection ||
-		claims["role"] != "maintainer" || claims["purpose"] != "web" || claims["issuer"] != origin ||
+		claims["station_origin"] != station || claims["role"] != "maintainer" || claims["purpose"] != "web" || claims["issuer"] != origin ||
 		claims["expires"].(float64)-claims["issued"].(float64) != 120 {
 		t.Fatalf("ticket scope: %v", claims)
 	}

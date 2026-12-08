@@ -18,6 +18,7 @@ type MaintenanceTarget struct {
 	Resource   string
 	Serial     string
 	Connection string
+	Origin     string
 }
 
 // MaintenanceTarget resolves an exact, fresh station inventory entry in a
@@ -37,10 +38,12 @@ func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource str
 		var aliases int
 		var seen int64
 		var paused, revoked bool
-		err = tx.QueryRowContext(ctx, `SELECT r.serial,r.connection,r.caps,n.seen,n.paused,n.revoked,
+		err = tx.QueryRowContext(ctx, `SELECT r.serial,r.connection,r.caps,n.seen,n.paused,n.revoked,COALESCE(m.origin,''),
 			(SELECT count(*) FROM resources other WHERE other.serial=r.serial)
-			FROM resources r JOIN nodes n ON n.id=r.node WHERE n.project=? AND r.node=? AND r.id=?`,
-			project, node, resource).Scan(&result.Serial, &result.Connection, &caps, &seen, &paused, &revoked, &aliases)
+			FROM resources r JOIN nodes n ON n.id=r.node LEFT JOIN maintenance_origins m ON m.node=n.id
+			AND EXISTS(SELECT 1 FROM station_certificate_names a WHERE a.node=m.node AND a.name=m.hostname AND a.position IS NOT NULL)
+			WHERE n.project=? AND r.node=? AND r.id=?`,
+			project, node, resource).Scan(&result.Serial, &result.Connection, &caps, &seen, &paused, &revoked, &result.Origin, &aliases)
 		if errors.Is(err, sql.ErrNoRows) {
 			return MaintenanceTarget{}, &Error{404, "maintenance-target-not-found"}
 		}
@@ -54,7 +57,7 @@ func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource str
 		if !slices.Contains(advertised, MaintainerCapability) {
 			return MaintenanceTarget{}, &Error{403, "station-maintenance-not-enabled"}
 		}
-		if paused || revoked || seen <= s.cutoff() || aliases != 1 || result.Connection == "" {
+		if paused || revoked || seen <= s.cutoff() || aliases != 1 || result.Connection == "" || result.Origin == "" {
 			return MaintenanceTarget{}, &Error{409, "maintenance-target-unavailable"}
 		}
 		return result, nil

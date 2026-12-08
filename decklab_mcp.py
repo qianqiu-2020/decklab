@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decklab_core.collaboration import FASTBOOT_SEQUENCE_TOOLS, ROLE_TOOLS
+from decklab_core.compat import GRANT_PREFIXES
 from dataclasses import dataclass, field
 import hashlib
 import math
@@ -71,7 +72,7 @@ OWNER_TOOLS = frozenset({'set_log_alias',
 # These exclusions mirror unconditional Web scope checks. Board availability,
 # attachment checks and operation-specific permissions are checked at execution.
 STATION_WIDE_TOOLS = frozenset({'list_flash_targets', 'copy_file'})
-USB_TARGET_HELP = ('主访问用户或持全部设备授权的 AI 可以调用 list_flash_targets。'
+USB_TARGET_HELP = ('主访问用户、全部设备授权或单板维护者可调用 list_flash_targets。'
                    '单板授权请让同事在网页「刷机工作区」选中实际 USB 端口、读取板载身份，'
                    '核对板号后点击「复制 USB 目标信息」并交给 AI。')
 DELEGATED_BOARD_TOOLS = frozenset({'diagnose_board', 'run_board_visual_test', 'get_board_visual_test'})
@@ -100,6 +101,8 @@ TOOL_EXCLUSIONS_BY_SCOPE = {
 def tool_exclusions(scope):
     base, _, role = (scope or '').partition(':')
     excluded = TOOL_EXCLUSIONS_BY_SCOPE.get(base, frozenset())
+    if base == 'device' and role == 'maintainer':
+        excluded -= {'list_flash_targets'}
     if scope != 'owner' and (role != 'maintainer' or base not in ('all', 'device')):
         excluded |= FASTBOOT_SEQUENCE_TOOLS
     return excluded
@@ -1765,7 +1768,8 @@ class Adapter:
 
 def bearer(headers, *, owner=False):
     authorization = next((value for key, value in headers.items() if key.lower() == 'authorization'), '')
-    pattern = r'Bearer [!-~]+' if owner else r'Bearer (?:decklab|seriald)-ag-[A-Za-z0-9_-]{16,200}'
+    prefixes = '|'.join(re.escape(prefix) for prefix in GRANT_PREFIXES)
+    pattern = r'Bearer [!-~]+' if owner else rf'Bearer (?:{prefixes})[A-Za-z0-9_-]{{16,200}}'
     if not re.fullmatch(pattern, authorization):
         raise ClientError('A revocable DeckLab agent grant is required', status=401, code='unauthorized')
     return authorization[7:]
@@ -1816,7 +1820,7 @@ MCP_INSTRUCTIONS = (
     'Unidentified devices support raw read/send with connection_id; identification is optional. '
     'send_input only confirms byte delivery. execute_command requires an existing usable SSH configuration '
     'and a POSIX shell. Opening SSH follows the device profile and can probe or provision SSH; only do so when authorized. Check completed/exit_code/may_still_be_running. Do not replay uncertain writes. '
-    'Only a workstation owner or all-devices grant can list USB targets with list_flash_targets. '
+    'An owner, all-devices grant or a device maintainer can list USB targets with list_flash_targets. Device maintainers receive only verified targets for their board. '
     'For a single-board grant, ask the operator to select the physical USB port in the Web flashing workspace, '
     'read the board identity, and click Copy USB target details to provide the verified target_id and target_generation. '
     'For a local image or test file, prefer direct_upload from create_flash_artifact instead of sending file chunks as tool arguments. '
@@ -2292,10 +2296,11 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=write, structured_output=True)
     def configure_fleet_sharing(revision: int, paused: bool, share_all: bool, shared_serials: list[str],
-                               ctx: Context) -> dict[str, Any]:
+                               ctx: Context, maintenance_serials: list[str] | None = None) -> dict[str, Any]:
         """Replace this workstation's sharing settings using the observed revision. Use confirmed serials from list_devices. share_all includes future devices. paused stops new assignments and lets current assignments continue. Check get_fleet_station until synced_revision matches the saved revision."""
+        maintenance = {'maintenance_serials': maintenance_serials} if maintenance_serials is not None else {}
         return owner_call(ctx, adapter.update_fleet_station, action='configure', revision=revision,
-                          paused=paused, share_all=share_all, shared_serials=shared_serials)
+                          paused=paused, share_all=share_all, shared_serials=shared_serials, **maintenance)
 
     @server.tool(annotations=write, structured_output=True)
     def unenroll_fleet_station(revision: int, ctx: Context) -> dict[str, Any]:

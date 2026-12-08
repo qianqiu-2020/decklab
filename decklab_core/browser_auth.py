@@ -6,6 +6,7 @@ import sqlite3
 from urllib.parse import parse_qs
 
 from .agent_grants import ADMIN_SESSION_SECONDS
+from .fleet_maintenance import COOKIE
 
 
 def page(handler, mode, *, message='', status=200):
@@ -73,6 +74,8 @@ def redirect(handler, path, *, token=None, clear=False):
         cookie = f'{handler._admin_cookie_name()}={token or ""}; Path=/; HttpOnly; SameSite=Strict'
         cookie += f'; Max-Age={ADMIN_SESSION_SECONDS if token else 0}'
         handler.send_header('Set-Cookie', cookie + ('; Secure' if handler._tls_cookie() else ''))
+    if clear and handler._tls_cookie():
+        handler.send_header('Set-Cookie', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
     handler.send_header('Cache-Control', 'no-store')
     handler.send_header('Content-Length', '0')
     handler.end_headers()
