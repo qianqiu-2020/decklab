@@ -2753,8 +2753,6 @@ def serve_agent_execution(path):
 
 
 def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_runtime_supported=False):
-    if SETTINGS.path.exists():
-        SETTINGS.validate(SETTINGS.effective())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('port', nargs='?', type=int, default=int(os.environ.get('DECKLAB_PORT', '8898')))
     parser.add_argument('bind', nargs='?', default=os.environ.get('DECKLAB_BIND', '127.0.0.1'))
@@ -2772,6 +2770,8 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
     args.port = int(saved_environment.get('PORT', args.port))
     args.bind = saved_environment.get('BIND', args.bind)
     SETTINGS.environment.update({'DECKLAB_PORT': str(args.port), 'DECKLAB_BIND': args.bind})
+    if SETTINGS.path.exists():
+        SETTINGS.validate(SETTINGS.effective())
     ControlHandler.collector_socket = SOCKET
     ControlHandler.agent_socket = args.agent_socket
     backend_url = os.environ.get('DECKLAB_BACKEND_URL', '')

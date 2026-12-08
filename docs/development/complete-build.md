@@ -36,7 +36,7 @@ python3 tools/build_local_release.py --edition community --profile complete \
   --runtime "$DESKTOP_RUNTIME" --components-manifest "$FLASH_COMPONENTS"
 ```
 
-Windows 在干净的验收账户下用 `--windows-upgrade-from` 指定旧安装器。验证脚本会启动旧版，并检查升级前后的同端口双 HTTPS 入口。
+Windows 在干净的验收账户下用 `--windows-upgrade-from` 指定旧安装器。验证脚本会启动旧版，检查升级前后的同端口双 HTTPS 入口，再验证仅由启动参数指定 HTTP 绑定时重启后的两个入口。
 
 ```powershell
 python tools/build_local_release.py --edition community --profile complete `

@@ -176,6 +176,9 @@ class ReleaseVerificationTests(unittest.TestCase):
             report['running_upgrade'] = {'version': '1.19.170', 'previous_version': '1.19.168',
                                          'https_same_port_before_and_after': True, 'verified_direct_and_proxy': True,
                                          'saved_tls_configuration_retained': True, 'previous_setup_sha256': old['sha256']}
+            with self.assertRaisesRegex(ValueError, 'after upgrade and LAN restart'):
+                verify()
+            report['running_upgrade']['https_restart_with_launch_bind'] = True
             receipt = verify()
             self.assertEqual(json.loads(receipt.read_bytes()), report)
             previous.write_bytes(b'different baseline')

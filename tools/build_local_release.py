@@ -180,8 +180,9 @@ def verify_windows_installer(installer, version, edition, profile, *, previous=N
         if profile == 'complete':
             upgrade = verified.get('running_upgrade') or {}
             if (upgrade.get('version') != version or not all(upgrade.get(key) is True for key in (
-                    'https_same_port_before_and_after', 'saved_tls_configuration_retained', 'verified_direct_and_proxy'))):
-                raise ValueError('Windows upgrade did not verify both trusted HTTPS endpoints.')
+                    'https_same_port_before_and_after', 'saved_tls_configuration_retained', 'verified_direct_and_proxy',
+                    'https_restart_with_launch_bind'))):
+                raise ValueError('Windows acceptance did not verify both trusted HTTPS endpoints after upgrade and LAN restart.')
             if previous and (artifact(previous) != predecessor or upgrade.get('previous_setup_sha256') != predecessor['sha256']
                              or upgrade.get('previous_version') == version):
                 raise ValueError('Windows upgrade did not verify the supplied previous release.')

@@ -4777,6 +4777,51 @@ test('an unidentified BootROM waits for Prepare and reuses its USB connection be
   }
 });
 
+test('Prepare retries a rejected USB probe before offering to reset the board', async () => {
+  const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true});
+  h.api.open(controlledBoard);
+  h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities,supported:false}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const target = {...scopedUSB, serial:'', mode:'loader', usb:{port_path:[3,4,2]}};
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  h.take('/api/flash-target').resolve({error:'USB endpoint is busy'}, 423); await drain();
+  h.take('/api/hardware').resolve({actions:['enter-download']}); await drain();
+  const editor = h.get('fl-fastboot-sequence');
+  editor.open = true; editor.emit('toggle');
+  h.take('/api/flash-target').resolve({presets:[{id:'recipe',revision:'r1',name:'Inspect',script:'fastboot getvar version'}]}); await drain();
+  h.get('fl-sequence-picker').value='recipe'; h.get('fl-sequence-picker').emit('change');
+  h.get('fl-sequence-run').click();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  const retry = h.take('/api/flash-target');
+  assert.equal(retry.payload.target_generation,target.target_generation);
+  const verified = {...target,serial:controlledBoard.serial,supported:true};
+  retry.resolve({target:verified,capabilities:{...usbCapabilities,...verified,custom_fastboot_sequence:true}}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.get('fl-sequence-run').textContent,'运行序列');
+  assert.equal(h.requests.length,0);
+});
+
+test('Prepare joins the USB probe already started by the background scan', async () => {
+  const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true});
+  await openWithoutUSB(h,'normal');
+  const editor = h.get('fl-fastboot-sequence');
+  editor.open = true; editor.emit('toggle');
+  h.take('/api/flash-target').resolve({presets:[{id:'recipe',revision:'r1',name:'Inspect',script:'fastboot getvar version'}]}); await drain();
+  h.get('fl-sequence-picker').value='recipe'; h.get('fl-sequence-picker').emit('change');
+  const target = {...scopedUSB, serial:'', mode:'loader', usb:{port_path:[3,4,2]}};
+  h.api.refreshUSB();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  const original = h.take('/api/flash-target');
+  h.get('fl-sequence-run').click();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  assert.equal(h.requests.length,0);
+  const verified = {...target,serial:controlledBoard.serial,supported:true};
+  original.resolve({target:verified,capabilities:{...usbCapabilities,...verified,custom_fastboot_sequence:true}}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.get('fl-sequence-run').textContent,'运行序列');
+  assert.equal(h.requests.length,0);
+});
+
 test('a remaining USB loader reuses its probe and verifies identity after an ambiguous scan', async () => {
   const h = harness(new Map(), {isOwner:() => true});
   const target = {...scopedUSB, serial:'', mode:'loader', usb:{port_path:[3,4,2]}};

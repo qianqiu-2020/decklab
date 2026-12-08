@@ -1,5 +1,12 @@
 import type {FlashWorkspaceView} from './workspace';
 
+interface DiscoveryError extends Error {
+  status?: number;
+  result?: {targets?: FlashBoard[]; devices?: FlashBoard[]; reason?: string; available?: boolean;
+    recovery_required?: boolean; task_id?: string};
+}
+export type FlashProbeResults = Map<string, FlashTargetProbe | {error: DiscoveryError}>;
+
 /* Target identity, USB attachment and selection shared by all flash workspace modes. */
 export interface FlashStorageView {
   flow: FlashWorkspaceView['flow']; devicePage: boolean; targetPresent: boolean; canResolve: boolean; enterDownload: boolean;
@@ -59,13 +66,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
   }
   interface DiscoveryView {board: FlashBoard | null; page: FlashBoard | null; sequence: number; epoch: number}
   interface TargetInventory {targets: FlashBoard[]; reason?: string; available?: boolean}
-  interface DiscoveryError extends Error {
-    result?: Partial<TargetInventory> & {devices?: FlashBoard[]; recovery_required?: boolean; task_id?: string};
-  }
-  type ProbeResults = Map<string, FlashTargetProbe | null>;
   interface DiscoveryOptions {
     request<T extends object>(url: string, payload?: object): Promise<T>;
-    scope(target: FlashBoard): object;
+    probe(target: FlashBoard): Promise<FlashTargetProbe>;
     view(): DiscoveryView;
     current(board: FlashBoard | null, sequence: number): boolean;
     canRefresh(): boolean;
@@ -84,6 +87,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     status(message: string, error?: boolean): void;
   }
   const generationOf = (target: FlashBoard) => target.target_generation || target.generation;
+  const attachmentKey = (target: FlashBoard) => JSON.stringify([idOf(target), generationOf(target)]);
 
   function createTargetDiscovery(options: DiscoveryOptions) {
     let targets: FlashBoard[] = [], preferred = '', reason = '', manual = false;
@@ -91,7 +95,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     let rejected: {serial: string | undefined; id: string | undefined; generation: string | undefined} | null = null;
     const attemptedIdentity = new WeakMap<FlashBoard, Map<string, string>>();
     const verifiedPorts = new WeakMap<FlashBoard, string[]>();
-    const automaticProbes = new WeakMap<FlashBoard, ProbeResults>();
+    const automaticProbes = new WeakMap<FlashBoard, FlashProbeResults>();
 
     function rememberVerifiedPort(target: FlashBoard) {
       const page = options.view().page;
@@ -106,8 +110,8 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     function probesFor(page: FlashBoard, entries: FlashBoard[]) {
       let probes = automaticProbes.get(page);
       if (!probes) automaticProbes.set(page, probes = new Map());
-      const observed = new Set(entries.map(generationOf));
-      for (const generation of probes.keys()) if (!observed.has(generation)) probes.delete(generation);
+      const observed = new Set(entries.map(attachmentKey));
+      for (const attachment of probes.keys()) if (!observed.has(attachment)) probes.delete(attachment);
       return probes;
     }
 
@@ -151,7 +155,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       return {targets:entries, reason:result.reason, available:result.available !== false};
     }
 
-    async function findBoard(entries: FlashBoard[], context: FlashBoard, attempted: ProbeResults, stillWaiting: () => boolean,
+    async function findBoard(entries: FlashBoard[], context: FlashBoard, attempted: FlashProbeResults, stillWaiting: () => boolean,
                              prepare = false, allowIdentityRead = true) {
       if (!stillWaiting()) return null;
       // Keep the inventory snapshot intact so the next scan can notice a
@@ -193,6 +197,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
 
       // BootROM may have no serial in its USB descriptor. Identity must come
       // from a probe of this exact attachment, never from the number of devices.
+      let probeFailure: DiscoveryError | undefined;
       for (const candidate of candidates) {
         if (!stillWaiting() || options.view().page !== context) return null;
         if (!unverified.includes(candidate)) continue;
@@ -203,23 +208,37 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
           // An explicit Prepare may verify it in place, if the wiring points here.
           if (!prepare || !canIdentify(candidate)) continue;
         } else {
-          let probe = attempted.get(generation);
-          if (probe === undefined) {
-            attempted.set(generation, null);
-            try {
-              probe = await options.request('/api/flash-target', options.scope({target_id:id, target_generation:generation}));
-            } catch (caught) {
-              if (!stillWaiting()) return null;
-              const result = (caught as DiscoveryError).result;
-              if (result?.recovery_required || result?.task_id) throw caught;
+          const attachment = attachmentKey(candidate);
+          let probe = attempted.get(attachment);
+          if (probe && 'error' in probe) {
+            const error = probe.error;
+            if (error.result?.recovery_required || error.result?.task_id) throw error;
+            if (!prepare) continue;
+            // A prior lock rejection issued no probe. An explicit Prepare can
+            // check that attachment again before considering a board reset.
+            if (error.status !== 423 && error.status !== 429) {
+              probeFailure ??= error;
               continue;
             }
-            if (!stillWaiting() || options.view().page !== context) return null;
-            if (!probe.target) continue;
-            if (idOf(probe.target) !== id || generationOf(probe.target) !== generation)
-              throw new Error(tr('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
-            attempted.set(generation, probe);
+            probe = undefined;
           }
+          if (!probe) {
+            try {
+              probe = await options.probe({target_id:id, target_generation:generation});
+            } catch (caught) {
+              const error = caught as DiscoveryError;
+              attempted.set(attachment, {error});
+              if (!stillWaiting()) return null;
+              const result = error.result;
+              if (result?.recovery_required || result?.task_id) throw error;
+              if (prepare) probeFailure ??= error;
+              continue;
+            }
+            if (probe.target && (idOf(probe.target) !== id || generationOf(probe.target) !== generation))
+              throw new Error(tr('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
+            attempted.set(attachment, probe);
+          }
+          if (!stillWaiting() || options.view().page !== context) return null;
           if (!probe?.target) continue;
           if (conflicts(probe.target)) throw identityConflict();
           if (linkedSerial(probe.target) === context.serial) return {target:probe.target, probe};
@@ -247,6 +266,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
           return {target:candidate, probe:verified};
         }
       }
+      if (probeFailure) throw probeFailure;
       return null;
     }
 

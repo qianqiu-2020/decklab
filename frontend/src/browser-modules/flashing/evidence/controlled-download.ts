@@ -1,3 +1,5 @@
+import type {FlashProbeResults} from './targets';
+
 /* Recover the original board-control task and its verified USB attachment. */
 export const {createControlledDownload, createDownloadPreparation} = (function (browser: Window) {
   'use strict';
@@ -218,7 +220,7 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
     control: ReturnType<typeof createControlledDownload>;
     targets: {
       enumerate(): Promise<{targets: DownloadTarget[]}>;
-      findBoard(targets: DownloadTarget[], page: Board, attempted: Map<string, FlashTargetProbe | null>, current: () => boolean):
+      findBoard(targets: DownloadTarget[], page: Board, attempted: FlashProbeResults, current: () => boolean):
         Promise<{target: DownloadTarget; probe?: DownloadProbe} | null>;
       replace(targets: DownloadTarget[]): void;
       manualMessage(): string;
@@ -290,7 +292,8 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
       current: () => boolean, requestId: string): Promise<boolean> {
       if (!current()) return false;
       options.status('正在等待当前开发板的 USB 下载连接…');
-      const attempted = new Map<string, FlashTargetProbe | null>(), deadline = Date.now() + 20000;
+      const attempted: FlashProbeResults = new Map();
+      const deadline = Date.now() + 20000;
       do {
         const result = await targets.enumerate();
         if (!current()) return false;

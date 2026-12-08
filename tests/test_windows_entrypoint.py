@@ -209,6 +209,39 @@ public class Fixture {
         with redirect_stderr(io.StringIO()):
             self.assertEqual(self.run_admin(['not-an-admin-command']), 2)
 
+    def test_explicit_https_addresses_use_the_effective_http_binding_at_startup(self):
+        from decklab_core import config, control_server, httpd
+        from decklab_core.web_settings import SettingsError, WebSettings
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'web-settings.json'
+            for split in (False, True):
+                for saved_bind in ('', '127.0.0.1'):
+                    with self.subTest(split=split, saved_bind=saved_bind):
+                        saved = {'HTTPS_LISTEN_ADDRESSES': '127.0.0.1,192.0.2.10'}
+                        if saved_bind:
+                            saved['BIND'] = saved_bind
+                        path.write_text(json.dumps({'version': 1, 'environment': saved, 'documents': {}}))
+                        settings = WebSettings(path, {'DECKLAB_BASE': folder})
+                        socket_boundary = mock.Mock(side_effect=InterruptedError)
+                        with mock.patch.object(sys, 'platform', 'win32'), \
+                                mock.patch.object(sys, 'argv', ['decklab.exe', '--bind', '0.0.0.0', '--port', '18899']), \
+                                mock.patch.dict(sys.modules, {'decklab_core.windows_manager': SimpleNamespace(WindowsManager=mock.Mock())}), \
+                                mock.patch.object(config, 'SETTINGS', settings), \
+                                mock.patch.object(control_server, 'SETTINGS', settings), \
+                                mock.patch.object(httpd, 'WebTCPServer', socket_boundary), \
+                                mock.patch.object(control_server, 'WebTCPServer', socket_boundary), \
+                                mock.patch.object(control_server, 'AgentGrantStore'):
+                            with self.assertRaises(SettingsError if saved_bind else InterruptedError):
+                                if split:
+                                    control_server.main()
+                                else:
+                                    runpy.run_path(str(ROOT / 'decklab_windows.py'), run_name='__main__')
+                        if saved_bind:
+                            socket_boundary.assert_not_called()
+                        else:
+                            self.assertEqual(socket_boundary.call_args.args[0], ('0.0.0.0', 18899))
+
     def test_desktop_worker_starts_without_loading_com_host(self):
         with mock.patch('decklab_core.desktop_providers.worker_main', return_value=0) as worker:
             self.assertEqual(self.run_dispatch('desktop-worker', []), 0)

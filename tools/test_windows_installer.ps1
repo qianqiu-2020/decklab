@@ -175,10 +175,30 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
             throw 'Automatic upgrade changed the runtime data.'
         }
         Write-Host "Automatic upgrade restarted the split station on port $port with --no-browser and retained runtime data."
+
+        # Match an existing LAN launcher with explicit HTTPS addresses and no
+        # saved HTTP bind. Both HTTPS routes must survive a cold restart.
+        $upgradedHost = Get-Process -Id $after.supervisor_pid
+        $stop = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru -ArgumentList 'station-stop'
+        if (!$stop.WaitForExit(30000) -or $stop.ExitCode -ne 0 -or !$upgradedHost.WaitForExit(30000)) {
+            throw 'The upgraded fixture station did not stop cleanly.'
+        }
+        $configuration = Get-Content -LiteralPath $webSettings -Raw | ConvertFrom-Json
+        $configuration.environment.PSObject.Properties.Remove('BIND')
+        $configuration.environment | Add-Member -NotePropertyName HTTPS_LISTEN_ADDRESSES -NotePropertyValue '127.0.0.1' -Force
+        [IO.File]::WriteAllText($webSettings, ($configuration | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+        $expectedBind = '0.0.0.0'
+        $restarted = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
+            -ArgumentList '--bind', $expectedBind, '--port', $port, '--no-browser'
+        $running = Get-RunningHost $after.supervisor_pid $version
+        if ($running.supervisor_pid -ne $restarted.Id) { throw 'The restarted LAN fixture was not the running station.' }
+        Test-Https $version $running.web_pid
+        if ((Get-FileHash -LiteralPath $stationCa).Hash -ne $caHash) { throw 'The issuer changed during the LAN restart.' }
         return @{
             previous_version = $BeforeVersion; version = $version
             https_same_port_before_and_after = $true; saved_tls_configuration_retained = $true
             verified_direct_and_proxy = $true; explicit_https_listen_address = $https.ContainsKey('HTTPS_LISTEN_ADDRESSES')
+            https_restart_with_launch_bind = $true
         }
     } finally {
         $env:DECKLAB_TEST_HTTPS_PASSWORD = $previousPassword

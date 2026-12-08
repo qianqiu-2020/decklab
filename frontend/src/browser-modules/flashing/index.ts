@@ -179,7 +179,7 @@ function create(options: FlashingOptions) {
     byId:$, select:chooseTarget, discover:discover, bind:function () { if (pageBoard) options.bindControl(pageBoard); }
   });
   var downloadTargets = createTargetDiscovery({
-    request:client.request, scope:scope, current:same, canRefresh:canWatchUSB,
+    request:client.request, probe:target => targetEntry.probe(target), current:same, canRefresh:canWatchUSB,
     view:function () { return {board:board, page:pageBoard, sequence:sequence, epoch:downloadEpoch}; },
     canDiscover:function () {
       return !busy && !imageTransfer.active && !downloadControl.recoverable && !(task && ['queued', 'running'].includes(task.state));

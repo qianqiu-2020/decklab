@@ -112,8 +112,6 @@ def main():
         import decklabctl
         sys.argv.pop(1)
         return decklabctl.main()
-    if SETTINGS.path.exists():
-        SETTINGS.validate(SETTINGS.effective())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=int(os.environ.get('DECKLAB_PORT', '8898')))
     parser.add_argument('--bind', default=os.environ.get('DECKLAB_BIND', '0.0.0.0'))
@@ -123,6 +121,8 @@ def main():
     args.port = int(saved_environment.get('PORT', args.port))
     args.bind = saved_environment.get('BIND', args.bind)
     SETTINGS.environment.update({'DECKLAB_PORT': str(args.port), 'DECKLAB_BIND': args.bind})
+    if SETTINGS.path.exists():
+        SETTINGS.validate(SETTINGS.effective())
     profiles = ProfileBook.from_env()
     # Bind the public port first, so a second copy never takes ownership of COM ports.
     with WebTCPServer((args.bind, args.port), ControlHandler) as control, \

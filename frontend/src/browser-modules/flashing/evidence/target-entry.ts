@@ -264,7 +264,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       } catch (error) { if (current()) status(errorText(error)); }
     }
 
-    return {select, choose, loadOpened, capabilityReason, waitForProbe};
+    return {select, choose, loadOpened, capabilityReason, probe, waitForProbe};
   }
 
   function createConnectedTarget(options: ConnectedOptions) {
