@@ -17,6 +17,14 @@ from tools.build_modbus_driver import COMMON_FILES, ESPHOME, manifest, write_arc
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux driver installation fixture')
 class DriverComponentsTests(unittest.TestCase):
+    def test_windows_builtin_esphome_is_distinct_from_optional_installation(self):
+        with TemporaryDirectory() as root, patch.object(updates, 'platform_name', return_value='windows'):
+            report = drivers.market_request(root, {})
+        plugins = {row['id']: row for row in report.payload['plugins']}
+        self.assertTrue(plugins['esphome-board-driver']['built_in'])
+        self.assertFalse(plugins['modbus-driver']['built_in'])
+        self.assertEqual(plugins['esphome-board-driver']['state'], 'available')
+
     def test_installs_only_verified_same_version_archive_and_keeps_original_binding(self):
         name = ESPHOME.command
         binary = 'decklab-' + name

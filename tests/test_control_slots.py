@@ -70,6 +70,17 @@ class ControlSlotsTests(unittest.TestCase):
                      'controller_key':'controller-usb', 'connection_id':'fixture-connection',
                      'slot':1, 'allow_agent':False, 'fallback':False}, **changes)
 
+    def test_saved_network_binding_can_edit_permission_without_reassigning_unseen_slot(self):
+        self.save(self.scan(), {ONE:'A'})
+        current = self.scan('', action='saved')
+        with self.assertRaisesRegex(TaskError, '只能修改 AI 权限或解除绑定'):
+            self.save(current, {ONE:'B'})
+        self.slots.execute(dict(action='save', scan=current['scan'], revision=current['revision'],
+                                changes={ONE:{'serial':'A', 'allow_agent':False}}))
+        [binding] = self.slots.execute({'action':'list'})['bindings']
+        self.assertEqual(binding['serial'], 'A')
+        self.assertFalse(binding['allow_agent'])
+
     def test_serial_binding_uses_stable_identity_and_requires_the_current_distinct_controller(self):
         self.connect_board()
         self.connect_board('B')

@@ -88,15 +88,23 @@ export class DriverPlugins extends Component<Props, State> {
         const state = installing ? 'installing' : submitted ? 'failed' : plugin.state;
         return h('section', {key:plugin.id, className:'board-plugin', 'data-plugin':plugin.id},
           h('div', {className:'board-plugin-heading'}, h('h4', null, plugin.label),
-            h('span', {className:'board-plugin-status', 'data-state':state, role:'status'}, statusLabel(plugin, starting, !!submitted)),
-            (plugin.state === 'available' || plugin.state === 'failed') && !installing &&
+            plugin.built_in && h('span', {className:'board-plugin-status', 'data-state':'installed'}, '内置 · 可用'),
+            (!plugin.built_in || installing || state === 'installed') &&
+              h('span', {className:'board-plugin-status', 'data-state':state, role:'status'}, statusLabel(plugin, starting, !!submitted)),
+            !plugin.built_in && (plugin.state === 'available' || plugin.state === 'failed') && !installing &&
               h('button', {type:'button', disabled:!!starting || !!error, onClick:() => void this.install(plugin.id)},
                 plugin.state === 'failed' || submitted ? '重新安装' : '安装')),
+          plugin.built_in && h('p', null, 'USB 串口控制器可直接在「工位接线」中绑定槽位。'),
+          plugin.built_in && plugin.state !== 'installed' && !installing && h('details', null,
+            h('summary', null, '独立板控驱动（可选）'),
+            h('button', {type:'button', disabled:!!starting || !!error, onClick:() => void this.install(plugin.id)},
+              plugin.state === 'failed' || submitted ? '重新安装独立驱动' : '安装独立驱动'),
+            (plugin.error || submitted) && h('p', {role:'alert'}, plugin.error || submitted)),
           plugin.state === 'installed' && plugin.manifest && h('details', null,
             h('summary', null, '接入说明'),
             h('p', null, '在外置板控配置中填写此驱动清单路径，再配置控制器和槽位。'),
             h('label', null, '驱动清单路径', h('input', {type:'text', readOnly:true, value:plugin.manifest}))),
-          (plugin.error || submitted) && h('p', {role:'alert'}, plugin.error || submitted));
+          !plugin.built_in && (plugin.error || submitted) && h('p', {role:'alert'}, plugin.error || submitted));
       }));
   }
 }

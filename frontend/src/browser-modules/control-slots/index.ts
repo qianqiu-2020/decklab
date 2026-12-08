@@ -33,7 +33,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     const title = serial ? '绑定控制槽位 · ' + serial : '工位接线';
     const state: WiringState = {inventory:null, serial:serial || '', origin:'', token:'', scanId:'',
       groups:null, changes:new Map(), controller:'', controllers:[], query:'', handoff:null, busy:false, status:'',
-      local:localDraft(null, serial || ''), networkOpen:true};
+      local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized};
     let sequence = 0;
     const present = () => active === dialog && dialog.open;
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
@@ -69,7 +69,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     }
 
     async function scan(action: ScanSource) {
-      if (!present() || state.busy || !state.inventory) return;
+      if (!present() || state.busy || !state.inventory) return false;
       clearScan();
       const generation = sequence;
       state.status = '正在读取接线…';
@@ -77,7 +77,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       try {
         const result = await api<Scan>({action, revision:state.inventory.revision, origin:state.origin.trim(),
           token:state.token, controller:state.controller});
-        if (!present() || generation !== sequence) return;
+        if (!present() || generation !== sequence) return false;
         state.origin = result.origin;
         const controllers = new Map(state.controllers.map(item => [item.id, item]));
         // A scoped response can contain just the selected controller.
@@ -91,8 +91,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           ? result.slots.find(row => row.key === handoff.key && row.present && row.suspended) || null : null;
         if (state.handoff) bind(state.handoff);
         updateDraft();
+        return true;
       } catch (error) {
         if (present() && generation === sequence) state.status = errorText(error);
+        return false;
       } finally {
         if (present() && generation === sequence) draw();
       }
@@ -315,6 +317,26 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       saveLocal: () => applyLocal(false),
       saveNumber,
       removeLocal: () => applyLocal(true),
+      editSerial: serial => {
+        state.local = localDraft(state.inventory, serial);
+        state.status = '';
+        draw();
+        dialog.querySelector<HTMLElement>('#wiring-local-board')?.focus();
+      },
+      editNetwork: async binding => {
+        if (state.busy || state.changes.size || !state.inventory) return;
+        state.origin = binding.origin;
+        state.controller = binding.key.split('/')[0];
+        state.controllers = state.inventory.controllers.filter(item => item.origin === state.origin);
+        state.token = '';
+        state.networkOpen = true;
+        const expected = sequence + 1;
+        if (!(await scan('discover')) && present() && sequence === expected && await scan('saved')) {
+          state.status = '控制器暂不可用。仍可修改 AI 权限或解除现有接线。';
+          draw();
+        }
+        dialog.querySelector<HTMLElement>('.wiring-network summary')?.focus();
+      },
       network: open => {
         if (open === state.networkOpen) return;
         state.networkOpen = open;
@@ -347,7 +369,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         state.local.controller = attachedController.key;
         state.local.controllerNumber = attachedController.number?.toString() || '';
       }
-      state.networkOpen = !!unrecognized || !(inventory.serial_controllers?.length || inventory.serial_bindings?.length);
+      state.networkOpen = !inventory.serial_controllers || (!state.stationOverview &&
+        (!!unrecognized || !(inventory.serial_controllers.length || inventory.serial_bindings?.length)));
       const bound = inventory.bindings.find(row => state.serial && row.serial === state.serial)
         || inventory.handoff;
       state.origin = bound?.origin || inventory.connections[0] || '';

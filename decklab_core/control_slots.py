@@ -439,17 +439,20 @@ class ControlSlots:
                 if serial:
                     if serial in assigned:
                         raise TaskError('同一块开发板只能绑定一个 Home Assistant 槽位', 409)
-                    if key not in inventory:
-                        raise TaskError('尚未检测到此槽位，只能解除绑定', 409)
                     if serial not in self.manager.boards or (owner is None and self.manager.store.has_conflict(serial)):
                         raise TaskError('请先确认板卡身份或解决序列号冲突', 409)
-                    s = inventory[key]
-                    entities = {action: entity for action, entity in s['entities'].items()
-                                if action in ('reset', 'enter-download')}
-                    if not entities:
-                        raise TaskError('绑定 Home Assistant 槽位需要可识别的复位或下载模式实体', 409)
-                    slots[key] = dict(serial=serial, allow_agent=change['allow_agent'],
-                                      name=s['name'], area=s['area'], entities=entities)
+                    if key not in inventory:
+                        if key not in existing or serial != current['serial'] or current.get('suspended_on'):
+                            raise TaskError('尚未检测到此槽位，只能修改 AI 权限或解除绑定', 409)
+                        slots[key] = {**current, 'allow_agent':change['allow_agent']}
+                    else:
+                        s = inventory[key]
+                        entities = {action: entity for action, entity in s['entities'].items()
+                                    if action in ('reset', 'enter-download')}
+                        if not entities:
+                            raise TaskError('绑定 Home Assistant 槽位需要可识别的复位或下载模式实体', 409)
+                        slots[key] = dict(serial=serial, allow_agent=change['allow_agent'],
+                                          name=s['name'], area=s['area'], entities=entities)
                     affected.add(serial)
                     assigned.add(serial)
             maintenance = maintenance_for(self.manager)

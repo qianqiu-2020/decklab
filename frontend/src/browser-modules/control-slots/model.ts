@@ -17,7 +17,7 @@ interface Board {
   uart?: string;
   flash_usb?: string;
 }
-interface Binding {origin: string; key: string; serial: string; suspended_on?: string}
+export interface Binding {origin: string; key: string; serial: string; suspended_on?: string; allow_agent?: boolean}
 interface Controller {
   id: string;
   origin: string;
@@ -82,6 +82,7 @@ export interface WiringState {
   details?: string;
   local: SerialDraft;
   networkOpen: boolean;
+  stationOverview: boolean;
 }
 export type ScanSource = 'discover' | 'saved';
 export interface WiringActions {
@@ -102,6 +103,8 @@ export interface WiringActions {
   saveNumber: () => void;
   removeLocal: () => void;
   network: (open: boolean) => void;
+  editSerial: (serial: string) => void;
+  editNetwork: (binding: Binding) => void;
   details?: (id: string) => void;
 }
 

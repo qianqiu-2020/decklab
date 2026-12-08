@@ -14,8 +14,8 @@ export interface SettingsSnapshot {
   k3_usb_speed_supported?: boolean;
   local_password_copy_available?: boolean;
 }
-export interface PreferencesSnapshot {revision: string; configuration: JSONObject}
-export interface BoardPlugin {id: string; label: string; state: string; manifest: string; error: string; phase?: string}
+export interface PreferencesSnapshot {revision: string; configuration: JSONObject; connections?: Record<string, {serial: string}>}
+export interface BoardPlugin {id: string; label: string; state: string; manifest: string; error: string; phase?: string; built_in?: boolean}
 interface BoardPluginsSnapshot {available: boolean; plugins: BoardPlugin[]; unavailable_reason?: string}
 interface Changes {changes: string[]}
 interface SavedRevision {revision: string}

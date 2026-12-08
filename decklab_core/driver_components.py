@@ -96,6 +96,7 @@ def _status(base, name, label):
     if (root / 'receipt.json').is_file() and manifest.is_file():
         state, phase, error = 'installed', '', ''
     return {'id': name, 'label': label, 'state': state, 'phase': phase,
+            'built_in': name == 'esphome-board-driver',
             'manifest': str(manifest) if state == 'installed' else '', 'error': error}
 
 

@@ -4,6 +4,7 @@ import {configuration, documentChanges, documentText, fieldChanges, fill, groupP
 import {FleetSharing} from './fleet-sharing';
 import {HostPage} from './host-form';
 import {DriverPlugins} from './driver-plugins';
+import {DevicePreferencesEditor} from './device-preferences';
 import {createSettingsClient, SettingsRequestError, type Field, type NodeTarget, type PreferencesSnapshot, type SettingsSnapshot} from './client';
 import * as packFiles from './transfer';
 import type {BrowserPreferences, JSONObject, SettingsPack} from './transfer';
@@ -250,15 +251,12 @@ function PreferencesPage({view}: {view: View}) {
   const available = !!view.devicePreferences;
   return h(Fragment, null,
     h('h3', null, '设备偏好'),
-    h('p', null, '单块板可点击设备名称改名，端口探测在设备菜单中设置。需要批量更新时，可在这里编辑。'),
-    h('details', {className:'settings-group'},
-      h('summary', null, '设备标签与端口探测覆盖（JSON）'),
-      h('p', null, '板卡用序列号定位，端口用串口位置定位。保存后立即生效。端口字段设为 null 可清除该项。'),
-      h('label', null, '设备偏好（JSON）', h('textarea', {rows:12, spellcheck:false,
-        value:view.preferenceDraft, disabled:!available,
-        onInput:(event: Input<HTMLTextAreaElement>) => {
-          view.preferenceDraft = event.currentTarget.value; view.preferencePreview = ''; view.preferenceStatus = ''; draw(view);
-        }})),
+    h('p', null, '这里的板卡名称与设备页标题共用同一条记录，保存后立即生效。'),
+    h('section', {className:'settings-group'},
+      view.devicePreferences ? h(DevicePreferencesEditor, {snapshot:view.devicePreferences,
+        configuration:JSON.parse(view.preferenceDraft) as JSONObject, onChange:value => {
+          view.preferenceDraft = documentText(value); view.preferencePreview = ''; view.preferenceStatus = ''; draw(view);
+        }}) : h('p', null, '此节点无法编辑设备偏好。'),
       h('div', {className:'settings-actions'},
         h('button', {type:'button', disabled:!available, onClick:() => whileReady(view, () => previewPreferences(view))}, '预览设备偏好'),
         h('button', {type:'button', disabled:!available || !view.preferencePreview,

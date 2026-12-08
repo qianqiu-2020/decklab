@@ -139,7 +139,8 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
 
   const choices = inventory.boards.map(board => ({serial:board.serial,
     label:[board.label, board.serial, board.uart, board.flash_usb && 'USB ' + board.flash_usb].filter(Boolean).join(' · ')}))
-    .filter(board => !state.query || board.serial === selected || board.label.toLowerCase().includes(state.query));
+    .filter(board => (!state.query || board.serial === selected || board.label.toLowerCase().includes(state.query))
+      && (row.present || board.serial === row.serial));
   if (selected && !choices.some(board => board.serial === selected)) choices.push({serial:selected, label:selected});
   return h('div', {className:'wiring-row', 'data-current':current ? '' : undefined},
     h('div', null,
@@ -156,7 +157,7 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
     choices.map(board => h('option', {key:board.serial, value:board.serial, 'data-i18n-ignore':''}, board.label))),
     h('label', null,
       h('input', {type:'checkbox', checked:allowed,
-        disabled:identifying || !selected || (!!state.serial && !current),
+        disabled:identifying || !selected || (!!state.serial && !current) || (!row.present && !!row.suspended),
         onChange:event => actions.pending(row, selected, event.currentTarget.checked)}), ' 允许 AI'),
     action);
 }
@@ -179,6 +180,44 @@ function SlotInventory({state, actions, unrecognized}: {
       rows.map(row => h(SlotRow, {key:row.key, row, inventory, state, actions, unrecognized}))));
 }
 
+function SavedWiring({state, actions}: {state: WiringState; actions: WiringActions}) {
+  const inventory = state.inventory;
+  if (!inventory) return null;
+  const bySerial = new Map(inventory.boards.map(board => [board.serial, board]));
+  const serials = new Set([...(inventory.serial_bindings || []).map(row => row.serial),
+    ...inventory.bindings.map(row => row.serial)]);
+  serials.delete('');
+  return h('section', {className:'wiring-overview', 'aria-labelledby':'wiring-overview-title'},
+    h('h3', {id:'wiring-overview-title'}, '已保存接线'),
+    !serials.size ? h('p', null, '此工位还没有保存接线。') : h('ul', null, [...serials].map(serial => {
+      const board = bySerial.get(serial);
+      const local = savedLocal(inventory, serial);
+      const controller = local && inventory.serial_controllers?.find(item => item.key === local.controller_key);
+      const networks = inventory.bindings.filter(item => item.serial === serial);
+      return h('li', {key:serial},
+        h('div', {className:'wiring-overview-board', 'data-i18n-ignore':''},
+          h('strong', null, board?.label || serial),
+          h('small', null, [board?.label && board.label !== serial ? serial : '', board?.uart, board?.flash_usb].filter(Boolean).join(' · '))),
+        h('div', {className:'wiring-overview-links'},
+          local ? h('div', {className:'wiring-overview-link'},
+            h('span', null, 'USB 串口', ' · ', h('span', {'data-i18n-ignore':''}, controller?.label || local.controller_key),
+              ' · ', '槽位 ' + local.slot, controller?.port && ' · ' + controller.port,
+              !controller && ' · ' + '控制器未连接', local.allow_agent && ' · ' + '允许 AI'),
+            h('button', {type:'button', disabled:state.busy || !!state.changes.size,
+              onClick:() => actions.editSerial(serial)}, '编辑串口接线')) : null,
+          networks.map(link => {
+            const [id, slot] = link.key.split('/');
+            const network = inventory.controllers.find(item => item.origin === link.origin && item.id === id);
+            return h('div', {key:link.origin + '/' + link.key, className:'wiring-overview-link'},
+              h('span', null, local && !link.suspended_on ? 'Home Assistant 兜底' : 'Home Assistant', ' · ',
+                h('span', {'data-i18n-ignore':''}, network?.name || id), ' · ', '槽位 ' + slot,
+                link.suspended_on && ' · ' + '换板待确认', link.allow_agent && ' · ' + '允许 AI'),
+              h('button', {type:'button', disabled:state.busy || !!state.changes.size,
+                onClick:() => actions.editNetwork(link)}, '编辑网络接线'));
+          })));
+    })));
+}
+
 export function WiringDialog({title, state, actions, unrecognized, targetPort}: {
   title: string; state: WiringState; actions: WiringActions; unrecognized: boolean; targetPort?: string;
 }) {
@@ -188,6 +227,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort}: 
       h('strong', {id:'wiring-title'}, title),
       h('button', {type:'button', onClick:actions.close}, '关闭')),
     h('div', {className:'wiring-body', inert:state.busy},
+      state.stationOverview ? h(SavedWiring, {state, actions}) : null,
       unrecognized ? h('p', null,
         targetPort ? h('strong', {'data-i18n-ignore':''}, targetPort + ' · ') : null,
         '请确认当前串口接的是目标板，并核对目标板的刷机 USB 与控制槽位。') : null,

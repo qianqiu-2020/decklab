@@ -2,7 +2,8 @@ import type {ComponentChildren, TargetedEvent} from 'preact';
 import {docs, fieldHelp, headers, labels, labelsByChoice, logins, placeholders,
   type SettingGroup, type SettingPart} from './catalog';
 import type {Field} from './client';
-import {documentAvailable, groupParts, loginRow, settingChoice, sizeFields, type DraftState, type LoginRow} from './draft';
+import {documentAvailable, documentText, groupParts, loginRow, settingChoice, sizeFields, type DraftState, type LoginRow} from './draft';
+import {DocumentEditor} from './document-editor';
 
 const {h, Fragment} = window.preact;
 
@@ -137,10 +138,9 @@ function GroupPart({view, group, part, onChange, onOpenTitanX, onCopyPassword}: 
     fields.some(field => field.name === 'AUTH_TOKEN') && onCopyPassword ?
       h('button', {type:'button', onClick:onCopyPassword}, '复制当前访问密码') : null,
     documents.length ? h(Fragment, null,
-      h('p', null, '内嵌 JSON 优先于文件路径。填写 {} 可清空对应配置。'),
-      documents.map(name => h('label', {key:name}, docs[name] + '（JSON）',
-        h('textarea', {rows:8, spellcheck:false, value:view.draft.documents[name],
-          onInput:(event: Input<HTMLTextAreaElement>) => { view.draft.documents[name] = event.currentTarget.value; onChange(); }})))) : null);
+      h('p', null, '这里保存的配置优先于配置文件。'),
+      documents.map(name => h(DocumentEditor, {key:name, name, title:docs[name], source:view.draft.documents[name],
+        onChange:value => { view.draft.documents[name] = documentText(value); onChange(); }}))) : null);
 }
 
 export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring, onCopyPassword}: DraftProps & {

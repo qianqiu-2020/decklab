@@ -146,6 +146,12 @@ async function test() {
       const closed = '!document.querySelector(".wiring-dialog")';
       assert.equal(await evaluate(select('controller') + '.value'), usbController.key);
       assert.match(await evaluate(select('controller') + '.selectedOptions[0].textContent'), /USB controller · COM14/);
+      const overview = 'document.querySelector(".wiring-overview")';
+      assert.match(await evaluate(overview + '.textContent'), /Beta.*USB controller.*槽位 3/);
+      await evaluate(overview + '.querySelector("button").click()');
+      assert.equal(await evaluate(select('board') + '.value'), 'B');
+      assert.equal(await evaluate(select('slot') + '.value'), '3');
+      await choose('#wiring-local-board', '');
       assert.deepEqual(await evaluate(`Array.from(${select('slot')}.options).slice(1).map(option => [option.value, option.disabled])`),
         [['0',false], ['1',false], ['2',false], ['3',true]]);
       assert.equal(await evaluate(save + '.disabled'), true);
