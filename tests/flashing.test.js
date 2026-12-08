@@ -4627,6 +4627,41 @@ test('a saved Fastboot sequence prepares USB through the shared workflow and wai
   assert.equal(submitted.payload.target_generation,scopedUSB.target_generation);
 });
 
+test('a verified BootROM attachment reads capabilities without another hardware identity probe', async () => {
+  const h = harness();
+  h.api.open(controlledBoard);
+  h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const target = {...scopedUSB, mode:'bootrom', supported:true, usb:{port_path:[3,4,2]}};
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const request = h.take('/api/flash-capabilities?target_id=');
+  assert.match(request.url, /target_generation=usb-generation-2/);
+  assert.match(request.url, new RegExp('serial=' + controlledBoard.serial));
+  request.resolve({...usbCapabilities, ...target, custom_fastboot_sequence:true}); await drain();
+  assert.equal(h.requests.length, 0);
+  assert.match(h.get('fl-board').textContent, /USB 端口 3\.4\.2/);
+});
+
+test('remembered flash wiring prioritizes the read-only probe without assuming the board identity', async () => {
+  const h = harness();
+  h.api.open({...controlledBoard, usb_wiring:{flash:{state:'last_verified', path:'3-4.2'}}});
+  h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const stranger = {...scopedUSB, serial:'', target_id:'other-port', target_generation:'other-generation', usb:{port_path:[3,4,1]}};
+  const samePort = {...scopedUSB, serial:'', usb:{port_path:[3,4,2]}};
+  h.take('/api/flash-discover').resolve({targets:[stranger,samePort]}); await drain();
+  const first = h.take('/api/flash-target');
+  assert.equal(first.payload.target_id, samePort.target_id);
+  assert.equal('serial' in first.payload, false);
+  first.resolve({target:{...samePort, serial:'OTHER-BOARD-42'}}); await drain();
+  const second = h.take('/api/flash-target');
+  assert.equal(second.payload.target_id, stranger.target_id);
+  second.resolve({target:{...stranger, serial:controlledBoard.serial},capabilities:usbCapabilities}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.requests.length, 0);
+});
+
 test('the next Fastboot sequence offers device preparation when the returned BootROM cannot prove its serial', async () => {
   const h = harness(new Map(), {canManageFastbootSequences:() => true, confirm:() => true});
   await openWithoutUSB(h, 'normal', controlledDownloadCapabilities);

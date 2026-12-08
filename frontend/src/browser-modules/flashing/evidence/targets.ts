@@ -142,6 +142,13 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       if (matched.length === 1) return {target:matched[0], probe:undefined};
       if (matched.length > 1) throw new Error(tr('同一序列号对应多个 USB 设备，请检查接线。'));
 
+      // A known socket only decides which connection to inspect first.
+      const wiring = context.usb_wiring?.flash;
+      const savedPort = wiring?.state === 'verified' || wiring?.state === 'last_verified'
+        ? wiring.path?.replace('-', '.') : '';
+      if (savedPort) candidates.sort((left, right) =>
+        Number(portOf(right) === savedPort) - Number(portOf(left) === savedPort));
+
       // BootROM may have no serial in its USB descriptor. Identity must come
       // from a probe of this exact attachment, never from the number of devices.
       for (const candidate of candidates) {

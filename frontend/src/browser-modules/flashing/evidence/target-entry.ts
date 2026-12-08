@@ -1,4 +1,5 @@
 import type {FlashImageMode} from './image-inputs';
+import {query} from '../target-scope';
 
 /* Select a particular USB attachment, or restore the original task before probing it. */
 export const {createTargetEntry, createConnectedTarget} = (function (browser: Window) {
@@ -152,11 +153,16 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       const sequence = options.begin(selected);
       const current = () => options.current(selected, sequence);
       const history = async () => await options.loadHistory(selected, sequence, null, fresh) || automatic && !options.view().open;
+      // The collector cleared the previous inspection if this USB attachment changed.
+      const alreadyInspected = !!generation && !!selected.serial && target.supported === true
+        && !linkConflicts(target.console_link) && (!view.page || view.page.serial === selected.serial);
       try {
         // A running task owns the USB endpoint; avoid a competing capability probe after refresh.
         if (await history() || !current()) return;
         if (selected.present === false) { status('设备未连接，原任务待处理'); return; }
-        const result = probed || await probe(selected);
+        const result = probed || (alreadyInspected ? {
+          target, capabilities:await options.request<FlashCapabilities>('/api/flash-capabilities?' + query(selected).slice(1))
+        } : await probe(selected));
         if (!current()) return;
         const resolved = result.target || target, resolvedGeneration = generationOf(resolved);
         const capabilities = result.capabilities || result;
@@ -191,7 +197,8 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
         }
         if (current()) {
           const page = options.view().page || manualPage;
-          if (page?.serial && errorStatus(error) === 409 && errorText(error) === 'USB probe did not verify the selected board serial') {
+          if (page?.serial && errorStatus(error) === 409
+              && (alreadyInspected || errorText(error) === 'USB probe did not verify the selected board serial')) {
             // A returned BootROM attachment may still carry the registry's previous serial.
             options.rejectIdentity(selected, page);
             options.restorePage(page, manualPage);
