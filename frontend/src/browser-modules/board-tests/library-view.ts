@@ -10,6 +10,7 @@ export interface BoardCaption {key: string; serial: string; label?: string}
 interface LibraryProps {
   source: LibrarySource;
   board: BoardCaption | undefined;
+  scoped: boolean;
   select(source: LibrarySource): void;
   openTitanX(): void;
   close(): void;
@@ -49,7 +50,7 @@ function VisualCasePanel({hidden}: {hidden: boolean}) {
     h('ul', {id:'board-tests-visual-results', class:'board-tests-team-list'}));
 }
 
-export function CaseLibrary({source, board, select, openTitanX, close}: LibraryProps) {
+export function CaseLibrary({source, board, scoped, select, openTitanX, close}: LibraryProps) {
   const icon = (name: string) => h('svg', {class:'icon', 'aria-hidden':'true'},
     h('use', {href:'/static/icons.svg#i-' + name}));
   // Keep every panel mounted so its nested rendering roots survive tab changes.
@@ -64,8 +65,8 @@ export function CaseLibrary({source, board, select, openTitanX, close}: LibraryP
         h('div', {class:'board-tests-sources is-tabs', role:'group', 'aria-label':'用例来源'},
           librarySources.map(({id, label}) => h('button', {key:id, id:'board-tests-' + id + '-tab',
             type:'button', 'aria-pressed':source === id, 'aria-controls':'board-tests-' + id,
-            onClick:() => select(id)}, label))),
-        h('button', {id:'titanx-setup-open', type:'button', hidden:source !== 'team', onClick:openTitanX},
+            onClick:() => select(id)}, scoped && id === 'local' ? '运行记录' : label))),
+        h('button', {id:'titanx-setup-open', type:'button', hidden:scoped || source !== 'team', onClick:openTitanX},
           icon('settings'), '工位接入')),
       h(LocalCasePanel, {hidden:source !== 'local'}),
       h(TeamCasePanel, {hidden:source !== 'team'}),

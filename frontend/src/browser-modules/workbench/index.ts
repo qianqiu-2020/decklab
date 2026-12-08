@@ -316,6 +316,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const titanxDialog = browser.document.getElementById('titanx-setup') as HTMLDialogElement | null;
   const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser) : undefined;
   const boardTests = createUseCaseLibraryEntry({
+    scopedMaintenance: () => !!maintenanceActor,
     openTitanX: titanx?.open,
     replayAgent: deviceAgent,
     openCommandReceipt: taskUI.openCommandReceipt,

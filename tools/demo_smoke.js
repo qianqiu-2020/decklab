@@ -205,12 +205,13 @@ async function until(check, description) {
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
-  const teamCasesOnly = process.argv.includes('--team-cases-only');
+  const scopedTeamCases = process.argv.includes('--scoped-team-cases-only');
+  const teamCasesOnly = scopedTeamCases || process.argv.includes('--team-cases-only');
   if (teamCasesOnly || process.argv.includes('--local-case-launch-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial, connection_id:connection} = devices.find(device => device.key === 'demo-k3');
     const test = teamCasesOnly ? require('./browser_team_cases') : require('./browser_local_case_launch');
-    const result = await test({evaluate, rpc, until, boardKey:key, serial, connection});
+    const result = await test({evaluate, rpc, until, boardKey:key, serial, connection, scoped:scopedTeamCases});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;

@@ -3027,6 +3027,7 @@ class InstalledGatewayTests(unittest.TestCase):
                          'the production registry fixture needs Linux pidfd support')
     def test_team_test_retry_shares_verified_failure_and_task_with_web(self):
         from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.fleet_maintenance import COOKIE, Ticket
         from decklab_core.team_cases import TeamCases
         from decklabctl import Client, ClientError
         from test_flash_discovery_integration import automatic_flashing
@@ -3050,6 +3051,9 @@ class InstalledGatewayTests(unittest.TestCase):
                 plan['status'] = 2
                 return None
             responses = {
+                '/caseInfo/page': {'list': [{'id': 5, 'caseName': 'Resume', 'caseCode': 'R',
+                                            'isAutomated': True, 'isAutomationCompleted': True, 'reviewStatus': 2}],
+                                   'total': 1},
                 '/task/record/job/job-old': [old_round], '/taskInfo/15': {'id': 15, 'status': 2},
                 '/taskInfo/taskCase/list/15': [{'id': 41, 'caseId': 5}],
                 '/caseInfo/5': {'id': 5, 'caseName': 'Resume', 'caseCode': 'R',
@@ -3165,6 +3169,47 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(scoped_round['result']['structuredContent']['logs'], ['fixture round output'])
                 self.assertTrue(tool('get_team_test_round', round_query, maintainer)['result']['isError'])
                 self.assertEqual(len(dispatches), 2)
+
+                ticket = Ticket('fixture-node', serial, serial, device.connection_id, 'fixture-project',
+                                'web', 'team-maintenance-nonce', int(time.time()) + 90)
+                browser_token, _ = fixture.grants.issue('device', serial, ttl=300, role='maintainer', fleet=ticket)
+                fixture.control.fleet_node = SimpleNamespace(maintenance_allowed=lambda node, board:
+                    (node, board) == ('fixture-node', serial))
+                address = f'https://127.0.0.1:{fixture.control.https_port}'
+                tls = ssl.create_default_context(cadata=fixture.control.https_ca)
+
+                def browser(route, *, query=None, payload=None):
+                    url = address + route + ('?' + urlencode(query) if query else '')
+                    data = json.dumps(payload).encode() if payload is not None else None
+                    req = Request(url, data, headers={'Origin': address, 'Content-Type': 'application/json',
+                                                     'Cookie': COOKIE + '=' + browser_token})
+                    try:
+                        with urlopen(req, context=tls, timeout=4) as reply:
+                            return reply.status, json.load(reply)
+                    except HTTPError as error:
+                        with error:
+                            return error.code, json.load(error)
+
+                cases = {**web_scope, 'view': 'cases', 'name': 'Resume', 'page': 1}
+                self.assertEqual(browser('/api/team-test-cases', query=cases)[1]['cases'][0]['name'], 'Resume')
+                self.assertEqual(browser('/api/team-test-cases', query={**cases, 'connection_id': 'stale'})[0], 409)
+                self.assertEqual(browser('/api/team-test-cases', query={**cases, 'view': 'groups'})[0], 403)
+                self.assertEqual(browser('/api/board-test-cases')[0], 403)
+                status, opened = browser('/api/task-start', payload={**web_scope, 'kind': 'board-test',
+                    'source': 'titanx', 'case': 5, 'rounds': 1, 'request_id': 'fixture-team-browser-01'})
+                self.assertEqual(status, 202, opened)
+                browser_task = opened['task']['id']
+                for _ in range(100):
+                    status, observed = browser('/api/task', query={**web_scope, 'id': browser_task})
+                    self.assertEqual(status, 200, observed)
+                    if observed['task']['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.assertEqual(observed['task']['state'], 'completed', observed)
+                status, evidence = browser('/api/team-test-cases',
+                    query={**web_scope, 'view': 'round', 'task_id': browser_task, 'round': 1})
+                self.assertEqual((status, evidence.get('logs')), (200, ['fixture round output']))
+                self.assertEqual(len(dispatches), 3)
 
     def test_local_cases_share_definitions_and_run_receipts_with_web(self):
         from io import BytesIO

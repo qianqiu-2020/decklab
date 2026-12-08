@@ -26,7 +26,7 @@ const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
 
 interface SearchProps {
   group: string;
-  groups: Entry[];
+  groups?: Entry[];
   draft: string;
   changeGroup(group: string): void;
   changeDraft(query: string): void;
@@ -39,7 +39,7 @@ export function Search({group, groups, draft, changeGroup, changeDraft, search}:
       event.preventDefault();
       search(String(new FormData(event.currentTarget).get('name') || ''));
     }},
-  h('label', {class:'ft-field'}, '用例组', h('select', {id:'board-tests-team-group', value:group,
+  groups && h('label', {class:'ft-field'}, '用例组', h('select', {id:'board-tests-team-group', value:group,
     onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => changeGroup(event.currentTarget.value)},
     h('option', {value:''}, '全部用例'),
     groups.map(entry => h('option', {key:entry.id, value:String(entry.id)}, entry.name)))),
@@ -87,7 +87,7 @@ interface DetailProps {
   retry: boolean;
   blocked: boolean;
   taskStates: Record<string, string>;
-  bind(): void;
+  bind?(): void;
   run(rounds: number): void;
   openReceipt?(id: string, kind: ReceiptKind, button: HTMLButtonElement): void;
 }
@@ -95,7 +95,7 @@ interface DetailProps {
 function Execution({data, retry, blocked, bind, run}: Pick<DetailProps, 'retry' | 'blocked' | 'bind' | 'run'> & {data: Details}) {
   if (!data.mapped) {
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
-      h('button', {type:'button', onClick:bind}, '接入当前板卡'));
+      bind && h('button', {type:'button', onClick:bind}, '接入当前板卡'));
   }
   if (!data.case.runnable) {
     return h('p', null, !data.case.automated ? '此用例尚未自动化。'

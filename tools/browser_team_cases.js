@@ -1,28 +1,41 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-module.exports = async function teamCases({evaluate, rpc, until, boardKey, serial, connection}) {
+module.exports = async function teamCases({evaluate, rpc, until, boardKey, serial, connection, scoped = false}) {
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
     const fetch = window.fetch.bind(window);
+    const scoped = ${scoped};
+    const scope = ${JSON.stringify({key:boardKey, serial, connection_id:connection})};
     const members = Array.from({length:22}, (_, i) => ({id:i+1, name:'接口检查 ' + String(i+1).padStart(2,'0'),
       code:'CASE-' + (i+1), automated:true, review_status:0, runnable:true, order:i+1, times:2,
       prerequisite:'已准备测试设备', steps:[{command:'echo ready',expected:'ready'}]}));
-    const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[]};
+    const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[], denied:[], access:false};
     const task = {id:'team-fixture', kind:'team-plan', state:'completed', progress:{total:2},
       result:{source:'titanx', case_name:members[21].name, completed_rounds:2, platform_device:'test-board',
         platform_task_id:19, recent_rounds:[{round:2,status:'passed'}]}};
     window.confirm = text => { fixture.confirmations.push(text); return true; };
     window.fetch = (input, options) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href);
+      function deny() {
+        fixture.denied.push(url.pathname + url.search);
+        return Promise.resolve(Response.json({error:'requires station owner'}, {status:403}));
+      }
+      if (scoped && url.pathname === '/api/access') return fetch(input, options).then(async response => {
+        fixture.access = true;
+        return Response.json({...await response.json(), maintenance_browser_session:true, board_recovery_authorized:false,
+          grant_actor:'fleet-maintainer-fixture', grant_role:'maintainer', grant_scope:'device'});
+      });
       if (url.pathname === '/api/hardware' && url.searchParams.has('test_cases'))
-        return Promise.resolve(Response.json({test_cases:['rtc-wake']}));
+        return scoped ? deny() : Promise.resolve(Response.json({test_cases:['rtc-wake']}));
       if (url.pathname === '/api/board-test-cases')
-        return Promise.resolve(Response.json({cases:[{id:'rtc-wake', kind:'builtin', name:'内置休眠'}]}));
+        return scoped ? deny() : Promise.resolve(Response.json({cases:[{id:'rtc-wake', kind:'builtin', name:'内置休眠'}]}));
       if (url.pathname === '/api/tasks' && url.searchParams.get('limit') === '100')
         return Promise.resolve(Response.json({tasks:[]}));
       if (url.pathname === '/api/team-test-cases') {
         const params = Object.fromEntries(url.searchParams);
         fixture.queries.push(params);
+        if (scoped && (!['cases','detail','round'].includes(params.view)
+            || Object.entries(scope).some(([key,value]) => params[key] !== value))) return deny();
         if (params.view === 'groups') return Promise.resolve(Response.json({groups:[{id:3,name:'接口回归'}]}));
         if (params.view === 'members') return Promise.resolve(Response.json({configured:true,members}));
         if (params.view === 'detail') {
@@ -55,6 +68,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await rpc('Page.reload');
   const board = '[data-key="' + boardKey + '"]';
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(board) + '))'), 'station devices');
+  if (scoped) await until(() => evaluate('teamFixture.access'), 'maintenance session metadata');
   await evaluate(`window.teamNode = name => document.getElementById('board-tests-team-' + name);
     window.teamSearch = name => {
       teamNode('name').value = name;
@@ -63,6 +77,28 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     };
     document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click();`);
   await until(() => evaluate(`Boolean(teamNode('tab'))`), 'case library');
+  if (scoped) {
+    await until(() => evaluate(`teamNode('tab').getAttribute('aria-pressed') === 'true' &&
+      teamNode('list').querySelectorAll('button').length === 2`), 'board-scoped team catalogue opens directly');
+    assert.deepEqual(await evaluate(`[teamNode('group') === null, document.getElementById('titanx-setup-open').hidden,
+      document.getElementById('board-tests-new-case') === null, document.getElementById('board-tests-local-tab').textContent]`),
+    [true,true,true,'运行记录']);
+    await evaluate(`teamNode('list').querySelector('button').click()`);
+    await until(() => evaluate(`teamNode('detail').querySelector('form')?.checkVisibility()`), 'scoped launch form');
+    await evaluate(`const form = teamNode('detail').querySelector('form');
+      form.elements.namedItem('rounds').value = '2'; form.requestSubmit();`);
+    await until(() => evaluate(`document.getElementById('board-tests-local-tab').getAttribute('aria-pressed') === 'true' &&
+      document.getElementById('board-tests-result').textContent.includes('任务 19')`), 'scoped task receipt in run history');
+    const {queries, starts, denied} = await evaluate('teamFixture');
+    assert.deepEqual(denied, []);
+    assert.deepEqual(queries.filter(item => item.view !== 'round').map(({view, key, serial, connection_id}) =>
+      [view,key,serial,connection_id]), [['cases',boardKey,serial,connection],['detail',boardKey,serial,connection]]);
+    assert.equal(starts.length,1);
+    const {key, serial: submittedSerial, connection_id, source, kind, rounds} = starts[0];
+    assert.deepEqual([key,submittedSerial,connection_id,source,kind,rounds],
+      [boardKey,serial,connection,'titanx','board-test',2]);
+    return {maintenance_catalogue:true, station_settings_hidden:true, exact_team_scope:true, scoped_task_receipt:true};
+  }
   await evaluate(`teamNode('tab').click();`);
   await until(() => evaluate(`Boolean(teamNode('group').querySelector('option[value="3"]')) &&
     teamNode('status').textContent.includes('1 / 2')`), 'initial team catalogue');
