@@ -86,6 +86,15 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
   function createTargetDiscovery(options: DiscoveryOptions) {
     let targets: FlashBoard[] = [], preferred = '', reason = '', manual = false;
     let refresh: {view: DiscoveryView} | null = null;
+    let rejected: {serial: string | undefined; id: string | undefined; generation: string | undefined} | null = null;
+
+    function rejectIdentity(target: FlashBoard, board: FlashBoard) {
+      rejected = {serial:board.serial, id:idOf(target), generation:generationOf(target)};
+    }
+
+    function rejectedFor(target: FlashBoard, page: FlashBoard) {
+      return !!rejected && rejected.serial === page.serial && rejected.id === idOf(target) && rejected.generation === generationOf(target);
+    }
 
     function resetHints() { manual = false; reason = ''; }
 
@@ -96,6 +105,8 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     function manualMessage() {
       const page = options.view().page;
       if (reason) return reason;
+      if (page && targets.some(target => target.present !== false && rejectedFor(target, page)))
+        return 'USB 尚未核实为当前开发板，请重新准备设备。';
       if (!manual && targets.some(target => target.present !== false))
         return '已检测到下载设备，但与当前板卡身份不匹配。请核对串口和刷机线。';
       if (manual) return 'USB 下载设备已出现。请选择本次要刷写的 USB 设备。';
@@ -127,7 +138,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       }
       const identityConflict = () => new Error(tr('USB 与串口身份冲突，请核对当前开发板接线。'));
       if (candidates.some(conflicts)) throw identityConflict();
-      const matched = candidates.filter(target => linkedSerial(target) === context.serial);
+      const matched = candidates.filter(target => !rejectedFor(target, context) && linkedSerial(target) === context.serial);
       if (matched.length === 1) return {target:matched[0], probe:undefined};
       if (matched.length > 1) throw new Error(tr('同一序列号对应多个 USB 设备，请检查接线。'));
 
@@ -136,7 +147,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       for (const candidate of candidates) {
         if (!stillWaiting() || options.view().page !== context) return null;
         const state = candidate.console_link?.state;
-        if (candidate.serial || state === 'mismatch' || state === 'ambiguous') continue;
+        if (rejectedFor(candidate, context) || candidate.serial || state === 'mismatch' || state === 'ambiguous') continue;
         const id = idOf(candidate), generation = generationOf(candidate);
         if (!id || !generation || attempted.has(generation)) continue;
         attempted.add(generation);
@@ -179,7 +190,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         reason = result.reason || '';
         const present = targets.filter(target => target.present !== false);
         const page = scan.view.page;
-        if (page) manual = !stable && present.some(target => eligible(target, page));
+        if (page) manual = !stable && present.some(target => !rejectedFor(target, page) && eligible(target, page));
         if (stable && selected && live) {
           // Negotiated speed and stage can change on an unchanged connection.
           if ('usb_link_speed' in live) selected.usb_link_speed = live.usb_link_speed;
@@ -217,7 +228,8 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       if (!options.canDiscover()) return;
       options.setBusy(true);
       options.reset(false);
-      const view = options.view(), waiting = () => current(view);
+      let view = options.view();
+      const waiting = () => current(view);
       options.status('正在检测下载模式设备…');
       try {
         const result = await enumerate();
@@ -232,15 +244,21 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
           if (match) {
             options.setBusy(false);
             await options.select(match.target, true, match.probe);
-            return options.hasTarget();
+            const selected = options.view();
+            if (selected.page !== page || selected.epoch !== view.epoch || !options.isOpen()) return;
+            if (options.hasTarget()) return true;
+            if (selected.board !== page) return false;
+            // The probe returned us to the original board page. Load its wiring
+            // so preparation can ask for and verify a fresh USB attachment.
+            view = selected;
           }
           const wiring = page.serial ? await options.readWiring(page).catch(() => null) : null;
           if (!waiting()) return;
           options.setWiring(wiring);
-          manual = targets.some(target => eligible(target, page));
+          manual = targets.some(target => !rejectedFor(target, page) && eligible(target, page));
           reason = result.reason || '';
           options.draw();
-          options.status(wiring && !manual && !reason ? '' : manualMessage());
+          options.status(wiring && !manual && !reason && !targets.some(target => rejectedFor(target, page)) ? '' : manualMessage());
           return true;
         }
         if (!targets.length) options.status(result.reason || '未检测到下载模式设备，请检查 USB 数据线和下载模式。');
@@ -262,7 +280,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       }
     }
 
-    return {discover, refreshUSB, enumerate, findBoard, manualMessage, resetHints,
+    return {discover, refreshUSB, enumerate, findBoard, manualMessage, resetHints, rejectIdentity,
       get targets() { return targets; },
       get manual() { return manual; },
       allowManual(value: boolean) { manual = value; },

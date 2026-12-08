@@ -20,6 +20,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
     begin(target: FlashBoard): number;
     release(): void;
     restorePage(page: FlashBoard | null, original?: FlashBoard | null): void;
+    rejectIdentity(target: FlashBoard, page: FlashBoard): void;
     detachManualPage(): void;
     beginManualChoice(): void;
     clearManualChoice(): void;
@@ -188,7 +189,15 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
         if (current() && errorStatus(error) === 423) {
           try { if (await history()) return; } catch (_) { /* Preserve the original endpoint error. */ }
         }
-        if (current()) status(errorText(error));
+        if (current()) {
+          const page = options.view().page || manualPage;
+          if (page?.serial && errorStatus(error) === 409 && errorText(error) === 'USB probe did not verify the selected board serial') {
+            // A returned BootROM attachment may still carry the registry's previous serial.
+            options.rejectIdentity(selected, page);
+            options.restorePage(page, manualPage);
+            status('USB 尚未核实为当前开发板，请重新准备设备。');
+          } else status(errorText(error));
+        }
       } finally {
         if (current()) options.release();
       }

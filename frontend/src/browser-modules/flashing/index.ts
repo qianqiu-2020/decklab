@@ -232,8 +232,9 @@ function create(options: FlashingOptions) {
     begin:beginTargetSelection, release:function () { busy = false; updateControls(); },
     restorePage:function (page, original) {
       if (original) { pageBoard = original; downloadTargets.allowManual(true); }
-      board = original || page || {}; busy = false; updateControls();
+      board = original || page || {}; busy = false; renderTarget(); updateControls();
     },
+    rejectIdentity:downloadTargets.rejectIdentity,
     detachManualPage:function () {
       pageBoard = null; downloadTargets.allowManual(false); downloadWiring = null; downloadControl.reset();
     },

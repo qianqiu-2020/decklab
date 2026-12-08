@@ -788,6 +788,7 @@
     '不支持此镜像格式': 'This image format is unsupported',
     '极速刷写': 'Fast flash', '普通刷机': 'Standard flash', 'URL 极速刷机': 'Flash directly from URL',
     '刷机与启动': 'Flash and boot', '刷新 USB 列表': 'Refresh USB list', '系统盘选项': 'System disk options',
+    'USB 尚未核实为当前开发板，请重新准备设备。': 'The USB connection has not been verified for this board. Prepare the device again.',
     '系统包 URL': 'System image URL', '填入 URL': 'Use URL',
     '请选择支持 URL 极速刷机的系统包。': 'Choose a system archive supported by URL fast flash.',
     '使用内置分区表？': 'Use the built-in partition table?',

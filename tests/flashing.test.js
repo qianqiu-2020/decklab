@@ -4627,6 +4627,64 @@ test('a saved Fastboot sequence prepares USB through the shared workflow and wai
   assert.equal(submitted.payload.target_generation,scopedUSB.target_generation);
 });
 
+test('the next Fastboot sequence offers device preparation when the returned BootROM cannot prove its serial', async () => {
+  const h = harness(new Map(), {canManageFastbootSequences:() => true, confirm:() => true});
+  await openWithoutUSB(h, 'normal', controlledDownloadCapabilities);
+  const editor = h.get('fl-fastboot-sequence');
+  editor.open = true; editor.emit('toggle');
+  const recipes = [{id:'first',revision:'r1',name:'First',script:'fastboot continue'},
+    {id:'second',revision:'r2',name:'Second',script:'fastboot getvar version'}];
+  h.take('/api/flash-target').resolve({presets:recipes}); await drain();
+  const choose = id => { h.get('fl-sequence-picker').value = id; h.get('fl-sequence-picker').emit('change'); };
+  choose('first');
+  const start = await startControlledDownload(h, 'fl-sequence-run');
+  start.resolve({task:controlledDownloadTask(start.payload.request_id)}); await drain();
+  await adoptControlledDownload(h, {...verifiedDownloadCapabilities, custom_fastboot_sequence:true});
+  h.get('fl-sequence-run').click();
+  const first = h.take('/api/flash-target');
+  assert.equal(first.payload.action, 'sequence-run');
+  first.resolve({task:{id:'first-run',kind:'flash-inspect',state:'completed',
+    flash:{operation:'fastboot-sequence'},result:{steps_completed:1}}}); await drain();
+  h.take('/api/flash-events?id=first-run').resolve({events:[]}); await drain();
+  h.get('fl-new').click();
+  const returned = {...scopedUSB, mode:'bootrom', target_generation:'returned-bootrom'};
+  h.take('/api/flash-discover').resolve({targets:[returned]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const rejected = h.take('/api/flash-target');
+  assert.equal(rejected.payload.target_generation, returned.target_generation);
+  rejected.resolve({error:'USB probe did not verify the selected board serial'}, 409); await drain();
+  h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'next-round'}}); await drain();
+  choose('second');
+  assert.equal(h.get('fl-sequence-run').textContent, '准备设备');
+  assert.equal(h.get('fl-sequence-run').disabled, false);
+  assert.match(h.get('fl-status').textContent, /尚未核实/);
+  assert.equal(h.requests.length, 0);
+
+  h.get('fl-sequence-run').click();
+  h.take('/api/flash-discover').resolve({targets:[returned]}); await drain();
+  h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'next-round'}}); await drain();
+  assert.equal(h.get('fl-reenter-dialog').open, true);
+  assert.equal(h.requests.length, 0);
+  h.get('fl-reenter-submit').click(); await drain();
+  const next = h.take('/api/task-start');
+  assert.equal(next.payload.resolve_flash_target, true);
+  assert.equal(next.payload.serial, controlledBoard.serial);
+  assert.equal(next.payload.connection_id, controlledBoard.connection_id);
+  const fresh = {...scopedUSB, target_generation:'verified-for-next-round'};
+  next.resolve({task:controlledDownloadTask(next.payload.request_id, {id:'next-native-download',
+    result:{flash_target:fresh}})}); await drain();
+  const details = h.take('/api/flash-capabilities?target_id=');
+  assert.match(details.url, /target_generation=verified-for-next-round/);
+  details.resolve({...verifiedDownloadCapabilities, ...fresh, custom_fastboot_sequence:true}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.get('fl-sequence-run').textContent, '运行序列');
+  assert.equal(h.requests.length, 0);
+  h.get('fl-sequence-run').click();
+  const submitted = h.take('/api/flash-target');
+  assert.equal(submitted.payload.id, 'second');
+  assert.equal(submitted.payload.target_generation, fresh.target_generation);
+});
+
 test('Fastboot uses the original task after the response times out on the selected USB', async () => {
   const h = harness(new Map(), {confirm:() => true});
   const target = {...norTarget, mode:'loader',serial:'SN-K3',usb:{port_path:[3,4,3]}};
