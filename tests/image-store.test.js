@@ -255,9 +255,11 @@ function setup(request, storage=new Map()){
   const initial=[];
   const sourced=setup(url=>{initial.push(url);return Promise.resolve(url.startsWith('/api/image-library')?{artifacts:[],tasks:[]}:{entries:[]});});
   sourced.store.open(()=>{},{source:'local'});await flush();assert.equal(sourced.ids['is-source'].value,'local');
-  assert.equal(initial[0],'/api/image-library');
+  assert.equal(initial[0],'/api/image-library?group=fastboot-sequences');
   sourced.store.open(()=>{},{source:'public'});await flush();assert.equal(sourced.ids['is-source'].value,'public');
   assert.ok(initial[1].startsWith('/api/image-catalog?source=public'));
+  sourced.store.open(()=>{},{source:'local',fileOnly:true});await flush();
+  assert.equal(initial[2],'/api/image-library');
   const dir=(name,path)=>({name,path,kind:'directory'});
   const pkg=(name)=>({name,kind:'package',url:'https://images.example.test/'+name});
   const tree={
@@ -352,7 +354,7 @@ function setup(request, storage=new Map()){
   assert.equal(browse.buttons(browse.ids['is-channel']).length,1);
   let lateVersion;
   const late=setup(url=>{
-    if(url==='/api/image-library')return Promise.resolve({artifacts:[{id:'safe',name:'current.itb',size:1}],tasks:[]});
+    if(url==='/api/image-library?group=fastboot-sequences')return Promise.resolve({artifacts:[{id:'safe',name:'current.itb',size:1}],tasks:[]});
     const target=new URL(url,'http://fixture');const path=target.searchParams.get('path')||'';
     if(path==='k3/version/bianbu/v4.0.10/')return new Promise(resolve=>{lateVersion=resolve;});
     return Promise.resolve({entries:tree[path]});
