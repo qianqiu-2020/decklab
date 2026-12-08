@@ -109,7 +109,9 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await pick(firmwareName);
   assert.equal(await evaluate(el('fl-fast-url')+'.value'),firmwareURL);
   assert.deepEqual(await checks(),[false,true,false]);
-  assert.equal(await evaluate(el('fl-fast-disk')+'.hidden'),true);
+  assert.equal(await evaluate(el('fl-fast-disk-field')+'.hidden'),true);
+  assert.equal(await evaluate(el('fl-fast-read-disks')+'.hidden'),false);
+  assert.equal(await evaluate(el('fl-fast-read-disks')+'.disabled'),false);
   await shot('firmware-only');
   await click('fl-fast-system');
   await evaluate(el('fl-fast-url')+'.dispatchEvent(new Event("change",{bubbles:true}))');
@@ -198,9 +200,11 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await click('fl-close');
   await open(extended);
   const probesBeforeReplacement = mock.probes.length;
+  await click('fl-fast-read-versions');
   await click('fl-fast-read-disks');
   await wait(el('fl-fast-read-disks')+'.disabled && '+el('flash-dialog')+'.dataset.taskState==="running"', 'second inventory in flight');
   assert.equal(mock.inventoryRequests.length,2);
+  assert.equal(mock.inventoryRequests[1].include_versions,true);
   assert.equal(mock.inventoryRequests[1].target_generation,extended+'-after-read');
   mock.completeInventory(true);
   await wait(el('fl-status')+'.textContent.includes("读取后 USB 连接已变化")','refuse a read receipt from a replaced attachment');
