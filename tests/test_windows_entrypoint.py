@@ -380,7 +380,8 @@ class WindowsSplitRoleTests(unittest.TestCase):
                 (assets / 'index.html').write_text(assets.name, encoding='utf-8')
                 (assets / 'static' / 'app.js').write_text('// Station Web test fixture\n', encoding='utf-8')
             (base / 'web-settings.json').write_text(json.dumps({
-                'version': 1, 'environment': {'STATIC': str(original)}, 'documents': {}}), encoding='utf-8')
+                'version': 1, 'environment': {'STATIC': str(original), 'HTTPS_LISTEN_ADDRESSES': '127.0.0.1'},
+                'documents': {}}), encoding='utf-8')
             env = {key: value for key, value in os.environ.items() if not key.startswith('DECKLAB_')}
             env.update(DECKLAB_BASE=str(base), DECKLAB_STATIC=str(ROOT), DECKLAB_AUTH_TOKEN='station-test-owner')
             command = self.station_command()

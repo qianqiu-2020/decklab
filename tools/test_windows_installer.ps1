@@ -188,9 +188,16 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
         $configuration.environment | Add-Member -NotePropertyName HTTPS_LISTEN_ADDRESSES -NotePropertyValue '127.0.0.1' -Force
         [IO.File]::WriteAllText($webSettings, ($configuration | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
         $expectedBind = '0.0.0.0'
+        $restartError = Join-Path $proxyDir 'lan-restart-error.log'
         $restarted = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
-            -ArgumentList '--bind', $expectedBind, '--port', $port, '--no-browser'
-        $running = Get-RunningHost $after.supervisor_pid $version
+            -ArgumentList '--bind', $expectedBind, '--port', $port, '--no-browser' `
+            -RedirectStandardError $restartError
+        try {
+            $running = Get-RunningHost $after.supervisor_pid $version
+        } catch {
+            Get-Content -LiteralPath $restartError -Tail 16 | Write-Host
+            throw
+        }
         if ($running.supervisor_pid -ne $restarted.Id) { throw 'The restarted LAN fixture was not the running station.' }
         Test-Https $version $running.web_pid
         if ((Get-FileHash -LiteralPath $stationCa).Hash -ne $caHash) { throw 'The issuer changed during the LAN restart.' }

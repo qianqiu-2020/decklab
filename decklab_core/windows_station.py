@@ -371,7 +371,11 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
 
     packaged = getattr(sys, 'frozen', False)
     separate_agent = components is not None or (packaged and not options.demo)
-    environment = dict(os.environ, DECKLAB_BASE=str(settings.path.parent))
+    web_port = options.port or _available_port()
+    # All roles validate the shared settings. Give the backend the same HTTP
+    # bind as the Web child before either validates explicit HTTPS listeners.
+    environment = dict(os.environ, DECKLAB_BASE=str(settings.path.parent),
+                       DECKLAB_BIND=options.bind, DECKLAB_PORT=str(web_port))
     if options.demo:
         environment.update(DECKLAB_DEMO='1', DECKLAB_HTTPS_PORT='0', DECKLAB_MCP_ENABLED='0')
     current = _asset_root(settings.effective()['environment']['STATIC'])
@@ -382,7 +386,6 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
             live_assets = components.selected(None)
         except (OSError, ValueError) as error:
             print(f'DeckLab Web component unavailable: {error}', file=sys.stderr, flush=True)
-    web_port = options.port or _available_port()
     backend_port = _available_port()
     while backend_port == web_port:
         backend_port = _available_port()
