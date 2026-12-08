@@ -2,6 +2,7 @@
 import base64
 import binascii
 
+from .request_client import request_client_id
 from .results import response
 from .tasks import TaskError
 
@@ -76,7 +77,7 @@ class ArtifactActions:
             result = {'ok': True, 'artifact': artifact}
             if action == 'seal' and payload.get('prepare_image') is True:
                 from .image_preparation import for_manager
-                task = for_manager(self.manager).after_upload(artifact, actor, payload.get('client_id', ''))
+                task = for_manager(self.manager).after_upload(artifact, actor, request_client_id(payload))
                 if task:
                     result['preparation_task'] = task
             return response(200, result)

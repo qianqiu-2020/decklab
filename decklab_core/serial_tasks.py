@@ -5,6 +5,7 @@ import shlex
 import threading
 import time
 
+from .request_client import request_client_id
 from .adb_tasks import OUTPUT_BYTES, command_input, serial_window, titanx_context
 from .api_contract import RESERVED_COMMAND_MAX_SECONDS
 from .board_ownership import ownership_for
@@ -41,7 +42,7 @@ def start(manager, device, payload, actor):
         return manager.tasks.store.get(previous)
     if not device.present or stop.is_set() or payload.get('connection_id') != connection:
         raise TaskError('板卡串口连接已变化', 409)
-    client = payload.get('client_id', '') if actor == 'web' else ''
+    client = request_client_id(payload) if actor == 'web' else ''
     if not isinstance(client, str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client):
         raise TaskError('invalid task client')
     ownership = ownership_for(manager)

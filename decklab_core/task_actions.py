@@ -3,6 +3,7 @@ import hashlib
 import re
 import secrets
 import uuid
+from .request_client import request_client_id
 from .actions import DeviceActions, validate_identify_request
 from .results import response
 from .storage import IdentityError
@@ -250,7 +251,7 @@ class TaskActions:
                     return invalid
             elif 'association' in payload or payload.get('init_boot_marker') is True:
                 raise TaskError('identity association or marker initialization requires an identify task')
-            client = payload.get('client_id', '') if actor == 'web' else ''
+            client = request_client_id(payload) if actor == 'web' else ''
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid task client')
             if native_ssh_enable:

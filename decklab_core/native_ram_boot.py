@@ -6,6 +6,7 @@ import secrets
 import tempfile
 import time
 
+from .request_client import request_client_id
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _encoded
@@ -63,7 +64,7 @@ def start(actions, payload, actor, input_digest):
         raise TaskError(reason or '此平台不支持内存启动', 503 if reason else 409)
     if type(payload.get('binding_revision')) is not int or payload['binding_revision'] != binding.binding_revision:
         raise TaskError('flash binding changed; refresh capabilities', 409)
-    client = payload.get('client_id', '')
+    client = request_client_id(payload)
     if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
         raise TaskError('invalid flash client')
     proof = ownership_for(manager).proof()

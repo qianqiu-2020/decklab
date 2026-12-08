@@ -11,6 +11,7 @@ import stat
 import tempfile
 import time
 
+from .request_client import request_client_id
 from .archive_io import open_archive
 from .flash_runner import _json
 from .results import response
@@ -198,7 +199,7 @@ class ImageWorkspaces:
         request_id = payload.get('request_id')
         if request_id is None and owner is not None:
             request_id = 'image-import-' + secrets.token_hex(12)
-        client_id = payload.get('client_id', '')
+        client_id = request_client_id(payload)
         if payload.get('action') == 'import' and path.is_dir():
             def run(context):
                 context.progress(0, 0, 'importing-image')
@@ -542,7 +543,7 @@ class ImageWorkspaces:
                     if created:
                         shutil.rmtree(target, ignore_errors=True)
                     raise
-            task = runtime.start('image-prepare', 'web', payload.get('client_id',''),
+            task = runtime.start('image-prepare', 'web', request_client_id(payload),
                 [{'serial':'','connection_id':'image-workspace:'+row['id']}], modify,
                 request_id=request_id, input_digest=digest, tracks_outcome=owner is not None)
             return response(202, {'ok':True,'task':task})

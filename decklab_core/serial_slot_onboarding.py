@@ -1,6 +1,6 @@
 """Identify a pending UART through the serial controller's download mode."""
+from .request_client import request_client_id, valid_client_id
 from . import esphome_control
-from .actions import valid_client_id
 from .control_slots import _serial_slot_digest
 from .flash_store import validate_request
 from .native_slot_control import SlotConsole, start_download
@@ -13,7 +13,7 @@ def start(slots, payload, owner):
               'revision', 'controller_key', 'controller_connection_id', 'slot'}
     key, connection, controller_key, controller_connection, revision = (
         payload.get(name) for name in ('key', 'connection_id', 'controller_key', 'controller_connection_id', 'revision'))
-    slot, client = payload.get('slot'), payload.get('client_id', '')
+    slot, client = payload.get('slot'), request_client_id(payload)
     if (set(payload) - fields or not all(isinstance(value, str) and value
             for value in (key, connection, controller_key, controller_connection, revision))
             or type(slot) is not int or slot not in esphome_control.SLOTS or not valid_client_id(client)):

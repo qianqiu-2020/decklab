@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 
+from .request_client import request_client_id
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _encoded, _selector, _strong_serial
@@ -214,7 +215,7 @@ def prepare_inventory(actions, payload, actor, input_digest):
         raise TaskError('disk inventory requires a detected K3 USB target and its managed NOR loader', 409)
     if type(payload.get('binding_revision')) is not int or payload['binding_revision'] != binding.binding_revision:
         raise TaskError('flash binding changed; refresh capabilities', 409)
-    client = payload.get('client_id', '')
+    client = request_client_id(payload)
     if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
         raise TaskError('invalid flash client')
     proof = ownership_for(manager).proof()

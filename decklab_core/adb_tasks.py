@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 
+from .request_client import request_client_id
 from . import platform_tools
 from .adb_native import NativeAdbCommand
 from .adb_transfer_native import NativeAdbFileChannel
@@ -437,14 +438,14 @@ def _start(command_class, manager, device, payload, actor, **options):
     if native_board or command_class.requires_lease or titanx is not None or timeout > 3600:
         if not owner or owner['actor'] != actor or owner['state'] != 'active':
             raise TaskError('此命令需要当前板卡执行占用', 423)
-        ownership.check(device.serial, actor, payload.get('client_id', '') if actor == 'web' else '')
+        ownership.check(device.serial, actor, request_client_id(payload) if actor == 'web' else '')
     if stdin is not None and stdin['state'] != 'ready':
         raise TaskError(f'{command_class.transport} 输入文件未就绪', 409)
     if not device.present or device.stop.is_set() or payload.get('connection_id') != device.connection_id:
         raise TaskError('板卡串口连接已变化', 409)
     if not native_board and manager.store.has_conflict(device.serial):
         raise TaskError(f'板卡身份存在冲突，无法执行 {command_class.transport} 命令', 409)
-    client = payload.get('client_id', '') if actor == 'web' else ''
+    client = request_client_id(payload) if actor == 'web' else ''
     if not isinstance(client, str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client):
         raise TaskError('invalid task client')
     executable = platform_tools.adb_executable()

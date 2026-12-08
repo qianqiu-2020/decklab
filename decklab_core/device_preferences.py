@@ -155,7 +155,7 @@ def save_native_probe(manager, device, settings, connection, client_id):
 
 
 def _native_edit(manager, owner, patch, revision, preview, client_id):
-    from .actions import valid_client_id
+    from .request_client import valid_client_id
     if not valid_client_id(client_id):
         raise SettingsError('invalid client_id')
     with manager.lock:

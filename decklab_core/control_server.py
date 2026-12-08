@@ -40,6 +40,7 @@ from . import __version__, browser_auth, static_assets
 from .version import installation_version
 from .results import response as api_response
 from .request_json import load_object
+from .request_client import CLIENT_ID_HEADER, read_client_id, valid_client_id
 from .mcp_host import MCPHost, local_control_url
 from .fleet_web import fleet_registration, fleet_settings
 from .backend_link import BackendLink
@@ -1873,6 +1874,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if self.headers.get('Authorization', '').startswith(BEARER_GRANT_PREFIXES) and grant is None:
                 return self._json(401, {'error': 'Agent 授权已撤销或过期', 'code': 'unauthorized'})
             agent_actor = grant['actor'] if grant else self._agent_actor()
+            try:
+                tab = read_client_id(self.headers) if self.command == 'POST' and not agent_actor else None
+            except ValueError as error:
+                return self._json(400, {'error': str(error)})
             if grant and grant['scope'] == 'connection' and route.startswith('/api/desktop/'):
                 return self._json(403, {'error': '图形操作需要已登记板卡范围的授权'})
             if grant and grant['scope'] == 'connection' and route in ('/api/image-download', '/api/image-catalog', '/api/image-library'):
@@ -1971,7 +1976,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     if kind == 'adb-connect' and 'recover_from' in task_payload:
                         return self._json(403, {'error': 'ADB 服务恢复仅限主访问身份'})
                     if kind == 'adb-connect' and share_token and not member:
-                        share_client = task_payload.get('client_id') or ''
+                        share_client = tab or task_payload.get('client_id') or ''
                     elif kind in ('adb-command', 'ssh-command', 'serial-command', 'adb-connect') and not (grant or member):
                         return self._json(403, {'error': '板端命令需要主访问身份或 Agent 授权'})
                 except (ValueError, AttributeError):
@@ -1995,7 +2000,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if member:
                     pass  # Collector input ownership still applies to every collaborator.
                 elif adb and share_token and route != '/api/session-takeover':
-                    share_client = command.get('client_id') or ''
+                    share_client = tab or command.get('client_id') or ''
                 elif route == '/api/session-release' and not (grant or self._owner_authorized()):
                     return self._json(403, {'error': '释放共享终端需要主访问身份或设备授权'})
                 elif adb and ((not grant and not self._owner_authorized()) or grant and grant['scope'] == 'connection'):
@@ -2004,7 +2009,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if share_client is not None:
                 if self.headers.get('Sec-Fetch-Site') == 'cross-site':
                     return self._json(403, {'error': '请在同一工位页面操作共享 ADB 会话'})
-                if not isinstance(share_client, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', share_client):
+                if not share_client or not valid_client_id(share_client):
                     return self._json(400, {'error': '请从原网页打开或操作分享的 ADB 会话'})
                 share_creator = hmac.new(self.auth_token.encode(), (share_token + '\0' + share_client).encode(),
                                          hashlib.sha256).hexdigest()[:16]
@@ -2095,6 +2100,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     target_path = urlunparse(parsed._replace(query=urlencode(query)))
             headers = {'Content-Type': self.headers.get('Content-Type', 'application/json'),
                        'Content-Length': str(length)} if length else {}
+            if tab is not None:
+                headers[CLIENT_ID_HEADER] = tab
             flash_routes = ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover', '/api/image-library')
             if route in ('/api/task-start', '/api/rescue', '/api/identify', *flash_routes):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'

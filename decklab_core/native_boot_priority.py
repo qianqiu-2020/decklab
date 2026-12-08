@@ -3,6 +3,7 @@ import re
 import secrets
 import time
 
+from .request_client import request_client_id
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _encoded, _selector
@@ -25,7 +26,7 @@ def start(actions, payload, actor):
     source, target, generation = (payload.get(key) for key in ('id', 'target_id', 'target_generation'))
     if any(not isinstance(value, str) or not TASK_ID.fullmatch(value) for value in (source, target, generation)):
         raise TaskError('请选择当前 USB 连接对应的存储读取任务', 409)
-    client_id = payload.get('client_id', '')
+    client_id = request_client_id(payload)
     if not isinstance(client_id, str) or client_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client_id):
         raise TaskError('invalid flash client')
     expected, value = payload['expected'], payload['value']

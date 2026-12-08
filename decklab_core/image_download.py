@@ -11,6 +11,7 @@ import sys
 import time
 from urllib.parse import unquote, urljoin, urlsplit
 
+from .request_client import request_client_id
 from .results import response
 from .tasks import RegistryUnavailable, TaskError, TaskCancelled
 
@@ -300,7 +301,7 @@ class ImageDownloads:
             def download(context):
                 result = fetch_image(self.manager.artifacts, context, payload['url'], serial, name, checksum, actor)
                 from .image_preparation import for_manager
-                prepared = for_manager(self.manager).after_upload(result['artifact'], actor, payload.get('client_id', ''))
+                prepared = for_manager(self.manager).after_upload(result['artifact'], actor, request_client_id(payload))
                 if prepared:
                     result['preparation_task'] = prepared
                 return result
@@ -324,7 +325,7 @@ class ImageDownloads:
                                           'request_id': request_id})
                 match = preferred_download(download_matches(self.manager, actor, keys), keys)
                 if match is None:
-                    task = self.manager.tasks.start('image-download', actor, payload.get('client_id', ''),
+                    task = self.manager.tasks.start('image-download', actor, request_client_id(payload),
                         [{'serial': serial, 'connection_id': 'image-downloads'}], download,
                         request_id=request_id, input_digest=digest)
                     return response(202, {'ok': True, 'task': task, 'request_id': request_id})

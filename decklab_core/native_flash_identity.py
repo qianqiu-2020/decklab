@@ -7,6 +7,7 @@ import secrets
 import time
 from types import SimpleNamespace
 
+from .request_client import request_client_id, request_with_legacy_client_field
 from .flash_discovery import _diagnostic, _encoded, _profile, _selector
 from .flash_identity import validate_change
 from .flash_runner import BoardControl, FlashBinding, SerialEndpoint, executor_capabilities, public_plan
@@ -207,13 +208,13 @@ def start(actions, discovery, payload, actor):
         fields.update(('read_id', 'field', 'value'))
     if set(payload) - fields:
         raise TaskError('invalid EEPROM request')
-    target, generation, client = payload.get('target_id'), payload.get('target_generation'), payload.get('client_id', '')
+    target, generation, client = payload.get('target_id'), payload.get('target_generation'), request_client_id(payload)
     if any(not isinstance(value, str) or not TASK_ID.fullmatch(value) for value in (target, generation)):
         raise TaskError('请重新选择物理 USB 端口', 409)
     if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
         raise TaskError('invalid flash client')
     # Keep requests accepted before the Go cutover replayable on the same ID.
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps(request_with_legacy_client_field(payload), sort_keys=True).encode()).hexdigest()
     request_id = payload.get('request_id')
     validate_request(request_id, digest)
     owner = discovery.registry_owner

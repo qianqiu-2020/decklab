@@ -1,6 +1,5 @@
 """Application actions shared by protocol adapters; no HTTP or global manager."""
 import time
-import re
 import sqlite3
 from contextlib import nullcontext
 from .results import response
@@ -19,10 +18,7 @@ from .session_base import SessionBase
 from .native_terminal_journal import terminal_journal
 from .adb_native import GuardedCOMWriteError, guarded_com_write_enabled
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
-
-
-def valid_client_id(client_id):
-    return isinstance(client_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client_id) is not None
+from .request_client import request_client_id, valid_client_id
 
 
 def capabilities():
@@ -150,7 +146,7 @@ class DeviceActions:
         if ownership is None or not isinstance(payload, dict):
             return self._execute(action, payload, device, actor, on_stage, recovery_boot, identify_task,
                                  marker_attempt, adb_share_creator, collaborator)
-        client = payload.get('client_id', '') if actor == 'web' else ''
+        client = request_client_id(payload) if actor == 'web' else ''
         data = payload.get('data')
         # Web UART input checks this owner during board admission, with the
         # same request scope. Nested operations still check in _dispatch.
@@ -176,7 +172,7 @@ class DeviceActions:
             return response(400, {'error': 'JSON object required'})
         if not isinstance(actor, str) or not actor or len(actor) > 80:
             return response(400, {'error': 'actor must be a non-empty string of at most 80 characters'})
-        client_id = payload.get('client_id', '') if actor == 'web' else ''
+        client_id = request_client_id(payload) if actor == 'web' else ''
         if not valid_client_id(client_id):
             return response(400, {'error': 'invalid client_id'})
         web_serial_input = actor == 'web' and (
@@ -234,7 +230,7 @@ class DeviceActions:
                                                      'command': payload.get('command', '')})
                 from .device_preferences import _native_owner, save_native_probe
                 if _native_owner(self.manager) is not None:
-                    save_native_probe(self.manager, d, settings, connection, payload.get('client_id', ''))
+                    save_native_probe(self.manager, d, settings, connection, request_client_id(payload))
                 else:
                     with transactions_for(d).begin('probe-settings', 5, require_open=False,
                                                    expected_connection=connection):
@@ -294,7 +290,7 @@ class DeviceActions:
                 old_serial = d.serial
                 key = self.manager.prepare_switch(d, actor, serial=payload.get('serial'),
                                                   connection_id=payload.get('connection_id'),
-                                                  client_id=payload.get('client_id', ''))
+                                                  client_id=request_client_id(payload))
                 return response(200, {'ok': True, 'device_key': key, 'serial': '',
                                         'old_serial': old_serial, 'connection_id': d.connection_id})
             except RegistryOutcomeUnknown:

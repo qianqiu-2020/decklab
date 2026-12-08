@@ -1119,13 +1119,15 @@ class HandlerTests(unittest.TestCase):
         share = owner._new_share()
         client_id = 'browser-client-one'
 
-        def request(route, payload, expected, *, cross_site=False):
+        def request(route, payload, expected, *, cross_site=False, tab=None):
             handler = self.control_handler(route)
             handler.auth_token, handler.command = owner.auth_token, 'POST'
             data = json.dumps(payload).encode()
             handler.rfile = io.BytesIO(data)
             handler.headers = {'Cookie': 'decklab_share=' + share, 'Content-Length': str(len(data)),
                                'X-DeckLab-ADB-Share-Creator': 'forged-creator'}
+            if tab is not None:
+                handler.headers['X-DeckLab-Client-Id'] = tab
             if cross_site:
                 handler.headers['Sec-Fetch-Site'] = 'cross-site'
             conn = mock.Mock()
@@ -1137,12 +1139,16 @@ class HandlerTests(unittest.TestCase):
             if expected != 200:
                 upstream.assert_not_called()
                 return None
-            return conn.request.call_args.kwargs['headers']['X-DeckLab-ADB-Share-Creator']
+            sent = conn.request.call_args.kwargs
+            self.assertEqual(sent['body'], data)
+            self.assertEqual(sent['headers'].get('X-DeckLab-Client-Id'), tab)
+            return sent['headers']['X-DeckLab-ADB-Share-Creator']
 
-        opened = request('/api/task-start', {'kind': 'adb-connect', 'client_id': client_id}, 200)
+        opened = request('/api/task-start', {'kind': 'adb-connect'}, 200, tab=client_id)
         self.assertRegex(opened, r'^[0-9a-f]{16}$')
         self.assertEqual(request('/api/session-send', {'sid': 'adb-test', 'client_id': client_id}, 200), opened)
-        self.assertNotEqual(request('/api/session-close', {'sid': 'adb-test', 'client_id': 'other-page'}, 200), opened)
+        self.assertNotEqual(request('/api/session-close', {'sid': 'adb-test'}, 200, tab='other-page'), opened)
+        request('/api/session-send', {'sid': 'adb-test'}, 400, tab='two, values')
         request('/api/task-start', {'kind': 'adb-connect', 'client_id': None}, 400)
         request('/api/task-start', {'kind': 'adb-connect', 'client_id': client_id, 'recover_from': 'old'}, 403)
         request('/api/task-start', {'kind': 'adb-connect', 'client_id': client_id}, 403, cross_site=True)

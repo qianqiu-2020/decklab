@@ -9,8 +9,8 @@ import secrets
 import threading
 import time
 
+from .request_client import request_client_id, valid_client_id
 from . import esphome_control, ha_slots
-from .actions import valid_client_id
 from .board_maintenance import maintenance_for
 from .hardware import HardwareBook
 from .tasks import TaskError
@@ -182,7 +182,7 @@ class ControlSlots:
         if type(number) is not int or not 1 <= number <= 9999:
             raise TaskError('请输入 1 到 9999 之间的控制器编号')
         fields = {'action', 'revision', 'actor', 'client_id', 'controller_key', 'connection_id', 'number'}
-        if (set(payload) - fields or not valid_client_id(payload.get('client_id', ''))
+        if (set(payload) - fields or not valid_client_id(request_client_id(payload))
                 or not isinstance(key, str) or not key or not isinstance(generation, str) or not generation):
             raise TaskError('请选择已核实的串口控制器')
         with self.manager.lock, self.lock:
@@ -200,7 +200,7 @@ class ControlSlots:
         if assigning:
             fields |= {'controller_key', 'connection_id', 'slot', 'allow_agent', 'fallback'}
         serial = payload.get('serial')
-        if (set(payload) - fields or not valid_client_id(payload.get('client_id', ''))
+        if (set(payload) - fields or not valid_client_id(request_client_id(payload))
                 or not isinstance(serial, str) or not serial or len(serial.encode()) > 100):
             raise TaskError('请选择要修改串口接线的板卡')
         with self.manager.lock, self.lock:
@@ -499,7 +499,7 @@ class ControlSlots:
             raise TaskError('待识别串口已变化，请重新打开', 409)
         command = ha_slots.SlotAction(origin, token, slot, 'enter-download', entity, False)
         transactions = transactions_for(device)
-        client_id = payload.get('client_id', '')
+        client_id = request_client_id(payload)
 
         def run(context):
             from .board_control import record_control_outcome

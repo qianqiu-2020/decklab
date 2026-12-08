@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 import time
 
-from .actions import valid_client_id
+from .request_client import request_client_id, valid_client_id
 from .control_slots import _slot_digest
 from .esphome_control import PROVIDER
 from .flash_discovery import _encoded, _selector
@@ -81,7 +81,7 @@ def start(slots, payload):
     if set(payload) - {'action', 'actor', 'key', 'scan', 'slot', 'revision', 'request_id', 'connection_id', 'client_id'}:
         raise TaskError('槽位识别请求无效')
     slot, scan_id, connection = (payload.get(name) for name in ('slot', 'scan', 'connection_id'))
-    request_id, client = payload.get('request_id'), payload.get('client_id', '')
+    request_id, client = payload.get('request_id'), request_client_id(payload)
     if (not all(isinstance(value, str) and value for value in (slot, scan_id, connection))
             or not valid_client_id(client)):
         raise TaskError('请选择槽位和当前串口连接')

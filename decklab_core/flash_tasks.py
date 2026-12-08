@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 
+from .request_client import request_client_id
 from .board_maintenance import maintenance_for
 from .flash_store import AUDIT_EVENTS, FlashStore
 from .protocol import stock_os_id
@@ -284,7 +285,7 @@ class FlashActions:
                     'target_id', 'target_generation', 'actor', 'client_id', 'serial'}):
                 raise TaskError('invalid USB capability detection request')
             self._device(None, payload, actor)
-            client = payload.get('client_id', '') if actor == 'web' else ''
+            client = request_client_id(payload) if actor == 'web' else ''
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid flash client')
             discovery = _discovery(self.manager)
@@ -762,7 +763,7 @@ class FlashActions:
                     or payload['binding_revision'] != _binding_revision(binding)):
                 raise TaskError('flash binding changed; refresh capabilities', 409)
             intent = self._intent(payload)
-            client = payload.get('client_id', '') if actor == 'web' else ''
+            client = request_client_id(payload) if actor == 'web' else ''
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid flash client')
             maintenance = maintenance_for(self.manager)
@@ -928,7 +929,7 @@ class FlashActions:
                 binding, executor = self._target(device, actor, payload)
                 if expected_serial:
                     from .board_ownership import ownership_for
-                    ownership_for(self.manager).check(expected_serial, actor, payload.get('client_id', ''))
+                    ownership_for(self.manager).check(expected_serial, actor, request_client_id(payload))
                     if not (identity_only and device.serial in ('', expected_serial)
                             and binding.profile_data.get('bootrom_identity')):
                         raise TaskError('目标已变化，无法核实 BootROM 板载序列号', 409)
@@ -945,7 +946,7 @@ class FlashActions:
                 if (type(payload.get('binding_revision')) is not int
                         or payload['binding_revision'] != binding.binding_revision):
                     raise TaskError('flash binding changed; refresh capabilities', 409)
-                client = payload.get('client_id', '')
+                client = request_client_id(payload)
                 if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                     raise TaskError('invalid flash client')
                 record = self.store.put_plan(_new_workspace_record(binding, actor, read_system=read_system,
@@ -1052,7 +1053,7 @@ class FlashActions:
             if (type(reset_after) is not bool or type(verify_archive) is not bool
                     or type(budget) is not int or not 128 << 20 <= budget <= 64 << 30):
                 raise TaskError('invalid fast flashing options')
-            client = payload.get('client_id', '')
+            client = request_client_id(payload)
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid flash client')
             _services(self.manager)  # initializes the shared plan lock on a fresh service
@@ -1237,7 +1238,7 @@ class FlashActions:
             measure_write = payload.get('measure_write', False)
             if type(measure_write) is not bool:
                 raise TaskError('measure_write must be boolean')
-            client = payload.get('client_id', '')
+            client = request_client_id(payload)
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid flash client')
             _services(self.manager)
@@ -1359,7 +1360,7 @@ class FlashActions:
             if payload.get('retain_backup') and (not getattr(executor, 'supports_nor_snapshot', False)
                     or not record.get('workspace') or not record['executor_plan'].get('ready') or not _snapshot_inspection(record)):
                 raise TaskError('this plan cannot read a verified NOR snapshot', 409)
-            client = payload.get('client_id', '') if actor == 'web' else ''
+            client = request_client_id(payload) if actor == 'web' else ''
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid flash client')
             operation = FlashOperation(self, binding, executor, record, actor)

@@ -10,13 +10,12 @@
   } else clientId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   function clientFetch(url: RequestInfo | URL, options?: RequestInit) {
     if (options && options.method === 'POST' && typeof options.body === 'string') {
-      try {
-        var payload = JSON.parse(options.body);
-        if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-          payload.client_id = clientId;
-          options = Object.assign({}, options, { body: JSON.stringify(payload) });
-        }
-      } catch (_) { /* Preserve the original request if it is not JSON. */ }
+      const target = new URL(typeof url === 'object' && 'url' in url ? url.url : url, global.location.origin);
+      if (target.origin === global.location.origin) {
+        const headers = new Headers(options.headers);
+        headers.set('X-DeckLab-Client-Id', clientId);
+        options = {...options, headers};
+      }
     }
     return global.fetch(url, options);
   }

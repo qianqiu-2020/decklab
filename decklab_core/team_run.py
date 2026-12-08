@@ -8,6 +8,7 @@ import secrets
 import time
 from urllib.parse import parse_qs, quote, urlsplit
 
+from .request_client import request_client_id
 from .board_cases import adb_binding
 from .board_maintenance import check_local_attachment, maintenance_for
 from .flash_store import FlashStore, validate_request
@@ -539,7 +540,7 @@ def start(manager, device, payload, actor):
             elif coordinator is not None:
                 coordinator.release(context.id, confirmed=True)
 
-    client = payload.get('client_id', '')
+    client = request_client_id(payload)
     if owner is not None:
         task_id = secrets.token_hex(12)
 

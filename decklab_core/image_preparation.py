@@ -6,6 +6,7 @@ import secrets
 import threading
 import time
 
+from .request_client import request_client_id
 from .flash_runner import ImagePreparationQuotaError, public_plan
 from .native_image_preparation import image_preparation
 from .results import response
@@ -223,7 +224,7 @@ class ImagePreparations:
                 return response(200, {'ok': True, 'task': task})
             if payload.get('action') not in (None, 'prepare'):
                 raise TaskError('invalid image preparation action')
-            task = self.start(payload.get('id'), actor, payload.get('serial'), payload.get('client_id', ''), payload.get('request_id'))
+            task = self.start(payload.get('id'), actor, payload.get('serial'), request_client_id(payload), payload.get('request_id'))
             if task is None:
                 raise TaskError('image preparation is not supported by this executor', 503)
             return response(202, {'ok': True, 'task': task})

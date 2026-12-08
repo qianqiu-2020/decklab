@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 
+from .request_client import request_client_id
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _encoded
@@ -203,7 +204,7 @@ def start(actions, payload, actor):
     if (not (bootrom or ready_loader(binding) and document.get('mode') != 'bootrom')
             or type(payload.get('binding_revision')) is not int or payload['binding_revision'] != binding.binding_revision):
         raise TaskError('the verified USB loader or binding changed; refresh capabilities', 409)
-    client = payload.get('client_id', '') if actor == 'web' else ''
+    client = request_client_id(payload) if actor == 'web' else ''
     if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
         raise TaskError('invalid flash client')
     intent = actions._intent(payload)

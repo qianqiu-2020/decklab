@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 
+from .request_client import request_client_id, request_with_legacy_client_field
 from .board_maintenance import maintenance_for
 from .flash_discovery import _profile, _selector
 from .flash_runner import BoardControl, FlashBinding, SerialEndpoint, executor_capabilities
@@ -34,7 +35,7 @@ def start(actions, discovery, payload, actor):
     if not isinstance(generation, str) or not generation:
         raise TaskError('请重新选择物理 USB 端口', 409)
     field, value = payload.get('field'), payload.get('value')
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps(request_with_legacy_client_field(payload), sort_keys=True).encode()).hexdigest()
     previous = actions.store.find_request(actor, payload.get('request_id'), digest)
     if previous:
         return actions.manager.tasks.store.get(previous)
@@ -123,7 +124,7 @@ def start(actions, discovery, payload, actor):
     details = {'operation': payload['action'], 'attempt_id': attempt, 'usb': selector}
     if writing:
         details.update(field=field, before=expected[field], after=value, read_id=payload['read_id'])
-    return actions.manager.tasks.start_board('flash-inspect', actor, payload.get('client_id', ''), binding.serial, run,
+    return actions.manager.tasks.start_board('flash-inspect', actor, request_client_id(payload), binding.serial, run,
             request_id=payload.get('request_id'), input_digest=digest, details=details,
             resources=binding.resources, maintenance=maintenance, target_id=target,
             target_generation=generation, tracks_outcome=True)

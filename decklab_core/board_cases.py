@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 
+from .request_client import request_client_id
 from . import platform_tools
 from .board_case_rounds import round_summary
 from .board_maintenance import maintenance_for
@@ -1040,6 +1041,6 @@ def start(manager, device, payload, actor):
             case_fields['case_run'] = {'id': case, 'revision': revision, 'rounds': rounds, 'seconds': seconds}
         elif case in (RTC_WAKE_CASE, REBOOT_CASE):
             case_fields['case_run'] = {'id': case, 'builtin': True, 'rounds': rounds, 'seconds': seconds}
-    return manager.tasks.start_board('board-test', actor, payload.get('client_id', ''), device.serial, operation.run,
+    return manager.tasks.start_board('board-test', actor, request_client_id(payload), device.serial, operation.run,
         request_id=request_id, input_digest=digest, details={'attempt_id': request_id}, resources=['board-test-usb:' + row['usb_port']],
         maintenance=operation.maintenance, connection_id=device.connection_id, tracks_outcome=True, **case_fields)

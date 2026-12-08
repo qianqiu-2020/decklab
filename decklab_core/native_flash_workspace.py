@@ -2,6 +2,7 @@
 from dataclasses import replace
 import re
 
+from .request_client import request_client_id
 from .board_maintenance import check_local_attachment
 from .flash_discovery import _encoded
 from .flash_loaders import K1_NOR_PROTOCOL, k1_nor_installed, k3_dedicated_ram_loader_installed
@@ -104,7 +105,7 @@ def start(actions, payload, actor, input_digest):
     if read_system and (binding.profile_data.get('chip_family') == 'k1'
                         or not getattr(executor, 'supports_storage_metadata', False)):
         raise TaskError('system storage metadata requires an updated executor', 409)
-    client = payload.get('client_id', '')
+    client = request_client_id(payload)
     if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
         raise TaskError('invalid flash client')
     record = _new_workspace_record(binding, actor, read_system=read_system)

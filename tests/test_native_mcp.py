@@ -1541,7 +1541,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(denied.exception.code, 401)
             tools = {item['name'] for item in rpc('tools/list')['tools']}
             self.assertEqual(tools, set(host._bridge.registry.functions) - mcp.OWNER_TOOLS
-                             - mcp.TOOL_EXCLUSIONS_BY_SCOPE['connection'])
+                             - mcp.tool_exclusions('connection'))
             listed = rpc('tools/call', name='list_devices', arguments={})['structuredContent']
             selected, = listed['devices']
             invalid = rpc('tools/call', name='send_input', arguments={'device': selected['key'], 'data': 42})
@@ -4730,10 +4730,17 @@ class InstalledGatewayTests(unittest.TestCase):
                 return reply['result']['structuredContent']
 
             status, web = api_request(fixture.url, '/api/flash-target', fixture.token, payload={
-                'action': 'sequence-save', 'name': 'Check loader', 'script': 'getvar:version-IC'})
+                'action': 'sequence-save', 'name': 'Check loader', 'script': 'getvar:version-IC'},
+                headers={'X-DeckLab-Client-Id': 'browser-tab'})
             self.assertEqual(status, 200, web)
             original, = success('list_fastboot_sequences')['presets']
             self.assertEqual(original, web['preset'])
+            for fields, status in (({}, 200), ({'unknown': True}, 400)):
+                code, listing = api_request(fixture.url, '/api/flash-target', fixture.token,
+                    payload={'action': 'sequence-list', **fields}, headers={'X-DeckLab-Client-Id': 'browser-tab'})
+                self.assertEqual(code, status, listing)
+                if status == 200:
+                    self.assertEqual(listing['presets'], [original])
             payload = b'mcp fixture loader'
             status, upload = api_request(fixture.url, '/api/image-workspace', fixture.token, payload={
                 'action':'stage', 'name':'loader.itb', 'size':len(payload)})
@@ -5002,9 +5009,14 @@ class InstalledGatewayTests(unittest.TestCase):
             first, second = sorted(success('list_flash_targets')['targets'], key=lambda row: row['usb']['port_path'])
             targets = [{key: item[key] for key in ('target_id', 'target_generation')} for item in (first, second)]
             scope = targets[1]
-            status, result = api_request(fixture.url, '/api/flash-target', fixture.token, payload={
-                **scope, 'action': 'eeprom-read', 'request_id': 'fixture-original-eeprom-read'})
+            read_payload = {**scope, 'action': 'eeprom-read', 'request_id': 'fixture-original-eeprom-read'}
+            status, result = api_request(fixture.url, '/api/flash-target', fixture.token,
+                payload=dict(read_payload, client_id='browser-tab'))
             self.assertEqual(status, 202, result)
+            status, replay = api_request(fixture.url, '/api/flash-target', fixture.token,
+                payload=read_payload, headers={'X-DeckLab-Client-Id': 'browser-tab'})
+            self.assertEqual(status, 202, replay)
+            self.assertEqual(replay['task']['id'], result['task']['id'])
             read = completed('fixture-original-eeprom-read')
             self.assertEqual(read['result']['usb']['port_path'], [1, 5])
 

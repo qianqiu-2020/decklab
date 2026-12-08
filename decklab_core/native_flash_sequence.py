@@ -8,6 +8,7 @@ import re
 import secrets
 import threading
 
+from .request_client import request_client_id
 from .flash_discovery import _diagnostic, _selector
 from .fastboot_examples import load_examples
 from .flash_runner import _COMMAND_PRIVATE, flash_features
@@ -276,7 +277,7 @@ def handle(manager, discovery, payload, actor, *, sequence_owner=''):
     target, generation, preset_id = (payload.get(key) for key in ('target_id', 'target_generation', 'id'))
     if not all(isinstance(value, str) and TASK_ID.fullmatch(value) for value in (target, generation, preset_id)):
         raise TaskError('请选择 USB 下载设备和已保存的命令序列', 409)
-    client, request_id = payload.get('client_id', ''), payload.get('request_id')
+    client, request_id = request_client_id(payload), payload.get('request_id')
     if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
         raise TaskError('invalid flash client')
     digest = _digest({key: payload.get(key) for key in ('id', 'revision', 'target_id', 'target_generation', 'serial')})

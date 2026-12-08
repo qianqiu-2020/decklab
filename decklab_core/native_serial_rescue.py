@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from .actions import valid_client_id
+from .request_client import request_client_id, valid_client_id
 from .config import BY_PATH, RESCUE_BIN
 from .results import response
 from .serial_rescue import snapshot_serial_rescue
@@ -132,7 +132,7 @@ def start(manager, payload):
         return response(200, result)
     serial = payload.get('serial', '')
     connection = payload.get('connection_id', '')
-    client = payload.get('client_id', '')
+    client = request_client_id(payload)
     asynchronous = 'request_id' in payload
     request_id = payload.get('request_id') if asynchronous else 'serial-rescue-' + str(connection)
     if (set(payload) - {'key', 'serial', 'connection_id', 'mode', 'actor', 'client_id', 'request_id'}

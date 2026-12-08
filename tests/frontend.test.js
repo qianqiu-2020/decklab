@@ -315,7 +315,7 @@ function harness(options = {}) {
       proposeDimensions() { return { cols: 140, rows: 42 }; }
     } },
     performance: { now: options.performanceNow || (() => Date.now()) },
-    Uint8Array, AbortController, Event, TextDecoder, URL, URLSearchParams, crypto: require('node:crypto').webcrypto,
+    Uint8Array, AbortController, Event, TextDecoder, URL, URLSearchParams, Headers, crypto: require('node:crypto').webcrypto,
     navigator: options.clipboard ? {clipboard: options.clipboard} : undefined,
     localStorage: options.storage ? {getItem:key=>options.storage.get(key) ?? null,
       setItem:(key,value)=>options.storage.set(key,String(value))} : undefined,
@@ -393,7 +393,8 @@ function harness(options = {}) {
   const timer = delay => [...timers.entries()].find(([, t]) => t.delay === delay);
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
-    clientId: sandbox.DeckLabUI.clientId, showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
+    clientId: sandbox.DeckLabUI.clientId, clientFetch:sandbox.DeckLabUI.fetch,
+    showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent,
     tasks: sandbox.DeckLabTasks, flashCalls, flashImports };
 }
@@ -1065,7 +1066,7 @@ test('serial ownership keeps spectators read-only and human takeover restores in
   assert.equal(request.body.takeover, true);
   assert.equal(request.body.expected_owner, 'agent-claim');
   assert.equal(request.body.connection_id, 'serial-connection');
-  request.resolve({ok: true, input_owner: {id: 'human-claim', actor: 'web', client_id: request.body.client_id}});
+  request.resolve({ok: true, input_owner: {id: 'human-claim', actor: 'web', client_id: request.options.headers.get('X-DeckLab-Client-Id')}});
   await drain();
   assert.equal(h.get('d-in').disabled, false);
   assert.equal(h.get('input-owner-label').textContent, '释放输入');
@@ -1078,6 +1079,25 @@ test('serial ownership keeps spectators read-only and human takeover restores in
   await drain();
   assert.equal(h.get('input-owner-label').textContent, '占用输入');
   assert.equal(h.get('input-owner-icon').getAttribute('href'), '/static/icons.svg#i-lock');
+});
+
+test('browser tab metadata leaves Fastboot JSON intact and stays on the same origin', async () => {
+  const h = harness();
+  const body = '{ "action": "sequence-list" }';
+  const options = {method:'POST', headers:{'Content-Type':'application/json'}, body};
+  for (const url of ['/api/flash-target', 'https://other.example.test/api']) {
+    const reply = h.clientFetch(url, options);
+    const request = h.take(url);
+    assert.equal(request.options.body, body);
+    if (url.startsWith('/')) {
+      assert.equal(request.options.headers.get('X-DeckLab-Client-Id'), h.clientId);
+      assert.equal(request.options.headers.get('Content-Type'), 'application/json');
+    } else {
+      assert.equal(request.options, options);
+    }
+    request.resolve({});
+    await reply;
+  }
 });
 
 test('independent human pages cannot mistake another browser reservation for their own', async () => {
@@ -1096,7 +1116,7 @@ test('independent human pages cannot mistake another browser reservation for the
   assert.equal(two.sends().length, 0);
   two.get('b-input-owner').click();
   const takeover = two.take('/api/input-claim');
-  assert.equal(takeover.body.client_id, two.clientId);
+  assert.equal(takeover.options.headers.get('X-DeckLab-Client-Id'), two.clientId);
   assert.equal(takeover.body.takeover, true);
   assert.equal(takeover.body.expected_owner, 'first');
 });
@@ -1144,7 +1164,7 @@ test('board reservation stays read-only and recovery confirms the freshly querie
   await drain();
   const recovery = h.take('/api/input-release');
   assert.deepEqual(recovery.body, {key: 'A', serial: 'SN-A', actor: 'web', scope: 'board',
-    expected_generation: 7, process_stopped_confirmed: true, reason: '核对原执行进程已停止', client_id: h.clientId});
+    expected_generation: 7, process_stopped_confirmed: true, reason: '核对原执行进程已停止'});
   assert.equal(h.dialogs[0].kind, 'confirm');
   assert.ok(h.dialogs[0].text.includes('web') && h.dialogs[0].text.includes('7') && h.dialogs[0].text.includes('待恢复'));
   assert.equal(h.requests.filter(r => r.url === '/api/input-claim').length, 0, 'recovery never silently takes over');
@@ -1520,7 +1540,7 @@ test('preparing a board swap moves the live UART to an unprovisioned view', asyn
   approved = true;
   h.get('b-switch').click();
   const request = h.take('/api/switch-mode');
-  assert.deepEqual(request.body, { key: 'milkv', serial: 'SN001', connection_id:'connection-1', actor: 'web', client_id: h.clientId });
+  assert.deepEqual(request.body, { key: 'milkv', serial: 'SN001', connection_id:'connection-1', actor: 'web' });
   request.resolve({ ok: true, device_key: 'unprovisioned-path', serial: '', old_serial: 'SN001', connection_id:'replacement-1' });
   await drain();
   assert.equal(h.get('d-key').textContent, 'unprovisioned-path');
@@ -1540,7 +1560,7 @@ test('late SSH connect response cannot switch the newly selected device', async 
   assert.equal(h.get('d-status').textContent, '');
   const {request_id: requestId, ...body} = connect.body;
   assert.match(requestId, /^[a-f0-9]{32}$/);
-  assert.deepEqual(body, { key: 'A', kind: 'ssh-connect', actor: 'web', client_id: h.clientId });
+  assert.deepEqual(body, { key: 'A', kind: 'ssh-connect', actor: 'web' });
 });
 
 test('SSH identification adopts the canonical label before reading or sending', async () => {
@@ -1558,7 +1578,7 @@ test('SSH identification adopts the canonical label before reading or sending', 
   assert.equal(query.get('sid'), 'ssh123');
   h.terminals.at(-1).data('uname -a\r'); await drain();
   assert.deepEqual(h.sends().at(-1).body, {
-    key: 'musepi2', serial: 'SN001', sid: 'ssh123', data: 'uname -a\r', client_id: h.clientId,
+    key: 'musepi2', serial: 'SN001', sid: 'ssh123', data: 'uname -a\r',
   });
 });
 
@@ -1586,7 +1606,7 @@ test('ADB tabs open independent terminals on the selected USB board', async () =
     assert.equal(request.body.kind, 'adb-connect');
     assert.equal(request.body.serial, 'SN-A');
     assert.equal(request.body.connection_id, 'connection-A');
-    assert.equal(request.body.client_id, h.clientId);
+    assert.equal(request.options.headers.get('X-DeckLab-Client-Id'), h.clientId);
     request.resolve({task: {id: sid, kind: 'adb-connect', state: 'completed', result: {ok: true, sid}}});
     await drain();
     h.terminals.at(-1).data('pwd\r'); await drain();
@@ -1780,7 +1800,7 @@ test('SSH authentication failures offer explicit credentials without replaying d
   const {request_id: requestId, ...body} = retry.body;
   assert.match(requestId, /^[a-f0-9]{32}$/);
   assert.deepEqual(body, {key: 'A', serial: 'SN-A', connection_id: 'connection-A', kind: 'ssh-connect',
-    actor: 'web', client_id: h.clientId, ssh_user: 'ubuntu', ssh_password: 'private-ssh-password'});
+    actor: 'web', ssh_user: 'ubuntu', ssh_password: 'private-ssh-password'});
   assert.equal(h.get('ssh-credentials-dialog').open, false);
   assert.equal(h.get('ssh-credentials-password').value, '');
   h.get('ssh-credentials-form').emit('submit', {type:'submit', preventDefault() {}});
@@ -1810,7 +1830,7 @@ test('server SSH settings prefill only the account and default connections send 
   const {request_id: requestId, ...body} = request.body;
   assert.match(requestId, /^[a-f0-9]{32}$/);
   assert.deepEqual(body, {key: 'A', serial: 'SN-A', connection_id: 'connection-A',
-    kind: 'ssh-connect', actor: 'web', client_id: h.clientId});
+    kind: 'ssh-connect', actor: 'web'});
   request.resolve({ok: true, task: {id: 'remembered-ssh', state: 'completed', result: {
     ok: true, sid: 'ssh-saved', ip: '192.0.2.1', ssh_credentials_saved: true}}});
   await drain();
@@ -2085,7 +2105,7 @@ test('late rename and SSH close responses cannot mutate another device', async (
   assert.equal(h.terminals.at(-1), current);
   assert.equal(h.get('d-name').textContent, 'B');
   assert.ok(h.get('d-tabs').children.some(child => child.textContent === 'SSH ssh1'));
-  assert.deepEqual(close.body, { key: 'A', sid: 'ssh1', client_id: h.clientId });
+  assert.deepEqual(close.body, { key: 'A', sid: 'ssh1' });
 });
 
 test('bulk close keeps serial, foreign sessions and local sessions that failed to close', async () => {
@@ -2132,7 +2152,7 @@ test('historical confirmed boards can be renamed without a live UART', async () 
   h.take('/api/devices').resolve({devices:[board]}); await drain();
   h.select(board.key); h.get('d-name').click();
   const request = h.take('/api/label');
-  assert.deepEqual(request.body, {key:board.key, serial:board.serial, label:'archived-alias', client_id:h.clientId});
+  assert.deepEqual(request.body, {key:board.key, serial:board.serial, label:'archived-alias'});
   request.resolve({ok:true, label:'archived-alias', device_key:'archived-alias', serial:board.serial}); await drain();
   assert.equal(h.get('d-name').textContent, 'archived-alias');
   assert.equal(h.get('d-key').textContent, 'SN SN-ARCHIVE');
@@ -2231,7 +2251,7 @@ test('a present adapter whose collector is not reading can still request a scope
   const request = h.take('/api/rescue');
   const {request_id, ...target} = request.body;
   assert.match(request_id, /^[a-f\d]{32}$/);
-  assert.deepEqual(target, {key:'A',serial:'SN-A',connection_id:'retrying',mode:'rebind',client_id:h.clientId});
+  assert.deepEqual(target, {key:'A',serial:'SN-A',connection_id:'retrying',mode:'rebind'});
   request.resolve({ok:false,error:'busy'}); await drain();
   assert.match(h.get('d-status').textContent,/busy/);
   assert.equal(h.get('b-rescue').disabled,false);
@@ -2255,7 +2275,7 @@ test('reconnect directly rebinds USB but does not claim recovery without receive
   const first = h.take('/api/rescue');
   const {request_id: firstId, ...firstInput} = first.body;
   assert.match(firstId, /^[a-f\d]{32}$/);
-  assert.deepEqual(firstInput, { key: 'A', mode: 'rebind', client_id: h.clientId });
+  assert.deepEqual(firstInput, { key: 'A', mode: 'rebind' });
   first.resolve({ ok: true, recovered: false, note: 'steps done', requires_setup: false });
   await drain();
   assert.ok(h.get('d-status').textContent.includes('尚未确认采集恢复'));
@@ -3840,7 +3860,7 @@ test('agent SSH activity opens read-only without input or resize writes', async 
   assert.equal(h.get('b-takeover').hidden, false);
   h.get('b-takeover').click();
   const takeover = h.take('/api/session-takeover');
-  assert.deepEqual(takeover.body, { key: 'A', sid: 'sshabc', client_id: h.clientId });
+  assert.deepEqual(takeover.body, { key: 'A', sid: 'sshabc' });
   assert.equal(h.get('b-takeover').disabled, true);
   h.get('b-takeover').click();
   assert.equal(h.requests.filter(request => request.url === '/api/session-takeover').length, 1);
@@ -3939,7 +3959,7 @@ test('automatic serial resize waits for idle prompt, cancels on typing and uses 
   assert.equal(request.body.automatic, true);
   assert.deepEqual([request.body.key, request.body.serial, request.body.connection_id, request.body.sid],
     ['A', 'SN-A', 'connection-A', 'serial']);
-  assert.ok(request.body.client_id);
+  assert.ok(request.options.headers.get('X-DeckLab-Client-Id'));
   request.resolve({ok: true, skipped: true, geometry: {cols: 100, rows: 30}});
   await drain();
   assert.equal(t2.cols, 100); assert.equal(t2.rows, 30, 'viewers follow the shared board size');
@@ -5527,7 +5547,7 @@ test('slot identification recovery releases only the exact reviewed hardware tas
   recovery().click();
   const post = h.take('/api/task-recovery');
   assert.deepEqual(post.body, {id:task.id, expected_updated:task.updated, process_stopped_confirmed:true,
-    reason, client_id:h.clientId});
+    reason});
   post.resolve({ok:true, task:{...task, result:{...task.result, recovery_confirmation:{
     confirmed_stopped:true, previous_updated:task.updated, reason,
   }}}});
@@ -5710,7 +5730,7 @@ test('authorized serial rescue diagnostics release only the reviewed task and di
   const post = h.take('/api/task-recovery');
   assert.equal(h.get('diagnostics-refresh').disabled, true);
   assert.deepEqual(post.body, {id:task.id, expected_updated:task.updated, process_stopped_confirmed:true,
-    reason:reason.trim(), client_id:h.clientId});
+    reason:reason.trim()});
   post.resolve({ok:true, task:{...task, result:{...task.result, recovery_confirmation:{
     actor:'web', confirmed_at:1700000001, confirmed_stopped:true, previous_updated:task.updated, reason:reason.trim(),
   }}}});
@@ -5786,7 +5806,7 @@ test('custom probe settings work before identification and save without running 
   h.get('probe-settings-save').click();
   const save = h.take('/api/probe-settings', request => request.options.method === 'POST');
   assert.deepEqual(save.body, {key: 'pending', connection_id: 'connection-A', mode: 'custom',
-    command: "printf 'HOST=buildroot\\n'\necho MODEL=K3", client_id: h.clientId});
+    command: "printf 'HOST=buildroot\\n'\necho MODEL=K3"});
   save.resolve({ok: true}); await drain();
   assert.match(h.get('probe-settings-status').textContent, /已保存/);
   assert.equal(h.requests.filter(request => request.url === '/api/task-start').length, 0,

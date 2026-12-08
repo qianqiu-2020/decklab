@@ -13,6 +13,7 @@ import time
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.parse import quote
 
+from .request_client import request_client_id
 from .desktop_actions import PUBLIC_INPUT_FIELDS, clipboard_result, clipboard_text
 from .profiles import _unique_object
 from .results import response
@@ -686,7 +687,7 @@ class DesktopSessions:
 
     def execute(self, route, device, actor, payload, *, collaborator=None):
         try:
-            client_id = payload.get('client_id', '') if actor == 'web' else ''
+            client_id = request_client_id(payload) if actor == 'web' else ''
             if not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client_id):
                 raise TaskError('invalid desktop client')
             if route == 'sessions':

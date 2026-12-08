@@ -31,6 +31,7 @@ from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 from .flash_tasks import FlashActions
 from .httpd import TERMINAL_STREAM_LIMIT, admit_terminal_stream
 from .request_json import load_object
+from .request_client import client_scope, read_client_id, request_client_id
 from .terminal_backend import screen_for, terminal_payload
 
 MGR = None  # Direct-handler fixtures may inject a manager; production uses server.manager.
@@ -718,6 +719,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(408, {'error': 'request body timed out'})
         if self.manager is None:
             return self._json(503, {'error': 'collector manager unavailable'})
+        try:
+            tab = read_client_id(self.headers)
+        except ValueError as error:
+            return self._json(400, {'error': str(error)})
         registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
         if registry_owner is not None and registry_owner.supports_board:
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
@@ -778,8 +783,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 grants = getattr(self.manager, 'agent_grants', None)
                 if grants is not None:
                     grants.check_actor(actor, int(generation))
-            with actor_request(self.manager, actor), (ownership.scope(actor, payload.get('client_id', ''),
-                    payload.get('execution_lease')) if ownership else nullcontext()):
+            with (client_scope(tab if actor == 'web' else None), actor_request(self.manager, actor),
+                  ownership.scope(actor, request_client_id(payload), payload.get('execution_lease'))
+                  if ownership else nullcontext()):
                 request = dict(payload)
                 if route not in ('/api/input-claim', '/api/input-renew', '/api/input-release'):
                     request.pop('execution_lease', None)
@@ -912,7 +918,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 if payload.get('action') not in ('preview', 'save'):
                     raise SettingsError('未知设备偏好操作')
                 result = apply(self.manager, payload.get('configuration'), payload.get('revision'),
-                               preview=payload['action'] == 'preview', client_id=payload.get('client_id', ''))
+                               preview=payload['action'] == 'preview', client_id=request_client_id(payload))
                 return self._json(200, result)
             except RegistryOutcomeUnknown:
                 return self._json(503, {'error': '设备偏好保存结果未确认，请重新读取后核对'})
@@ -1046,7 +1052,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         ownership = ownership_for(self.manager)
         if ownership is None:
             return self._json(503, {'error': 'persistent input ownership unavailable'})
-        client = payload.get('client_id', '') if actor == 'web' else ''
+        client = request_client_id(payload) if actor == 'web' else ''
         try:
             if not isinstance(client, str) or len(client) > 80:
                 raise TransactionError('invalid-lease', 'invalid client_id', 400)

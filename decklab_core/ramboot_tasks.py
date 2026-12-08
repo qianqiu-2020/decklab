@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 
+from .request_client import request_client_id
 from .board_maintenance import CACHE_POOL_RESOURCE, maintenance_for
 from .flash_discovery import _selector
 from .flash_runner import executor_capabilities, stream_process
@@ -111,7 +112,7 @@ def start(actions, payload, actor):
                 raise TaskError(reason, 503)
             if type(payload.get('binding_revision')) is not int or payload['binding_revision'] != binding.binding_revision:
                 raise TaskError('flash binding changed; refresh capabilities', 409)
-            client = payload.get('client_id', '')
+            client = request_client_id(payload)
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid flash client')
             row = manager.artifacts.get(payload.get('artifact_id'), actor, None if actor == 'web' else device.serial)
