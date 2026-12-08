@@ -98,12 +98,14 @@ def check_public_control(url):
     import httpx2
 
     base = url.rstrip('/')
-    with urlopen(base + '/api/access', timeout=5) as response:
+    token = os.environ.get('DECKLAB_MCP_TEST_OWNER', '')
+    owner_headers = {'Authorization': 'Bearer ' + token} if token else {}
+    with urlopen(Request(base + '/api/access', headers=owner_headers), timeout=5) as response:
         access = json.load(response)
     assert access['mcp_enabled'], access.get('mcp_error', 'public MCP disabled')
     assert access['mcp_url'] == '/mcp', access['mcp_url']
     request = Request(base + '/api/agent-share', data=b'{"scope":"all"}',
-                      headers={'Content-Type': 'application/json'})
+                      headers={**owner_headers, 'Content-Type': 'application/json'})
     with urlopen(request, timeout=5) as response:
         grant = json.load(response)
     endpoint = base + access['mcp_url']
@@ -120,7 +122,7 @@ def check_public_control(url):
         asyncio.run(check())
     finally:
         request = Request(base + '/api/agent-revoke', data=json.dumps({'id': grant['grant']['id']}).encode(),
-                          headers={'Content-Type': 'application/json'})
+                          headers={**owner_headers, 'Content-Type': 'application/json'})
         with urlopen(request, timeout=5) as response:
             revoked = json.load(response)
         assert revoked['id'] == grant['grant']['id'], revoked
@@ -201,7 +203,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--executable', type=Path, help='Frozen decklab.exe built by PyInstaller')
     mode.add_argument('--source', action='store_true', help='Validate the harness against the source worker')
-    mode.add_argument('--control-url', help='Already running isolated packaged host with open loopback access')
+    mode.add_argument('--control-url', help='Running isolated host; DECKLAB_MCP_TEST_OWNER supplies its password')
     args = parser.parse_args(argv)
     if args.control_url:
         return check_public_control(args.control_url)

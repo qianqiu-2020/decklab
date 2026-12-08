@@ -202,36 +202,48 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/decklab/data | Out-Null
           Set-Content -Path dist/decklab/data/ui-language.txt -Value 'en' -Encoding ascii
           Remove-Item Env:DECKLAB_REGISTRY_OWNER -ErrorAction SilentlyContinue
+          $fixturePassword = [guid]::NewGuid().ToString('N')
+          $stationUrl = 'http://127.0.0.1:18898'
+          $ownerHeaders = @{Authorization = "Bearer $fixturePassword"}
           $process = Start-Process -FilePath (Resolve-Path dist/decklab/decklab.exe) -ArgumentList '--no-browser','--port','18898' -PassThru
           try {
             $healthy = $false
             for ($i = 0; $i -lt 30; $i++) {
               Start-Sleep -Milliseconds 500
               try {
-                $response = Invoke-RestMethod http://127.0.0.1:18898/healthz -TimeoutSec 2
+                $response = Invoke-RestMethod "$stationUrl/healthz" -Headers $ownerHeaders -TimeoutSec 2
                 $station = Get-Content -Raw dist/decklab/data/station-processes.json | ConvertFrom-Json
                 if ($response.ok -and $station.state -eq 'running') { $healthy = $true; break }
-              } catch {}
+              } catch {
+                if ([int]$_.Exception.Response.StatusCode -eq 428) {
+                  $station = Get-Content -Raw dist/decklab/data/station-processes.json | ConvertFrom-Json
+                  if ($station.state -eq 'running') {
+                    $null = Invoke-WebRequest "$stationUrl/setup" -Method Post -TimeoutSec 5 -Headers @{Origin = $stationUrl} `
+                      -ContentType 'application/x-www-form-urlencoded' -Body @{password = $fixturePassword; confirm = $fixturePassword}
+                  }
+                }
+              }
               if ($process.HasExited) { break }
             }
             if ($healthy -and $response.version -ne (Get-Content -Raw dist/decklab/package-version.txt).Trim()) { throw 'Staged host version differs from the installer version.' }
             if (-not $healthy) { throw 'Staged station did not become ready' }
-            if ($station.supervisor_pid -ne $process.Id -or
+            if ($station.bind -ne '0.0.0.0' -or $station.supervisor_pid -ne $process.Id -or
                 $station.web_pid -ne $response.pid -or $station.backend_pid -le 0 -or $station.agent_pid -le 0) {
               throw 'Fresh complete package did not start separate Web, collector and Agent processes.'
             }
-            $collector = Invoke-RestMethod http://127.0.0.1:18898/api/health -TimeoutSec 5
+            $collector = Invoke-RestMethod "$stationUrl/api/health" -Headers $ownerHeaders -TimeoutSec 5
             if ($collector.registry_owner -ne 'go') { throw 'Staged collector did not use the bundled Go registry.' }
-            $response = Invoke-RestMethod http://127.0.0.1:18898/api/devices -TimeoutSec 5
+            $response = Invoke-RestMethod "$stationUrl/api/devices" -Headers $ownerHeaders -TimeoutSec 5
             if ($response.PSObject.Properties.Name -notcontains 'devices') { throw 'Collector API unavailable' }
-            $access = Invoke-RestMethod http://127.0.0.1:18898/api/access -TimeoutSec 5
+            $access = Invoke-RestMethod "$stationUrl/api/access" -Headers $ownerHeaders -TimeoutSec 5
             if ($access.default_language -ne 'en') { throw 'Host did not expose the installation UI language.' }
             if (-not $access.mcp_enabled -or $access.mcp_url -ne '/mcp') {
               throw ('Packaged remote MCP worker unavailable: ' + $access.mcp_error)
             }
-            & .\build\windows-venv\Scripts\python.exe tools/test_windows_mcp.py --control-url http://127.0.0.1:18898
+            $env:DECKLAB_MCP_TEST_OWNER = $fixturePassword
+            & .\build\windows-venv\Scripts\python.exe tools/test_windows_mcp.py --control-url $stationUrl
             if ($LASTEXITCODE -ne 0) { throw 'Packaged same-origin remote MCP protocol failed.' }
-            $script = Invoke-WebRequest http://127.0.0.1:18898/static/i18n.js -TimeoutSec 5
+            $script = Invoke-WebRequest "$stationUrl/static/i18n.js" -Headers $ownerHeaders -TimeoutSec 5
             if ($script.StatusCode -ne 200) { throw 'Packaged UI translations unavailable.' }
           } finally {
             if (!$process.HasExited) {
