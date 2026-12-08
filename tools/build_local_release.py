@@ -34,7 +34,7 @@ def builder_options(parser, args, extra, windows):
     if extra and extra[0] == '--':
         extra = extra[1:]
     if windows:
-        blocked = {'-coreonly', '-withoutdesktop', '-localfast', '-fastcompression', '-terminalworker'}
+        blocked = {'-coreonly', '-withoutdesktop', '-localfast', '-fastcompression', '-terminalworker', '-stagingroot'}
         suffix = ':'
         nexus_flag = '-nexusupdatebase'
     else:
@@ -81,14 +81,15 @@ def build_linux(args, extra, version):
     return packages
 
 
-def build_windows(args, extra, version):
+def build_windows(args, extra, version, staging_root):
     from tools.install_components import verify_internal_flash_executor
 
     recipe = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-              '-File', 'tools/build_windows.ps1', '-LocalFast', '-TerminalWorker', str(args.terminal_worker), *extra]
+              '-File', 'tools/build_windows.ps1', '-LocalFast', '-TerminalWorker', str(args.terminal_worker),
+              '-StagingRoot', str(staging_root), *extra]
     if not args.release_compression:
         recipe.append('-FastCompression')
-    stage = DIST / 'decklab'
+    stage = staging_root / 'decklab'
 
     def verify_stage(profile):
         metadata = json.loads((stage / 'installation.json').read_text(encoding='utf-8-sig'))
@@ -107,14 +108,14 @@ def build_windows(args, extra, version):
         packages.append(installer)
         if args.verify_windows_installer:
             receipts.append(verify_windows_installer(installer, version, args.edition, 'complete',
-                                                     previous=args.windows_upgrade_from))
+                                                     previous=args.windows_upgrade_from, bundle=stage))
     if args.profile in ('station', 'both'):
         run(*recipe, '-WithoutDesktop')
         verify_stage('station')
         installer = DIST / f'decklab-{version}-station-windows-x64-setup.exe'
         packages.extend((installer, DIST / f'decklab-{version}-desktop-windows-amd64.zip'))
         if args.verify_windows_installer:
-            receipts.append(verify_windows_installer(installer, version, args.edition, 'station'))
+            receipts.append(verify_windows_installer(installer, version, args.edition, 'station', bundle=stage))
     return packages, receipts
 
 
@@ -152,7 +153,7 @@ def verify_linux_installer(args, packages, version):
     return [final]
 
 
-def verify_windows_installer(installer, version, edition, profile, *, previous=None):
+def verify_windows_installer(installer, version, edition, profile, *, previous=None, bundle=None):
     from tools.verify_release import check_windows_receipt, STATION_RECEIPT
     from tools.windows_offline import RECEIPT as COMPLETE_RECEIPT
 
@@ -164,6 +165,8 @@ def verify_windows_installer(installer, version, edition, profile, *, previous=N
     predecessor = artifact(previous) if previous else None
     if previous:
         flags += ['-PreviousSetup', str(previous)]
+    if bundle is not None:
+        flags += ['-BundleDirectory', str(bundle)]
     with TemporaryDirectory(prefix='.verify-', dir=output) as temporary:
         receipt = Path(temporary) / name
         run('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -242,13 +245,8 @@ def main():
     started = time.monotonic()
     if windows:
         args.verify_windows_installer |= args.accept_install
-        stage = DIST / 'decklab'
-        cleanup_stage = args.accept_install and not stage.exists()
-        try:
-            packages, receipts = build_windows(args, extra, __version__)
-        finally:
-            if cleanup_stage and stage.is_dir() and not (stage / 'data').exists():
-                shutil.rmtree(stage)
+        with TemporaryDirectory(prefix='decklab-release-') as staging_root:
+            packages, receipts = build_windows(args, extra, __version__, Path(staging_root))
     else:
         packages = build_linux(args, extra, __version__)
         receipts = verify_linux_installer(args, packages, __version__) if args.accept_install else []

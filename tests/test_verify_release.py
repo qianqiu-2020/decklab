@@ -105,19 +105,21 @@ class ReleaseVerificationTests(unittest.TestCase):
         }
 
         def installed(*command):
-            self.assertEqual(command[-1], '-Station')
+            self.assertIn('-Station', command)
+            self.assertEqual(command[-2:], ('-BundleDirectory', str(bundle)))
             output = Path(command[command.index('-ReceiptPath') + 1])
             output.write_text(json.dumps(receipt), encoding='utf-8')
 
+        bundle = self.root / 'scratch' / 'decklab'
         with patch.object(build_local_release, 'ROOT', self.root), patch.object(build_local_release, 'run', installed):
-            output = build_local_release.verify_windows_installer(installer, version, 'internal', 'station')
+            output = build_local_release.verify_windows_installer(installer, version, 'internal', 'station', bundle=bundle)
             self.assertEqual(json.loads(output.read_bytes()), receipt)
             self.assertEqual(output.parent, self.root / 'build/windows-install-verification' / version / 'internal')
             self.assertEqual(list(output.parent.iterdir()), [output])
             original = output.read_bytes()
             receipt['installer_bytes'] += 1
             with self.assertRaisesRegex(ValueError, 'inconsistent installer metadata'):
-                build_local_release.verify_windows_installer(installer, version, 'internal', 'station')
+                build_local_release.verify_windows_installer(installer, version, 'internal', 'station', bundle=bundle)
             self.assertEqual(output.read_bytes(), original)
             self.assertEqual(list(output.parent.iterdir()), [output])
 

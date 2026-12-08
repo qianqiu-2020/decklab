@@ -6,7 +6,7 @@ param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
       [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents, [string]$FastbootExamples,
       [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
-      [string]$FleetCenterURL, [string]$FleetCenterCA, [string]$Compiler, [switch]$CoreOnly)
+      [string]$FleetCenterURL, [string]$FleetCenterCA, [string]$Compiler, [switch]$CoreOnly, [string]$StagingRoot)
 
 if ($WithoutDesktop -and $CoreOnly) { throw 'WithoutDesktop needs the station flashing bundle.' }
 if ($NativeGateway) { $NativeGateway = (Resolve-Path -LiteralPath $NativeGateway).Path }
@@ -98,9 +98,17 @@ try {
         }
     }
     if (-not $LocalFast) { & (Join-Path $PSScriptRoot 'test_windows_compiler_discovery.ps1') }
-    $bundle = Join-Path $root 'dist\decklab'
+    $freezePaths = @()
+    if ($StagingRoot) {
+        $StagingRoot = (Resolve-Path -LiteralPath $StagingRoot).Path
+        $bundle = Join-Path $StagingRoot 'decklab'
+        $freezePaths = @('--distpath', $StagingRoot, '--workpath', (Join-Path $StagingRoot 'pyinstaller'),
+            '--specpath', $StagingRoot)
+    } else {
+        $bundle = Join-Path $root 'dist\decklab'
+    }
     if (Test-Path (Join-Path $bundle 'data')) {
-        throw 'dist\decklab\data contains runtime data. Move the running installation elsewhere before rebuilding; the build must not erase it.'
+        throw "The build bundle at $bundle contains runtime data. Choose a separate build directory."
     }
     # The environment and dist tree belong to one build at a time.
     $buildDir = [IO.Directory]::CreateDirectory((Join-Path $root 'build'))
@@ -191,8 +199,8 @@ try {
             --collect-all Cryptodome `
             --hidden-import decklab_core.desktop_providers `
             --hidden-import decklab_core.desktop_freerdp `
-            --icon packaging/decklab.ico `
-            @desktopArguments `
+            --icon (Join-Path $root 'packaging\decklab.ico') `
+            @desktopArguments @freezePaths `
             tools/windows_entrypoint.py
         if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
         & $python tools/windows_crypto_sources.py pack $bundle
@@ -393,7 +401,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Complete bundle inventory failed.' }
 
     # Cached build inputs are compatible with the standard release compression.
-    & (Join-Path $PSScriptRoot 'build_windows_installer.ps1') -Compiler $Compiler -LocalFast:$FastCompression
+    & (Join-Path $PSScriptRoot 'build_windows_installer.ps1') -Compiler $Compiler -LocalFast:$FastCompression -BundleDirectory $bundle
     Write-Phase 'Windows installer complete'
 } finally {
     if ($desktopSnapshot -and (Test-Path -LiteralPath $desktopSnapshot)) {

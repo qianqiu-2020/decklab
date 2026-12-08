@@ -1,10 +1,10 @@
 #Requires -Version 5.1
-param([string]$Compiler, [switch]$LocalFast)
+param([string]$Compiler, [switch]$LocalFast, [string]$BundleDirectory)
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this builder on Windows.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$bundle = Join-Path $root 'dist\decklab'
+$bundle = if ($BundleDirectory) { (Resolve-Path -LiteralPath $BundleDirectory).Path } else { Join-Path $root 'dist\decklab' }
 $exe = Join-Path $bundle 'decklab.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build the Windows program bundle first.' }
 if (Test-Path -LiteralPath (Join-Path $bundle 'data')) {

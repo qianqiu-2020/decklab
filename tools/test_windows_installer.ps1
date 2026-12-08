@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
-param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath, [string]$PreviousSetup)
+param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath, [string]$PreviousSetup, [string]$BundleDirectory)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 if ($BuildWebComponent -and -not $Station) { throw 'Build the Web component from the installed station profile.' }
@@ -193,7 +193,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
     }
 }
 
-$bundle = Join-Path $root 'dist\decklab'
+$bundle = if ($BundleDirectory) { (Resolve-Path -LiteralPath $BundleDirectory).Path } else { Join-Path $root 'dist\decklab' }
 $driverScript = Join-Path $bundle 'Install-decklab-USB-Driver.ps1'
 $driverAvailable = $false
 if (Test-Path -LiteralPath $driverScript) {
@@ -283,7 +283,7 @@ try {
     if ((Get-Content -LiteralPath $languageFile -Raw).Trim() -ne 'en') { throw 'Upgrade reset the existing UI language.' }
     if ((Get-ItemProperty $key).InstallLocation.TrimEnd('\') -ne $target) { throw 'Upgrade forgot the installation directory.' }
     if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'logs and configuration must survive') { throw 'Upgrade damaged runtime data.' }
-    $sourceReadme = Join-Path $root 'dist\decklab\README.md'
+    $sourceReadme = Join-Path $bundle 'README.md'
     if ((Get-FileHash -LiteralPath $programFile).Hash -ne (Get-FileHash -LiteralPath $sourceReadme).Hash) { throw 'Upgrade did not replace old program files.' }
     & (Join-Path $target 'decklab.exe') --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Installed host launcher failed.' }

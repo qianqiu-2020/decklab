@@ -175,7 +175,7 @@ Windows 构建入口先检查 Python、Node.js、npm、Go 和 Inno Setup 6。把
 python tools/build_local_release.py --edition community --profile both --terminal-worker build/terminal-worker-windows --release-compression --verify-windows-installer -- -FlashComponents C:\inputs\manifest.json
 ```
 
-脚本在覆盖各档位的构建目录之前，用对应安装器执行安装、逐文件核对和卸载，并将回执保存到 `build/windows-install-verification/<版本>/<渠道>/`。最终输出列出回执路径和 SHA-256。正式发布核对时，将回执与对应的安装器一起交给发布校验器。本地调试包可省略 `--verify-windows-installer`。
+统一脚本在每次运行的临时目录生成 Windows 程序目录、冻结中间文件和安装核对所需的清单。安装器仍直接保存到 `dist/`。每种安装方式完成安装、逐文件核对和卸载后，脚本将回执保存到 `build/windows-install-verification/<版本>/<渠道>/`。临时目录在成功或失败后清理，长期复用的依赖和冻结运行时缓存保留在 `build/`。最终输出列出回执路径和 SHA-256。正式发布核对时，将回执与对应的安装器一起交给发布校验器。本地调试包可省略 `--verify-windows-installer`。
 
 私有工位安装包可以通过 `-VisualCases <文件路径>` 和 `-VisualFixtures <素材目录>` 附带上述用例目录及媒体样例。新安装可以直接在设备页的「用例库 → 图形用例」读取该目录。
 
