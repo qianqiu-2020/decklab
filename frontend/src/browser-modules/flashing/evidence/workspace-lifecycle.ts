@@ -131,6 +131,9 @@ export const {createWorkspaceLifecycle} = (function (browser: Window) {
       targets.resetHints();
       reset.clearFastDisks();
       (byId('fl-image-tools') as HTMLDetailsElement).open = false;
+      (byId('fl-identity') as HTMLDetailsElement).open = false;
+      (byId('fl-fastboot-sequence') as HTMLDetailsElement).open = false;
+      (byId('fl-fast-read-versions') as HTMLInputElement).checked = false;
       (byId('fl-image-information-details') as HTMLDetailsElement).open = false;
       reset.clearDestination();
       reset.clearRecovery();

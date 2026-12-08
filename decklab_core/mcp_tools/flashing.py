@@ -196,11 +196,13 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
 
     @server.tool(annotations=staging, structured_output=True)
     def save_fastboot_sequence(name: str, script: str, ctx: Context, preset_id: str = '',
-                               revision: str = '') -> dict[str, Any]:
-        """Owner only. Save a Fastboot sequence one step per line. Refer to an uploaded file using download followed by its sealed artifact ID. Omit preset_id and revision to create, or use both from the catalogue to update. Saving does not run the sequence."""
+                               revision: str = '', files: dict[str, str] | None = None) -> dict[str, Any]:
+        """Owner only. Save one Fastboot step per line. Map workspace filenames to sealed upload IDs in files, then refer to them with fastboot stage FILE. fastboot continue sends Continue to the board. Legacy download IDs are also accepted. Omit preset_id and revision to create, or use both from the catalogue to update. Saving does not run a sequence."""
         if bool(preset_id) != bool(revision):
             raise ToolError('Provide both preset_id and revision to update a saved sequence')
         fields = {'id': preset_id, 'revision': revision} if preset_id else {}
+        if files is not None:
+            fields['files'] = files
         return owner_call(ctx, adapter.fastboot_sequences, action='sequence-save', name=name, script=script, **fields)
 
     @server.tool(annotations=write, structured_output=True)

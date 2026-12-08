@@ -5,9 +5,11 @@ import type {FlashWorkspaceFlow} from './workspace';
 export const {mountFastbootSequence} = (function (browser: Window) {
   'use strict';
   const {h, render, Fragment} = browser.preact;
+  const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   const endpoint = '/api/flash-target';
   type Task = FlashTaskReceipt;
-  interface Preset {id: string; revision: string; name: string; script: string}
+  type Files = Record<string, string>;
+  interface Preset {id: string; revision: string; name: string; script: string; files?: Files}
   interface Options {
     host: HTMLDetailsElement;
     request<T extends object>(url: string, payload?: object): Promise<T>;
@@ -25,7 +27,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
   function mountFastbootSequence(options: Options) {
     const host = options.host;
     let presets: Preset[] = [], selected: Preset | null = null, name = '', script = '', note = '';
-    let working = false, uploading = false;
+    let files: Files = {}, replaceName = '', working = false, uploading = false;
     const storage = (target: string) => 'decklab-fastboot-sequence:' + target;
     const pending = new Map<string, string>();
     const missing = new Set<string>();
@@ -50,6 +52,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       selected = presets.find(item => item.id === id) || null;
       name = selected?.name || '';
       script = selected?.script || '';
+      files = {...selected?.files};
       note = '';
       draw();
     }
@@ -62,16 +65,31 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       return !!selected && currentPreset()?.revision !== selected.revision;
     }
 
+    function draftChanged(preset: Preset) {
+      const original = preset.files || {};
+      return name !== preset.name || script !== preset.script || Object.keys(original).length !== Object.keys(files).length
+        || Object.entries(files).some(([file, id]) => original[file] !== id);
+    }
+
+    function chooseFiles(replacement = '', directory = false) {
+      const input = host.querySelector<HTMLInputElement>('#fl-sequence-files-input');
+      if (!input || input.disabled) return;
+      replaceName = replacement;
+      input.multiple = !replacement;
+      input.toggleAttribute('webkitdirectory', directory);
+      input.click();
+    }
+
     function draw() {
       const {board, flow, busy, supported} = options.view();
       host.hidden = flow !== 'normal' || !board?.target_id || !supported;
       if (host.hidden) return;
-      const reference = requestFor(board?.target_id), disabled = busy || working;
-      const dirty = !!selected && (name !== selected.name || script !== selected.script);
+      const reference = requestFor(board?.target_id), disabled = busy || working || uploading;
+      const dirty = !!selected && draftChanged(selected);
       const changed = presetChanged();
       render(h(Fragment, null,
         h('summary', null, '自定义 Fastboot'),
-        h('div', {class:'ft-actions'},
+        h('div', {class:'fl-sequence-header'},
           h('label', {class:'ft-field'}, '命令序列', h('select', {id:'fl-sequence-picker', value:selected?.id || '', disabled,
             onChange:(ev: import('preact').TargetedEvent<HTMLSelectElement>) => select(ev.currentTarget.value)},
           h('option', {value:''}, '新建'),
@@ -80,17 +98,39 @@ export const {mountFastbootSequence} = (function (browser: Window) {
           h('button', {id:'fl-sequence-refresh', type:'button', disabled, onClick:load}, '刷新序列'),
           h('label', {class:'ft-field'}, '名称', h('input', {type:'text', value:name, maxLength:120, disabled,
             onInput:(ev: import('preact').TargetedEvent<HTMLInputElement>) => { name = ev.currentTarget.value; draw(); }}))),
-        h('label', {class:'ft-field'}, '每行一个步骤', h('textarea', {id:'fl-sequence-script', rows:6, spellcheck:false, value:script, disabled,
-          placeholder:'getvar:version-IC\ngetvar:version-bootloader',
-          onInput:(ev: import('preact').TargetedEvent<HTMLTextAreaElement>) => { script = ev.currentTarget.value; draw(); }})),
-        h('div', {class:'ft-actions'},
-          h('label', {class:'ft-field'}, '添加下载文件', h('input', {type:'file', disabled,
-            onChange:(ev: import('preact').TargetedEvent<HTMLInputElement>) => {
-              const file = ev.currentTarget.files?.[0];
-              ev.currentTarget.value = '';
-              if (file) void addFile(file);
-            }})),
-          uploading ? h('button', {type:'button', onClick:() => options.cancelUpload()}, '取消上传') : null,
+        h('div', {class:'fl-sequence-workspace'},
+          h('section', {class:'fl-sequence-files', 'aria-labelledby':'fl-sequence-files-title'},
+            h('div', {class:'fl-sequence-files-head'},
+              h('strong', {id:'fl-sequence-files-title'}, '序列文件'),
+              uploading ? h('button', {type:'button', onClick:() => options.cancelUpload()}, '取消上传')
+                : h('div', {class:'fl-sequence-file-actions'},
+                  h('button', {id:'fl-sequence-add-file', type:'button', disabled, onClick:() => chooseFiles()}, '添加文件'),
+                  h('button', {type:'button', disabled, onClick:() => chooseFiles('', true)}, '添加目录')),
+              h('input', {id:'fl-sequence-files-input', type:'file', hidden:true, disabled,
+                onChange:(ev: import('preact').TargetedEvent<HTMLInputElement>) => {
+                  const chosen = Array.from(ev.currentTarget.files || []), replacement = replaceName;
+                  ev.currentTarget.value = '';
+                  if (chosen.length) void addFiles(chosen, replacement);
+                }})),
+            h('ul', null, Object.keys(files).sort().map(file => h('li', {key:file},
+              h('code', {'data-i18n-ignore':''}, file),
+              h('div', {class:'fl-sequence-file-actions'},
+                h('button', {type:'button', disabled, onClick:() => {
+                  script = [script.trimEnd(), 'fastboot stage ' + (file.includes(' ') ? '"' + file + '"' : file)]
+                    .filter(Boolean).join('\n');
+                  draw();
+                }}, '插入 stage'),
+                h('button', {type:'button', disabled, onClick:() => chooseFiles(file)}, '替换'),
+                h('button', {type:'button', disabled, onClick:() => { delete files[file]; draw(); }}, '移除'))))),
+            h('p', {class:'fl-hint'}, '先上传文件，再在 stage 行填写文件名。替换文件会保留这个名字。')),
+          h('label', {class:'ft-field'}, '每行一个步骤', h('textarea', {id:'fl-sequence-script', rows:7, spellcheck:false,
+            value:script, disabled, placeholder:'fastboot stage u-boot.itb\nfastboot continue',
+            onInput:(ev: import('preact').TargetedEvent<HTMLTextAreaElement>) => { script = ev.currentTarget.value; draw(); }}))),
+        h('details', {class:'fl-details', key:'syntax'},
+          h('summary', null, '命令示例'),
+          h('pre', null, 'fastboot stage u-boot.itb\nfastboot continue'),
+          h('p', {class:'fl-hint'}, '换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。')),
+        h('div', {class:'fl-sequence-footer'},
           h('button', {type:'button', disabled:disabled || changed || !name.trim() || !script.trim(), onClick:() => edit(false)}, '保存序列'),
           h('button', {type:'button', disabled:disabled || changed || !selected, onClick:() => edit(true)}, '删除序列'),
           h('button', {id:'fl-sequence-run', type:'button', class:'pri', disabled:disabled || !reference && (!selected || dirty || changed), onClick:run},
@@ -99,7 +139,6 @@ export const {mountFastbootSequence} = (function (browser: Window) {
             onClick:() => {
               if (browser.confirm('确认原请求未创建后台任务，再清除查询状态。')) { remember(board.target_id!, ''); note = ''; draw(); }
             }}, '清除查询状态') : null),
-        h('p', {class:'fl-hint'}, '换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。'),
         changed && h('div', {class:'ft-actions'},
           h('span', {role:'status'}, '此序列已在工位修改或删除。'),
           h('button', {id:'fl-sequence-load-revision', type:'button', disabled,
@@ -130,7 +169,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       try {
         const identity = previous && {id:previous.id, revision:previous.revision};
         const response = await options.request<{preset?:Preset}>(endpoint, remove
-          ? {action:'sequence-delete', ...identity} : {action:'sequence-save', ...identity, name, script});
+          ? {action:'sequence-delete', ...identity} : {action:'sequence-save', ...identity, name, script, files});
         presets = presets.filter(item => item.id !== previous?.id);
         if (response.preset) presets.push(response.preset);
         select(response.preset?.id || '');
@@ -139,22 +178,43 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       finally { working = false; draw(); }
     }
 
-    async function addFile(file: File) {
+    async function addFiles(chosen: File[], replacement: string) {
+      if (uploading || working || options.view().busy) return;
+      const {board, sequence} = options.view();
+      if (!board) return;
       uploading = true;
+      draw();
       try {
-        await options.upload(file, artifact => {
-          script = (script.trimEnd() ? script.trimEnd() + '\n' : '') + 'download ' + artifact.id;
-          note = artifact.name + ' · ' + artifact.id;
-        });
-      } finally { uploading = false; draw(); }
+        for (const file of chosen) {
+          if (!options.current(board, sequence)) break;
+          const relative = file.webkitRelativePath?.split('/').slice(1).join('/');
+          const alias = replacement || relative || file.name;
+          if (!replacement && Object.keys(files).length >= 100) {
+            note = tr('每条命令序列最多保留 100 个文件。');
+            break;
+          }
+          if (!replacement && Object.prototype.hasOwnProperty.call(files, alias)) {
+            note = tr('已有同名文件，请在文件列表中选择替换。') + ' ' + alias;
+            break;
+          }
+          let received = false;
+          await options.upload(file, artifact => {
+            files = {...files, [alias]:artifact.id};
+            received = true;
+            note = '';
+          });
+          if (!received) break;
+        }
+      } catch (error) { note = errorText(error); }
+      finally { uploading = false; draw(); }
     }
 
     async function run() {
       const {board, flow, sequence, busy, supported} = options.view(), target = board?.target_id;
-      if (busy || working || !supported || flow !== 'normal' || !board || !target || !board.target_generation) return;
+      if (busy || working || uploading || !supported || flow !== 'normal' || !board || !target || !board.target_generation) return;
       const original = requestFor(target), preset = selected;
       if (!original) {
-        if (!preset || presetChanged() || name !== preset.name || script !== preset.script ||
+        if (!preset || presetChanged() || draftChanged(preset) ||
             !browser.confirm(options.port(board) + '\n' + name + '\n\n' + script)) return;
       }
       const generation = board.target_generation, id = original || options.requestId();

@@ -1,18 +1,18 @@
 """Exercise an owner HTTP request through the real Go journal and a fake USB process."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import base64
 import hashlib
 import os
 from pathlib import Path
 import sys
-import time
+import tempfile
 import time
 import unittest
 from unittest import mock
 
 from decklab_core.collector_runtime import station_lock, station_registry
 from decklab_core.flash_runner import LocalFlashExecutor
-from decklab_core.native_flash_sequence import parse_script
+from decklab_core.native_flash_sequence import _edit, parse_script, retained_payload
 from decklab_core.tasks import TaskError
 from test_connection_access import api_request
 from test_flash_discovery_integration import automatic_flashing
@@ -24,6 +24,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import time
 
 assert sys.argv[1] == 'fastboot-sequence'
 request = json.loads(Path(sys.argv[-1]).read_text())
@@ -69,6 +70,32 @@ class FastbootSequenceTests(unittest.TestCase):
             with self.subTest(script=script), self.assertRaises(TaskError):
                 parse_script(script)
 
+    def test_named_stage_uses_the_workspace_attachment_and_cli_continue(self):
+        script = 'fastboot stage "factory/boot test.itb"\nfastboot continue'
+        files = {'factory/boot test.itb': 'a' * 24}
+        self.assertEqual(parse_script(script, files), ([{'artifact_id': 'a' * 24}, {'command': 'continue'}], script))
+        with self.assertRaisesRegex(TaskError, '第 1 行'):
+            parse_script(script, {})
+
+    def test_replacing_a_file_revises_the_preset_and_keeps_the_script(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'fastboot-sequences.json'
+            artifacts = mock.Mock()
+            artifacts.recovery_claim_locks.return_value = nullcontext()
+            artifacts.get.return_value = {'state':'ready', 'direction':'upload', 'size':9, 'sha256':'a' * 64}
+            first, second = 'b' * 24, 'c' * 24
+            script = 'fastboot stage boot.itb\nfastboot continue'
+            definition = {'action':'sequence-save', 'name':'My boot', 'script':script}
+            original = _edit(artifacts, path, {**definition, 'files':{'boot.itb':first}}).payload['preset']
+            self.assertTrue(retained_payload(Path(folder) / 'artifacts', first))
+            updated = _edit(artifacts, path, {**definition, 'id':original['id'], 'revision':original['revision'],
+                                            'files':{'boot.itb':second}}).payload['preset']
+            self.assertNotEqual(updated['revision'], original['revision'])
+            self.assertEqual(updated['script'], script)
+            self.assertEqual(parse_script(updated['script'], updated['files'])[0][0], {'artifact_id':second})
+            self.assertTrue(retained_payload(Path(folder) / 'artifacts', second))
+            self.assertFalse(retained_payload(Path(folder) / 'artifacts', first))
+
     @unittest.skipUnless(GATEWAY, 'set native gateway under test')
     def test_sequence_is_pinned_replayed_and_archived(self):
         @contextmanager
@@ -103,8 +130,10 @@ class FastbootSequenceTests(unittest.TestCase):
                 'data_b64':base64.b64encode(payload).decode()})[0], 200)
             self.assertEqual(api('/api/artifact-seal', {'id':file_id})[0], 200)
             code, response = api('/api/flash-target', {'action':'sequence-save', 'name':'Debug loader',
-                'script':f'getvar:version-IC\ndownload {file_id}\ncontinue\nwait-usb 1001 spacemit,k3'})
+                'files':{'factory/loader.bin':file_id},
+                'script':'fastboot getvar version-IC\nfastboot stage factory/loader.bin\nfastboot continue\nwait-usb 1001 spacemit,k3'})
             self.assertEqual(code, 200, response)
+            self.assertEqual(response['preset']['files'], {'factory/loader.bin':file_id})
             preset = {key: response['preset'][key] for key in ('id', 'revision')}
             data = {'action':'sequence-run', **scope, **preset, 'request_id':'fixture-fastboot-001'}
             code, response = api('/api/flash-target', data)
@@ -132,6 +161,7 @@ class FastbootSequenceTests(unittest.TestCase):
             self.assertNotIn(str(root), str(response))
             receipts = [event for event in response['events'] if event['event'] == 'sequence-step' and event['status'] == 'completed']
             self.assertEqual(receipts[1]['artifact']['sha256'], hashlib.sha256(payload).hexdigest())
+            self.assertEqual(receipts[2]['command'], 'continue')
             self.assertEqual(receipts[-1]['observed_selector']['usb_address'], 8)
             self.assertEqual(fixture.manager.artifacts.get(file_id)['state'], 'ready')
             fixture.manager.artifacts.expire(now=time.time() + 8 * 86400)

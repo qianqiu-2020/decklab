@@ -261,7 +261,9 @@ function create(options: FlashingOptions) {
       capabilities:capabilities, busy:busy, transferring:imageTransfer.active, submissionUnknown:submissionUnknown}; },
     scope:scope, current:same, request:client.request, operationReference:operationReference, observe:observe,
     reconnect:flashTasks.reconnectInventory, prepareDevice:prepareDevice, hasTarget:hasDownloadTarget,
-    open:function () { return $('flash-dialog').open; }, identityOpen:function () { return $('fl-identity').open; },
+    open:function () { return $('flash-dialog').open; },
+    boardToolsOpen:function () { return ['fl-identity', 'fl-fastboot-sequence']
+      .some(id => ($(id) as HTMLDetailsElement).open && !$(id).hidden); },
     norOnly:currentNOROnly, mode:function () { return imageInputs.mode(); },
     setMode:function (value) { imageInputs.setMode(value); },
     applyWrite:function (verify) { imageInputs.applyWrite(verify); },

@@ -266,7 +266,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
             h('option', {...unlocalized, key:id, value:id}, label + ' · ' + id))) : null,
           showPrepared ? h('option', {...unlocalized, value:preparedDisk}, preparedDisk) : null)), fastField);
       render(translate(fastInspected ? fastUsable.length ? '请确认要覆盖的磁盘。' : '未发现容量已核验的系统盘。'
-        : '有多块盘时，先读取磁盘列表再选择。'), byId('fl-fast-disk-status'));
+        : '有多块盘时，请先读取设备存储再选择。'), byId('fl-fast-disk-status'));
     }
 
     paintDestination('');

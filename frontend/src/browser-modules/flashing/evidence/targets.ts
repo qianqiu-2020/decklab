@@ -382,6 +382,8 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     const details = $('fl-storage-details'), summary = $('fl-storage-summary'), limit = $('fl-storage-limit');
     summary.textContent = note.textContent = limit.textContent = '';
     const fastDisk = $('fl-fast-disk');
+    const options = $('fl-fast-inventory-options');
+    const versions = $('fl-fast-read-versions') as HTMLInputElement;
     function action(id: Id, label: string, hidden: boolean, disabled: boolean, run: () => void, expanded?: boolean) {
       const header = id === 'fl-prepare-board';
       const primary = header || id === 'fl-partition-read';
@@ -397,20 +399,24 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const normal = v.flow === 'normal', fast = v.flow === 'fast';
       const label = v.enterDownload ? '进入下载模式' : v.k1 || v.preferBackup ? '读取并备份 NOR' : '读取设备存储';
       const listHidden = v.k1 && !v.inventorySupported, listLocked = v.fast.locked || !(v.canResolve || v.fast.ready);
-      const readHidden = fast ? listHidden : !normal || v.devicePage || !v.normal.available || v.readPartitions;
+      const readHidden = !normal || v.devicePage || !v.normal.available || v.readPartitions;
       const disksHidden = !fast || !v.fast.system;
       action('fl-prepare-board', label, !normal || !v.devicePage || !(v.enterDownload || v.normal.available && !v.readPartitions),
         v.normal.prepareLocked, () => actions.prepare(false));
       action('fl-partition-read', label, !v.readPartitions || !v.normal.available, v.normal.prepareLocked,
         () => actions.prepare(true));
-      action('fl-read-nor', fast ? '读取设备存储与系统版本' : v.inventorySupported && !v.preferBackup ? '读取设备存储' : '读取并备份 NOR',
-        readHidden, fast ? listLocked : v.normal.readLocked, fast ? () => actions.readFast(true) : actions.readNormal);
-      action('fl-fast-read-disks', v.enterDownload ? '进入下载模式并读取磁盘' : '读取磁盘列表',
-        listHidden, listLocked, () => actions.readFast(false));
+      action('fl-read-nor', v.inventorySupported && !v.preferBackup ? '读取设备存储' : '读取并备份 NOR',
+        readHidden, v.normal.readLocked || !normal, actions.readNormal);
+      action('fl-fast-read-disks', v.enterDownload ? '进入下载模式并读取存储' : '读取设备存储',
+        !fast || listHidden, listLocked, () => actions.readFast(versions.checked));
       action('fl-fast-manual-disks', v.fast.manualOpen ? '收起手动槽位' : '手动指定槽位',
         disksHidden || !v.fast.manualSupported, listLocked, actions.toggleSlots, v.fast.manualOpen);
       actions.lockFastDisk(v.fast.locked);
-      fastDisk.hidden = $('fl-fast-disk-status').hidden = disksHidden;
+      fastDisk.hidden = !fast || disksHidden && listHidden;
+      $('fl-fast-disk-field').hidden = disksHidden;
+      $('fl-fast-disk-status').hidden = disksHidden;
+      options.hidden = !fast || listHidden;
+      versions.disabled = listLocked;
       details.hidden = fast ? !v.fast.readout : readHidden && !v.normal.readout;
       render(tr(fast ? '板上分区与系统版本' : '板上已有内容与备份'), summary);
       limit.hidden = !normal || !v.norUnavailable;

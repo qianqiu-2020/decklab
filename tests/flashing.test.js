@@ -3249,7 +3249,8 @@ test('URL store firmware selection stays in fast mode and selects NOR', async ()
   assert.equal(h.get('fl-fast-url').value,fw.url);
   assert.equal(h.get('fl-fast-nor').checked,true);
   assert.equal(h.get('fl-fast-system').checked,false);
-  assert.equal(h.get('fl-fast-disk').hidden,true);
+  assert.equal(h.get('fl-fast-disk-field').hidden,true);
+  assert.equal(h.get('fl-fast-read-disks').hidden,false);
   assert.equal(h.requests.some(entry => entry.payload),false);
 });
 
@@ -4281,10 +4282,12 @@ test('normal flash exposes enumerated USB without a serial and rejects a conflic
 test('fast flash lists verified disks from the prepared USB generation and waits for an explicit choice', async () => {
   const h = harness(new Map()); await openWithoutUSB(h, 'fast');
   h.get('fl-fast-url').value='https://images.example/os.tar.gz';
+  assert.equal(h.get('fl-read-nor').hidden,true);
   await confirmDownload(h,'fl-fast-read-disks');
   const read=h.take('/api/task-start');
   assert.equal(read.payload.inventory_only,true);
   assert.equal(read.payload.read_system,true);
+  assert.equal(read.payload.include_versions,undefined);
   const replacement={...scopedUSB,target_generation:'prepared-generation'};
   const inventory={storages:[{id:'scsi:0',size:100,capacity_verified:true},
     {id:'nvme:0',size:200,capacity_verified:true},{id:'mmc:0',size:0,capacity_verified:false}]};
@@ -4302,7 +4305,8 @@ test('fast flash lists verified disks from the prepared USB generation and waits
   assert.equal(h.get('fl-fast-start').disabled,true);
   assert.equal(h.requests.length,0);
   select.value='scsi:0'; select.emit('change');
-  h.get('fl-read-nor').click();
+  h.get('fl-fast-read-versions').checked=true;
+  h.get('fl-fast-read-disks').click();
   const inspect=h.take('/api/task-start');
   assert.equal(inspect.payload.inventory_only,true);
   assert.equal(inspect.payload.include_versions,true);

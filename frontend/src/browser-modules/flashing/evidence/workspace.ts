@@ -153,7 +153,8 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
           h('details', {id:'fl-image-information-details', class:'fl-details', hidden:true},
             h('summary', null, '镜像布局'), h('div', {id:'fl-image-information'})),
           h('div', {id:'fl-image-preparation-recovery'})),
-        h('div', {id:'fl-package-contents', 'aria-live':'polite'})));
+        h('div', {id:'fl-package-contents', 'aria-live':'polite'})),
+      h('details', {id:'fl-fastboot-sequence', class:'fl-details', hidden:true}));
   }
 
   function BoardStorage() {
@@ -195,12 +196,13 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
           h('span', {id:'fl-fast-read-disks-slot', style:'display:contents'})),
         h('p', {id:'fl-fast-disk-status', class:'fl-hint', role:'status', hidden:true}),
         h('div', {class:'fl-board-storage-actions'},
+          h('label', {id:'fl-fast-inventory-options', class:'ft-check', hidden:true},
+            h('input', {id:'fl-fast-read-versions', type:'checkbox'}), '包含分区与系统版本'),
           h('span', {id:'fl-fast-manual-disks-slot', style:'display:contents'}),
           h('span', {id:'fl-read-nor-slot', style:'display:contents'})),
         h(BoardStorage, null)),
       h('div', {class:'fl-board-maintenance'},
-        h('details', {id:'fl-identity', class:'fl-details', hidden:true}),
-        h('details', {id:'fl-fastboot-sequence', class:'fl-details', hidden:true})));
+        h('details', {id:'fl-identity', class:'fl-details', hidden:true})));
   }
 
   function WriteSection() {

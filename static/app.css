@@ -567,6 +567,7 @@
   #fl-fast-disk-status{margin:7px 0 0}
   .fl-board-storage-actions:has(button:not([hidden])){display:flex;flex-wrap:wrap;gap:4px 10px}
   #fl-fast-disk:not([hidden])~.fl-board-storage-actions{margin-top:5px}
+  .fl-board-storage-actions .ft-check{align-self:center;color:var(--ink-2);font-size:12px}
   #fl-fast-disk:not([hidden])~.fl-board-storage-actions button{background:transparent;border-color:transparent;padding-inline:0;font-size:12px}
   #fl-fast-disk:not([hidden])~.fl-board-storage-actions button:not(:disabled):hover{color:var(--accent);text-decoration:underline}
   .fl-board-maintenance:has(>.fl-details:not([hidden])){border-top:1px solid var(--line);margin-top:12px;padding-top:6px}
@@ -575,6 +576,28 @@
   #fl-connect:has(#fl-identity[data-required="true"]:not([hidden])) .fl-board-storage{display:none}
   #fl-identity[data-required="true"]>summary{color:var(--ink);font-weight:600}
   #fl-identity-status:empty{display:none}
+  #fl-fastboot-sequence{border-top:1px solid var(--line);padding-top:8px}
+  #fl-fastboot-sequence:not([open]){margin-top:12px}
+  #fl-fastboot-sequence>summary{min-height:28px}
+  #fl-fastboot-sequence[open]{border-top:0;padding-top:0;margin-top:0}
+  #fl-fastboot-sequence[open]>summary{font-size:14px;color:var(--ink);font-weight:650}
+  .fl-sequence-header,.fl-sequence-footer{display:flex;flex-wrap:wrap;align-items:end;gap:8px}
+  .fl-sequence-header>.ft-field{flex:1 1 12ch;min-width:0}
+  .fl-sequence-workspace{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:12px;margin-top:12px}
+  #fl-sequence-script{width:100%;min-height:156px;padding:8px 10px;font-family:var(--font-mono);white-space:pre;overflow:auto;resize:vertical}
+  .fl-sequence-files{min-width:0;padding:10px;background:var(--ground);border:1px solid var(--line);border-radius:8px}
+  .fl-sequence-files-head,.fl-sequence-file-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .fl-sequence-files-head{justify-content:space-between}
+  .fl-sequence-files ul{margin:6px 0 0;padding:0;max-height:280px;overflow:auto;list-style:none}
+  .fl-sequence-files li{border-top:1px solid var(--line);padding:6px 0;overflow-wrap:anywhere}
+  .fl-sequence-files li code{display:block}
+  .fl-sequence-files .fl-hint{margin:6px 0 0}
+  .fl-sequence-file-actions button{padding-inline:7px}
+  .fl-sequence-footer{justify-content:flex-end;margin-top:12px}
+  #fl-fastboot-sequence .log-note:empty{display:none}
+  #fl-fastboot-sequence pre{margin:0;padding:8px 10px;background:var(--ground);overflow:auto}
+  #fl-image-section:has(>#fl-fastboot-sequence[open]:not([hidden]))>:is(#fl-image-title,#fl-sources){display:none}
+  .flash-dialog[data-stage="setup"]:has(#fl-fastboot-sequence[open]:not([hidden])) :is(#fl-write-section,#fl-target-storage-field,#fl-confirm-options,#fl-plan){display:none}
   .fl-details{font-size:12px;margin:12px 0 0}
   .fl-details>summary{cursor:pointer;color:var(--ink-2);padding:4px 0;list-style:none;display:flex;align-items:center;gap:6px;width:max-content;max-width:100%}
   .fl-details>summary::-webkit-details-marker{display:none}

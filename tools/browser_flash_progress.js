@@ -25,10 +25,12 @@ function installFixture(serial) {
     if (fixture.target && url.pathname === '/api/flash-discover' && method === 'GET') {
       return reply({available:true, targets:[fixture.target]});
     }
-    if (fixture.target && url.pathname === '/api/flash-target' && method === 'POST' &&
-        !JSON.parse(options.body || '{}').action) {
-      return reply({target:fixture.target, capabilities:{...fixture.target, supported:false,
-        reason:'board-identity-read-required'}});
+    if (fixture.target && url.pathname === '/api/flash-target' && method === 'POST') {
+      const {action} = JSON.parse(options.body || '{}');
+      if (!action) return reply({target:fixture.target, capabilities:{...fixture.target,
+        ...(fixture.sequence ? {supported:true, modes:['full','partitions'], custom_fastboot_sequence:true}
+          : {supported:false, reason:'board-identity-read-required'})}});
+      if (action === 'sequence-list' && fixture.sequence) return reply({presets:[fixture.sequence]});
     }
     if (method !== 'GET' && /^\/api\/(flash|task|image-prepare|nor|ram-boot)/.test(url.pathname)) {
       fixture.writes.push(method + ' ' + url.pathname);
@@ -149,10 +151,12 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
         const storage = card.querySelector('.fl-board-storage');
         return {refreshAtHeading:!!byId('fl-discover')?.closest('.fl-board-heading'),
           diskInStorage:storage.contains(byId('fl-fast-storage')) && storage.contains(byId('fl-fast-read-disks')),
+          oneStorageRead:byId('fl-read-nor').hidden && byId('fl-fast-read-versions').checkVisibility(),
           maintenanceAfterStorage:storage.nextElementSibling.contains(byId('fl-identity')),
           fits:card.scrollWidth <= card.clientWidth + 1};
       })()`);
-      assert.deepEqual(layout, {refreshAtHeading:true, diskInStorage:true, maintenanceAfterStorage:true, fits:true});
+      assert.deepEqual(layout, {refreshAtHeading:true, diskInStorage:true, oneStorageRead:true,
+        maintenanceAfterStorage:true, fits:true});
       if (output) {
         const file = 'stream-target-' + width + '.png';
         const image = await rpc('Page.captureScreenshot', {format:'png'});
@@ -184,6 +188,36 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
       receipt.screenshots.push(file);
     }
     await close();
+    const custom = {id:'fixture-sequence', revision:'fixture-revision', name:'测试加载器',
+      script:'fastboot stage factory/u-boot.itb\nfastboot continue', files:{'factory/u-boot.itb':'a'.repeat(24)}};
+    await evaluate(`flashProgressFixture.sequence = ${JSON.stringify(custom)}`);
+    await rpc('Emulation.setDeviceMetricsOverride', {width:1380, height:910, deviceScaleFactor:1, mobile:false});
+    await open();
+    await until(() => evaluate("!document.getElementById('fl-fastboot-sequence').hidden"), 'custom workspace is available');
+    await evaluate("document.querySelector('#fl-fastboot-sequence > summary').click()");
+    await until(() => evaluate("!!document.querySelector('#fl-sequence-picker option[value=fixture-sequence]')"),
+      'custom sequence and file manifest loaded');
+    await evaluate(`(() => {
+      const select = document.getElementById('fl-sequence-picker');
+      select.value = 'fixture-sequence';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    const customView = await evaluate(`(() => ({
+      script:document.getElementById('fl-sequence-script').value,
+      file:document.querySelector('.fl-sequence-files li code')?.textContent,
+      ordinaryImage:document.getElementById('fl-sources').checkVisibility(),
+      ordinaryPlan:document.getElementById('fl-plan').checkVisibility(),
+    }))()`);
+    assert.deepEqual(customView, {script:custom.script, file:'factory/u-boot.itb', ordinaryImage:false, ordinaryPlan:false});
+    if (output) {
+      const file = 'custom-fastboot-workspace.png';
+      await evaluate("document.getElementById('fl-fastboot-sequence').scrollIntoView({block:'nearest'})");
+      const image = await rpc('Page.captureScreenshot', {format:'png'});
+      fs.writeFileSync(path.join(output, file), Buffer.from(image.data, 'base64'));
+      receipt.screenshots.push(file);
+    }
+    await close();
+    await rpc('Emulation.clearDeviceMetricsOverride');
     await evaluate('flashProgressFixture.target = null');
     const now = await evaluate('Date.now()');
     await reported(normal({phase:'preparing-loader', done:0, total:0}));

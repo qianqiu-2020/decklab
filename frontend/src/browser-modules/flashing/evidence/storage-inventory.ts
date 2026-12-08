@@ -32,7 +32,7 @@ export const {createStorageInventory} = (function (browser: Window) {
     prepareDevice(flow: 'normal' | 'fast', confirmation: string): Promise<boolean>;
     hasTarget(): boolean;
     open(): boolean;
-    identityOpen(): boolean;
+    boardToolsOpen(): boolean;
     norOnly(): boolean;
     mode(): string;
     setMode(mode: string): void;
@@ -80,7 +80,7 @@ export const {createStorageInventory} = (function (browser: Window) {
     }
     function canAutoRead() {
       const {flow, board, capabilities} = options.view(), mode = options.mode();
-      return flow === 'normal' && !options.identityOpen() && options.open() && !!board?.target_id && !board.observingTask
+      return flow === 'normal' && !options.boardToolsOpen() && options.open() && !!board?.target_id && !board.observingTask
         && !['mismatch', 'ambiguous', 'bind-failed'].includes(board.console_link?.state || '')
         && capabilities?.bootrom_preview_supported !== true && supports(capabilities, mode) && capabilities?.supported === true
         && (capabilities.chip === 'k3' && (board.mode === 'bootrom' || board.mode === 'loader')

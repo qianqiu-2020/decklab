@@ -4734,9 +4734,20 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(status, 200, web)
             original, = success('list_fastboot_sequences')['presets']
             self.assertEqual(original, web['preset'])
-            arguments = {'name': original['name'], 'script': 'getvar:version-bootloader',
+            payload = b'mcp fixture loader'
+            status, upload = api_request(fixture.url, '/api/image-workspace', fixture.token, payload={
+                'action':'stage', 'name':'loader.itb', 'size':len(payload)})
+            self.assertEqual(status, 200, upload)
+            file_id = upload['artifact']['id']
+            for route, fields in (
+                    ('/api/artifact-append', {'offset':0, 'data_b64':base64.b64encode(payload).decode()}),
+                    ('/api/artifact-seal', {})):
+                self.assertEqual(api_request(fixture.url, route, fixture.token, payload={'id':file_id, **fields})[0], 200)
+            arguments = {'name': original['name'], 'script': 'fastboot stage loader.itb\nfastboot continue',
+                         'files':{'loader.itb':file_id},
                          'preset_id': original['id'], 'revision': original['revision']}
             updated = success('save_fastboot_sequence', **arguments)['preset']
+            self.assertEqual(updated['files'], arguments['files'])
             self.assertIn('error', tool('list_fastboot_sequences', token=grant))
             target, = success('list_flash_targets')['targets']
             scope = {field: target[field] for field in ('target_id', 'target_generation')}
@@ -4756,10 +4767,12 @@ class InstalledGatewayTests(unittest.TestCase):
                     break
                 time.sleep(.025)
             self.assertEqual(task['state'], 'completed', task)
-            self.assertEqual(task['result']['steps_completed'], 1)
+            self.assertEqual(task['result']['steps_completed'], 2)
             executor.assert_called_once()
             events = success('get_flash_events', target=scope, task_id=task['id'])['events']
             self.assertTrue(any(event.get('reply') == 'fixture reply' for event in events), events)
+            self.assertTrue(any(event.get('artifact', {}).get('sha256') == hashlib.sha256(payload).hexdigest()
+                                for event in events), events)
             self.assertEqual(success('get_flash_events', task_id=task['id'])['events'], events)
             success('delete_fastboot_sequence', preset_id=updated['id'], revision=updated['revision'])
             _, web = api_request(fixture.url, '/api/flash-target', fixture.token, payload={'action': 'sequence-list'})

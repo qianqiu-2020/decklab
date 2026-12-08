@@ -28,29 +28,55 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def parse_script(script):
+def _file_name(value):
+    if (not isinstance(value, str) or not value or len(value.encode()) > 240 or not value.isprintable()
+            or any(part in ('', '.', '..') or part != part.strip() for part in value.split('/'))
+            or any(char in value for char in '\\:"<>|?*') or _COMMAND_PRIVATE.search(value)):
+        raise TaskError('Fastboot 文件引用须使用工作区内的相对名称')
+    return value
+
+
+def _file_refs(files):
+    if not isinstance(files, dict) or len(files) > 100 or any(
+            not isinstance(artifact, str) or not TASK_ID.fullmatch(artifact) for artifact in files.values()):
+        raise TaskError('Fastboot 文件清单无效')
+    return {_file_name(name): artifact for name, artifact in files.items()}
+
+
+def parse_script(script, files=None):
     if not isinstance(script, str) or len(script.encode()) > _SCRIPT_MAX:
         raise TaskError('Fastboot 命令序列过长或格式无效')
+    files = {} if files is None else files
     steps, commands = [], []
     for index, value in enumerate(script.split('\n'), start=1):
         line = value.strip()
         if not line or line.startswith('#'):
             continue
-        verb = re.split('[: ]', line.lower(), maxsplit=1)[0]
+        wire = line.removeprefix('fastboot ')
+        verb = re.split('[: ]', wire.lower(), maxsplit=1)[0]
         if verb == 'download':
-            artifact = line.removeprefix('download ')
+            artifact = wire.removeprefix('download ')
             if not TASK_ID.fullmatch(artifact):
                 raise TaskError(f'第 {index} 行需要 download 和已上传的文件编号')
             step = {'artifact_id': artifact}
+        elif verb == 'stage':
+            name = wire.removeprefix('stage ')
+            if name.startswith('"') and name.endswith('"') and len(name) > 2:
+                name = name[1:-1]
+            if wire == 'stage' or name not in files:
+                raise TaskError(f'第 {index} 行引用的文件不在工作区，请先添加文件')
+            step = {'artifact_id': files[name]}
         elif verb == 'wait-usb':
-            wait = _WAIT.fullmatch(line)
+            wait = _WAIT.fullmatch(wire)
             if not steps or not wait or not int(wait[1], 16) or not 1 <= int(wait[3] or 20) <= 60:
                 raise TaskError(f'第 {index} 行需要前序命令、USB 产品编号、芯片和 1–60 秒超时')
             step = {'wait_usb': {'product_id': int(wait[1], 16), 'version_ic': wait[2], 'seconds': int(wait[3] or 20)}}
         else:
-            if verb in ('upload', 'stage') or not _COMMAND.fullmatch(line) or _COMMAND_PRIVATE.search(line):
+            if match := re.fullmatch(r'getvar ([^ :]+)', wire):
+                wire = 'getvar:' + match[1]
+            if verb == 'upload' or wire.startswith('-') or not _COMMAND.fullmatch(wire) or _COMMAND_PRIVATE.search(wire):
                 raise TaskError(f'第 {index} 行不是可记录的 Fastboot 命令，请勿填写凭据或主机文件路径')
-            step = {'command': line}
+            step = {'command': wire}
         steps.append(step)
         commands.append(line)
     if not 1 <= len(steps) <= 100:
@@ -148,24 +174,28 @@ def _edit(artifacts, path, payload):
             del presets[preset_id]
             result = {}
         else:
-            if set(payload) - {'action', 'actor', 'id', 'revision', 'name', 'script'}:
+            if set(payload) - {'action', 'actor', 'id', 'revision', 'name', 'script', 'files'}:
                 raise TaskError('invalid Fastboot save request')
             name, script = payload.get('name'), payload.get('script')
             if (not isinstance(name, str) or not name.strip() or len(name.strip().encode()) > 240
                     or not name.isprintable() or _COMMAND_PRIVATE.search(name)):
                 raise TaskError('请输入名称，在名称中不要填写凭据')
-            steps, _ = parse_script(script)
+            files = _file_refs(payload.get('files', (previous or {}).get('files', {})))
+            steps, _ = parse_script(script, files)
             if preset_id is None and len(presets) >= 100:
                 raise TaskError('命令库已达到 100 条', 409)
             preset_id = preset_id or secrets.token_hex(12)
-            artifact_ids = sorted({step['artifact_id'] for step in steps if 'artifact_id' in step})
+            artifact_ids = sorted(set(files.values()) | {step['artifact_id'] for step in steps if 'artifact_id' in step})
             value = {'id': preset_id, 'name': name.strip(), 'script': script, 'artifact_ids': artifact_ids}
+            if files:
+                value['files'] = files
             presets[preset_id] = dict(value, revision=_digest(value))
             result = {'preset': presets[preset_id]}
         with artifacts.recovery_claim_locks((result.get('preset') or {}).get('artifact_ids', [])):
             for artifact_id in (result.get('preset') or {}).get('artifact_ids', []):
                 artifact = artifacts.get(artifact_id)
-                if artifact['state'] not in ('ready', 'claimed') or artifact['direction'] != 'upload':
+                if (artifact['state'] not in ('ready', 'claimed') or artifact['direction'] != 'upload'
+                        or not 0 < artifact['size'] <= 1 << 30 or not _DIGEST.fullmatch(artifact.get('sha256') or '')):
                     raise TaskError(f'请重新选取文件 {artifact_id}', 409)
             _atomic(path, json.dumps(presets, ensure_ascii=False, separators=(',', ':')).encode())
         return response(200, dict(result, ok=True))
@@ -207,7 +237,7 @@ def handle(manager, discovery, payload, actor):
         raise TaskError('USB 连接已变化，请重新选择此设备', 409)
     if not getattr(discovery.executor, 'features', flash_features)(discovery.argv).get('custom_fastboot_sequence'):
         raise TaskError('请安装支持自定义 Fastboot 的刷机执行器', 409)
-    steps, script = parse_script(preset['script'])
+    steps, script = parse_script(preset['script'], preset.get('files'))
     sources, rows = {}, {}
     for artifact_id in {step['artifact_id'] for step in steps if 'artifact_id' in step}:
         row = artifacts.get(artifact_id, actor, serial or None)
