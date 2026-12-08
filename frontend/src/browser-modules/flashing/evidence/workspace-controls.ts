@@ -42,7 +42,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
     packages: {readonly catalogue: object | null; readonly inspection: {storages: {physical_device?: string}[]} | null};
     transfer: {active: boolean; retry: boolean; downloading: boolean; cancelPending: boolean; canCancelUpload: boolean; cancellingUpload: boolean};
     eeprom: {showIdentity(): void; showBoot(): void};
-    storage: {canRead(): boolean; isStorageRead(task: Task | null): boolean; preferred(): boolean};
+    storage: {canRead(): boolean; isStorageRead(task: Task | null): boolean; preferred(): boolean; needsFastInventory(): boolean};
     progress: {showTransfer(view: FlashTransferView): void};
     storageView(view: FlashStorageView): void;
     workspaceView(view: FlashWorkspaceView): void;
@@ -225,13 +225,16 @@ export const {createWorkspaceControls} = (function (browser: Window) {
         retryBeforeWriting:options.failedBeforeWriting(task), mediaMismatch:options.streamMediaMismatch(), reenter:options.canReenter(),
         fallback:options.streamLayoutFallback(), builtinLayout:options.canUseStreamBuiltinLayout(),
         fastReady:(fast || canResolve) && fastSource.ready && (!fastSource.system || !!options.fastDisk()),
-        fastPrepare:capabilities?.stream_prepare_only === true && !task, fastPrepared:options.preparedStream(task, board),
+        fastPrepareDevice:canResolve || fast && fastSource.system && capabilities?.storage_inventory_preferred === true
+          && !capabilities.stream_prepare_only && storage.needsFastInventory(),
+        fastPrepare:capabilities?.stream_prepare_only === true && !task,
+        fastPrepared:options.preparedStream(task, board),
         ramReady:(canResolve || !!capabilities?.ram_boot_supported) && options.isRamImage(primary) && compatible,
         ramReason:capabilities?.ram_boot_reason || '', previewPending:!!state.previewRequestId && busy,
         hidePlan:targetMissing || canReadPartitions || readingStorage,
         planReady:!targetMissing && !unsupportedK1Nor && !missingDisk && !observing && (available || preparable || canResolve)
           && !!image.artifactId && readyImage && compatible && !(nor && image.mode() === 'partitions' && !active),
-        hasImage:!!primary, preparable, fullMode, unsupportedK1NOR:unsupportedK1Nor, missingDisk,
+        hasImage:!!primary, prepareDevice:canResolve, preparable, fullMode, unsupportedK1NOR:unsupportedK1Nor, missingDisk,
         systemPlan:systemPlan(plan), prepareOnly:options.prepareOnly(plan), nor, chooseDisk,
         needsCatalogue:workspace && options.isPackage(primary) && !packages.catalogue,
         packageReview:workspace && !!packages.catalogue && fullMode || confirmFull && systemPlan(details?.prepared_plan),

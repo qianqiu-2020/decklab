@@ -17,7 +17,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
     host: HTMLDetailsElement;
     request<T extends object>(url: string, payload?: object): Promise<T>;
     view(): {board: FlashBoard | null; flow: FlashWorkspaceFlow; sequence: number; busy: boolean;
-      canManage: boolean; supported: boolean};
+      canManage: boolean; supported: boolean; canPrepare: boolean};
+    prepareTarget(): Promise<boolean>;
     current(board: FlashBoard, sequence: number): boolean;
     observe(task: Task, board: FlashBoard, sequence: number): void;
     scope(board: FlashBoard): object;
@@ -86,7 +87,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
     }
 
     function draw() {
-      const {board, flow, busy, canManage, supported} = options.view();
+      const {board, flow, busy, canManage, supported, canPrepare} = options.view();
       host.hidden = flow !== 'normal' || !canManage;
       if (host.hidden) return;
       const canRun = supported && !!board?.target_id && !!board.target_generation;
@@ -154,8 +155,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
           h('button', {type:'button', disabled:disabled || changed || !name.trim() || !script.trim(), onClick:() => edit(false)}, '保存序列'),
           h('button', {type:'button', disabled:disabled || changed || !selected, onClick:() => edit(true)}, '删除序列'),
           h('button', {id:'fl-sequence-run', type:'button', class:'pri',
-            disabled:disabled || !canRun || !reference && (!selected || dirty || changed), onClick:run},
-            reference ? '查询原任务' : '运行序列'),
+            disabled:disabled || !(canRun || canPrepare) || !reference && (!selected || dirty || changed), onClick:run},
+            reference ? '查询原任务' : canPrepare ? '准备设备' : '运行序列'),
           reference && board?.target_id && missing.has(board.target_id) ? h('button', {type:'button', disabled,
             onClick:() => {
               if (browser.confirm('确认原请求未创建后台任务，再清除查询状态。')) { remember(board.target_id!, ''); note = ''; draw(); }
@@ -164,7 +165,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
           h('span', {role:'status'}, '此序列已在工位修改或删除。'),
           h('button', {id:'fl-sequence-load-revision', type:'button', disabled,
             onClick:() => select(currentPreset()?.id || '')}, currentPreset() ? '载入工位版本' : '清空已删除序列')),
-        !canRun ? h('p', {class:'fl-hint'}, '连接并核实支持自定义 Fastboot 的刷机 USB 后可运行序列。') : null,
+        !canRun && !canPrepare ? h('p', {class:'fl-hint'}, '连接并核实支持自定义 Fastboot 的刷机 USB 后可运行序列。') : null,
         h('p', {class:'log-note', role:'status'}, note)), host);
     }
 
@@ -271,13 +272,21 @@ export const {mountFastbootSequence} = (function (browser: Window) {
     }
 
     async function run() {
-      const {board, flow, sequence, busy, canManage, supported} = options.view(), target = board?.target_id;
-      if (!canManage || busy || working || uploading || !supported || flow !== 'normal' || !board || !target || !board.target_generation) return;
+      const {board, flow, sequence, busy, canManage, supported, canPrepare} = options.view(), target = board?.target_id;
+      if (!canManage || busy || working || uploading || flow !== 'normal') return;
       const original = requestFor(target), preset = selected;
-      if (!original) {
-        if (!preset || presetChanged() || draftChanged(preset) ||
-            !browser.confirm(options.port(board) + '\n' + name + '\n\n' + script)) return;
+      if (!original && (!preset || presetChanged() || draftChanged(preset))) return;
+      if (canPrepare) {
+        working = true;
+        note = '';
+        draw();
+        try { await options.prepareTarget(); }
+        finally { working = false; draw(); }
+        return;
       }
+      if (!supported || !board || !target || !board.target_generation) return;
+      const identity = [board.label, board.serial && 'SN ' + board.serial, options.port(board)].filter(Boolean).join(' · ');
+      if (!original && !browser.confirm(identity + '\n' + name + '\n\n' + script)) return;
       const generation = board.target_generation, id = original || options.requestId();
       const isCurrent = () => options.current(board, sequence) && board.target_generation === generation;
       remember(target, id);

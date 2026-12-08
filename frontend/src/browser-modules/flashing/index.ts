@@ -320,7 +320,18 @@ function create(options: FlashingOptions) {
       needsIdentity:capabilities?.reason === 'board-identity-read-required',
       selecting:!!task && awaitingSelection(task)}; },
     busy:function (value) { busy = value; updateControls(); },
-    invalidate:function () { capabilities = null; invalidatePlan(); },
+    invalidate:function () {
+      capabilities = null;
+      if (board) {
+        delete board.diskInventory;
+        delete board.diskDetails;
+        delete board.priorityInventory;
+        delete board.fastInventory;
+        delete board.fastInventoryReceipt;
+      }
+      if (flow === 'fast') storage.setFastDisks(null);
+      selectors.restoreDestination(''); renderSystemInventory(); invalidatePlan();
+    },
     refreshIdentity:async function (selected, seq) {
       const generation = selected.target_generation;
       try {
@@ -346,10 +357,12 @@ function create(options: FlashingOptions) {
     host:$('fl-fastboot-sequence') as HTMLDetailsElement, request:client.request, current:same, observe:observe,
     scope:scope, port:targetView.portLabel, requestId:id, clientId:options.clientId,
     upload:imageTransfer.uploadPayload, cancelUpload:imageTransfer.cancelUpload,
+    prepareTarget:function () { return prepareDevice('normal', '确认后将重启此板、核对 USB 连接，然后返回核对命令序列。'); },
     view:function () {
       const supported = (capabilities?.custom_fastboot_sequence ?? board?.custom_fastboot_sequence) === true;
-      return {board, flow, sequence, busy:busy || !!task && ['queued','running'].includes(task.state),
-        canManage:options.canManageFastbootSequences?.() ?? supported, supported};
+      return {board, flow, sequence, busy:busy || preparingBoard || submissionUnknown || !!task && ['queued','running'].includes(task.state),
+        canManage:options.canManageFastbootSequences?.() ?? supported, supported,
+        canPrepare:!!pageBoard?.serial && !board?.target_id};
     },
   });
   var writeConfirmation = createWriteConfirmation({
@@ -398,11 +411,13 @@ function create(options: FlashingOptions) {
     observe:observe, operationReference:operationReference, preparedStream:preparedStream,
     prepareDevice:prepareDevice, invalidatePlan:invalidatePlan, status:status, translate:translate, ramImageStatus:ramImageStatus,
     reprepareStream:function (target) { return prepareDevice('fast', '', undefined, target); },
+    readStorage:function () { return storage.read(true, false); },
     view:function () {
-      return {board:board, pageBoard:pageBoard, task:task, sequence:sequence, flow:flow, busy:busy, requestId:requestId,
+      return {board:board, pageBoard:pageBoard, task:task, sequence:sequence, epoch:downloadEpoch, flow:flow, busy:busy, requestId:requestId,
         open:$('flash-dialog').open, hasTarget:hasDownloadTarget(), ramSupported:!!capabilities?.ram_boot_supported,
         streamSupported:!!capabilities?.stream_flash_supported, streamPrepare:!!capabilities?.stream_prepare_only,
         streamPreferUSB3:!!capabilities?.stream_prefer_usb3,
+        needsFastInventory:storage.needsFastInventory(), inventoryBeforeWrite:capabilities?.storage_inventory_preferred === true,
         bindingRevision:capabilities?.binding_revision};
     },
     setRequestId:function (value) { requestId = value; },
@@ -556,7 +571,7 @@ function create(options: FlashingOptions) {
     restoreTaskInspection:function () { inspection = task?.flash?.inspection || null; },
     clearDestination:function () { selectors.restoreDestination(''); },
     hasPartitionOverrides:function () { return !!partitionView.chosen().length; }, assignPartition:partitionView.assign,
-    canAutoRead:storage.canAutoRead, read:storage.read, inspect:inspectSource,
+    canAutoRead:storage.canAutoRead, read:storage.readForPreview, inspect:inspectSource,
     scope:scope, requestDelete:function (payload) { return client.request('/api/artifact-delete', payload); },
     ramStatus:ramImageStatus, waitingStatus:imageWaitingForBoard, capabilityReason:capabilityReason,
     normalFlow:function () { applyFlow('normal'); }, renderPartitions:renderPartitions,
@@ -692,7 +707,7 @@ function create(options: FlashingOptions) {
     rememberImage(); invalidatePlan();
     $('fl-storage-details').open = imageInputs.mode() === 'partitions' && !task;
     if (workspaceSelection()) inspectSource();
-    else if (!task && storage.canAutoRead()) storage.read();
+    else if (!task && storage.canAutoRead()) storage.readForPreview();
     renderReplacementInfo(imageInputs.mode() === 'full' ? packageSource.catalogue : null);
   }
   function translate(value: string) { return window.DeckLabI18n ? window.DeckLabI18n.translate(value) : value; }
@@ -795,7 +810,7 @@ function create(options: FlashingOptions) {
     },
     choose:partitionView.chosen, firmware:function (mode) { return firmwareInputs.intent(mode, true); },
     prepare:function (description) { return prepareDevice('normal', description); },
-    autoRead:storage.canAutoRead, readStorage:storage.read,
+    autoRead:storage.canAutoRead, readStorage:storage.readForPreview,
     scope:scope, requestId:id, current:same, remember:operationReference, request:previewRequest,
     begin:function (id) { invalidatePlan(); busy = true; previewTask = null; previewRequestId = id; updateControls(); },
     finish:function () { busy = false; previewTask = null; updateControls(); },

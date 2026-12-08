@@ -3569,7 +3569,7 @@ test('unadvertised EEPROM actions stay disabled while a baseline K3 can select i
   h.get('fl-fast-start').click(); assert.equal(h.take('/api/flash-stream').payload.system_storage,'usb:3');
 });
 
-async function confirmDownload(h, button, detectedCapabilities = usbCapabilities) {
+async function confirmDownload(h, button, detectedCapabilities = usbCapabilities, target = scopedUSB) {
   h.get(button).click();
   h.get(button).click();
   h.take('/api/flash-discover').resolve({targets:[otherUSB]}); await drain();
@@ -3590,11 +3590,11 @@ async function confirmDownload(h, button, detectedCapabilities = usbCapabilities
   assert.equal(control.payload.wiring_revision,'revision-2');
   assert.ok(control.payload.request_id);
   control.resolve({task:{id:'original-control',state:'completed'}}); await drain();
-  h.take('/api/flash-discover').resolve({targets:[otherUSB,scopedUSB]}); await drain();
+  h.take('/api/flash-discover').resolve({targets:[otherUSB,target]}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   const probe = h.take('/api/flash-target');
-  assert.equal(probe.payload.target_id,scopedUSB.target_id);
-  probe.resolve({target:scopedUSB,capabilities:detectedCapabilities}); await drain();
+  assert.equal(probe.payload.target_id,target.target_id);
+  probe.resolve({target,capabilities:detectedCapabilities}); await drain();
 }
 
 const controlledDownloadCapabilities = {...capabilities,controlled_download_supported:true,board_serial:controlledBoard.serial};
@@ -3625,13 +3625,13 @@ async function startControlledDownload(h, button) {
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
   return request;
 }
-async function adoptControlledDownload(h) {
+async function adoptControlledDownload(h, capabilities = verifiedDownloadCapabilities) {
   const lookup = h.take('/api/flash-capabilities?target_id=');
   const parameters = new URL(lookup.url,'http://test').searchParams;
   assert.equal(parameters.get('target_id'),scopedUSB.target_id);
   assert.equal(parameters.get('target_generation'),scopedUSB.target_generation);
   assert.equal(parameters.get('serial'),controlledBoard.serial);
-  lookup.resolve(verifiedDownloadCapabilities); await drain();
+  lookup.resolve(capabilities); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   assert.equal(h.requests.some(entry => ['/api/flash-discover','/api/flash-target'].includes(entry.url)),false);
 }
@@ -3675,7 +3675,7 @@ test('administrator can explicitly recover a board reservation before retrying E
   await adoptControlledDownload(h);
 });
 
-test('native controlled URL flash starts only on the exact USB generation certified by the control task', async () => {
+test('native controlled URL flash reviews the disk before writing to the confirmed USB target', async () => {
   const h = harness(new Map());
   await openWithoutUSB(h,'fast',controlledDownloadCapabilities);
   h.get('fl-fast-url').value = 'https://images.example/os.tar.gz'; h.get('fl-fast-url').emit('input');
@@ -3684,9 +3684,29 @@ test('native controlled URL flash starts only on the exact USB generation certif
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream' || entry.url === '/api/flash-discover'),false);
   h.take('/api/task?id=').resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
   await adoptControlledDownload(h);
+  const read = h.take('/api/task-start');
+  assert.equal(read.payload.target_generation,scopedUSB.target_generation);
+  assert.equal(read.payload.inventory_only,true);
+  assert.equal(read.payload.include_versions,undefined);
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'),false);
+  const loader = {...scopedUSB,target_generation:'inventory-loader'};
+  const ready = {id:'native-url-inventory',kind:'flash',state:'completed',request_id:read.payload.request_id,
+    result:{target_generation:loader.target_generation},flash:{operation:'storage-inventory',storage_inventory:{
+      storages:[{id:'nvme:0',size:200,capacity_verified:true}]}}};
+  read.resolve({task:ready}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[loader]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[ready]}); await drain();
+  h.take('/api/flash-target').resolve({target:loader,capabilities:{...verifiedDownloadCapabilities,
+    target_generation:loader.target_generation}}); await drain();
+  assert.equal(h.get('fl-fast-storage').value,'nvme:0');
+  assert.equal(h.get('fl-fast-start').textContent,'确认覆盖并刷写');
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'),false);
+  h.get('fl-fast-start').click();
   const stream = h.take('/api/flash-stream');
   assert.equal(stream.payload.target_id,scopedUSB.target_id);
-  assert.equal(stream.payload.target_generation,scopedUSB.target_generation);
+  assert.equal(stream.payload.target_generation,loader.target_generation);
+  assert.equal(stream.payload.system_storage,'nvme:0');
   assert.equal(stream.payload.serial,controlledBoard.serial);
 });
 
@@ -3728,6 +3748,21 @@ test('URL flash can keep USB 2.0 or prepare a new USB connection before writing'
     assert.equal(stream.payload.target_generation, tryUSB3 ? fresh.target_generation : old.target_generation);
     assert.equal(stream.payload.prepare_only, tryUSB3 ? true : undefined);
   }
+});
+
+test('an attached native URL target lists the verified disk before enabling writes', async () => {
+  const h = harness();
+  const target = {...scopedUSB,chip:'k3',mode:'loader'};
+  h.api.open(target,null,false,'fast');
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target,capabilities:{...usbCapabilities,storage_inventory_preferred:true}}); await drain();
+  const url = h.get('fl-fast-url'); url.value='https://images.example/os.tar.gz'; url.emit('input');
+  assert.equal(h.get('fl-fast-start').textContent,'准备设备并核对写入范围');
+  h.get('fl-fast-start').click();
+  const read = h.take('/api/task-start');
+  assert.equal(read.payload.inventory_only,true);
+  assert.equal(read.payload.target_generation,target.target_generation);
+  assert.equal(h.requests.length,0);
 });
 
 test('refresh follows the original native download task across a lost admission response', async () => {
@@ -3816,11 +3851,15 @@ test('a recovered terminal control task proven not issued restores setup without
   assert.equal(refreshed.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-target'),false);
 });
 
-test('device fast flash enters download and submits exactly one stream with one confirmation', async () => {
+test('a loader without disk inventory requires explicit write confirmation after download mode', async () => {
   const h = harness(new Map()); await openWithoutUSB(h, 'fast');
   h.get('fl-fast-url').value='https://images.example/os.tar.gz?key=temporary'; h.get('fl-fast-url').emit('input');
   assert.equal(h.get('fl-fast-start').disabled, false);
-  await confirmDownload(h, 'fl-fast-start');
+  assert.equal(h.get('fl-fast-start').textContent,'准备设备并核对写入范围');
+  await confirmDownload(h, 'fl-fast-start', {...usbCapabilities,storage_inventory_supported:false});
+  assert.equal(h.get('fl-fast-start').textContent,'确认覆盖并刷写');
+  assert.equal(h.requests.length,0);
+  h.get('fl-fast-start').click();
   const stream = h.take('/api/flash-stream');
   assert.equal(stream.payload.target_generation,scopedUSB.target_generation);
   assert.equal(stream.payload.serial,board.serial);
@@ -3839,10 +3878,12 @@ test('the locked image draft stays bound throughout USB target preparation', asy
   const url = h.get('fl-fast-url');
   const selected = 'https://images.example/first.tar.gz';
   url.value = selected; url.emit('input');
-  const preparing = confirmDownload(h, 'fl-fast-start');
+  const preparing = confirmDownload(h, 'fl-fast-start', {...usbCapabilities,storage_inventory_supported:false});
   assert.equal(url.disabled,true);
   url.value = 'https://images.example/replacement.tar.gz'; url.emit('input');
   await preparing;
+  assert.equal(h.requests.length,0);
+  h.get('fl-fast-start').click();
   assert.equal(h.take('/api/flash-stream').payload.url,selected);
   assert.equal(url.value,selected);
   assert.equal(h.requests.some(r => r.url === '/api/flash-stream'),false);
@@ -3883,7 +3924,9 @@ test('a new ZIP can request the published archive checksum and offers ordinary f
   const url = 'https://images.example/Buildroot-next.zip';
   h.get('fl-fast-url').value = url; h.get('fl-fast-url').emit('input');
   h.get('fl-fast-verify-archive').checked = true; h.get('fl-fast-verify-archive').emit('change');
-  await confirmDownload(h, 'fl-fast-start');
+  await confirmDownload(h, 'fl-fast-start', {...usbCapabilities,storage_inventory_supported:false});
+  assert.equal(h.requests.length,0);
+  h.get('fl-fast-start').click();
   const start = h.take('/api/flash-stream');
   assert.equal(start.payload.url, url);
   assert.equal(start.payload.verify_archive, true);
@@ -4223,8 +4266,11 @@ test('a matching USB target already in download mode bypasses hardware control',
   h.get('fl-fast-start').click();
   const anonymous = {...scopedUSB,serial:''};
   h.take('/api/flash-discover').resolve({targets:[anonymous,otherUSB]}); await drain();
-  h.take('/api/flash-target').resolve({target:{...anonymous,console_link:{state:'linked',serial:board.serial}},capabilities:usbCapabilities}); await drain();
+  h.take('/api/flash-target').resolve({target:{...anonymous,console_link:{state:'linked',serial:board.serial}},
+    capabilities:{...usbCapabilities,storage_inventory_supported:false}}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.requests.length,0);
+  h.get('fl-fast-start').click();
   const stream = h.take('/api/flash-stream');
   assert.equal(stream.payload.serial,undefined);
   assert.equal(stream.payload.target_generation,scopedUSB.target_generation);
@@ -4306,6 +4352,7 @@ test('fast flash lists verified disks from the prepared USB generation and waits
   assert.equal(h.get('fl-fast-start').disabled,true);
   assert.equal(h.requests.length,0);
   select.value='scsi:0'; select.emit('change');
+  assert.equal(h.get('fl-fast-disk-status').textContent,'');
   assert.equal(h.get('fl-fast-read-disks').textContent,'读取磁盘列表');
   h.get('fl-fast-read-versions').checked=true;
   h.get('fl-fast-read-versions').emit('change');
@@ -4559,9 +4606,25 @@ test('Built-in Fastboot templates can be copied before a download device is atta
   assert.deepEqual(copy.payload, {action:'sequence-save',example_id:example.id});
   copy.resolve({preset:{...example,id:'copied',revision:'r1',files:{'fixture.bin':'artifact-1'}}}); await drain();
   assert.equal(h.get('fl-sequence-script').value, example.script);
-  assert.equal(h.get('fl-sequence-run').disabled, true);
+  assert.equal(h.get('fl-sequence-run').textContent, '准备设备');
+  assert.equal(h.requests.length,0);
+});
+
+test('a saved Fastboot sequence prepares USB through the shared workflow and waits for Run', async () => {
+  const h = harness(new Map(), {canManageFastbootSequences:() => true});
+  await openWithoutUSB(h,'normal');
+  const editor = h.get('fl-fastboot-sequence');
+  editor.open = true; editor.emit('toggle');
+  h.take('/api/flash-target').resolve({presets:[{id:'recipe',revision:'r1',name:'Inspect',script:'getvar:version-IC'}]}); await drain();
+  h.get('fl-sequence-picker').value='recipe'; h.get('fl-sequence-picker').emit('change');
+  assert.equal(h.get('fl-sequence-run').textContent,'准备设备');
+  await confirmDownload(h,'fl-sequence-run',{...usbCapabilities,custom_fastboot_sequence:true});
+  assert.equal(h.get('fl-sequence-run').textContent,'运行序列');
+  assert.equal(h.requests.length,0);
   h.get('fl-sequence-run').click();
-  assert.equal(h.requests.some(request => request.payload?.action === 'sequence-run'), false);
+  const submitted = h.take('/api/flash-target');
+  assert.equal(submitted.payload.action,'sequence-run');
+  assert.equal(submitted.payload.target_generation,scopedUSB.target_generation);
 });
 
 test('Fastboot uses the original task after the response times out on the selected USB', async () => {
@@ -4638,6 +4701,41 @@ test('unified storage read starts once from full mode and requests system metada
 const combinedNativeStorage = {...capabilities,supported:true,chip:'k3',nor_workspace_supported:true,
   storage_inventory_supported:true,storage_inventory_only:false,storage_inventory_preferred:true,modes:['full','partitions']};
 
+test('ordinary preparation continues directly to preview after a sole verified disk and waits on multiple disks', async () => {
+  for (const multiple of [false,true]) {
+    const h = harness();
+    await openWithoutUSB(h,'normal');
+    h.get('fl-cache').click(); h.chooseImage(artifact);
+    h.take('/api/image-prepare').resolve({task:{id:'prepared-image',state:'completed'}}); await drain();
+    assert.equal(h.get('fl-plan').textContent,'准备设备并核对写入范围');
+    await confirmDownload(h,'fl-plan',combinedNativeStorage,{...scopedUSB,mode:'loader'});
+    const {payload, resolve} = h.take('/api/task-start');
+    assert.equal(payload.inventory_only,true);
+    assert.equal(payload.include_versions,undefined);
+    const next = {...scopedUSB,mode:'loader',target_generation:'verified-disk-loader'};
+    const disks = [{id:'nvme:0',size:128,capacity_verified:true}];
+    if (multiple) disks.push({id:'scsi:0',size:256,capacity_verified:true});
+    resolve({task:{id:'normal-inventory',kind:'flash',state:'completed',request_id:payload.request_id,
+      result:{target_generation:next.target_generation},flash:{operation:'storage-inventory',storage_inventory_only:true,
+        storage_inventory:{storages:disks}}}}); await drain();
+    h.take('/api/flash-events').resolve({events:[]});
+    h.take('/api/flash-discover').resolve({targets:[next]}); await drain();
+    h.take('/api/flash-capabilities?target_id=').resolve(combinedNativeStorage); await drain();
+    if (multiple) {
+      assert.equal(h.get('fl-plan').disabled,true);
+      assert.equal(h.get('fl-target-storage').value,'');
+      assert.equal(h.requests.length,0);
+      const disk = h.get('fl-target-storage'); disk.value='scsi:0'; disk.emit('change');
+      h.get('fl-plan').click();
+    }
+    const preview = h.take('/api/flash-plan');
+    assert.equal(preview.payload.target_storage,multiple ? 'scsi:0' : 'nvme:0');
+    assert.equal(preview.payload.artifact_id,artifact.id);
+    assert.equal(preview.payload.target_generation,next.target_generation);
+    assert.equal(h.requests.length,0);
+  }
+});
+
 async function openCombinedNativeStorage(h) {
   const target={...norTarget,mode:'loader',chip:'k3'};
   h.api.open(target);
@@ -4647,7 +4745,7 @@ async function openCombinedNativeStorage(h) {
   return target;
 }
 
-test('Go full mode prefers read-only storage and versions for button and automatic reads', async () => {
+test('Go full mode lists disks automatically and reads detailed versions on request', async () => {
   for (const automatic of [false,true]) {
     const h=harness();const target=await openCombinedNativeStorage(h);
     if (automatic) {
@@ -4659,7 +4757,8 @@ test('Go full mode prefers read-only storage and versions for button and automat
     }
     const {payload}=h.take('/api/task-start');
     assert.equal(payload.kind,'nor-backup');assert.equal(payload.target_id,target.target_id);
-    assert.equal(payload.read_system,true);assert.equal(payload.inventory_only,true);assert.equal(payload.include_versions,true);
+    assert.equal(payload.read_system,true);assert.equal(payload.inventory_only,true);
+    assert.equal(payload.include_versions,automatic ? undefined : true);
     assert.equal(h.requests.some(request=>request.url==='/api/task-start'),false);
   }
 });

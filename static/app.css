@@ -569,14 +569,13 @@
   .fl-board-context+.fl-discovery:not([hidden]){margin-top:12px}
   .fl-board-storage{margin-top:14px;padding:12px 0 0;border-top:1px solid var(--line)}
   .fl-board-storage:has(>#fl-fast-disk:not([hidden])){padding:12px;background:var(--ground);border:1px solid var(--line);border-radius:8px}
-  .fl-board-storage:not(:has(>#fl-fast-disk:not([hidden]),>#fl-storage-details:not([hidden]),.fl-board-storage-actions button:not([hidden]))){display:none}
+  .fl-board-storage:not(:has(>#fl-fast-disk:not([hidden]),>#fl-fast-disk-tools:not([hidden]),>#fl-storage-details:not([hidden]),.fl-board-storage-actions button:not([hidden]))){display:none}
   #fl-fast-disk:not([hidden]){margin:0}
   #fl-fast-disk-status{margin:7px 0 0}
+  #fl-fast-disk-status:empty{display:none}
+  #fl-fast-disk-tools{margin-top:8px}
   .fl-board-storage-actions:has(button:not([hidden])){display:flex;flex-wrap:wrap;gap:4px 10px}
-  #fl-fast-disk:not([hidden])~.fl-board-storage-actions{margin-top:5px}
   .fl-board-storage-actions .ft-check{align-self:center;color:var(--ink-2);font-size:12px}
-  #fl-fast-disk:not([hidden])~.fl-board-storage-actions button{background:transparent;border-color:transparent;padding-inline:0;font-size:12px}
-  #fl-fast-disk:not([hidden])~.fl-board-storage-actions button:not(:disabled):hover{color:var(--accent);text-decoration:underline}
   .fl-board-maintenance:has(>.fl-details:not([hidden])){border-top:1px solid var(--line);margin-top:12px;padding-top:6px}
   .fl-board-maintenance>.fl-details{margin:0}
   .fl-board-maintenance>.fl-details>summary{min-height:28px}

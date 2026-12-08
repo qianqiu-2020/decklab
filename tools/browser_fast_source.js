@@ -48,6 +48,7 @@ function fixture() {
       if (route === '/api/flash-target') {
         return json({target,capabilities:{supported:true,stream_flash_supported:true,stream_flash_extended:target.stream_flash_extended,
           nor_workspace_supported:true,storage_inventory_supported:true,chip:target.chip,
+          storage_inventory_preferred:target.target_id === extended,
           binding_revision:1,target_id:target.target_id,target_generation:target.target_generation}});
       }
       if (route === '/api/task-start' && request.kind === 'nor-backup' && request.inventory_only && request.read_system) {
@@ -123,6 +124,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
     .map(id=>[id,document.getElementById(id)]);void 0`);
   assert.equal(await evaluate(manual+".getAttribute('aria-controls')"), 'fl-fast-storage');
   assert.equal(await evaluate(manual+".getAttribute('aria-expanded')"), 'false');
+  await evaluate(el('fl-fast-disk-tools')+'.open=true');
   await evaluate(manual+'.focus()');
   await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
   await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
@@ -134,7 +136,14 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.equal(await evaluate(manual+".getAttribute('aria-expanded')"), 'false');
   assert.equal(await evaluate(storage+'.value'),'auto');
   assert.equal(mock.inventoryRequests.length,0,'changing potential slots does not read or prepare the board');
-  await evaluate(el('fl-fast-read-disks')+'.click(); '+el('fl-fast-read-disks')+'.click()');
+  await evaluate(el('fl-fast-disk-tools')+'.open=false');
+  assert.equal(await evaluate(el('fl-fast-start')+'.textContent'),'准备设备并核对写入范围');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+  assert.ok(await evaluate(`(()=>{const d=${el('flash-dialog')},r=d.getBoundingClientRect();
+    return r.left>=0 && r.right<=innerWidth && d.scrollWidth<=d.clientWidth+1;})()`), 'preparation fits the mobile viewport');
+  await shot('prepare-mobile');
+  await rpc('Emulation.clearDeviceMetricsOverride');
+  await evaluate(el('fl-fast-start')+'.click(); '+el('fl-fast-start')+'.click()');
   await wait(el('fl-fast-start')+'.disabled && '+el('fl-fast-read-disks')+'.disabled && !'+el('fl-fast-store')+'.disabled && !'+el('fl-fast-url')+'.disabled','editable source during inventory');
   await replaceURL('https://images.example.test/user-draft.zip');
   await click('fl-fast-verify-archive');
@@ -154,6 +163,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await click('fl-fast-nor');
   assert.deepEqual(await checks(),[true,true,true]);
   await wait('!'+el('fl-fast-start')+'.disabled','valid combined ZIP source selected');
+  assert.equal(await evaluate(el('fl-fast-disk-status')+'.textContent'),'');
+  assert.equal(await evaluate(el('fl-fast-start')+'.textContent'),'确认覆盖并刷写');
   await shot('extended-ready');
   await evaluate(`window.fastSourceControls=['fl-fast-url','fl-fast-system','fl-fast-nor','fl-fast-verify-archive','fl-fast-storage']
     .map(id=>[id,document.getElementById(id)]); ${el('fl-fast-url')}.focus(); void 0`);
@@ -200,6 +211,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await click('fl-close');
   await open(extended);
   const probesBeforeReplacement = mock.probes.length;
+  await evaluate(el('fl-fast-disk-tools')+'.open=true');
   await click('fl-fast-read-versions');
   await click('fl-fast-read-disks');
   await wait(el('fl-fast-read-disks')+'.disabled && '+el('flash-dialog')+'.dataset.taskState==="running"', 'second inventory in flight');

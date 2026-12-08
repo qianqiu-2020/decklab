@@ -153,13 +153,15 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
         const byId = id => document.getElementById(id);
         const card = byId('fl-connect');
         const storage = card.querySelector('.fl-board-storage');
+        const storageTools = byId('fl-fast-disk-tools');
         return {refreshAtHeading:!!byId('fl-discover')?.closest('.fl-board-heading'),
           diskInStorage:storage.contains(byId('fl-fast-storage')) && storage.contains(byId('fl-fast-read-disks')),
-          oneStorageRead:byId('fl-read-nor').hidden && byId('fl-fast-read-versions').checkVisibility(),
+          storageToolsCollapsed:byId('fl-read-nor').hidden && storageTools.checkVisibility()
+            && !storageTools.open && !byId('fl-fast-read-versions').checkVisibility(),
           maintenanceAfterStorage:storage.nextElementSibling.contains(byId('fl-identity')),
           fits:card.scrollWidth <= card.clientWidth + 1};
       })()`);
-      assert.deepEqual(layout, {refreshAtHeading:true, diskInStorage:true, oneStorageRead:true,
+      assert.deepEqual(layout, {refreshAtHeading:true, diskInStorage:true, storageToolsCollapsed:true,
         maintenanceAfterStorage:true, fits:true});
       if (output) {
         const file = 'stream-target-' + width + '.png';

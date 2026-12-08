@@ -228,6 +228,12 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
           }))), field);
     }
 
+    function paintFastDiskStatus() {
+      const message = !fastInspected ? ''
+        : !fastUsable.length ? '未发现容量已核验的系统盘。' : !fastChoice ? '请选择要覆盖的磁盘。' : '';
+      render(translate(message), byId('fl-fast-disk-status'));
+    }
+
     function paintFastDisk() {
       const requireChoice = fastInspected && (fastDisks.length !== 1 || !fastUsable.length);
       const manualSlots: {label: string; id: string}[] = [];
@@ -241,12 +247,13 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
       }
       function choose(event: import('preact').TargetedEvent<HTMLSelectElement>) {
         const next = event.currentTarget.value;
-        const allowed = next === '' && requireChoice || next === 'auto' && !requireChoice
+        const allowed = next === '' && requireChoice || next === 'auto' && !fastInspected
           || fastUsable.some(disk => disk.id === next) || manualSlots.some(slot => slot.id === next);
         if (fastLocked || preparedDisk || !allowed) {
           event.currentTarget.value = fastChoice;
         } else if (fastChoice !== next) {
           fastChoice = next;
+          paintFastDiskStatus();
           changeFastDisk();
         }
       }
@@ -254,7 +261,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         && !manualSlots.some(slot => slot.id === preparedDisk);
       render(h(Fragment, null, translate('目标系统盘'),
         h('select', {id:'fl-fast-storage', value:fastChoice, disabled:fastLocked, onInput:choose, onChange:choose},
-          h('option', {value:'auto', disabled:requireChoice}, translate('自动选择（仅在只有一块盘时）')),
+          h('option', {value:'auto', disabled:fastInspected}, translate('自动选择（仅在只有一块盘时）')),
           requireChoice ? h('option', {value:''}, translate('请选择要覆盖的磁盘')) : null,
           fastDisks.map(disk => {
             const medium = disk.id.split(':')[0];
@@ -265,8 +272,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
           fastManual ? h('optgroup', {label:translate('手动槽位（尚未探测）')}, manualSlots.map(({id, label}) =>
             h('option', {...unlocalized, key:id, value:id}, label + ' · ' + id))) : null,
           showPrepared ? h('option', {...unlocalized, value:preparedDisk}, preparedDisk) : null)), fastField);
-      render(translate(fastInspected ? fastUsable.length ? '请确认要覆盖的磁盘。' : '未发现容量已核验的系统盘。'
-        : '有多块盘时，读取磁盘列表后再选择。'), byId('fl-fast-disk-status'));
+      paintFastDiskStatus();
     }
 
     paintDestination('');

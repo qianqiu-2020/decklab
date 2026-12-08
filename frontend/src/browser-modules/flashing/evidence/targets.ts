@@ -382,14 +382,15 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     const details = $('fl-storage-details'), summary = $('fl-storage-summary'), limit = $('fl-storage-limit');
     summary.textContent = note.textContent = limit.textContent = '';
     const fastDisk = $('fl-fast-disk');
+    const fastTools = $('fl-fast-disk-tools') as HTMLDetailsElement;
     const options = $('fl-fast-inventory-options');
     const versions = $('fl-fast-read-versions') as HTMLInputElement;
     let latest: StorageView | undefined;
     function action(id: Id, label: string, hidden: boolean, disabled: boolean, run: () => void, expanded?: boolean) {
       const header = id === 'fl-prepare-board';
-      const primary = header || id === 'fl-partition-read';
+      const primary = id === 'fl-partition-read';
       // The two dedicated read actions already check the backend admission on invocation.
-      const mustBeVisible = primary || id === 'fl-fast-manual-disks';
+      const mustBeVisible = header || primary || id === 'fl-fast-manual-disks';
       render(h('button', {id, type:'button', class:primary ? 'pri' : undefined, hidden, disabled,
         'aria-expanded':expanded === undefined ? undefined : String(expanded),
         'aria-controls':expanded === undefined ? undefined : 'fl-fast-storage',
@@ -405,7 +406,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const disksHidden = !fast || !v.fast.system;
       const readLabel = versions.checked ? '读取分区与系统版本' : '读取磁盘列表';
       const fastLabel = v.enterDownload ? (versions.checked ? '进入下载模式并读取版本' : '进入下载模式并读盘')
-        : v.canResolve ? '检测刷机 USB' : readLabel;
+        : v.canResolve ? '检测 USB 并读取设备存储' : readLabel;
       action('fl-prepare-board', label, !normal || !v.devicePage || !(v.enterDownload || v.normal.available && !v.readPartitions),
         v.normal.prepareLocked, () => actions.prepare(false));
       action('fl-partition-read', label, !v.readPartitions || !v.normal.available, v.normal.prepareLocked,
@@ -416,7 +417,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       action('fl-fast-manual-disks', v.fast.manualOpen ? '收起手动槽位' : '手动指定槽位',
         disksHidden || !v.fast.manualSupported, listLocked, actions.toggleSlots, v.fast.manualOpen);
       actions.lockFastDisk(v.fast.locked);
-      fastDisk.hidden = !fast || disksHidden && listHidden;
+      if (!fast) fastTools.open = false;
+      fastTools.hidden = !fast || listHidden && (disksHidden || !v.fast.manualSupported);
+      fastDisk.hidden = disksHidden;
       $('fl-fast-disk-field').hidden = disksHidden;
       $('fl-fast-disk-status').hidden = disksHidden;
       options.hidden = !fast || listHidden;

@@ -525,6 +525,8 @@ let chrome,ws;
   const fastDisk = 'document.querySelector("#fl-fast-storage")';
   const fastManual = 'document.querySelector("#fl-fast-manual-disks")';
   const fastStart = 'document.querySelector("#fl-fast-start")';
+  await wait('document.querySelector("#fl-fast-disk-tools").checkVisibility()');
+  await evaluate('document.querySelector("#fl-fast-disk-tools").open=true');
   await wait(fastManual+'.checkVisibility() && !'+fastManual+'.disabled');
   assert.equal(await evaluate(fastDisk+' instanceof HTMLSelectElement'),true);
   assert.deepEqual(await evaluate('Array.from('+fastDisk+'.options,o=>o.value)'),['auto','','nvme:0','scsi:0']);

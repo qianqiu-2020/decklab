@@ -66,11 +66,17 @@ export const {createStorageInventory} = (function (browser: Window) {
 
   function createStorageInventory(options: Options) {
     let readSequence = 0;
+    let afterInventory: {taskId: string; run: () => void} | undefined;
     function supports(capabilities: Capabilities | null, mode: string) {
       return capabilities?.storage_inventory_only === true || !!(capabilities?.nor_workspace_supported
         && (capabilities.storage_inventory_supported || capabilities.chip === 'k1' || mode === 'partitions'));
     }
     function canRead() { return supports(options.view().capabilities, options.mode()); }
+    function needsFastInventory() {
+      const {board, capabilities} = options.view();
+      return !!(board?.target_id && !board.fastInventory && options.fastDisk() === 'auto'
+        && capabilities?.chip !== 'k1' && capabilities?.storage_inventory_supported && canRead());
+    }
     function prefersInventory(flow: Flow, capabilities: Capabilities | null, mode: string) {
       return flow === 'normal' && capabilities?.storage_inventory_preferred === true && mode === 'full' && !options.norOnly();
     }
@@ -81,6 +87,7 @@ export const {createStorageInventory} = (function (browser: Window) {
     function canAutoRead() {
       const {flow, board, capabilities} = options.view(), mode = options.mode();
       return flow === 'normal' && !options.boardToolsOpen() && options.open() && !!board?.target_id && !board.observingTask
+        && (!prefersInventory(flow, capabilities, mode) || !board.diskInventory)
         && !['mismatch', 'ambiguous', 'bind-failed'].includes(board.console_link?.state || '')
         && capabilities?.bootrom_preview_supported !== true && supports(capabilities, mode) && capabilities?.supported === true
         && (capabilities.chip === 'k3' && (board.mode === 'bootrom' || board.mode === 'loader')
@@ -91,7 +98,7 @@ export const {createStorageInventory} = (function (browser: Window) {
       const disks = inventory?.storages || [];
       const manual = options.streamDiskSupported('usb:0') && options.view().board?.fastManualDisks === true;
       const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id));
-      let chosen = !inventory || usable.length === 1 && disks.length === 1 ? 'auto' : '';
+      let chosen = !inventory ? 'auto' : usable.length === 1 && disks.length === 1 ? usable[0].id : '';
       if (usable.some(disk => disk.id === previous) || (manual && manualDisk(previous) && !disks.some(disk => disk.id === previous)))
         chosen = previous;
       options.showFastDisks(disks, usable, !!inventory, manual, chosen);
@@ -112,7 +119,7 @@ export const {createStorageInventory} = (function (browser: Window) {
       setFastDisks(inventory);
     }
 
-    async function read(inventoryOnly?: boolean, includeVersions?: boolean) {
+    async function read(inventoryOnly?: boolean, includeVersions?: boolean, afterRead?: () => void) {
       const {board, capabilities, flow, sequence, busy, transferring, submissionUnknown, task} = options.view();
       const mode = options.mode();
       if (!board || !capabilities || busy || transferring || submissionUnknown || active(task) || !supports(capabilities, mode)) return;
@@ -128,6 +135,7 @@ export const {createStorageInventory} = (function (browser: Window) {
         board.diskDetails = null;
         options.renderSystemInventory();
       }
+      afterInventory = undefined;
       const reading = ++readSequence, requestId = options.begin();
       options.status(includeVersions ? '正在读取分区布局和系统版本…' : inventoryOnly === true ? '正在读取系统盘列表…'
         : capabilities.storage_inventory_supported ? '正在读取 NOR 和系统盘信息…' : '正在提交 NOR 读取与备份任务…');
@@ -141,6 +149,7 @@ export const {createStorageInventory} = (function (browser: Window) {
         const {task} = await options.request<{task?: Task}>('/api/task-start', payload);
         if (!current()) return;
         if (!task?.id) throw new Error('缺少备份任务回执');
+        if (afterRead && flow === 'normal' && inventoryOnly) afterInventory = {taskId:task.id, run:afterRead};
         options.observe(task, board, sequence);
       } catch (error) {
         if (!current()) return;
@@ -154,6 +163,11 @@ export const {createStorageInventory} = (function (browser: Window) {
       } finally {
         if (current()) { options.busy(false); options.paint(); }
       }
+    }
+
+    function readForPreview(afterRead?: () => void) {
+      const {flow, capabilities} = options.view();
+      return prefersInventory(flow, capabilities, options.mode()) ? read(true, false, afterRead) : read();
     }
 
     async function prepareNormal(inline?: boolean) {
@@ -190,10 +204,13 @@ export const {createStorageInventory} = (function (browser: Window) {
         const {target, generation, capabilities: refreshed} = restored;
         if (normal) {
           if (!refreshed) return;
+          const next = afterInventory?.taskId === task.id ? afterInventory.run : undefined;
+          afterInventory = undefined;
           options.adoptNormal(target, generation, refreshed, task, inventory);
           options.status(editablePriority(task) ? '已回读校验，下次启动生效。' : inventory.storages.length > 1
             ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
             : inventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
+          next?.();
           return;
         }
         const {capabilities} = options.view();
@@ -242,7 +259,7 @@ export const {createStorageInventory} = (function (browser: Window) {
       return true;
     }
 
-    return {read, canRead, canAutoRead, preferred, isStorageRead, prepareNormal, prepareFast,
+    return {read, readForPreview, canRead, canAutoRead, needsFastInventory, preferred, isStorageRead, prepareNormal, prepareFast,
       observeReadout, setFastDisks, restoreFastDisks, toggleSlots};
   }
 

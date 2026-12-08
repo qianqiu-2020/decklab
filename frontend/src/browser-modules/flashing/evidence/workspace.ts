@@ -17,8 +17,8 @@ export interface FlashWorkspaceView {
   busy: boolean; uploading: boolean; preparingBoard: boolean; submissionUnknown: boolean; cancelPending: boolean;
   retryBeforeWriting: boolean; mediaMismatch: boolean; reenter: boolean;
   fallback: boolean; builtinLayout: boolean;
-  fastReady: boolean; fastPrepare: boolean; fastPrepared: boolean; ramReady: boolean; ramReason: string;
-  previewPending: boolean; hidePlan: boolean; planReady: boolean; hasImage: boolean; preparable: boolean;
+  fastReady: boolean; fastPrepareDevice: boolean; fastPrepare: boolean; fastPrepared: boolean; ramReady: boolean; ramReason: string;
+  previewPending: boolean; hidePlan: boolean; planReady: boolean; hasImage: boolean; prepareDevice: boolean; preparable: boolean;
   fullMode: boolean; unsupportedK1NOR: boolean; missingDisk: string; systemPlan: boolean; prepareOnly: boolean;
   nor: boolean; chooseDisk: boolean; needsCatalogue: boolean; packageReview: boolean; selectionReady: boolean;
   reviewedSelection: FlashWorkspacePlan | null; reviewAvailable: boolean; previewInSelection: boolean; norBackupSupported: boolean;
@@ -57,6 +57,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
     if (!v.hasImage) return '请先选择镜像';
     if (v.unsupportedK1NOR) return '当前不支持 K1 NOR 单分区';
     if (v.missingDisk) return v.missingDisk;
+    if (v.prepareDevice) return '准备设备并核对写入范围';
     if (!v.preparable) return '预览写入范围';
     return v.fullMode ? '准备设备并预览写入范围' : '预览刷机准备步骤';
   }
@@ -95,7 +96,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
       edit: {label:'返回修改', hidden:stage !== 'review' || !(v.plan && !task || v.hasSelectionPlan && !v.fullConfirmation), disabled:locked},
       new: {label:v.mediaMismatch ? '调整写入介质' : retry ? '重新检测设备' : v.flow === 'ram' ? '再次内存启动' : '准备下一次刷写',
         hidden:stage !== 'run' && !retry || active || task?.flash?.recovery_required, disabled:preparing, primary:retry},
-      'fast-start': {label:v.fastPrepare ? '准备刷机环境' : '确认覆盖并刷写',
+      'fast-start': {label:v.fastPrepareDevice ? '准备设备并核对写入范围' : v.fastPrepare ? '准备刷机环境' : '确认覆盖并刷写',
         hidden:v.flow !== 'fast' || stage !== 'setup' || v.otherPreparation,
         disabled:v.flow !== 'fast' || preparing || !v.fastPrepared && (!!task || !v.fastReady), primary:true},
       'ram-boot': {label:'从镜像内存启动', title:v.ramReason, hidden:v.flow !== 'ram' || active || task?.kind === 'ram-boot',
@@ -192,13 +193,16 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
         '请按物理 USB 位置确认本次目标。选择 USB 设备用于本次刷机。'),
       h('div', {class:'fl-board-storage'},
         h('div', {id:'fl-fast-disk', class:'fl-discovery', hidden:true},
-          h('label', {id:'fl-fast-disk-field', class:'ft-field'}),
-          h('span', {id:'fl-fast-read-disks-slot', style:'display:contents'})),
+          h('label', {id:'fl-fast-disk-field', class:'ft-field'})),
         h('p', {id:'fl-fast-disk-status', class:'fl-hint', role:'status', hidden:true}),
+        h('details', {id:'fl-fast-disk-tools', class:'fl-details', hidden:true},
+          h('summary', null, '存储详情与手动槽位'),
+          h('div', {class:'fl-board-storage-actions'},
+            h('span', {id:'fl-fast-read-disks-slot', style:'display:contents'}),
+            h('label', {id:'fl-fast-inventory-options', class:'ft-check', hidden:true},
+              h('input', {id:'fl-fast-read-versions', type:'checkbox'}), '同时读取分区与系统版本'),
+            h('span', {id:'fl-fast-manual-disks-slot', style:'display:contents'}))),
         h('div', {class:'fl-board-storage-actions'},
-          h('label', {id:'fl-fast-inventory-options', class:'ft-check', hidden:true},
-            h('input', {id:'fl-fast-read-versions', type:'checkbox'}), '同时读取分区与系统版本'),
-          h('span', {id:'fl-fast-manual-disks-slot', style:'display:contents'}),
           h('span', {id:'fl-read-nor-slot', style:'display:contents'})),
         h(BoardStorage, null)),
       h('div', {class:'fl-board-maintenance'},

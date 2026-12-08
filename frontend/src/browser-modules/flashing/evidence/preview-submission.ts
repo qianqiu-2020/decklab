@@ -37,7 +37,7 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
     firmware(mode: FlashImageMode): Firmware;
     prepare(description: string): Promise<boolean>;
     autoRead(): boolean;
-    readStorage(): Promise<unknown>;
+    readStorage(afterRead: () => void): Promise<unknown>;
     scope(target: Target): object;
     requestId(): string;
     begin(id: string): void;
@@ -77,10 +77,23 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
       if (!view.board || !enabled(view)) return;
       const page = view.page;
       if (page && !view.hasTarget && (!view.capabilities || view.capabilities.supported === false)) {
+        const {artifactId, mode} = options.fields();
         if (!await options.prepare('当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再预览写入范围。')) return;
         view = options.view();
-        if (view.page !== page || view.flow !== 'normal') return;
-        if (options.autoRead()) { await options.readStorage(); return; }
+        const prepared = options.fields();
+        if (view.page !== page || view.flow !== 'normal' || prepared.artifactId !== artifactId || prepared.mode !== mode) return;
+        if (view.board && options.autoRead()) {
+          const {board, sequence} = view;
+          const intent = () => {
+            const {artifactId, mode, verify, reset, norOnly} = options.fields();
+            return JSON.stringify([artifactId, mode, verify, reset, norOnly, options.firmware(mode)]);
+          };
+          const expected = intent();
+          await options.readStorage(() => {
+            if (options.current(board, sequence) && enabled(options.view()) && intent() === expected) void start();
+          });
+          return;
+        }
       }
       const {board, capabilities, sequence} = view;
       if (!board || !capabilities || !enabled(view)) return;
