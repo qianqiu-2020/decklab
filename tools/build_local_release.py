@@ -117,6 +117,40 @@ def build_windows(args, extra, version):
     return packages, receipts
 
 
+def verify_linux_installer(args, packages, version):
+    expected = [artifact(path) for path in packages]
+    checks = []
+    if args.profile in ('complete', 'both'):
+        predecessor = artifact(args.linux_upgrade_from) if args.linux_upgrade_from else None
+        command = [sys.executable, 'tools/test_deb_vm.py', '--package', str(packages[0]),
+                   '--image', str(args.linux_vm_image), '--sha256', args.linux_vm_sha256, '--https-coexistence']
+        if args.linux_upgrade_from:
+            command.extend(('--upgrade-from', str(args.linux_upgrade_from)))
+        run(*command)
+        if predecessor and artifact(args.linux_upgrade_from) != predecessor:
+            raise ValueError('The predecessor changed during upgrade acceptance.')
+        checks.append({'profile': 'complete', 'environment': 'ubuntu-systemd-vm',
+                       'image_sha256': args.linux_vm_sha256.lower(), 'https_after_restart': True,
+                       'upgrade_from': predecessor})
+    if args.profile in ('station', 'both'):
+        start = 1 if args.profile == 'both' else 0
+        station, desktop = packages[start:start + 2]
+        run(sys.executable, 'tools/test_deb_container.py', '--package', str(station),
+            '--desktop-component', str(desktop), '--expect-registry-owner', 'go')
+        checks.append({'profile': 'station', 'environment': 'ubuntu-container', 'desktop_component': desktop.name})
+    if [artifact(path) for path in packages] != expected:
+        raise ValueError('A Debian package changed while its installation was being verified.')
+    output = ROOT / 'build' / 'linux-install-verification' / version / args.edition
+    output.mkdir(parents=True, exist_ok=True)
+    final = output / ('linux-' + args.profile + '-install.json')
+    with TemporaryDirectory(prefix='.verify-', dir=output) as temporary:
+        receipt = Path(temporary) / final.name
+        receipt.write_text(json.dumps({'version': version, 'edition': args.edition,
+                                       'checks': checks, 'artifacts': expected}, indent=2) + '\n', encoding='utf-8')
+        receipt.replace(final)
+    return [final]
+
+
 def verify_windows_installer(installer, version, edition, profile):
     from tools.verify_release import check_windows_receipt, STATION_RECEIPT
     from tools.windows_offline import RECEIPT as COMPLETE_RECEIPT
@@ -156,6 +190,13 @@ def main():
     parser.add_argument('--profile', choices=('station', 'complete', 'both'), default='complete')
     parser.add_argument('--terminal-worker', type=Path, required=True)
     parser.add_argument('--release-compression', action='store_true', help='use the normal archive compression level')
+    parser.add_argument('--accept-install', action='store_true',
+                        help='build and verify installation with the native platform acceptance fixture')
+    parser.add_argument('--linux-vm-image', type=lambda value: Path(value).resolve(),
+                        help='verified Ubuntu amd64 cloud image for complete-package acceptance')
+    parser.add_argument('--linux-vm-sha256', help='expected SHA-256 of the Ubuntu cloud image')
+    parser.add_argument('--linux-upgrade-from', type=lambda value: Path(value).resolve(),
+                        help='approved prior complete Debian package for the same channel')
     parser.add_argument('--verify-windows-installer', action='store_true',
                         help='run the release installer checks and save receipts from a clean Windows test account')
     parser.add_argument('builder_arguments', nargs=argparse.REMAINDER, help='pass reviewed platform arguments after --')
@@ -164,6 +205,14 @@ def main():
     extra = builder_options(parser, args, args.builder_arguments, windows)
     if args.verify_windows_installer and not windows:
         parser.error('--verify-windows-installer requires Windows.')
+    linux_vm = not windows and args.accept_install and args.profile in ('complete', 'both')
+    if linux_vm:
+        if not args.linux_vm_image or not args.linux_vm_image.is_file() or not args.linux_vm_sha256:
+            parser.error('Pass an Ubuntu cloud image and its SHA-256 for complete-package acceptance.')
+        if args.linux_upgrade_from and not args.linux_upgrade_from.is_file():
+            parser.error('The prior complete Debian package is missing.')
+    elif args.linux_vm_image or args.linux_vm_sha256 or args.linux_upgrade_from:
+        parser.error('Linux VM options require --accept-install and a complete Debian package.')
     args.terminal_worker = args.terminal_worker.resolve()
     if not (args.terminal_worker / 'source.json').is_file():
         parser.error('Pass the verified native terminal worker directory.')
@@ -175,10 +224,17 @@ def main():
     commit = checkout()
     started = time.monotonic()
     if windows:
-        packages, receipts = build_windows(args, extra, __version__)
+        args.verify_windows_installer |= args.accept_install
+        stage = DIST / 'decklab'
+        cleanup_stage = args.accept_install and not stage.exists()
+        try:
+            packages, receipts = build_windows(args, extra, __version__)
+        finally:
+            if cleanup_stage and stage.is_dir() and not (stage / 'data').exists():
+                shutil.rmtree(stage)
     else:
         packages = build_linux(args, extra, __version__)
-        receipts = []
+        receipts = verify_linux_installer(args, packages, __version__) if args.accept_install else []
     if checkout() != commit:
         raise ValueError('Checked-out source changed during the build.')
     report = {'version': __version__, 'source_commit': commit, 'platform': 'windows' if windows else 'linux',

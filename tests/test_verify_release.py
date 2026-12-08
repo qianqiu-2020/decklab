@@ -73,6 +73,31 @@ class ReleaseVerificationTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), original)
             self.assertEqual(list(output.parent.iterdir()), [output])
 
+    def test_local_linux_acceptance_binds_restarted_https_to_the_installer(self):
+        from tools import build_local_release
+
+        package = self.root / 'decklab_1.19.169_amd64.deb'
+        previous = self.root / 'decklab_1.19.168_amd64.deb'
+        package.write_bytes(b'candidate package')
+        previous.write_bytes(b'prior package')
+        args = SimpleNamespace(profile='complete', edition='internal', linux_vm_image=self.root / 'test.img',
+                               linux_vm_sha256='a' * 64, linux_upgrade_from=previous)
+        with patch.object(build_local_release, 'ROOT', self.root), patch.object(build_local_release, 'run') as run:
+            [receipt] = build_local_release.verify_linux_installer(args, [package], '1.19.169')
+            self.assertIn('--https-coexistence', run.call_args.args)
+            self.assertEqual(run.call_args.args[-2:], ('--upgrade-from', str(previous)))
+            original = receipt.read_bytes()
+            evidence = json.loads(original)
+            self.assertTrue(evidence['checks'][0]['https_after_restart'])
+            self.assertEqual(evidence['checks'][0]['upgrade_from'], build_local_release.artifact(previous))
+            self.assertEqual(evidence['artifacts'], [build_local_release.artifact(package)])
+
+            run.side_effect = lambda *command: package.write_bytes(b'changed during acceptance')
+            with self.assertRaisesRegex(ValueError, 'changed while'):
+                build_local_release.verify_linux_installer(args, [package], '1.19.169')
+            self.assertEqual(receipt.read_bytes(), original)
+            self.assertEqual(list(receipt.parent.iterdir()), [receipt])
+
     def test_installed_component_entry_pages_runtime_and_license_match_release(self):
         files = frontend_component_files()
         self.assertIn('static/app.js', files)

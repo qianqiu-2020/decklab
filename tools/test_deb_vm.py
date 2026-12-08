@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import secrets
 import socket
 import subprocess
 import tempfile
@@ -19,18 +20,27 @@ from build_deb import build, collector_build_id, __version__
 
 CHECK = r'''
 import grp, importlib.util, os, pathlib, pwd, stat, subprocess, time
+from contextlib import contextmanager
 from hashlib import sha256
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from zipfile import ZipFile
 import json
 
+owner_password = pathlib.Path('/etc/decklab-check-web.env').read_text().partition('=')[2].strip()
+
 def command(*args):
     return subprocess.check_output(args, text=True)
+def station_request(url, **options):
+    return urlopen(Request(url, headers={'Authorization': 'Bearer ' + owner_password}), **options)
+def check_mcp():
+    subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:8898',
+                    '--owner-token-env', 'DECKLAB_TOKEN'], env=dict(os.environ, DECKLAB_TOKEN=owner_password),
+                   check=True, timeout=30)
 def ready():
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
-            with urlopen('http://127.0.0.1:8898/api/health', timeout=2) as response:
+            with station_request('http://127.0.0.1:8898/api/health', timeout=2) as response:
                 value = json.load(response)
                 assert value['devices'] == 0
                 return value['pid']
@@ -75,7 +85,7 @@ def check_web_component():
     metadata = json.loads(pathlib.Path('/tmp/decklab-web-fixture.json').read_text())
 
     def page(route):
-        with urlopen('http://127.0.0.1:8898' + route, timeout=5) as response:
+        with station_request('http://127.0.0.1:8898' + route, timeout=5) as response:
             return response.read()
 
     def role(unit):
@@ -145,6 +155,79 @@ def check_image_workspace():
             command('systemctl', 'restart', 'decklab.service')
     assert ready() == first
 
+@contextmanager
+def https_acceptance():
+    if not pathlib.Path('/tmp/decklab-https-acceptance').is_file():
+        yield lambda: None
+        return
+    import http.client
+    import ssl
+    import sys
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    sys.path.insert(0, '/usr/lib/decklab')
+    from decklab_core.web_tls import local_certificate
+
+    drop_in = pathlib.Path('/run/systemd/system/decklab.service.d/https-acceptance.conf')
+    drop_in.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='decklab-https-proxy-') as directory:
+        proxy_cert, proxy_root = local_certificate(pathlib.Path(directory), {'127.0.0.3'})
+        proxy_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        proxy_context.load_cert_chain(proxy_cert)
+        proxy_trust = ssl.create_default_context(cadata=proxy_root)
+
+        def station_trust():
+            authority = (base / 'web-tls' / 'issuer.pem').read_text().split('-----END CERTIFICATE-----', 1)[0]
+            return ssl.create_default_context(cadata=authority + '-----END CERTIFICATE-----\n')
+
+        class Proxy(BaseHTTPRequestHandler):
+            def do_GET(self):
+                with station_request(f'https://127.0.0.1:{port}/healthz', context=station_trust(), timeout=3) as reply:
+                    body = reply.read()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with HTTPServer(('127.0.0.3', 0), Proxy) as proxy:
+            port = proxy.server_port
+            proxy.socket = proxy_context.wrap_socket(proxy.socket, server_side=True)
+            worker = threading.Thread(target=proxy.serve_forever)
+            worker.start()
+            try:
+                with drop_in.open('x') as config_override:
+                    config_override.write('[Service]\nEnvironment=DECKLAB_HTTPS_CERT_MODE=self-signed\n'
+                                          f'Environment=DECKLAB_HTTPS_PORT={port}\n'
+                                          'Environment=DECKLAB_HTTPS_LISTEN_ADDRESSES=127.0.0.1,127.0.0.2\n')
+                command('systemctl', 'daemon-reload')
+                command('systemctl', 'restart', 'decklab.service')
+
+                def verify():
+                    with station_request('http://127.0.0.1:8898/healthz', timeout=5) as reply:
+                        expected = json.load(reply)
+                    for address, context in (('127.0.0.2', station_trust()), ('127.0.0.3', proxy_trust)):
+                        connection = http.client.HTTPSConnection(address, port, timeout=5, context=context)
+                        try:
+                            connection.request('GET', '/healthz', headers={'Authorization': 'Bearer ' + owner_password})
+                            reply = connection.getresponse()
+                            assert reply.status == 200
+                            status = json.load(reply)
+                            assert status['pid'] == expected['pid'] and status['version'] == expected['version']
+                        finally:
+                            connection.close()
+                    print('PASS: installed Web and independent TLS proxy both serve trusted HTTPS on the same port', flush=True)
+
+                ready()
+                verify()
+                yield verify
+            finally:
+                proxy.shutdown()
+                worker.join()
+                drop_in.unlink(missing_ok=True)
+                command('systemctl', 'daemon-reload')
+
 subprocess.run(['apt-get', 'update', '-qq'], check=True)
 previous = pathlib.Path('/tmp/decklab-previous.deb').is_file()
 initial = '/tmp/decklab-previous.deb' if previous else '/tmp/decklab.deb'
@@ -205,8 +288,7 @@ if previous:
     first = upgraded
     print(f'PASS: upgrade from {original_version} to {installed_version()} preserves configuration and runtime data', flush=True)
 agent_ready()
-subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:8898'],
-               check=True, timeout=30)
+check_mcp()
 if pathlib.Path('/tmp/installed_image_workspace_check.py').is_file():
     check_image_workspace()
 account = pwd.getpwnam('decklab')
@@ -214,20 +296,21 @@ control_pid = command('systemctl', 'show', '-p', 'MainPID', '--value', 'decklab.
 assert pathlib.Path('/proc/' + control_pid).stat().st_uid == account.pw_uid
 for unit in ('decklab.service', 'decklab-collector.service'):
     assert command('systemctl', 'is-active', unit).strip() == 'active'
-subprocess.run(['decklabctl', 'devices'], check=True)
+subprocess.run(['decklabctl', 'devices'], env=dict(os.environ, DECKLAB_TOKEN=owner_password), check=True)
 credentials('seed')
 check_web_component()
-unchanged = install('/tmp/decklab.deb')
-assert 'collector kept running (collector code unchanged)' in unchanged
-assert ready() == first
-credentials('check')
-subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:8898'],
-               check=True, timeout=30)
-subprocess.run(['systemctl', 'restart', 'decklab.service'], check=True)
-assert ready() == first
-credentials('check')
-subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:8898'],
-               check=True, timeout=30)
+with https_acceptance() as check_https:
+    unchanged = install('/tmp/decklab.deb')
+    assert 'collector kept running (collector code unchanged)' in unchanged
+    assert ready() == first
+    check_https()
+    credentials('check')
+    check_mcp()
+    subprocess.run(['systemctl', 'restart', 'decklab.service'], check=True)
+    assert ready() == first
+    check_https()
+    credentials('check')
+check_mcp()
 changed = install('/tmp/decklab-changed.deb')
 assert 'collector restarted (collector code changed)' in changed
 second = ready()
@@ -297,7 +380,7 @@ def changed_package(package, root):
     control.write_text(control_text.replace('Version: ' + version + '\n',
                                            'Version: ' + version + '+vmcheck1\n'))
     result = root / 'decklab-changed.deb'
-    subprocess.run(['dpkg-deb', '--root-owner-group', '--build', str(stage), str(result)], check=True)
+    subprocess.run(['dpkg-deb', '--root-owner-group', '-Zgzip', '-z1', '--build', str(stage), str(result)], check=True)
     return result
 
 
@@ -313,6 +396,8 @@ def main():
     parser.add_argument('--web-archive', type=Path, help='Web component bound to the package under test')
     parser.add_argument('--web-metadata', type=Path, help='reviewed metadata for --web-archive')
     parser.add_argument('--image-workspace', action='store_true', help='exercise local image import via installed HTTPS MCP and Web')
+    parser.add_argument('--https-coexistence', action='store_true',
+                        help='verify native HTTPS and a second TLS proxy after reinstall and Web restart')
     args = parser.parse_args()
     if bool(args.web_archive) != bool(args.web_metadata):
         parser.error('--web-archive and --web-metadata must be provided together')
@@ -347,6 +432,10 @@ def main():
             '      - ' + key.with_suffix('.pub').read_text().strip() + '\n'
             'write_files:\n  - path: /etc/systemd/system/decklab-collector.service.d/check.conf\n'
             '    content: |\n      [Service]\n      Environment=DECKLAB_BY_PATH=/tmp/no-serial-devices\n'
+            '  - path: /etc/systemd/system/decklab.service.d/check.conf\n'
+            '    content: |\n      [Service]\n      EnvironmentFile=/etc/decklab-check-web.env\n'
+            '  - path: /etc/decklab-check-web.env\n    permissions: "0600"\n'
+            f'    content: |\n      DECKLAB_AUTH_TOKEN={secrets.token_hex(24)}\n'
             'runcmd:\n  - [mkdir, -p, /tmp/no-serial-devices]\n')
         subprocess.run(['genisoimage', '-quiet', '-output', str(root / 'seed.iso'), '-volid', 'cidata',
                         '-joliet', '-rock', str(root / 'user-data'), str(root / 'meta-data')], check=True)
@@ -392,6 +481,10 @@ def main():
                 if args.image_workspace:
                     files.append((Path(__file__).with_name('installed_image_workspace_check.py'),
                                   'installed_image_workspace_check.py'))
+                if args.https_coexistence:
+                    flag = root / 'decklab-https-acceptance'
+                    flag.touch()
+                    files.append((flag, flag.name))
                 if args.wrong_edition:
                     files.append((args.wrong_edition.resolve(), 'decklab-other-edition.deb'))
                 if args.web_archive:
