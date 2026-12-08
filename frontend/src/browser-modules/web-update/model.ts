@@ -25,6 +25,7 @@ export interface Receipt {
 export interface Access {
   version?: string;
   package_version?: string;
+  admin_signed_in?: boolean;
   web_component_version?: string | null;
   update_install_status?: Receipt;
   update_install_failure?: Receipt;

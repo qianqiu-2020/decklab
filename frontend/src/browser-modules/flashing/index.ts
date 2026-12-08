@@ -200,6 +200,7 @@ function create(options: FlashingOptions) {
     select:function (target, capabilities) { return selectTarget(target, true, {target:target, capabilities:capabilities}); }
   });
   var downloadPreparation = createDownloadPreparation({
+    request:client.request, canRecoverBoard:function () { return !!options.isOwner?.(); },
     control:downloadControl, targets:downloadTargets, discover:async function () { return !!await discover(); }, hasTarget:hasDownloadTarget,
     select:selectTarget, start:client.start, confirm:showDownloadDialog, confirming:function () { return downloadReview.isOpen(); },
     view:function () { return {page:pageBoard, board:board, sequence:sequence, epoch:downloadEpoch, flow:flow, task:task,

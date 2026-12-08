@@ -23,6 +23,7 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
     result?: Result;
     flash?: {recovery_required?: boolean};
     outcome?: string;
+    error?: string;
   }
   interface Wiring {revision?: string}
   interface Submission {request_id: string; wiring_revision: string}
@@ -98,8 +99,10 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
         } else if (value.state !== 'completed') {
           const recovered = value.result?.recovery_confirmation?.confirmed_stopped === true;
           const stopped = value.result?.cleanup_confirmed === true && value.flash?.recovery_required !== true;
-          const known = value.outcome === 'not-issued' || value.outcome === 'acknowledged' && value.result?.control?.acknowledged === true;
-          if (recovered || stopped && known) clear(board, pending);
+          const rejected = value.outcome === 'not-issued' && value.flash?.recovery_required !== true
+            && value.result?.cleanup_confirmed !== false;
+          if (recovered || rejected || stopped && value.outcome === 'acknowledged' && value.result?.control?.acknowledged === true)
+            clear(board, pending);
         }
       }, current);
       if (!current()) return false;
@@ -208,6 +211,8 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
   }
   interface PreparationOptions {
     view(): PreparationView;
+    request: Options['request'];
+    canRecoverBoard(): boolean;
     control: ReturnType<typeof createControlledDownload>;
     targets: {
       enumerate(): Promise<{targets: DownloadTarget[]}>;
@@ -240,6 +245,32 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
   function createDownloadPreparation(options: PreparationOptions) {
     const {control, targets} = options;
     let offer: Retry | null = null, checkedTask = '';
+
+    async function recoverBoard(page: Board, error: unknown, current: () => boolean) {
+      if (!options.canRecoverBoard() || !current() || control.unresolved || uncertain(error)) return false;
+      const failure = error as {task?: Task; result?: {error?: string; code?: string}} | null;
+      const original = failure?.task;
+      const reason = original?.error || failure?.result?.error;
+      const blocked = reason === 'execution lease requires recovery'
+        || reason === 'board execution is owned by another client' || failure?.result?.code === 'lease-recovery';
+      if (!blocked || (responseStatus(error) !== 423 && original?.outcome !== 'not-issued')) return false;
+      const params = new URLSearchParams({key:page.key || '', serial:page.serial || ''});
+      const {input_owner: owner} = await options.request<{
+        input_owner?: {scope: string; serial: string; actor: string; state: string; generation: number} | null;
+      }>('/api/input-owner?' + params);
+      if (!current() || owner?.scope !== 'board' || owner.serial !== page.serial
+          || !['active', 'recovery'].includes(owner.state) || !Number.isSafeInteger(owner.generation)
+          || owner.generation < 1) return false;
+      const notice = options.translate('当前占用者') + ' · ' + owner.actor + '\n'
+        + options.translate('请先核实原操作和相关进程已停止。确认后将恢复此板的执行占用并继续进入下载模式。');
+      const confirmed = await options.confirm('接管板卡执行占用？', notice, '恢复占用并继续');
+      if (confirmed === null || !current() || !options.canRecoverBoard()) return false;
+      const result = await options.request<{input_owner?: object | null}>('/api/input-release', {
+        ...control.scope(page), actor:'web', scope:'board', expected_generation:owner.generation,
+        process_stopped_confirmed:true, reason:'管理员从刷机工作区确认原操作已停止并接管板卡执行占用',
+      });
+      return current() && result.input_owner === null;
+    }
 
     function matchesRetry(retry: Retry, view: PreparationView): boolean {
       const task = view.task;
@@ -310,21 +341,29 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
             description || '确认后将重启此板、核对 USB 连接。', '进入下载模式并继续');
           if (confirmed === null || !current() || options.view().task || options.view().uncertain) return false;
         }
-        options.status('正在让当前开发板进入下载模式…');
-        const details = {request_id:options.requestId(), wiring_revision:wiring.revision || ''};
-        if (controlled) return await control.submit(page, details, current);
-        control.setLegacy(details.request_id);
+        const enterDownload = async () => {
+          options.status('正在让当前开发板进入下载模式…');
+          const details = {request_id:options.requestId(), wiring_revision:wiring.revision || ''};
+          if (controlled) return control.submit(page, details, current);
+          control.setLegacy(details.request_id);
+          try {
+            await options.start({...control.scope(page), ...details, kind:'hardware-enter-download', actor:'web'}, value => {
+              if (!['queued', 'running', 'completed'].includes(value.state) && value.outcome === 'not-issued')
+                control.clearLegacy(details.request_id);
+            });
+          } catch (error) {
+            const status = responseStatus(error) || 0;
+            if (!uncertain(error) && status >= 400 && status < 500) control.clearLegacy(details.request_id);
+            throw error;
+          }
+          return waitForLegacyUSB(page, previous, current, details.request_id);
+        };
         try {
-          await options.start({...control.scope(page), ...details, kind:'hardware-enter-download', actor:'web'}, value => {
-            if (!['queued', 'running', 'completed'].includes(value.state) && value.outcome === 'not-issued')
-              control.clearLegacy(details.request_id);
-          });
+          return await enterDownload();
         } catch (error) {
-          const status = responseStatus(error) || 0;
-          if (!uncertain(error) && status >= 400 && status < 500) control.clearLegacy(details.request_id);
-          throw error;
+          if (!await recoverBoard(page, error, current)) throw error;
+          return await enterDownload();
         }
-        return await waitForLegacyUSB(page, previous, current, details.request_id);
       } catch (error) {
         if (current()) options.status(uncertain(error) ? '控制请求结果未确认，请先查看原任务。' : errorText(error), true);
         return false;

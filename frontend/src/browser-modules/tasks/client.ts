@@ -19,6 +19,9 @@ const states = { queued: '等待执行', running: '执行中', completed: '已�
 export function stateLabel(state?: string) { return lookup(states, state); }
 export function active(task: {state?: string}) { return task.state === 'queued' || task.state === 'running'; }
 export function errorMessage(message?: string) {
+  if (message === 'execution lease requires recovery') {
+    return '板卡执行占用待恢复。请联系工位管理员，核实原操作已停止后，在串口页点击「恢复执行占用」。';
+  }
   if (message === 'artifact quota exceeded') {
     return '控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。';
   }

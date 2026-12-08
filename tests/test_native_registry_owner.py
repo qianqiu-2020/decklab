@@ -527,10 +527,11 @@ class NativeRegistryOwnerTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), original)
 
                 with patch.object(f.control.RequestHandlerClass, 'trust_loopback', True):
-                    local = api_request(f.url, discover, '', manual, headers={'Authorization': ''})
-                self.assertEqual(local[0], 200, local[1])
+                    self.assertEqual(api_request(f.url, discover, '', manual, headers={'Authorization': ''})[0], 401)
+                authenticated = post(discover, manual)
+                self.assertEqual(authenticated[0], 200, authenticated[1])
                 network.assert_called_once_with(*allowed)
-                candidate = local[1]['candidates'][0]['id']
+                candidate = authenticated[1]['candidates'][0]['id']
                 self.assertEqual(post(configure, dict(change, candidate_id=candidate, port=5906))[0], 409)
                 with patch.object(device, 'connection_id', 'replacement-connection'):
                     self.assertEqual(post(configure, dict(change, candidate_id=candidate))[0], 409)

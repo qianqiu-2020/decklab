@@ -12,6 +12,7 @@
 
 - Ubuntu 和 Windows 安装版默认允许从局域网访问。首次在工位上设置管理员密码，之后本机和远程管理员使用同一个登录入口。
 - 网页邀请和 Agent 令牌共用查看、操作、维护三种角色。拥有委派权的协作者可以授予 Agent 自己的角色或更低的角色。
+- 刷机工作区遇到板级占用时，管理员可以核实原操作结束，确认接管后再进入下载模式。顶栏版本号提示已检测到的新版本。
 
 ### Fixed
 
@@ -19,6 +20,7 @@
 - 网页分享访客可新建 ADB 会话，终端和历史记录显示访客编号。
 - 新增「协作与授权」。为网页协作者配置姓名和操作权限，在同一入口管理 Agent 令牌。ADB、SSH 会话记录发起者。
 - MCP 提供本地镜像直传入口，并在单板授权无法核实 USB 目标时说明网页上的核对步骤。
+- 板级执行占用待恢复时，任务提示说明由管理员核实原操作结束并恢复占用。
 
 ## [1.19.157] - 2026-12-08
 
@@ -814,7 +816,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.157...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.160...HEAD
+[1.19.160]: https://github.com/qianqiu-2020/decklab/compare/v1.19.157...v1.19.160
 [1.19.157]: https://github.com/qianqiu-2020/decklab/compare/v1.19.156...v1.19.157
 [1.19.156]: https://github.com/qianqiu-2020/decklab/compare/v1.19.155...v1.19.156
 [1.19.155]: https://github.com/qianqiu-2020/decklab/compare/v1.19.153...v1.19.155

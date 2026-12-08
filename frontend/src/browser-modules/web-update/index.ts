@@ -17,8 +17,34 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
   let rollback: RollbackCandidate | undefined, checkingRollback: AbortController | undefined;
   let checking: AbortController | undefined, starting = false, installing: Install | null = null;
   let pagePackage: string | undefined, pageWeb: string | null | undefined;
+  let stationPackage: string | undefined, stationWeb: string | null | undefined;
+  let backgroundCheck: AbortController | undefined, nextBackgroundCheck = 0;
   let installPoll: number | undefined;
   let lastFailure: Receipt | undefined;
+  function showAvailability(checked?: Offer) {
+    const available = checked?.pkg?.version !== stationPackage ? checked?.pkg?.version : undefined;
+    const candidate = available || (checked?.web?.version !== stationWeb ? checked?.web?.version : undefined);
+    const label = candidate ? '有新版本' : '检查 DeckLab 更新';
+    const text = (window.DeckLabI18n?.translate(label) || label) + (candidate ? ' v' + candidate : '');
+    trigger.classList.toggle('has-update', !!candidate);
+    trigger.setAttribute('aria-label', text);
+    trigger.title = text;
+  }
+  async function probeAvailability() {
+    if (backgroundCheck || checking || starting || installing || Date.now() < nextBackgroundCheck) return;
+    nextBackgroundCheck = Date.now() + 15 * 60 * 1000;
+    const request = backgroundCheck = new AbortController();
+    try {
+      const response = await fetch('/api/update-check', {cache:'no-store', signal:request.signal});
+      if (!response.ok || request.signal.aborted) return;
+      const result: CheckResponse = await response.json();
+      if (!request.signal.aborted) showAvailability(checkedOffer(result));
+    } catch {
+      // Keep the last successful availability check while the channel is unreachable.
+    } finally {
+      if (backgroundCheck === request) backgroundCheck = undefined;
+    }
+  }
   function followInstallation(remaining = 120) {
     installPoll = undefined;
     if (!installing) return;
@@ -84,6 +110,8 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
   async function check() {
     if (!dialog.open || checking || starting) return;
     if (installing) { refreshAccess(); return; }
+    backgroundCheck?.abort();
+    nextBackgroundCheck = Date.now() + 15 * 60 * 1000;
     const request = checking = new AbortController();
     offer = {status:'正在检查更新…'};
     installStatus = '';
@@ -97,6 +125,7 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
       if (checking !== request || !dialog.open) return;
       if (!response.ok) throw new Error(update.error || '检查更新失败');
       offer = checkedOffer(update);
+      showAvailability(offer);
       void formatPendingNotes(offer);
     } catch (error) {
       if (checking === request && dialog.open) offer = {status:message(error)};
@@ -168,6 +197,13 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
     }
     if (validWeb && pageWeb === undefined) pageWeb = webVersion;
     if (validPackage && validWeb) {
+      if ((stationPackage !== undefined && stationPackage !== packageVersion)
+          || (stationWeb !== undefined && stationWeb !== webVersion)) {
+        showAvailability();
+        nextBackgroundCheck = 0;
+      }
+      stationPackage = packageVersion;
+      stationWeb = webVersion;
       const packageChanged = packageVersion !== pagePackage, webChanged = webVersion !== pageWeb;
       refreshNotice.hidden = !packageChanged && !webChanged;
       if (!refreshNotice.hidden) {
@@ -194,6 +230,7 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
       rollback = undefined;
       followInstallation();
     }
+    if (validPackage && access.admin_signed_in === true && access.package_version) void probeAvailability();
     if (!installing) return;
     const {component, restart, version} = installing;
     const matching = matches(receipt, installing);

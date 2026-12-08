@@ -1017,6 +1017,8 @@
   .top h1{font-size:20px;letter-spacing:-.035em}
   .top .brand-logo{width:28px;height:28px}
   .top #decklab-version{color:#b6c8dc;margin-right:auto;font-size:11px}
+  .top #decklab-version.has-update{color:#ffe4a3;border-color:#b99754}
+  .top #decklab-version.has-update::after{content:"";display:inline-block;width:7px;height:7px;margin-inline-start:6px;border-radius:50%;background:#ffc960}
   .top>button,#workbench-actions>button,.top #b-device-agent{color:#e1ebf6}
   .top>button:hover,#workbench-actions>button:hover,.top #b-device-agent:hover{background:#2a4057;border-color:#466079;color:white}
   .top>.conn,.top>#share-status{color:#c1d0df}.top>.conn{margin-left:8px}

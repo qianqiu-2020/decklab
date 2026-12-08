@@ -75,7 +75,7 @@ function harness(storage, controls = {}, now = Date.now) {
     return elements.get(id);
   };
   const Clock = class extends Date { static now() { return now(); } };
-  const sandbox = {document: {createElement: make, createElementNS: (_, tag) => make(tag)}, Uint8Array, Date: Clock, Math, URL, AbortController,
+  const sandbox = {document: {createElement: make, createElementNS: (_, tag) => make(tag)}, Uint8Array, Date: Clock, Math, URL, URLSearchParams, AbortController,
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     setTimeout: fn => { timers.set(++timer, fn); return timer; }, clearTimeout: id => timers.delete(id),
     crypto: {getRandomValues: values => values.fill(++timer)}, module:{exports:{}}};
@@ -3643,6 +3643,32 @@ test('native Enter Download requires explicit consent from the board page', asyn
   request.resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
   await adoptControlledDownload(h);
   assert.match(h.get('fl-status').textContent,/已进入下载模式/);
+});
+
+test('administrator can explicitly recover a board reservation before retrying Enter Download', async () => {
+  const h = harness(new Map(), {isOwner: () => true});
+  await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+  const denied = await startControlledDownload(h);
+  denied.resolve({error:'execution lease requires recovery'}, 423);
+  await drain();
+  h.take('/api/input-owner?').resolve({input_owner:{scope:'board', serial:controlledBoard.serial,
+    actor:'shared-agent/example', state:'recovery', generation:24}});
+  await drain();
+  assert.match(h.get('fl-reenter-dialog').textContent, /接管板卡执行占用[\s\S]*shared-agent\/example/);
+  assert.equal(h.requests.some(entry => entry.url === '/api/input-release'), false);
+  h.get('fl-reenter-submit').click();
+  await drain();
+  const release = h.take('/api/input-release');
+  assert.equal(release.payload.expected_generation, 24);
+  assert.equal(release.payload.process_stopped_confirmed, true);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
+  release.resolve({ok:true,input_owner:null});
+  await drain();
+  const retry = h.take('/api/task-start');
+  assert.notEqual(retry.payload.request_id, denied.payload.request_id);
+  retry.resolve({task:controlledDownloadTask(retry.payload.request_id)});
+  await drain();
+  await adoptControlledDownload(h);
 });
 
 test('native controlled URL flash starts only on the exact USB generation certified by the control task', async () => {

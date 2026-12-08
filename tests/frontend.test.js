@@ -700,6 +700,8 @@ test('version dialog selects the host installer and does not offer a downgrade',
   assert.equal(h.get('update-notes-body').textContent, '- 共享终端自动旁观');
   assert.match(h.get('update-status').textContent, /Nexus 内部版/);
   assert.match(h.get('update-download').href, /^https:\/\/updates\.example\.test\//);
+  assert.equal(h.get('decklab-version').classList.contains('has-update'), true);
+  assert.equal(h.get('decklab-version').getAttribute('aria-label'), '有新版本 v1.20.0');
   assert.equal(h.get('update-command-row').hidden, true);
   assert.equal(h.get('update-open-installer').hidden, true);
   h.get('update-check').click();
@@ -709,6 +711,7 @@ test('version dialog selects the host installer and does not offer a downgrade',
   assert.equal(h.get('update-notes').hidden, true);
   assert.equal(h.get('update-notes-body').textContent, '');
   assert.match(h.get('update-status').textContent, /暂无更新/);
+  assert.equal(h.get('decklab-version').classList.contains('has-update'), false);
 });
 
 test('closing a pending update check cannot restore an obsolete installation offer after reopening', async () => {
@@ -5368,6 +5371,17 @@ test('task diagnostic serial readbacks stay with their report after refreshing',
   assert.match(body.textContent, /只显示可读取的末段日志/);
   assert.equal(body.children.find(child => child.tagName === 'pre').textContent, '<board-output>\n');
   assert.equal(action('下载串口片段').tagName, 'button');
+});
+
+test('board control task history explains how to recover a held execution reservation', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices: [{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
+  await drain();
+  h.select('A');
+  h.take('/api/tasks').resolve({tasks: [{id:'held-board', kind:'hardware-enter-download', actor:'web',
+    state:'failed', outcome:'not-issued', error:'execution lease requires recovery'}]});
+  await drain();
+  assert.match(h.get('d-tasks').textContent, /工位管理员.*核实原操作已停止.*恢复执行占用/);
 });
 
 test('board control task details show controller confirmation independently from board evidence', async () => {
