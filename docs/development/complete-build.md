@@ -22,6 +22,28 @@ Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验
 
 完整包和轻装工位包都内置带 Go 工位注册库的网关。构建清单记录 `registry-slice.mod` 和 `registry-slice.sum` 的摘要，验收核对可执行文件内的注册库标签、链接的模块和随包许可证。为 Windows 安装器交叉编译此网关时，使用 `python3 tools/build_native_gateway.py --station-registry --platform windows-amd64 --output build/registry-test/decklab-mcp-gateway.exe`，再用 `-NativeGateway` 指向同一程序。需要离线构建时，先在 `native/mcp-gateway` 下运行 `go mod download -modfile=registry-slice.mod` 准备 Go 模块缓存，再使用同一份清单打包。
 
+## 从打包运行到升级验收
+
+两个平台在对应的构建机上执行 `tools/build_local_release.py`。使用干净的同一源码提交和同渠道旧包。先准备本平台的构建输入，再把构建参数放在 `--` 之后。正式压缩使用 `--release-compression`。
+
+Ubuntu 验收使用 Ubuntu amd64 云镜像和已经核实的 SHA-256。用 `--linux-upgrade-from` 指定旧包，虚拟机会保留旧包配置，验证升级和 Web 重启后的两个 HTTPS 入口。
+
+```sh
+python3 tools/build_local_release.py --edition community --profile complete \
+  --terminal-worker "$LINUX_TERMINAL_WORKER" --accept-install --release-compression \
+  --linux-vm-image "$UBUNTU_IMAGE" --linux-vm-sha256 "$UBUNTU_IMAGE_SHA256" \
+  --linux-upgrade-from "$PREVIOUS_DEB" -- \
+  --runtime "$DESKTOP_RUNTIME" --components-manifest "$FLASH_COMPONENTS"
+```
+
+Windows 在干净的验收账户下用 `--windows-upgrade-from` 指定旧安装器。验证脚本会启动旧版，并检查升级前后的同端口双 HTTPS 入口。
+
+```powershell
+python tools/build_local_release.py --edition community --profile complete `
+  --terminal-worker $WindowsTerminalWorker --accept-install --release-compression `
+  --windows-upgrade-from $PreviousSetup -- -FlashComponents $FlashComponents -DesktopRuntime $DesktopRuntime
+```
+
 ### Linux 工位包与独立桌面组件
 
 常规 `tools/build_deb.py` 输出一份 `decklab` 完整包，适合现有安装通过原渠道升级。加
