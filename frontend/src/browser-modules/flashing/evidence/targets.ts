@@ -152,6 +152,12 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const knownPort = (target: FlashBoard) => target.last_verified_serial
         ? target.last_verified_serial === context.serial
         : !!savedPort && (portOf(target) === savedPort || target.usb_companion_path?.join('.') === savedPort);
+      const known = candidates.filter(knownPort);
+      const canIdentify = (target: FlashBoard) => {
+        if (known.length) return known.length === 1 && known[0] === target;
+        return candidates.length === 1 && !target.last_verified_serial
+          && (target.mode === 'loader' || prepare && context.controlled_download_supported !== true);
+      };
       candidates.sort((left, right) => Number(knownPort(right)) - Number(knownPort(left)));
 
       // BootROM may have no serial in its USB descriptor. Identity must come
@@ -180,10 +186,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         Object.assign(candidate, probe.target);
         // An existing loader can be read in place. Entering a temporary loader
         // from BootROM requires an explicit preparation action.
-        if (!allowIdentityRead || candidates.length !== 1 || !context.serial || !options.canBind() || !candidate.eeprom_identity_supported
+        if (!allowIdentityRead || !canIdentify(candidate) || !context.serial || !options.canBind() || !candidate.eeprom_identity_supported
             || (candidate.mode !== 'loader' && !(prepare && candidate.mode === 'bootrom'))
-            || probe.capabilities?.reason !== 'board-identity-read-required'
-            || !knownPort(candidate) && (!prepare || candidate.last_verified_serial)) continue;
+            || probe.capabilities?.reason !== 'board-identity-read-required') continue;
         let tried = attemptedIdentity.get(context);
         if (!tried) { tried = new Map(); attemptedIdentity.set(context, tried); }
         // A failed read must not repeat on each poll, but a reconnect at the

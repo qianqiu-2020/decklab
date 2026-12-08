@@ -154,15 +154,22 @@ class NativeFlashCalibrationTests(unittest.TestCase):
         with self.station() as fixture, \
                 mock.patch('decklab_core.native_flash_identity.executor_capabilities', return_value={'eeprom_identity'}):
             fixture.executor.features = lambda argv: {**flash_features(()), 'eeprom_identity_supported': True}
-            fixture.executor.candidates[0]['device'] = dict(fixture.executor.candidates[0]['device'], usb_address=9)
-            with mock.patch('decklab_core.flash_discovery.download_ports', return_value=[[1, 4], [2, 4]]):
+            candidate = fixture.executor.candidates[0]
+            candidate['device'] = dict(candidate['device'], usb_address=9)
+            fixture.executor.candidates.append(dict(candidate, device=dict(candidate['device'], port_path=[1, 5])))
+            with mock.patch('decklab_core.flash_discovery.download_ports',
+                            side_effect=lambda path: [[1, int(path[-1])], [2, int(path[-1])]]):
                 code, found = self.api(fixture, '/api/flash-discover')
             self.assertEqual(code, 200, found)
-            target, = found['targets']
+            targets = {tuple(target['usb']['port_path']): target for target in found['targets']}
+            self.assertEqual(set(targets), {(1, 4), (1, 5)})
+            target = targets[(1, 4)]
             self.assertEqual(target['serial'], '')
             self.assertEqual(target['last_verified_serial'], SERIAL)
             if sys.platform.startswith('linux'):
                 self.assertEqual(target['usb_companion_path'], [2, 4])
+                self.assertEqual(targets[(1, 5)]['usb_companion_path'], [2, 5])
+            fixture.executor.candidates.pop()
             scope = {key: target[key] for key in ('target_id', 'target_generation')}
             reads = []
             for observed in ('DIFFERENT-BOARD-01', SERIAL):

@@ -205,7 +205,7 @@ function create(options: FlashingOptions) {
   var downloadPreparation = createDownloadPreparation({
     request:client.request, canRecoverBoard:function () { return !!options.isOwner?.(); },
     control:downloadControl, targets:downloadTargets, discover:async function () {
-      return !!await downloadTargets.discover(undefined, pageBoard?.controlled_download_supported !== true);
+      return !!await downloadTargets.discover(undefined, true);
     },
     hasTarget:hasDownloadTarget,
     select:selectTarget, start:client.start, confirm:showDownloadDialog, confirming:function () { return downloadReview.isOpen(); },

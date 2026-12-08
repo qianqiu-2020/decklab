@@ -250,7 +250,6 @@ class FlashActions:
             features = _flash_features(discovery.executor, discovery.argv)
             if discovery.registry_owner is not None:
                 targets = [dict(target, **features) for target in result['targets']]
-                single = sum(target['present'] for target in targets) == 1
                 for target in targets:
                     usb = target.get('usb') or {}
                     eeprom = bool(actor == 'web' and target['present']
@@ -259,7 +258,7 @@ class FlashActions:
                     target.update(eeprom_identity_supported=eeprom, eeprom_identity_write_supported=eeprom)
                     if not eeprom:
                         target.pop('last_verified_serial', None)
-                    elif single and not target['serial'] and sys.platform.startswith('linux'):
+                    elif not target['serial'] and sys.platform.startswith('linux'):
                         from .flash_discovery import download_ports
                         from .usb_topology import flash_usb_path
                         try:
