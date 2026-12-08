@@ -904,8 +904,8 @@ class FlashActions:
             if type(read_system) is not bool:
                 raise TaskError('read_system must be boolean')
             inventory_only = payload.get('inventory_only', False)
-            if type(inventory_only) is not bool or inventory_only and (not read_system or actor != 'web'):
-                raise TaskError('disk inventory only requires a system storage read by the owner')
+            if type(inventory_only) is not bool or inventory_only and not read_system:
+                raise TaskError('disk inventory requires a system storage read')
             include_versions = payload.get('include_versions', False)
             if type(include_versions) is not bool or include_versions and not inventory_only:
                 raise TaskError('include_versions requires a read-only disk inventory')
@@ -930,10 +930,14 @@ class FlashActions:
                 if identity_only or not payload.get('target_id'):
                     raise TaskError('USB storage must use the selected target with this registry owner', 409)
                 if inventory_only:
+                    if actor != 'web' and not self.maintainer:
+                        raise TaskError('disk inventory requires a board maintainer grant', 403)
                     from .native_flash_prepare import prepare_inventory
                     return prepare_inventory(self, payload, actor, input_digest)
                 from .native_flash_workspace import start
                 return start(self, payload, actor, input_digest)
+            if inventory_only and actor != 'web':
+                raise TaskError('disk inventory requires the web owner', 403)
             with self.manager._flash_plans_lock:
                 previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
                 if previous:
@@ -1001,8 +1005,8 @@ class FlashActions:
                     'binding_revision'}:
                 raise TaskError('invalid fast flashing request')
             owner = getattr(self.manager.tasks, 'registry_owner', None)
-            if owner is not None and actor != 'web':
-                raise TaskError('URL flash requires the web owner', 403)
+            if owner is not None and actor != 'web' and not self.maintainer:
+                raise TaskError('URL flash requires a board maintainer grant', 403)
             original_id = payload.get('builtin_layout_from')
             prepare_only = payload.get('prepare_only', False)
             prepared_from = payload.get('prepared_stream_from')
@@ -1218,7 +1222,8 @@ class FlashActions:
                 if prepared_from:
                     details['prepared_stream_from'] = prepared_from
                 if native:
-                    return native.start(self.manager, binding, client, payload['request_id'], input_digest, details, run)
+                    return native.start(self.manager, binding, client, payload['request_id'], input_digest, details, run,
+                                        maintainer=self.maintainer)
                 details.update(operation='stream', target_id=binding.target_id, target_generation=binding.target_generation,
                                executor=binding.endpoint, write_result='not-started', verify_result='not-started',
                                boot_result='not-requested')

@@ -226,7 +226,8 @@ def prepare_inventory(actions, payload, actor, input_digest):
         check_local_attachment(manager, serial, actor, client)
         return owner.flash_prepare('accept', worker_capacity=capacity, task_id=task_id, actor=actor, client_id=client, serial=serial,
                                    target_id=target_id, generation=generation, proof=proof, request_id=request_id,
-                                   input_digest=input_digest, include_versions=include_versions)
+                                   input_digest=input_digest, include_versions=include_versions,
+                                   maintainer=actions.maintainer)
 
     def run(context):
         _read_inventory(discovery, binding, task_id, actor, proof, include_versions, context)

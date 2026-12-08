@@ -484,7 +484,7 @@ func recoverFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewReques
 }
 
 func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequest) (flashPreviewReply, error) {
-	ownerOnly := req.StreamOptions != nil || req.Action == "claims" || req.Action == "recover"
+	ownerOnly := req.Action == "claims" || req.Action == "recover"
 	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) || ownerOnly ||
 		req.Action == "accept" && !req.Maintainer) {
 		return flashPreviewReply{}, &QueueFailure{403, "ordinary flash preview requires the web owner"}

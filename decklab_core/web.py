@@ -969,7 +969,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             elif route == '/api/task-start' and payload.get('kind') == 'flash':
                 result = flash.start(payload, None, actor)
             elif route == '/api/task-start' and payload.get('kind') == 'nor-backup':
-                result = TaskActions(self.manager).start(payload, None, actor)
+                if flash.maintainer and payload.get('inventory_only') is True:
+                    self.manager.tasks._check_actor(actor)
+                    result = flash.backup(payload, None, actor)
+                else:
+                    result = TaskActions(self.manager).start(payload, None, actor)
             else:
                 return self._json(400, {'error': 'USB flash targets are not serial connections'})
             return self._json(result.status, result.payload)

@@ -5,9 +5,8 @@ from typing import Any, Literal
 
 
 OWNER_TOOLS = frozenset({
-    'inspect_flash_disks', 'prepare_stream_flash', 'confirm_prepared_stream_flash',
     'confirm_flash_recovery', 'skip_flash_verification',
-    'read_board_eeprom', 'save_board_eeprom', 'set_boot_priority',
+    'read_board_eeprom', 'save_board_eeprom',
 })
 
 
@@ -97,16 +96,15 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
     def prepare_stream_flash(target: FlashTarget, url: str, system_storage: str, binding_revision: int,
                              request_id: str, ctx: Context, sha256: str = '', reset_after: bool = True,
                              media: list[str] | None = None, verify_archive: bool = False) -> dict[str, Any]:
-        """Owner only. Use when flash_capabilities reports stream_prepare_only. Load the K3 temporary USB loader into RAM and record the proposed URL, media and verification options. Board storage writes require a separate confirmation. Use get_task with the supplied request_id to read the original result and verified loader generation."""
-        return owner_call(ctx, adapter.stream_flash, target=target, url=url, system_storage=system_storage,
-                          request_id=request_id, sha256=sha256, reset_after=reset_after,
-                          media=media, verify_archive=verify_archive, prepare_revision=binding_revision)
+        """Use a board maintainer grant or owner credential when flash_capabilities reports stream_prepare_only. Load the K3 temporary USB loader into RAM and record the proposed URL, media and verification options. Board storage writes require a separate confirmation. Use get_task with the supplied request_id to read the original result and verified loader generation."""
+        return call(ctx, adapter.stream_flash, target=target, url=url, system_storage=system_storage,
+                    request_id=request_id, sha256=sha256, reset_after=reset_after,
+                    media=media, verify_archive=verify_archive, prepare_revision=binding_revision)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_prepared_stream_flash(target: FlashTarget, task_id: str, request_id: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. After the user authorizes the prepared URL and media, start the writes using the original preparation task and its verified USB loader generation. The station reuses the recorded URL, media and verification options. If the response is lost, query get_task with this confirmation's request_id before another action."""
-        return owner_call(ctx, adapter.confirm_prepared_stream_flash, target=target, task_id=task_id,
-                          request_id=request_id)
+        """After the user authorizes the prepared URL and media, use the credential that prepared the original task and its verified USB loader generation to start the writes. The station reuses the recorded URL, media and verification options. If the response is lost, query get_task with this confirmation's request_id before another action."""
+        return call(ctx, adapter.confirm_prepared_stream_flash, target=target, task_id=task_id, request_id=request_id)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_stream_flash_layout(target: FlashTarget, task_id: str, layout_sha256: str, request_id: str,
@@ -145,9 +143,9 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
     def set_boot_priority(target: FlashTarget, task_id: str, expected: Literal['-', 'SSD', 'UFS', 'MMC', 'USB'],
                           value: Literal['SSD', 'UFS', 'MMC', 'USB'], request_id: str, ctx: Context,
                           execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Owner only. Change the EEPROM second-stage boot priority on the exact USB target. On a Go station use the completed disk inventory task ID and its result.target_generation. On a legacy station use the awaiting-selection storage task. Ask the user to authorize the value. expected is the read priority or '-' for RAM policy. Follow the returned task for readback; if the reply is lost, use the original request ID before any other write."""
-        return owner_call(ctx, adapter.boot_priority, target=target, task_id=task_id,
-                          expected=expected, value=value, request_id=request_id, execution_lease=execution_lease)
+        """Change the EEPROM second-stage boot priority on the exact USB target. On a Go station use the same credential that ran the completed disk inventory, with its task ID and result.target_generation. On a legacy station use the awaiting-selection storage task. Ask the user to authorize the value. expected is the read priority or '-' for RAM policy. Follow the returned task for readback; if the reply is lost, use the original request ID before any other write."""
+        return call(ctx, adapter.boot_priority, target=target, task_id=task_id,
+                    expected=expected, value=value, request_id=request_id, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_flash_events(task_id: str, ctx: Context, after: int = 0, target: FlashTarget | None = None) -> dict[str, Any]:
@@ -184,8 +182,8 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
     @server.tool(annotations=staging, structured_output=True)
     def inspect_flash_disks(target: FlashTarget, binding_revision: int, request_id: str,
                             ctx: Context, include_versions: bool = False) -> dict[str, Any]:
-        """Owner only. Inspect disks on a discovered USB target. Optionally read partitions and OS versions. May load RAM; performs no storage writes. Poll get_task for inventory; preparation releases the target when finished."""
-        return owner_call(ctx, adapter.inspect_flash_disks, target=target, binding_revision=binding_revision,
+        """Inspect disks on a verified USB target as the owner or a board maintainer. Optionally read partitions and OS versions. May load RAM; performs no storage writes. Poll get_task for inventory; preparation releases the target when finished."""
+        return call(ctx, adapter.inspect_flash_disks, target=target, binding_revision=binding_revision,
                     request_id=request_id, include_versions=include_versions)
 
     @server.tool(annotations=read_only, structured_output=True)

@@ -280,12 +280,13 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `capture_desktop` | 直接返回 MCP 图片内容及设备、显示器、尺寸、缩放和采集时间 |
 | `desktop_input` | 基于观察画面点击、拖动、按键、输入文本或滚动，可附带操作后截图 |
 | `list_flash_targets` / `probe_flash_target` / `flash_capabilities` | 发现 USB 下载模式设备，读取物理 EEPROM 身份和刷机能力 |
+| `inspect_flash_disks` | 读取已核实目标的磁盘列表，按需附带分区和系统版本，完成后释放设备占用 |
 | `read_device_storage` | 后台读取 NOR 整片备份、系统盘分区与版本信息。可沿用网页工作区的临时快照策略 |
 | `preview_flash` / `start_flash` | 预览并启动整包或指定分区刷写 |
 | `stream_flash` / `confirm_stream_flash_layout` | 从 URL 边下载边写入选定介质。原任务未写入且提供内置分区表时，可审核后明确选择继续 |
 | `boot_ram` | 使用已上传或下载的原始系统镜像启动 RAM 系统 |
 | `preview_flash_selection` / `confirm_flash_selection` | 在已有任务中预览并确认替换分区 |
-| `set_boot_priority` | 使用已读取的磁盘信息修改 EEPROM 第二级启动介质优先级，并回读验证。需要工位主访问权限 |
+| `set_boot_priority` | 使用同一凭证读取的磁盘信息修改 EEPROM 第二级启动介质优先级并回读验证。支持工位管理员和 Go 工位的单板维护者 |
 | `get_flash_events` | 按任务编号和游标读取刷机事件。USB 拔出后仍可查原记录，可选填原目标过滤 |
 | `list_images` / `list_downloaded_images` / `download_image` | 浏览镜像商店、查询当前授权可见的镜像、按 URL 后台下载。目录中的 `download_state` 为 `cached` 或 `downloading`。主访问读取工位缓存，设备授权按授权板卡读取本令牌的下载状态。全站 Agent 可通过 `device` 指定板卡。用 `history=true` 查看近期下载和准备任务 |
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
@@ -364,7 +365,6 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。与网页共用桌面权限，可设为仅观察、按输入类型限次或允许全部桌面输入。更新需要用例编号和当前版本 |
 | `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主访问客户端可查看、保存或轮换图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。回执不含口令，板端账号由板端维护 |
-| `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `watch_desktop` | 用 `list_devices` 返回的当前连接编号旁观已有桌面，返回等待、繁忙或正在旁观的状态。取得画面时附带 PNG 和实际传输方式 |
 | `read_desktop_clipboard` / `write_desktop_clipboard` | 在自己打开的 RDP 或 VNC 会话中读取或替换文本剪贴板。沿用原连接编号、会话、控制编号和最近截图。写入回执可用原请求编号查询 |
@@ -531,11 +531,11 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
    `get_flash_events` 从 `after=0` 开始，后续用 `next_after`；`truncated_before` 提示事件缓存空档。
    成功提交不代表刷写成功，还需检查终态及 `flash.write_result`、`flash.verify_result`。
 
-若 `flash_capabilities` 返回 `stream_prepare_only=true`，先调用 `prepare_stream_flash`，传入
+工位管理员和目标板维护者都可以执行 URL 极速刷机。若 `flash_capabilities` 返回 `stream_prepare_only=true`，先调用 `prepare_stream_flash`，传入
 USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request_id`。工位只加载 RAM 中的临时加载器。
 用 `get_task(request_id=…)` 读取 `result.stream_preparation`，核对其中的镜像、介质和新 USB 代次。
 取得用户对该范围的写入授权后，用准备任务编号、新 USB 代次和另一个 `request_id`
-调用 `confirm_prepared_stream_flash`。工位使用准备时保存的选项。提交应答丢失时查确认请求的编号。
+通过原凭证调用 `confirm_prepared_stream_flash`。工位使用准备时保存的选项。提交应答丢失时查确认请求的编号。
 
 若极速刷机失败，且 `get_task` 显示 `flash.write_result="not-started"` 并返回 `flash.builtin_layout.choices`，
 核对任务里的原目标盘、介质和候选分区表。得到具体写入授权后，调用 `confirm_stream_flash_layout`，
@@ -556,10 +556,11 @@ USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request
 指定 `artifact_id`；核对新计划后，用 `confirm_flash_selection` 提交这个计划和请求 ID。
 不另起一个任务，也不自动扩大选区。整包任务在 RAM 准备后要求再次确认时，同样走这两个工具。
 
-Go 工位使用 `inspect_flash_disks` 读取 K3 存储，完成后保留探盘任务编号与 `result.target_generation`。
+工位管理员和目标板维护者可使用 `inspect_flash_disks` 读取 K3 磁盘，按需附带分区和系统版本。
+工位在读取完成后释放设备占用，并返回探盘任务编号与 `result.target_generation`。
 从 `flash.storage_inventory.priority_source` 获取旧值。比如 `eeprom:UFS` 对应
 `expected="UFS"`，内存加载器默认策略对应 `expected="-"`。
-用户确认后，以主访问身份调用 `set_boot_priority`，传入探盘任务编号和该任务返回的 USB 代次。
+用户确认后，用刚才读取磁盘的凭证调用 `set_boot_priority`，传入探盘任务编号和该任务返回的 USB 代次。
 `value` 可选 `SSD`、`UFS`、`MMC`、`USB`。工位创建修改任务，核对旧值并在写入后读取确认。
 提交响应丢失时，工具按同一请求编号找回原任务。随后用 `get_task` 读取进度与回读结果。
 `result.verify_result` 为 `verified` 时，新配置将在下次启动生效。

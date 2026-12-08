@@ -280,7 +280,7 @@ func acceptFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if err := validateFlashStreamRetry(ctx, tx, d, req.Actor); err != nil {
 		return flashPrepareReply{}, err
 	}
-	if err := validateBootROMStreamConfirmation(ctx, tx, d); err != nil {
+	if err := validateBootROMStreamConfirmation(ctx, tx, d, req.Actor); err != nil {
 		return flashPrepareReply{}, err
 	}
 	details := map[string]json.RawMessage{
@@ -318,7 +318,7 @@ func saveFlashStream(ctx context.Context, tx *sql.Tx, d flashStreamBinding, deta
 	return err
 }
 
-func readFlashStream(ctx context.Context, tx *sql.Tx, id string) (flashStreamBinding, map[string]json.RawMessage, string, string, bool, error) {
+func readFlashStream(ctx context.Context, tx *sql.Tx, id, actor string) (flashStreamBinding, map[string]json.RawMessage, string, string, bool, error) {
 	var d flashStreamBinding
 	var state, client, encoded string
 	var cancelled, matches bool
@@ -328,7 +328,7 @@ func readFlashStream(ctx context.Context, tx *sql.Tx, id string) (flashStreamBin
 			target_id=json_extract(d.document,'$.target_id') AND generation=json_extract(d.document,'$.target_generation')) AND
 		(SELECT count(*) FROM task_board_targets WHERE task_id=t.id)=1 AND
 		EXISTS(SELECT 1 FROM task_board_targets WHERE task_id=t.id AND serial=json_extract(d.document,'$.request_serial'))
-		FROM tasks t JOIN flash_details d ON t.id=d.task_id WHERE t.id=? AND t.kind='flash' AND t.actor='web'`, id).
+		FROM tasks t JOIN flash_details d ON t.id=d.task_id WHERE t.id=? AND t.kind='flash' AND (?='' OR t.actor=?)`, id, actor, actor).
 		Scan(&state, &client, &cancelled, &encoded, &matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = &QueueFailure{404, "task not found"}
@@ -536,8 +536,9 @@ func recoverFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 }
 
 func flashStreamJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
-	if req.Actor != "web" {
-		return flashPrepareReply{}, &QueueFailure{403, "URL flash requires the web owner"}
+	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) ||
+		req.Action == "stream-accept" && !req.Maintainer || req.Action == "stream-recover") {
+		return flashPrepareReply{}, &QueueFailure{403, "URL flash requires a board maintainer grant"}
 	}
 	if req.Action != "stream-match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 || len(req.FailureCode) > 80 ||
 		len(req.Selector) > 2048 || len(req.Event) > 8192 || len(req.Details) > 12288 || len(req.Result) > 48<<10 || len(req.Progress) > 4096 {
@@ -552,7 +553,11 @@ func flashStreamJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		case "stream-accept":
 			return acceptFlashStream(ctx, tx, req, now)
 		}
-		d, details, state, client, cancelled, err := readFlashStream(ctx, tx, req.TaskID)
+		actor := req.Actor
+		if req.Action == "stream-recover" {
+			actor = "" // The station owner can reconcile a stopped delegated task.
+		}
+		d, details, state, client, cancelled, err := readFlashStream(ctx, tx, req.TaskID, actor)
 		if err != nil {
 			return flashPrepareReply{}, err
 		}
@@ -600,7 +605,7 @@ func flashStreamJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 }
 
 func restartFlashStream(ctx context.Context, tx *sql.Tx, id string, now float64) error {
-	d, details, state, _, _, err := readFlashStream(ctx, tx, id)
+	d, details, state, _, _, err := readFlashStream(ctx, tx, id, "")
 	if err != nil {
 		return err
 	}

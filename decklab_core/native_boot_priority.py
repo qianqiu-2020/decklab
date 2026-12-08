@@ -21,8 +21,8 @@ def _submission(task):
 def start(actions, payload, actor):
     from .flash_tasks import _digest, _discovery
 
-    if actor != 'web':
-        raise TaskError('只有主访问身份可以修改优先启动介质', 403)
+    if actor != 'web' and not actions.maintainer:
+        raise TaskError('修改优先启动介质需要目标板维护权限', 403)
     source, target, generation = (payload.get(key) for key in ('id', 'target_id', 'target_generation'))
     if any(not isinstance(value, str) or not TASK_ID.fullmatch(value) for value in (source, target, generation)):
         raise TaskError('请选择当前 USB 连接对应的存储读取任务', 409)
@@ -56,7 +56,8 @@ def start(actions, payload, actor):
     def accept(capacity):
         check_local_attachment(manager, serial, actor, client_id)
         return call('accept', worker_capacity=capacity, parent_task_id=source, target_id=target, serial=serial, client_id=client_id, proof=proof,
-                    selector=_encoded(selector), request_id=request_id, input_digest=digest, expected=expected, value=value)
+                    selector=_encoded(selector), request_id=request_id, input_digest=digest, expected=expected, value=value,
+                    maintainer=actions.maintainer)
 
     def run(context):
         next_check = 0.0

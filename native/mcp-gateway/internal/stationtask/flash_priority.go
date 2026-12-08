@@ -77,8 +77,8 @@ func (d flashPriorityBinding) holds() []string {
 	return flashProbeResources(flashProbeDetails{Serial: d.Serial, TargetID: d.Target, Endpoint: d.Endpoint})
 }
 
-func (d flashPriorityBinding) attachment(proof *boardLeaseProof, client string) flashProbeRequest {
-	return flashProbeRequest{Actor: "web", ClientID: client, TargetID: d.Target, Generation: d.Generation,
+func (d flashPriorityBinding) attachment(proof *boardLeaseProof, actor, client string) flashProbeRequest {
+	return flashProbeRequest{Actor: actor, ClientID: client, TargetID: d.Target, Generation: d.Generation,
 		Serial: d.Serial, Proof: proof}
 }
 
@@ -91,7 +91,7 @@ func checkFlashPriority(ctx context.Context, tx *sql.Tx, d flashPriorityBinding,
 	if req.Generation != d.Generation || req.TargetID != "" && req.TargetID != d.Target {
 		return flashPriorityStale
 	}
-	probe := d.attachment(req.Proof, client)
+	probe := d.attachment(req.Proof, req.Actor, client)
 	selected, endpoint, err := probeSelectedTarget(ctx, tx, probe)
 	if err != nil {
 		return err
@@ -142,12 +142,12 @@ type flashPriorityInventory struct {
 	} `json:"storages"`
 }
 
-func bootPriorityInventorySource(ctx context.Context, tx *sql.Tx, d flashPriorityBinding) (json.RawMessage, error) {
-	source, state, _, _, err := readFlashPrepare(ctx, tx, d.Source)
+func bootPriorityInventorySource(ctx context.Context, tx *sql.Tx, d flashPriorityBinding, actor string) (json.RawMessage, error) {
+	source, state, _, _, err := readFlashPrepare(ctx, tx, d.Source, actor)
 	if err != nil {
 		return nil, err
 	}
-	attached := source.attachment(nil, "web", "")
+	attached := source.attachment(nil, actor, "")
 	digest, digestErr := flashPrioritySelector(source.Device)
 	var inventory flashPriorityInventory
 	expectedSource := "eeprom:" + d.Expected
@@ -203,7 +203,7 @@ func acceptFlashPriority(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 	}
 	d.Change = &flashPriorityChange{RequestID: d.RequestID, Expected: d.Expected, Value: d.Value,
 		State: "running", Verify: "not-started"}
-	d.Inventory, err = bootPriorityInventorySource(ctx, tx, d)
+	d.Inventory, err = bootPriorityInventorySource(ctx, tx, d, req.Actor)
 	if err != nil {
 		return flashPrepareReply{}, err
 	}
@@ -231,7 +231,7 @@ func acceptFlashPriority(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }
 
-func readFlashPriority(ctx context.Context, tx *sql.Tx, id string) (flashPriorityBinding, string, string, bool, error) {
+func readFlashPriority(ctx context.Context, tx *sql.Tx, id, actor string) (flashPriorityBinding, string, string, bool, error) {
 	var d flashPriorityBinding
 	var raw, state, client string
 	var cancelled, matched bool
@@ -239,7 +239,7 @@ func readFlashPriority(ctx context.Context, tx *sql.Tx, id string) (flashPriorit
 		EXISTS(SELECT 1 FROM task_flash_targets f WHERE f.task_id=t.id AND f.target_id=json_extract(detail.document,'$.target_id')
 			AND f.generation=json_extract(detail.document,'$.target_generation'))
 		AND EXISTS(SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=json_extract(detail.document,'$.request_serial'))
-		FROM tasks t JOIN flash_details detail ON t.id=detail.task_id WHERE t.id=? AND t.kind='flash' AND t.actor='web'`, id).
+		FROM tasks t JOIN flash_details detail ON t.id=detail.task_id WHERE t.id=? AND t.kind='flash' AND (?='' OR t.actor=?)`, id, actor, actor).
 		Scan(&raw, &state, &client, &cancelled, &matched)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = &QueueFailure{404, "task not found"}
@@ -279,7 +279,7 @@ func issueFlashPriority(ctx context.Context, tx *sql.Tx, d flashPriorityBinding,
 	if err != nil || digest != d.Fingerprint {
 		return flashPriorityStale
 	}
-	if _, err := bootPriorityInventorySource(ctx, tx, d); err != nil {
+	if _, err := bootPriorityInventorySource(ctx, tx, d, req.Actor); err != nil {
 		return err
 	}
 	d.Issued = true
@@ -419,7 +419,7 @@ func recoverFlashPriority(ctx context.Context, tx *sql.Tx, d flashPriorityBindin
 }
 
 func restartFlashPriority(ctx context.Context, tx *sql.Tx, id string, now float64) error {
-	d, state, client, _, err := readFlashPriority(ctx, tx, id)
+	d, state, client, _, err := readFlashPriority(ctx, tx, id, "")
 	if err != nil {
 		return err
 	}
@@ -433,8 +433,9 @@ func restartFlashPriority(ctx context.Context, tx *sql.Tx, id string, now float6
 }
 
 func flashPriorityJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
-	if req.Actor != "web" {
-		return flashPrepareReply{}, &QueueFailure{403, "EEPROM boot priority requires the web owner"}
+	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) ||
+		req.Action == "priority-accept" && !req.Maintainer || req.Action == "priority-recover") {
+		return flashPrepareReply{}, &QueueFailure{403, "EEPROM boot priority requires a board maintainer grant"}
 	}
 	if req.Action != "priority-match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 ||
 		len(req.ClientID) > 80 || len(req.Event) > 8192 || len(req.Observation) > 8192 || len(req.Result) > 8192 {
@@ -449,7 +450,11 @@ func flashPriorityJournal(ctx context.Context, db *sql.Conn, req flashPrepareReq
 		case "priority-accept":
 			return acceptFlashPriority(ctx, tx, req, now)
 		}
-		d, state, client, cancelled, err := readFlashPriority(ctx, tx, req.TaskID)
+		actor := req.Actor
+		if req.Action == "priority-recover" {
+			actor = ""
+		}
+		d, state, client, cancelled, err := readFlashPriority(ctx, tx, req.TaskID, actor)
 		if err != nil {
 			return flashPrepareReply{}, err
 		}

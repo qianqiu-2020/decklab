@@ -50,13 +50,13 @@ func completeBootROMStreamPreparation(req flashPreviewRequest, d flashPreviewBin
 	return nil
 }
 
-func validateBootROMStreamConfirmation(ctx context.Context, tx *sql.Tx, d flashStreamBinding) error {
-	var preparationID string
-	err := tx.QueryRowContext(ctx, `SELECT t.id FROM task_flash_targets x JOIN tasks t ON t.id=x.task_id
+func validateBootROMStreamConfirmation(ctx context.Context, tx *sql.Tx, d flashStreamBinding, actor string) error {
+	var preparationID, preparationActor string
+	err := tx.QueryRowContext(ctx, `SELECT t.id,t.actor FROM task_flash_targets x JOIN tasks t ON t.id=x.task_id
 		JOIN flash_details p ON p.task_id=t.id
-		WHERE x.target_id=? AND t.kind=? AND t.actor='web' AND json_extract(p.document,'$.operation')=?
+		WHERE x.target_id=? AND t.kind=? AND json_extract(p.document,'$.operation')=?
 		AND json_extract(p.document,'$.prepared_target_generation')=?`,
-		d.TargetID, flashPreviewKind, flashStreamPrepareOperation, d.Generation).Scan(&preparationID)
+		d.TargetID, flashPreviewKind, flashStreamPrepareOperation, d.Generation).Scan(&preparationID, &preparationActor)
 	if errors.Is(err, sql.ErrNoRows) && d.PreparedFrom == "" {
 		return nil
 	}
@@ -66,7 +66,7 @@ func validateBootROMStreamConfirmation(ctx context.Context, tx *sql.Tx, d flashS
 	if err != nil {
 		return err
 	}
-	prepared, _, state, _, _, err := readFlashPreview(ctx, tx, preparationID, "web")
+	prepared, _, state, _, _, err := readFlashPreview(ctx, tx, preparationID, "")
 	if err != nil {
 		return err
 	}
@@ -79,6 +79,10 @@ func validateBootROMStreamConfirmation(ctx context.Context, tx *sql.Tx, d flashS
 	if d.PreparedFrom == "" {
 		return permitIndependentReadyStream(ctx, tx, d, preparationID)
 	}
+	// A preparation receipt can be confirmed only by the actor that created it.
+	if preparationActor != actor {
+		return flashStreamConfirmation
+	}
 	options, requested := prepared.StreamOptions, d.flashStreamOptions
 	if options.Source != requested.Source || options.Checksum != requested.Checksum || options.Storage != requested.Storage ||
 		options.Reset != requested.Reset || options.Memory != requested.Memory || options.Verify != requested.Verify ||
@@ -89,7 +93,7 @@ func validateBootROMStreamConfirmation(ctx context.Context, tx *sql.Tx, d flashS
 	// reach this guard, and only a stopped unissued child leaves it reusable.
 	var consumed bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_flash_targets x JOIN tasks t ON t.id=x.task_id
-		JOIN flash_details d ON d.task_id=t.id WHERE x.target_id=? AND x.generation=? AND t.kind='flash' AND t.actor='web'
+		JOIN flash_details d ON d.task_id=t.id WHERE x.target_id=? AND x.generation=? AND t.kind='flash'
 		AND json_extract(d.document,'$.native_stream')=? AND json_extract(d.document,'$.prepared_stream_from')=?
 		AND (t.state IN ('queued','running','completed') OR json_extract(d.document,'$.dispatch_issued')=1))`,
 		d.TargetID, d.Generation, flashStreamMarker, preparationID).Scan(&consumed); err != nil {
@@ -108,11 +112,11 @@ func permitIndependentReadyStream(ctx context.Context, tx *sql.Tx, d flashStream
 	var allowed bool
 	if err := tx.QueryRowContext(ctx, `WITH linked AS (
 		SELECT t.id,t.state FROM task_flash_targets x JOIN tasks t ON t.id=x.task_id JOIN flash_details f ON f.task_id=t.id
-		WHERE x.target_id=? AND x.generation=? AND t.kind='flash' AND t.actor='web' AND json_extract(f.document,'$.native_stream')=?
+		WHERE x.target_id=? AND x.generation=? AND t.kind='flash' AND json_extract(f.document,'$.native_stream')=?
 		AND json_extract(f.document,'$.prepared_stream_from')=?
 	) SELECT EXISTS(SELECT 1 FROM linked WHERE state='completed' OR id=?) OR EXISTS(
 		SELECT 1 FROM task_flash_targets x JOIN tasks t ON t.id=x.task_id JOIN flash_details f ON f.task_id=t.id
-		WHERE x.target_id=? AND x.generation=? AND t.kind='flash' AND t.actor='web' AND t.state='completed'
+		WHERE x.target_id=? AND x.generation=? AND t.kind='flash' AND t.state='completed'
 		AND json_extract(f.document,'$.native_stream')=? AND json_extract(f.document,'$.builtin_layout_from') IN (SELECT id FROM linked)
 	)`, d.TargetID, d.Generation, flashStreamMarker, preparationID, d.OriginalID,
 		d.TargetID, d.Generation, flashStreamMarker).Scan(&allowed); err != nil {

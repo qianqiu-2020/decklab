@@ -163,12 +163,12 @@ func requireFlashTaskHolds(ctx context.Context, tx *sql.Tx, id, state string, ke
 	return nil
 }
 
-func readFlashPrepare(ctx context.Context, tx *sql.Tx, id string) (flashPrepareDetails, string, string, bool, error) {
+func readFlashPrepare(ctx context.Context, tx *sql.Tx, id, actor string) (flashPrepareDetails, string, string, bool, error) {
 	var d flashPrepareDetails
 	var state, client, details string
 	var cancelled bool
 	err := tx.QueryRowContext(ctx, `SELECT t.state,t.client_id,t.cancel_requested,d.document FROM tasks t
-		JOIN flash_details d ON t.id=d.task_id WHERE t.id=? AND t.kind='flash' AND t.actor='web'`, id).
+		JOIN flash_details d ON t.id=d.task_id WHERE t.id=? AND t.kind='flash' AND (?='' OR t.actor=?)`, id, actor, actor).
 		Scan(&state, &client, &cancelled, &details)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, "", "", false, &QueueFailure{404, "task not found"}
@@ -619,8 +619,9 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 	if strings.HasPrefix(req.Action, "stream-") {
 		return flashStreamJournal(ctx, db, req)
 	}
-	if req.Actor != "web" {
-		return flashPrepareReply{}, &QueueFailure{403, "USB storage inventory requires the web owner"}
+	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) ||
+		req.Action == "accept" && !req.Maintainer || req.Action == "recover") {
+		return flashPrepareReply{}, &QueueFailure{403, "USB storage inventory requires a board maintainer grant"}
 	}
 	if req.Action != "match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 ||
 		len(req.Selector) > 2048 || len(req.Event) > 8192 || len(req.Inventory) > 65536 ||
@@ -636,7 +637,11 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 		case "accept":
 			return acceptFlashPrepare(ctx, tx, req, now)
 		}
-		d, state, client, cancelled, err := readFlashPrepare(ctx, tx, req.TaskID)
+		actor := req.Actor
+		if req.Action == "recover" {
+			actor = ""
+		}
+		d, state, client, cancelled, err := readFlashPrepare(ctx, tx, req.TaskID, actor)
 		if err != nil {
 			return flashPrepareReply{}, err
 		}

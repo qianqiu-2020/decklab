@@ -1203,7 +1203,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 		}
 		for _, id := range interruptedPreparations {
-			prepared, state, _, _, err := readFlashPrepare(ctx, tx, id)
+			prepared, state, _, _, err := readFlashPrepare(ctx, tx, id, "")
 			if err != nil {
 				return 0, err
 			}

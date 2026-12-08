@@ -3,7 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
-from decklab_core.collaboration import FASTBOOT_SEQUENCE_TOOLS, ROLE_TOOLS
+from decklab_core.collaboration import MAINTAINER_FLASH_TOOLS, ROLE_TOOLS
 from decklab_core.compat import GRANT_PREFIXES
 from dataclasses import dataclass, field
 import hashlib
@@ -104,7 +104,7 @@ def tool_exclusions(scope):
     if base == 'device' and role == 'maintainer':
         excluded -= {'list_flash_targets'}
     if scope != 'owner' and (role != 'maintainer' or base not in ('all', 'device')):
-        excluded |= FASTBOOT_SEQUENCE_TOOLS
+        excluded |= MAINTAINER_FLASH_TOOLS
     return excluded
 
 
@@ -1048,10 +1048,8 @@ class Adapter:
             raise ClientError('Use the exact USB target and generation returned by discovery')
         return self.client(token), {'target_id': target.target_id, 'target_generation': target.target_generation}
 
-    def flash_api(self, target, route, parameters=None, *, post=False, token=None, owner=False):
+    def flash_api(self, target, route, parameters=None, *, post=False, token=None):
         client, scope = self.flash_client(target, token, writing=post)
-        if owner:
-            client.actor = 'web'
         parameters = dict(parameters or {}, **scope)
         if post:
             if target.target_id:
@@ -1166,7 +1164,7 @@ class Adapter:
             raise ClientError('Disk inventory requires a detected USB target and generation')
         return self.flash_api(target, '/api/task-start', dict(kind='nor-backup', inventory_only=True,
             binding_revision=binding_revision, request_id=validate_request_id(request_id),
-            read_system=True, include_versions=include_versions), post=True, token=token, owner=True)
+            read_system=True, include_versions=include_versions), post=True, token=token)
 
     def preview_flash(self, target, artifact_id, mode, binding_revision, selections=None,
                       verify='required', target_storage='', token=None, reset_after=False, skip_ec=False,

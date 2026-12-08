@@ -1831,7 +1831,9 @@ class InstalledGatewayTests(unittest.TestCase):
             status, catalog, _ = mcp_call('tools/list', {})
             self.assertEqual(status, 200, catalog)
             tools = {item['name'] for item in catalog['result']['tools']}
-            self.assertTrue({'list_devices', 'boot_ram', 'list_flash_targets', 'run_fastboot_sequence'} <= tools)
+            self.assertTrue({'list_devices', 'boot_ram', 'list_flash_targets', 'run_fastboot_sequence',
+                             'prepare_stream_flash', 'confirm_prepared_stream_flash', 'inspect_flash_disks',
+                             'set_boot_priority'} <= tools)
             self.assertFalse({'create_agent_grant', 'copy_file'} & tools)
             status, devices, _ = mcp_call('tools/call', {'name':'list_devices', 'arguments':{}})
             self.assertEqual(status, 200, devices)
@@ -4790,16 +4792,27 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(executor.executions, [])
 
     def test_streaming_flash_confirms_only_the_recorded_native_bootrom_preparation(self):
+        self._check_streaming_flash_preparation(maintainer=False)
+
+    def test_board_maintainer_can_prepare_and_confirm_only_its_own_streaming_flash(self):
+        self._check_streaming_flash_preparation(maintainer=True)
+
+    def _check_streaming_flash_preparation(self, *, maintainer):
         from decklabctl import Client, ClientError
-        from test_native_flash_calibration import NativeFlashCalibrationTests, SCOPE
+        from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL, SCOPE
 
         station = NativeFlashCalibrationTests().station(bootrom=True)
         with self.https_owner_gateway(station) as (fixture, _, rpc, _), \
                 mock.patch('decklab_core.flash_loaders.installed_for', return_value=True):
             fixture.executor.supports_nor_snapshot = True
             target = {key: SCOPE[key] for key in ('target_id', 'target_generation')}
+            token, actor = fixture.token, 'web'
+            if maintainer:
+                token, board_grant = fixture.grants.issue('device', serial=SERIAL, role='maintainer')
+                actor = board_grant['actor']
+            selected_token = token
 
-            def tool(name, token=fixture.token, **arguments):
+            def tool(name, token=selected_token, **arguments):
                 return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
 
             def success(name, **arguments):
@@ -4823,7 +4836,12 @@ class InstalledGatewayTests(unittest.TestCase):
                        'request_id': 'mcp-stream-prepare-fixture', 'reset_after': False}
             grant, _ = fixture.grants.issue('all')
             self.assertIn('error', tool('prepare_stream_flash', token=grant, **options))
+            if maintainer:
+                other_board, _ = fixture.grants.issue('device', serial='OTHER-MAINTENANCE-BOARD', role='maintainer')
+                reply = tool('prepare_stream_flash', token=other_board, **options)
+                self.assertTrue(reply.get('error') or reply.get('result', {}).get('isError'), reply)
             original = success('prepare_stream_flash', **options)['task']
+            self.assertEqual(original['actor'], actor)
             task = terminal(options['request_id'])
             self.assertEqual(task['id'], original['id'])
             status, browser = api_request(fixture.url, '/api/task', fixture.token, query={'id': task['id']})
@@ -4838,6 +4856,15 @@ class InstalledGatewayTests(unittest.TestCase):
             confirm = {'task_id': task['id'], 'request_id': 'mcp-stream-confirm-fixture'}
             wrong = tool('confirm_prepared_stream_flash', target=target, **confirm)
             self.assertTrue(wrong.get('error') or wrong.get('result', {}).get('isError'), wrong)
+            if maintainer:
+                other_user, _ = fixture.grants.issue('device', serial=SERIAL, role='maintainer')
+                for credential in (fixture.token, other_user):
+                    status, rejected = api_request(fixture.url, '/api/flash-stream', credential, payload={
+                        **new_target, 'prepared_stream_from': task['id'], 'url': options['url'],
+                        'sha256': '', 'system_storage': 'nvme:0', 'media': ['system'], 'reset_after': False,
+                        'memory_budget': prepared['memory_budget'], 'verify_archive': False,
+                        'request_id': 'mcp-wrong-actor-confirm-fixture'})
+                    self.assertIn(status, (403, 409), rejected)
             self.assertEqual(fixture.executor.streams, [])
             original_request = Client.request
             submissions = []
@@ -4854,6 +4881,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertTrue(uncertain.get('error') or uncertain.get('result', {}).get('isError'), uncertain)
             self.assertIn(confirm['request_id'], json.dumps(uncertain))
             completed = terminal(confirm['request_id'])
+            self.assertEqual(completed['actor'], actor)
             self.assertEqual(submissions, [completed['id']])
             self.assertEqual(success('confirm_prepared_stream_flash', target=new_target, **confirm)['task']['id'],
                              completed['id'])
@@ -4861,6 +4889,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(writes['source_url'], options['url'])
             self.assertEqual(writes['system_storage'], options['system_storage'])
             self.assertFalse(writes['reset_after'])
+            self.assertEqual(writes.get('restrict_source', False), maintainer)
 
     def test_fastboot_sequence_round_trips_between_web_and_mcp_with_one_executor_call(self):
         from decklab_core.flash_runner import LocalFlashExecutor, flash_features
@@ -5051,6 +5080,12 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(success('list_fastboot_sequences', fixture.token)['presets'], [owner])
 
     def test_go_boot_priority_uses_the_web_inventory_and_recovers_its_exact_receipt(self):
+        self._check_go_boot_priority(maintainer=False)
+
+    def test_board_maintainer_owns_the_inventory_and_boot_priority_receipts(self):
+        self._check_go_boot_priority(maintainer=True)
+
+    def _check_go_boot_priority(self, *, maintainer):
         from test_nor_workspace import NORWorkspaceTests, WorkspaceExecutor
 
         web = NORWorkspaceTests()
@@ -5080,22 +5115,37 @@ class InstalledGatewayTests(unittest.TestCase):
             executor.set_boot_priority = mock.Mock(side_effect=save)
             device = web.probe(fixture, web.discover(fixture)[0])['target']
             scope = web.scope(device)
-            status, read = web.request(fixture, '/api/task-start', {**scope, 'kind': 'nor-backup',
-                'binding_revision': 1, 'request_id': 'fixture-boot-inventory', 'read_system': True,
-                'include_versions': True, 'inventory_only': True})
-            self.assertEqual(status, 202, read)
+            token, actor = fixture.token, 'web'
+            if maintainer:
+                token, board_grant = fixture.grants.issue('device', serial=serial, role='maintainer')
+                actor = board_grant['actor']
+                inspected = rpc(token, 'tools/call', {'name': 'inspect_flash_disks', 'arguments': {
+                    'target': scope, 'binding_revision': 1, 'request_id': 'fixture-boot-inventory',
+                    'include_versions': True}})
+                self.assertIn('structuredContent', inspected.get('result', {}), inspected)
+                read = inspected['result']['structuredContent']
+            else:
+                status, read = web.request(fixture, '/api/task-start', {**scope, 'kind': 'nor-backup',
+                    'binding_revision': 1, 'request_id': 'fixture-boot-inventory', 'read_system': True,
+                    'include_versions': True, 'inventory_only': True})
+                self.assertEqual(status, 202, read)
             inventory = web.terminal(fixture, read['task']['id'])
             self.assertEqual(inventory['state'], 'completed', inventory)
+            self.assertEqual(inventory['actor'], actor)
             self.assertTrue(inventory['flash']['storage_inventory']['boot_priority_editable'])
             scope['target_generation'] = inventory['result']['target_generation']
             arguments = {'target': scope, 'task_id': inventory['id'], 'expected': 'UFS', 'value': 'SSD',
                          'request_id': 'fixture-boot-priority'}
             tool = {'name': 'set_boot_priority', 'arguments': arguments}
             grant, _ = fixture.grants.issue('all')
-            for credential, allowed in ((fixture.token, True), (grant, False)):
+            for credential, allowed in ((token, True), (grant, False)):
                 tools = rpc(credential, 'tools/list', {})['result']['tools']
                 self.assertEqual(any(item['name'] == tool['name'] for item in tools), allowed)
             self.assertIn('error', rpc(grant, 'tools/call', tool))
+            if maintainer:
+                other, _ = fixture.grants.issue('device', serial=serial, role='maintainer')
+                rejected = rpc(other, 'tools/call', tool)
+                self.assertTrue(rejected.get('error') or rejected.get('result', {}).get('isError'), rejected)
             executor.set_boot_priority.assert_not_called()
 
             request = mcp.Client.request
@@ -5109,18 +5159,19 @@ class InstalledGatewayTests(unittest.TestCase):
                 return reply
 
             with mock.patch.object(mcp.Client, 'request', lose_reply):
-                result = rpc(fixture.token, 'tools/call', tool)
+                result = rpc(token, 'tools/call', tool)
             self.assertIn('structuredContent', result.get('result', {}), result)
             submitted = result['result']['structuredContent']['task']
             self.assertEqual(len(posts), 1)
             finished = web.terminal(fixture, submitted['id'])
+            self.assertEqual(finished['actor'], actor)
             self.assertEqual(finished['outcome'], 'verified', finished)
             self.assertEqual(finished['result']['priority_source'], 'eeprom:SSD')
             self.assertEqual(finished['result']['storage_inventory']['default_storage'], 'nvme:0')
-            again = rpc(fixture.token, 'tools/call', tool)['result']['structuredContent']
+            again = rpc(token, 'tools/call', tool)['result']['structuredContent']
             self.assertEqual(again['task']['id'], submitted['id'])
             other_value = {**tool, 'arguments': {**arguments, 'value': 'USB'}}
-            self.assertTrue(rpc(fixture.token, 'tools/call', other_value)['result']['isError'])
+            self.assertTrue(rpc(token, 'tools/call', other_value)['result']['isError'])
             executor.set_boot_priority.assert_called_once()
 
     def test_eeprom_round_trips_between_web_and_mcp_under_the_original_physical_usb_port(self):

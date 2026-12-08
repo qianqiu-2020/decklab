@@ -97,6 +97,7 @@ def prepare(actions, binding, executor, actor, client, request_id, input_digest,
         return preparation.call('accept', worker_capacity=capacity, request_id=request_id, input_digest=input_digest, client_id=client,
                                 serial=binding.serial, target_id=binding.target_id, generation=binding.target_generation,
                                 proof=preparation.proof, selector=_encoded(binding.device),
+                                maintainer=actions.maintainer,
                                 binding_revision=binding.binding_revision, stream_options=details)
 
     def worker_not_started():
@@ -114,8 +115,8 @@ def prepare(actions, binding, executor, actor, client, request_id, input_digest,
 class NativeFlashStream(NativeFlashJournal):
     operation = 'stream'
 
-    def start(self, manager, binding, client, request_id, input_digest, details, run):
-        if not ready_loader(binding) or self.actor != 'web':
+    def start(self, manager, binding, client, request_id, input_digest, details, run, *, maintainer):
+        if not ready_loader(binding):
             raise TaskError('URL flash requires a verified local USB loader', 409)
         task_id = secrets.token_hex(12)
         encode_document(details)
@@ -125,7 +126,7 @@ class NativeFlashStream(NativeFlashJournal):
             return self._call('accept', task_id, worker_capacity=capacity, client_id=client, serial=binding.serial,
                               target_id=binding.target_id, generation=binding.target_generation, proof=self.proof,
                               selector=_encoded(binding.device), binding_revision=binding.binding_revision,
-                              request_id=request_id, input_digest=input_digest, details=details)
+                              request_id=request_id, input_digest=input_digest, details=details, maintainer=maintainer)
 
         def worker_not_started():
             self._call('finish', task_id, cleanup=True, error='URL flash worker could not start')
