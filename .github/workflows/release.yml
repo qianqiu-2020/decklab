@@ -28,12 +28,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir packages
+          accepted_runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
+            -f head_sha="$GITHUB_SHA" -f branch=main -F per_page=50)
           for target in ci.yml:decklab-linux-amd64 windows-installer.yml:decklab-windows; do
             workflow=${target%%:*}
             artifact=${target#*:}
-            run_id=$(gh run list --workflow "$workflow" --branch main --commit "$GITHUB_SHA" \
-              --status success --limit 10 --json databaseId,event,headSha \
-              --jq 'map(select(.event == "push" or .event == "workflow_dispatch"))[0].databaseId // empty')
+            workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow" --jq .id)
+            run_id=$(jq -r --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" '
+              first(.workflow_runs[] | select(.workflow_id == $workflow and .head_sha == $sha and
+                .head_branch == "main" and .conclusion == "success" and
+                (.event == "push" or .event == "workflow_dispatch")) | .id) // empty
+            ' <<< "$accepted_runs")
             test -n "$run_id" || { echo "No accepted $workflow run for $GITHUB_SHA"; exit 1; }
             gh run download "$run_id" --name "$artifact" --dir packages
           done
