@@ -15,6 +15,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
   }
   const global = browser;
   const {h, render} = global.preact;
+  const tr = (text: string) => global.DeckLabI18n?.translate(text) ?? text;
   const api = <T>(data: object) => requestWiring<T>(global.DeckLabUI.fetch.bind(global.DeckLabUI), data);
   let active: HTMLDialogElement | null = null;
 
@@ -107,16 +108,17 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       if (row) {
         if (!state.scanId || row.occupied_online || !row.entities['enter-download']) return;
         selection = {action:'identify-slot', scan:state.scanId, slot:row.key};
-        confirmation = '确认让 ' + row.name + ' · 槽位 ' + number(row) + ' 进入下载模式？板卡会复位。';
+        confirmation = tr('确认让 ') + row.name + ' · ' + tr('槽位 ') + number(row) + tr(' 进入下载模式？板卡会复位。');
       } else {
         if (!canUseLocalSlot(inventory, draft)) return;
         const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
         if (!controller) return;
         selection = {action:'identify-serial-slot', controller_key:controller.key,
           controller_connection_id:controller.connection_id, slot:draft.slot};
-        confirmation = '确认让 ' + (controller.label || controller.key) + ' · 槽位 ' + draft.slot + ' 进入下载模式？板卡会复位。';
+        confirmation = tr('确认让 ') + (controller.label || controller.key) + ' · ' + tr('槽位 ') + draft.slot
+          + tr(' 进入下载模式？板卡会复位。');
       }
-      if (!global.confirm(confirmation + (targetPort ? '\n目标板串口：' + targetPort : ''))) return;
+      if (!global.confirm(confirmation + (targetPort ? '\n' + tr('目标板串口：') + targetPort : ''))) return;
       const client = createClient(global.DeckLabUI.fetch);
       const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
         byte => byte.toString(16).padStart(2, '0')).join('');
@@ -183,18 +185,18 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (!change) return [];
         const prior = state.inventory?.bindings.find(binding => binding.serial === change.serial
           && (binding.origin !== state.origin || binding.key !== row.key));
-        const line = row.name + ' / ' + number(row) + '：' + (row.serial || '未绑定') + ' → ' + (change.serial || '未绑定');
+        const line = row.name + ' / ' + number(row) + ': ' + (row.serial || tr('未绑定')) + ' → ' + (change.serial || tr('未绑定'));
         const priorChange = prior?.origin === state.origin && changes.get(prior.key);
         if (!prior || priorChange && priorChange.serial !== change.serial) return [line];
         const controller = state.inventory?.controllers.find(item => item.origin === prior.origin
           && item.id === prior.key.split('/')[0]);
         changes.set(row.key, {...change, move_from:{origin:prior.origin, key:prior.key}});
-        return [line, '解除旧接线 · ' + (controller?.name || prior.key.split('/')[0])
+        return [line, tr('解除旧接线 · ') + (controller?.name || prior.key.split('/')[0])
           + ' / ' + prior.key.split('/')[1] + ' · ' + change.serial];
       });
       const moving = [...changes.values()].some(change => change.move_from);
       if (lines.length && (moving || !(confirmingHandoff(state) && changes.size === 1))
-        && !global.confirm(lines.join('\n') + '\n\n保存并立即应用这些接线？')) return;
+        && !global.confirm(lines.join('\n') + '\n\n' + tr('保存并立即应用这些接线？'))) return;
       state.busy = true;
       draw();
       try {
@@ -214,7 +216,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       if (!present() || !inventory || state.busy || state.changes.size) return;
       let payload: object;
       if (remove) {
-        if (!savedLocal(inventory, draft.serial) || !global.confirm('移除开发板 ' + draft.serial + ' 的串口接线？')) return;
+        if (!savedLocal(inventory, draft.serial)
+          || !global.confirm(tr('移除开发板 ') + draft.serial + tr(' 的串口接线？'))) return;
         payload = {action:'remove-serial', revision:inventory.revision, serial:draft.serial};
       } else {
         if (!canSaveLocal(inventory, draft)) return;
