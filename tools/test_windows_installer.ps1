@@ -43,6 +43,12 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
     $ownerPassword = 'installed Windows fixture password'
     $ownerHeaders = @{Authorization = "Bearer $ownerPassword"}
     $expectedBind = '127.0.0.1'
+    function Stop-RunningHost([Diagnostics.Process]$Supervisor) {
+        $stop = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru -ArgumentList 'station-stop'
+        if (!$stop.WaitForExit(30000) -or $stop.ExitCode -ne 0 -or !$Supervisor.WaitForExit(30000)) {
+            throw 'The upgraded fixture station did not stop cleanly.'
+        }
+    }
     function Get-RunningHost([int]$PreviousPid, [string]$ExpectedVersion) {
         for ($i = 0; $i -lt 60; $i++) {
             $health = $null
@@ -178,11 +184,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
 
         # Match an existing LAN launcher with explicit HTTPS addresses and no
         # saved HTTP bind. Both HTTPS routes must survive a cold restart.
-        $upgradedHost = Get-Process -Id $after.supervisor_pid
-        $stop = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru -ArgumentList 'station-stop'
-        if (!$stop.WaitForExit(30000) -or $stop.ExitCode -ne 0 -or !$upgradedHost.WaitForExit(30000)) {
-            throw 'The upgraded fixture station did not stop cleanly.'
-        }
+        Stop-RunningHost (Get-Process -Id $after.supervisor_pid)
         $configuration = Get-Content -LiteralPath $webSettings -Raw | ConvertFrom-Json
         $configuration.environment.PSObject.Properties.Remove('BIND')
         $configuration.environment | Add-Member -NotePropertyName HTTPS_LISTEN_ADDRESSES -NotePropertyValue '127.0.0.1' -Force
@@ -201,6 +203,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
         if ($running.supervisor_pid -ne $restarted.Id) { throw 'The restarted LAN fixture was not the running station.' }
         Test-Https $version $running.web_pid
         if ((Get-FileHash -LiteralPath $stationCa).Hash -ne $caHash) { throw 'The issuer changed during the LAN restart.' }
+        Stop-RunningHost $restarted
         return @{
             previous_version = $BeforeVersion; version = $version
             https_same_port_before_and_after = $true; saved_tls_configuration_retained = $true
@@ -209,14 +212,16 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
         }
     } finally {
         $env:DECKLAB_TEST_HTTPS_PASSWORD = $previousPassword
+        # A running station can still own the redirected log and the data locks.
+        $workers = @(Get-Process -Name decklab,decklab-mcp-gateway -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and ((Same-FilePath $_.Path $hostExe) -or (Same-FilePath $_.Path $gatewayExe)) })
+        $workers | Stop-Process -Force -ErrorAction SilentlyContinue
+        foreach ($worker in $workers) { $null = $worker.WaitForExit(5000) }
         if ($proxy -and !$proxy.HasExited) {
             New-Item -ItemType File -Path (Join-Path $proxyDir 'stop-proxy') -Force | Out-Null
             if (!$proxy.WaitForExit(5000)) { & taskkill.exe /PID $proxy.Id /T /F | Out-Null }
         }
         if (Test-Path -LiteralPath $proxyDir) { Remove-Item -LiteralPath $proxyDir -Recurse -Force }
-        Get-Process -Name decklab,decklab-mcp-gateway -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -and ((Same-FilePath $_.Path $hostExe) -or (Same-FilePath $_.Path $gatewayExe)) } |
-            Stop-Process -Force -ErrorAction SilentlyContinue
     }
 }
 
