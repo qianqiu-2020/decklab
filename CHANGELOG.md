@@ -10,7 +10,14 @@
 
 ### Added
 
+- 工位可向资源中心申请和续期 HTTPS 证书，也可自带证书或使用工位自签证书。设备分享和 MCP 使用已配置的 HTTPS 入口。
+- 维护者可以为授权板卡创建 MCP 接入，并在已核实的 USB 下载设备上运行自己的 Fastboot 序列。
 - 内部安装包可附带 Fastboot 裸机诊断示例，从网页或 MCP 复制命令和载荷到用户工作区。
+
+### Changed
+
+- 自定义 Fastboot 将命令和载荷按工作目录保存在「已下载」，可替换文件并复用序列。
+- URL 极速刷机合并读盘入口，可按需读取分区和系统版本。任务详情显示执行结果、通路和发起人。
 
 ### Fixed
 
@@ -854,7 +861,10 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.163...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.167...HEAD
+[1.19.167]: https://github.com/qianqiu-2020/decklab/compare/v1.19.160...v1.19.167
+[1.19.166]: https://github.com/qianqiu-2020/decklab/releases/tag/v1.19.167
+[1.19.165]: https://github.com/qianqiu-2020/decklab/releases/tag/v1.19.167
 [1.19.163]: https://github.com/qianqiu-2020/decklab/compare/v1.19.160...v1.19.163
 [1.19.160]: https://github.com/qianqiu-2020/decklab/compare/v1.19.157...v1.19.160
 [1.19.157]: https://github.com/qianqiu-2020/decklab/compare/v1.19.156...v1.19.157

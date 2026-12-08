@@ -27,7 +27,8 @@ class ControlledDownloadObservationTests(unittest.TestCase):
         operation.discovery.current_for_board.return_value = target
         operation.discovery.public.return_value = target
         generation = (44, 7, 0x361c, 0x1001)
-        with patch('decklab_core.native_control_download.usb_device', return_value={'generation': generation}) as usb, \
+        with patch('decklab_core.native_control_download.sys.platform', 'linux'), \
+                patch('decklab_core.native_control_download.usb_device', return_value={'generation': generation}) as usb, \
                 patch('decklab_core.native_control_download.download_ports', return_value=[[3, 4, 1]]):
             operation.flash_source = operation.verified_flash_source()
             self.assertEqual(operation.flash_source, ([[3, 4, 1]], generation, 'target', 'generation'))

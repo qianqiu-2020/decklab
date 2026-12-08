@@ -73,14 +73,35 @@ Write-Output 'SDK reconciliation order and failure gate passed'
             tools = root / 'tools'
             tools.mkdir()
             script = tools / 'build_windows.ps1'
-            source = Path(__file__).resolve().parents[1] / 'tools/build_windows.ps1'
-            script.write_bytes(source.read_bytes())
+            source = Path(__file__).resolve().parents[1] / 'tools'
+            shutil.copyfile(source / script.name, script)
+            compiler_helper = 'windows_installer_compiler.ps1'
+            shutil.copyfile(source / compiler_helper, tools / compiler_helper)
+            compiler = root / 'ISCC.exe'
+            compiler.touch()
+            (root / 'native/mcp-gateway').mkdir(parents=True)
             environment = root / 'build/windows-venv'
             environment.mkdir(parents=True)
             marker = environment / 'keep.txt'
             marker.write_text('must not reset an environment for missing SDK input')
+            runner = r'''
+param($Builder,$Compiler,$MissingSdk)
+function Get-Command {
+    param($Name,$CommandType,$ErrorAction)
+    if ($Name -in @('py.exe','node.exe','npm.cmd','go.exe')) { return $Name }
+    Microsoft.PowerShell.Core\Get-Command @PSBoundParameters
+}
+function go {
+    if (($args -join ' ') -ne 'env GOVERSION') { throw 'Unexpected Go command' }
+    $global:LASTEXITCODE = 0
+    'go fixture'
+}
+& $Builder -Compiler $Compiler -DesktopRuntime $MissingSdk
+'''
+            wrapper = tools / 'build-fixture.ps1'
+            wrapper.write_text(runner, encoding='ascii')
             result = subprocess.run([shutil.which('powershell') or shutil.which('pwsh'),
-                '-NoProfile', '-NonInteractive', '-File', str(script), '-DesktopRuntime', str(root / 'missing')],
+                '-NoProfile', '-NonInteractive', '-File', str(wrapper), str(script), str(compiler), str(root / 'missing')],
                 env=dict(os.environ, OS='Windows_NT'), capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('prepared desktop SDK runtime-manifest.json is required', result.stdout + result.stderr)
