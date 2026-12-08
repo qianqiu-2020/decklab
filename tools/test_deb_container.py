@@ -179,9 +179,13 @@ try:
     assert first_health['registry_owner'] == expected_owner, first_health
     print(f'PASS: installed collector uses {expected_owner} as the default registry owner', flush=True)
     installed_id = pathlib.Path('/usr/lib/decklab/.collector-build-id').read_bytes()
+    restart_marker = pathlib.Path('/run/decklab-collector-restart-required')
+    if pathlib.Path('/tmp/decklab-previous.deb').is_file():
+        # The previous-package upgrade ran without systemd. Starting and checking
+        # the new collector above completes the pending restart in this fixture.
+        restart_marker.unlink(missing_ok=True)
     stop(control)
     subprocess.run(['dpkg', '--force-confold', '-i', '/tmp/decklab.deb'], check=True)
-    restart_marker = pathlib.Path('/run/decklab-collector-restart-required')
     assert not restart_marker.exists(), 'unchanged collector code requested a restart'
     assert config.read_bytes() == original + b'\n# installation preservation fixture\n'
     assert sentinel.read_text() == 'runtime data must survive'
