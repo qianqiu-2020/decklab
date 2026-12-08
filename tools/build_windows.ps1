@@ -223,7 +223,7 @@ try {
     $updateChannel = Join-Path $bundle '_internal\update-channel.json'
     if ($NexusUpdateBase) {
         $updateArguments = @((Split-Path -Parent $updateChannel), $NexusUpdateBase)
-        if ($NexusUpdateCA) { $updateArguments += (Resolve-Path -LiteralPath $NexusUpdateCA).Path }
+        if ($NexusUpdateCA) { $updateArguments += (Resolve-Path -LiteralPath $NexusUpdateCA).ProviderPath }
         & $python -c 'import sys; from decklab_core.updates import write_packaged_update_channel; write_packaged_update_channel(*sys.argv[1:])' @updateArguments
         if ($LASTEXITCODE -ne 0) { throw 'Invalid private Nexus update configuration.' }
     } else {
@@ -234,7 +234,7 @@ try {
     if ($FleetCenterURL) { $fleetArguments += $FleetCenterURL }
     if ($FleetCenterCA) {
         if (!$FleetCenterURL) { throw 'FleetCenterCA requires FleetCenterURL.' }
-        $fleetArguments += (Resolve-Path -LiteralPath $FleetCenterCA).Path
+        $fleetArguments += (Resolve-Path -LiteralPath $FleetCenterCA).ProviderPath
     }
     & $python -c 'import sys; from decklab_core.fleet_defaults import write_packaged_center; write_packaged_center(*sys.argv[1:])' @fleetArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid resource center defaults.' }
