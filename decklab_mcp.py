@@ -3,7 +3,8 @@
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
-from decklab_core.collaboration import MAINTAINER_FLASH_TOOLS, MAINTAINER_TERMINAL_TOOLS, ROLE_TOOLS
+from decklab_core.collaboration import (MAINTAINER_FLASH_TOOLS, MAINTAINER_VISUAL_TOOLS,
+                                        OWNER_OR_DEVICE_MAINTAINER_TOOLS, ROLE_TOOLS)
 from decklab_core.compat import GRANT_PREFIXES
 from dataclasses import dataclass, field
 import hashlib
@@ -76,10 +77,7 @@ USB_TARGET_HELP = ('主访问用户、全部设备授权或单板维护者可调
                    '单板授权请让同事在网页「刷机工作区」选中实际 USB 端口、读取板载身份，'
                    '核对板号后点击「复制 USB 目标信息」并交给 AI。')
 DELEGATED_BOARD_TOOLS = frozenset({'diagnose_board', 'run_board_visual_test', 'get_board_visual_test'})
-SINGLE_BOARD_AGENT_TOOLS = DELEGATED_BOARD_TOOLS | frozenset({
-    'check_board_visual_agent',
-    'list_visual_cases', 'start_visual_case_run', 'get_visual_case_run', 'list_visual_case_runs', 'get_visual_case_replay',
-})
+SINGLE_BOARD_AGENT_TOOLS = MAINTAINER_VISUAL_TOOLS
 IDENTIFIED_BOARD_TOOLS = frozenset({
     'get_board_usage_history', 'verify_adb_wiring', 'compare_boots', 'read_live_log_preview', 'close_adb',
     'execute_command', 'execute_adb_command', 'execute_terminal_command',
@@ -106,7 +104,7 @@ def tool_exclusions(scope):
     if scope != 'owner' and (role != 'maintainer' or base not in ('all', 'device')):
         excluded |= MAINTAINER_FLASH_TOOLS
     if scope not in ('owner', 'device:maintainer'):
-        excluded |= MAINTAINER_TERMINAL_TOOLS
+        excluded |= OWNER_OR_DEVICE_MAINTAINER_TOOLS
     return excluded
 
 

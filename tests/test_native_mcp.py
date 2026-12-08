@@ -1767,7 +1767,7 @@ class InstalledGatewayTests(unittest.TestCase):
                 time.sleep(.05)
             else:
                 self.fail('Go center did not listen')
-            node = FleetNode(base / 'enrolled-station', lambda timeout: collector_connection(
+            node = FleetNode(base, lambda timeout: collector_connection(
                 fixture.control.RequestHandlerClass.collector_socket, timeout=timeout),
                 maintenance_origin=lambda: station_origin)
             cleanup.callback(node.close)
@@ -1932,18 +1932,177 @@ class InstalledGatewayTests(unittest.TestCase):
                         self.assertTrue(read['terminal_writable'])
                     status, returned = handoff_web(release_route, {**browser_scope, **release_fields(revision)})
                     self.assertEqual(status, 200, returned)
-                    owner, _ = controller(returned)
+                    owner, revision = controller(returned)
                     self.assertEqual((owner['actor'], owner['client_id']), ('web', original['client_id']))
+                    if sid == 'serial':
+                        status, released = api_request(fixture.url, release_route, fixture.owner_token,
+                                                       payload={**original, **release_fields(revision)})
+                        self.assertEqual(status, 200, released)
 
             audited = {(event['actor'], event['action']) for event in fixture.manager.store.events(serial)}
             expected_actions = ('input-claim', 'input-release', 'session-takeover', 'session-release')
             self.assertTrue({(actor, action) for actor in (agent_actor, browser_actor)
                              for action in expected_actions} <= audited, audited)
+            self.check_center_visual_runner(fixture, base, serial, other, node, mcp_call,
+                                            request, station_transport, tls, browser_post, agent['token'])
             self.assertEqual(exchange(agent_ticket, 'mcp')[0], 403)
             node.configure(paused=False, share_all=False, shared_serials=[serial],
                            maintenance_serials=[], revision=node.snapshot()['revision'])
             self.assertEqual(mcp_call('tools/list', {})[0], 401)
             self.assertEqual(request(station_transport, '/api/devices', tls, headers=browser_headers)[0], 401)
+
+    def check_center_visual_runner(self, fixture, base, serial, other, node, mcp_call,
+                                   request, station, tls, browser, agent_token):
+        from contextlib import closing
+        from decklab_core.control_server import AgentExecutionHandler, UnixHTTPConnection
+        from decklab_core.httpd import BoundedThreadingUnixServer
+        from decklab_core.visual_login import save_account
+        from decklab_core.visual_suites import visual_suites
+        from test_visual_suites import write_desktop_catalogue
+
+        def tool(name, **arguments):
+            status, data, _ = mcp_call('tools/call', {'name':name, 'arguments':arguments})
+            self.assertEqual(status, 200, data)
+            return data['result']
+
+        def web(path, payload=None, query=None):
+            return request(station, path + ('?' + urlencode(query) if query else ''), tls, headers=browser, payload=payload)[:2]
+
+        class Runner(AgentExecutionHandler):
+            grant_store = fixture.grant_store
+            collector_socket = fixture.control.RequestHandlerClass.collector_socket
+
+        socket_path = str(base / 'agent.sock')
+        run_path, replay_path = '/api/visual-case-run', '/api/visual-case-replay'
+        browser_token = browser['Cookie'].split('=', 1)[1]
+        case, frame = 'SCREEN', {'id':'original-frame', 'width':1, 'height':1}
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a31sAAAAASUVORK5CYII='
+        traced, done = threading.Event(), threading.Event()
+
+        def graphical_case(config, message, tools, assertion, *, on_frame, on_event):
+            self.assertTrue(on_frame(frame, png))
+            on_event({'tool':'capture_desktop', 'phase':'tool-end', 'step':0, 'ok':True,
+                      'frame':frame, 'replay_frame':frame['id']})
+            on_event({'tool':'click_desktop', 'phase':'tool-end', 'step':1, 'ok':True, 'id':'fixture-click',
+                      'frame_id':frame['id'], 'input':{'x':0, 'y':0}})
+            traced.set()
+            self.assertTrue(done.wait(5))
+            tools.check_grant()
+            tools.desktop.screenshot = {'frame':frame, 'png_base64':png}
+            return {'verdict':'PASS', 'answer':'Visible'}
+
+        with ExitStack() as cleanup:
+            write_desktop_catalogue(base)
+            suite = visual_suites(str(base))
+            runner = cleanup.enter_context(BoundedThreadingUnixServer(socket_path, Runner))
+            worker = threading.Thread(target=runner.serve_forever, daemon=True)
+            worker.start()
+            cleanup.callback(worker.join, 2)
+            cleanup.callback(runner.shutdown)
+            for patched in (
+                mock.patch('decklab_core.control_server.BASE', str(base)),
+                mock.patch.object(fixture.control.RequestHandlerClass, 'agent_socket', socket_path),
+                mock.patch('decklab_core.device_agent.configuration', return_value=('fixture', '', 'fixture-model', '', '')),
+                mock.patch('decklab_core.visual_suites.runtime_state', return_value='ready'),
+                mock.patch('decklab_core.visual_suites.check_visual_model'),
+                mock.patch('decklab_core.visual_suites.DesktopTurn.open_reserved'),
+                mock.patch('decklab_core.visual_suites.DesktopTurn.close', return_value=True),
+                mock.patch('decklab_core.visual_suites.run', side_effect=graphical_case),
+            ):
+                cleanup.enter_context(patched)
+
+            def stop_runs():
+                done.set()
+                for _ in range(100):
+                    with suite.lock:
+                        if not suite.active:
+                            return
+                    time.sleep(.02)
+                self.fail('the graphical test is still active')
+
+            cleanup.callback(stop_runs)
+
+            def private_catalog(headers):
+                with closing(UnixHTTPConnection(socket_path, timeout=3)) as link:
+                    link.request('GET', '/api/visual-case-catalog', headers=headers)
+                    return link.getresponse().status
+
+            self.assertEqual(private_catalog({'Authorization':'Bearer ' + browser_token}), 403)
+            self.assertEqual(private_catalog({'X-DeckLab-Runner-Fleet-Web':agent_token}), 403)
+            status, catalog = web('/api/visual-case-catalog')
+            self.assertEqual(status, 200, catalog)
+            self.assertFalse(catalog['can_edit'])
+            self.assertEqual(catalog, tool('list_visual_cases')['structuredContent'])
+            self.assertEqual(web('/api/visual-case-definition', {'action':'draft'})[0], 403)
+            scope = {'key':fixture.device.key, 'connection_id':fixture.device.connection_id}
+            other_scope = {'key':other.key, 'connection_id':other.connection_id}
+            case_intent = {'revision':catalog['revision'], 'stage':'desktop', 'case_id':case}
+            save_account(base, serial, {'username':'testuser', 'password':'fixture-only-password', 'allow_mcp':True})
+            account = {'password_saved':True, 'allow_mcp':True, 'can_edit':False}
+            self.assertEqual(web('/api/visual-login-account', query=scope), (200, account))
+            self.assertEqual(tool('get_visual_login_account', device=scope['key'],
+                                  connection_id=scope['connection_id'])['structuredContent'], account)
+            self.assertEqual(web('/api/visual-login-account', payload=scope)[0], 403)
+            self.assertEqual(web('/api/visual-login-account', query=other_scope)[0], 409)
+            self.assertEqual(web(run_path, {**case_intent, **other_scope, 'run_id':'4' * 32})[0], 409)
+
+            for start in ('web', 'mcp'):
+                traced.clear()
+                done.clear()
+                run_id = ('5' if start == 'web' else '6') * 32
+                payload = {**case_intent, 'run_id':run_id}
+                if start == 'web':
+                    status, started = web(run_path, {**payload, **scope})
+                    self.assertEqual(status, 202, started)
+                else:
+                    started = tool('start_visual_case_run', **payload, device=scope['key'],
+                                   connection_id=scope['connection_id'])['structuredContent']
+                self.assertEqual(started['board']['serial'], serial)
+                self.assertTrue(traced.wait(4), suite.status(run_id, 'web'))
+                self.assertEqual(web(run_path, query={'run_id':run_id})[1]['state'], 'running')
+                self.assertEqual(tool('get_visual_case_run', run_id=run_id)['structuredContent']['state'], 'running')
+                replay = {'run_id':run_id, 'case_id':case}
+                status, live = web(replay_path, query=replay)
+                self.assertEqual(status, 200, live)
+                self.assertEqual(live['steps'][1]['id'], 'fixture-click')
+                self.assertEqual(json.loads(tool('get_visual_case_replay', **replay)['content'][0]['text']), live)
+                stop_runs()
+                status, result = web(run_path, query={'run_id':run_id})
+                self.assertEqual(status, 200, result)
+                self.assertEqual((result['state'], result['results'][0]['verdict']), ('completed', 'PASS'), result)
+                self.assertEqual(tool('get_visual_case_run', run_id=run_id)['structuredContent'], result)
+                screenshot = web(replay_path, query={**replay, 'frame_id':frame['id']})[1]
+                self.assertEqual(screenshot['png_base64'], png)
+
+            unrelated, record = '7' * 32, suite._read(run_id, 'web')[1]
+            record.update(run_id=unrelated, board={'serial':other.serial})
+            directory = suite.root / unrelated
+            directory.mkdir()
+            suite._write(directory, record)
+            self.assertEqual(web(run_path, query={'serial':other.serial})[0], 403)
+            self.assertEqual(web(run_path, query={'run_id':unrelated})[0], 404)
+            self.assertEqual(web(replay_path, query={'run_id':unrelated, 'case_id':case})[0], 404)
+            self.assertTrue(tool('get_visual_case_run', run_id=unrelated)['isError'])
+            history = tool('list_visual_case_runs', device=scope['key'])['structuredContent']['runs']
+            self.assertEqual({item['run_id'] for item in history}, {'5' * 32, '6' * 32})
+            run_id = '8' * 32
+            traced.clear()
+            done.clear()
+            status, started = web(run_path, {**case_intent, **scope, 'run_id':run_id})
+            self.assertEqual(status, 202, started)
+            self.assertTrue(traced.wait(4), suite.status(run_id, 'web'))
+            # The private runner must re-read policy before the next device action, even mid-run.
+            policy = node.snapshot()
+            node.configure(paused=False, share_all=False, shared_serials=[serial], maintenance_serials=[],
+                           revision=policy['revision'])
+            self.assertEqual(private_catalog({'Authorization':'Bearer ' + agent_token}), 403)
+            stop_runs()
+            interrupted = suite.status(run_id, 'web')
+            self.assertEqual(interrupted['state'], 'failed', interrupted)
+            self.assertIn('授权已撤销或过期', interrupted['error'])
+            self.assertTrue(interrupted['lease_released'], interrupted)
+            node.configure(paused=False, share_all=False, shared_serials=[serial], maintenance_serials=[serial],
+                           revision=node.snapshot()['revision'])
 
     def test_mcp_confirms_the_archive_offer_from_a_web_identify_task(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):

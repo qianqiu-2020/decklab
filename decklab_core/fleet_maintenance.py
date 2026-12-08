@@ -1,8 +1,12 @@
 """Verify one center-issued authorization against the current station binding."""
 import base64
 import binascii
+from contextlib import closing
 from dataclasses import dataclass
+import json
+from pathlib import Path
 import re
+import sqlite3
 import time
 
 from .fleet_defaults import same_origin
@@ -14,6 +18,7 @@ from .request_json import load_object
 CAPABILITY = 'board-maintainer'
 COOKIE = '__Host-decklab_fleet'
 SESSION_SECONDS = 15 * 60
+STATION_STATE = 'fleet-node.sqlite3'
 TICKET_SECONDS = 120
 TOKEN_PART = re.compile(r'[A-Za-z0-9_-]+\Z')
 FIELDS = {'version', 'issuer', 'project', 'node_id', 'resource_id', 'serial', 'connection_id',
@@ -82,18 +87,31 @@ def verify_ticket(value, key, center, station, node, purpose, now=None):
 
 
 def enabled(config, serial):
-    return (config['enrolled'] and not config['paused'] and serial in config.get('maintenance_serials', ())
-            and (config['share_all'] or serial in config['shared_serials']))
+    return (config.get('enrolled') and not config.get('paused') and serial in config.get('maintenance_serials', ())
+            and (config.get('share_all') or serial in config.get('shared_serials', ())))
 
 
-def station_grant(server, store, token, purpose):
+def persisted_maintenance_allowed(base, node, serial):
+    """Read the public Web's current policy from a private runner process."""
+    path = (Path(base).resolve() / STATION_STATE).as_uri() + '?mode=ro'
+    try:
+        with closing(sqlite3.connect(path, uri=True, timeout=1)) as connection:
+            row = connection.execute('SELECT data FROM settings WHERE id=1').fetchone()
+        config = json.loads(row[0]) if row else {}
+        return isinstance(config, dict) and config.get('node_id') == node and enabled(config, serial)
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        return False
+
+
+def station_grant(server, store, token, purpose, *, maintenance_allowed=None):
     grant = store.lookup(token) if store else None
     if not grant:
         return None
     fleet = grant.get('fleet_maintenance')
     if not fleet:
         return grant if purpose != 'web' else None
-    node = getattr(server, 'fleet_node', None)
-    if not node or fleet['purpose'] != purpose or not node.maintenance_allowed(fleet['node_id'], grant['serial']):
+    if maintenance_allowed is None:
+        maintenance_allowed = getattr(getattr(server, 'fleet_node', None), 'maintenance_allowed', None)
+    if not maintenance_allowed or fleet['purpose'] != purpose or not maintenance_allowed(fleet['node_id'], grant['serial']):
         return None
     return grant

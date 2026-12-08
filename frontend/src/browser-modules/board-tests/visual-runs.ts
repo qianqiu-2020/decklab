@@ -1,4 +1,5 @@
 import type {VisualInputPolicy} from './visual-input';
+import {stepFrame, TraceRows, type ReplayStep} from '../device-agent/turn-trace';
 
 const {h, Fragment, Component} = window.preact;
 const verdicts: Record<string, string> = {PASS:'通过', FAIL:'失败', INCONCLUSIVE:'无结论'};
@@ -66,6 +67,7 @@ function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {
 interface VisualResultsProps {
   run: VisualRun;
   serial: string;
+  liveTrace?: {caseId: string; steps: ReplayStep[]};
   replayScope(runId: string): () => boolean;
   openReplay(runId: string, caseId: string, active: () => boolean, signal: AbortSignal): Promise<void>;
 }
@@ -114,7 +116,7 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
     }
   }
 
-  render({run, serial}: VisualResultsProps, {pendingCase, failedCase, problem}: VisualReplayState) {
+  render({run, serial, liveTrace}: VisualResultsProps, {pendingCase, failedCase, problem}: VisualReplayState) {
     const running = run.state === 'running' || run.state === 'queued';
     const interrupted = run.state === 'interrupted' ? run.current_case || run.stopped_at : undefined;
     const interruptedReplay = run.board?.serial === serial ? interrupted : undefined;
@@ -125,13 +127,18 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
       const state = row ? verdicts[row.verdict] : interrupted === item.id || run.stopped_at === item.id ? '执行中断'
         : running ? run.current_case === item.id ? '运行中' : '等待执行' : '未执行';
       const {provider, transport} = row?.desktop_connection || {};
-      const canReplay = row?.turn_id || row?.screenshot || row?.input_observations?.length || interruptedReplay === item.id;
+      const live = running && liveTrace?.caseId === item.id ? liveTrace : null;
+      const canReplay = row?.turn_id || row?.screenshot || row?.input_observations?.length
+        || interruptedReplay === item.id || live?.steps.some(stepFrame);
       const pending = pendingCase === item.id;
       return h('li', {key:item.id}, h('details', null,
         h('summary', null, item.title + ' · ' + state),
         h('p', null, row?.answer || item.requirement || item.assertion),
         provider && h('p', null, [provider.toUpperCase(),
           transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
+        live && h('section', {'aria-label':'实时步骤'},
+          live.steps.length ? h('ol', null, h(TraceRows, {steps:live.steps, turn:run, action:() => undefined}))
+            : h('p', null, '正在等待本次运行的第一条执行步骤…')),
         canReplay && h(Fragment, null,
           h('button', {type:'button', 'aria-disabled':pending || undefined, onClick:() => this.replay(item.id)}, '查看执行回放'),
           h('span', {class:'log-note', role:'status'}, pending ? '正在读取图形回放…' : failedCase === item.id ? problem : '')),

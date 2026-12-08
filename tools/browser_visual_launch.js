@@ -23,12 +23,13 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
       if (url.pathname === '/api/visual-case-catalog') {
         return Promise.resolve(state.needsPassword ? Response.json({error:'远程运行图形用例前，请先设置并应用主访问密码。',
           code:'owner-password-required'}, {status:403}) :
-          Response.json({revision:'visual-fixture', cases:[desktop,camera,login,custom]}));
+          Response.json({revision:'visual-fixture', cases:[desktop,camera,login,custom], can_edit:!state.maintenance}));
       }
       if (url.pathname === '/api/visual-login-account') {
         if (method === 'GET') {
           state.reads.push(Object.fromEntries(url.searchParams));
-          return Promise.resolve(Response.json(account));
+          return Promise.resolve(Response.json(state.maintenance
+            ? {password_saved:true, allow_mcp:state.allowLogin, can_edit:false} : account));
         }
         const body = JSON.parse(options.body);
         state.writes.push({path:url.pathname, body});
@@ -42,6 +43,12 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
             {username:body.username, password_saved:true, allow_mcp:body.allow_mcp};
           resolve(Response.json(account));
         }; });
+      }
+      if (url.pathname === '/api/visual-case-replay' && state.maintenance) {
+        state.liveReplay = Object.fromEntries(url.searchParams);
+        return Promise.resolve(Response.json({run_state:'running', frames:{}, steps:[
+          {tool:'click_desktop', phase:'tool-end', step:1, ok:true, id:'fixture-click', input:{x:20,y:10}},
+        ]}));
       }
       if (url.pathname === '/api/visual-case-run') {
         if (method === 'POST') {
@@ -137,6 +144,18 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
     const {key,serial,connection_id,action,expected_username,password} = visualFixture.writes.at(-1).body;
     return [key,serial,connection_id,action,expected_username,password === undefined];
   })()`), [boardKey,serial,connection,'remove','fixture',true]);
+
+  await evaluate(`visualFixture.maintenance = true; visualFixture.allowLogin = false; visualNode('reload').click();`);
+  await until(() => evaluate(`visualNode('create').hidden && !visualNode('login-form') &&
+    visualNode('feedback').textContent.includes('请让工位管理员允许使用专用账号')`), 'scoped account stays read-only');
+  assert.equal(await evaluate(`visualNode('run').disabled`), true);
+  await evaluate(`visualFixture.allowLogin = true; visualFixture.complete = false; visualNode('reload').click();`);
+  await until(() => evaluate(`!visualNode('run').disabled`), 'allowed account enables scoped launch');
+  await evaluate(`visualNode('run').click();`);
+  await until(() => evaluate(`visualNode('results').textContent.includes('桌面点击') &&
+    visualNode('results').textContent.includes('(20, 10)')`), 'scoped live work shows original tool receipt and location');
+  assert.equal(await evaluate(`visualNode('archive').hidden`), true);
+  assert.equal(await evaluate(`visualFixture.liveReplay.case_id`), 'LOGIN');
   return {catalog_and_camera:true, account_error_retry:true, credential_scope:true, account_removal:true,
-    single_launch:true, active_and_stored_runs:true};
+    single_launch:true, active_and_stored_runs:true, scoped_live_steps:true};
 };

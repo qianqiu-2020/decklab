@@ -264,19 +264,20 @@ class VisualSuites:
             tmp.write_text(json.dumps(record, ensure_ascii=False) + '\n', encoding='utf-8')
             tmp.replace(directory / 'run.json')
 
-    def _read(self, run_id, principal):
+    def _read(self, run_id, principal, *, serial=None):
         directory = self.root / checked_id(run_id)
         try:
             data = json.loads((directory / 'run.json').read_bytes())
         except FileNotFoundError as error:
             raise ChatError('找不到图形测试运行', 404) from error
-        if principal != 'web' and data['principal'] != principal:
+        if (serial is not None and data['board']['serial'] != serial
+                or principal != 'web' and data['principal'] != principal):
             raise ChatError('找不到图形测试运行', 404)
         return directory, data
 
-    def _status(self, run_id, principal, *, archived=False):
+    def _status(self, run_id, principal, *, archived=False, serial=None):
         with self.lock:
-            _, result = self._read(run_id, principal)
+            _, result = self._read(run_id, principal, serial=serial)
             # A separate Web process cannot infer interruption from its own active set.
             if not archived and result['state'] == 'running' and run_id not in self.active:
                 result['state'] = 'interrupted'
@@ -284,8 +285,8 @@ class VisualSuites:
         result.pop('principal', None)
         return result
 
-    def status(self, run_id, principal, *, archived=False):
-        result = self._status(run_id, principal, archived=archived)
+    def status(self, run_id, principal, *, archived=False, serial=None):
+        result = self._status(run_id, principal, archived=archived, serial=serial)
         result.pop('case_turns', None)
         return result
 
@@ -318,13 +319,13 @@ class VisualSuites:
         next_page = f"{rows[19]['created']}:{rows[19]['run_id']}" if len(rows) > 20 else ''
         return {'runs': rows[:20], 'next': next_page}
 
-    def screenshot(self, run_id, case_id, principal, before=None):
+    def screenshot(self, run_id, case_id, principal, before=None, *, serial=None):
         if not re.fullmatch(r'[A-Z0-9_-]{1,40}', case_id or ''):
             raise ChatError('找不到图形测试截图', 404)
         if before is not None and before not in ('1', '2', '3', '4'):
             raise ChatError('找不到图形测试截图', 404)
         with self.lock:
-            directory, data = self._read(run_id, principal)
+            directory, data = self._read(run_id, principal, serial=serial)
             result = next((row for row in data['results'] if row['id'] == case_id), {})
             if before is None:
                 name = case_id + '.png'
@@ -408,7 +409,8 @@ class VisualSuites:
             backend.record['error'] = '未读取到完整的板上包集、内核和启动编号'
         backend.checkpoint()
 
-    def start(self, request, principal, board, connect, grants, bearer, revoke, config, *, from_agent=False):
+    def start(self, request, principal, board, connect, grants, bearer, revoke, config, *, from_agent=False,
+              lookup_grant=None):
         run_id = checked_id(request.get('run_id'))
         selection, stage = request.get('case_id'), request.get('stage')
         camera = request.get('camera_test_card', False)
@@ -488,7 +490,7 @@ class VisualSuites:
             response = {key: value for key, value in record.items() if key not in ('principal', 'results')}
             response['results'] = []
             worker = threading.Thread(target=self._execute, args=(directory, record, board, connect, grants, bearer,
-                                                                 revoke, config, account, external_lease), daemon=True)
+                                                                 revoke, config, account, external_lease, lookup_grant), daemon=True)
             try:
                 worker.start()
             except RuntimeError:
@@ -499,7 +501,8 @@ class VisualSuites:
                 raise ChatError(record['error'], 503) from None
             return response
 
-    def _execute(self, directory, record, board, connect, grants, bearer, revoke, config, account, external_lease=None):
+    def _execute(self, directory, record, board, connect, grants, bearer, revoke, config, account, external_lease=None,
+                 lookup_grant=None):
         grant = own_grant = proof = None
         login = None
         safe_to_release = True
@@ -513,6 +516,8 @@ class VisualSuites:
             return case['requirement']
 
         try:
+            if lookup_grant and not lookup_grant():
+                raise AgentError('板卡授权已过期或撤销', 403)
             if not account and not any(not requirement(row) for row in record['cases']):
                 record['results'] = [dict(id=row['id'], verdict='INCONCLUSIVE', answer=requirement(row))
                                      for row in record['cases']]
@@ -528,10 +533,12 @@ class VisualSuites:
                 record['agent_runtime'] = {'model': config[2], 'engine': ENGINE}
             if bearer is None:
                 bearer, own_grant = grants.issue('device', identity['serial'], ttl=7200)
-            grant = grants.lookup(bearer)
+            def authorized():
+                return lookup_grant() if lookup_grant else grants.lookup(bearer)
+
+            grant = authorized()
             if grant is None:
-                raise AgentError('板卡授权已过期', 403)
-            authorized = lambda: grants.lookup(bearer)
+                raise AgentError('板卡授权已过期或撤销', 403)
             tools = BoardTools(connect, identity['key'], identity['connection_id'], False,
                                serial=identity['serial'], authorized=authorized)
             if tools.selected_board() is None:
@@ -614,6 +621,7 @@ class VisualSuites:
                 record['results'].append(result)
                 if not safe_to_release:
                     raise AgentError('原桌面操作待核对，已停止后续用例')
+                tools.check_grant()
                 if result.get('model_error'):
                     raise AgentError('模型服务失败，已停止后续用例')
             if release_backend and release_backend.record.get('before'):

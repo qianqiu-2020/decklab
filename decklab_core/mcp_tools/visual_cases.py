@@ -9,7 +9,7 @@ from . import bounded
 
 
 OWNER_TOOLS = frozenset({
-    'draft_visual_case', 'save_visual_case', 'get_visual_login_account',
+    'draft_visual_case', 'save_visual_case',
     'save_visual_login_account', 'set_visual_login_access', 'remove_visual_login_account',
 })
 
@@ -170,8 +170,8 @@ def register_visual_case_tools(server, access, Context, read_only, write, stagin
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_visual_login_account(device: str, connection_id: str, ctx: Context) -> dict[str, Any]:
-        """Read the graphical test account name, whether a password is saved, whether agents can run login cases, and the current revision. The password is never returned."""
-        return owner_call(ctx, access.visual_login_account, device=device, connection_id=connection_id)
+        """Check whether the graphical test account is ready and allowed for remote login cases. The station owner can also read the account name and revision. Passwords are never returned."""
+        return call(ctx, access.visual_login_account, device=device, connection_id=connection_id)
 
     @server.tool(annotations=write, structured_output=True)
     def save_visual_login_account(device: str, connection_id: str, username: str, password: str,

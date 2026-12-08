@@ -37,7 +37,14 @@ FASTBOOT_SEQUENCE_TOOLS = frozenset(('list_fastboot_sequences', 'save_fastboot_s
                                      'delete_fastboot_sequence', 'run_fastboot_sequence'))
 MAINTAINER_FLASH_TOOLS = FASTBOOT_SEQUENCE_TOOLS | {'inspect_flash_disks', 'set_boot_priority',
                                                    'prepare_stream_flash', 'confirm_prepared_stream_flash'}
-MAINTAINER_TERMINAL_TOOLS = frozenset({'manage_terminal_input'})
+OWNER_OR_DEVICE_MAINTAINER_TOOLS = frozenset({'manage_terminal_input', 'get_visual_login_account'})
+MAINTAINER_VISUAL_TOOLS = frozenset((
+    'list_visual_cases', 'start_visual_case_run', 'get_visual_case_run', 'list_visual_case_runs',
+    'get_visual_case_replay', 'check_board_visual_agent', 'diagnose_board', 'run_board_visual_test', 'get_board_visual_test',
+))
+BOARD_VISUAL_READ = frozenset(('visual-case-catalog', 'visual-case-run', 'visual-case-screenshot',
+                               'visual-case-replay', 'visual-login-account', 'board-visual-test'))
+BOARD_VISUAL_WRITE = frozenset(('visual-case-run', 'device-agent/check', 'board-agent', 'board-visual-test'))
 
 OBSERVE_TOOLS = frozenset('''
     get_workbench_access get_capabilities list_devices hardware_actions get_input_owner get_board_usage_history
@@ -56,7 +63,7 @@ MAINTAIN_TOOLS = OPERATE_TOOLS | frozenset('''
     list_flash_targets probe_flash_target flash_capabilities read_device_storage preview_flash start_flash boot_ram
     stream_flash confirm_stream_flash_layout preview_flash_selection confirm_flash_selection get_flash_events
     create_flash_artifact download_image list_images list_downloaded_images
-'''.split()) | MAINTAINER_FLASH_TOOLS | MAINTAINER_TERMINAL_TOOLS
+'''.split()) | MAINTAINER_FLASH_TOOLS | OWNER_OR_DEVICE_MAINTAINER_TOOLS | MAINTAINER_VISUAL_TOOLS
 ROLE_TOOLS = dict(zip(ROLES, (OBSERVE_TOOLS, OPERATE_TOOLS, MAINTAIN_TOOLS)))
 
 
@@ -83,11 +90,14 @@ def allows(member, method, route, payload=None, *, agent=False):
     maintainer = role == 'maintainer'
     if method == 'GET':
         return (name in VIEW or operator and name in OPERATOR_READ or maintainer and name in MAINTAINER_READ
+                or agent and maintainer and name in BOARD_VISUAL_READ
                 or member['delegate'] and name == 'agent-grants')
     if name in ('agent-share', 'agent-revoke'):
         return member['delegate']
     if not operator:
         return False
+    if agent and maintainer and name in BOARD_VISUAL_WRITE:
+        return True
     if name == 'task-start':
         if payload is None:
             return True  # The Web proxy checks the parsed task before forwarding.

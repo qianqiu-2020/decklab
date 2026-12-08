@@ -44,7 +44,7 @@ from .request_json import load_object
 from .request_client import CLIENT_ID_HEADER, read_client_id, valid_client_id
 from .mcp_host import MCPHost, local_control_url
 from .fleet_web import fleet_registration, fleet_settings, maintenance_exchange
-from .fleet_maintenance import station_grant
+from .fleet_maintenance import COOKIE as FLEET_COOKIE, persisted_maintenance_allowed, station_grant
 from .backend_link import BackendLink
 from .station_queries import collector_grant_headers, read_station_query, scoped_device_directory
 
@@ -457,6 +457,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if grant and grant.get('role'):
             if collaboration_allows(dict(grant, delegate=False), method, route, agent=True):
                 return False
+            if method == 'POST':
+                self.close_connection = True
+                self._discard_denied_body(min(body_limit(route), 32768))
             self._json(403, {'code':'collaboration-permission-required',
                              'error':'此操作超出当前 Agent 的角色权限'})
             return True
@@ -911,7 +914,19 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _has_separate_agent_runner(self):
         return self.agent_socket is not None or getattr(getattr(self, 'server', None), 'local_agent_link', None) is not None
 
+    def _agent_execution_credential(self):
+        if access_identity(self).credential == 'fleet-browser':
+            return self._cookie_value(FLEET_COOKIE), 'web'
+        return self.headers.get('Authorization', '').removeprefix('Bearer '), 'mcp'
+
+    def _agent_execution_grant(self, token, purpose):
+        return station_grant(self.server, self.grant_store, token, purpose)
+
     def _agent_route(self, route, *, write=False):
+        if write and access_identity(self).credential == 'fleet-browser' and not browser_auth.same_origin(self):
+            self.close_connection = True
+            self._discard_denied_body(32768)
+            return self._json(403, {'error': '请从当前工位页面操作'})
         if route in ('/api/device-agent/chats', '/api/device-agent/frame'):
             return self._device_agent_chats(route)
         if not write and route in VISUAL_CASE_ARCHIVE_READS:
@@ -938,7 +953,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         # The assertion is set here, never carried over from caller headers.
         # The private execution service authenticates the transport and
         # checks scoped grants again.
-        headers = {'X-DeckLab-Runner-Owner': '1'} if owner else {'Authorization': self.headers['Authorization']}
+        if owner:
+            headers = {'X-DeckLab-Runner-Owner': '1'}
+        else:
+            token, purpose = self._agent_execution_credential()
+            headers = {'X-DeckLab-Runner-Fleet-Web': token} if purpose == 'web' else {'Authorization': 'Bearer ' + token}
         body = None
         if write:
             length = self.headers.get('Content-Length', '0')
@@ -1125,6 +1144,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if not owner and (not grant or grant['scope'] != 'device'):
             return self._management_required('运行图形用例')
         principal = 'web' if owner else grant['actor']
+        read_serial = grant['serial'] if not owner and grant.get('role') == 'maintainer' else None
+        reader = 'web' if read_serial is not None else principal
         service = visual_suites(BASE)
         try:
             if history is not None:
@@ -1135,7 +1156,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                                        archived=self._has_separate_agent_runner()))
             query = dict(parse_qsl(urlparse(self.path).query, keep_blank_values=route == '/api/visual-case-replay'))
             if route == '/api/visual-case-catalog':
-                return self._json(200, catalogue(BASE))
+                result = catalogue(BASE)
+                if not owner:
+                    result['can_edit'] = False
+                return self._json(200, result)
             if route == VISUAL_CASE_DEFINITION:
                 if not owner:
                     return self._json(403, {'error': '需要主访问权限才能管理图形用例'})
@@ -1148,7 +1172,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(200, service.save_case(payload))
                 return self._json(400, {'error': '未知的图形用例操作'})
             if route == '/api/visual-case-screenshot':
-                image = service.screenshot(query.get('run_id'), query.get('case_id'), principal, query.get('before'))
+                image = service.screenshot(query.get('run_id'), query.get('case_id'), reader, query.get('before'), serial=read_serial)
                 return self._png(image)
             if route == '/api/visual-case-replay':
                 return self._visual_case_replay(service, query, None if owner else grant['serial'])
@@ -1159,13 +1183,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(200, service.history(query['serial'], query.get('before')))
                 run_id = query.get('run_id')
                 if self._has_separate_agent_runner():
-                    _, result = service._read(run_id, principal)
+                    _, result = service._read(run_id, reader, serial=read_serial)
                     if result['state'] == 'running':
                         return self._agent_execution_proxy(False)
                     result.pop('principal', None)
                     result.pop('case_turns', None)
                 else:
-                    result = service.status(run_id, principal)
+                    result = service.status(run_id, reader, serial=read_serial)
                 return self._json(200, result)
             if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
                 return self._json(400, {'error': '需要 application/json 请求'})
@@ -1179,9 +1203,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             board = tools.selected_board()
             if not board or not board.get('serial'):
                 return self._json(409, {'error': '板卡身份或当前连接已变化'})
-            bearer = None if owner else self.headers['Authorization'][7:]
+            bearer, purpose = (None, None) if owner else self._agent_execution_credential()
+            lookup = partial(self._agent_execution_grant, bearer, purpose) if not owner else None
             result = service.start(payload, principal, board, self._collector_connection, self.grant_store,
-                                   bearer, self._close_revoked_sessions, configuration())
+                                   bearer, self._close_revoked_sessions, configuration(), lookup_grant=lookup)
             return self._json(202, result)
         except (ChatError, AgentError) as error:
             return self._json(error.status, {'error': str(error)})
@@ -1195,7 +1220,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         from .visual_login import _account_path, load_account, public_account, save_account
         from .visual_suites import visual_suites
 
-        if not self._private_web_authorized():
+        owner = self._private_web_authorized()
+        grant = self._agent_grant() if not owner else None
+        if not owner and (write or not grant or grant['scope'] != 'device' or grant.get('role') != 'maintainer'):
             return self._json(403, {'error': '只有主访问凭证可以设置专用登录账号'})
         try:
             if write and self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
@@ -1205,7 +1232,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if (not isinstance(key, str) or not 1 <= len(key) <= 256
                     or not isinstance(connection, str) or not 1 <= len(connection) <= 80):
                 return self._json(400, {'error': '请选择在线板卡及当前连接'})
-            board = BoardTools(self._collector_connection, key, connection, False).selected_board()
+            board = BoardTools(self._collector_connection, key, connection, False,
+                               serial=grant['serial'] if grant else '').selected_board()
             if not board or not board.get('serial'):
                 return self._json(409, {'error': '板卡身份或当前连接已变化'})
             if write and data.get('password') and not (
@@ -1214,6 +1242,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             serial = board['serial']
             with visual_suites(BASE).lock:
                 account = load_account(BASE, serial)
+                if not owner:
+                    return self._json(200, {'password_saved': bool(account),
+                                            'allow_mcp': bool(account and account['allow_mcp']), 'can_edit': False})
                 path = _account_path(BASE, serial)
                 revision = _visual_account_revision(path)
                 if write:
@@ -2639,6 +2670,19 @@ class AgentExecutionHandler(ControlHandler):
 
     def _private_web_authorized(self):
         return self.headers.get('X-DeckLab-Runner-Owner') == '1'
+
+    def _agent_execution_credential(self):
+        token = self.headers.get('X-DeckLab-Runner-Fleet-Web', '')
+        if token and not self.headers.get('Authorization'):
+            return token, 'web'
+        return self.headers.get('Authorization', '').removeprefix('Bearer '), 'mcp'
+
+    def _agent_execution_grant(self, token, purpose):
+        return station_grant(self.server, self.grant_store, token, purpose,
+                             maintenance_allowed=partial(persisted_maintenance_allowed, BASE))
+
+    def _agent_grant(self):
+        return self._agent_execution_grant(*self._agent_execution_credential())
 
     def _execute_request(self, routes, write=False):
         route = urlparse(self.path).path

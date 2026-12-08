@@ -1,4 +1,4 @@
-interface Account {username: string; password_saved: boolean; allow_mcp: boolean; revision?: string}
+interface Account {username?: string; password_saved: boolean; allow_mcp: boolean; revision?: string; can_edit?: boolean}
 interface Target {key: string; serial: string; connection_id: string}
 interface Scope {target: Target; current(): boolean}
 interface Options {
@@ -54,9 +54,16 @@ export function create({request, selectedScope, changed}: Options) {
     }
   }
 
-  function Form({visible, locked}: {visible: boolean; locked: boolean}) {
+  function Form({visible, locked, readOnly}: {visible: boolean; locked: boolean; readOnly?: boolean}) {
     const saved = Boolean(account?.password_saved);
     const disabled = locked || pending;
+    if (readOnly || account?.can_edit === false) {
+      if (!visible) return null;
+      const label = status || (pending ? '正在核对登录用例权限…' : account?.allow_mcp && saved
+        ? '已允许使用板卡的专用账号运行登录用例'
+        : '请让工位管理员允许使用专用账号运行登录用例');
+      return h('p', {role:'status'}, label);
+    }
     function save(event: Submit) {
       event.preventDefault();
       if (disabled || !visible) return;
@@ -77,12 +84,12 @@ export function create({request, selectedScope, changed}: Options) {
           placeholder:saved ? '已保存，留空沿用' : '', required:!saved, disabled})),
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-mcp', name:'allow_mcp', type:'checkbox',
           checked:allowMcp, disabled, onChange:event => { allowMcp = event.currentTarget.checked; }}),
-          '允许设备助手和已授权的 MCP 客户端运行此板的登录用例'),
+          '允许设备助手、单板维护者和已授权的 MCP 客户端运行此板的登录用例'),
         h('div', {class:'visual-login-actions'},
           h('button', {type:'submit', id:'board-tests-visual-login-save', disabled}, '保存账号'),
           h('button', {type:'button', id:'board-tests-visual-login-remove', hidden:!saved, disabled,
             onClick:() => {
-              if (visible && !disabled && account?.password_saved) {
+              if (visible && !disabled && account?.password_saved && account.username) {
                 void update({action:'remove', expected_username:account.username});
               }
             }},
@@ -90,6 +97,7 @@ export function create({request, selectedScope, changed}: Options) {
       h('p', {id:'board-tests-visual-login-status', role:'status'}, status));
   }
 
-  return {Form, clearPassword, load:() => update(), ready:() => !!account?.password_saved && !pending,
+  return {Form, clearPassword, load:() => update(), ready:() => !!account?.password_saved && !pending
+      && (account.can_edit !== false || account.allow_mcp),
     reset() { pending = false; setAccount(); }};
 }

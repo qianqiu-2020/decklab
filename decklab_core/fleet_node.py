@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from .fleet_defaults import center_origin, center_tls_context, deployment_center, same_origin
 from .fleet_node_execution import FleetError, StationExecutor, resource_id, valid_id
-from .fleet_maintenance import CAPABILITY, SESSION_SECONDS, enabled, verify_ticket
+from .fleet_maintenance import CAPABILITY, SESSION_SECONDS, STATION_STATE, enabled, verify_ticket
 from .network import station_https_origin
 from .storage import _private_registry_files
 from .version import __version__
@@ -64,7 +64,7 @@ DEFAULT = {'enrolled': False, 'name': '', 'center_url': '', 'node_id': '', 'paus
 
 class FleetNode:
     def __init__(self, base, connection_factory, *, transport=None, interval=5, maintenance_origin=None):
-        self.path = Path(base) / 'fleet-node.sqlite3'
+        self.path = Path(base) / STATION_STATE
         self.transport = transport or self._post
         self.interval = interval
         self._maintenance_origin = maintenance_origin or (lambda: '')

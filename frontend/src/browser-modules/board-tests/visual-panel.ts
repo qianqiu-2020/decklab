@@ -3,6 +3,7 @@ import {InputEditor, InputSummary, inputDraft, inputPolicy, type InputDraft} fro
 import * as visualLogin from './visual-login';
 import * as visualRuns from './visual-runs';
 import {taskError} from '../tasks/client';
+import type {ReplayStep} from '../device-agent/turn-trace';
 
 
 type ControlEvent<T extends HTMLElement> = import('preact').TargetedEvent<T>;
@@ -25,7 +26,7 @@ export interface ReplayAgent {
 const {h, render:mount, Fragment, createRef} = window.preact;
 
 type VisualCase = visualRuns.VisualCase;
-interface VisualCatalog {cases: VisualCase[]; revision: string}
+interface VisualCatalog {cases: VisualCase[]; revision: string; can_edit?: boolean}
 const visualDefinitionFields = ['title', 'steps', 'assertion'] as const;
 type VisualDefinition = Pick<VisualCase, typeof visualDefinitionFields[number]>;
 type VisualEditorAction = 'draft' | 'save';
@@ -56,6 +57,7 @@ interface VisualObservation {
   reading?: AbortController;
   timer?: number;
   data?: VisualRun;
+  liveTrace?: {caseId: string; steps: ReplayStep[]};
   problem?: string;
 }
 
@@ -66,6 +68,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   const current = (gen: number) => dialog.open && gen === sequence;
   const scope = () => ({key:selected.key, serial:selected.serial, connection_id:selected.connectionId || ''});
   let visualCatalog: VisualCatalog | null = null;
+  const scopedVisual = () => visualCatalog?.can_edit === false;
   let visualArchive: {id: string; live: boolean} | null = null;
   let visualFocus: VisualObservation | null = null, visualLatest: VisualObservation | null = null;
   const visualHistory: VisualHistoryView = {open:false, busy:false, rows:[], next:'', status:''};
@@ -157,10 +160,10 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
           renderVisualControls();
         }}, visualOptions(cases).map(({id, title}) => h('option', {key:id, value:id}, title)))),
       h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual}, '运行图形用例'),
-      h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive, onClick:openVisualArchive},
+      h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive || scopedVisual(), onClick:openVisualArchive},
         visualArchive?.live ? '查看实时步骤' : '查看会话归档')), launchHost);
     mount(h('div', {class:'board-tests-sources', role:'group', 'aria-label':'管理图形用例'},
-      h('button', {type:'button', id:'board-tests-visual-create', disabled:visualSavePending,
+      h('button', {type:'button', id:'board-tests-visual-create', hidden:scopedVisual(), disabled:visualSavePending,
         onClick:() => openVisualEditor()}, '新建用例'),
       h('button', {type:'button', id:'board-tests-visual-history', 'aria-expanded':visualHistory.open,
         'aria-controls':'board-tests-visual-history-panel', onClick:toggleVisualHistory}, '执行记录'),
@@ -172,13 +175,13 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       h('p', {id:'board-tests-visual-steps'}, item?.steps),
       h('p', {id:'board-tests-visual-assertion'}, item?.assertion),
       item && item.session !== 'login' && h(InputSummary, {entry:item}),
-      h('button', {type:'button', id:'board-tests-visual-edit', disabled:visualSavePending, onClick:() => openVisualEditor(item)},
+      h('button', {type:'button', id:'board-tests-visual-edit', hidden:scopedVisual(), disabled:visualSavePending, onClick:() => openVisualEditor(item)},
         item?.custom ? '修改用例' : '复制为自定义用例')), visualDefinitionHost);
     mount(h(Fragment, null,
       h('label', {id:'board-tests-visual-camera-field', class:'ft-check', hidden:!usesCamera},
         h('input', {id:'board-tests-visual-camera', type:'checkbox', checked:visualCamera, disabled:visualBusy,
           onChange:event => { visualCamera = event.currentTarget.checked; }}), '相机已连接且只对准测试卡'),
-      h(login.Form, {visible:usesLogin(), locked:visualBusy || !connected}),
+      h(login.Form, {visible:usesLogin(), locked:visualBusy || !connected, readOnly:scopedVisual()}),
       h('p', {id:'board-tests-visual-status', role:'status'}, visualStatus),
       managementAction && h('a', {href:'/manage'}, managementAction),
       h('button', {type:'button', id:'board-tests-visual-copy-run', value:visualCopyId,
@@ -391,6 +394,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     paintVisualHistory();
     mount(run ? h(visualRuns.VisualResults, {
       key:run.run_id, ref:resultView, run, serial:selected.serial, replayScope:visualReplayScope,
+      liveTrace:scopedVisual() ? visualFocus?.liveTrace : undefined,
       async openReplay(runId, caseId, active, signal) {
         if (!replayAgent) throw new Error('图形回放未加载。');
         await replayAgent.openCaseReplay(runId, caseId, active, signal);
@@ -420,7 +424,20 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     try {
       const query = new URLSearchParams({run_id:observation.id});
       const run = await requestJSON<VisualRun>('/api/visual-case-run?' + query, undefined, {signal:reading.signal});
-      if (active()) updateVisualRun(observation, run);
+      if (!active()) return;
+      updateVisualRun(observation, run);
+      if (scopedVisual() && run.state === 'running' && run.current_case) {
+        const caseId = run.current_case;
+        if (observation.liveTrace?.caseId !== caseId) observation.liveTrace = {caseId, steps:[]};
+        const replay = new URLSearchParams({run_id:run.run_id, case_id:caseId});
+        try {
+          const trace = await requestJSON<{steps: ReplayStep[]}>('/api/visual-case-replay?' + replay,
+            undefined, {signal:reading.signal});
+          if (active()) observation.liveTrace = {caseId, steps:trace.steps};
+        } catch (cause) {
+          if (active()) observation.problem = taskError(cause).message;
+        }
+      }
     } catch (error) {
       if (active()) {
         const result = taskError(error);
