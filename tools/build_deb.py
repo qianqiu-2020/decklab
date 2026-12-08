@@ -227,10 +227,11 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
           complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
           visual_cases=None, visual_fixtures=None, nexus_update_base=None,
           nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None, legacy_components=None,
-          terminal_worker=None, station_defaults=None, visual_runner=None, compile_visual_runner=False):
+          terminal_worker=None, station_defaults=None, visual_runner=None, compile_visual_runner=False,
+          fastboot_examples=None):
     if separate_desktop and not complete:
         raise ValueError('separate desktop installation requires the complete flashing inputs')
-    if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None) and not nexus_update_base:
+    if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None or fastboot_examples) and not nexus_update_base:
         raise ValueError('Organization tools, test cases, media and private CA require an internal release channel')
     if (fleet_center_url or fleet_center_ca) and not nexus_update_base:
         raise ValueError('Packaged fleet center defaults require an internal release channel')
@@ -307,6 +308,9 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
         write_packaged_defaults(update_dir, station_defaults)
+        if fastboot_examples is not None:
+            from decklab_core.fastboot_examples import stage_examples
+            stage_examples(update_dir, fastboot_examples)
         stage_legacy_components(update_dir, edition, legacy_components)
         titanx_as_addon = bool(titanx_tools and separate_desktop)
         retains_titanx = edition == 'internal' and complete and not separate_desktop and not titanx_tools
@@ -540,6 +544,7 @@ if __name__ == '__main__':
     parser.add_argument('--fleet-center-url', help='default resource center origin for an internal station')
     parser.add_argument('--fleet-center-ca', type=Path, help='additional PEM CA for that HTTPS center only')
     parser.add_argument('--station-defaults', type=Path, help='organization model and image URLs for an internal release')
+    parser.add_argument('--fastboot-examples', type=Path, help='reviewed RAM diagnostics catalogue for the internal release')
     args = parser.parse_args()
     if args.core_only and any((args.components_manifest, args.flash_executor, args.flash_notices, args.flash_loaders)):
         parser.error('--core-only cannot be combined with flashing components')
@@ -552,4 +557,5 @@ if __name__ == '__main__':
                 separate_desktop=args.separate_desktop, fleet_center_url=args.fleet_center_url,
                 fleet_center_ca=args.fleet_center_ca, legacy_components=args.legacy_components,
                 terminal_worker=args.terminal_worker, station_defaults=args.station_defaults,
-                visual_runner=args.visual_runner, compile_visual_runner=not args.core_only))
+                visual_runner=args.visual_runner, compile_visual_runner=not args.core_only,
+                fastboot_examples=args.fastboot_examples))

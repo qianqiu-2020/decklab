@@ -1,5 +1,5 @@
 """Station presets and Go-owned execution of explicit Fastboot sequences."""
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from functools import lru_cache
 import hashlib
 import json
@@ -9,6 +9,7 @@ import secrets
 import threading
 
 from .flash_discovery import _diagnostic, _selector
+from .fastboot_examples import load_examples
 from .flash_runner import _COMMAND_PRIVATE, flash_features
 from .flash_store import encode_document, validate_request
 from .board_ownership import ownership_for
@@ -170,6 +171,35 @@ def workspace_catalogue(root, owner):
     return members, sorted(directories, key=lambda item: (item['name'].casefold(), item['id']))
 
 
+def _copy_example(artifacts, path, example_id, actor, sequence_owner, serial, presets):
+    example = load_examples().get(example_id) if isinstance(example_id, str) else None
+    if example is None:
+        raise TaskError('此工位没有该 Fastboot 示例', 404)
+    if actor != 'web' and (not isinstance(serial, str) or not serial):
+        raise TaskError('请提供将运行此示例的板卡序列号')
+    files = example['files']
+    for preset in presets.values():
+        if (preset.get('owner', '') == sequence_owner and preset['name'] == example['name']
+                and preset['script'] == example['script'] and files.keys() == preset.get('files', {}).keys()
+                and all(artifacts.get(artifact, actor)['sha256'] == files[name][1] for name, artifact in preset['files'].items())):
+            if actor == 'web' or all(artifacts.get(artifact, actor)['serial'] == serial for artifact in preset['files'].values()):
+                return response(200, {'ok': True, 'preset': preset})
+    refs = {}
+    try:
+        for name, (data, digest) in files.items():
+            artifact_id = artifacts.create('upload', name, len(data), actor, serial if actor != 'web' else '')['id']
+            refs[name] = artifact_id
+            artifacts.append(artifact_id, 0, data, actor)
+            artifacts.seal(artifact_id, actor, expected_sha256=digest)
+        return _edit(artifacts, path, {'action': 'sequence-save', 'name': example['name'],
+                     'script': example['script'], 'files': refs}, actor, sequence_owner)
+    except (OSError, TaskError, RegistryUnavailable):
+        for artifact_id in refs.values():
+            with suppress(OSError, TaskError, RegistryUnavailable):
+                artifacts.remove(artifact_id, actor)
+        raise
+
+
 def _edit(artifacts, path, payload, actor='web', sequence_owner=''):
     action = payload['action']
     with _LOCK:
@@ -178,7 +208,14 @@ def _edit(artifacts, path, payload, actor='web', sequence_owner=''):
             if set(payload) - {'action', 'actor'}:
                 raise TaskError('invalid sequence list request')
             visible = (preset for preset in presets.values() if preset.get('owner', '') == sequence_owner)
-            return response(200, {'ok': True, 'presets': sorted(visible, key=lambda value: value['name'].casefold())})
+            examples = [dict(id=example['id'], name=example['name'], description=example['description'],
+                             script=example['script'], files=sorted(example['files'])) for example in load_examples().values()]
+            return response(200, {'ok': True, 'presets': sorted(visible, key=lambda value: value['name'].casefold()),
+                                  'examples': examples})
+        if action == 'sequence-save' and 'example_id' in payload:
+            if set(payload) - {'action', 'actor', 'example_id', 'serial'}:
+                raise TaskError('导入示例时请勿同时修改已有序列')
+            return _copy_example(artifacts, path, payload['example_id'], actor, sequence_owner, payload.get('serial'), presets)
         preset_id = payload.get('id')
         if preset_id is not None and (not isinstance(preset_id, str) or not TASK_ID.fullmatch(preset_id)):
             raise TaskError('invalid Fastboot preset ID')

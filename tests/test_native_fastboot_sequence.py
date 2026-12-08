@@ -2,6 +2,7 @@
 from contextlib import contextmanager, nullcontext
 import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -11,6 +12,7 @@ import unittest
 from unittest import mock
 
 from decklab_core.collector_runtime import station_lock, station_registry
+from decklab_core.fastboot_examples import FILENAME as EXAMPLES_FILENAME, load_examples, stage_examples
 from decklab_core.flash_runner import LocalFlashExecutor
 from decklab_core.native_flash_sequence import _edit, parse_script, retained_payload, workspace_catalogue
 from decklab_core.tasks import TaskError
@@ -59,6 +61,45 @@ print(json.dumps(dict(event='result', result=dict(steps_completed=len(request['s
 
 
 class FastbootSequenceTests(unittest.TestCase):
+    def test_internal_example_can_be_copied_once_and_keeps_the_maintainer_board_scope(self):
+        data = b'fixture payload'
+        checksum = hashlib.sha256(data).hexdigest()
+        script = 'fastboot stage fixture.bin\nfastboot continue'
+        fixture = {'version': 1, 'examples': [{'id': 'test', 'name': 'Fixture', 'description': 'RAM test',
+            'script': script, 'files': {'fixture.bin': {'base64': base64.b64encode(data).decode(), 'sha256': checksum}}}]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, presets = root / 'examples.json', root / 'fastboot-sequences.json'
+            source.write_text(json.dumps(fixture))
+            (root / 'release-edition.txt').write_text('community')
+            with self.assertRaisesRegex(ValueError, 'internal release'):
+                stage_examples(root, source)
+            (root / 'release-edition.txt').write_text('internal')
+            stage_examples(root, source)
+            loaded = load_examples(root)
+            artifacts = mock.Mock()
+            artifacts.recovery_claim_locks.return_value = nullcontext()
+            artifacts.create.return_value = {'id': 'a' * 24}
+            artifacts.get.return_value = {'serial': 'FIXTURE', 'state': 'ready', 'direction': 'upload',
+                                          'size': len(data), 'sha256': checksum}
+            actor = 'shared-agent/' + 'b' * 16
+            request = {'action': 'sequence-save', 'example_id': 'test', 'serial': 'FIXTURE'}
+            with mock.patch('decklab_core.native_flash_sequence.load_examples', return_value=loaded):
+                catalogue = _edit(artifacts, presets, {'action': 'sequence-list'}, actor, actor).payload
+                self.assertEqual(catalogue['examples'][0]['files'], ['fixture.bin'])
+                self.assertEqual(catalogue['presets'], [])
+                created = _edit(artifacts, presets, request, actor, actor).payload['preset']
+                repeated = _edit(artifacts, presets, request, actor, actor).payload['preset']
+                self.assertEqual(created, repeated)
+            self.assertEqual(created['script'], script)
+            self.assertEqual(created['owner'], actor)
+            artifacts.create.assert_called_once_with('upload', 'fixture.bin', len(data), actor, 'FIXTURE')
+            artifacts.seal.assert_called_once_with('a' * 24, actor, expected_sha256=checksum)
+            fixture['examples'][0]['script'] += '\nfastboot erase rootfs'
+            (root / EXAMPLES_FILENAME).write_text(json.dumps(fixture))
+            with self.assertRaisesRegex(ValueError, 'diagnostic program'):
+                load_examples(root)
+
     def test_script_requires_explicit_usb_and_file_steps(self):
         artifact = 'b' * 24
         steps, commands = parse_script(f'# example\ngetvar:version-IC\ndownload {artifact}\ncontinue\nwait-usb 0x1001 spacemit,k3 30')

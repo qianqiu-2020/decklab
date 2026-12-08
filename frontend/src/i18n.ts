@@ -1644,6 +1644,7 @@
     '每条命令序列最多保留 100 个文件。': 'A sequence can keep up to 100 files.',
     '有多块盘时，请先读取设备存储再选择。': 'Read the device storage before selecting one of multiple disks.',
     '刷新序列': 'Refresh sequences', '此序列已在工位修改或删除。': 'This sequence has changed or been deleted on the station.',
+    '内置诊断示例': 'Built-in diagnostics', '选择示例': 'Choose an example', '复制到命令序列': 'Copy to sequences',
     '载入工位版本': 'Load saved revision', '清空已删除序列': 'Clear deleted sequence',
     '运行序列': 'Run sequence', '命令序列已删除': 'Sequence deleted',
     '命令序列已保存': 'Sequence saved', '暂存 Fastboot 文件': 'Stage Fastboot file', '文件已暂存': 'File staged',

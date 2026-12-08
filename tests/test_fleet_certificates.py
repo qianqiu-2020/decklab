@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from decklab_core.fleet_node import FleetNode, center_post
 from decklab_core.fleet_node_execution import FleetError
@@ -22,6 +22,46 @@ from decklab_core.web_tls import https_listener, local_certificate
 from decklab_fleet.certificates import StationIssuer, san_name
 from decklab_fleet.http import FleetHTTP
 from decklab_fleet.store import FleetError as CenterError, FleetStore
+
+
+class StationCertificateCompatibilityTests(unittest.TestCase):
+    def test_issues_with_station_system_cryptography(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            center, _ = local_certificate(base / 'ca', {'127.0.0.1'})
+            issuer = center.with_name('issuer.pem').read_bytes()
+            key = serialization.load_pem_private_key(issuer, None)
+            root = x509.load_pem_x509_certificate(issuer)
+            pem = serialization.Encoding.PEM
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            expires = now + timedelta(days=2)
+            names = ['station.example.test', '192.0.2.15']
+
+            def sign(identity, payload):
+                if not payload:
+                    return {'names': names}
+                csr = x509.load_pem_x509_csr(payload['csr'].encode())
+                certificate = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(root.subject)
+                               .public_key(csr.public_key()).serial_number(x509.random_serial_number())
+                               .not_valid_before(now - timedelta(minutes=1)).not_valid_after(expires)
+                               .add_extension(csr.extensions[0].value, True)
+                               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False)
+                               .sign(key, hashes.SHA256()))
+                trust = root.public_bytes(pem)
+                return dict(names=names, chain=(certificate.public_bytes(pem) + trust).decode(),
+                            root=trust.decode(), expires=int(expires.timestamp()))
+
+            fleet, update = Mock(), Mock()
+            fleet.certificate_identity.return_value = ('center', 'station')
+            fleet.request_certificate.side_effect = sign
+            managed = ManagedWebCertificate(base, fleet, 8443, deployment_only=False, update=update)
+            managed.refresh()
+            self.assertEqual(update.call_args.args[1], 'active')
+            self.assertEqual(managed.active['names'], names)
+            self.assertEqual(managed.active['expires'], int(expires.timestamp()))
 
 
 class FleetCertificatesTests(unittest.TestCase):

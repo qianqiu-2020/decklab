@@ -1,6 +1,7 @@
 """Enroll and renew the Web certificate with the station's registered center."""
 import ipaddress
 from base64 import b64decode, b64encode
+from datetime import timezone
 import json
 import os
 from pathlib import Path
@@ -144,15 +145,23 @@ class ManagedWebCertificate:
         response = self.fleet.request_certificate(identity, {'csr': csr})
         if response.get('names') != names or self.identity() != identity:
             raise ValueError('Station certificate assignment changed')
-        chain = x509.load_pem_x509_certificates(response['chain'].encode('ascii'))
+        marker = b'-----END CERTIFICATE-----'
+        *blocks, remaining = response['chain'].encode('ascii').split(marker)
+        if not blocks or remaining.strip() or any(not block.strip().startswith(b'-----BEGIN CERTIFICATE-----') for block in blocks):
+            raise ValueError('Invalid issued certificate chain')
+        chain = [x509.load_pem_x509_certificate(block.strip() + b'\n' + marker + b'\n') for block in blocks]
         root = x509.load_pem_x509_certificate(response['root'].encode('ascii'))
         certificate = chain[0]
-        expires = int(certificate.not_valid_after_utc.timestamp())
+        valid_until = (certificate.not_valid_after_utc if hasattr(certificate, 'not_valid_after_utc')
+                       else certificate.not_valid_after.replace(tzinfo=timezone.utc))
+        expires = int(valid_until.timestamp())
         try:
             received_names = list(certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value)
         except (x509.ExtensionNotFound, x509.DuplicateExtension):
             raise ValueError('Invalid certificate address extension') from None
-        if certificate.public_key() != key.public_key() or response.get('expires') != expires or received_names != expected:
+        public_key = serialization.PublicFormat.SubjectPublicKeyInfo
+        if (certificate.public_key().public_bytes(pem, public_key) != key.public_key().public_bytes(pem, public_key)
+                or response.get('expires') != expires or received_names != expected):
             raise ValueError('Issued certificate differs from the station request')
         # OpenSSL ignores the metadata line preceding the PEM. Publish metadata,
         # certificate chain and local key in one atomic replacement.

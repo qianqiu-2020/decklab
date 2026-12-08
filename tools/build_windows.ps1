@@ -4,13 +4,13 @@ param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [
       [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime, [switch]$WithoutDesktop, [string]$NativeGateway,
       [string]$TerminalWorker, [string]$VisualRunner,
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
-      [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents,
+      [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents, [string]$FastbootExamples,
       [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
       [string]$FleetCenterURL, [string]$FleetCenterCA, [string]$Compiler, [switch]$CoreOnly)
 
 if ($WithoutDesktop -and $CoreOnly) { throw 'WithoutDesktop needs the station flashing bundle.' }
 if ($NativeGateway) { $NativeGateway = (Resolve-Path -LiteralPath $NativeGateway).Path }
-if (($LegacyComponents -or $FleetCenterURL -or $FleetCenterCA -or $NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
+if (($LegacyComponents -or $FleetCenterURL -or $FleetCenterCA -or $NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $FastbootExamples -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
     throw 'Organization defaults, host tools, test cases, media and private CA require an internal release channel.'
 }
 
@@ -247,6 +247,10 @@ try {
     if ($StationDefaults) { $defaultsArguments += $StationDefaults }
     & $python -c 'import sys; from decklab_core.station_defaults import write_packaged_defaults; write_packaged_defaults(*sys.argv[1:])' @defaultsArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid private station defaults.' }
+    $exampleArguments = @((Split-Path -Parent $updateChannel))
+    if ($FastbootExamples) { $exampleArguments += (Resolve-Path -LiteralPath $FastbootExamples).Path }
+    & $python -c 'import sys; from decklab_core.fastboot_examples import stage_examples; stage_examples(*sys.argv[1:])' @exampleArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid bundled Fastboot examples.' }
     $dockerInstallerTarget = Join-Path $bundle '_internal\station-docker-installer.txt'
     if ($StationDockerInstaller) {
         [IO.File]::WriteAllText($dockerInstallerTarget, $StationDockerInstaller, (New-Object Text.UTF8Encoding($false)))

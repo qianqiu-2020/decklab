@@ -11,6 +11,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
   type Task = FlashTaskReceipt;
   type Files = Record<string, string>;
   interface Preset {id: string; revision: string; name: string; script: string; files?: Files}
+  interface Example {id: string; name: string; description: string; script: string; files: string[]}
+  interface SequenceList {presets: Preset[]; examples?: Example[]}
   interface Options {
     host: HTMLDetailsElement;
     request<T extends object>(url: string, payload?: object): Promise<T>;
@@ -27,7 +29,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
 
   function mountFastbootSequence(options: Options) {
     const host = options.host;
-    let presets: Preset[] = [], selected: Preset | null = null, name = '', script = '', note = '';
+    let presets: Preset[] = [], examples: Example[] = [], exampleId = '';
+    let selected: Preset | null = null, name = '', script = '', note = '';
     let files: Files = {}, replaceName = '', working = false, uploading = false, openedFromDownloads = false;
     const storage = (target: string) => 'decklab-fastboot-sequence:' + target;
     const pending = new Map<string, string>();
@@ -88,8 +91,21 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       const reference = requestFor(board?.target_id), disabled = busy || working || uploading;
       const dirty = !!selected && draftChanged(selected);
       const changed = presetChanged();
+      const example = examples.find(item => item.id === exampleId);
       render(h(Fragment, null,
         h('summary', null, '自定义 Fastboot'),
+        examples.length ? h('details', {class:'fl-details', key:'examples'},
+          h('summary', null, '内置诊断示例'),
+          h('div', {class:'ft-actions'},
+            h('select', {'aria-label':tr('内置诊断示例'), value:exampleId, disabled,
+              onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
+                exampleId = event.currentTarget.value;
+                draw();
+              }}, h('option', {value:''}, '选择示例'),
+              examples.map(item => h('option', {key:item.id, value:item.id}, item.name))),
+            h('button', {type:'button', disabled:disabled || !example, onClick:copyExample}, '复制到命令序列')),
+          example ? h(Fragment, null, h('p', {class:'fl-hint'}, example.description),
+            h('pre', {'data-i18n-ignore':''}, example.script)) : null) : null,
         h('div', {class:'fl-sequence-header'},
           h('label', {class:'ft-field'}, '命令序列', h('select', {id:'fl-sequence-picker', value:selected?.id || '', disabled,
             onChange:(ev: import('preact').TargetedEvent<HTMLSelectElement>) => select(ev.currentTarget.value)},
@@ -154,8 +170,9 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       working = true;
       draw();
       try {
-        const response = await options.request<{presets:Preset[]}>(endpoint, {action:'sequence-list'});
+        const response = await options.request<SequenceList>(endpoint, {action:'sequence-list'});
         presets = response.presets;
+        examples = response.examples || [];
         note = '';
       } catch (error) { note = errorText(error); }
       finally { working = false; draw(); }
@@ -170,15 +187,32 @@ export const {mountFastbootSequence} = (function (browser: Window) {
           throw new Error(tr('仍在编辑当前序列。'));
       }
       const generation = board.target_generation;
-      const response = await options.request<{presets:Preset[]}>(endpoint, {action:'sequence-list'});
+      const response = await options.request<SequenceList>(endpoint, {action:'sequence-list'});
       if (!options.current(board, sequence) || options.view().busy || generation !== board.target_generation)
         throw new Error(tr('当前设备或任务状态已变化，请重新选择。'));
       const preset = response.presets.find(item => item.id === directory.id && item.revision === directory.revision);
       if (!preset) throw new Error(tr('序列已修改，请刷新已下载后重新选择。'));
       presets = response.presets;
+      examples = response.examples || [];
       select(preset.id);
       openedFromDownloads = !host.open;
       host.open = true;
+    }
+
+    async function copyExample() {
+      if (!exampleId || working || uploading || options.view().busy) return;
+      if (selected ? draftChanged(selected) : !!(name.trim() || script.trim() || Object.keys(files).length)) {
+        if (!browser.confirm(tr('当前序列有未保存的改动，确定打开其他序列？'))) return;
+      }
+      working = true;
+      draw();
+      try {
+        const {preset} = await options.request<{preset:Preset}>(endpoint, {action:'sequence-save', example_id:exampleId});
+        presets = [...presets.filter(item => item.id !== preset.id), preset];
+        select(preset.id);
+        note = '命令序列已保存';
+      } catch (error) { note = errorText(error); }
+      finally { working = false; draw(); }
     }
 
     async function edit(remove: boolean) {

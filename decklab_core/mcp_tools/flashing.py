@@ -190,13 +190,19 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_fastboot_sequences(ctx: Context) -> dict[str, Any]:
-        """List the Fastboot sequences visible to this administrator or maintainer credential."""
+        """List saved Fastboot sequences and bundled diagnostic examples available to this credential."""
         return call(ctx, adapter.fastboot_sequences, action='sequence-list')
 
     @server.tool(annotations=staging, structured_output=True)
-    def save_fastboot_sequence(name: str, script: str, ctx: Context, preset_id: str = '',
-                               revision: str = '', files: dict[str, str] | None = None) -> dict[str, Any]:
-        """Save a Fastboot sequence in this credential's workspace. Write one step per line. Use files to map workspace filenames to sealed uploads, then refer to them with fastboot stage FILE. Omit preset_id and revision to create, or provide both to update."""
+    def save_fastboot_sequence(ctx: Context, name: str = '', script: str = '', preset_id: str = '',
+                               revision: str = '', files: dict[str, str] | None = None,
+                               example_id: str = '', serial: str = '') -> dict[str, Any]:
+        """Save an explicit sequence, or copy an example from list_fastboot_sequences without running it. Use name and script to edit; map staged filenames to sealed uploads. To copy an example, pass example_id alone. A multi-board maintainer also supplies the intended board serial."""
+        if example_id:
+            if name or script or preset_id or revision or files is not None:
+                raise ToolError('Copy an example before editing the saved sequence')
+            fields = {'serial': serial} if serial else {}
+            return call(ctx, adapter.fastboot_sequences, action='sequence-save', example_id=example_id, **fields)
         if bool(preset_id) != bool(revision):
             raise ToolError('Provide both preset_id and revision to update a saved sequence')
         fields = {'id': preset_id, 'revision': revision} if preset_id else {}

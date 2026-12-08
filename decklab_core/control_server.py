@@ -2026,7 +2026,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if grant and grant['scope'] == 'device':
                     if not sequence_preset and not payload.get('key') and not payload.get('target_id') and route not in ('/api/task-cancel', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete'):
                         return self._json(403, {'error': '此令牌需要指定设备 key 或已核实的 USB 目标'})
-                    if not sequence_preset:
+                    copying_example = sequence_preset and payload.get('action') == 'sequence-save' and 'example_id' in payload
+                    if not sequence_preset or copying_example:
                         payload['serial'] = grant['serial']
                 if grant and grant['scope'] == 'connection':
                     terminal_task = route == '/api/task-start' and payload.get('kind') in ('adb-connect', 'ssh-connect')
