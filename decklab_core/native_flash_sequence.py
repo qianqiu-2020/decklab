@@ -266,7 +266,11 @@ def handle(manager, discovery, payload, actor, *, sequence_owner=''):
         raise TaskError('自定义 Fastboot 需要 Go 工位后端', 409)
     path = Path(artifacts.root).parent / 'fastboot-sequences.json'
     if payload['action'] != 'sequence-run':
-        return _edit(artifacts, path, payload, actor, sequence_owner)
+        # The browser adds its per-tab identity to JSON POSTs. Preset operations
+        # are scoped by the authenticated owner, while runs use the tab lease.
+        request = dict(payload)
+        request.pop('client_id', None)
+        return _edit(artifacts, path, request, actor, sequence_owner)
     if set(payload) - {'action', 'actor', 'client_id', 'id', 'revision', 'target_id', 'target_generation', 'serial', 'request_id'}:
         raise TaskError('invalid Fastboot run request')
     target, generation, preset_id = (payload.get(key) for key in ('target_id', 'target_generation', 'id'))

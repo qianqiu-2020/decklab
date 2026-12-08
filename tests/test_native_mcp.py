@@ -4877,12 +4877,12 @@ class InstalledGatewayTests(unittest.TestCase):
                 return lambda payload=None, route='/api/flash-target': api_request(
                     fixture.url, route, '', payload=payload, headers=headers)
 
-            request = {'action':'sequence-save', 'name':'Browser preset', 'script':'getvar:version-IC'}
+            request = {'action':'sequence-save', 'client_id':'browser-tab-1', 'name':'Browser preset', 'script':'getvar:version-IC'}
             self.assertEqual(browser('operator')(request)[0], 403)
             edit = browser('maintainer')
             status, saved = edit(request)
             self.assertEqual(status, 200, saved)
-            self.assertEqual(edit({'action':'sequence-list'})[1]['presets'], [saved['preset']])
+            self.assertEqual(edit({'action':'sequence-list', 'client_id':'browser-tab-1'})[1]['presets'], [saved['preset']])
             self.assertEqual([item['id'] for item in edit(route=library)[1]['sequences']], [saved['preset']['id']])
             self.assertEqual(browser('operator')(route=library)[0], 403)
             self.assertEqual(success('list_fastboot_sequences', fixture.token)['presets'], [owner])

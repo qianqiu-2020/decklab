@@ -157,6 +157,37 @@ class FastbootSequenceTests(unittest.TestCase):
             self.assertEqual(workspace_catalogue(root / 'artifacts', None), (members, []))
 
     @unittest.skipUnless(GATEWAY, 'set native gateway under test')
+    def test_browser_can_list_copy_and_delete_a_bundled_template_with_its_tab_identity(self):
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard, gateway=Path(GATEWAY)) as registry:
+                yield registry
+
+        data = b'fixture payload'
+        example = {'id': 'test', 'name': 'Fixture', 'description': 'RAM test',
+                   'script': 'fastboot stage fixture.bin\nfastboot continue',
+                   'files': {'fixture.bin': (data, hashlib.sha256(data).hexdigest())}}
+        env = {key: value for key, value in os.environ.items() if not key.startswith(('DECKLAB_', 'SERIALD_'))}
+        with mock.patch.dict(os.environ, {**env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), automatic_flashing(
+                open_registry=open_registry) as fixture, mock.patch(
+                    'decklab_core.native_flash_sequence.load_examples', return_value={'test': example}):
+            def api(action, **payload):
+                return api_request(fixture.url, '/api/flash-target', fixture.token,
+                                   payload={'action': action, 'client_id': 'browser-tab-1', **payload})
+
+            status, result = api('sequence-list')
+            self.assertEqual(status, 200, result)
+            self.assertEqual([row['id'] for row in result['examples']], ['test'])
+            status, result = api('sequence-save', example_id='test')
+            self.assertEqual(status, 200, result)
+            preset = result['preset']
+            self.assertEqual(preset['script'], example['script'])
+            self.assertEqual(api('sequence-list')[1]['presets'], [preset])
+            self.assertEqual(api('sequence-list', target_id='unrelated')[0], 400)
+            self.assertEqual(api('sequence-delete', id=preset['id'], revision=preset['revision'])[0], 200)
+            self.assertEqual(api('sequence-list')[1]['presets'], [])
+
+    @unittest.skipUnless(GATEWAY, 'set native gateway under test')
     def test_sequence_is_pinned_replayed_and_archived(self):
         @contextmanager
         def open_registry(base):
