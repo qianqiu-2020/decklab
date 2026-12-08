@@ -37,14 +37,14 @@ export interface Attempt {
 type RequestTask = <R extends object>(url: string, payload?: object) => Promise<R>;
 
 export async function confirmAttempt<T extends Attempt>(request: RequestTask, original: T,
-  scope: object, originalQuery: string, reason: string): Promise<T> {
+  scope: object, originalQuery: string, reason: string, actor = 'web'): Promise<T> {
   const attempt = original.flash?.attempt_id;
   const matches = (task?: T): task is T => {
     const details = task?.flash;
     const proof = details?.recovery_confirmation || task?.result?.recovery_confirmation;
     return !!task && task.id === original.id && task.kind === original.kind && task.state === original.state
       && task.outcome === original.outcome && details?.attempt_id === attempt && details?.recovery_required !== true
-      && proof?.reason === reason && proof.actor === 'web' && (!proof.attempt_id || proof.attempt_id === attempt)
+      && proof?.reason === reason && proof.actor === actor && (!proof.attempt_id || proof.attempt_id === attempt)
       && (proof.process_stopped_confirmed === true || proof.confirmed_stopped === true);
   };
   if (!attempt) throw new Error('请选择原恢复任务的执行编号');

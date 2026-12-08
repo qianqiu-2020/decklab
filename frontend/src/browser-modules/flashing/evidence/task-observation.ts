@@ -37,6 +37,7 @@ export const {createTaskObservation} = (function (browser: Window) {
     status(message: string, error?: boolean): void;
     busy(value: boolean): void;
     paint(): void;
+    recoveryActor(task: Task, board: Board): string;
     maySkip(): boolean;
     trace: {
       reset(): void; startPage(truncated: boolean): void; append(event: Event): void;
@@ -226,13 +227,15 @@ export const {createTaskObservation} = (function (browser: Window) {
       const {board, task, sequence, busy} = options.view();
       if (busy || !board || !task?.flash?.recovery_required || !binding.attemptId || binding.taskId !== task.id
           || binding.attemptId !== task.flash.attempt_id || active(task)) return;
+      const actor = options.recoveryActor(task, board);
+      if (!actor) return;
       const current = () => matches(board, sequence, task.id) && options.view().task?.flash?.attempt_id === binding.attemptId;
       options.busy(true);
       options.paint();
       options.status('正在核对并释放恢复占用…');
       try {
         const url = '/api/task?id=' + encodeURIComponent(task.id) + options.query(board);
-        const receipt = await confirmAttempt(options.request, task, options.scope(board), url, reason);
+        const receipt = await confirmAttempt(options.request, task, options.scope(board), url, reason, actor);
         if (!current()) return;
         observe(receipt, board, sequence);
         options.status('已释放恢复占用；这不表示写入成功，原任务结果保持不变。');

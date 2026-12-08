@@ -21,6 +21,7 @@ type flashProbeRequest struct {
 	Action       string           `json:"action"`
 	TaskID       string           `json:"task_id"`
 	Actor        string           `json:"actor"`
+	Maintainer   bool             `json:"maintainer,omitempty"`
 	ClientID     string           `json:"client_id"`
 	TargetID     string           `json:"target_id"`
 	Generation   string           `json:"generation"`
@@ -435,10 +436,16 @@ func boardFromFlashRead(ctx context.Context, tx *sql.Tx, target, serial, source 
 	return upsertBoardIdentity(ctx, tx, boardIdentityRequest{Serial: serial, Info: info}, now)
 }
 
+func flashRecoveryMaintainer(actor string, maintainer bool) bool {
+	return maintainer && boardGrantActor.MatchString(actor)
+}
+
+func matchesScopedFlashRecovery(actor, serial, generation, originalSerial, originalGeneration, preparedGeneration string) bool {
+	return actor == "web" || validRegistrySerial(serial) && serial == originalSerial &&
+		taskReceiptID.MatchString(generation) && (generation == originalGeneration || generation == preparedGeneration)
+}
+
 func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, state string, now float64) error {
-	if req.Actor != "web" {
-		return &QueueFailure{403, "only a human operator can confirm flash recovery"}
-	}
 	reason := strings.TrimSpace(req.Reason)
 	if !req.Stopped || reason == "" || len(reason) > 2048 || strings.ContainsFunc(reason, func(r rune) bool { return r < 32 || r >= 127 && r <= 159 }) {
 		return &QueueFailure{409, "confirm that the original flashing process has stopped and provide a reason"}
@@ -546,6 +553,10 @@ func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest)
 			return flashProbeReply{}, err
 		}
 		if req.Action == "recover" {
+			if req.Actor != "web" && (!flashRecoveryMaintainer(req.Actor, req.Maintainer) || actor != req.Actor ||
+				!matchesScopedFlashRecovery(req.Actor, req.Serial, req.Generation, d.Serial, d.Generation, "")) {
+				return flashProbeReply{}, flashProbeStale
+			}
 			return reply, recoverFlashProbe(ctx, tx, req, d, state, now)
 		}
 		if state != "running" || actor != req.Actor || !d.matches(req) {

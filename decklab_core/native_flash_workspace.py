@@ -82,8 +82,8 @@ class NativeFlashWorkspace(NativeFlashExecution):
 def start(actions, payload, actor, input_digest):
     from .flash_tasks import FlashOperation, _new_workspace_record
 
-    if actor != 'web':
-        raise TaskError('opening the USB storage workspace requires the web owner', 403)
+    if actor != 'web' and not actions.maintainer:
+        raise TaskError('opening the USB storage workspace requires a board maintainer grant', 403)
     manager = actions.manager
     owner = manager.tasks.registry_owner
     request_id = payload.get('request_id')
@@ -116,6 +116,7 @@ def start(actions, payload, actor, input_digest):
     def accept(capacity):
         check_local_attachment(manager, binding.serial, actor, client)
         return native._call('accept-workspace', task_id, client_id=client, serial=binding.serial,
+                            maintainer=actions.maintainer,
                             worker_capacity=capacity, target_id=binding.target_id,
                             generation=binding.target_generation, proof=native.proof,
                             request_id=request_id, input_digest=input_digest, binding_revision=binding.binding_revision,

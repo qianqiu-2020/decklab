@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 
 OWNER_TOOLS = frozenset({
-    'confirm_flash_recovery', 'skip_flash_verification',
+    'skip_flash_verification',
     'read_board_eeprom', 'save_board_eeprom',
 })
 
@@ -39,7 +39,7 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
     def read_device_storage(target: FlashTarget, binding_revision: int, request_id: str, ctx: Context,
                             read_system: bool = True, execution_lease: dict[str, Any] | None = None,
                             temporary_snapshot: bool = False) -> dict[str, Any]:
-        """Read a whole-chip NOR backup and, with read_system, system-disk partitions and OS versions. Go stations require owner access and the exact USB target. Choose temporary_snapshot to match the Web storage workspace. It is eligible for cleanup when the workspace ends. To keep that snapshot, set retain_backup when confirming a reviewed write. Poll get_task by request_id and use cancel_task to close a read-only workspace."""
+        """Read a whole-chip NOR backup and, with read_system, system-disk partitions and OS versions. Go stations require owner access or a maintainer grant for the board, and its exact verified USB target. Choose temporary_snapshot to match the Web storage workspace. It is eligible for cleanup when the workspace ends. To keep that snapshot, set retain_backup when confirming a reviewed write. Poll get_task by request_id and use cancel_task to close a read-only workspace."""
         return call(ctx, adapter.read_storage, target=target, binding_revision=binding_revision,
                     request_id=request_id, read_system=read_system, execution_lease=execution_lease,
                     temporary_snapshot=temporary_snapshot)
@@ -160,9 +160,9 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
     @server.tool(annotations=write, structured_output=True)
     def confirm_flash_recovery(target: FlashTarget, task_id: str, attempt_id: str, confirm_stopped: bool,
                                reason: str, ctx: Context) -> dict[str, Any]:
-        """Record the human operator's confirmation that the original flashing, RAM boot, or board case attempt stopped. Station owner only. Review the original task's ID, attempt_id and USB target binding or registered board first. Releases only the original recovery hold. A lost response is checked by reading that same task."""
-        return owner_call(ctx, adapter.confirm_flash_recovery, target=target, task_id=task_id,
-                          attempt_id=attempt_id, confirm_stopped=confirm_stopped, reason=reason)
+        """Record the human operator's confirmation that the original process stopped. Board maintainers can release their own USB flashing recovery holds using the original USB target and generation. Station owners can also recover board case tasks. Review the original task and attempt ID first. Check that same task after a lost response."""
+        return call(ctx, adapter.confirm_flash_recovery, target=target, task_id=task_id,
+                    attempt_id=attempt_id, confirm_stopped=confirm_stopped, reason=reason)
 
     @server.tool(annotations=staging, structured_output=True)
     def create_flash_artifact(target: FlashTarget, name: str, size: int, ctx: Context,

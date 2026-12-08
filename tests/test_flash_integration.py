@@ -120,7 +120,7 @@ class FakeFlashExecutor:
         self.preparations.append(identity)
         self.requires_prepare = False
         if on_event:
-            on_event({'type': 'progress', 'phase': 'prepare', 'done': 0, 'total': 0})
+            on_event({'event': 'progress', 'phase': 'prepare', 'done': 0, 'total': 0})
         return {'ok': True}
 
     def execute(self, binding, plan, on_event=None, check=lambda: None, **identity):
@@ -128,7 +128,7 @@ class FakeFlashExecutor:
         self.executions.append(copy.deepcopy((plan, identity)))
         self.started.set()
         if on_event:
-            on_event({'type': 'progress', 'phase': 'writing', 'done': 0,
+            on_event({'event': 'progress', 'phase': 'writing', 'done': 0,
                       'total': sum(item['size'] for item in plan['writes'])})
         while self.block and not self.release.wait(.02):
             check()

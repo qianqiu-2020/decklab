@@ -68,10 +68,10 @@ func beginFlashSelection(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 	return d.SelectionDeadline, err
 }
 
-func validateFlashSelectionPlan(raw string, d flashExecuteBinding) (flashExecutePlan, error) {
+func validateFlashSelectionPlan(raw string, d flashExecuteBinding, actor string) (flashExecutePlan, error) {
 	var plan flashExecutePlan
 	if raw == "" || len(raw) > maxFlashPreviewPlanBytes || !safeFlashExecuteValue(json.RawMessage(raw)) ||
-		json.Unmarshal([]byte(raw), &plan) != nil || plan.Actor != "web" || plan.Serial != d.Serial ||
+		json.Unmarshal([]byte(raw), &plan) != nil || plan.Actor != actor || plan.Serial != d.Serial ||
 		plan.TargetID != d.TargetID || plan.Generation != d.effectiveGeneration() || plan.Revision != d.Revision ||
 		plan.Operation != "" || plan.BindingDigest != d.SelectionBinding || plan.SelectionTask != d.Attempt ||
 		plan.RequiresPrepare == nil || *plan.RequiresPrepare || !plan.readyForPreview() ||
@@ -158,7 +158,7 @@ func persistFlashSelectionPlan(ctx context.Context, tx *sql.Tx, req flashPrepare
 	if !taskReceiptID.MatchString(req.PlanID) {
 		return flashExecuteInvalid
 	}
-	if _, err := validateFlashSelectionPlan(req.PlanDocument, d); err != nil {
+	if _, err := validateFlashSelectionPlan(req.PlanDocument, d, req.Actor); err != nil {
 		return err
 	}
 	hash := sha256.Sum256([]byte(req.PlanDocument))
@@ -191,7 +191,7 @@ func loadFlashSelectionPlan(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 	if created < d.SelectionDeadline-600 || now-created > 600 || hex.EncodeToString(hash[:]) != digest {
 		return nil, flashSelectionStale
 	}
-	if _, err := validateFlashSelectionPlan(raw, d); err != nil {
+	if _, err := validateFlashSelectionPlan(raw, d, req.Actor); err != nil {
 		return nil, err
 	}
 	var fields map[string]json.RawMessage
@@ -214,7 +214,8 @@ func claimFlashSelectionSources(ctx context.Context, tx *sql.Tx, task string, pl
 	for id := range sources {
 		result, err := tx.ExecContext(ctx, `UPDATE transfer_artifacts SET state='claimed',task_id=?,updated=?
 			WHERE id=? AND direction='upload' AND size>0 AND received=size AND
-			(state='ready' OR state='claimed' AND task_id=?)`, task, now, id, task)
+			(state='ready' OR state='claimed' AND task_id=?) AND (?='web' OR actor=? AND serial=?)`,
+			task, now, id, task, plan.Actor, plan.Actor, plan.Serial)
 		if err != nil {
 			return err
 		}
@@ -257,7 +258,7 @@ func applyFlashSelection(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 			return nil, err
 		}
 		d.PlanID, d.PlanDigest = req.PlanID, req.PlanDigest
-		plan, _, err := readyFlashPlan(ctx, tx, &d, "web")
+		plan, _, err := readyFlashPlan(ctx, tx, &d, req.Actor)
 		if err != nil {
 			return nil, err
 		}

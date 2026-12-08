@@ -484,9 +484,8 @@ func recoverFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewReques
 }
 
 func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequest) (flashPreviewReply, error) {
-	ownerOnly := req.Action == "claims" || req.Action == "recover"
-	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) || ownerOnly ||
-		req.Action == "accept" && !req.Maintainer) {
+	privileged := req.Action == "accept" || req.Action == "claims" || req.Action == "recover"
+	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) || privileged && !req.Maintainer) {
 		return flashPreviewReply{}, &QueueFailure{403, "ordinary flash preview requires the web owner"}
 	}
 	if req.Action != "match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 || len(req.Selector) > 2048 ||
@@ -504,7 +503,7 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 			return acceptFlashPreview(ctx, tx, req, now)
 		}
 		actor := req.Actor
-		if req.Action == "claims" || req.Action == "recover" {
+		if req.Actor == "web" && (req.Action == "claims" || req.Action == "recover") {
 			actor = "" // The station owner can reconcile a stopped delegated task.
 		}
 		d, fields, state, client, cancelled, err := readFlashPreview(ctx, tx, req.TaskID, actor)
@@ -515,9 +514,15 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 		reply := flashPreviewReply{Changed: &changed}
 		switch req.Action {
 		case "claims":
+			if req.Actor != "web" && req.Serial != d.Serial {
+				return flashPreviewReply{}, flashPreviewStale
+			}
 			claims, err := claimedFlashExecuteArtifacts(ctx, tx, req.TaskID)
 			return flashPreviewReply{Claims: &claims}, err
 		case "recover":
+			if !matchesScopedFlashRecovery(req.Actor, req.Serial, req.Generation, d.Serial, d.Generation, d.FinalGeneration) {
+				return flashPreviewReply{}, flashPreviewStale
+			}
 			return reply, recoverFlashPreview(ctx, tx, req, d, fields, state, now)
 		}
 		if state != "running" {

@@ -246,6 +246,7 @@ interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['fl
 
 interface FlashTaskReceipt extends FlashWorkspaceTaskView {
   kind: string;
+  actor?: string;
   request_id?: string;
   error?: string;
   created?: number;

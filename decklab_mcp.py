@@ -1408,19 +1408,22 @@ class Adapter:
         with self.writing(client, identity=scope.get('target_id')):
             return self._confirm_recovery_attempt(task_id, attempt_id, reason, read_task, lambda: client.request(
                 '/api/flash-recovery', payload={**scope, 'id': task_id, 'attempt_id': attempt_id,
-                                                'confirm_stopped': True, 'reason': reason}))
+                                                'confirm_stopped': True, 'reason': reason}),
+                own_task=not MCP_OWNER.get())
 
-    def _confirm_recovery_attempt(self, task_id, attempt_id, reason, read_task, submit):
+    def _confirm_recovery_attempt(self, task_id, attempt_id, reason, read_task, submit, *, own_task=False):
+        original = read_task()
+        confirmer = original.get('actor') if own_task else 'web'
+
         def confirmed(task):
             details = task.get('flash') or {}
             proof = details.get('recovery_confirmation') or (task.get('result') or {}).get('recovery_confirmation') or {}
             return (task.get('id') == task_id and details.get('attempt_id') == attempt_id
                     and details.get('recovery_required') is not True
-                    and proof.get('attempt_id', attempt_id) == attempt_id and proof.get('actor') == 'web'
+                    and proof.get('attempt_id', attempt_id) == attempt_id and bool(confirmer) and proof.get('actor') == confirmer
                     and proof.get('reason') == reason
                     and (proof.get('process_stopped_confirmed') is True or proof.get('confirmed_stopped') is True))
 
-        original = read_task()
         if confirmed(original):
             return {'ok': True, 'task': original}
         if (original['flash'].get('recovery_required') is not True

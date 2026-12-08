@@ -1,9 +1,9 @@
-/* Recover the owner's original board-control task and its verified USB attachment. */
+/* Recover the original board-control task and its verified USB attachment. */
 export const {createControlledDownload, createDownloadPreparation} = (function (browser: Window) {
   'use strict';
 
   interface Board {key?: string; serial?: string; connection_id?: string; controlled_download_supported?: boolean}
-  interface Pending {request_id: string; serial: string; connection_id: string}
+  interface Pending {request_id: string; serial: string; connection_id: string; actor: string}
   interface Target {target_id: string; target_generation: string; serial: string}
   interface Attachment extends Target {board_serial?: string; present?: boolean}
   interface Result {
@@ -40,6 +40,7 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
     watch(task: Task, scope: {key: string; serial: string}, report: (task: Task) => void, current: () => boolean): Promise<Result | null>;
     query(target: Target): string;
     clientId(): string;
+    actor(): string;
     view(): View;
     hasTarget(): boolean;
     phaseLabel(phase: string): string | undefined;
@@ -59,16 +60,17 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
   const responseStatus = (error: unknown): number | undefined => error && typeof error === 'object' && 'result' in error
     && error.result && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
 
-  function reference(board: Board, pending?: Pending | null): Pending | null {
+  function reference(board: Board, actor: string, pending?: Pending | null): Pending | null {
     if (!board.serial) return null;
-    const key = 'decklab-controlled-download:' + board.serial;
+    const key = 'decklab-controlled-download:' + (actor === 'web' ? '' : actor + ':') + board.serial;
     try {
       if (pending === undefined) {
         const saved: unknown = JSON.parse(browser.sessionStorage?.getItem(key) || 'null');
         if (saved && typeof saved === 'object' && 'serial' in saved && saved.serial === board.serial
+            && ('actor' in saved ? saved.actor : 'web') === actor
             && 'connection_id' in saved && typeof saved.connection_id === 'string' && saved.connection_id
             && 'request_id' in saved && typeof saved.request_id === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(saved.request_id))
-          return {serial:saved.serial, connection_id:saved.connection_id, request_id:saved.request_id};
+          return {serial:saved.serial, connection_id:saved.connection_id, request_id:saved.request_id, actor};
       } else if (pending) browser.sessionStorage?.setItem(key, JSON.stringify(pending));
       else browser.sessionStorage?.removeItem(key);
     } catch (_) { /* The collector still fences unresolved attempts. */ }
@@ -81,17 +83,17 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
 
     function clear(board: Board, pending: Pending) {
       if (state !== pending) return;
-      reference(board, null);
+      reference(board, pending.actor, null);
       state = null;
       options.uncertain(false);
     }
 
     async function observe(initial: Task, board: Board, pending: Pending, currentView: () => boolean) {
-      const current = () => currentView() && state === pending;
+      const current = () => currentView() && state === pending && options.actor() === pending.actor;
       const result = await options.watch(initial, {key:'', serial:pending.serial}, value => {
         const targets = value.targets || [];
         if (!current()) return;
-        if (value.kind !== 'hardware-enter-download' || value.actor !== 'web' || value.request_id !== pending.request_id
+        if (value.kind !== 'hardware-enter-download' || value.actor !== pending.actor || value.request_id !== pending.request_id
             || targets.length !== 1 || targets[0]?.serial !== pending.serial || targets[0]?.connection_id !== pending.connection_id)
           throw new Error('任务响应与请求不匹配');
         if (['queued', 'running'].includes(value.state)) {
@@ -138,7 +140,7 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
 
     async function resume() {
       const {pageBoard:board, epoch, preparing} = options.view(), pending = pendingTask();
-      if (preparing || !board || !pending) return;
+      if (preparing || !board || !pending || options.actor() !== pending.actor) return;
       const current = () => {
         const view = options.view();
         return view.open && view.pageBoard === board && epoch === view.epoch;
@@ -158,10 +160,10 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
 
     async function submit(board: Board, details: Submission, current: () => boolean) {
       if (!board.serial || !board.connection_id || state || !current()) return false;
-      const pending = {serial:board.serial, connection_id:board.connection_id, request_id:details.request_id};
+      const pending = {serial:board.serial, connection_id:board.connection_id, request_id:details.request_id, actor:options.actor()};
       state = pending;
       options.uncertain(true);
-      reference(board, pending);
+      reference(board, pending.actor, pending);
       options.paint();
       let original: {task: Task};
       try {
@@ -192,7 +194,7 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
       setLegacy(id: string) { state = id; },
       clearLegacy(id: string) { if (state === id) state = null; },
       reset() { state = null; },
-      restore(board: Board) { if (!state) state = reference(board); }
+      restore(board: Board) { if (!state) state = reference(board, options.actor()); }
     };
   }
 

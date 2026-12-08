@@ -55,17 +55,18 @@ var boardUSBPort = regexp.MustCompile(`^(?:[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9
 
 type boardAdmission struct {
 	desktopAdmission
-	Kind            string                  `json:"kind"`
-	USBPort         string                  `json:"usb_port"`
-	Proof           *boardLeaseProof        `json:"proof"`
-	Offline         bool                    `json:"offline,omitempty"`
-	Remote          *remoteBoardAdmission   `json:"remote,omitempty"`
-	ResolveDownload bool                    `json:"resolve_flash_target,omitempty"`
-	CaseRun         *shellCaseAttempt       `json:"case_run,omitempty"`
-	SlotControl     *slotControlAdmission   `json:"slot_control,omitempty"`
-	Identify        *uartIdentifyAttachment `json:"identify_attachment,omitempty"`
-	Association     *uartAssociationRequest `json:"identity_association,omitempty"`
-	SerialRescue    *serialRescueAttachment `json:"serial_rescue,omitempty"`
+	Kind               string                  `json:"kind"`
+	USBPort            string                  `json:"usb_port"`
+	Proof              *boardLeaseProof        `json:"proof"`
+	Offline            bool                    `json:"offline,omitempty"`
+	Remote             *remoteBoardAdmission   `json:"remote,omitempty"`
+	ResolveDownload    bool                    `json:"resolve_flash_target,omitempty"`
+	DownloadMaintainer bool                    `json:"download_maintainer,omitempty"`
+	CaseRun            *shellCaseAttempt       `json:"case_run,omitempty"`
+	SlotControl        *slotControlAdmission   `json:"slot_control,omitempty"`
+	Identify           *uartIdentifyAttachment `json:"identify_attachment,omitempty"`
+	Association        *uartAssociationRequest `json:"identity_association,omitempty"`
+	SerialRescue       *serialRescueAttachment `json:"serial_rescue,omitempty"`
 }
 
 type boardRequestMatch struct {
@@ -252,6 +253,9 @@ func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection str
 }
 
 func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktopAdmissionResult, error) {
+	if req.DownloadMaintainer && (!req.ResolveDownload || !boardGrantActor.MatchString(req.Actor)) {
+		return desktopAdmissionResult{}, &QueueFailure{403, "download target resolution requires a board maintainer grant"}
+	}
 	if req.Kind == sshEnableKind {
 		if req.Actor != "web" {
 			return desktopAdmissionResult{}, &QueueFailure{403, "only the web owner can enable SSH"}
@@ -306,7 +310,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 	shell := req.Kind == shellBoardTask
 	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) || req.Offline && !control ||
 		shell != (req.CaseRun != nil) || shell && (!req.CaseRun.valid() || req.Actor != "web" && req.Proof == nil) ||
-		req.ResolveDownload && (req.Kind != controlDownloadKind || req.Offline || req.Actor != "web" && req.Proof == nil) ||
+		req.ResolveDownload && (req.Kind != controlDownloadKind || req.Offline || req.Actor != "web" && !req.DownloadMaintainer && req.Proof == nil) ||
 		!validRemoteBoardAdmission(req.Kind, req.Remote) {
 		return desktopAdmissionResult{}, &QueueFailure{400, "invalid board task kind or USB port"}
 	}

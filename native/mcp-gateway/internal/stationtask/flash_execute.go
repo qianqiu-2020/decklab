@@ -757,13 +757,16 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires an authorized actor"}
 		}
 		switch req.Action {
-		case "execute-accept":
+		case "execute-accept", "execute-accept-workspace", "execute-claims", "execute-recover":
 			if !req.Maintainer {
 				return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires a maintainer grant"}
 			}
 		case "execute-match", "execute-plan", "execute-check", "execute-issue",
-			"execute-event", "execute-progress", "execute-details", "execute-finish":
-			// Every worker update below is checked against the stored actor.
+			"execute-event", "execute-progress", "execute-details", "execute-finish",
+			"execute-workspace-prepare", "execute-workspace-checkpoint", "execute-workspace-handoff",
+			"execute-workspace-loader-observation", "execute-workspace-snapshot", "execute-begin-selection",
+			"execute-selection-check", "execute-selection-plan", "execute-selection-load", "execute-select":
+			// Lookups and updates below use the actor that started the task.
 		default:
 			return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires the web owner"}
 		}
@@ -789,7 +792,7 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			return readReadyFlashPlan(ctx, tx, req, now)
 		}
 		actor := req.Actor
-		if req.Action == "execute-claims" || req.Action == "execute-recover" {
+		if req.Actor == "web" && (req.Action == "execute-claims" || req.Action == "execute-recover") {
 			actor = ""
 		}
 		d, details, state, client, cancelled, err := readFlashExecute(ctx, tx, req.TaskID, actor)
@@ -800,9 +803,15 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 		reply := flashPrepareReply{Changed: &changed}
 		switch req.Action {
 		case "execute-claims":
+			if req.Actor != "web" && req.Serial != d.Serial {
+				return flashPrepareReply{}, flashExecuteStale
+			}
 			claims, err := claimedFlashExecuteArtifacts(ctx, tx, d.Attempt)
 			return flashPrepareReply{Claims: &claims}, err
 		case "execute-recover":
+			if !matchesScopedFlashRecovery(req.Actor, req.Serial, req.Generation, d.Serial, d.Generation, d.effectiveGeneration()) {
+				return flashPrepareReply{}, flashExecuteStale
+			}
 			return reply, recoverFlashExecute(ctx, tx, req, d, details, state, now)
 		case "execute-select":
 			if saved := details["selection_request"]; len(saved) > 0 {

@@ -537,7 +537,7 @@ func recoverFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 
 func flashStreamJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
 	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) ||
-		req.Action == "stream-accept" && !req.Maintainer || req.Action == "stream-recover") {
+		(req.Action == "stream-accept" || req.Action == "stream-recover") && !req.Maintainer) {
 		return flashPrepareReply{}, &QueueFailure{403, "URL flash requires a board maintainer grant"}
 	}
 	if req.Action != "stream-match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 || len(req.FailureCode) > 80 ||
@@ -554,7 +554,7 @@ func flashStreamJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 			return acceptFlashStream(ctx, tx, req, now)
 		}
 		actor := req.Actor
-		if req.Action == "stream-recover" {
+		if req.Actor == "web" && req.Action == "stream-recover" {
 			actor = "" // The station owner can reconcile a stopped delegated task.
 		}
 		d, details, state, client, cancelled, err := readFlashStream(ctx, tx, req.TaskID, actor)
@@ -564,6 +564,9 @@ func flashStreamJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		changed := true
 		reply := flashPrepareReply{Changed: &changed}
 		if req.Action == "stream-recover" {
+			if !matchesScopedFlashRecovery(req.Actor, req.Serial, req.Generation, d.Serial, d.Generation, "") {
+				return flashPrepareReply{}, flashStreamStale
+			}
 			return reply, recoverFlashStream(ctx, tx, req, d, details, state, now)
 		}
 		if state != "running" {

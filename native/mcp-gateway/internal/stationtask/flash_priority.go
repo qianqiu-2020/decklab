@@ -434,7 +434,7 @@ func restartFlashPriority(ctx context.Context, tx *sql.Tx, id string, now float6
 
 func flashPriorityJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
 	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) ||
-		req.Action == "priority-accept" && !req.Maintainer || req.Action == "priority-recover") {
+		(req.Action == "priority-accept" || req.Action == "priority-recover") && !req.Maintainer) {
 		return flashPrepareReply{}, &QueueFailure{403, "EEPROM boot priority requires a board maintainer grant"}
 	}
 	if req.Action != "priority-match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 ||
@@ -451,7 +451,7 @@ func flashPriorityJournal(ctx context.Context, db *sql.Conn, req flashPrepareReq
 			return acceptFlashPriority(ctx, tx, req, now)
 		}
 		actor := req.Actor
-		if req.Action == "priority-recover" {
+		if req.Actor == "web" && req.Action == "priority-recover" {
 			actor = ""
 		}
 		d, state, client, cancelled, err := readFlashPriority(ctx, tx, req.TaskID, actor)
@@ -461,6 +461,9 @@ func flashPriorityJournal(ctx context.Context, db *sql.Conn, req flashPrepareReq
 		changed := true
 		reply := flashPrepareReply{Changed: &changed}
 		if req.Action == "priority-recover" {
+			if !matchesScopedFlashRecovery(req.Actor, req.Serial, req.Generation, d.Serial, d.Generation, "") {
+				return flashPrepareReply{}, flashPriorityStale
+			}
 			return reply, recoverFlashPriority(ctx, tx, d, req, state, now)
 		}
 		if state != "running" || req.Generation != d.Generation {

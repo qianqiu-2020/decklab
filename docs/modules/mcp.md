@@ -326,7 +326,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `set_log_alias` | 给日志文件或单次启动设置或清除别名 |
 | `disconnect_previous_desktop` | 操作者确认后，按 `list_desktop_sessions` 返回的会话编号断开原桌面连接，使用 `list_devices` 返回的当前板卡连接和自己的 `control_id`。确认断开后，用同一个 `control_id` 打开桌面。回执丢失时先回查原会话 |
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。响应丢失时按原任务编号查找确认记录 |
-| `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次或已登记板卡确认刷机、内存启动或板卡用例已停止。保存操作者的依据，保留原写入与执行结果。掉线后按原任务查询 |
+| `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次确认执行器已停止。单板维护者可解除自己发起的 USB 刷机任务的恢复占用。工位管理员也可处理其他发起者和板卡用例的恢复。原写入结果保留，掉线后按原任务查询 |
 | `confirm_image_preparation_recovery` | 用 `get_task` 核对工位镜像准备的原任务及 `flash.attempt_id`。操作者确认进程已停止后，提交原编号和判断依据，释放镜像缓存占用。响应丢失时回查原确认，保留任务结果 |
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
@@ -495,7 +495,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 ### 镜像与写入计划
 
-已登记并接好控制线的板卡，可以通过主访问 MCP 使用网页刷机工作区的下载模式准备流程。先用 `list_devices` 取得当前连接编号，再用 `hardware_actions` 核对 `enter-download` 和接线版本。调用 `start_task` 时传入 `kind="hardware-enter-download"`、`resolve_flash_target=true`、原连接编号、`wiring_revision` 和稳定的 `request_id`。返回未配置接线时，传空字符串作为接线版本。
+已登记并接好控制线的板卡，工位管理员和该板卡的维护者都可用 MCP 发起与网页一致的下载模式准备流程。维护者使用的板控动作须已启用「允许 AI」。先用 `list_devices` 取得当前连接编号，再用 `hardware_actions` 核对 `enter-download` 和接线版本。调用 `start_task` 时传入 `kind="hardware-enter-download"`、`resolve_flash_target=true`、原连接编号、`wiring_revision` 和稳定的 `request_id`。返回未配置接线时，传空字符串作为接线版本。
 
 通过 `get_task(request_id=…)` 查看执行状态和 USB 核对结果。后续操作使用 `result.flash_target` 中的 `target_id` 和 `target_generation`，再调用 `flash_capabilities` 核对当前连接。只进入下载模式和核对 USB 时，磁盘数据保持原样。
 
@@ -544,6 +544,7 @@ USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request
 提交结果未知时，按该请求编号查回执。
 
 用 `read_device_storage` 备份或替换 NOR 分区。默认先备份完整 NOR，再读取系统盘分区和版本。
+使用 Go 工位时，管理员和目标板维护者都可以在已核实的 USB 连接上打开工作区。维护者使用发起任务时的身份查看备份、上传内容、预览和确认分区写入。
 `read_system=false` 可只备份 NOR。任务进入 `awaiting-selection` 后，备份信息位于
 `task.flash.nor_before`，系统盘信息位于 `task.flash.storage_inventory`。
 调用 `get_artifact` 获得备份的 `download_path` 和 SHA-256，从 `/mcp` 的同一站点使用同一 Bearer 授权通过 HTTP 下载。

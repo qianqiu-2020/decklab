@@ -414,7 +414,7 @@ func finishRamBoot(ctx context.Context, tx *sql.Tx, b ramBootBinding, req flashP
 
 func recoverRamBoot(ctx context.Context, tx *sql.Tx, b ramBootBinding, req flashPrepareRequest, state string, now float64) error {
 	reason := strings.TrimSpace(req.Reason)
-	if req.Actor != "web" || !req.Stopped || req.WorkerActive || !terminalForRecovery(state) || req.Attempt != b.Attempt ||
+	if !req.Stopped || req.WorkerActive || !terminalForRecovery(state) || req.Attempt != b.Attempt ||
 		req.TargetID != b.Target || req.Generation != "" && req.Generation != b.Generation && req.Generation != b.FinalGeneration || reason == "" || len(reason) > 2048 ||
 		strings.ContainsFunc(reason, func(r rune) bool { return r < 32 || (r >= 127 && r <= 159) }) {
 		return ramBootStale
@@ -484,6 +484,10 @@ func ramBootJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) 
 		changed := true
 		reply := flashPrepareReply{Changed: &changed}
 		if req.Action == "ram-recover" {
+			if req.Actor != "web" && (!flashRecoveryMaintainer(req.Actor, req.Maintainer) || actor != req.Actor ||
+				!matchesScopedFlashRecovery(req.Actor, req.Serial, req.Generation, b.Serial, b.Generation, b.FinalGeneration)) {
+				return flashPrepareReply{}, ramBootStale
+			}
 			reply.Workspace = b.Workspace
 			return reply, recoverRamBoot(ctx, tx, b, req, state, now)
 		}

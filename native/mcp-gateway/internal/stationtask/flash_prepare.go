@@ -620,7 +620,7 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 		return flashStreamJournal(ctx, db, req)
 	}
 	if req.Actor != "web" && (!boardGrantActor.MatchString(req.Actor) ||
-		req.Action == "accept" && !req.Maintainer || req.Action == "recover") {
+		(req.Action == "accept" || req.Action == "recover") && !req.Maintainer) {
 		return flashPrepareReply{}, &QueueFailure{403, "USB storage inventory requires a board maintainer grant"}
 	}
 	if req.Action != "match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 ||
@@ -638,7 +638,7 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			return acceptFlashPrepare(ctx, tx, req, now)
 		}
 		actor := req.Actor
-		if req.Action == "recover" {
+		if req.Actor == "web" && req.Action == "recover" {
 			actor = ""
 		}
 		d, state, client, cancelled, err := readFlashPrepare(ctx, tx, req.TaskID, actor)
@@ -652,6 +652,9 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			events, err := readFlashEvents(ctx, tx, d.Attempt, req.After)
 			return flashPrepareReply{Events: &events}, err
 		case "recover":
+			if !matchesScopedFlashRecovery(req.Actor, req.Serial, req.Generation, d.Serial, d.Generation, d.FinalGeneration) {
+				return flashPrepareReply{}, flashPrepareStale
+			}
 			reply.Workspace = d.Workspace
 			return reply, recoverFlashPrepare(ctx, tx, req, d, state, now)
 		}

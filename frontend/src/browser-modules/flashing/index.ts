@@ -61,6 +61,7 @@ interface FlashingOptions {
   copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
   clientId?: string;
   isOwner?(): boolean;
+  maintenanceActor?(): string;
   canManageFastbootSequences?(): boolean;
   bindControl(target: Board): void;
   openImageStore: ImageStore['open'];
@@ -195,6 +196,7 @@ function create(options: FlashingOptions) {
   var downloadControl = createControlledDownload({
     request:client.request, watch:client.watchResult, query:query,
     clientId:function () { return options.clientId || window.DeckLabUI?.clientId || ''; },
+    actor:() => options.maintenanceActor?.() || 'web',
     view:function () { return {pageBoard:pageBoard, board:board, epoch:downloadEpoch,
       open:$('flash-dialog').open, preparing:preparingBoard, task:task}; },
     hasTarget:hasDownloadTarget, phaseLabel,
@@ -500,6 +502,11 @@ function create(options: FlashingOptions) {
     progress:progressView, showTask:function (current, layout, blocked) { return evidence.showTask(current, layout, blocked); },
     restorePreparation:fastSource.restorePreparation, restoreFastDisk:selectors.restoreFastDisk
   });
+  function recoveryActor(task: Task, target: Board) {
+    const actor = options.maintenanceActor?.();
+    if (!actor) return 'web';
+    return target.target_id && task.actor === actor ? actor : '';
+  }
   var taskObservation = createTaskObservation({
     view:function () { return {board:board, task:task, preview:previewTask, sequence:sequence, busy:busy,
       flow:flow, open:$('flash-dialog').open, hasCapabilities:!!capabilities, requestId:requestId}; },
@@ -510,7 +517,7 @@ function create(options: FlashingOptions) {
     renderTask:renderTask, showPrepared:showPreparedStream, offerReenter:offerReenter, observeInventory:storage.observeReadout,
     adoptOriginal:function () { submissionUnknown = false; plan = null; },
     translate:translate, status:status, busy:function (value) { busy = value; }, paint:updateControls,
-    maySkip:function () { return !$('fl-skip-verify').disabled; },
+    recoveryActor, maySkip:function () { return !$('fl-skip-verify').disabled; },
     trace:{
       reset:resetEventDisplay, startPage:function (truncated) { evidence.startPage(truncated); }, append:appendEvent,
       flush:function (current, stream) {
@@ -555,7 +562,9 @@ function create(options: FlashingOptions) {
     byId:$, hasTarget:hasDownloadTarget, format:format, fastDisk:selectors.fastDisk,
     streamDiskSupported:streamDiskSupported, streamSource:fastSource, image:imageInputs, firmware:firmwareInputs,
     preparation:imagePreparation, packages:packageSource, transfer:imageTransfer, eeprom:eeprom, storage:storage, progress:progressView,
-    storageView:showStorageControls, workspaceView:flashWorkspace.show, recoveryView:showRecovery, deleteView:imageDelete.show,
+    storageView:showStorageControls, workspaceView:flashWorkspace.show,
+    recoveryView:(binding, locked) => showRecovery(board && task && recoveryActor(task, board) ? binding : null, locked),
+    deleteView:imageDelete.show,
     renderTarget:renderTarget, renderPreparation:renderPreparation, renderCurrentNor:renderCurrentNOR,
     showSkippedFirmware:function () { notices.skippedFirmware(fastFirmwareTables); },
     hasLiveLayout:readout.hasLiveLayout, destination:selectors.destination, lockDestination:selectors.lockDestination,

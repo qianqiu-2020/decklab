@@ -348,7 +348,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     except (OSError, ValueError, KeyError, TypeError):
         pass  # Other services remain usable; packaging verifies the asset set.
     agent_denied_posts = frozenset(('/api/label', '/api/switch-mode', '/api/rescue', '/api/ssh-enable',
-                                    '/api/probe-settings', '/api/flash-recovery', '/api/flash-calibrate'))
+                                    '/api/probe-settings', '/api/flash-calibrate'))
     session_handoff_routes = frozenset(('/api/session-takeover', '/api/session-release'))
 
     def parse_request(self):
@@ -1949,6 +1949,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '只有网页操作者可以管理探测命令'})
             if grant and self.command == 'POST' and route in self.agent_denied_posts:
                 return self._json(403, {'error': 'Agent 分享令牌不能执行平台管理操作'})
+            if agent_actor and self.command == 'POST' and route == '/api/flash-recovery' and not (
+                    grant and grant['scope'] == 'device' and grant.get('role') == 'maintainer'):
+                return self._json(403, {'error': '确认板卡刷机恢复需要单板维护权限'})
             if grant and self.command == 'POST' and route in self.session_handoff_routes and not (
                     grant['scope'] == 'device' and grant.get('role') == 'maintainer'):
                 return self._json(403, {'error': '接管或交还共享终端需要单板维护授权'})
@@ -2160,7 +2163,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if share_creator:
                 headers['X-DeckLab-ADB-Share-Creator'] = share_creator
             flash_browser_maintainer = member and member['role'] == 'maintainer' and route in flash_routes
-            participant = grant if fleet_browser else member
+            # Task admission records a center maintainer under their scoped actor.
+            # The collaborator receipt is for browser actions run as actor 'web'.
+            participant = grant if fleet_browser and route != '/api/task-start' else member
             if participant and (self.command == 'POST' or flash_browser_maintainer):
                 headers['X-DeckLab-Collaborator'] = json.dumps({'id':participant['id'], 'name':participant['name']}, ensure_ascii=True)
             if flash_browser_maintainer:

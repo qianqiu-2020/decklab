@@ -152,10 +152,12 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const knownPort = (target: FlashBoard) => target.last_verified_serial
         ? target.last_verified_serial === context.serial
         : !!savedPort && (portOf(target) === savedPort || target.usb_companion_path?.join('.') === savedPort);
-      const known = candidates.filter(knownPort);
+      const unverified = candidates.filter(target => eligible(target, context)
+        && (!linkedSerial(target) || rejectedFor(target, context)));
+      const known = unverified.filter(knownPort);
       const canIdentify = (target: FlashBoard) => {
         if (known.length) return known.length === 1 && known[0] === target;
-        return candidates.length === 1 && !target.last_verified_serial
+        return unverified.length === 1 && unverified[0] === target && !target.last_verified_serial
           && (target.mode === 'loader' || prepare && context.controlled_download_supported !== true);
       };
       candidates.sort((left, right) => Number(knownPort(right)) - Number(knownPort(left)));
@@ -164,31 +166,37 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       // from a probe of this exact attachment, never from the number of devices.
       for (const candidate of candidates) {
         if (!stillWaiting() || options.view().page !== context) return null;
-        const state = candidate.console_link?.state;
-        if (rejectedFor(candidate, context) || candidate.serial || state === 'mismatch' || state === 'ambiguous') continue;
+        if (!unverified.includes(candidate)) continue;
         const id = idOf(candidate), generation = generationOf(candidate);
-        if (!id || !generation || attempted.has(generation)) continue;
-        attempted.add(generation);
-        let probe: FlashTargetProbe;
-        try {
-          probe = await options.request('/api/flash-target', options.scope({target_id:id, target_generation:generation}));
-        } catch (caught) {
-          if (!stillWaiting()) return null;
-          if ((caught as DiscoveryError).result?.recovery_required) throw caught;
-          continue;
+        if (!id || !generation) continue;
+        if (rejectedFor(candidate, context)) {
+          // The normal capability probe already failed for this attachment.
+          // An explicit Prepare may verify it in place, if the wiring points here.
+          if (!prepare || !knownPort(candidate)) continue;
+        } else {
+          if (attempted.has(generation)) continue;
+          attempted.add(generation);
+          let probe: FlashTargetProbe;
+          try {
+            probe = await options.request('/api/flash-target', options.scope({target_id:id, target_generation:generation}));
+          } catch (caught) {
+            if (!stillWaiting()) return null;
+            if ((caught as DiscoveryError).result?.recovery_required) throw caught;
+            continue;
+          }
+          if (!stillWaiting() || options.view().page !== context) return null;
+          if (!probe.target) continue;
+          if (idOf(probe.target) !== id || generationOf(probe.target) !== generation)
+            throw new Error(tr('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
+          if (conflicts(probe.target)) throw identityConflict();
+          if (linkedSerial(probe.target) === context.serial) return {target:probe.target, probe};
+          Object.assign(candidate, probe.target);
+          if (linkedSerial(candidate) || probe.capabilities?.reason !== 'board-identity-read-required') continue;
         }
-        if (!stillWaiting() || options.view().page !== context) return null;
-        if (!probe.target) continue;
-        if (idOf(probe.target) !== id || generationOf(probe.target) !== generation)
-          throw new Error(tr('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
-        if (conflicts(probe.target)) throw identityConflict();
-        if (linkedSerial(probe.target) === context.serial) return {target:probe.target, probe};
-        Object.assign(candidate, probe.target);
         // An existing loader can be read in place. Entering a temporary loader
         // from BootROM requires an explicit preparation action.
         if (!allowIdentityRead || !canIdentify(candidate) || !context.serial || !options.canBind() || !candidate.eeprom_identity_supported
-            || (candidate.mode !== 'loader' && !(prepare && candidate.mode === 'bootrom'))
-            || probe.capabilities?.reason !== 'board-identity-read-required') continue;
+            || (candidate.mode !== 'loader' && !(prepare && candidate.mode === 'bootrom'))) continue;
         let tried = attemptedIdentity.get(context);
         if (!tried) { tried = new Map(); attemptedIdentity.set(context, tried); }
         // A failed read must not repeat on each poll, but a reconnect at the
@@ -201,6 +209,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         if (!stillWaiting() || options.view().page !== context) return null;
         if (verified?.target && verified.target.serial === context.serial) {
           tried.delete(id);
+          if (rejectedFor(candidate, context)) rejected = null;
           Object.assign(candidate, verified.target);
           return {target:candidate, probe:verified};
         }

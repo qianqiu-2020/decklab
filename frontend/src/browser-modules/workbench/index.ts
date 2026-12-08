@@ -342,6 +342,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const flashing = createWorkbenchFlashEntry({
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
     isOwner: function () { return boardRecoveryAuthorized; },
+    maintenanceActor: () => maintenanceActor,
     canManageFastbootSequences: () => fastbootSequenceAuthorized,
     bindControl: function (context) {
       const ctx = terminalView.current;

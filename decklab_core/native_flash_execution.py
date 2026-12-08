@@ -135,7 +135,8 @@ def recover(manager, task_id, options, *, preview=False):
     owner = manager.tasks.registry_owner
     call = owner.flash_preview if preview else owner.flash_prepare
     prefix = '' if preview else 'execute-'
-    claims = call(prefix + 'claims', task_id=task_id, actor=options['actor'])['claims']
+    authority = {key: options[key] for key in ('actor', 'maintainer', 'serial') if key in options}
+    claims = call(prefix + 'claims', task_id=task_id, **authority)['claims']
     with artifacts.recovery_claim_locks(claims):
         artifacts.require_no_recovery_readers(claims)
         result = call(prefix + 'recover', **options, claims=claims)

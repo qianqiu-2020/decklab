@@ -655,8 +655,19 @@ class InstalledGatewayTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
                          'the production registry fixture needs Linux pidfd support')
     def test_mcp_resolves_download_target_from_the_same_native_control_task_as_web(self):
+        self._check_download_target_resolution('owner')
+
+    @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
+                         'the production registry fixture needs Linux pidfd support')
+    def test_fleet_maintainers_can_resolve_the_authorized_download_target(self):
+        for purpose in ('web', 'mcp'):
+            with self.subTest(purpose=purpose):
+                self._check_download_target_resolution(purpose)
+
+    def _check_download_target_resolution(self, purpose):
         from decklab_core.collector_runtime import station_lock, station_registry
         from decklab_core.device import Device
+        from decklab_core.fleet_maintenance import COOKIE, Ticket
         from decklab_core.hardware import HardwareBook
         from decklabctl import Client, ClientError
         from test_flash_discovery_integration import automatic_flashing, usb_candidate
@@ -671,6 +682,7 @@ class InstalledGatewayTests(unittest.TestCase):
         station = automatic_flashing([(serial, label)], open_registry=open_registry)
         with self.https_owner_gateway(station) as (fixture, _, rpc, _):
             manager = fixture.manager
+            manager.agent_grants = manager.tasks.agent_grants = fixture.grants
             device = Device('fixture-uart', 'fixture-uart-path', manager)
             device.present = True
             device.board = manager.boards[serial]
@@ -689,9 +701,27 @@ class InstalledGatewayTests(unittest.TestCase):
             request_id = 'fixture-original-usb-transition'
             start = {'device': device.key, 'connection_id': device.connection_id, 'kind': 'hardware-enter-download',
                      'request_id': request_id, 'wiring_revision': '', 'resolve_flash_target': True}
+            token, actor = fixture.token, 'web'
+            if purpose != 'owner':
+                ticket = Ticket('fixture-node', serial, serial, device.connection_id, 'fixture-project',
+                                purpose, purpose + '-control-nonce', int(time.time()) + 90)
+                token, grant = fixture.grants.issue('device', serial, ttl=300, role='maintainer', fleet=ticket)
+                actor = grant['actor']
+                fixture.control.fleet_node = SimpleNamespace(maintenance_allowed=lambda node, board:
+                    (node, board) == ('fixture-node', serial))
 
             def call(name, token=fixture.token, **args):
                 return rpc(token, 'tools/call', {'name': name, 'arguments': args})['result']
+
+            address = f'https://127.0.0.1:{fixture.control.https_port}'
+            tls = ssl.create_default_context(cadata=fixture.control.https_ca)
+
+            def browser(route, payload=None):
+                data = json.dumps(payload).encode() if payload is not None else None
+                req = Request(address + route, data, headers={'Origin': address,
+                    'Content-Type': 'application/json', 'Cookie': COOKIE + '=' + token})
+                with urlopen(req, context=tls, timeout=4) as reply:
+                    return json.load(reply)
 
             def power(argv, timeout, check, cleanup_failed, outcome):
                 check()
@@ -722,24 +752,52 @@ class InstalledGatewayTests(unittest.TestCase):
                     mock.patch('decklab_core.hardware.run_command', side_effect=power) as sent:
                 self.assertTrue(call('start_task', **dict(start, kind='hardware-power-off'))['isError'])
                 self.assertTrue(call('start_task', scoped, **start)['isError'])
-                with mock.patch.object(Client, 'request', old_contract):
-                    unsupported = call('start_task', **start)
-                    self.assertIn('unsupported-contract', unsupported['content'][0]['text'])
+                if purpose != 'owner':
+                    operator, _ = fixture.grants.issue('device', serial, role='operator')
+                    other, _ = fixture.grants.issue('device', 'ANOTHER-BOARD', role='maintainer')
+                    self.assertTrue(call('start_task', operator, **start)['isError'])
+                    self.assertTrue(call('start_task', other, **start)['isError'])
+                    status, claim = api_request(fixture.url, '/api/input-claim', operator,
+                        payload={'key': device.key, 'scope': 'board', 'ttl': 60})
+                    self.assertEqual(status, 200, claim)
+                    if purpose == 'mcp':
+                        denied = call('start_task', token, **start)
+                        self.assertTrue(denied['isError'], denied)
+                    else:
+                        fields = {key: value for key, value in start.items() if key != 'device'}
+                        with self.assertRaises(HTTPError) as blocked:
+                            browser('/api/task-start', dict(fields, key=device.key, serial=serial))
+                        self.assertEqual(blocked.exception.code, 423)
+                    status, released = api_request(fixture.url, '/api/input-release', operator,
+                        payload={'key': device.key, 'scope': 'board', 'execution_lease': claim['execution_lease']})
+                    self.assertEqual(status, 200, released)
+                else:
+                    with mock.patch.object(Client, 'request', old_contract):
+                        unsupported = call('start_task', **start)
+                        self.assertIn('unsupported-contract', unsupported['content'][0]['text'])
                 sent.assert_not_called()
-                with mock.patch.object(Client, 'post', lose_response):
-                    submitted = call('start_task', **start)
-                self.assertFalse(submitted.get('isError'), submitted)
-                task_id = submitted['structuredContent']['task']['id']
+                if purpose == 'web':
+                    caps = browser('/api/flash-capabilities?' + urlencode({'key': device.key, 'serial': serial}))
+                    self.assertTrue(caps['controlled_download_supported'], caps)
+                    fields = {key: value for key, value in start.items() if key != 'device'}
+                    task_id = browser('/api/task-start', dict(fields, key=device.key, serial=serial))['task']['id']
+                else:
+                    with mock.patch.object(Client, 'post', lose_response):
+                        submitted = call('start_task', token, **start)
+                    self.assertFalse(submitted.get('isError'), submitted)
+                    task_id = submitted['structuredContent']['task']['id']
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
-                    task = call('get_task', request_id=request_id)['structuredContent']['task']
+                    task = (browser('/api/task?request_id=' + request_id)['task'] if purpose == 'web' else
+                            call('get_task', token, request_id=request_id)['structuredContent']['task'])
                     if task['state'] not in ('queued', 'running'):
                         break
                     time.sleep(.02)
                 self.assertEqual(task['state'], 'completed', task)
                 self.assertEqual(task['id'], task_id)
+                self.assertEqual(task['actor'], actor)
                 self.assertEqual(task['outcome'], 'observed', task)
-                status, web = api_request(fixture.url, '/api/task', fixture.token, query={'request_id': request_id})
+                status, web = api_request(fixture.url, '/api/task', fixture.token, query={'id': task_id})
                 self.assertEqual(status, 200, web)
                 self.assertEqual(task, web['task'])
                 target = task['result']['flash_target']
@@ -749,6 +807,11 @@ class InstalledGatewayTests(unittest.TestCase):
                 selector = {key: target[key] for key in ('target_id', 'target_generation')}
                 capabilities = call('flash_capabilities', target=selector)
                 self.assertEqual(capabilities['structuredContent']['board_serial'], serial)
+                if purpose == 'web':
+                    self.assertEqual(browser('/api/flash-capabilities?' + urlencode(selector))['board_serial'], serial)
+                elif purpose == 'mcp':
+                    caps = call('flash_capabilities', token, target=selector)['structuredContent']
+                    self.assertEqual(caps['board_serial'], serial)
                 self.assertTrue(call('flash_capabilities', target=dict(selector, target_generation='stale'))['isError'])
                 self.assertFalse(fixture.executor.executions)
                 sent.assert_called_once()
@@ -5050,6 +5113,157 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(artifacts.get(artifact_id, 'web')['state'], 'expired')
             self.assertEqual(len(executor.snapshots), 1)
             self.assertEqual(executor.executions, [])
+
+    def test_fleet_maintainers_can_use_their_own_partition_workspaces(self):
+        self._check_fleet_partition_workspace(failed=False)
+
+    def test_fleet_maintainers_can_recover_only_their_original_usb_attempt(self):
+        self._check_fleet_partition_workspace(failed=True)
+
+    def _check_fleet_partition_workspace(self, *, failed):
+        from decklab_core.fleet_maintenance import COOKIE, Ticket
+        from decklab_core.flash_runner import FlashRunnerError
+        from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL, SCOPE
+        from test_nor_workspace import WorkspaceExecutor
+
+        with self.https_owner_gateway(NativeFlashCalibrationTests().station()) as (fixture, _, rpc, _):
+            executor = WorkspaceExecutor(fixture.manager.artifacts.root.parent)
+            executor.candidates = fixture.executor.candidates
+            executor.features = fixture.executor.features
+            fixture.executor = fixture.manager.flash_executor = executor
+            target = {key: SCOPE[key] for key in ('target_id', 'target_generation')}
+            fixture.control.fleet_node = SimpleNamespace(maintenance_allowed=lambda node, serial:
+                (node, serial) == ('fixture-node', SERIAL))
+
+            def grant(purpose):
+                ticket = Ticket('fixture-node', SERIAL, SERIAL, 'fixture-connection', 'fixture-project',
+                                purpose, purpose + '-nonce', int(time.time()) + 90)
+                return fixture.grants.issue('device', SERIAL, ttl=300, role='maintainer', fleet=ticket)
+
+            agent, identity = grant('mcp')
+            browser, browser_identity = grant('web')
+            other, _ = fixture.grants.issue('device', SERIAL, role='maintainer')
+            wrong_board, _ = fixture.grants.issue('device', 'OTHER-FIXTURE', role='maintainer')
+            operator, _ = fixture.grants.issue('device', SERIAL, role='operator')
+
+            def call(name, /, token=agent, **args):
+                return rpc(token, 'tools/call', {'name': name, 'arguments': args})
+
+            def accepted(name, /, **args):
+                result = call(name, **args)
+                self.assertIn('structuredContent', result.get('result', {}), result)
+                return result['result']['structuredContent']
+
+            def denied(name, token, /, **args):
+                result = call(name, token=token, **args)
+                self.assertTrue(result.get('error') or result.get('result', {}).get('isError'), result)
+
+            def wait(fetch, phase, state=''):
+                for _ in range(120):
+                    task = fetch()
+                    if task['progress'].get('phase') == phase or state and task['state'] == state:
+                        return task
+                    if task['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.fail(f'Original USB workspace did not reach {phase or state}: {task}')
+
+            args = dict(target=target, binding_revision=1, request_id='fleet-partition-workspace', read_system=False)
+            self.assertTrue(accepted('flash_capabilities', target=target)['nor_workspace_supported'])
+            for denied_token in (operator, wrong_board):
+                denied('read_device_storage', denied_token, **args)
+            pending = accepted('read_device_storage', **args)['task']
+            fetch = lambda: accepted('get_task', request_id=args['request_id'])['task']
+            ready = wait(fetch, 'awaiting-selection')
+            self.assertEqual((ready['id'], ready['actor']), (pending['id'], identity['actor']))
+            file_data = b'simulated workspace update'
+            artifact = accepted('create_flash_artifact', target=target, task_id=ready['id'],
+                                name='opensbi.itb', size=len(file_data))['artifact']['id']
+            accepted('append_artifact', artifact_id=artifact, offset=0, data_b64=base64.b64encode(file_data).decode())
+            accepted('seal_artifact', artifact_id=artifact)
+            selection = dict(target=target, task_id=ready['id'], layout_digest=ready['flash']['inspection']['layout_digest'])
+            preview = accepted('preview_flash_selection', **selection,
+                               selections=[dict(storage='active', partition='opensbi', artifact_id=artifact)])
+            self.assertFalse(preview['plan']['write_layout'])
+            confirm = dict(selection, request_id='fleet-confirm-partition', plan_id=preview['plan']['id'])
+            denied('confirm_flash_selection', other, **confirm)
+            denied('confirm_flash_selection', agent, **dict(confirm, target=dict(target, target_generation='c' * 24)))
+            self.assertEqual(executor.executions, [])
+            if failed:
+                executor.failure = FlashRunnerError('fixture writer exit could not be confirmed', cleanup_confirmed=False)
+            self.assertEqual(accepted('confirm_flash_selection', **confirm)['task']['id'], ready['id'])
+            terminal = wait(fetch, '', 'failed' if failed else 'completed')
+            if failed:
+                self.assertTrue(terminal['flash']['recovery_required'])
+                recover = dict(target=target, task_id=terminal['id'], attempt_id=terminal['flash']['attempt_id'],
+                               confirm_stopped=True, reason='Reviewed the original fixture process exit')
+                for denied_token in (wrong_board, operator, other):
+                    denied('confirm_flash_recovery', denied_token, **recover)
+                denied('confirm_flash_recovery', agent, **dict(recover, confirm_stopped=False))
+                denied('confirm_flash_recovery', agent, **dict(recover, target=dict(target, target_generation='c' * 24)))
+                self.assertTrue(fetch()['flash']['recovery_required'])
+                request, posts = mcp.Client.request, []
+
+                def lose_response(client, route, *positional, **kwargs):
+                    result = request(client, route, *positional, **kwargs)
+                    if route == '/api/flash-recovery':
+                        posts.append(kwargs['payload'])
+                        raise mcp.ClientError('simulated lost response after recovery')
+                    return result
+
+                with mock.patch.object(mcp.Client, 'request', lose_response):
+                    recovered_reply = call('confirm_flash_recovery', **recover)['result']
+                    current = fetch()['flash']
+                    self.assertIn('structuredContent', recovered_reply, (recovered_reply, len(posts),
+                        current.get('recovery_required'), current.get('recovery_confirmation')))
+                    recovered = recovered_reply['structuredContent']['task']
+                    self.assertEqual(accepted('confirm_flash_recovery', **recover)['task'], recovered)
+                self.assertEqual(len(posts), 1)
+                self.assertFalse(recovered['flash']['recovery_required'])
+                self.assertEqual(recovered['flash']['recovery_confirmation']['actor'], identity['actor'])
+                self.assertEqual(recovered['result']['write_result'], terminal['result']['write_result'])
+            else:
+                self.assertEqual(terminal['flash']['verify_result'], 'verified')
+            self.assertEqual(accepted('confirm_flash_selection', **confirm)['task']['id'], ready['id'])
+            self.assertEqual(len(executor.executions), 1)
+
+            address = f'https://127.0.0.1:{fixture.control.https_port}'
+            tls = ssl.create_default_context(cadata=fixture.control.https_ca)
+
+            def web(route, payload=None):
+                data = json.dumps(payload).encode() if payload is not None else None
+                request = Request(address + route, data, headers={'Origin': address,
+                    'Content-Type': 'application/json', 'Cookie': COOKIE + '=' + browser})
+                with urlopen(request, context=tls, timeout=4) as reply:
+                    return json.load(reply)
+
+            caps = web('/api/flash-capabilities?' + urlencode(target))
+            self.assertTrue(caps['nor_workspace_supported'])
+            if failed:
+                original_snapshot = executor.snapshot
+
+                def interrupted_snapshot(*args, **kwargs):
+                    original_snapshot(*args, **kwargs)
+                    raise FlashRunnerError('fixture snapshot exit could not be confirmed', cleanup_confirmed=False)
+
+                executor.snapshot = interrupted_snapshot
+            web_task = web('/api/task-start', dict(target, kind='nor-backup', binding_revision=1,
+                request_id='browser-partition-workspace', read_system=False))['task']
+            status_path = '/api/task?id=' + web_task['id']
+            if failed:
+                web_ready = wait(lambda: web(status_path)['task'], '', 'failed')
+                released = web('/api/flash-recovery', dict(target, id=web_ready['id'],
+                    attempt_id=web_ready['flash']['attempt_id'], confirm_stopped=True,
+                    reason='Reviewed the original fixture snapshot process exit'))['task']
+                self.assertEqual(released['flash']['recovery_confirmation']['actor'], browser_identity['actor'])
+                self.assertFalse(released['flash']['recovery_required'])
+            else:
+                web_ready = wait(lambda: web(status_path)['task'], 'awaiting-selection')
+                web('/api/task-cancel', {'id': web_ready['id']})
+                wait(lambda: web(status_path)['task'], '', 'cancelled')
+            self.assertEqual(web_ready['actor'], browser_identity['actor'])
+            self.assertEqual(len(executor.snapshots), 2)
+            self.assertEqual(len(executor.executions), 1)
 
     def test_streaming_flash_confirms_only_the_recorded_native_bootrom_preparation(self):
         self._check_streaming_flash_preparation(maintainer=False)

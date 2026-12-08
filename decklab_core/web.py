@@ -969,7 +969,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             elif route == '/api/task-start' and payload.get('kind') == 'flash':
                 result = flash.start(payload, None, actor)
             elif route == '/api/task-start' and payload.get('kind') == 'nor-backup':
-                if flash.maintainer and payload.get('inventory_only') is True:
+                if flash.maintainer and getattr(self.manager.tasks, 'registry_owner', None) is not None:
                     self.manager.tasks._check_actor(actor)
                     result = flash.backup(payload, None, actor)
                 else:
@@ -1049,6 +1049,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if route == '/api/task-start':
             creator = self.headers.get('X-DeckLab-ADB-Share-Creator')
             options = {'adb_share_creator': creator} if creator else {}
+            if payload.get('resolve_flash_target') is True:
+                options['maintainer'] = self._flash_actions(actor).maintainer
             result = TaskActions(self.manager).start(payload, d, actor, **options, **collaborator_options)
             return self._json(result.status, result.payload)
         return self._device_post(route, payload, d, actor)

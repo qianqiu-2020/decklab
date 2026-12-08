@@ -431,7 +431,7 @@ class FlashActions:
                         raise TaskError('flashing requires a registered board', 404)
                     attached = (device.present and bool(device.dev) and bool(device.by_path)
                                 and getattr(device, 'simulated', False) is not True)
-                    control = self.manager.hardware.available(board_serial, actor) if attached and actor == 'web' else {}
+                    control = self.manager.hardware.available(board_serial, actor) if attached and (actor == 'web' or self.maintainer) else {}
                     return response(200, {'supported': False, 'board_serial': board_serial, 'modes': [],
                                           'artifacts': [], 'storages': [], 'can_upload': False,
                                           'controlled_download_supported': (control.get('supported') is True and
@@ -1439,8 +1439,11 @@ class FlashActions:
                 raise TaskError('invalid flash recovery confirmation')
             registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
             if registry_owner is not None and registry_owner.supports_board:
-                if actor != 'web':
-                    raise TaskError('only a human operator can confirm flash recovery', 403)
+                scoped = actor != 'web'
+                serial = payload.get('serial')
+                generation = payload.get('target_generation')
+                if scoped and (not self.maintainer or not payload.get('target_id') or not serial or not generation):
+                    raise TaskError('USB flash recovery requires a board maintainer grant and the original attachment', 403)
                 runtime = self.manager.tasks
                 if not payload.get('target_id'):
                     if device is None or not device.serial or payload.get('serial') != device.serial:
@@ -1461,7 +1464,8 @@ class FlashActions:
                         expected = confirmation.get('previous_updated', expected)
                     task = runtime.recover_native_operation(task['id'], actor, expected, payload.get('confirm_stopped'), reason)
                     return response(200, {'ok': True, 'task': task})
-                task = registry_owner.query(task_id=payload.get('id'), actor=actor, target_id=payload['target_id'])['task']
+                task = registry_owner.query(task_id=payload.get('id'), actor=actor, target_id=payload['target_id'],
+                                            serial=serial if scoped else None)['task']
                 prepared = (task.get('flash') or {}).get('native_prepare') == 'native-storage-inventory-v1'
                 executing = (task.get('flash') or {}).get('native_execute') == 'native-ready-flash-v1'
                 preview = (task['kind'] == 'flash-preview'
@@ -1471,10 +1475,14 @@ class FlashActions:
                 eeprom = (task.get('flash') or {}).get('native_eeprom') == 'native-flash-eeprom-read-v1'
                 priority = (task.get('flash') or {}).get('native_priority') == 'native-boot-priority-v1'
                 calibration = (task.get('flash') or {}).get('native_calibration') == 'native-usb-calibration-v1'
+                if scoped and (eeprom or calibration):
+                    raise TaskError('this USB maintenance task requires the station owner', 403)
                 with runtime._lock:
                     options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),
                                    attempt_id=payload.get('attempt_id'), stopped=payload.get('confirm_stopped') is True,
                                    reason=payload.get('reason'), worker_active=payload.get('id') in runtime._active)
+                    if scoped:
+                        options.update(maintainer=True, serial=serial, generation=generation)
                     if executing or preview:
                         from .native_flash_execution import recover
                         result = recover(self.manager, task['id'], options, preview=preview)
@@ -1501,6 +1509,8 @@ class FlashActions:
                         return response(200, {'ok': True, 'cache_cleanup_pending': True,
                                               'task': registry_owner.query(task_id=payload['id'], actor=actor)['task']})
                 return response(200, {'ok': True, 'task': registry_owner.query(task_id=payload['id'], actor=actor)['task']})
+            if actor != 'web':
+                raise TaskError('scoped USB recovery requires the Go station registry', 403)
             device = self._device(device, payload, actor, require_present=False)
             if device is None or not payload.get('target_id') and (not device.serial or payload.get('serial') != device.serial):
                 raise TaskError('flash recovery requires the registered board', 409)

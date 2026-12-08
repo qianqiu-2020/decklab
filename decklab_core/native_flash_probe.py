@@ -197,7 +197,7 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 result['flash_configuration'] = discovery.executor.tuning(binding)
             except (OSError, ValueError, KeyError):
                 result['flash_configuration'] = None
-        if actor == 'web' and (ready or bootrom) and artifacts is not None:
+        if (ready or bootrom) and artifacts is not None:
             from .native_flash_workspace import workspace_supported
             if workspace_supported(binding, discovery.executor):
                 result.update(nor_workspace_supported=True, storage_inventory_only=False,

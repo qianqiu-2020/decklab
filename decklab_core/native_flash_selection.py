@@ -120,8 +120,8 @@ def select(actions, payload, actor):
     from .flash_tasks import _selection_layout_matches, _services, _source_ids
     from .native_flash_workspace import matches_workspace_attachment
 
-    if actor != 'web':
-        raise TaskError('ordinary flash requires the web owner', 403)
+    if actor != 'web' and not actions.maintainer:
+        raise TaskError('flash selection requires a board maintainer grant', 403)
     if not isinstance(payload, dict) or set(payload) - {
             'id', 'key', 'serial', 'actor', 'client_id', 'layout_digest', 'selections',
             'preview', 'plan_id', 'request_id', 'target_id', 'target_generation', 'artifact_id',

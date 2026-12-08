@@ -2755,6 +2755,30 @@ test('an unavailable executor can still show a disconnected recovery target and 
   assert.equal(h.get('fl-discover').disabled, false);
 });
 
+test('a maintainer releases only their own USB recovery hold and reads the original receipt after a lost reply', async () => {
+  const actor = 'shared-agent/0123456789abcdef';
+  const target = {target_id:'disconnected', target_generation:'new-generation', present:false};
+  const failed = {id:'scoped-recovery', kind:'flash', actor, state:'failed', board_targets:[board.serial],
+    flash_targets:[{target_id:target.target_id, generation:'original-generation'}], progress:{},
+    flash:{recovery_required:true, attempt_id:'original-attempt', write_result:'unknown-or-partial'}};
+  const other = harness(new Map(), {maintenanceActor:() => 'shared-agent/1111111111111111'});
+  other.api.open(target, failed); await drain();
+  assert.equal(other.get('fl-recovery-field').hidden, true);
+
+  const h = harness(new Map(), {maintenanceActor:() => actor});
+  h.api.open(target, failed); await drain();
+  h.get('fl-recovery-reason').value = 'Confirmed original process stopped';
+  h.get('fl-recovery-reason').emit('input'); h.get('fl-release').click();
+  const release = h.take('/api/flash-recovery');
+  assert.equal(release.payload.target_generation, 'original-generation');
+  release.reject(new Error('lost recovery receipt')); await drain();
+  const final = recoveredAttempt(failed, release.payload.reason);
+  final.flash.recovery_confirmation.actor = actor;
+  h.take('/api/task?id=scoped-recovery').resolve({task:final}); await drain();
+  assert.equal(h.get('fl-recovery-field').hidden, true);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-recovery'), false);
+});
+
 test('awaiting-selection upload carries the original task id and does not create another preparation', async () => {
   const h = harness(), target = {target_id: 'upload-target', target_generation: 'new-loader'};
   const original = {id: 'upload-original', kind: 'flash', state: 'running', board_targets: [],
@@ -3493,8 +3517,8 @@ test('refresh restores the original BootROM URL preparation only on its recorded
   assert.equal(replaced.requests.some(entry => entry.url === '/api/flash-stream'),false);
 });
 
-async function openWithoutUSB(h, operation, initialCapabilities = capabilities) {
-  h.api.open(controlledBoard, null, false, operation);
+async function openWithoutUSB(h, operation, initialCapabilities = capabilities, page = controlledBoard) {
+  h.api.open(page, null, false, operation);
   h.take('/api/flash-capabilities').resolve({...initialCapabilities, supported:false}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   h.take('/api/flash-discover').resolve({targets:[otherUSB]}); await drain();
@@ -3766,20 +3790,27 @@ test('an attached native URL target lists the verified disk before enabling writ
 });
 
 test('refresh follows the original native download task across a lost admission response', async () => {
-  const storage = new Map(), h = harness(storage);
-  await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
-  const request = await startControlledDownload(h);
-  request.reject(new Error('lost admission response')); await drain();
-  assert.equal(h.get('fl-recover').hidden,false);
-  const refreshed = harness(storage);
-  refreshed.api.open({...controlledBoard,connection_id:'next-uart-generation'});
-  const lookup = refreshed.take('/api/task?request_id=');
-  assert.equal(new URL(lookup.url,'http://test').searchParams.get('request_id'),request.payload.request_id);
-  assert.equal(refreshed.requests.length,0);
-  lookup.resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
-  await adoptControlledDownload(refreshed);
-  assert.equal(refreshed.get('fl-recover').hidden,true);
-  assert.equal(refreshed.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-plan'),false);
+  for (const actor of ['web','shared-agent/0123456789abcdef']) {
+    const storage = new Map(), options = {maintenanceActor:() => actor}, h = harness(storage, options);
+    await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+    const request = await startControlledDownload(h);
+    request.reject(new Error('lost admission response')); await drain();
+    assert.equal(h.get('fl-recover').hidden,false);
+    if (actor !== 'web') {
+      const other = harness(storage, {maintenanceActor:() => 'shared-agent/1111111111111111'});
+      await openWithoutUSB(other,'normal',controlledDownloadCapabilities);
+      assert.equal(other.requests.some(entry => entry.url.startsWith('/api/task?request_id=')),false);
+    }
+    const refreshed = harness(storage, options);
+    refreshed.api.open({...controlledBoard,connection_id:'next-uart-generation'});
+    const lookup = refreshed.take('/api/task?request_id=');
+    assert.equal(new URL(lookup.url,'http://test').searchParams.get('request_id'),request.payload.request_id);
+    assert.equal(refreshed.requests.length,0);
+    lookup.resolve({task:controlledDownloadTask(request.payload.request_id,{actor})}); await drain();
+    await adoptControlledDownload(refreshed);
+    assert.equal(refreshed.get('fl-recover').hidden,true);
+    assert.equal(refreshed.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-plan'),false);
+  }
 });
 
 test('a download-mode submission timeout keeps the original task available for review', async () => {
@@ -4662,19 +4693,20 @@ test('remembered flash wiring prioritizes the read-only probe without assuming t
   assert.equal(h.requests.length, 0);
 });
 
-test('the unique known loader port or the only loader verifies the current board', async () => {
-  for (const state of ['verified', 'companion', 'mismatch', 'multiple', 'ambiguous', 'only-loader']) {
+test('the unique known loader port or the only unverified loader verifies the current board', async () => {
+  for (const state of ['verified', 'companion', 'mismatch', 'multiple', 'ambiguous', 'only-loader', 'with-verified-other']) {
     const h = harness(new Map(), {isOwner:() => true});
     h.api.open(state === 'companion' ? {...controlledBoard, usb_wiring:{flash:{state:'last_verified', path:'4-2.2'}}} : controlledBoard);
     h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
     h.take('/api/tasks').resolve({tasks:[]}); await drain();
     const usb = {port_path:[3,4,2]};
-    const hint = state === 'companion' ? {usb_companion_path:[4,2,2]} : state === 'only-loader' ? {}
+    const hint = state === 'companion' ? {usb_companion_path:[4,2,2]} : ['only-loader', 'with-verified-other'].includes(state) ? {}
       : {last_verified_serial:controlledBoard.serial};
     const target = {...scopedUSB, usb, mode:'loader', serial:'', ...hint};
     const other = {...target, usb:{port_path:[3,4,3]}, target_id:'other-usb', target_generation:'other-generation',
       last_verified_serial:state === 'ambiguous' ? controlledBoard.serial : ''};
-    const attached = state === 'multiple' ? [other,target] : state === 'ambiguous' ? [target,other] : [target];
+    const attached = state === 'with-verified-other' ? [{...other, serial:'OTHER-BOARD-42'}, target]
+      : state === 'multiple' ? [other,target] : state === 'ambiguous' ? [target,other] : [target];
     h.take('/api/flash-discover').resolve({targets:attached}); await drain();
     const needsIdentity = {reason:'board-identity-read-required'};
     const initial = h.take('/api/flash-target');
@@ -4780,9 +4812,10 @@ test('a failed automatic identity read can recover after the same USB port recon
   assert.equal(h.requests.length,0);
 });
 
-test('the next Fastboot sequence offers device preparation when the returned BootROM cannot prove its serial', async () => {
-  const h = harness(new Map(), {canManageFastbootSequences:() => true, confirm:() => true});
-  await openWithoutUSB(h, 'normal', controlledDownloadCapabilities);
+async function nextSequenceAfterLostIdentity(knownPort) {
+  const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true, confirm:() => true});
+  const page = knownPort ? {...controlledBoard, usb_wiring:{flash:{state:'last_verified', path:'3-4.2'}}} : controlledBoard;
+  await openWithoutUSB(h, 'normal', controlledDownloadCapabilities, page);
   const editor = h.get('fl-fastboot-sequence');
   editor.open = true; editor.emit('toggle');
   const recipes = [{id:'first',revision:'r1',name:'First',script:'fastboot continue'},
@@ -4800,7 +4833,7 @@ test('the next Fastboot sequence offers device preparation when the returned Boo
     flash:{operation:'fastboot-sequence'},result:{steps_completed:1}}}); await drain();
   h.take('/api/flash-events?id=first-run').resolve({events:[]}); await drain();
   h.get('fl-new').click();
-  const returned = {...scopedUSB, mode:'bootrom', target_generation:'returned-bootrom'};
+  const returned = {...scopedUSB, mode:'bootrom', target_generation:'returned-bootrom', usb:{port_path:[3,4,2]}};
   h.take('/api/flash-discover').resolve({targets:[returned]}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   const rejected = h.take('/api/flash-target');
@@ -4815,6 +4848,11 @@ test('the next Fastboot sequence offers device preparation when the returned Boo
 
   h.get('fl-sequence-run').click();
   h.take('/api/flash-discover').resolve({targets:[returned]}); await drain();
+  return {h, returned};
+}
+
+test('the next Fastboot sequence offers board control when the returned BootROM has no known wiring', async () => {
+  const {h} = await nextSequenceAfterLostIdentity(false);
   h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'next-round'}}); await drain();
   assert.equal(h.get('fl-reenter-dialog').open, true);
   assert.equal(h.requests.length, 0);
@@ -4836,6 +4874,26 @@ test('the next Fastboot sequence offers device preparation when the returned Boo
   const submitted = h.take('/api/flash-target');
   assert.equal(submitted.payload.id, 'second');
   assert.equal(submitted.payload.target_generation, fresh.target_generation);
+});
+
+test('the next Fastboot sequence verifies the returned BootROM at its known port without a board-control reset', async () => {
+  const {h, returned} = await nextSequenceAfterLostIdentity(true);
+  const read = h.take('/api/flash-target');
+  assert.equal(read.payload.action, 'eeprom-read');
+  assert.equal(read.payload.target_generation, returned.target_generation);
+  assert.equal(read.payload.expected_serial, controlledBoard.serial);
+  const verified = {...returned, target_generation:'verified-loader', mode:'loader', supported:true};
+  read.resolve({task:{id:'verified', state:'completed', result:{...verified, operation:'eeprom-read'}}}); await drain();
+  h.take('/api/flash-target').resolve({target:verified, capabilities:{...usbCapabilities,...verified,
+    custom_fastboot_sequence:true}}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.get('fl-reenter-dialog').open, false);
+  assert.equal(h.get('fl-sequence-run').textContent, '运行序列');
+  assert.equal(h.requests.length, 0);
+  h.get('fl-sequence-run').click();
+  const run = h.take('/api/flash-target');
+  assert.equal(run.payload.id, 'second');
+  assert.equal(run.payload.target_generation, verified.target_generation);
 });
 
 test('Fastboot uses the original task after the response times out on the selected USB', async () => {

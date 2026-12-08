@@ -146,7 +146,7 @@ class TaskActions:
             identifier = '请求编号 ' + reference['request_id']
         return response(503, dict(reference, ok=False, code=code, error='原' + operation + '结果待核对。' + identifier))
 
-    def start(self, payload, device, actor, *, adb_share_creator='', collaborator=None):
+    def start(self, payload, device, actor, *, adb_share_creator='', collaborator=None, maintainer=False):
         try:
             if not isinstance(payload, dict):
                 raise TaskError('JSON object required')
@@ -316,8 +316,10 @@ class TaskActions:
                     raise TaskError('刷机目标检测仅适用于进入下载模式')
                 if resolve_flash_target:
                     if native_control:
-                        if actor != 'web' or not device.present or stop.is_set():
-                            raise TaskError('检测下载目标需要主访问身份和当前在线板卡', 403)
+                        if actor != 'web' and not maintainer:
+                            raise TaskError('检测下载目标需要工位管理员或该板卡的维护者权限', 403)
+                        if not device.present or stop.is_set():
+                            raise TaskError('检测下载目标需要当前在线的板卡', 409)
                         if not request_id:
                             raise TaskError('检测下载目标需要请求编号，刷新后可查询原任务')
                     else:
@@ -335,7 +337,8 @@ class TaskActions:
                         raise TaskError('hardware target connection or identity changed', 409)
                     task = self.tasks.start_board(kind, actor, client, source_serial, operation.run,
                                                   connection_id=connection, offline=not device.present,
-                                                  resolve_flash_target=resolve_flash_target, **submission)
+                                                  resolve_flash_target=resolve_flash_target,
+                                                  download_maintainer=resolve_flash_target and maintainer, **submission)
                 else:
                     task = self.tasks.start(kind, actor, client,
                         [{'serial': source_serial, 'connection_id': connection}], operation.run, **submission)
