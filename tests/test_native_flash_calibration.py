@@ -15,7 +15,7 @@ from unittest import mock
 
 from decklab_core.collector_runtime import station_lock, station_registry
 from decklab_core.flash_discovery import _encoded
-from decklab_core.flash_runner import FlashRunnerError
+from decklab_core.flash_runner import FlashRunnerError, flash_features
 from decklab_core.storage import Store
 from test_connection_access import api_request
 from test_flash_discovery_integration import automatic_flashing, usb_candidate
@@ -153,11 +153,16 @@ class NativeFlashCalibrationTests(unittest.TestCase):
     def test_automatic_eeprom_read_reserves_expected_board_and_rejects_other_serial(self):
         with self.station() as fixture, \
                 mock.patch('decklab_core.native_flash_identity.executor_capabilities', return_value={'eeprom_identity'}):
+            fixture.executor.features = lambda argv: {**flash_features(()), 'eeprom_identity_supported': True}
             fixture.executor.candidates[0]['device'] = dict(fixture.executor.candidates[0]['device'], usb_address=9)
-            code, found = self.api(fixture, '/api/flash-discover')
+            with mock.patch('decklab_core.flash_discovery.download_ports', return_value=[[1, 4], [2, 4]]):
+                code, found = self.api(fixture, '/api/flash-discover')
             self.assertEqual(code, 200, found)
             target, = found['targets']
             self.assertEqual(target['serial'], '')
+            self.assertEqual(target['last_verified_serial'], SERIAL)
+            if sys.platform.startswith('linux'):
+                self.assertEqual(target['usb_companion_path'], [2, 4])
             scope = {key: target[key] for key in ('target_id', 'target_generation')}
             reads = []
             for observed in ('DIFFERENT-BOARD-01', SERIAL):

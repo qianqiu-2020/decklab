@@ -4663,13 +4663,14 @@ test('remembered flash wiring prioritizes the read-only probe without assuming t
 });
 
 test('one known loader port verifies the current board and adopts only the checked generation', async () => {
-  for (const state of ['verified', 'mismatch', 'multiple']) {
+  for (const state of ['verified', 'companion', 'mismatch', 'multiple']) {
     const h = harness(new Map(), {isOwner:() => true});
-    h.api.open(controlledBoard);
+    h.api.open(state === 'companion' ? {...controlledBoard, usb_wiring:{flash:{state:'last_verified', path:'4-2.2'}}} : controlledBoard);
     h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
     h.take('/api/tasks').resolve({tasks:[]}); await drain();
     const usb = {port_path:[3,4,2]};
-    const target = {...scopedUSB, usb, mode:'loader', serial:'', last_verified_serial:controlledBoard.serial};
+    const hint = state === 'companion' ? {usb_companion_path:[4,2,2]} : {last_verified_serial:controlledBoard.serial};
+    const target = {...scopedUSB, usb, mode:'loader', serial:'', ...hint};
     const other = {...target, usb:{port_path:[3,4,3]}, target_id:'other-usb', target_generation:'other-generation', last_verified_serial:''};
     h.take('/api/flash-discover').resolve({targets:state === 'multiple' ? [other,target] : [target]}); await drain();
     const needsIdentity = {reason:'board-identity-read-required'};

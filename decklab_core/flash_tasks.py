@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 import secrets
+import sys
 import threading
 import time
 
@@ -249,6 +250,7 @@ class FlashActions:
             features = _flash_features(discovery.executor, discovery.argv)
             if discovery.registry_owner is not None:
                 targets = [dict(target, **features) for target in result['targets']]
+                single = sum(target['present'] for target in targets) == 1
                 for target in targets:
                     usb = target.get('usb') or {}
                     eeprom = bool(actor == 'web' and target['present']
@@ -257,6 +259,15 @@ class FlashActions:
                     target.update(eeprom_identity_supported=eeprom, eeprom_identity_write_supported=eeprom)
                     if not eeprom:
                         target.pop('last_verified_serial', None)
+                    elif single and not target['serial'] and sys.platform.startswith('linux'):
+                        from .flash_discovery import download_ports
+                        from .usb_topology import flash_usb_path
+                        try:
+                            ports = download_ports(flash_usb_path(usb))
+                        except (TaskError, OSError):
+                            ports = []  # A missing topology hint must not prevent live discovery.
+                        if len(ports) == 2:
+                            target['usb_companion_path'] = ports[1]
                     target['custom_fastboot_sequence'] = bool(self.sequence_owner is not None and target['present'] and
                         (not self.sequence_owner or target.get('serial')) and
                         features.get('custom_fastboot_sequence') and usb.get('usb_address') and usb.get('vendor_id') and

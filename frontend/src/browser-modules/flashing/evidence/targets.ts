@@ -55,7 +55,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
   function inventoryKey(targets: FlashBoard[]) {
     return JSON.stringify(targets.map(t => JSON.stringify([idOf(t), t.target_generation || t.generation,
       t.present !== false, linkedSerial(t), t.console_link?.state, t.serial, t.chip, t.mode,
-      t.label || t.product, portOf(t), t.usb_link_speed, t.last_verified_serial])).sort());
+      t.label || t.product, portOf(t), t.usb_link_speed, t.last_verified_serial, t.usb_companion_path])).sort());
   }
   interface DiscoveryView {board: FlashBoard | null; page: FlashBoard | null; sequence: number; epoch: number}
   interface TargetInventory {targets: FlashBoard[]; reason?: string; available?: boolean}
@@ -150,7 +150,8 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const savedPort = wiring?.state === 'verified' || wiring?.state === 'last_verified'
         ? wiring.path?.replace('-', '.') : '';
       const knownPort = (target: FlashBoard) => target.last_verified_serial
-        ? target.last_verified_serial === context.serial : !!savedPort && portOf(target) === savedPort;
+        ? target.last_verified_serial === context.serial
+        : !!savedPort && (portOf(target) === savedPort || target.usb_companion_path?.join('.') === savedPort);
       candidates.sort((left, right) => Number(knownPort(right)) - Number(knownPort(left)));
 
       // BootROM may have no serial in its USB descriptor. Identity must come

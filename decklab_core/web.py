@@ -943,6 +943,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             result = ImageDownloads(self.manager).start(payload, device, actor)
             return self._json(result.status, result.payload)
         if route == '/api/flash-target':
+            if 'expected_serial' in payload and self.headers.get('X-DeckLab-Owner', '1') != '1':
+                return self._json(403, {'error': '自动核对板载身份需要工位管理员身份'})
             result = self._flash_actions(actor).probe(payload, actor)
             return self._json(result.status, result.payload)
         if route == '/api/flash-calibrate' and (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
