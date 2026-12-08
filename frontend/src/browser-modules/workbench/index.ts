@@ -71,11 +71,13 @@ import {mountWorkbenchToolbar} from './toolbar';
     }
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
+  let fastbootSequenceAuthorized = false;
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
     webUpdate.observeAccess(result);
     const recovery = result.board_recovery_authorized === true;
     const preview = result.desktop_preview_enabled === true;
+    fastbootSequenceAuthorized = recovery || result.collaborator?.role === 'maintainer';
     desktopQuickConnect = result.desktop_quick_connect_enabled ?? recovery;
     $('b-usb-topology').hidden = result.usb_topology_enabled !== true;
     if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
@@ -325,6 +327,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const flashing = createWorkbenchFlashEntry({
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
     isOwner: function () { return boardRecoveryAuthorized; },
+    canManageFastbootSequences: () => fastbootSequenceAuthorized,
     bindControl: function (context) {
       const ctx = terminalView.current;
       if (ctx && ctx.connectionId === context.connection_id) boardControl.bind(ctx);

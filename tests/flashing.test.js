@@ -4541,6 +4541,29 @@ test('a connected K3 allows identity maintenance before an explicit storage read
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('Built-in Fastboot templates can be copied before a download device is attached', async () => {
+  const h = harness(new Map(), {canManageFastbootSequences:() => true});
+  const example = {id:'diagnostic',name:'Diagnostic',description:'RAM diagnostic',
+    script:'fastboot stage fixture.bin\nfastboot continue',files:['fixture.bin']};
+  await open(h);
+  const editor = h.get('fl-fastboot-sequence');
+  assert.equal(editor.hidden, false);
+  editor.open = true; editor.emit('toggle');
+  const list = h.take('/api/flash-target');
+  assert.deepEqual(list.payload, {action:'sequence-list'});
+  list.resolve({presets:[],examples:[example]}); await drain();
+  h.get('fl-sequence-example').value = example.id;
+  h.get('fl-sequence-example').emit('change');
+  h.get('fl-sequence-copy-example').click();
+  const copy = h.take('/api/flash-target');
+  assert.deepEqual(copy.payload, {action:'sequence-save',example_id:example.id});
+  copy.resolve({preset:{...example,id:'copied',revision:'r1',files:{'fixture.bin':'artifact-1'}}}); await drain();
+  assert.equal(h.get('fl-sequence-script').value, example.script);
+  assert.equal(h.get('fl-sequence-run').disabled, true);
+  h.get('fl-sequence-run').click();
+  assert.equal(h.requests.some(request => request.payload?.action === 'sequence-run'), false);
+});
+
 test('Fastboot uses the original task after the response times out on the selected USB', async () => {
   const h = harness(new Map(), {confirm:() => true});
   const target = {...norTarget, mode:'loader',serial:'SN-K3',usb:{port_path:[3,4,3]}};

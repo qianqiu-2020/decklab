@@ -61,6 +61,7 @@ interface FlashingOptions {
   copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
   clientId?: string;
   isOwner?(): boolean;
+  canManageFastbootSequences?(): boolean;
   bindControl(target: Board): void;
   openImageStore: ImageStore['open'];
   openImageWorkspace?: ImageWorkspaces['open'];
@@ -346,8 +347,9 @@ function create(options: FlashingOptions) {
     scope:scope, port:targetView.portLabel, requestId:id, clientId:options.clientId,
     upload:imageTransfer.uploadPayload, cancelUpload:imageTransfer.cancelUpload,
     view:function () {
+      const supported = (capabilities?.custom_fastboot_sequence ?? board?.custom_fastboot_sequence) === true;
       return {board, flow, sequence, busy:busy || !!task && ['queued','running'].includes(task.state),
-        supported:(capabilities?.custom_fastboot_sequence ?? board?.custom_fastboot_sequence) === true};
+        canManage:options.canManageFastbootSequences?.() ?? supported, supported};
     },
   });
   var writeConfirmation = createWriteConfirmation({

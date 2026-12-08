@@ -16,7 +16,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
   interface Options {
     host: HTMLDetailsElement;
     request<T extends object>(url: string, payload?: object): Promise<T>;
-    view(): {board: FlashBoard | null; flow: FlashWorkspaceFlow; sequence: number; busy: boolean; supported: boolean};
+    view(): {board: FlashBoard | null; flow: FlashWorkspaceFlow; sequence: number; busy: boolean;
+      canManage: boolean; supported: boolean};
     current(board: FlashBoard, sequence: number): boolean;
     observe(task: Task, board: FlashBoard, sequence: number): void;
     scope(board: FlashBoard): object;
@@ -85,25 +86,27 @@ export const {mountFastbootSequence} = (function (browser: Window) {
     }
 
     function draw() {
-      const {board, flow, busy, supported} = options.view();
-      host.hidden = flow !== 'normal' || !board?.target_id || !supported;
+      const {board, flow, busy, canManage, supported} = options.view();
+      host.hidden = flow !== 'normal' || !canManage;
       if (host.hidden) return;
+      const canRun = supported && !!board?.target_id && !!board.target_generation;
       const reference = requestFor(board?.target_id), disabled = busy || working || uploading;
+      const fileDisabled = disabled || !board;
       const dirty = !!selected && draftChanged(selected);
       const changed = presetChanged();
       const example = examples.find(item => item.id === exampleId);
       render(h(Fragment, null,
         h('summary', null, '自定义 Fastboot'),
-        examples.length ? h('details', {class:'fl-details', key:'examples'},
-          h('summary', null, '内置诊断示例'),
+        examples.length ? h('section', {class:'fl-details', key:'examples', 'aria-labelledby':'fl-sequence-examples-title'},
+          h('strong', {id:'fl-sequence-examples-title'}, '内置诊断示例'),
           h('div', {class:'ft-actions'},
-            h('select', {'aria-label':tr('内置诊断示例'), value:exampleId, disabled,
+            h('select', {id:'fl-sequence-example', 'aria-labelledby':'fl-sequence-examples-title', value:exampleId, disabled,
               onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
                 exampleId = event.currentTarget.value;
                 draw();
               }}, h('option', {value:''}, '选择示例'),
               examples.map(item => h('option', {key:item.id, value:item.id}, item.name))),
-            h('button', {type:'button', disabled:disabled || !example, onClick:copyExample}, '复制到命令序列')),
+            h('button', {id:'fl-sequence-copy-example', type:'button', disabled:disabled || !example, onClick:copyExample}, '复制到命令序列')),
           example ? h(Fragment, null, h('p', {class:'fl-hint'}, example.description),
             h('pre', {'data-i18n-ignore':''}, example.script)) : null) : null,
         h('div', {class:'fl-sequence-header'},
@@ -121,9 +124,9 @@ export const {mountFastbootSequence} = (function (browser: Window) {
               h('strong', {id:'fl-sequence-files-title'}, '序列文件'),
               uploading ? h('button', {type:'button', onClick:() => options.cancelUpload()}, '取消上传')
                 : h('div', {class:'fl-sequence-file-actions'},
-                  h('button', {id:'fl-sequence-add-file', type:'button', disabled, onClick:() => chooseFiles()}, '添加文件'),
-                  h('button', {type:'button', disabled, onClick:() => chooseFiles('', true)}, '添加目录')),
-              h('input', {id:'fl-sequence-files-input', type:'file', hidden:true, disabled,
+                  h('button', {id:'fl-sequence-add-file', type:'button', disabled:fileDisabled, onClick:() => chooseFiles()}, '添加文件'),
+                  h('button', {type:'button', disabled:fileDisabled, onClick:() => chooseFiles('', true)}, '添加目录')),
+              h('input', {id:'fl-sequence-files-input', type:'file', hidden:true, disabled:fileDisabled,
                 onChange:(ev: import('preact').TargetedEvent<HTMLInputElement>) => {
                   const chosen = Array.from(ev.currentTarget.files || []), replacement = replaceName;
                   ev.currentTarget.value = '';
@@ -137,7 +140,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
                     .filter(Boolean).join('\n');
                   draw();
                 }}, '插入 stage'),
-                h('button', {type:'button', disabled, onClick:() => chooseFiles(file)}, '替换'),
+                h('button', {type:'button', disabled:fileDisabled, onClick:() => chooseFiles(file)}, '替换'),
                 h('button', {type:'button', disabled, onClick:() => { delete files[file]; draw(); }}, '移除'))))),
             h('p', {class:'fl-hint'}, '先上传文件，再在 stage 行填写文件名。替换文件会保留这个名字。')),
           h('label', {class:'ft-field'}, '每行一个步骤', h('textarea', {id:'fl-sequence-script', rows:7, spellcheck:false,
@@ -150,7 +153,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
         h('div', {class:'fl-sequence-footer'},
           h('button', {type:'button', disabled:disabled || changed || !name.trim() || !script.trim(), onClick:() => edit(false)}, '保存序列'),
           h('button', {type:'button', disabled:disabled || changed || !selected, onClick:() => edit(true)}, '删除序列'),
-          h('button', {id:'fl-sequence-run', type:'button', class:'pri', disabled:disabled || !reference && (!selected || dirty || changed), onClick:run},
+          h('button', {id:'fl-sequence-run', type:'button', class:'pri',
+            disabled:disabled || !canRun || !reference && (!selected || dirty || changed), onClick:run},
             reference ? '查询原任务' : '运行序列'),
           reference && board?.target_id && missing.has(board.target_id) ? h('button', {type:'button', disabled,
             onClick:() => {
@@ -160,6 +164,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
           h('span', {role:'status'}, '此序列已在工位修改或删除。'),
           h('button', {id:'fl-sequence-load-revision', type:'button', disabled,
             onClick:() => select(currentPreset()?.id || '')}, currentPreset() ? '载入工位版本' : '清空已删除序列')),
+        !canRun ? h('p', {class:'fl-hint'}, '连接并核实支持自定义 Fastboot 的刷机 USB 后可运行序列。') : null,
         h('p', {class:'log-note', role:'status'}, note)), host);
     }
 
@@ -179,16 +184,17 @@ export const {mountFastbootSequence} = (function (browser: Window) {
     }
 
     async function open(directory: FastbootDirectory) {
-      const {board, flow, sequence, busy, supported} = options.view();
-      if (busy || working || uploading || flow !== 'normal' || !supported || !board?.target_id)
-        throw new Error(tr('请先连接并核实当前开发板的刷机 USB。'));
+      const {board, flow, sequence, busy, canManage} = options.view();
+      if (!canManage || busy || working || uploading || flow !== 'normal')
+        throw new Error(tr('当前设备或任务状态已变化，请重新选择。'));
       if (selected ? draftChanged(selected) : !!(name.trim() || script.trim() || Object.keys(files).length)) {
         if (!browser.confirm(tr('当前序列有未保存的改动，确定打开其他序列？')))
           throw new Error(tr('仍在编辑当前序列。'));
       }
-      const generation = board.target_generation;
       const response = await options.request<SequenceList>(endpoint, {action:'sequence-list'});
-      if (!options.current(board, sequence) || options.view().busy || generation !== board.target_generation)
+      const current = options.view();
+      if (!current.canManage || current.busy || current.flow !== 'normal' || current.sequence !== sequence
+          || (board && !options.current(board, sequence)))
         throw new Error(tr('当前设备或任务状态已变化，请重新选择。'));
       const preset = response.presets.find(item => item.id === directory.id && item.revision === directory.revision);
       if (!preset) throw new Error(tr('序列已修改，请刷新已下载后重新选择。'));
@@ -265,8 +271,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
     }
 
     async function run() {
-      const {board, flow, sequence, busy, supported} = options.view(), target = board?.target_id;
-      if (busy || working || uploading || !supported || flow !== 'normal' || !board || !target || !board.target_generation) return;
+      const {board, flow, sequence, busy, canManage, supported} = options.view(), target = board?.target_id;
+      if (!canManage || busy || working || uploading || !supported || flow !== 'normal' || !board || !target || !board.target_generation) return;
       const original = requestFor(target), preset = selected;
       if (!original) {
         if (!preset || presetChanged() || draftChanged(preset) ||
