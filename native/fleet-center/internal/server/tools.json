@@ -1,0 +1,516 @@
+[
+  {
+    "name": "list_nodes",
+    "description": "List the registered nodes visible to this project, including nodes with no shared devices and station versions when reported.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_resources",
+    "description": "List resources shared with this project, their capabilities and availability.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_allocations",
+    "description": "List resource requests and confirmed leases belonging to this project.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "request_allocation",
+    "description": "Queue a resource request. Wait for node confirmation before submitting operations.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Board or server model."
+        },
+        "ttl": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 3600,
+          "description": "Requested lease duration in seconds."
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Required capabilities."
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_allocation",
+    "description": "Read the current state of a resource request or lease.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        }
+      },
+      "required": [
+        "allocation_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_operations",
+    "description": "List recent operation IDs and statuses for a resource request.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        }
+      },
+      "required": [
+        "allocation_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_operation",
+    "description": "Read the original operation and its node receipt by command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "command_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Command ID returned when submitted."
+        }
+      },
+      "required": [
+        "allocation_id",
+        "command_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "renew_allocation",
+    "description": "Renew the lease before it expires. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "ttl": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 3600,
+          "description": "Requested lease duration in seconds."
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "ttl"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "renew"
+  },
+  {
+    "name": "release_allocation",
+    "description": "Cancel a queued request or ask the node to release its lease. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "release"
+  },
+  {
+    "name": "get_flash_capabilities",
+    "description": "Inspect available images and flash binding for the allocated board. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "flash-capabilities"
+  },
+  {
+    "name": "select_flash",
+    "description": "Preview a selection on the original waiting flash task. After reviewing the plan, confirm it with its layout digest and plan ID. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Original flash task ID."
+        },
+        "layout_digest": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Current layout digest from the task."
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True to preview. False to confirm the reviewed plan."
+        },
+        "selections": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Partition selections for preview."
+        },
+        "plan_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reviewed plan ID for confirmation."
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "task_id",
+        "layout_digest",
+        "preview"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "flash-selection"
+  },
+  {
+    "name": "start_task",
+    "description": "Submit an authorized task on the allocated resource. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task kind supported by the node."
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "task-start"
+  },
+  {
+    "name": "get_task",
+    "description": "Read a previously submitted task on this allocation. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Original node task ID."
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "task_id"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "task-get"
+  },
+  {
+    "name": "read_task_serial_log",
+    "description": "Read the archived serial excerpt for a finished task during an active serial lease. Use the returned next cursor with a new request ID for the next page. Start without a cursor. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Original node task ID."
+        },
+        "cursor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "revision": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Revision from the previous page."
+            }
+          },
+          "required": [
+            "offset",
+            "revision"
+          ]
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "task_id"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "task-serial-log"
+  },
+  {
+    "name": "open_terminal",
+    "description": "Open a shared terminal on the allocated resource. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "serial",
+            "ssh",
+            "adb"
+          ]
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "channel"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "terminal-open"
+  },
+  {
+    "name": "read_terminal",
+    "description": "Read terminal output from a prior cursor. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID returned by the node."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "session_id"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "terminal-read"
+  },
+  {
+    "name": "write_terminal",
+    "description": "Send the exact input to a shared terminal. Do not replay unknown writes. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID returned by the node."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact input, including any newline."
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "session_id",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "terminal-write"
+  },
+  {
+    "name": "close_terminal",
+    "description": "Close the selected terminal session. Query get_operation with the returned command ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Allocation ID returned by the fleet."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable request ID. Reuse it for the same attempt."
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID returned by the node."
+        }
+      },
+      "required": [
+        "allocation_id",
+        "request_id",
+        "session_id"
+      ],
+      "additionalProperties": false
+    },
+    "operation": "terminal-close"
+  }
+]

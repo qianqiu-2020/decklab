@@ -16,6 +16,9 @@ decklab_fleet/ui/app.js
 !tools/
 !tools/build_fleet_center.py
 !tools/frontend_assets.py
+!native/
+!native/fleet-center/
+!native/fleet-center/**
 !vendor/
 !vendor/preact/
 !vendor/preact/preact.umd.js

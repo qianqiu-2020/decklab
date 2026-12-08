@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Register the isolated demo station over HTTP and use it through the center."""
+import argparse
 from contextlib import contextmanager, ExitStack
 import base64
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -42,7 +44,37 @@ def wait(read, predicate, description):
 
 
 @contextmanager
-def center(db, port=0):
+def center(db, port=0, *, binary=None):
+    if binary is not None:
+        if not port:
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                port = listener.getsockname()[1]
+        origin = f'http://127.0.0.1:{port}'
+        with tempfile.TemporaryFile() as output:
+            child = subprocess.Popen([binary, '--db', db, 'serve', '--port', str(port)],
+                                     stdout=output, stderr=output)
+            try:
+                deadline = time.monotonic() + 10
+                while child.poll() is None and time.monotonic() < deadline:
+                    try:
+                        request(origin, '/healthz')
+                        break
+                    except OSError:
+                        time.sleep(.05)
+                else:
+                    output.seek(0)
+                    raise RuntimeError('Go center failed to start: ' + output.read(4000).decode(errors='replace'))
+                yield port
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=12)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
+        return
     with FleetHTTP(('127.0.0.1', port), FleetStore(db)) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
@@ -83,13 +115,13 @@ def demo():
         process.stdout.close()
 
 
-def check():
+def check(binary=None):
     with tempfile.TemporaryDirectory() as base, ExitStack() as cleanup:
         path = Path(base) / 'center.sqlite3'
         store = FleetStore(path)
         token = store.project_token('regression')
         instance = cleanup.enter_context(ExitStack())
-        port = instance.enter_context(center(path))
+        port = instance.enter_context(center(path, binary=binary))
         origin = 'http://127.0.0.1:%d' % port
         station = cleanup.enter_context(demo())
 
@@ -135,7 +167,7 @@ def check():
         task = operation('start_task', 'identify-demo', kind='identify')
         # Reopen the same store and HTTP listener while the original station keeps running.
         instance.close()
-        cleanup.enter_context(center(path, port))
+        cleanup.enter_context(center(path, port, binary=binary))
         assert allocation_state() == 'active'
         receipt = operation('get_task', 'lookup-demo', task_id=task['task_id'])
         assert receipt['task_id'] == task['task_id']
@@ -146,4 +178,7 @@ def check():
 
 
 if __name__ == '__main__':
-    check()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--center-binary', type=Path)
+    options = parser.parse_args()
+    check(options.center_binary.resolve(strict=True) if options.center_binary else None)

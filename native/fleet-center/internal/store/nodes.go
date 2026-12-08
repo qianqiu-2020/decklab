@@ -1,0 +1,188 @@
+package store
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"errors"
+)
+
+type Node struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Pool     string `json:"pool"`
+	Paused   bool   `json:"paused"`
+	Revoked  bool   `json:"revoked"`
+	LastSeen int64  `json:"last_seen"`
+	Online   bool   `json:"online"`
+	Version  string `json:"version,omitempty"`
+}
+
+type Enrollment struct {
+	Name  string `json:"name"`
+	Token string `json:"token"`
+}
+
+func (s *Store) IssueProjectToken(ctx context.Context, project string) (string, error) {
+	if !validText(project, 128) {
+		return "", invalid("invalid-text")
+	}
+	token := credential()
+	_, err := s.db.ExecContext(ctx, "INSERT INTO projects VALUES (?,?)", digest(token), project)
+	if err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func (s *Store) Invite(ctx context.Context, project, pool string) (string, error) {
+	if !validText(project, 128) {
+		return "", invalid("invalid-text")
+	}
+	if pool != "personal" && pool != "rack" {
+		return "", invalid("invalid-pool")
+	}
+	token := credential()
+	_, err := s.db.ExecContext(ctx, "INSERT INTO invites VALUES (?,?,?,?,NULL)", digest(token), project, pool, s.now().Unix()+900)
+	if err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func (s *Store) Enroll(ctx context.Context, invite string, request Enrollment) (string, error) {
+	if !validText(request.Name, 128) {
+		return "", invalid("invalid-text")
+	}
+	hash, err := credentialHash(request.Token)
+	if err != nil {
+		return "", err
+	}
+	inviteHash, err := credentialHash(invite)
+	if err != nil {
+		return "", err
+	}
+	return transaction(ctx, s, func(tx *sql.Tx) (string, error) {
+		var project, pool string
+		var registered sql.NullString
+		var expires int64
+		err := tx.QueryRowContext(ctx, "SELECT project,pool,node,expires FROM invites WHERE token=?", inviteHash).
+			Scan(&project, &pool, &registered, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", &Error{401, "invalid-invitation"}
+		}
+		if err != nil {
+			return "", err
+		}
+		if registered.Valid {
+			var name, storedHash string
+			var revoked bool
+			err := tx.QueryRowContext(ctx, "SELECT name,token,revoked FROM nodes WHERE id=?", registered.String).
+				Scan(&name, &storedHash, &revoked)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			if err == nil && !revoked && name == request.Name && subtle.ConstantTimeCompare([]byte(storedHash), []byte(hash)) == 1 {
+				return registered.String, nil
+			}
+			return "", &Error{409, "invitation-used"}
+		}
+		if expires <= s.now().Unix() {
+			return "", &Error{401, "invalid-invitation"}
+		}
+		var inUse bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM nodes WHERE token=?)", hash).Scan(&inUse); err != nil {
+			return "", err
+		}
+		if inUse {
+			return "", &Error{409, "node-credential-in-use"}
+		}
+		node := randomID()
+		if _, err := tx.ExecContext(ctx, "INSERT INTO nodes VALUES (?,?,?,?,?,0,1,0)", node, hash, project, pool, request.Name); err != nil {
+			return "", err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE invites SET node=? WHERE token=?", node, inviteHash)
+		return node, err
+	})
+}
+
+func stationFor(ctx context.Context, tx *sql.Tx, token string, retired bool) (id, project string, err error) {
+	hash, err := credentialHash(token)
+	if err != nil {
+		return "", "", err
+	}
+	err = tx.QueryRowContext(ctx, "SELECT id,project FROM nodes WHERE token=? AND (revoked=0 OR ?)", hash, retired).Scan(&id, &project)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = denied()
+	}
+	return
+}
+
+func (s *Store) Unenroll(ctx context.Context, token, node string) error {
+	if !validText(node, 128) {
+		return invalid("invalid-text")
+	}
+	_, err := transaction(ctx, s, func(tx *sql.Tx) (struct{}, error) {
+		out := struct{}{}
+		id, _, err := stationFor(ctx, tx, token, true)
+		if err != nil {
+			return out, err
+		}
+		if id != node {
+			return out, denied()
+		}
+		var unsettled bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM allocations WHERE node=? AND state!='released')", node).Scan(&unsettled); err != nil {
+			return out, err
+		}
+		if unsettled {
+			return out, &Error{409, "node-has-unsettled-allocations"}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET revoked=1,paused=1 WHERE id=?", node); err != nil {
+			return out, err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM resources WHERE node=?", node)
+		return out, err
+	})
+	return err
+}
+
+func (s *Store) nodes(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, project string) ([]Node, error) {
+	rows, err := db.QueryContext(ctx, `SELECT n.id,n.name,n.pool,n.paused,n.revoked,n.seen,COALESCE(v.version,'')
+		FROM nodes n LEFT JOIN node_versions v ON v.node=n.id AND v.seen=n.seen
+		WHERE n.project=? ORDER BY n.name,n.id`, project)
+	cutoff := s.cutoff()
+	return readRows(rows, err, func(row *sql.Rows) (Node, error) {
+		var node Node
+		err := row.Scan(&node.ID, &node.Name, &node.Pool, &node.Paused, &node.Revoked, &node.LastSeen, &node.Version)
+		node.Online = !node.Revoked && node.LastSeen > cutoff
+		return node, err
+	})
+}
+
+func (s *Store) ProjectNodes(ctx context.Context, project string) ([]Node, error) {
+	if !validText(project, 128) {
+		return nil, invalid("invalid-text")
+	}
+	return s.nodes(ctx, s.db, project)
+}
+
+func (s *Store) Nodes(ctx context.Context, token string) ([]Node, error) {
+	return transaction(ctx, s, func(tx *sql.Tx) ([]Node, error) {
+		project, err := projectFor(ctx, tx, token)
+		if err != nil {
+			return nil, err
+		}
+		return s.nodes(ctx, tx, project)
+	})
+}
+
+func (s *Store) AuthenticateStation(ctx context.Context, token string) error {
+	_, err := transaction(ctx, s, func(tx *sql.Tx) (struct{}, error) {
+		_, _, err := stationFor(ctx, tx, token, false)
+		return struct{}{}, err
+	})
+	return err
+}

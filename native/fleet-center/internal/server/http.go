@@ -1,0 +1,382 @@
+// Package server serves the resource-center HTTP API.
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"decklab/fleet-center/internal/maintenance"
+	"decklab/fleet-center/internal/store"
+)
+
+const (
+	defaultBodyLimit = 1 << 20
+	syncBodyLimit    = 8 << 20
+)
+
+type Options struct {
+	Port         string
+	NativeTLS    bool
+	PublicOrigin string
+	Version      string
+	Assets       fs.FS
+	Issuer       store.Issuer
+	Maintenance  *maintenance.Signer
+	Logger       *slog.Logger
+}
+
+type Server struct {
+	store   *store.Store
+	options Options
+	origins map[string]string
+}
+
+func New(storage *store.Store, options Options) (http.Handler, error) {
+	if options.Logger == nil {
+		options.Logger = slog.Default()
+	}
+	s := &Server{store: storage, options: options, origins: make(map[string]string)}
+	scheme := "http"
+	if options.NativeTLS {
+		scheme = "https"
+	}
+	for _, host := range []string{"localhost", "127.0.0.1", "::1"} {
+		at := net.JoinHostPort(host, options.Port)
+		s.origins[at] = scheme + "://" + at
+	}
+	if options.PublicOrigin != "" {
+		origin, err := url.Parse(options.PublicOrigin)
+		if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
+			origin.Path != "" && origin.Path != "/" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
+			return nil, errors.New("public origin must be a complete HTTPS origin without path or credentials")
+		}
+		host := strings.ToLower(origin.Host)
+		s.origins[host] = "https://" + host
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		s.respond(w, envelope{"service": "decklab-fleet", "api_version": 1, "version": options.Version}, nil)
+	})
+	mux.HandleFunc("POST /api/fleet/enroll", s.enroll)
+	mux.HandleFunc("POST /api/fleet/unenroll", s.unenroll)
+	mux.HandleFunc("POST /api/fleet/sync", s.sync)
+	mux.HandleFunc("POST /api/fleet/station-certificate", s.stationCertificate)
+	if options.Maintenance != nil {
+		mux.HandleFunc("GET /api/fleet/maintenance-key", s.maintenanceKey)
+		mux.HandleFunc("POST /api/fleet/maintenance-tickets", s.maintenanceTicket)
+	}
+	mux.HandleFunc("GET /api/fleet/nodes", s.nodes)
+	mux.HandleFunc("GET /api/fleet/resources", s.resources)
+	mux.HandleFunc("GET /api/fleet/allocations", s.allocations)
+	mux.HandleFunc("POST /api/fleet/allocations", s.allocate)
+	mux.HandleFunc("GET /api/fleet/allocations/{allocation}", s.allocation)
+	mux.HandleFunc("GET /api/fleet/allocations/{allocation}/commands", s.commands)
+	mux.HandleFunc("POST /api/fleet/allocations/{allocation}/commands", s.submit)
+	mux.HandleFunc("GET /api/fleet/allocations/{allocation}/commands/{command}", s.result)
+	mcpHandler, err := s.mcp()
+	if err != nil {
+		return nil, err
+	}
+	mux.Handle("/mcp", mcpHandler)
+	if err := registerBrowser(mux, options.Assets); err != nil {
+		return nil, err
+	}
+	return s.requestOrigin(mux), nil
+}
+
+type envelope map[string]any
+
+var fleetID = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+func (s *Server) requestOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin, found := s.origins[strings.ToLower(r.Host)]
+		if !found {
+			s.respond(w, nil, &store.Error{Status: 421, Code: "invalid-host"})
+			return
+		}
+		sent := r.Header.Values("Origin")
+		if len(sent) > 1 || len(sent) == 1 && !strings.EqualFold(sent[0], origin) {
+			s.respond(w, nil, &store.Error{Status: 403, Code: "invalid-origin"})
+			return
+		}
+		// net/http canonicalizes some paths with a redirect. Fleet requests
+		// use fixed paths and carry credentials, so reject ambiguous paths.
+		if r.URL.RawPath != "" || strings.Contains(r.URL.Path, "//") || strings.Contains(r.URL.Path, "/..") {
+			s.respond(w, nil, &store.Error{Status: 404, Code: "not-found"})
+			return
+		}
+		if r.URL.Path != "/healthz" && strings.HasPrefix(r.URL.Path, "/api/fleet/") && r.Method == "HEAD" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) respond(w http.ResponseWriter, value envelope, err error) {
+	status := http.StatusOK
+	if err != nil {
+		var known *store.Error
+		if errors.As(err, &known) {
+			status = known.Status
+			value = envelope{"error": known.Code}
+		} else {
+			s.options.Logger.Error("fleet request failed", "error", err)
+			status = http.StatusInternalServerError
+			value = envelope{"error": "internal-error"}
+		}
+	}
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="DeckLab Fleet"`)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func bearer(r *http.Request) (string, error) {
+	values := r.Header.Values("Authorization")
+	if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") {
+		return "", &store.Error{Status: 401, Code: "bearer-required"}
+	}
+	return strings.TrimPrefix(values[0], "Bearer "), nil
+}
+
+func decode[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
+	var out *T
+	var zero T
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		return zero, &store.Error{Status: 415, Code: "json-required"}
+	}
+	if r.ContentLength < 0 || len(r.TransferEncoding) > 0 {
+		return zero, &store.Error{Status: 400, Code: "invalid-content-length"}
+	}
+	if r.ContentLength > limit {
+		return zero, &store.Error{Status: 413, Code: "body-too-large"}
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	decoder := json.NewDecoder(r.Body)
+	decoder.UseNumber()
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&out); err != nil || out == nil {
+		if err != nil && strings.HasPrefix(err.Error(), "json: unknown field ") {
+			return zero, &store.Error{Status: 400, Code: "invalid-fields"}
+		}
+		return zero, &store.Error{Status: 400, Code: "invalid-json"}
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return zero, &store.Error{Status: 400, Code: "invalid-json"}
+	}
+	return *out, nil
+}
+
+func withBody[T any](s *Server, w http.ResponseWriter, r *http.Request, limit int64, call func(string, T) (envelope, error)) {
+	token, err := bearer(r)
+	if err != nil {
+		s.respond(w, nil, err)
+		return
+	}
+	data, err := decode[T](w, r, limit)
+	if err != nil {
+		s.respond(w, nil, err)
+		return
+	}
+	value, err := call(token, data)
+	s.respond(w, value, err)
+}
+
+func withToken(s *Server, w http.ResponseWriter, r *http.Request, call func(string) (envelope, error)) {
+	token, err := bearer(r)
+	if err != nil {
+		s.respond(w, nil, err)
+		return
+	}
+	value, err := call(token)
+	s.respond(w, value, err)
+}
+
+func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
+	withBody(s, w, r, defaultBodyLimit, func(token string, input store.Enrollment) (envelope, error) {
+		id, err := s.store.Enroll(r.Context(), token, input)
+		return envelope{"node_id": id}, err
+	})
+}
+
+func (s *Server) unenroll(w http.ResponseWriter, r *http.Request) {
+	type request struct {
+		ID string `json:"node_id"`
+	}
+	withBody(s, w, r, defaultBodyLimit, func(token string, input request) (envelope, error) {
+		err := s.store.Unenroll(r.Context(), token, input.ID)
+		return envelope{"node_id": input.ID, "retired": true}, err
+	})
+}
+
+func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
+	withBody(s, w, r, syncBodyLimit, func(token string, input store.SyncRequest) (envelope, error) {
+		version := ""
+		if values := r.Header.Values("X-DeckLab-Station-Version"); len(values) == 1 {
+			version = values[0]
+		}
+		items, err := s.store.Sync(r.Context(), token, version, input)
+		return envelope{"commands": items}, err
+	})
+}
+
+func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		items, err := s.store.Nodes(r.Context(), token)
+		return envelope{"nodes": items}, err
+	})
+}
+
+func (s *Server) resources(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		items, err := s.store.Resources(r.Context(), token)
+		return envelope{"resources": items}, err
+	})
+}
+
+func (s *Server) allocate(w http.ResponseWriter, r *http.Request) {
+	withBody(s, w, r, defaultBodyLimit, func(token string, input store.AllocationRequest) (envelope, error) {
+		item, err := s.store.Allocate(r.Context(), token, input)
+		return envelope{"allocation": item}, err
+	})
+}
+
+func (s *Server) allocations(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		items, err := s.store.Allocations(r.Context(), token)
+		return envelope{"allocations": items}, err
+	})
+}
+
+func allocationPath(r *http.Request) (string, error) {
+	id := r.PathValue("allocation")
+	if !fleetID.MatchString(id) {
+		return "", &store.Error{Status: 404, Code: "not-found"}
+	}
+	return id, nil
+}
+
+func (s *Server) allocation(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		id, err := allocationPath(r)
+		if err != nil {
+			return nil, err
+		}
+		item, err := s.store.Allocation(r.Context(), token, id)
+		return envelope{"allocation": item}, err
+	})
+}
+
+func (s *Server) commands(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		id, err := allocationPath(r)
+		if err != nil {
+			return nil, err
+		}
+		items, err := s.store.Commands(r.Context(), token, id)
+		return envelope{"commands": items}, err
+	})
+}
+
+func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
+	withBody(s, w, r, defaultBodyLimit, func(token string, input store.CommandRequest) (envelope, error) {
+		id, err := allocationPath(r)
+		if err != nil {
+			return nil, err
+		}
+		item, err := s.store.Submit(r.Context(), token, id, input)
+		return envelope{"command": item}, err
+	})
+}
+
+func (s *Server) result(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		id, err := allocationPath(r)
+		if err != nil {
+			return nil, err
+		}
+		cid := r.PathValue("command")
+		if !fleetID.MatchString(cid) {
+			return nil, &store.Error{Status: 404, Code: "not-found"}
+		}
+		item, err := s.store.Result(r.Context(), token, id, cid)
+		return envelope{"command": item}, err
+	})
+}
+
+func (s *Server) stationCertificate(w http.ResponseWriter, r *http.Request) {
+	if _, err := bearer(r); err != nil {
+		s.respond(w, nil, err)
+		return
+	}
+	if s.options.Issuer == nil {
+		s.respond(w, nil, &store.Error{Status: 404, Code: "station-certificate-service-disabled"})
+		return
+	}
+	if r.TLS == nil {
+		s.respond(w, nil, &store.Error{Status: 403, Code: "station-certificate-requires-tls"})
+		return
+	}
+	type request struct {
+		CSR *string `json:"csr"`
+	}
+	withBody(s, w, r, 10000, func(token string, input request) (envelope, error) {
+		result, err := s.store.StationCertificate(r.Context(), token, input.CSR, s.options.Issuer)
+		value := envelope{"names": result.Names}
+		if result.Chain != "" {
+			value["chain"], value["root"], value["expires"] = result.Chain, result.Root, result.Expires
+		}
+		return value, err
+	})
+}
+
+func (s *Server) maintenanceKey(w http.ResponseWriter, r *http.Request) {
+	token, err := bearer(r)
+	if err == nil && r.TLS == nil {
+		err = &store.Error{Status: 403, Code: "maintenance-requires-https"}
+	}
+	if err == nil {
+		err = s.store.AuthenticateStation(r.Context(), token)
+	}
+	s.respond(w, envelope{"algorithm": "Ed25519", "public_key": s.options.Maintenance.PublicKey()}, err)
+}
+
+func (s *Server) maintenanceTicket(w http.ResponseWriter, r *http.Request) {
+	type request struct {
+		Node     string `json:"node_id"`
+		Resource string `json:"resource_id"`
+		Purpose  string `json:"purpose"`
+	}
+	withBody(s, w, r, defaultBodyLimit, func(token string, input request) (envelope, error) {
+		if r.TLS == nil {
+			return nil, &store.Error{Status: 403, Code: "maintenance-requires-https"}
+		}
+		target, err := s.store.MaintenanceTarget(r.Context(), token, input.Node, input.Resource)
+		if err != nil {
+			return nil, err
+		}
+		ticket, err := s.options.Maintenance.Issue(target, input.Purpose, time.Now())
+		return envelope{"ticket": ticket.Value, "expires": ticket.Expires}, err
+	})
+}

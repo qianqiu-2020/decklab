@@ -3,6 +3,21 @@
 个人电脑上的 DeckLab 可以单独使用。团队需要共用板卡或机柜服务器时，可以在
 Kubernetes 集群中部署中心。工位主动连接中心，项目通过中心的网页、HTTP API 或 MCP 申请资源。
 
+### Go 中心候选
+
+Go 中心在 `native/fleet-center/`。它使用 Go HTTP 服务、MCP Go SDK 和现有 SQLite
+数据库，保留注册、工位同步、调度与操作回执的协议。Go 以 SQLite 的 WAL 模式存储数据，
+备份运行中的中心时使用 SQLite 的备份接口，备份会包含尚未合并的事务。
+
+```sh
+docker build --target go-runtime -f packaging/kubernetes/fleet-center/Dockerfile -t decklab-center:go-candidate .
+docker run --rm decklab-center:go-candidate --version
+python3 tools/benchmark_fleet_center.py
+```
+
+上述构建产物用于隔离验收。正式部署继续使用本页后续的命令。候选中心可为工位明确开放的
+单板签发短期维护票据，票据区分网页与 MCP 用途。工位端的票据兑换及网页入口仍待接通。
+
 ## 启动中心
 
 中心需要 Python 3.10 或更新版本。可在源码目录使用 `python3 -m decklab_fleet`，

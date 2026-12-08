@@ -75,7 +75,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: native/mcp-gateway/go.mod
-          cache-dependency-path: native/mcp-gateway/registry-slice.sum
+          cache-dependency-path: |
+            native/mcp-gateway/registry-slice.sum
+            native/fleet-center/go.sum
+      - name: Check the native resource center
+        run: go -C native/fleet-center test -race ./...
       - name: Check out the pinned terminal dependency
         uses: actions/checkout@v4
         with:
