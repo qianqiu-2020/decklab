@@ -42,6 +42,7 @@ interface FlashTargetSnapshot {
 
 interface FlashBoard extends FlashTargetSnapshot {
   supported?: boolean;
+  last_verified_serial?: string;
   usb_wiring?: {flash?: {state?: string; path?: string}};
   discoveryGeneration?: string;
   serialIdentity?: string | null;

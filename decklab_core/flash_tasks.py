@@ -255,6 +255,8 @@ class FlashActions:
                         and usb.get('vendor_id') == 0x361c and usb.get('usb_address')
                         and features['eeprom_identity_supported'])
                     target.update(eeprom_identity_supported=eeprom, eeprom_identity_write_supported=eeprom)
+                    if not eeprom:
+                        target.pop('last_verified_serial', None)
                     target['custom_fastboot_sequence'] = bool(self.sequence_owner is not None and target['present'] and
                         (not self.sequence_owner or target.get('serial')) and
                         features.get('custom_fastboot_sequence') and usb.get('usb_address') and usb.get('vendor_id') and

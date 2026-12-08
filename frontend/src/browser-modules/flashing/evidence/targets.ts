@@ -55,7 +55,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
   function inventoryKey(targets: FlashBoard[]) {
     return JSON.stringify(targets.map(t => JSON.stringify([idOf(t), t.target_generation || t.generation,
       t.present !== false, linkedSerial(t), t.console_link?.state, t.serial, t.chip, t.mode,
-      t.label || t.product, portOf(t), t.usb_link_speed])).sort());
+      t.label || t.product, portOf(t), t.usb_link_speed, t.last_verified_serial])).sort());
   }
   interface DiscoveryView {board: FlashBoard | null; page: FlashBoard | null; sequence: number; epoch: number}
   interface TargetInventory {targets: FlashBoard[]; reason?: string; available?: boolean}
@@ -76,6 +76,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     setBusy(busy: boolean): void;
     setWiring(wiring: object | null): void;
     readWiring(target: FlashBoard): Promise<object | null>;
+    verifyIdentity(target: FlashBoard, serial: string, current: () => boolean): Promise<FlashTargetProbe | null>;
     select(target: FlashBoard, fresh: boolean, probe?: FlashTargetProbe, manual?: null, automatic?: boolean): Promise<void>;
     draw(): void;
     controls(): void;
@@ -87,6 +88,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     let targets: FlashBoard[] = [], preferred = '', reason = '', manual = false;
     let refresh: {view: DiscoveryView} | null = null;
     let rejected: {serial: string | undefined; id: string | undefined; generation: string | undefined} | null = null;
+    const attemptedIdentity = new WeakMap<FlashBoard, Set<string>>();
 
     function rejectIdentity(target: FlashBoard, board: FlashBoard) {
       rejected = {serial:board.serial, id:idOf(target), generation:generationOf(target)};
@@ -128,7 +130,8 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       return {targets:entries, reason:result.reason, available:result.available !== false};
     }
 
-    async function findBoard(entries: FlashBoard[], context: FlashBoard, attempted: Set<string>, stillWaiting: () => boolean) {
+    async function findBoard(entries: FlashBoard[], context: FlashBoard, attempted: Set<string>, stillWaiting: () => boolean,
+                             prepare = false, allowIdentityRead = true) {
       if (!stillWaiting()) return null;
       const candidates = entries.filter(target => target.present !== false);
       function conflicts(target: FlashBoard) {
@@ -146,8 +149,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const wiring = context.usb_wiring?.flash;
       const savedPort = wiring?.state === 'verified' || wiring?.state === 'last_verified'
         ? wiring.path?.replace('-', '.') : '';
-      if (savedPort) candidates.sort((left, right) =>
-        Number(portOf(right) === savedPort) - Number(portOf(left) === savedPort));
+      const knownPort = (target: FlashBoard) => target.last_verified_serial
+        ? target.last_verified_serial === context.serial : !!savedPort && portOf(target) === savedPort;
+      candidates.sort((left, right) => Number(knownPort(right)) - Number(knownPort(left)));
 
       // BootROM may have no serial in its USB descriptor. Identity must come
       // from a probe of this exact attachment, never from the number of devices.
@@ -173,6 +177,25 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         if (conflicts(probe.target)) throw identityConflict();
         if (linkedSerial(probe.target) === context.serial) return {target:probe.target, probe};
         Object.assign(candidate, probe.target);
+        // An existing loader can be read in place. Entering a temporary loader
+        // from BootROM requires an explicit preparation action.
+        if (!allowIdentityRead || candidates.length !== 1 || !context.serial || !options.canBind() || !candidate.eeprom_identity_supported
+            || (candidate.mode !== 'loader' && !(prepare && candidate.mode === 'bootrom'))
+            || probe.capabilities?.reason !== 'board-identity-read-required'
+            || !knownPort(candidate) && (!prepare || candidate.last_verified_serial)) continue;
+        let tried = attemptedIdentity.get(context);
+        if (!tried) { tried = new Set(); attemptedIdentity.set(context, tried); }
+        if (tried.has(id)) continue;
+        tried.add(id);
+        options.status('正在自动核对板载序列号…');
+        const verified = await options.verifyIdentity(candidate, context.serial,
+          () => stillWaiting() && options.view().page === context);
+        if (!stillWaiting() || options.view().page !== context) return null;
+        if (verified?.target && verified.target.serial === context.serial) {
+          tried.delete(id);
+          Object.assign(candidate, verified.target);
+          return {target:candidate, probe:verified};
+        }
       }
       return null;
     }
@@ -231,7 +254,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       }
     }
 
-    async function discover(expectedTargetId?: string) {
+    async function discover(expectedTargetId?: string, prepare = false) {
       if (!options.canDiscover()) return;
       options.setBusy(true);
       options.reset(false);
@@ -246,7 +269,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         if (view.page) {
           const page = view.page;
           const candidates = expectedTargetId ? targets.filter(target => idOf(target) === expectedTargetId) : targets;
-          const match = page.serial && await findBoard(candidates, page, new Set(), waiting);
+          const match = page.serial && await findBoard(candidates, page, new Set(), waiting, prepare, !expectedTargetId);
           if (!waiting()) return;
           if (match) {
             options.setBusy(false);

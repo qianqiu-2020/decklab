@@ -100,6 +100,12 @@ func TestFlashObservationKeepsOriginalAttachmentAndRecovery(t *testing.T) {
 	if fresh.Generation == generation || fresh.Serial != nil {
 		t.Fatalf("replacement inherited stale verified identity: %+v", fresh)
 	}
+	var freshDocument map[string]any
+	if err := json.Unmarshal(fresh.Document, &freshDocument); err != nil ||
+		freshDocument["last_verified_serial"] != "mock-board" || freshDocument["supported"] != false ||
+		freshDocument["uart_link"] != nil || freshDocument["profile"] != nil {
+		t.Fatalf("replacement must retain only the routing hint: %+v / %v", freshDocument, err)
+	}
 	var oldGeneration, state string
 	if err := conn.QueryRowContext(ctx, `SELECT x.generation,h.state FROM task_flash_targets x
 		JOIN flash_resource_holds h ON x.task_id=h.task_id WHERE x.target_id=?`, target).Scan(&oldGeneration, &state); err != nil || oldGeneration != generation || state != "recovery" {

@@ -7,6 +7,7 @@ import secrets
 import time
 from types import SimpleNamespace
 
+from .board_maintenance import check_local_attachment
 from .request_client import request_client_id, request_with_legacy_client_field
 from .flash_discovery import _diagnostic, _encoded, _profile, _selector
 from .flash_identity import validate_change
@@ -18,7 +19,8 @@ from .tasks import TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable, TaskCan
 
 
 class EEPROMTask:
-    def __init__(self, discovery, binding, actor, operation='eeprom-read', field=None, value=None, *, link_probe=None):
+    def __init__(self, discovery, binding, actor, operation='eeprom-read', field=None, value=None, *,
+                 link_probe=None, expected_serial=None):
         self.discovery, self.binding, self.actor = discovery, binding, actor
         self.owner, self.executor = discovery.registry_owner, discovery.executor
         self.operation, self.field, self.value = operation, field, value
@@ -26,6 +28,7 @@ class EEPROMTask:
         self.generation = binding.target_generation
         self.workspace = None
         self.link_probe = link_probe
+        self.expected_serial = expected_serial
         self.next_check = 0.0
 
     def call(self, action, **params):
@@ -87,6 +90,8 @@ class EEPROMTask:
                     or not isinstance(read.get('digest'), str) or not re.fullmatch(r'[0-9a-f]{64}', read['digest'])):
                 raise TaskError('EEPROM 回读未确认，请重新读取', 502)
             result = {key: read[key] for key in ('serial', 'mac', 'digest')}
+            if self.expected_serial is not None and result['serial'] != self.expected_serial:
+                raise TaskError('USB 读到的板载序列号与当前开发板不一致，请核对接线。', 409)
             result['ok'] = True
             evidence = {}
             if writing:
@@ -206,6 +211,8 @@ def start(actions, discovery, payload, actor):
     fields = {'action', 'target_id', 'target_generation', 'client_id', 'actor', 'request_id'}
     if writing:
         fields.update(('read_id', 'field', 'value'))
+    else:
+        fields.add('expected_serial')
     if set(payload) - fields:
         raise TaskError('invalid EEPROM request')
     target, generation, client = payload.get('target_id'), payload.get('target_generation'), request_client_id(payload)
@@ -236,6 +243,13 @@ def start(actions, discovery, payload, actor):
             value = value.lower()
     row = discovery.get(target, generation)
     device = _selector(row['document']['device'])
+    expected = payload.get('expected_serial')
+    if 'expected_serial' in payload:
+        if not isinstance(expected, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{3,99}', expected):
+            raise TaskError('invalid expected board serial')
+        registry = discovery.manager.board_registry
+        if not registry.get(expected) or registry.has_conflict(expected) or row.get('serial') not in (None, '', expected):
+            raise TaskError('USB 设备身份与当前开发板不一致，请核对接线。', 409)
     if not discovery.argv or 'eeprom_identity' not in (executor_capabilities(discovery.argv) or ()):
         raise TaskError('请安装支持板载身份维护的刷机执行器', 409)
     if not device.get('usb_address') or device.get('vendor_id') != 0x361c:
@@ -244,13 +258,15 @@ def start(actions, discovery, payload, actor):
     # Board membership and ownership cannot be inferred from this USB reader.
     binding = FlashBinding('', 1, '', {}, BoardControl(), SerialEndpoint('none'), 'auto-' + target, discovery.argv,
                            device, target_id=target, target_generation=generation)
-    job = EEPROMTask(discovery, binding, actor, operation, field, value)
+    job = EEPROMTask(discovery, binding, actor, operation, field, value, expected_serial=expected)
 
     def accept(capacity):
         mutation = {'read_id': payload['read_id'], 'field': field, 'value': value} if writing else {}
+        if expected is not None:
+            check_local_attachment(discovery.manager, expected, actor, client)
         return job.with_available_serial('accept', worker_capacity=capacity, client_id=client, target_id=target, generation=generation,
                                          selector=_encoded(device), request_id=request_id, input_digest=digest,
-                                         eeprom_operation=operation, **mutation)
+                                         eeprom_operation=operation, serial=expected or '', **mutation)
 
     def worker_not_started():
         job.call('finish', generation=generation, cleanup=True, error='USB EEPROM worker could not start')

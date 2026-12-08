@@ -26,6 +26,7 @@ var flashEEPROMMAC = regexp.MustCompile(`^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`
 
 type flashEEPROMBinding struct {
 	Parent           string              `json:"parent_task_id,omitempty"`
+	ExpectedSerial   string              `json:"expected_serial,omitempty"`
 	Marker           string              `json:"native_eeprom"`
 	Operation        string              `json:"operation"`
 	Target           string              `json:"target_id"`
@@ -62,7 +63,8 @@ func (d flashEEPROMBinding) valid(id string) bool {
 	if d.Marker != flashEEPROMMarker || d.Attempt != id || !taskReceiptID.MatchString(d.Target) ||
 		!taskReceiptID.MatchString(d.Generation) || !validFlashPrepareEndpoint(d.Endpoint) ||
 		!desktopDigest.MatchString(d.Fingerprint) || d.AcceptedAt <= 0 ||
-		d.Parent != "" && (d.saving() || !taskReceiptID.MatchString(d.Parent)) {
+		d.Parent != "" && (d.saving() || !taskReceiptID.MatchString(d.Parent)) ||
+		d.ExpectedSerial != "" && (d.saving() || d.Parent != "" || !validRegistrySerial(d.ExpectedSerial)) {
 		return false
 	}
 	if d.saving() {
@@ -85,7 +87,11 @@ func (d flashEEPROMBinding) valid(id string) bool {
 }
 
 func (d flashEEPROMBinding) resources() []string {
-	return []string{"flash-target:" + d.Target, "flash-usb:local:" + d.Endpoint}
+	resources := []string{"flash-target:" + d.Target, "flash-usb:local:" + d.Endpoint}
+	if d.ExpectedSerial != "" {
+		resources = append(resources, "board:"+d.ExpectedSerial)
+	}
+	return resources
 }
 
 func (d flashEEPROMBinding) attachment() (string, string) {
@@ -180,6 +186,17 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if !row.Present || row.Generation != req.Generation || digest != selection {
 		return flashPrepareReply{}, flashEEPROMStale
 	}
+	if req.Serial != "" {
+		if row.Serial != nil && *row.Serial != "" && *row.Serial != req.Serial {
+			return flashPrepareReply{}, flashEEPROMStale
+		}
+		if err := permitProbeBoard(ctx, tx, flashProbeRequest{Serial: req.Serial, Actor: req.Actor, ClientID: req.ClientID}, now); err != nil {
+			return flashPrepareReply{}, err
+		}
+		if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
+			return flashPrepareReply{}, err
+		}
+	}
 	if err := flashEndpointAvailable(ctx, tx, endpoint, req.TaskID); err != nil {
 		return flashPrepareReply{}, err
 	}
@@ -202,7 +219,7 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	}
 	d := flashEEPROMBinding{Marker: flashEEPROMMarker, Operation: req.EEPROMOperation, Target: req.TargetID,
 		Generation: req.Generation, Endpoint: endpoint, Fingerprint: digest, Attempt: req.TaskID, AcceptedAt: now,
-		Cleanup: true, Parent: req.ParentTaskID}
+		Cleanup: true, Parent: req.ParentTaskID, ExpectedSerial: req.Serial}
 	if d.saving() {
 		d.FlashEEPROMChange, err = selectFlashEEPROMChange(ctx, tx, d, req)
 		if err != nil {
@@ -230,6 +247,11 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	}
 	for _, resource := range d.resources() {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)", resource, req.TaskID, now); err != nil {
+			return flashPrepareReply{}, err
+		}
+	}
+	if d.ExpectedSerial != "" {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO task_board_targets VALUES(?,?)", req.TaskID, d.ExpectedSerial); err != nil {
 			return flashPrepareReply{}, err
 		}
 	}
@@ -426,7 +448,10 @@ func readFlashEEPROM(ctx context.Context, tx *sql.Tx, id string) (flashEEPROMBin
 	err := tx.QueryRowContext(ctx, `SELECT d.document,t.state,t.actor,t.cancel_requested,
 		EXISTS(SELECT 1 FROM task_flash_targets f WHERE f.task_id=t.id
 			AND f.target_id=json_extract(d.document,'$.target_id') AND f.generation=json_extract(d.document,'$.target_generation'))
-		AND NOT EXISTS(SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id)
+		AND NOT EXISTS(SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id
+			AND b.serial<>coalesce(json_extract(d.document,'$.expected_serial'),''))
+		AND (json_extract(d.document,'$.expected_serial') IS NULL OR EXISTS(
+			SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=json_extract(d.document,'$.expected_serial')))
 		FROM tasks t JOIN flash_details d ON d.task_id=t.id WHERE t.id=? AND t.kind='flash-inspect'`, id).
 		Scan(&document, &state, &actor, &cancel, &matches)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -572,7 +597,7 @@ func finishFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, re
 			return err
 		}
 		data, valid := checkedFlashEEPROMContents(req.Result)
-		if !valid {
+		if !valid || d.ExpectedSerial != "" && *data.Serial != d.ExpectedSerial {
 			return flashEEPROMInvalid
 		}
 		generation, _ := d.attachment()
@@ -674,7 +699,9 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		return flashPrepareReply{}, flashEEPROMInvalid
 	}
 	if len(req.Error) > 2048 || len(req.ClientID) > 80 || len(req.Observation) > 8192 ||
-		len(req.Result) > 8192 || len(req.Event) > 8192 || req.Serial != "" || req.Proof != nil ||
+		len(req.Result) > 8192 || len(req.Event) > 8192 || req.Proof != nil ||
+		(req.Serial != "" && (req.Action != "accept" || req.EEPROMOperation != flashEEPROMRead ||
+			req.ParentTaskID != "" || !validRegistrySerial(req.Serial))) ||
 		(req.ParentTaskID != "" && (req.Action != "accept" || !taskReceiptID.MatchString(req.ParentTaskID))) {
 		return flashPrepareReply{}, flashEEPROMInvalid
 	}

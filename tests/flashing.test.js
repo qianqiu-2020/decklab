@@ -4662,6 +4662,82 @@ test('remembered flash wiring prioritizes the read-only probe without assuming t
   assert.equal(h.requests.length, 0);
 });
 
+test('one known loader port verifies the current board and adopts only the checked generation', async () => {
+  for (const state of ['verified', 'mismatch', 'multiple']) {
+    const h = harness(new Map(), {isOwner:() => true});
+    h.api.open(controlledBoard);
+    h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    const usb = {port_path:[3,4,2]};
+    const target = {...scopedUSB, usb, mode:'loader', serial:'', last_verified_serial:controlledBoard.serial};
+    const other = {...target, usb:{port_path:[3,4,3]}, target_id:'other-usb', target_generation:'other-generation', last_verified_serial:''};
+    h.take('/api/flash-discover').resolve({targets:state === 'multiple' ? [other,target] : [target]}); await drain();
+    const needsIdentity = {reason:'board-identity-read-required'};
+    const initial = h.take('/api/flash-target');
+    assert.equal(initial.payload.target_id, target.target_id);
+    assert.equal(initial.payload.serial, undefined);
+    initial.resolve({target,capabilities:needsIdentity}); await drain();
+    if (state === 'multiple') {
+      const second = h.take('/api/flash-target');
+      assert.equal(second.payload.action, undefined);
+      second.resolve({target:other,capabilities:needsIdentity}); await drain();
+      h.take('/api/hardware').resolve({actions:['enter-download']}); await drain();
+      assert.equal(h.requests.length, 0);
+      continue;
+    }
+    const read = h.take('/api/flash-target');
+    assert.equal(read.payload.action, 'eeprom-read');
+    assert.equal(read.payload.expected_serial, controlledBoard.serial);
+    assert.equal(read.payload.target_generation, target.target_generation);
+    if (state === 'mismatch') {
+      read.resolve({task:{id:'wrong-board',state:'failed',error:'USB 读到的板载序列号与当前开发板不一致，请核对接线。'}});
+      await drain();
+      assert.match(h.get('fl-status').textContent, /序列号与当前开发板不一致/);
+      assert.equal(h.requests.length, 0);
+      continue;
+    }
+    const loader = {...target, serial:controlledBoard.serial, supported:true};
+    read.resolve({task:{id:'verified-board',state:'completed',result:{...loader,operation:'eeprom-read'}}}); await drain();
+    const verify = h.take('/api/flash-target');
+    assert.equal(verify.payload.target_generation, loader.target_generation);
+    verify.resolve({target:loader,capabilities:{...usbCapabilities,...loader}}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    assert.match(h.get('fl-board').textContent, /USB 端口 3\.4\.2/);
+    assert.equal(h.requests.length, 0);
+  }
+});
+
+test('an unidentified BootROM waits for Prepare and then verifies the new loader without a controller', async () => {
+  const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true});
+  const target = {...scopedUSB, serial:'', mode:'bootrom', usb:{port_path:[3,4,2]}, last_verified_serial:board.serial};
+  const needsIdentity = {target,capabilities:{reason:'board-identity-read-required'}};
+  h.api.open(controlledBoard);
+  h.take('/api/flash-capabilities').resolve({...capabilities,supported:false}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  h.take('/api/flash-target').resolve(needsIdentity); await drain();
+  h.take('/api/hardware').resolve({actions:[]}); await drain();
+  assert.equal(h.requests.length, 0);
+  const editor = h.get('fl-fastboot-sequence');
+  editor.open = true; editor.emit('toggle');
+  h.take('/api/flash-target').resolve({presets:[{id:'recipe',revision:'r1',name:'Inspect',script:'fastboot getvar version'}]}); await drain();
+  h.get('fl-sequence-picker').value='recipe'; h.get('fl-sequence-picker').emit('change');
+  h.get('fl-sequence-run').click();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  h.take('/api/flash-target').resolve(needsIdentity); await drain();
+  const read = h.take('/api/flash-target');
+  assert.equal(read.payload.action,'eeprom-read');
+  assert.equal(read.payload.expected_serial,controlledBoard.serial);
+  const loader = {...target, serial:controlledBoard.serial, mode:'loader', supported:true, target_generation:'new-loader'};
+  read.resolve({task:{id:'verified',state:'completed',result:{...loader,operation:'eeprom-read'}}}); await drain();
+  const verify = h.take('/api/flash-target');
+  assert.equal(verify.payload.target_generation,loader.target_generation);
+  verify.resolve({target:loader,capabilities:{...usbCapabilities,...loader,custom_fastboot_sequence:true}}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.get('fl-sequence-run').textContent,'运行序列');
+  assert.equal(h.requests.length,0);
+});
+
 test('the next Fastboot sequence offers device preparation when the returned BootROM cannot prove its serial', async () => {
   const h = harness(new Map(), {canManageFastbootSequences:() => true, confirm:() => true});
   await openWithoutUSB(h, 'normal', controlledDownloadCapabilities);

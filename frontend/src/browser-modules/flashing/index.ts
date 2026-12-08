@@ -1,4 +1,4 @@
-import {createClient, errorMessage as taskErrorMessage} from '../tasks/client';
+import {createClient, taskError as requestError, errorMessage as taskErrorMessage} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import type {imageStore as imageStoreModule} from '../image-store';
 import type {imageWorkspaces} from '../image-workspaces';
@@ -189,6 +189,7 @@ function create(options: FlashingOptions) {
     reset:resetDiscovery,
     setWiring:function (wiring) { downloadWiring = wiring; },
     setBusy:function (value) { busy = value; },
+    verifyIdentity:verifyDownloadIdentity,
     select:selectTarget, draw:renderTarget, controls:updateControls, status:status
   });
   var downloadControl = createControlledDownload({
@@ -203,7 +204,10 @@ function create(options: FlashingOptions) {
   });
   var downloadPreparation = createDownloadPreparation({
     request:client.request, canRecoverBoard:function () { return !!options.isOwner?.(); },
-    control:downloadControl, targets:downloadTargets, discover:async function () { return !!await discover(); }, hasTarget:hasDownloadTarget,
+    control:downloadControl, targets:downloadTargets, discover:async function () {
+      return !!await downloadTargets.discover(undefined, pageBoard?.controlled_download_supported !== true);
+    },
+    hasTarget:hasDownloadTarget,
     select:selectTarget, start:client.start, confirm:showDownloadDialog, confirming:function () { return downloadReview.isOpen(); },
     view:function () { return {page:pageBoard, board:board, sequence:sequence, epoch:downloadEpoch, flow:flow, task:task,
       preparing:preparingBoard, open:$('flash-dialog').open, uncertain:submissionUnknown, wiring:downloadWiring, capabilities:capabilities}; },
@@ -354,6 +358,39 @@ function create(options: FlashingOptions) {
       }
     }
   });
+
+  async function verifyDownloadIdentity(selected: Board, serial: string, current: () => boolean) {
+    const target = selected.target_id || selected.id;
+    const generation = selected.target_generation || selected.generation;
+    const port = targetView.portLabel(selected);
+    if (!target || !generation || !port || !current()) return null;
+    const requestId = id();
+    let task: Task;
+    try {
+      ({task} = await client.request<{task: Task}>('/api/flash-target', {actor:'web', action:'eeprom-read',
+        target_id:target, target_generation:generation, expected_serial:serial, request_id:requestId}));
+    } catch (error) {
+      const code = requestError(error).status;
+      if (code && code < 500 && code !== 408 || !current()) throw error;
+      const original = new URLSearchParams({request_id:requestId,target_id:target});
+      ({task} = await client.request<{task: Task}>('/api/task?' + original));
+    }
+    const result = await client.watchResult<Task, FlashTargetSnapshot & {operation?: string}>(task,
+      {key:'',targetId:target}, null, current);
+    if (!result || !current()) return null;
+    if (result.operation !== 'eeprom-read' || result.target_id !== target || !result.target_generation
+        || result.serial !== serial || targetView.portLabel(result) !== port) {
+      throw new Error(translate('任务响应与请求不匹配'));
+    }
+    const checked = await client.request<FlashTargetProbe>('/api/flash-target', {
+      actor:'web',target_id:target,target_generation:result.target_generation});
+    if (!current()) return null;
+    if (checked.target?.serial !== serial || checked.target.target_id !== target
+        || checked.target.target_generation !== result.target_generation || !checked.capabilities) {
+      throw new Error(translate('USB 设备身份已变化，请检查当前开发板的接线。'));
+    }
+    return checked;
+  }
   var sequences = mountFastbootSequence({
     host:$('fl-fastboot-sequence') as HTMLDetailsElement, request:client.request, current:same, observe:observe,
     scope:scope, port:targetView.portLabel, requestId:id, clientId:options.clientId,

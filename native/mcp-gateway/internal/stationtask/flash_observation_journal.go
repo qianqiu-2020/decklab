@@ -152,13 +152,15 @@ func existingFlashesForSnapshot(ctx context.Context, tx *sql.Tx, endpoints []any
 	return rowsByPort, stored, rows.Err()
 }
 
-func flashSnapshotDocument(candidate flashObservation, found stationflash.Observation, old json.RawMessage) ([]byte, error) {
+func flashSnapshotDocument(candidate flashObservation, found stationflash.Observation, old json.RawMessage, lastSerial string, reuse bool) ([]byte, error) {
 	document := map[string]any{}
+	var previous map[string]json.RawMessage
 	if old != nil {
-		var previous map[string]json.RawMessage
 		if err := json.Unmarshal(old, &previous); err != nil || previous == nil {
 			return nil, errors.New("invalid stored flash target document")
 		}
+	}
+	if reuse {
 		for key, value := range previous {
 			document[key] = value
 		}
@@ -167,6 +169,12 @@ func flashSnapshotDocument(candidate flashObservation, found stationflash.Observ
 			"endpoint": found.Endpoint, "fingerprint": found.Fingerprint, "device": json.RawMessage(candidate.Selector),
 			"mode": candidate.Mode, "supported": false,
 			"reason": "select this USB device to read its flashing capabilities",
+		}
+		// This is a routing hint only. The new attachment has no verified serial.
+		if lastSerial != "" {
+			document["last_verified_serial"] = lastSerial
+		} else if value := previous["last_verified_serial"]; len(value) != 0 {
+			document["last_verified_serial"] = value
 		}
 	}
 	document["usb_link_speed"] = candidate.LinkSpeed
@@ -211,12 +219,14 @@ func commitFlashSnapshot(ctx context.Context, db *sql.Conn, observed []flashObse
 				return flashObservationReply{}, &QueueFailure{502, "flashing discovery attachment plan conflicts with stored identity"}
 			}
 			ids[entry.ID], generations[entry.Generation] = true, true
-			var previous json.RawMessage
 			var serial *string
+			var lastSerial string
 			if entry.Reuse {
-				previous, serial = old.Document, old.Serial
+				serial = old.Serial
+			} else if old.Serial != nil {
+				lastSerial = *old.Serial
 			}
-			document, err := flashSnapshotDocument(observed[index], port, previous)
+			document, err := flashSnapshotDocument(observed[index], port, old.Document, lastSerial, entry.Reuse)
 			if err != nil {
 				return flashObservationReply{}, err
 			}

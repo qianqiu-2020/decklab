@@ -150,6 +150,41 @@ class NativeFlashCalibrationTests(unittest.TestCase):
                     self.assertIsNone(fixture.manager.boards[SERIAL].connection)
                 self.assertFalse(fixture.executor.executions)
 
+    def test_automatic_eeprom_read_reserves_expected_board_and_rejects_other_serial(self):
+        with self.station() as fixture, \
+                mock.patch('decklab_core.native_flash_identity.executor_capabilities', return_value={'eeprom_identity'}):
+            fixture.executor.candidates[0]['device'] = dict(fixture.executor.candidates[0]['device'], usb_address=9)
+            code, found = self.api(fixture, '/api/flash-discover')
+            self.assertEqual(code, 200, found)
+            target, = found['targets']
+            self.assertEqual(target['serial'], '')
+            scope = {key: target[key] for key in ('target_id', 'target_generation')}
+            reads = []
+            for observed in ('DIFFERENT-BOARD-01', SERIAL):
+                def read(binding, field, value, expected, check, on_event):
+                    check()
+                    holds = fixture.manager.tasks.registry_owner.flash_probe('holds', target_id=target['id'])
+                    reads.append((field, [hold['task_id'] for hold in holds]))
+                    return {'serial': observed, 'mac': '02:00:00:00:00:01', 'digest': 'a' * 64}
+
+                fixture.executor.board_eeprom = read
+                code, reply = self.api(fixture, '/api/flash-target', dict(scope, action='eeprom-read',
+                    request_id='verify-board-' + observed, expected_serial=SERIAL))
+                self.assertEqual(code, 202, reply)
+                task = self.terminal(fixture, reply['task']['id'])
+                self.assertEqual(reads[-1], (None, [task['id']]))
+                self.assertEqual(task['flash']['expected_serial'], SERIAL)
+                self.assertEqual(task['result']['write_result'], 'not-started')
+                if observed == SERIAL:
+                    self.assertEqual(task['state'], 'completed', task)
+                    self.assertEqual(task['result']['serial'], SERIAL)
+                else:
+                    self.assertEqual(task['state'], 'failed', task)
+                    self.assertIn('序列号与当前开发板不一致', task['error'])
+                    self.assertNotIn('serial', task['result'])
+                    self.assertIsNone(fixture.manager.board_registry.get(observed))
+            self.assertFalse(fixture.executor.executions)
+
     def test_native_owner_default_replay_visibility_and_reset(self):
         route = '/api/flash-calibrate'
         with self.station() as fixture:

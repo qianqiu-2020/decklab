@@ -237,7 +237,7 @@ class FlashDiscovery:
             raise TaskError('USB flash connection changed; detect the device again', 409)
         return result
 
-    def public(self, row):
+    def public(self, row, *, routing_hint=False):
         data = row['document']
         return {'id': row['id'], 'target_id': row['id'], 'generation': row['generation'],
                 'target_generation': row['generation'], 'serial': row.get('serial') or '',
@@ -247,7 +247,9 @@ class FlashDiscovery:
                 'supported': bool(data.get('supported')), 'reason': data.get('reason', ''),
                 'diagnostic': data.get('diagnostic', ''),
                 'present': bool(row['present']), 'identity': data.get('identity', {}),
-                'chip': data.get('chip', ''), 'console_link': self._public_link(row)}
+                'chip': data.get('chip', ''), 'console_link': self._public_link(row),
+                **({'last_verified_serial': data['last_verified_serial']}
+                   if routing_hint and not row.get('serial') and data.get('last_verified_serial') else {})}
 
     def _public_link(self, row):
         link = row['document'].get('uart_link')
@@ -426,7 +428,7 @@ class FlashDiscovery:
                      'fingerprint': hashlib.sha256(_encoded(selector).encode()).hexdigest()}
                     for selector, _ in candidates]
         seen = self._commit_snapshot(observed, candidates)
-        targets = [self.public(self.get(target_id)) for target_id in sorted(seen)]
+        targets = [self.public(self.get(target_id), routing_hint=True) for target_id in sorted(seen)]
         targets.extend(self._recoverable_targets(exclude=seen))
         self.manager.refresh_flash_presence()
         response = {'available': True, 'targets': targets}
