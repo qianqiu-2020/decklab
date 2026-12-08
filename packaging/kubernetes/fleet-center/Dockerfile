@@ -41,7 +41,7 @@ COPY vendor/preact/preact.umd.js vendor/preact/LICENSE vendor/preact/source.json
 COPY LICENSE NOTICE ./
 RUN python3 -B tools/build_fleet_center.py /artifact/decklab-center.pyz
 
-FROM ${PYTHON_IMAGE}
+FROM ${PYTHON_IMAGE} AS python-rollback
 ARG ENABLE_STATION_ISSUER=0
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /opt/decklab-center
@@ -56,3 +56,5 @@ USER 10001:10001
 EXPOSE 8900/tcp
 STOPSIGNAL SIGINT
 ENTRYPOINT ["python3", "/opt/decklab-center/decklab-center.pyz"]
+
+FROM go-runtime AS center-runtime

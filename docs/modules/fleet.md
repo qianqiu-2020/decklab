@@ -3,19 +3,17 @@
 个人电脑上的 DeckLab 可以单独使用。团队需要共用板卡或机柜服务器时，可以在
 Kubernetes 集群中部署中心。工位主动连接中心，项目通过中心的网页、HTTP API 或 MCP 申请资源。
 
-### Go 中心候选
+### 中心服务实现
 
 Go 中心在 `native/fleet-center/`。它使用 Go HTTP 服务、MCP Go SDK 和现有 SQLite
 数据库，保留注册、工位同步、调度与操作回执的协议。Go 以 SQLite 的 WAL 模式存储数据，
 备份运行中的中心时使用 SQLite 的备份接口，备份会包含尚未合并的事务。
 
 ```sh
-docker build --target go-runtime -f packaging/kubernetes/fleet-center/Dockerfile -t decklab-center:go-candidate .
-docker run --rm decklab-center:go-candidate --version
+docker build -f packaging/kubernetes/fleet-center/Dockerfile -t decklab-center:local .
+docker run --rm decklab-center:local --version
 python3 tools/benchmark_fleet_center.py
 ```
-
-上述构建产物用于隔离验收。正式部署继续使用本页后续的命令。
 
 ### 从中心维护单块板卡
 
@@ -35,15 +33,15 @@ Go 中心通过 `--maintenance-signing-key` 或 `DECKLAB_MAINTENANCE_SIGNING_KEY
 
 ## 启动中心
 
-中心需要 Python 3.10 或更新版本。可在源码目录使用 `python3 -m decklab_fleet`，
-或运行 `python3 tools/build_fleet_center.py decklab-center.pyz`，把生成的单个文件
-复制到服务器，后续命令的 `python3 -m decklab_fleet` 均可换成 `python3 decklab-center.pyz`。
-下面的命令启动本机回环服务，适合第一次试用。数据库目录仅应由运行中心的账号访问。
+完整镜像带有中心程序和网页。Linux 上可用宿主网络在本机回环地址试用。
+数据库目录仅应由运行中心的账号访问。
 
 ```sh
-install -d -m 700 "$HOME/.local/share/decklab-fleet"
-db="$HOME/.local/share/decklab-fleet/center.sqlite3"
-python3 -m decklab_fleet --db "$db" serve
+center_data="$HOME/.local/share/decklab-fleet"
+install -d -m 700 "$center_data"
+docker run --rm --network host --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=$center_data,target=/data" \
+  decklab-center:local --db /data/center.sqlite3 serve
 ```
 
 本机在 `http://127.0.0.1:8900/` 打开网页。供其他工位访问时，使用这些客户端
@@ -58,12 +56,11 @@ python3 -m decklab_fleet --db "$db" serve
 中心可以使用独立的站点签发 CA。中心自己的 HTTPS 证书用于确认中心身份。
 工位证书由另一个用途受限的签发者签发，工位在本地生成并保管自己的私钥。
 使用已有组织根 CA 签出的中间 CA 时，将中间证书和上级证书链及中间 CA 私钥交给中心。
-组织根私钥留在组织的证书系统里。中心开启签发需要 `cryptography>=43` 和 `openssl` 命令。
+组织根私钥留在组织的证书系统里。Go 中心直接读取证书链和私钥并完成签发。
 
 中心启动时配置 `--station-ca-chain` 和 `--station-ca-key`，链文件从签发 CA 排到根 CA。
 用 `--station-ca-ip-range` 和 `--station-ca-dns-suffix` 限定允许签发的地址范围。
-这两个参数均可重复。配合 Kubernetes 使用时，将签发链和签发私钥挂载到
-只读 Secret，构建镜像时增加 `--build-arg ENABLE_STATION_ISSUER=1`。
+这两个参数均可重复。配合 Kubernetes 使用时，将签发链和签发私钥挂载到只读 Secret。
 可使用 `DECKLAB_STATION_CA_CHAIN`、`DECKLAB_STATION_CA_KEY`、
 `DECKLAB_STATION_CA_IP_RANGES` 和 `DECKLAB_STATION_CA_DNS_SUFFIXES` 传递同一配置，
 多个地址范围或域名后缀用空格分隔。
@@ -74,7 +71,7 @@ python3 -m decklab_fleet --db "$db" serve
 下面用两个文档示例 IP 代表局域网和另一条可访问通路。将首选地址放在最前面。
 
 ```sh
-python3 -m decklab_fleet --db "$db" station-certificate-addresses "$node_id" 192.0.2.10 198.51.100.10
+decklab-center --db "$db" station-certificate-addresses "$node_id" 192.0.2.10 198.51.100.10
 ```
 
 工位在网页设置选择「由已注册的中心签发」。内部版使用随包配置的中心且证书来源为「自动」时，
@@ -92,8 +89,8 @@ ConfigMap 和 SQLite 持久卷声明。中心使用单副本及 `Recreate` 更�
 文件锁和同步写入，使用支持这些语义的持久块盘或节点本地卷。节点本地卷应设节点亲和性，
 节点失效后从备份恢复。SQLite 数据目录应避开 NFS，副本数保持为 1。
 
-在对应发行版的源码根目录构建中心镜像。团队仓库可在 Kustomize 覆盖里使用镜像摘要，
-基础镜像也可用 `--build-arg PYTHON_IMAGE=...` 固定为审核过的镜像摘要。
+在对应发行版的源码根目录构建中心镜像。团队仓库可在 Kustomize 覆盖里使用镜像摘要。
+构建工具链可用 `--build-arg GO_IMAGE=...` 固定为审核过的镜像摘要。
 
 ```sh
 center_image=registry.example.test/decklab/center:1.19.116
@@ -102,10 +99,9 @@ docker run --rm "$center_image" --version
 docker push "$center_image"
 ```
 
-集群已有审核过的 Python 精简镜像时，也可以沿用该镜像，把同版 `decklab-center.pyz`
-作为版本化、不可变的 ConfigMap 文件挂载到 `/opt/decklab-center/decklab-center.pyz`。
-Deployment 用 `python3 /opt/decklab-center/decklab-center.pyz` 作为命令，保留原参数、
-数据卷和 TLS Secret。发布新版本时变更引用的 ConfigMap 名称。
+从旧 Python 中心切换时，先在生产数据库的备份副本上测试两个版本依次打开。更新镜像时去掉
+旧 Deployment 中指定 Python 命令和挂载代码的覆盖配置，保留数据卷、TLS 及工位签发配置。
+回退需要原镜像摘要、命令和代码 ConfigMap。重建旧镜像可显式指定 `--target python-rollback`。
 
 请用部署版本对应的镜像名替换示例。下面的 Kustomize 覆盖可以放在仓库根下的
 `fleet-site/`，按实际地址和存储类调整。没有动态供给时，由集群管理员准备访问模式和
@@ -150,9 +146,9 @@ curl --fail https://fleet.example.test/healthz
 
 ```sh
 kubectl -n decklab-fleet exec deployment/decklab-center -- \
-  python3 /opt/decklab-center/decklab-center.pyz --db /var/lib/decklab-center/center.sqlite3 project-token team
+  decklab-center --db /var/lib/decklab-center/center.sqlite3 project-token team
 kubectl -n decklab-fleet exec deployment/decklab-center -- \
-  python3 /opt/decklab-center/decklab-center.pyz --db /var/lib/decklab-center/center.sqlite3 invite team --pool personal
+  decklab-center --db /var/lib/decklab-center/center.sqlite3 invite team --pool personal
 ```
 
 更新证书、外部地址或代码后检查 Deployment 重启及探针，工位、租约和操作回执沿用原 SQLite
@@ -165,9 +161,9 @@ HTTPS 地址时可沿用已登记身份。卸载 Deployment 时保留数据库�
 SQLite 数据库，以保留升级期间写入的记录。若旧版无法读取新版数据库，先确认原操作状态与可恢复
 的数据范围，再决定如何恢复备份。
 
-### 在 Linux 登录账户下长期运行
+### 旧版 Python 用户服务回退
 
-使用带 systemd 用户服务的工位时，将已经验收的中心包和仓库中的服务文件安装一次。
+需要恢复历史部署时，将对应的 Python 中心包和原 systemd 用户服务重新安装。
 下面的 `center_package` 指向本次下载的中心包。使用相同的数据库路径会保留已有节点、
 租约和回执；每次升级只需替换中心包并重启 `decklab-center.service`。
 
@@ -204,7 +200,7 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
 
 ## 注册和使用
 
-1. 中心管理员在同一数据库上运行 `python3 -m decklab_fleet --db "$db" invite team --pool personal`。
+1. 中心管理员在同一数据库上运行 `decklab-center --db "$db" invite team --pool personal`。
    每个工位使用各自的注册码。机房节点使用 `--pool rack`，符合条件时调度器优先选用机房资源。
 2. 工位主人打开「系统配置 → 资源共享」，输入中心地址、工位名称和一次性注册码。
    在注册成功后的清单中勾选板卡，或者为专用机房选择「共享全部设备」。暂停接收新申请后，
@@ -213,7 +209,7 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
    `configure_fleet_sharing` 保存共享板卡和暂停状态。先用 `get_fleet_station` 读取当前
    `revision`。保存后等到 `synced_revision` 与新版本一致，再通过中心查看实际可分配的设备。
    资源共享页可见时会自动更新版本与中心同步状态。如果其他客户端更新时页面正在编辑，网页会保留草稿，确认刷新后可基于最新版本重新编辑。
-3. 管理员用 `python3 -m decklab_fleet --db "$db" project-token team` 签发同一项目的凭据。
+3. 管理员用 `decklab-center --db "$db" project-token team` 签发同一项目的凭据。
    将凭据保存在 CI 的密钥配置或 MCP 客户端凭据栏。远程 Agent 连接
    `https://fleet.example.test/mcp`，通过 `list_resources` 读取实际板型和能力。
 4. 通过 `request_allocation` 提交稳定的请求编号、所需能力和租期，例如
@@ -222,7 +218,7 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
    `get_operation` 取回原命令的回执，并按工位原任务编号继续查看结果。结束时调用
    `release_allocation`，核对分配进入 `released`。排队中的申请也可以取消。
 
-中心网页由 `decklab_fleet/frontend.py` 提供，用项目凭据调用 `/api/fleet`。远程客户端连接 `/mcp`，由 `decklab_fleet/mcp.py` 把工具调用交给同一个 `FleetStore`。例如在任一入口提交资源申请后，另一个入口可以按原分配编号查询；命令回执也可以用同一操作编号在两端读取。项目访问范围、请求去重和工位回执都由中心统一处理。
+中心网页用项目凭据调用 `/api/fleet`。远程客户端连接 `/mcp`。Go 的两种入口调用同一个调度存储。任一入口提交的资源申请和命令，可以用原分配编号或操作编号从另一入口查询。项目访问范围、请求去重和工位回执都由中心统一处理。
 
 中心网页的工位列表、`GET /api/fleet/nodes` 和 MCP 的 `list_nodes` 显示工位随最近一次心跳上报的版本。旧工位仍按原协议同步，页面会显示「版本未上报」。中心按设备能力和占用状态分配资源。
 

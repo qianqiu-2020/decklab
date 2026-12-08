@@ -1,14 +1,16 @@
 # Resource center and native MCP gateway
 
-The resource center runs on Python 3.10 or newer with the standard library and SQLite. Build it with `python3 tools/build_fleet_center.py decklab-center.pyz`. The application version comes from the checkout that builds the archive.
+The resource center uses Go, the MCP Go SDK, and SQLite. The default build of `packaging/kubernetes/fleet-center/Dockerfile` includes the compiled server and browser assets. The version comes from the checkout. The `python-rollback` image target remains available to rehearse reopening the database with the previous server.
 
-The dashboard lives in `frontend/src/browser-modules/fleet-dashboard/`. Its entry manages the project and allocation lifecycle, its Preact view renders project state, and its terminal watcher resumes reads from the last confirmed cursor. Packaging and tests build the browser assets automatically. Run `python3 tools/frontend_assets.py` to build them separately. Run `node tools/demo_smoke.js --fleet-only` to exercise project login, allocation, and observation of a terminal opened through Streamable HTTP MCP against a local simulated station. The standalone archive includes the generated JavaScript and a local copy of Preact.
+The dashboard lives in `frontend/src/browser-modules/fleet-dashboard/`. Its entry manages the project and allocation lifecycle, its Preact view renders project state, and its terminal watcher resumes reads from the last confirmed cursor. Packaging and tests build the browser assets automatically. Run `python3 tools/frontend_assets.py` to build them separately. Run `node tools/demo_smoke.js --fleet-only` to exercise project login, allocation, and observation of a terminal opened through Streamable HTTP MCP against a local simulated station.
 
 ```sh
-python3 decklab-center.pyz --db center.sqlite3 serve
+docker build -f packaging/kubernetes/fleet-center/Dockerfile -t decklab-center:local .
+docker run --rm decklab-center:local --version
+(cd native/fleet-center && go test -race ./...)
 ```
 
-This starts the center on the loopback interface, port 8900. Use a private database directory. The command-line operations `project-token PROJECT` and `invite PROJECT --pool rack` issue separate credentials for client access and station registration. Remote clients and stations require a trusted HTTPS origin. The Web front end and the Streamable HTTP MCP endpoint use the same project grants as the HTTP API. Station software must implement the outbound registration, inventory, claim and receipt protocol before a real device can be allocated.
+By default `decklab-center --db center.sqlite3 serve` listens on loopback port 8900. Use a private database directory. The command-line operations `project-token PROJECT` and `invite PROJECT --pool rack` issue separate credentials for client access and station registration. Remote clients and stations require a trusted HTTPS origin. The Web front end and the Streamable HTTP MCP endpoint use the same project grants as the HTTP API. Station software implements the outbound registration, inventory, claim and receipt protocol before a real device can be allocated. [Installation and deployment](../modules/fleet.md)
 
 Build the native gateway with Go 1.26 or newer and the dependencies pinned in `native/mcp-gateway/go.sum`. The Windows packaging script can also use a cross-built gateway from the same sources and its license inventory. The gateway speaks Streamable HTTP on loopback. Its supervising station must implement the authenticated private catalog and call endpoints and supply the proxy and bridge keys. The standalone source includes a simulated host for protocol tests. To build the Linux gateway and collect the license notices for its linked modules, run the following from the checkout root.
 
