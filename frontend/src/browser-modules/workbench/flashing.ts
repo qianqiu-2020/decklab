@@ -1,41 +1,44 @@
 import type {flashing} from '../flashing';
-import {loadScript} from './load-script';
 
 // The directory and terminal load the flash workspace only when opened.
-export function createWorkbenchFlashEntry(browser: Window, options: Parameters<typeof flashing.create>[0],
+export function createWorkbenchFlashEntry(options: Parameters<typeof flashing.create>[0],
     notify: (message: string) => () => void) {
   type Controller = ReturnType<typeof flashing.create>;
-  const station = browser as Window & {DeckLabFlashing?: typeof flashing; DeckLabFlashEvidence?: object};
   let controller: Controller | undefined;
-  let loading: Promise<void> | undefined;
+  let loading: Promise<typeof import('../flashing')> | undefined;
+  let loadFailures = 0;
   let latestOpen = 0;
 
-  const hasEvidence = () => !!station.DeckLabFlashing?.includesEvidence || !!station.DeckLabFlashEvidence;
-
   function load() {
-    loading ??= loadScript(browser.document, '/static/flashing.js', () => !!station.DeckLabFlashing)
-      .then(() => loadScript(browser.document, '/static/flash-evidence.js', hasEvidence))
-      .finally(() => { loading = undefined; });
+    // A failed import stays cached by URL until the page is reloaded.
+    const url = '/static/flashing.js' + (loadFailures ? '?retry=' + loadFailures : '');
+    loading ??= (import(url) as Promise<typeof import('../flashing')>).then(module => {
+      if (!module.flashing) throw new Error('Flash workspace export missing');
+      return module;
+    }).catch(error => {
+      loadFailures++;
+      loading = undefined;
+      throw error;
+    });
     return loading;
   }
 
-  function open(current: () => boolean, ...args: Parameters<Controller['open']>) {
+  async function open(current: () => boolean, ...args: Parameters<Controller['open']>) {
     const attempt = ++latestOpen;
-    if (station.DeckLabFlashing && hasEvidence()) {
-      if (current()) {
-        controller ??= station.DeckLabFlashing.create(options);
-        void controller.open(...args);
+    const stillCurrent = () => attempt === latestOpen && current();
+    if (!controller) {
+      const clear = notify('正在加载刷机工作区…');
+      try {
+        const module = await load();
+        if (stillCurrent()) controller ??= module.flashing.create(options);
+      } catch {
+        clear();
+        if (stillCurrent()) notify('无法加载刷机工作区，请重试。');
+        return;
       }
-      return;
+      clear();
     }
-    const clear = notify('正在加载刷机工作区…');
-    void load().then(() => {
-      clear();
-      if (attempt === latestOpen && current()) open(current, ...args);
-    }, () => {
-      clear();
-      if (attempt === latestOpen && current()) notify('无法加载刷机工作区，请重试。');
-    });
+    if (stillCurrent()) void controller?.open(...args);
   }
 
   return {open, refreshUSB:() => { void controller?.refreshUSB(); }, refreshWiring:() => controller?.refreshWiring()};

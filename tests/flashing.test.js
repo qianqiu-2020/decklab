@@ -4,8 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const {prepareElements, loadPreact} = require('./preact-dom');
-const source = ['tasks.js', 'flashing.js'].map(name =>
-  fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
+const {transformSync} = require('../frontend/node_modules/esbuild');
+const source = transformSync(fs.readFileSync(path.join(__dirname, '../static/flashing.js'), 'utf8'),
+  {format:'cjs'}).code;
 
 class Element {
   constructor(tag = 'div', register) {
@@ -77,7 +78,7 @@ function harness(storage, controls = {}, now = Date.now) {
   const sandbox = {document: {createElement: make, createElementNS: (_, tag) => make(tag)}, Uint8Array, Date: Clock, Math, URL, AbortController,
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     setTimeout: fn => { timers.set(++timer, fn); return timer; }, clearTimeout: id => timers.delete(id),
-    crypto: {getRandomValues: values => values.fill(++timer)}};
+    crypto: {getRandomValues: values => values.fill(++timer)}, module:{exports:{}}};
   if (storage) sandbox.localStorage = {getItem:key => storage.get(key), setItem:(key,value) => storage.set(key,value)};
   if (storage) sandbox.sessionStorage = {getItem:key => storage.get(key) || null,
     setItem:(key,value) => storage.set(key,value), removeItem:key => storage.delete(key)};
@@ -85,7 +86,7 @@ function harness(storage, controls = {}, now = Date.now) {
   sandbox.confirm = controls.confirm || (() => true);
   loadPreact(sandbox);
   vm.runInNewContext(source, sandbox);
-  const api = sandbox.DeckLabFlashing.create({byId: get, formatBytes: value => value + ' B', ...controls,
+  const api = sandbox.module.exports.flashing.create({byId: get, formatBytes: value => value + ' B', ...controls,
     openImageStore: (choose,picker) => {imageChoice=choose;imagePicker=picker;},
     fetch: (url, options = {}) => new Promise((resolve, reject) => requests.push({url, options,
       payload: options.body && JSON.parse(options.body), reject,

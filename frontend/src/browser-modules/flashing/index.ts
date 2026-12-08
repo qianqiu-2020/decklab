@@ -927,5 +927,4 @@ function create(options: FlashingOptions) {
     } };
 }
 
-export const flashing = {create, includesEvidence:true};
-Object.assign(window, {DeckLabFlashing: flashing});
+export const flashing = {create};

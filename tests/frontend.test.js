@@ -16,7 +16,8 @@ const { TextDecoder } = require('node:util');
 
 const script = fs.readFileSync(path.join(__dirname, '..', 'static', 'ui-common.js'), 'utf8');
 const taskScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'tasks.js'), 'utf8');
-const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8')
+  .replace(/\bimport\(url\)/g, 'importBrowserModule(url)');
 
 class Element {
   constructor(tag = 'div') {
@@ -348,23 +349,14 @@ function harness(options = {}) {
     return options.prompt ? options.prompt(text, value) : '新编号';
   };
   vm.runInNewContext(script, sandbox, { filename: 'index.html' });
-  const flashCalls = [];
-  if (options.flashCapture) {
-    sandbox.DeckLabFlashing = {create: () => ({open: (...args) => flashCalls.push(args), discover() {}})};
-    if (options.flashCapture === 'legacy') {
-      const append = document.head.appendChild.bind(document.head);
-      document.head.appendChild = node => {
-        append(node);
-        assert.equal(node.src, '/static/flash-evidence.js');
-        queueMicrotask(() => {
-          const script = fs.readFileSync(path.join(__dirname, '..', node.src), 'utf8');
-          vm.runInNewContext(script, sandbox);
-          node.onload();
-        });
-        return node;
-      };
-    } else sandbox.DeckLabFlashing.includesEvidence = true;
-  }
+  const flashCalls = [], flashImports = [];
+  // Stub browser module loading in the VM. Chromium exercises the real imports.
+  sandbox.importBrowserModule = async url => {
+    assert.ok(options.flashCapture && url.startsWith('/static/flashing.js'), url);
+    flashImports.push(url);
+    if (options.flashCapture === 'retry' && flashImports.length === 1) throw new Error('fixture unavailable');
+    return {flashing:{create: () => ({open: (...args) => flashCalls.push(args)})}};
+  };
   vm.runInNewContext(appScript, sandbox, { filename: 'app.js' });
   vm.runInNewContext(taskScript, sandbox, { filename: 'tasks.js' });
   if (options.wiring) {
@@ -402,7 +394,7 @@ function harness(options = {}) {
   return { get, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent,
-    tasks: sandbox.DeckLabTasks, flashCalls };
+    tasks: sandbox.DeckLabTasks, flashCalls, flashImports };
 }
 
 async function drain() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
@@ -4685,6 +4677,7 @@ test('task-panel USB flash action opens its original target, independent of the 
   await drain();
   const row = h.get('d-tasks').children[0];
   row.children[1].children.find(button => button.textContent === '查看刷机').click();
+  await drain();
   assert.equal(h.flashCalls.length, 1);
   assert.equal(h.flashCalls[0][0].target_id, 'original-usb-target');
   assert.equal(h.flashCalls[0][0].target_generation, 'initial-bootrom');
@@ -4693,18 +4686,21 @@ test('task-panel USB flash action opens its original target, independent of the 
   assert.equal(h.requests.some(request => request.url === '/api/task-start'), false);
 });
 
-test('the workbench can open a legacy USB flash entry after a Web rollback', async () => {
-  const h = harness({flashCapture:'legacy'});
+test('the workbench retries a failed flash module and reuses the loaded controller', async () => {
+  const h = harness({flashCapture:'retry'});
   h.take('/api/devices').resolve({devices: []});
   await drain();
+  assert.deepEqual(h.flashImports, []);
   h.get('b-flash-discover').click();
+  await drain();
   assert.equal(h.flashCalls.length, 0);
+  assert.match(h.get('share-status').textContent, /无法加载刷机工作区/);
+  h.get('b-flash-discover').click();
   await drain();
   assert.deepEqual(h.flashCalls[0], [null, null, true, 'normal']);
-  assert.equal(h.document.head.children.length, 1);
   h.get('b-fast-flash').click();
   assert.deepEqual(h.flashCalls[1], [null, null, true, 'fast']);
-  assert.equal(h.document.head.children.length, 1);
+  assert.deepEqual(h.flashImports, ['/static/flashing.js', '/static/flashing.js?retry=1']);
 });
 
 test('workbench launchers preserve USB-only and selected-board flashing scopes', async () => {
@@ -4723,6 +4719,7 @@ test('workbench launchers preserve USB-only and selected-board flashing scopes',
     action.click();
     assert.equal(h.flashCalls.length, 0, 'board action requires a selected board');
     h.get(home).click();
+    await drain();
     assert.deepEqual(h.flashCalls.splice(0)[0], [null, null, true, flow]);
     h.select('B');
     assert.equal(h.get(board), action, 'selecting another board does not replace the action');

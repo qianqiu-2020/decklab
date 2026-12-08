@@ -49,6 +49,11 @@ async function until(check, description) {
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
   let id = 0;
   const pending = new Map();
+  const events = new Map();
+  const onEvent = (method, handler) => {
+    events.set(method, handler);
+    return () => events.delete(method);
+  };
   ws.onmessage = event => {
     const msg = JSON.parse(event.data);
     if (msg.id) {
@@ -59,6 +64,8 @@ async function until(check, description) {
       msg.error ? call.reject(new Error(JSON.stringify(msg.error))) : call.resolve(msg.result);
     } else if (msg.method === 'Runtime.exceptionThrown') {
       errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+    } else if (events.has(msg.method)) {
+      Promise.resolve().then(() => events.get(msg.method)?.(msg.params)).catch(error => errors.push(String(error)));
     }
   };
   const rpc = (method, params = {}) => new Promise((resolve, reject) => {
@@ -319,7 +326,7 @@ async function until(check, description) {
     return;
   }
   if (process.argv.includes('--flash-review-only')) {
-    await require('./browser_flash_review')({evaluate, rpc, until});
+    await require('./browser_flash_review')({evaluate, rpc, until, onEvent});
     assert.deepEqual(errors, []);
     return;
   }
@@ -335,7 +342,7 @@ async function until(check, description) {
   await require('./browser_usb_topology')({evaluate, rpc, until});
   if (process.argv.includes('--usb-topology-only')) { assert.deepEqual(errors, []); return; }
   await require('./browser_device_directory')({evaluate, rpc, until});
-  await require('./browser_flash_review')({evaluate, rpc, until});
+  await require('./browser_flash_review')({evaluate, rpc, until, onEvent});
   await require('./browser_device_usage')({evaluate, rpc, until});
   await require('./browser_command_lists')({evaluate, rpc, until});
   await require('./browser_device_records')({evaluate, rpc, until});

@@ -320,7 +320,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     settings = None
     allowed_static = frozenset((
         '/static/app.js', '/static/i18n.js', '/static/ui-common.js', '/static/settings.js', '/static/titanx-setup.js',
-        '/static/file-transfer.js', '/static/flashing.js', '/static/flash-evidence.js', '/static/image-store.js',
+        '/static/file-transfer.js', '/static/flashing.js', '/static/image-store.js',
         '/static/image-workspaces.js', '/static/share.js', '/static/terminal-policy.js', '/static/serial-progress.js',
         '/static/shell-highlight.js', '/static/terminal-view.js', '/static/board-links.js', '/static/devices.js',
         '/static/tasks.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js',

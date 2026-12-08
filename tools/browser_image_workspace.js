@@ -112,15 +112,16 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
  }catch(e){errors.push(e.stack);res.statusCode=500;json({error:e.message});}});return;}
  if(url.pathname==='/'){
   res.setHeader('Content-Type','text/html');
-  const scripts=workspaceOnly?['tasks','image-workspaces']:['tasks','image-store','image-workspaces','flash-evidence','flashing'];
+  const scripts=workspaceOnly?['tasks','image-workspaces']:['tasks','image-store','image-workspaces'];
   return res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
    <link rel="stylesheet" href="/static/app.css"><body><p>SIMULATED · 模拟目录、镜像与板卡，无硬件操作</p>${dialogs}
    <script src="/vendor/preact/preact.umd.js"></script>${scripts.map(name=>'<script src="/static/'+name+'.js"></script>').join('')}
-   <script>
-    var $=id=>document.getElementById(id),fmt=n=>n>=1e9?(n/1e9).toFixed(1)+" GB":n>=1e6?(n/1e6).toFixed(1)+" MB":n>=1e3?(n/1e3).toFixed(1)+" KB":n+" B";
-    var workspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p});
+   <script type="module">
+    ${workspaceOnly?'':"import {flashing} from '/static/flashing.js';"}
+    var $=window.$=id=>document.getElementById(id),fmt=n=>n>=1e9?(n/1e9).toFixed(1)+" GB":n>=1e6?(n/1e6).toFixed(1)+" MB":n>=1e3?(n/1e3).toFixed(1)+" KB":n+" B";
+    var workspace=window.fixtureWorkspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p});
     ${workspaceOnly?'':`var store=DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt});
-    window.ui=DeckLabFlashing.create({byId:$,fetch:fetch,formatBytes:fmt,clientId:'fixture-console-client',openImageStore:(choose,picker)=>store.open(choose,picker),
+    window.ui=flashing.create({byId:$,fetch:fetch,formatBytes:fmt,clientId:'fixture-console-client',openImageStore:(choose,picker)=>store.open(choose,picker),
       openImageWorkspace:(artifact,choose,settings)=>workspace.open(artifact,choose,settings)});ui.open();`}
    </script></body></html>`);
  }
@@ -166,8 +167,8 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  const shot=async name=>{const r=await rpc('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(r.data,'base64'));};
  await rpc('Runtime.enable');await rpc('Page.enable');await rpc('Network.enable');await rpc('Emulation.setDeviceMetricsOverride',{width:1500,height:1100,deviceScaleFactor:1,mobile:false});
  if(workspaceOnly){
-  await wait('!!window.workspace');
-  await evaluate(`workspace.open(${JSON.stringify(osImage)})`);
+  await wait('!!window.fixtureWorkspace');
+  await evaluate(`window.fixtureWorkspace.open(${JSON.stringify(osImage)})`);
   await wait('$("iw-files").textContent.includes("partition_universal.json")');
   delayNextWorkspaceRead=true;
   await evaluate('document.querySelector(\'#iw-files button[title="partition_universal.json"]\').click()');
@@ -183,7 +184,7 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await evaluate('ace.edit("iw-code")===originalEditor && originalEditor.getValue()==="kept draft" && document.activeElement.id==="iw-directory"'));
   await evaluate('$("iw-copy").click()');
   assert.equal(await evaluate('window.copiedPath'),'/data/simulated');
-  await evaluate('$("iw-close").click(); workspace.open(null, item => {window.chosenImage=item})');
+  await evaluate('document.getElementById("iw-close").click(); window.fixtureWorkspace.open(null, item => {window.chosenImage=item})');
   await wait('$("iw-title").textContent==="从控制机导入镜像"');
   await evaluate(`$("iw-directory").value="/data/simulated/cancel-test.tar.gz"; $("iw-directory").focus();
     $("iw-directory").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true,cancelable:true}))`);

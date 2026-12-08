@@ -9,10 +9,11 @@ const dialog=html.slice(html.indexOf('<dialog id="flash-dialog"'),html.indexOf('
 const artifact={id:'browser-image',name:'Debian-fixture.tar.gz',size:4e9,sha256:'a'.repeat(64),state:'ready'};
 const alternate={...artifact,id:'alternate-image',name:'Bianbu-fixture.zip'};
 let target={target_id:'board-a',target_generation:'bootrom-a',serial:'A',label:'模拟板卡 A'}, preparations=0,probe=0,phase='running',errors=[];
-let recoveries=0,cancels=0,releaseRecovery,originalRecoveryRequired=true;
+let recoveries=0,cancels=0,releaseRecovery,recoveryConfirmation;
 function prepareTask(){return {id:'prepare-original',kind:'image-prepare',state:phase,error:phase==='failed'?'镜像格式或包内布局无效（诊断 abc123）: image-invalid'
   :phase==='interrupted'?'原镜像准备进程需要恢复':'',progress:{phase:'checking-payloads',done:6e9,total:12e9},
- flash:{recovery_required:phase==='interrupted'&&originalRecoveryRequired,attempt_id:'original-attempt',
+ flash:{recovery_required:phase==='interrupted'&&!recoveryConfirmation,attempt_id:'original-attempt',
+ recovery_confirmation:phase==='interrupted'?recoveryConfirmation:undefined,
  preview_progress:{active:phase==='running',state:phase,sample_count:0,updated:Date.now()/1000,stages:[
  {phase:'checking-image-sha256',state:'completed',elapsed_seconds:8,estimated_seconds:8},
  {phase:'expanding-image',state:'completed',elapsed_seconds:80,estimated_seconds:80},
@@ -39,7 +40,10 @@ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://loc
     if (p.action==='recover') {
       recoveries++;
       assert.deepEqual(p,{action:'recover',task_id:'prepare-original',attempt_id:'original-attempt',reason:'原进程已停止',confirm_stopped:true});
-      releaseRecovery=()=>{originalRecoveryRequired=false;json({task:prepareTask()});};
+      releaseRecovery=()=>{
+        recoveryConfirmation={attempt_id:p.attempt_id,reason:p.reason,actor:'web',process_stopped_confirmed:true};
+        json({task:prepareTask()});
+      };
       return;
     }
     preparations++;
@@ -59,8 +63,8 @@ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://loc
      <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css">
      <body>${dialog}<p>SIMULATED · 模拟镜像与板卡，无真实设备操作</p>
      <script src="/static/ui-common.js"></script><script src="/vendor/preact/preact.umd.js"></script>
-     <script src="/static/tasks.js"></script><script src="/static/flashing.js"></script>
-     <script>
+     <script type="module">
+       import {flashing} from '/static/flashing.js';
        async function trackedFetch(url, options) {
          const response = await fetch(url, options);
          if (url === '/api/image-prepare' && JSON.parse(options?.body || '{}').action === 'recover') {
@@ -73,7 +77,7 @@ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://loc
          }
          return response;
        }
-       window.ui = DeckLabFlashing.create({byId:id=>document.getElementById(id),fetch:trackedFetch,
+       window.ui = flashing.create({byId:id=>document.getElementById(id),fetch:trackedFetch,
          copyText:DeckLabUI.copyText,openImageStore:choose=>choose(${JSON.stringify(artifact)}),
          formatBytes:n=>(n/1e9).toFixed(1)+' GB'});
        ui.open(${JSON.stringify(target)});setInterval(()=>ui.refreshUSB(),500);
@@ -82,7 +86,7 @@ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://loc
  if(url.pathname==='/api/tasks')return json({tasks:[]});
  if(url.pathname==='/api/flash-discover')return json({targets:[target]});
  if(url.pathname==='/api/task')return json({task:prepareTask()});
- if(['/static/app.css','/static/ui-common.js','/static/tasks.js','/static/flashing.js','/vendor/preact/preact.umd.js'].includes(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
+ if(['/static/app.css','/static/ui-common.js','/static/flashing.js','/vendor/preact/preact.umd.js'].includes(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
  res.statusCode=404;res.end();
 });
 let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));

@@ -35,7 +35,7 @@ const dual = {...diskOnly, id:'fixture-plan-dual', storage_layouts:[nor,disk], s
   warnings:['Firmware: 本次不写分区表；擦除风险限定在所选 NOR 分区内。', gptWarning],
   loader_source:'builtin', ram_loaders:[{name:'fixture-loader.itb', size:16*KiB, sha256:sha('1')}]};
 
-module.exports = async function flashReview({evaluate, rpc, until}) {
+module.exports = async function flashReview({evaluate, rpc, until, onEvent}) {
   const click = id => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
   const openBoard = async key => {
     await evaluate(`document.querySelector('[data-key="${key}"]').click();
@@ -50,7 +50,7 @@ module.exports = async function flashReview({evaluate, rpc, until}) {
     const data = ${JSON.stringify({system, firmware, oldDisk, nor, dual, diskOnly})};
     const original = window.fetch;
     const keys = ['decklab-flash-image', 'decklab-flash-task:DEMO-001', 'decklab-flash-task:DEMO-002'];
-    const fixture = {original, appendScript:document.head.appendChild, boards:[], previews:[], blocked:[], failure:'',
+    const fixture = {original, boards:[], previews:[], blocked:[], failure:'',
       savedEntries:keys.map(key => [key, sessionStorage.getItem(key)])};
     window.flashReviewFixture = fixture;
     window.fetch = (input, options) => {
@@ -91,38 +91,32 @@ module.exports = async function flashReview({evaluate, rpc, until}) {
     };
   })()`);
 
+  const modulePath = '/static/flashing.js';
+  const requestedModules = [];
+  let heldRequest;
+  const stopEvents = onEvent('Fetch.requestPaused', async ({requestId, request}) => {
+    requestedModules.push(new URL(request.url).search);
+    if (requestedModules.length === 1) await rpc('Fetch.failRequest', {requestId,errorReason:'Failed'});
+    else if (requestedModules.length === 2) heldRequest = requestId;
+    else await rpc('Fetch.continueRequest', {requestId});
+  });
   try {
-    const flashScripts = `performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname)
-      .filter(path => ['/static/flash-evidence.js','/static/flashing.js'].includes(path))`;
-    assert.deepEqual(await evaluate(flashScripts), [], 'directory has not downloaded the flash workspace');
-    await evaluate(`(() => {
-      const fixture = flashReviewFixture;
-      let first = true;
-      document.head.appendChild = function (node) {
-        if (node.tagName !== 'SCRIPT' || new URL(node.src).pathname !== '/static/flashing.js')
-          return fixture.appendScript.call(this, node);
-        if (first) {
-          first = false;
-          queueMicrotask(() => node.dispatchEvent(new Event('error')));
-        } else {
-          fixture.finishLoading = () => fixture.appendScript.call(this, node);
-        }
-        return node;
-      };
-      document.querySelector('[data-key="demo-k1"]').click();
-      document.getElementById('b-flash').click();
-    })()`);
+    await rpc('Fetch.enable', {patterns:[{urlPattern:'*' + modulePath + '*'}]});
+    assert.ok(await evaluate(`!performance.getEntriesByType('resource').some(entry =>
+      new URL(entry.name).pathname === ${JSON.stringify(modulePath)})`), 'directory has not downloaded the flash workspace');
+    await evaluate(`document.querySelector('[data-key="demo-k1"]').click(); document.getElementById('b-flash').click();`);
     await until(() => evaluate(`document.getElementById('d-status').textContent.includes('无法加载刷机工作区')`),
       'failed initial asset load exposes a retry');
     await click('b-flash');
-    await until(() => evaluate(`!!flashReviewFixture.finishLoading`), 'second asset load is held');
-    await evaluate(`document.querySelector('[data-key="demo-k3"]').click(); flashReviewFixture.finishLoading();`);
-    await until(() => evaluate(`!!window.DeckLabFlashing`), 'workspace assets become available');
+    await until(() => !!heldRequest, 'second asset load is held');
+    await evaluate(`document.querySelector('[data-key="demo-k3"]').click();`);
+    await rpc('Fetch.continueRequest', {requestId:heldRequest});
+    assert.ok(await evaluate(`import(${JSON.stringify(modulePath + '?retry=1')}).then(module => !!module.flashing)`));
     assert.ok(await evaluate(`!document.getElementById('flash-dialog').open && !flashReviewFixture.boards.length`),
       'the delayed K1 workspace does not open or read a board after switching to K3');
 
     await openBoard('demo-k3');
-    assert.deepEqual(await evaluate(flashScripts), ['/static/flashing.js']);
+    assert.deepEqual(requestedModules, ['', '?retry=1']);
     await until(() => evaluate(`!document.getElementById('fl-cache').disabled`), 'cached image picker is ready');
     await click('fl-cache');
     await until(() => evaluate(`Array.from(document.querySelectorAll('#is-list .is-row'))
@@ -224,11 +218,12 @@ module.exports = async function flashReview({evaluate, rpc, until}) {
     assert.equal(await evaluate(`new Set(flashReviewFixture.previews.map(plan => plan.request_id)).size`), 3);
     assert.deepEqual(await evaluate(`flashReviewFixture.blocked`), [], 'preview never submits a write or a board operation');
   } finally {
+    await rpc('Fetch.disable');
+    stopEvents();
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
     await evaluate(`if (document.getElementById('image-store-dialog').open) document.getElementById('is-close').click();
       if (document.getElementById('flash-dialog').open) document.getElementById('fl-close').click();
       document.getElementById('b-home').click();
-      document.head.appendChild = flashReviewFixture.appendScript;
       window.fetch = flashReviewFixture.original;
       for (const [key, value] of flashReviewFixture.savedEntries) {
         if (value === null) sessionStorage.removeItem(key);

@@ -321,7 +321,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       return current?.key === key && current.serial === serial && current.connection_id === connection_id;
     };
   }
-  const flashing = createWorkbenchFlashEntry(window, {
+  const flashing = createWorkbenchFlashEntry({
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
     canBind: function () { return boardRecoveryAuthorized; },
     bindControl: function (context) {

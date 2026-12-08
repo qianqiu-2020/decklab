@@ -154,7 +154,7 @@ class StaticCompressionTests(unittest.TestCase):
         self.assertEqual(status, 200)
         initial_scripts = {'static/app.js', 'static/i18n.js', 'static/ui-common.js',
                            'vendor/preact/preact.umd.js'}
-        lazy_scripts = {'static/board-tests.js', 'static/flash-evidence.js', 'static/flashing.js'}
+        lazy_scripts = {'static/board-tests.js', 'static/flashing.js'}
         entry_status, _, entry = self.read('/static/app.js', 'identity')
         self.assertEqual(entry_status, 200)
         for relative in component_files:
@@ -193,6 +193,10 @@ class StaticCompressionTests(unittest.TestCase):
                     self.assertEqual(bundle.count(marker), 1, name)
         _, _, use_cases = self.read('/static/board-tests.js')
         self.assertIn(b'export {', use_cases)
+        _, _, flashing = self.read('/static/flashing.js')
+        self.assertIn(b'export {', flashing)
+        self.assertNotIn(b'DeckLabFlashing', flashing)
+        self.assertEqual(self.read('/static/flash-evidence.js')[0], 404)
         for old_global in (b'DeckLabBoardTests', b'DeckLabDeviceAgent', b'DeckLabTitanX'):
             self.assertNotIn(old_global, use_cases)
         status, _, legacy = self.read('/static/tasks.js')
