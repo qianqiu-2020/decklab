@@ -1901,11 +1901,20 @@ class InstalledGatewayTests(unittest.TestCase):
             tools = {item['name'] for item in catalog['result']['tools']}
             self.assertTrue({'list_devices', 'boot_ram', 'list_flash_targets', 'run_fastboot_sequence',
                              'prepare_stream_flash', 'confirm_prepared_stream_flash', 'inspect_flash_disks',
-                             'set_boot_priority', 'manage_terminal_input'} <= tools)
+                             'set_boot_priority', 'manage_terminal_input', 'watch_desktop'} <= tools)
             self.assertFalse({'create_agent_grant', 'copy_file'} & tools)
             status, devices, _ = mcp_call('tools/call', {'name':'list_devices', 'arguments':{}})
             self.assertEqual(status, 200, devices)
             self.assertEqual([item['serial'] for item in devices['result']['structuredContent']['devices']], [serial])
+            def watch_board(device):
+                return mcp_call('tools/call', {'name':'watch_desktop',
+                    'arguments':{'device':device.key, 'connection_id':device.connection_id}})[1]['result']
+
+            preview_query = urlencode({'key':fixture.device.key, 'connection_id':fixture.device.connection_id})
+            status, preview, _ = request(station_transport, '/api/desktop/preview?' + preview_query, tls, headers=browser_headers)
+            self.assertEqual(status, 200, preview)
+            self.assertEqual(json.loads(watch_board(fixture.device)['content'][0]['text']), preview)
+            self.assertTrue(watch_board(other)['isError'])
             _, agent_access, _ = request(station_transport, '/api/access', tls, headers=mcp_headers)
             agent_actor, browser_actor = agent_access['grant_actor'], access['grant_actor']
             self.assertNotEqual(agent_actor, browser_actor)
