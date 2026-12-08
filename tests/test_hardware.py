@@ -194,7 +194,10 @@ class HardwareTaskTests(unittest.TestCase):
                 return len(data)
             yield write, lambda count: expected
 
-        with mock.patch('decklab_core.serial_relay._port_io', simulated_port):
+        # This fixture supplies the Python serial transport. A cached native
+        # worker would bypass it and try to open the fictitious port.
+        with (mock.patch('decklab_core.serial_relay_native.bundled_gateway', return_value=None),
+              mock.patch('decklab_core.serial_relay._port_io', simulated_port)):
             self.assertIn(self.start('fixture-agent').status, (403, 423))
             self.assertEqual(frames, [])
             task = self.finish(self.start())
