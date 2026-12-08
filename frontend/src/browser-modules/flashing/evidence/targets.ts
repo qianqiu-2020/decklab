@@ -60,8 +60,9 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
   interface DiscoveryView {board: FlashBoard | null; page: FlashBoard | null; sequence: number; epoch: number}
   interface TargetInventory {targets: FlashBoard[]; reason?: string; available?: boolean}
   interface DiscoveryError extends Error {
-    result?: Partial<TargetInventory> & {devices?: FlashBoard[]; recovery_required?: boolean};
+    result?: Partial<TargetInventory> & {devices?: FlashBoard[]; recovery_required?: boolean; task_id?: string};
   }
+  type ProbeResults = Map<string, FlashTargetProbe | null>;
   interface DiscoveryOptions {
     request<T extends object>(url: string, payload?: object): Promise<T>;
     scope(target: FlashBoard): object;
@@ -89,13 +90,25 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     let refresh: {view: DiscoveryView} | null = null;
     let rejected: {serial: string | undefined; id: string | undefined; generation: string | undefined} | null = null;
     const attemptedIdentity = new WeakMap<FlashBoard, Map<string, string>>();
-    const verifiedPorts = new WeakMap<FlashBoard, string>();
+    const verifiedPorts = new WeakMap<FlashBoard, string[]>();
+    const automaticProbes = new WeakMap<FlashBoard, ProbeResults>();
 
     function rememberVerifiedPort(target: FlashBoard) {
       const page = options.view().page;
       const port = portOf(target);
-      if (page?.serial && target.serial === page.serial && linkedSerial(target) === page.serial && port)
-        verifiedPorts.set(page, port);
+      if (!page?.serial || target.serial !== page.serial || linkedSerial(target) !== page.serial || !port) return;
+      // Keep both paths when the same board has answered on both USB buses.
+      // A port match is only a hint for choosing what to inspect.
+      const ports = (verifiedPorts.get(page) || []).filter(previous => previous !== port);
+      verifiedPorts.set(page, [...ports.slice(-1), port]);
+    }
+
+    function probesFor(page: FlashBoard, entries: FlashBoard[]) {
+      let probes = automaticProbes.get(page);
+      if (!probes) automaticProbes.set(page, probes = new Map());
+      const observed = new Set(entries.map(generationOf));
+      for (const generation of probes.keys()) if (!observed.has(generation)) probes.delete(generation);
+      return probes;
     }
 
     function rejectIdentity(target: FlashBoard, board: FlashBoard) {
@@ -138,10 +151,12 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       return {targets:entries, reason:result.reason, available:result.available !== false};
     }
 
-    async function findBoard(entries: FlashBoard[], context: FlashBoard, attempted: Set<string>, stillWaiting: () => boolean,
+    async function findBoard(entries: FlashBoard[], context: FlashBoard, attempted: ProbeResults, stillWaiting: () => boolean,
                              prepare = false, allowIdentityRead = true) {
       if (!stillWaiting()) return null;
-      const candidates = entries.filter(target => target.present !== false);
+      // Keep the inventory snapshot intact so the next scan can notice a
+      // board identified during this scan and reconsider the remaining ports.
+      const candidates = entries.filter(target => target.present !== false).map(target => ({...target}));
       function conflicts(target: FlashBoard) {
         const link = target.console_link;
         return (link?.state === 'mismatch' || link?.state === 'ambiguous')
@@ -157,12 +172,12 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const wiring = context.usb_wiring?.flash;
       const savedPort = wiring?.state === 'verified' || wiring?.state === 'last_verified'
         ? wiring.path?.replace('-', '.') : '';
-      const workspacePort = verifiedPorts.get(context);
+      const workspacePorts = verifiedPorts.get(context);
       const atPort = (target: FlashBoard, port?: string) =>
         !!port && (portOf(target) === port || target.usb_companion_path?.join('.') === port);
       const portPriority = (target: FlashBoard) => {
         if (target.last_verified_serial && target.last_verified_serial !== context.serial) return 0;
-        if (atPort(target, workspacePort)) return 2;
+        if (workspacePorts?.some(port => atPort(target, port))) return 2;
         return target.last_verified_serial || atPort(target, savedPort) ? 1 : 0;
       };
       const unverified = candidates.filter(target => eligible(target, context)
@@ -188,20 +203,24 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
           // An explicit Prepare may verify it in place, if the wiring points here.
           if (!prepare || !canIdentify(candidate)) continue;
         } else {
-          if (attempted.has(generation)) continue;
-          attempted.add(generation);
-          let probe: FlashTargetProbe;
-          try {
-            probe = await options.request('/api/flash-target', options.scope({target_id:id, target_generation:generation}));
-          } catch (caught) {
-            if (!stillWaiting()) return null;
-            if ((caught as DiscoveryError).result?.recovery_required) throw caught;
-            continue;
+          let probe = attempted.get(generation);
+          if (probe === undefined) {
+            attempted.set(generation, null);
+            try {
+              probe = await options.request('/api/flash-target', options.scope({target_id:id, target_generation:generation}));
+            } catch (caught) {
+              if (!stillWaiting()) return null;
+              const result = (caught as DiscoveryError).result;
+              if (result?.recovery_required || result?.task_id) throw caught;
+              continue;
+            }
+            if (!stillWaiting() || options.view().page !== context) return null;
+            if (!probe.target) continue;
+            if (idOf(probe.target) !== id || generationOf(probe.target) !== generation)
+              throw new Error(tr('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
+            attempted.set(generation, probe);
           }
-          if (!stillWaiting() || options.view().page !== context) return null;
-          if (!probe.target) continue;
-          if (idOf(probe.target) !== id || generationOf(probe.target) !== generation)
-            throw new Error(tr('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
+          if (!probe?.target) continue;
           if (conflicts(probe.target)) throw identityConflict();
           if (linkedSerial(probe.target) === context.serial) return {target:probe.target, probe};
           Object.assign(candidate, probe.target);
@@ -265,7 +284,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
 
         let match;
         if (page?.serial) {
-          match = await findBoard(present, page, new Set(), waiting);
+          match = await findBoard(present, page, probesFor(page, present), waiting);
         } else if (!page) {
           const target = preferred ? present.find(entry => idOf(entry) === preferred)
             : present.length === 1 ? present[0] : undefined;
@@ -300,7 +319,10 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         if (view.page) {
           const page = view.page;
           const candidates = expectedTargetId ? targets.filter(target => idOf(target) === expectedTargetId) : targets;
-          const match = page.serial && await findBoard(candidates, page, new Set(), waiting, prepare, !expectedTargetId);
+          // An explicit Prepare can inspect again. Passive scans only probe
+          // each enumeration once, even if unrelated USB devices change.
+          const match = page.serial && await findBoard(candidates, page, prepare ? new Map() : probesFor(page, targets),
+            waiting, prepare, !expectedTargetId);
           if (!waiting()) return;
           if (match) {
             options.setBusy(false);

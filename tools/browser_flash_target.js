@@ -9,12 +9,25 @@ function fixture() {
     chip:'k1', serial:'FIXTURE-A', mode:'bootrom', usb:{port_path:[1,2,3]}, usb_link_speed:3, present:true};
   const fast = {target_id:'usb-fast', target_generation:'generation-b', label:'Fixture B',
     chip:'k3', serial:'FIXTURE-B', mode:'loader', usb:{port_path:[2,4]}, usb_link_speed:4, present:true};
-  const targets = [slow, fast], enumerations = [], probes = [];
+  const targets = [slow, fast], enumerations = [], probes = [], capabilityReads = [];
   let pending = null, nextTarget = null;
+  function capabilities(target) {
+    return {supported:target.supported !== false, can_upload:target.supported !== false, chip:target.chip,
+      board_serial:target.serial, serial:target.serial, target_id:target.target_id, target_generation:target.target_generation,
+      modes:['full','partitions'], reason:target.reason, binding_revision:1, storages:[], artifacts:[],
+      stream_flash_supported:target === fast, stream_flash_extended:true};
+  }
   function serve(req, res, url, json) {
     if (req.method === 'GET' && url.pathname === '/api/flash-discover') {
       enumerations.push(targets.map(target => [target.target_id, target.usb_link_speed, target.usb.port_path.join('.')]));
       json({available:true, targets});
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/flash-capabilities' && url.searchParams.has('target_id')) {
+      const target = targets.find(row => row.target_id === url.searchParams.get('target_id')
+        && row.target_generation === url.searchParams.get('target_generation'));
+      if (!target) { res.statusCode = 409; json({error:'Simulated attachment changed'}); }
+      else { capabilityReads.push([target.target_id, target.target_generation]); json(capabilities(target)); }
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/tasks') {
@@ -33,9 +46,7 @@ function fixture() {
         json({error:'Simulated attachment changed'});
         return;
       }
-      const result = {target:structuredClone(target), capabilities:{supported:true, can_upload:true, chip:target.chip,
-        target_id:target.target_id, target_generation:target.target_generation, modes:['full','partitions'],
-        binding_revision:1, storages:[], artifacts:[], stream_flash_supported:target === fast, stream_flash_extended:true}};
+      const result = {target:structuredClone(target), capabilities:capabilities(target)};
       if (nextTarget) { Object.assign(result.target, nextTarget); nextTarget = null; }
       if (pending?.id === target.target_id) {
         pending.release = () => json(result);
@@ -44,7 +55,7 @@ function fixture() {
     });
     return true;
   }
-  return {targets, slow, fast, enumerations, probes, serve,
+  return {targets, slow, fast, enumerations, probes, capabilityReads, serve,
     unexpectedTarget(fields) {nextTarget = fields;},
     hold(id) {pending = {id}; return pending;}
   };
@@ -66,7 +77,7 @@ async function run({evaluate, rpc, out, mock, posts}) {
       status:byId('fl-status').textContent};
   })()`);
   const persist = extra => fs.writeFileSync(path.join(out,'receipt.json'), JSON.stringify({browser, frames,
-    enumerations:mock.enumerations, probes:mock.probes, otherPosts:posts,...extra},null,2)+'\n');
+    enumerations:mock.enumerations, probes:mock.probes, capabilityReads:mock.capabilityReads, otherPosts:posts,...extra},null,2)+'\n');
   async function until(fn, label) {
     for (let n=0;n<130;n++) {
       if (await fn()) return;
@@ -206,6 +217,24 @@ async function run({evaluate, rpc, out, mock, posts}) {
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(mock.probes.length, beforeClose, 'one delayed BootROM reply must not probe another USB target after close');
   assert.equal((await read()).open, false);
+
+  const paired = {...slow, target_id:'verified-bootrom', target_generation:'verified-bootrom-a',
+    serial:'a1b2c3d4e5f60101', supported:false, reason:'temporary-loader-required'};
+  mock.targets.splice(0, mock.targets.length, paired, fast);
+  await click('b-device-fast-flash');
+  await until(() => mock.capabilityReads.some(([target]) => target === paired.target_id),
+    'use persisted capabilities for the verified BootROM even when writing is unavailable');
+  assert.equal(mock.probes.length, beforeClose, 'same verified connection must not probe for a serial absent in BootROM');
+  await until(async () => (await read()).board.includes(paired.serial), 'verified board displayed');
+
+  const newer = {...fast, target_id:'boot-loader-usb3', target_generation:'boot-loader-usb3-b',
+    serial:'', usb:{port_path:[4,2,3]}, usb_companion_path:paired.usb.port_path, usb_link_speed:4};
+  mock.targets.splice(0, mock.targets.length, fast, newer);
+  mock.unexpectedTarget({serial:paired.serial, supported:true});
+  await until(async () => (await read()).board.includes('USB 端口 4.2.3'), 'verify and select the returned USB 3.0 loader');
+  assert.deepEqual(mock.probes.slice(beforeClose).map(p => [p.target_id,p.target_generation,p.action]),
+    [[newer.target_id,newer.target_generation,undefined]], 'another present board must not be probed or paired');
+  await click('fl-close');
 
   persist({passed:true, unexpectedProbeReplyRejected:true, closedBootromDiscoveryStopsProbing:true});
   console.log('USB target selection, live link details, reordering and stale capabilities passed.');

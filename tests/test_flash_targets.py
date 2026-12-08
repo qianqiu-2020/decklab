@@ -8,13 +8,42 @@ import threading
 import time
 import types
 import unittest
+from unittest.mock import Mock
 
 from decklab_core import schema
 from decklab_core.board_maintenance import maintenance_for, CACHE_POOL_RESOURCE
 from decklab_core.flash_store import FlashStore
 from decklab_core.models import Board
+from decklab_core.native_flash_probe import _evidence
 from decklab_core.storage import Store
 from decklab_core.tasks import TaskError, TaskManager
+
+
+class BoundBootROMProbeTests(unittest.TestCase):
+    def test_verified_bootrom_survives_probe_without_serial_on_same_attachment(self):
+        selected = {'port_path': [1, 4], 'usb_address': 8}
+        candidate = {'device': selected, 'mode': 'bootrom', 'preparable': True, 'identity': {}}
+        discovery = types.SimpleNamespace(manager=types.SimpleNamespace(
+            console_links=Mock(), board_registry={'REAL-BOARD': {'label': 'Fixture board'}}),
+            executor=Mock(), argv=('mock-executor',), _link_document=lambda *_: (None, None))
+        discovery.executor.discover.return_value = {'devices': [candidate]}
+        row = {'serial': 'REAL-BOARD', 'document': {'endpoint': '1.4', 'device': selected,
+                                                  'mode': 'bootrom', 'supported': False}}
+        result = _evidence(discovery, row, selected, lambda: None)
+        self.assertEqual(result['label'], 'Fixture board')
+        self.assertEqual(result['identity'], {})
+
+        fresh = dict(row, serial='', document=dict(row['document'], last_verified_serial='REAL-BOARD'))
+        _, verified = _evidence(discovery, fresh, selected, lambda: None, unbound=True)
+        self.assertEqual(verified, '')
+
+        candidate['device'] = dict(selected, usb_address=9)
+        with self.assertRaisesRegex(TaskError, 'USB connection changed'):
+            _evidence(discovery, row, selected, lambda: None)
+        candidate.update(device=selected, serial='OTHER-BOARD', strong_serial=True, serial_source='eeprom',
+                         identity={'serialno': 'OTHER-BOARD', 'eeprom-serial': 'OTHER-BOARD'})
+        with self.assertRaisesRegex(TaskError, 'did not verify'):
+            _evidence(discovery, row, selected, lambda: None)
 
 
 class FlashTargetFoundationTests(unittest.TestCase):

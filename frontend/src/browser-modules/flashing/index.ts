@@ -209,7 +209,7 @@ function create(options: FlashingOptions) {
     control:downloadControl, targets:downloadTargets, discover:async function () {
       return !!await downloadTargets.discover(undefined, true);
     },
-    hasTarget:hasDownloadTarget,
+    hasTarget:hasVerifiedDownloadTarget,
     select:selectTarget, start:client.start, confirm:showDownloadDialog, confirming:function () { return downloadReview.isOpen(); },
     view:function () { return {page:pageBoard, board:board, sequence:sequence, epoch:downloadEpoch, flow:flow, task:task,
       preparing:preparingBoard, open:$('flash-dialog').open, uncertain:submissionUnknown, wiring:downloadWiring, capabilities:capabilities}; },
@@ -402,10 +402,10 @@ function create(options: FlashingOptions) {
     upload:imageTransfer.uploadPayload, cancelUpload:imageTransfer.cancelUpload,
     prepareTarget:function () { return prepareDevice('normal', '确认后将重启此板、核对 USB 连接，然后返回核对命令序列。'); },
     view:function () {
-      const supported = (capabilities?.custom_fastboot_sequence ?? board?.custom_fastboot_sequence) === true;
+      const supported = hasVerifiedDownloadTarget() && capabilities?.custom_fastboot_sequence === true;
       return {board, flow, sequence, busy:busy || preparingBoard || submissionUnknown || !!task && ['queued','running'].includes(task.state),
         canManage:options.canManageFastbootSequences?.() ?? supported, supported,
-        canPrepare:!!pageBoard?.serial && !board?.target_id};
+        canPrepare:!!pageBoard?.serial && !hasVerifiedDownloadTarget()};
     },
   });
   var writeConfirmation = createWriteConfirmation({
@@ -832,6 +832,9 @@ function create(options: FlashingOptions) {
     taskObservation.resetTrace();
   }
   function hasDownloadTarget() { return connectedTarget.hasAttachment(); }
+  function hasVerifiedDownloadTarget() {
+    return hasDownloadTarget() && (!pageBoard?.serial || board?.serial === pageBoard.serial);
+  }
   function showDownloadDialog(...args: Parameters<typeof recoveryNavigation.showDownloadDialog>) {
     return recoveryNavigation.showDownloadDialog(...args);
   }

@@ -153,8 +153,9 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       const sequence = options.begin(selected);
       const current = () => options.current(selected, sequence);
       const history = async () => await options.loadHistory(selected, sequence, null, fresh) || automatic && !options.view().open;
-      // The collector cleared the previous inspection if this USB attachment changed.
-      const alreadyInspected = !!generation && !!selected.serial && target.supported === true
+      // A serial in the live inventory belongs to this generation. Support for
+      // a particular operation does not determine whether the board was verified.
+      const alreadyInspected = !!generation && !!selected.serial && typeof target.supported === 'boolean'
         && !linkConflicts(target.console_link) && (!view.page || view.page.serial === selected.serial);
       try {
         // A running task owns the USB endpoint; avoid a competing capability probe after refresh.

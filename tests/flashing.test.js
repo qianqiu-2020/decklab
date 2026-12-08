@@ -4778,6 +4778,32 @@ test('an unidentified BootROM waits for Prepare and reuses its USB connection be
   }
 });
 
+test('a remaining USB loader reuses its probe and verifies identity after an ambiguous scan', async () => {
+  const h = harness(new Map(), {isOwner:() => true});
+  const target = {...scopedUSB, serial:'', mode:'loader', usb:{port_path:[3,4,2]}};
+  const other = {...target, target_id:'other-usb', target_generation:'other-generation', usb:{port_path:[3,4,3]}};
+  const capabilities = {reason:'board-identity-read-required'};
+  h.api.open(controlledBoard);
+  h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-discover').resolve({targets:[target,other]}); await drain();
+  for (const candidate of [target, other]) {
+    const probe = h.take('/api/flash-target');
+    assert.equal(probe.payload.action, undefined);
+    assert.equal(probe.payload.target_id, candidate.target_id);
+    probe.resolve({target:candidate,capabilities}); await drain();
+  }
+  h.take('/api/hardware').resolve({actions:[]}); await drain();
+  assert.equal(h.requests.length,0);
+
+  h.api.refreshUSB();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  const read = h.take('/api/flash-target');
+  assert.equal(read.payload.action,'eeprom-read');
+  assert.equal(read.payload.target_generation,target.target_generation);
+  assert.equal(read.payload.expected_serial,controlledBoard.serial);
+});
+
 test('a failed automatic identity read can recover after the same USB port reconnects', async () => {
   const h = harness(new Map(), {isOwner:() => true});
   const target = {...scopedUSB, serial:'', mode:'loader', usb:{port_path:[3,4,2]},

@@ -29,8 +29,13 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
         bootrom = (candidate.get('mode') == 'bootrom' and
                    (candidate.get('preparable') is True or candidate.get('can_prepare_from_image') is True))
         expected = serial if unbound else controlled_serial or row['serial']
-        if (serial != expected and not (controlled_serial and not serial and bootrom)
-                or controlled_serial and identity.get('eeprom-serial') not in (None, '', expected)
+        # Board control can verify a particular BootROM attachment even when
+        # ROM cannot return a serial. A subsequent probe of that exact
+        # attachment still checks the selector above. A new enumeration has no
+        # bound serial and cannot inherit this proof from its port hint.
+        verified_bootrom = bool(expected and row['serial'] == expected and row['document'].get('mode') == 'bootrom')
+        if (serial != expected and not (not serial and bootrom and (controlled_serial or verified_bootrom))
+                or expected and identity.get('eeprom-serial') not in (None, '', expected)
                 or controlled_serial and not bootrom and identity.get('eeprom-serial') != expected):
             raise TaskError('USB probe did not verify the selected board serial', 409)
         profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
