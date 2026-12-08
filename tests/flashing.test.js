@@ -4739,6 +4739,40 @@ test('an unidentified BootROM waits for Prepare and then verifies the new loader
   assert.equal(h.requests.length,0);
 });
 
+test('a failed automatic identity read can recover after the same USB port reconnects', async () => {
+  const h = harness(new Map(), {isOwner:() => true});
+  const target = {...scopedUSB, serial:'', mode:'loader', usb:{port_path:[3,4,2]},
+    last_verified_serial:controlledBoard.serial};
+  const capabilities = {reason:'board-identity-read-required'};
+  h.api.open(controlledBoard);
+  h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  h.take('/api/flash-target').resolve({target,capabilities}); await drain();
+  const first = h.take('/api/flash-target');
+  assert.equal(first.payload.action,'eeprom-read');
+  first.resolve({task:{id:'first-read',state:'failed',error:'USB read failed'}}); await drain();
+
+  h.api.refreshUSB();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  assert.equal(h.requests.length,0);
+
+  const returned = {...target,target_generation:'reconnected-loader'};
+  h.api.refreshUSB();
+  h.take('/api/flash-discover').resolve({targets:[returned]}); await drain();
+  h.take('/api/flash-target').resolve({target:returned,capabilities}); await drain();
+  const read = h.take('/api/flash-target');
+  assert.equal(read.payload.action,'eeprom-read');
+  assert.equal(read.payload.target_generation,returned.target_generation);
+  assert.equal(read.payload.expected_serial,controlledBoard.serial);
+  const verified = {...returned,serial:controlledBoard.serial,supported:true};
+  read.resolve({task:{id:'second-read',state:'completed',result:{...verified,operation:'eeprom-read'}}}); await drain();
+  h.take('/api/flash-target').resolve({target:verified,capabilities:{...usbCapabilities,...verified}}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.match(h.get('fl-board').textContent,/USB 端口 3\.4\.2/);
+  assert.equal(h.requests.length,0);
+});
+
 test('the next Fastboot sequence offers device preparation when the returned BootROM cannot prove its serial', async () => {
   const h = harness(new Map(), {canManageFastbootSequences:() => true, confirm:() => true});
   await openWithoutUSB(h, 'normal', controlledDownloadCapabilities);

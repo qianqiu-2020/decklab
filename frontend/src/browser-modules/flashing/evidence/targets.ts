@@ -88,7 +88,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     let targets: FlashBoard[] = [], preferred = '', reason = '', manual = false;
     let refresh: {view: DiscoveryView} | null = null;
     let rejected: {serial: string | undefined; id: string | undefined; generation: string | undefined} | null = null;
-    const attemptedIdentity = new WeakMap<FlashBoard, Set<string>>();
+    const attemptedIdentity = new WeakMap<FlashBoard, Map<string, string>>();
 
     function rejectIdentity(target: FlashBoard, board: FlashBoard) {
       rejected = {serial:board.serial, id:idOf(target), generation:generationOf(target)};
@@ -185,9 +185,11 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
             || probe.capabilities?.reason !== 'board-identity-read-required'
             || !knownPort(candidate) && (!prepare || candidate.last_verified_serial)) continue;
         let tried = attemptedIdentity.get(context);
-        if (!tried) { tried = new Set(); attemptedIdentity.set(context, tried); }
-        if (tried.has(id)) continue;
-        tried.add(id);
+        if (!tried) { tried = new Map(); attemptedIdentity.set(context, tried); }
+        // A failed read must not repeat on each poll, but a reconnect at the
+        // same port supplies a new attachment to verify.
+        if (tried.get(id) === generation) continue;
+        tried.set(id, generation);
         options.status('正在自动核对板载序列号…');
         const verified = await options.verifyIdentity(candidate, context.serial,
           () => stillWaiting() && options.view().page === context);
