@@ -31,6 +31,19 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
+    def test_maintenance_role_dispatches_only_the_existing_board_scoped_team_case_path(self):
+        from decklab_core.collaboration import allows
+
+        maintainer = {'role': 'maintainer', 'delegate': False}
+        operator = {'role': 'operator', 'delegate': False}
+        route = '/api/task-start'
+        request = {'kind': 'board-test', 'source': 'titanx'}
+        self.assertTrue(allows(maintainer, 'POST', route, request, agent=True))
+        self.assertFalse(allows(operator, 'POST', route, request, agent=True))
+        self.assertFalse(allows(maintainer, 'POST', route, request, agent=False))
+        self.assertFalse(allows(maintainer, 'POST', route, dict(request, source='local'), agent=True))
+        self.assertFalse(allows(maintainer, 'POST', route, dict(request, retry={}), agent=True))
+
     def test_mcp_flash_options_follow_the_web_preview_and_confirmation_requests(self):
         adapter = mcp.Adapter(mcp.Settings())
         registry = ToolRegistry(adapter)
@@ -428,6 +441,7 @@ class InstalledGatewayTests(unittest.TestCase):
             connection = device.connection_id
             scope = {'key': device.key, 'serial': serial, 'connection_id': connection}
             grant, _ = fixture.grants.issue('device', serial)
+            maintainer, _ = fixture.grants.issue('device', serial, role='maintainer')
             attachment_grant, _ = fixture.grants.issue('connection', key=device.key, connection_id=connection)
             expected = {'serial': serial, 'connection_id': connection, 'usb_port': '2-3.1', 'boot_id': 'fixture-boot'}
 
@@ -445,9 +459,11 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual((status, web['adb_binding']), (200, expected))
                 self.assertEqual(verify(fixture.token)['result']['structuredContent'], web)
                 self.assertEqual(verify(grant)['result']['structuredContent'], web)
+                self.assertEqual(verify(maintainer)['result']['structuredContent'], web)
                 self.assertIn('error', verify(attachment_grant))
                 self.assertTrue(verify(fixture.token, 'previous-connection')['result']['isError'])
-                self.assertEqual(binding.call_count, 3)
+                self.assertTrue(verify(maintainer, 'previous-connection')['result']['isError'])
+                self.assertEqual(binding.call_count, 4)
                 self.assertEqual(device.adb_wiring['path'], expected['usb_port'])
                 self.assertEqual(device.adb_wiring['generation'], 'fixture-usb')
                 self.assertEqual(fixture.manager.adb_usb_paths[serial], expected['usb_port'])
@@ -1901,7 +1917,8 @@ class InstalledGatewayTests(unittest.TestCase):
             tools = {item['name'] for item in catalog['result']['tools']}
             self.assertTrue({'list_devices', 'boot_ram', 'list_flash_targets', 'run_fastboot_sequence',
                              'prepare_stream_flash', 'confirm_prepared_stream_flash', 'inspect_flash_disks',
-                             'set_boot_priority', 'manage_terminal_input', 'watch_desktop'} <= tools)
+                             'set_boot_priority', 'manage_terminal_input', 'watch_desktop', 'verify_adb_wiring',
+                             'list_team_test_cases', 'get_team_test_case', 'get_team_test_round', 'run_team_test_case'} <= tools)
             self.assertFalse({'create_agent_grant', 'copy_file'} & tools)
             status, devices, _ = mcp_call('tools/call', {'name':'list_devices', 'arguments':{}})
             self.assertEqual(status, 200, devices)
@@ -2787,6 +2804,7 @@ class InstalledGatewayTests(unittest.TestCase):
             device.board.attach(device)
             fixture.manager.boards[device.serial] = device.board
             grant, _ = fixture.grant_store.issue('device', device.serial)
+            maintainer, _ = fixture.grant_store.issue('device', device.serial, role='maintainer')
             all_boards, _ = fixture.grant_store.issue('all')
 
             def rpc_call(token, name, args):
@@ -2804,7 +2822,7 @@ class InstalledGatewayTests(unittest.TestCase):
                     result = rpc_call(fixture.owner_token, name, args)
                     self.assertEqual(result.get('result', {}).get('structuredContent'), web, result)
                     calls = request.call_count
-                    for token in (grant, all_boards):
+                    for token in (grant, all_boards, maintainer):
                         denied = rpc_call(token, name, args)
                         self.assertTrue('error' in denied or denied.get('result', {}).get('isError'), denied)
                     self.assertEqual(request.call_count, calls)
@@ -2814,13 +2832,14 @@ class InstalledGatewayTests(unittest.TestCase):
                     status, web = api_request(fixture.url, route, grant, query={**query, **scope})
                     self.assertEqual(status, 200)
                     self.assertTrue(web['mapped'])
-                    result = rpc_call(grant, name, {**args, 'device': device.key, 'connection_id': device.connection_id})
-                    self.assertEqual(result.get('result', {}).get('structuredContent'), web, result)
+                    for token in (grant, maintainer):
+                        result = rpc_call(token, name, {**args, 'device': device.key, 'connection_id': device.connection_id})
+                        self.assertEqual(result.get('result', {}).get('structuredContent'), web, result)
                     calls = request.call_count
                     stale = {'connection_id': 'x' * 24}
                     self.assertEqual(api_request(fixture.url, route, fixture.owner_token,
                                                  query={**query, **scope, **stale})[0], 409)
-                    for token in (fixture.owner_token, grant):
+                    for token in (fixture.owner_token, grant, maintainer):
                         rejected = rpc_call(token, name, {**args, 'device': device.key, **stale})
                         self.assertTrue(rejected.get('result', {}).get('isError'), rejected)
                     self.assertEqual(request.call_count, calls)
@@ -3126,6 +3145,26 @@ class InstalledGatewayTests(unittest.TestCase):
                 missing = tool('get_team_test_round', {**round_query, 'round_number': 2})
                 self.assertTrue(missing['result']['isError'], missing)
                 self.assertEqual(len(dispatches), 1)
+
+                maintainer, _ = fixture.grants.issue('device', serial, role='maintainer')
+                submitted = tool('run_team_test_case', {
+                    'device': device.key, 'connection_id': device.connection_id, 'case_id': 5,
+                    'request_id': 'fixture-team-maintainer-01'}, maintainer)
+                self.assertIn('structuredContent', submitted.get('result', {}), submitted)
+                scoped_task = submitted['result']['structuredContent']['task']['id']
+                for _ in range(100):
+                    status, observed = api_request(fixture.url, '/api/task', maintainer,
+                                                   query={'id': scoped_task, 'key': device.key})
+                    self.assertEqual(status, 200, observed)
+                    current = observed['task']
+                    if current['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.assertEqual(current['state'], 'completed', current)
+                scoped_round = tool('get_team_test_round', {**round_query, 'task_id': scoped_task}, maintainer)
+                self.assertEqual(scoped_round['result']['structuredContent']['logs'], ['fixture round output'])
+                self.assertTrue(tool('get_team_test_round', round_query, maintainer)['result']['isError'])
+                self.assertEqual(len(dispatches), 2)
 
     def test_local_cases_share_definitions_and_run_receipts_with_web(self):
         from io import BytesIO

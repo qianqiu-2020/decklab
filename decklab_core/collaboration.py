@@ -43,6 +43,8 @@ MAINTAINER_VISUAL_TOOLS = frozenset((
     'list_visual_cases', 'start_visual_case_run', 'get_visual_case_run', 'list_visual_case_runs',
     'get_visual_case_replay', 'check_board_visual_agent', 'diagnose_board', 'run_board_visual_test', 'get_board_visual_test',
 ))
+MAINTAINER_TEAM_TOOLS = frozenset(('list_team_test_cases', 'get_team_test_case',
+                                  'get_team_test_round', 'run_team_test_case'))
 BOARD_VISUAL_READ = frozenset(('visual-case-catalog', 'visual-case-run', 'visual-case-screenshot',
                                'visual-case-replay', 'visual-login-account', 'board-visual-test'))
 BOARD_VISUAL_WRITE = frozenset(('visual-case-run', 'device-agent/check', 'board-agent', 'board-visual-test'))
@@ -63,8 +65,8 @@ OPERATE_TOOLS = OBSERVE_TOOLS | frozenset('''
 MAINTAIN_TOOLS = OPERATE_TOOLS | frozenset('''
     list_flash_targets probe_flash_target flash_capabilities read_device_storage preview_flash start_flash boot_ram
     stream_flash confirm_stream_flash_layout preview_flash_selection confirm_flash_selection get_flash_events
-    create_flash_artifact download_image list_images list_downloaded_images
-'''.split()) | MAINTAINER_FLASH_TOOLS | OWNER_OR_DEVICE_MAINTAINER_TOOLS | MAINTAINER_VISUAL_TOOLS
+    create_flash_artifact download_image list_images list_downloaded_images verify_adb_wiring
+'''.split()) | MAINTAINER_FLASH_TOOLS | OWNER_OR_DEVICE_MAINTAINER_TOOLS | MAINTAINER_VISUAL_TOOLS | MAINTAINER_TEAM_TOOLS
 ROLE_TOOLS = dict(zip(ROLES, (OBSERVE_TOOLS, OPERATE_TOOLS, MAINTAIN_TOOLS)))
 
 
@@ -91,7 +93,7 @@ def allows(member, method, route, payload=None, *, agent=False):
     maintainer = role == 'maintainer'
     if method == 'GET':
         return (name in VIEW or operator and name in OPERATOR_READ or maintainer and name in MAINTAINER_READ
-                or agent and maintainer and name in BOARD_VISUAL_READ
+                or agent and maintainer and (name in BOARD_VISUAL_READ or name == 'team-test-cases')
                 or member['delegate'] and name == 'agent-grants')
     if name in ('agent-share', 'agent-revoke'):
         return member['delegate']
@@ -104,7 +106,8 @@ def allows(member, method, route, payload=None, *, agent=False):
             return True  # The Web proxy checks the parsed task before forwarding.
         kind = payload.get('kind')
         command = agent and kind in ('serial-command', 'ssh-command', 'adb-command')
-        return isinstance(kind, str) and (kind in OPERATE_TASKS or command or maintainer and kind in MAINTAIN_TASKS) and not (
+        team_case = agent and maintainer and kind == 'board-test' and payload.get('source') == 'titanx' and 'retry' not in payload
+        return isinstance(kind, str) and (kind in OPERATE_TASKS or command or maintainer and kind in MAINTAIN_TASKS or team_case) and not (
             payload.get('recover_from') or payload.get('association') or payload.get('init_boot_marker'))
     if name == 'flash-target' and payload is not None:
         action = payload.get('action')

@@ -35,6 +35,8 @@ Go 中心通过 `--maintenance-signing-key` 或 `DECKLAB_MAINTENANCE_SIGNING_KEY
 
 网页和 MCP 均可旁观已打开的板卡桌面。MCP 调用 `watch_desktop` 时传入这块板的当前连接编号。旁观复用已有桌面，输入权留给原操作者。
 
+维护者可通过 MCP 核对该板的 ADB 接线。已接入 TitanX 的板卡也可查询团队用例、运行用例和查看这次运行的单轮记录。工位管理员负责板卡接入和失败用例的关联重试。
+
 ## 启动中心
 
 完整镜像带有中心程序和网页。Linux 上可用宿主网络在本机回环地址试用。
