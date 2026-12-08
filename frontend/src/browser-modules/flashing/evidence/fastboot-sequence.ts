@@ -18,7 +18,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
     request<T extends object>(url: string, payload?: object): Promise<T>;
     view(): {board: FlashBoard | null; flow: FlashWorkspaceFlow; sequence: number; busy: boolean;
       canManage: boolean; supported: boolean; canPrepare: boolean};
-    prepareTarget(): Promise<boolean>;
+    prepareTarget(preserveBootROM: boolean): Promise<boolean>;
     current(board: FlashBoard, sequence: number): boolean;
     observe(task: Task, board: FlashBoard, sequence: number): void;
     scope(board: FlashBoard): object;
@@ -280,12 +280,16 @@ export const {mountFastbootSequence} = (function (browser: Window) {
         working = true;
         note = '';
         draw();
-        try { await options.prepareTarget(); }
+        // An identity helper would take an attached BootROM out of the stage
+        // where a staged diagnostic expects to run.
+        const stagesPayload = script.split('\n').some(line => /^(?:fastboot\s+)?(?:stage|download)\s/.test(line.trim()));
+        try { await options.prepareTarget(stagesPayload); }
         finally { working = false; draw(); }
         return;
       }
       if (!supported || !board || !target || !board.target_generation) return;
-      const identity = [board.label, board.serial && 'SN ' + board.serial, options.port(board)].filter(Boolean).join(' · ');
+      const stage = board.mode === 'bootrom' ? 'BootROM' : board.mode === 'loader' ? tr('下载加载器') : '';
+      const identity = [board.label, board.serial && 'SN ' + board.serial, options.port(board), stage].filter(Boolean).join(' · ');
       if (!original && !browser.confirm(identity + '\n' + name + '\n\n' + script)) return;
       const generation = board.target_generation, id = original || options.requestId();
       const isCurrent = () => options.current(board, sequence) && board.target_generation === generation;

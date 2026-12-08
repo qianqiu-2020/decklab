@@ -206,8 +206,8 @@ function create(options: FlashingOptions) {
   });
   var downloadPreparation = createDownloadPreparation({
     request:client.request, canRecoverBoard:function () { return !!options.isOwner?.(); },
-    control:downloadControl, targets:downloadTargets, discover:async function () {
-      return !!await downloadTargets.discover(undefined, true);
+    control:downloadControl, targets:downloadTargets, discover:async function (preserveBootROM) {
+      return !!await downloadTargets.discover(undefined, true, preserveBootROM);
     },
     hasTarget:hasVerifiedDownloadTarget,
     select:selectTarget, start:client.start, confirm:showDownloadDialog, confirming:function () { return downloadReview.isOpen(); },
@@ -400,7 +400,9 @@ function create(options: FlashingOptions) {
     host:$('fl-fastboot-sequence') as HTMLDetailsElement, request:client.request, current:same, observe:observe,
     scope:scope, port:targetView.portLabel, requestId:id, clientId:options.clientId,
     upload:imageTransfer.uploadPayload, cancelUpload:imageTransfer.cancelUpload,
-    prepareTarget:function () { return prepareDevice('normal', '确认后将重启此板、核对 USB 连接，然后返回核对命令序列。'); },
+    prepareTarget:function (preserveBootROM) {
+      return downloadPreparation.prepareSequence('确认后将重启此板、核对 USB 连接，然后返回核对命令序列。', preserveBootROM);
+    },
     view:function () {
       const supported = hasVerifiedDownloadTarget() && capabilities?.custom_fastboot_sequence === true;
       return {board, flow, sequence, busy:busy || preparingBoard || submissionUnknown || !!task && ['queued','running'].includes(task.state),

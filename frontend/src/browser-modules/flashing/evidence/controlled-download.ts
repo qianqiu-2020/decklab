@@ -223,9 +223,9 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
       findBoard(targets: DownloadTarget[], page: Board, attempted: FlashProbeResults, current: () => boolean):
         Promise<{target: DownloadTarget; probe?: DownloadProbe} | null>;
       replace(targets: DownloadTarget[]): void;
-      manualMessage(): string;
+      manualMessage(preserveBootROM?: boolean): string;
     };
-    discover(): Promise<boolean>;
+    discover(preserveBootROM: boolean): Promise<boolean>;
     hasTarget(): boolean;
     select(target: DownloadTarget, fresh: boolean, probe?: DownloadProbe): Promise<void>;
     start(payload: Submission & {kind: 'hardware-enter-download'; actor: 'web'}, update: (task: Task) => void): Promise<unknown>;
@@ -312,7 +312,8 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
       throw new Error(options.translate('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。'));
     }
 
-    async function prepare(operation: Flow, description: string, retry?: Retry, reprepare?: DownloadTarget): Promise<boolean> {
+    async function prepare(operation: Flow, description: string, retry?: Retry, reprepare?: DownloadTarget,
+                           preserveBootROM = false): Promise<boolean> {
       const {page, epoch, capabilities, preparing} = options.view();
       if (!retry && !reprepare && options.hasTarget()) return true;
       if (!page) return !!capabilities;
@@ -336,13 +337,13 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
           }
           if (!current() || !matchesRetry(retry, options.view())) return false;
         } else if (!reprepare) {
-          if (!await options.discover() || !current() || options.view().task || options.view().uncertain) return false;
+          if (!await options.discover(preserveBootROM) || !current() || options.view().task || options.view().uncertain) return false;
           if (options.hasTarget()) { control.reset(); return true; }
         }
         const wiring = retry?.wiring || (reprepare ? await control.readWiring(page) : options.view().wiring);
         if (reprepare && (!current() || options.view().board !== reprepare || options.view().task || options.view().uncertain))
           return false;
-        if (!wiring) throw new Error(options.translate(targets.manualMessage()));
+        if (!wiring) throw new Error(options.translate(targets.manualMessage(preserveBootROM)));
         if (control.unresolved) throw new Error(options.translate(unmatched));
         if (!retry && !reprepare && (description || controlled)) {
           const confirmed = await options.confirm('进入下载模式？',
@@ -411,7 +412,9 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
       void showReenter();
     }
 
-    return {prepare, canReenter, showReenter, offerReenter, reset(recheck = false) {
+    return {prepare, prepareSequence(description: string, preserveBootROM: boolean) {
+      return prepare('normal', description, undefined, undefined, preserveBootROM);
+    }, canReenter, showReenter, offerReenter, reset(recheck = false) {
       offer = null;
       if (recheck) checkedTask = '';
     }};

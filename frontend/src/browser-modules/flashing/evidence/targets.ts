@@ -129,12 +129,22 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       return options.isOpen() && options.current(view.board, view.sequence) && options.view().epoch === view.epoch;
     }
 
-    function manualMessage() {
+    function manualMessage(preserveBootROM = false) {
       const page = options.view().page;
       if (reason) return reason;
-      if (page && targets.some(target => target.present !== false && rejectedFor(target, page)))
+      const attached = targets.filter(target => target.present !== false);
+      if (preserveBootROM && page?.serial && attached.some(target => target.mode === 'bootrom' && eligible(target, page)))
+        return '请绑定控制槽位，或从工位刷机入口按实际接线选择 BootROM 设备。';
+      if (page && attached.some(target => rejectedFor(target, page)))
         return 'USB 尚未核实为当前开发板，请重新准备设备。';
-      if (!manual && targets.some(target => target.present !== false))
+      if (manual && page?.serial && attached.length === 1) {
+        const target = attached[0];
+        if (!linkedSerial(target) && eligible(target, page) && target.mode === 'bootrom'
+            && target.eeprom_identity_supported && options.canBind()
+            && (!target.last_verified_serial || target.last_verified_serial === page.serial))
+          return '检测到一个启动下载设备，准备设备时会自动核对板载序列号。';
+      }
+      if (!manual && attached.length)
         return '已检测到下载设备，但与当前板卡身份不匹配。请核对串口和刷机线。';
       if (manual) return 'USB 下载设备已出现。请选择本次要刷写的 USB 设备。';
       return page?.connection_id && options.canBind()
@@ -156,7 +166,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     }
 
     async function findBoard(entries: FlashBoard[], context: FlashBoard, attempted: FlashProbeResults, stillWaiting: () => boolean,
-                             prepare = false, allowIdentityRead = true) {
+                             {prepare = false, allowIdentityRead = true, preserveBootROM = false} = {}) {
       if (!stillWaiting()) return null;
       // Keep the inventory snapshot intact so the next scan can notice a
       // board identified during this scan and reconsider the remaining ports.
@@ -190,8 +200,10 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const known = unverified.filter(target => bestPriority > 0 && portPriority(target) === bestPriority);
       const canIdentify = (target: FlashBoard) => {
         if (known.length) return known.length === 1 && known[0] === target;
-        return unverified.length === 1 && unverified[0] === target && !target.last_verified_serial
-          && (target.mode === 'loader' || prepare && context.controlled_download_supported !== true);
+        if (unverified.length !== 1 || unverified[0] !== target || target.last_verified_serial) return false;
+        // Preparing a lone BootROM in place can verify its EEPROM without
+        // sending a board-control reset. An automatic scan only reads loaders.
+        return target.mode === 'loader' || prepare && candidates.length === 1;
       };
       candidates.sort((left, right) => portPriority(right) - portPriority(left));
 
@@ -248,7 +260,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         // An existing loader can be read in place. Entering a temporary loader
         // from BootROM requires an explicit preparation action.
         if (!allowIdentityRead || !canIdentify(candidate) || !context.serial || !options.canBind() || !candidate.eeprom_identity_supported
-            || (candidate.mode !== 'loader' && !(prepare && candidate.mode === 'bootrom'))) continue;
+            || (candidate.mode !== 'loader' && !(prepare && candidate.mode === 'bootrom' && !preserveBootROM))) continue;
         let tried = attemptedIdentity.get(context);
         if (!tried) { tried = new Map(); attemptedIdentity.set(context, tried); }
         // A failed read must not repeat on each poll, but a reconnect at the
@@ -324,7 +336,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       }
     }
 
-    async function discover(expectedTargetId?: string, prepare = false) {
+    async function discover(expectedTargetId?: string, prepare = false, preserveBootROM = false) {
       if (!options.canDiscover()) return;
       options.setBusy(true);
       options.reset(false);
@@ -342,7 +354,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
           // Prepare may read EEPROM for the already inspected BootROM.
           // Reuse its probe as long as the connection generation is current.
           const match = page.serial && await findBoard(candidates, page, probesFor(page, targets),
-            waiting, prepare, !expectedTargetId);
+            waiting, {prepare, allowIdentityRead:!expectedTargetId, preserveBootROM});
           if (!waiting()) return;
           if (match) {
             options.setBusy(false);
@@ -361,7 +373,8 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
           manual = targets.some(target => !rejectedFor(target, page) && eligible(target, page));
           reason = result.reason || '';
           options.draw();
-          options.status(wiring && !manual && !reason && !targets.some(target => rejectedFor(target, page)) ? '' : manualMessage());
+          options.status(wiring && !manual && !reason && !targets.some(target => rejectedFor(target, page))
+            ? '' : manualMessage(preserveBootROM && !wiring));
           return true;
         }
         if (!targets.length) options.status(result.reason || '未检测到下载模式设备，请检查 USB 数据线和下载模式。');

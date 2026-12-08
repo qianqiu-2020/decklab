@@ -4744,10 +4744,10 @@ test('the unique known loader port or the only unverified loader verifies the cu
 });
 
 test('an unidentified BootROM waits for Prepare and reuses its USB connection before rebooting', async () => {
-  for (const controlled of [false, true]) {
+  for (const [controlled, knownPort] of [[false, false], [true, true], [true, false]]) {
     const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true});
     const target = {...scopedUSB, serial:'', mode:'bootrom', usb:{port_path:[3,4,2]},
-      last_verified_serial:controlled ? controlledBoard.serial : ''};
+      last_verified_serial:knownPort ? controlledBoard.serial : ''};
     const needsIdentity = {target,capabilities:{reason:'board-identity-read-required'}};
     h.api.open(controlledBoard);
     h.take('/api/flash-capabilities').resolve({...capabilities,supported:false, board_serial:controlledBoard.serial,
@@ -4756,6 +4756,7 @@ test('an unidentified BootROM waits for Prepare and reuses its USB connection be
     h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
     h.take('/api/flash-target').resolve(needsIdentity); await drain();
     h.take('/api/hardware').resolve({actions:[]}); await drain();
+    assert.match(h.get('fl-status').textContent, /准备设备时会自动核对板载序列号/);
     assert.equal(h.requests.length, 0);
     const editor = h.get('fl-fastboot-sequence');
     editor.open = true; editor.emit('toggle');
@@ -4882,14 +4883,17 @@ test('a failed automatic identity read can recover after the same USB port recon
   assert.equal(h.requests.length,0);
 });
 
-async function nextSequenceAfterLostIdentity(knownPort) {
-  const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true, confirm:() => true});
+async function nextSequenceAfterLostIdentity(knownPort, withAnotherBoard = false, stagesPayload = false) {
+  const confirmations = [];
+  const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true,
+    confirm:message => { confirmations.push(message); return true; }});
   const page = knownPort === 'saved' ? {...controlledBoard, usb_wiring:{flash:{state:'last_verified', path:'3-4.2'}}} : controlledBoard;
   await openWithoutUSB(h, 'normal', controlledDownloadCapabilities, page);
   const editor = h.get('fl-fastboot-sequence');
   editor.open = true; editor.emit('toggle');
+  const secondScript = stagesPayload ? 'fastboot stage pattern.bin\nfastboot continue' : 'fastboot getvar version';
   const recipes = [{id:'first',revision:'r1',name:'First',script:'fastboot continue'},
-    {id:'second',revision:'r2',name:'Second',script:'fastboot getvar version'}];
+    {id:'second',revision:'r2',name:'Second',script:secondScript}];
   h.take('/api/flash-target').resolve({presets:recipes}); await drain();
   const choose = id => { h.get('fl-sequence-picker').value = id; h.get('fl-sequence-picker').emit('change'); };
   choose('first');
@@ -4907,7 +4911,10 @@ async function nextSequenceAfterLostIdentity(knownPort) {
   h.get('fl-new').click();
   const returned = {...scopedUSB, mode:'bootrom', target_generation:'returned-bootrom', usb:{port_path:[3,4,2]},
     ...(knownPort === 'companion' ? {usb_companion_path:[4,2,2]} : {})};
-  h.take('/api/flash-discover').resolve({targets:[returned]}); await drain();
+  const other = {...scopedUSB, mode:'loader', serial:'OTHER-BOARD-42', target_id:'other-usb',
+    target_generation:'other-scoped-loader', usb:{port_path:[3,4,3]}};
+  const targets = withAnotherBoard ? [returned, other] : [returned];
+  h.take('/api/flash-discover').resolve({targets}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   const rejected = h.take('/api/flash-target');
   assert.equal(rejected.payload.target_generation, returned.target_generation);
@@ -4920,12 +4927,12 @@ async function nextSequenceAfterLostIdentity(knownPort) {
   assert.equal(h.requests.length, 0);
 
   h.get('fl-sequence-run').click();
-  h.take('/api/flash-discover').resolve({targets:[returned]}); await drain();
-  return {h, returned};
+  h.take('/api/flash-discover').resolve({targets}); await drain();
+  return {h, returned, confirmations};
 }
 
-test('the next Fastboot sequence offers board control when the returned BootROM has no known wiring', async () => {
-  const {h} = await nextSequenceAfterLostIdentity(false);
+test('the next Fastboot sequence offers board control when there are multiple USB targets and no known wiring', async () => {
+  const {h} = await nextSequenceAfterLostIdentity(false, true);
   h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'next-round'}}); await drain();
   assert.equal(h.get('fl-reenter-dialog').open, true);
   assert.equal(h.requests.length, 0);
@@ -4949,9 +4956,26 @@ test('the next Fastboot sequence offers board control when the returned BootROM 
   assert.equal(submitted.payload.target_generation, fresh.target_generation);
 });
 
-test('the next Fastboot sequence verifies the returned BootROM at its known port without a board-control reset', async () => {
-  for (const knownPort of ['saved', 'workspace', 'companion']) {
-    const {h, returned} = await nextSequenceAfterLostIdentity(knownPort);
+test('a staged Fastboot diagnostic keeps BootROM when the board can be prepared via its controller', async () => {
+  const {h} = await nextSequenceAfterLostIdentity('saved', false, true);
+  const wiring = h.take('/api/hardware');
+  assert.equal(h.requests.some(request => request.payload?.action === 'eeprom-read'), false);
+  wiring.resolve({actions:['enter-download'],wiring:{revision:'next-round'}}); await drain();
+  assert.equal(h.get('fl-reenter-dialog').open, true);
+  assert.equal(h.requests.length, 0);
+});
+
+test('a staged Fastboot diagnostic without board control asks to select the physical BootROM', async () => {
+  const {h} = await nextSequenceAfterLostIdentity('saved', false, true);
+  h.take('/api/hardware').resolve({actions:[]}); await drain();
+  assert.match(h.get('fl-status').textContent, /按实际接线选择 BootROM 设备/);
+  assert.equal(h.get('fl-reenter-dialog').open, false);
+  assert.equal(h.requests.length, 0);
+});
+
+test('the next Fastboot sequence verifies a known or sole returned BootROM without a board-control reset', async () => {
+  for (const knownPort of ['saved', 'workspace', 'companion', false]) {
+    const {h, returned, confirmations} = await nextSequenceAfterLostIdentity(knownPort);
     const read = h.take('/api/flash-target');
     assert.equal(read.payload.action, 'eeprom-read');
     assert.equal(read.payload.target_generation, returned.target_generation);
@@ -4968,6 +4992,7 @@ test('the next Fastboot sequence verifies the returned BootROM at its known port
     const run = h.take('/api/flash-target');
     assert.equal(run.payload.id, 'second');
     assert.equal(run.payload.target_generation, verified.target_generation);
+    assert.match(confirmations.at(-1), /USB 端口 3\.4\.2 · 下载加载器/);
   }
 });
 
