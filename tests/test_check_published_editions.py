@@ -47,6 +47,23 @@ class PublishedEditionTests(unittest.TestCase):
         data['draft'] = True
         self.assertEqual(read_release('url', lambda _: self.response(data))['status'], 'not_formal')
 
+    def test_center_archive_is_recognized_by_both_channels(self):
+        from tools.build_go_fleet_center import archive_name
+
+        private = self.metadata()
+        public = self.public_release_with_aliases(private['packages'])
+        for name in (archive_name(self.version), f'decklab-center-{self.version}.pyz'):
+            item = {'name': name, 'size': 4096, 'sha256': 'b' * 64}
+            attachment = {'name': name, 'size': item['size'], 'state': 'uploaded', 'digest': 'sha256:' + item['sha256'],
+                          'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/{name}'}
+            with self.subTest(name=name):
+                private['center'] = item
+                tagged = {**public, 'assets': [*public['assets'], attachment]}
+                self.assertEqual(read_release('test', lambda _: self.response(private), self.base)['assets']['center'], item)
+                self.assertEqual(read_release('test', lambda _: self.response(tagged))['assets']['center'], item)
+                tagged['assets'].append(attachment)
+                self.assertEqual(read_release('test', lambda _: self.response(tagged))['status'], 'invalid_metadata')
+
     def test_release_without_duplicate_installers_passes_candidate_comparison(self):
         assets = self.metadata()['packages']
         release = self.public_release_with_aliases(assets)

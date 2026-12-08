@@ -2,12 +2,16 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import socket
+import tarfile
 import tempfile
 import shutil
 import subprocess
+import time
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
+from urllib.request import Request, urlopen
 import zipfile
 
 from tools.verify_release import check_windows_receipt, checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
@@ -23,15 +27,59 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def test_pinned_release_center_includes_shared_tool_dispatch(self):
+    def test_pinned_release_center_is_go_and_serves_its_bundled_web(self):
         from decklab_core.version import __version__
-        from tools.build_fleet_center import build
+        from tools.build_go_fleet_center import archive_name, build
         from tools.check_release_editions import build_public_center
 
-        center = self.root / f'decklab-center-{__version__}.pyz'
+        center = self.root / archive_name(__version__)
         build(center)
         rebuilt = build_public_center(ROOT, 'HEAD', __version__)
+        self.assertEqual(rebuilt['name'], center.name)
         self.assertEqual(rebuilt['sha256'], hashlib.sha256(center.read_bytes()).hexdigest())
+        with tarfile.open(center) as package:
+            names = package.getnames()
+            self.assertTrue(all(member.isfile() and '..' not in Path(member.name).parts for member in package))
+            self.assertIn('licenses/github.com/modelcontextprotocol/go-sdk/LICENSE', names)
+            self.assertFalse(any(name.endswith(('.py', '.pyz')) for name in names))
+            package.extractall(self.root, filter='data')
+
+        binary = self.root / 'decklab-center'
+        env = {'PATH': ''}
+        db = self.root / 'test.sqlite'
+        self.assertEqual(subprocess.check_output([binary, '--version'], env=env, text=True).strip(), __version__)
+        token = subprocess.check_output([binary, '--db', db, 'project-token', 'fixture'], env=env, text=True).strip()
+        with socket.socket() as free:
+            free.bind(('127.0.0.1', 0))
+            port = free.getsockname()[1]
+        base = f'http://127.0.0.1:{port}'
+        with subprocess.Popen([binary, '--db', db, 'serve', '--port', str(port)], env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+            try:
+                for _ in range(100):
+                    try:
+                        with urlopen(base + '/healthz', timeout=1) as response:
+                            self.assertEqual(json.load(response)['version'], __version__)
+                        break
+                    except OSError:
+                        if process.poll() is not None:
+                            self.fail(process.stderr.read().decode())
+                        time.sleep(.03)
+                else:
+                    self.fail('packaged Go center did not listen')
+                with urlopen(base, timeout=2) as response:
+                    self.assertEqual(response.read(), (self.root / 'ui/index.html').read_bytes())
+                with urlopen(base + '/ui/app.js', timeout=2) as response:
+                    self.assertEqual(response.read(), (self.root / 'ui/app.js').read_bytes())
+                request = Request(base + '/mcp', headers={'Authorization': 'Bearer ' + token,
+                    'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'},
+                    data=json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}).encode())
+                with urlopen(request, timeout=2) as response:
+                    self.assertIn('list_resources', {tool['name'] for tool in json.load(response)['result']['tools']})
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=5)
 
     def test_local_windows_build_retains_only_verified_installer_receipt(self):
         from tools import build_local_release
@@ -433,7 +481,7 @@ class ReleaseVerificationTests(unittest.TestCase):
         (self.root / 'index.html').write_bytes(b'reviewed browser')
         approved = {'index.html': hashlib.sha256(b'reviewed browser').hexdigest()}
         receipts, web_files = {}, []
-        center = self.root / f'decklab-center-{version}.pyz'
+        center = self.root / f'decklab-center-{version}-linux-amd64.tar.gz'
         center.write_bytes(b'center')
         windows = self.root / self.receipt
         windows.write_text(json.dumps(dict(json.loads(windows.read_text()), profile='complete', platform='windows-amd64')))

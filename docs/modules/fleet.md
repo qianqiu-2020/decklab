@@ -163,19 +163,17 @@ HTTPS 地址时可沿用已登记身份。卸载 Deployment 时保留数据库�
 SQLite 数据库，以保留升级期间写入的记录。若旧版无法读取新版数据库，先确认原操作状态与可恢复
 的数据范围，再决定如何恢复备份。
 
-### 旧版 Python 用户服务回退
+### Linux 单机安装
 
-需要恢复历史部署时，将对应的 Python 中心包和原 systemd 用户服务重新安装。
-下面的 `center_package` 指向本次下载的中心包。使用相同的数据库路径会保留已有节点、
-租约和回执；每次升级只需替换中心包并重启 `decklab-center.service`。
+发布页的 `decklab-center-<版本>-linux-amd64.tar.gz` 包含 Go 中心、网页和 systemd 用户服务。
+运行时只需 Linux amd64。升级前停止原中心并备份 SQLite 数据库。现有用户服务沿用原数据库路径，保留节点、租约和回执。
 
 ```sh
-center_package=./decklab-center.pyz
+center_package=./decklab-center-1.19.171-linux-amd64.tar.gz
 install -d -m 700 "$HOME/.local/share/decklab-fleet" "$HOME/.local/lib/decklab-center"
 install -d "$HOME/.config/systemd/user"
-install -m 644 "$center_package" "$HOME/.local/lib/decklab-center/center.pyz.next"
-mv "$HOME/.local/lib/decklab-center/center.pyz.next" "$HOME/.local/lib/decklab-center/center.pyz"
-install -m 644 packaging/decklab-center.service "$HOME/.config/systemd/user/"
+tar -xzf "$center_package" -C "$HOME/.local/lib/decklab-center"
+install -m 644 "$HOME/.local/lib/decklab-center/decklab-center.service" "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload
 systemctl --user enable --now decklab-center.service
 curl --fail http://127.0.0.1:8900/healthz
@@ -185,7 +183,9 @@ curl --fail http://127.0.0.1:8900/healthz
 `loginctl show-user "$USER" -p Linger` 检查账户，服务器管理员可以用
 `loginctl enable-linger 用户名` 启用。通过可信 HTTPS 向团队提供同一中心时，
 将反向代理指向该回环服务，并按实际域名在服务的 `ExecStart` 中添加
-`--public-origin https://fleet.example.test`。工位升级与中心升级可以分别进行。
+`--public-origin https://fleet.example.test`。需要签发单板维护权限时，中心须使用 `--cert` 和 `--key` 提供原生 HTTPS，并加载维护票据签名密钥。工位升级与中心升级可以分别进行。
+
+恢复历史部署时使用历史发布中的 `.pyz` 和原用户服务。切回前先在数据库副本上核对兼容性。
 
 ## 预填工位的中心地址
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=DeckLab resource center
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/decklab-center/decklab-center --db %h/.local/share/decklab-fleet/center.sqlite3 serve --bind 127.0.0.1 --port 8900
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -175,6 +176,14 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 	}
 	listenPort := strconv.Itoa(*port)
 	var browserAssets fs.FS
+	if *assets == "" {
+		if binary, err := os.Executable(); err == nil {
+			bundled := filepath.Join(filepath.Dir(binary), "ui")
+			if info, err := os.Stat(bundled); err == nil && info.IsDir() {
+				*assets = bundled
+			}
+		}
+	}
 	if *assets != "" {
 		browserAssets = os.DirFS(*assets)
 	}

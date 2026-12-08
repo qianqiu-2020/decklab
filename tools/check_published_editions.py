@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core import updates
 from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE
+from tools.build_go_fleet_center import archive_name as center_archive_name
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
 COMPONENTS = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
@@ -144,18 +145,21 @@ def read_release(url, opener, base=None, requested=None):
                         for platform in ('linux', 'windows')}
             if data['default_installers'] != defaults or not all(defaults.values()):
                 raise ValueError('default installers do not match the published package profiles')
-        center_name = f'decklab-center-{version}.pyz'
+        center_names = (center_archive_name(version), f'decklab-center-{version}.pyz')
         if base:
             center = data.get('center', {})
-            if center.get('name') == center_name:
+            if center.get('name') in center_names:
                 assets['center'] = {key: center[key] for key in ('name', 'size', 'sha256')}
         else:
-            expected = f'{updates.PROJECT}/releases/download/v{version}/{center_name}'
-            matches = [a for a in data['assets'] if a.get('name') == center_name]
-            if len(matches) == 1 and matches[0].get('browser_download_url') == expected and matches[0].get('state') == 'uploaded':
+            matches = [a for a in data['assets'] if a.get('name') in center_names]
+            if len(matches) > 1:
+                raise ValueError('more than one published resource center archive')
+            if matches:
                 item = matches[0]
+                center_name = item['name']
+                expected = f'{updates.PROJECT}/releases/download/v{version}/{center_name}'
                 digest = item.get('digest') or ''
-                if digest.startswith('sha256:'):
+                if item.get('browser_download_url') == expected and item.get('state') == 'uploaded' and digest.startswith('sha256:'):
                     assets['center'] = {'name': center_name, 'sha256': digest[7:], 'size': item['size']}
         if 'center' in assets:
             center = assets['center']

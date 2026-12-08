@@ -19,6 +19,8 @@ COMPONENTS = {
                    'tools/build_native_gateway.py'),
 }
 
+GO_CENTER_RECIPE = 'tools/build_go_fleet_center.py'
+
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -39,17 +41,25 @@ def build_record(repo, commit, tree, artifacts):
         return subprocess.check_output(('git', '-C', str(repo), *args))
     if git('rev-parse', '--verify', commit + '^{commit}').decode().strip() != commit:
         raise ValueError('Supply a commit object')
-    # Go compiles all matching package files. Catch files added outside the
-    # recorded set, including platform-specific .go, assembly and embed inputs.
-    package = 'native/mcp-gateway'
-    known = set(git('ls-tree', '-r', '--name-only', commit, '--', package).decode().splitlines())
-    actual = {p.relative_to(tree).as_posix() for p in (tree / package).rglob('*')
-              if p.is_file() or p.is_symlink()}
-    if known != actual:
-        raise ValueError('Gateway package file set differs from reviewed commit')
+    def native_sources(package):
+        # Go compiles all matching files, including platform-specific and embedded inputs.
+        known = set(git('ls-tree', '-r', '--name-only', commit, '--', package).decode().splitlines())
+        actual = {p.relative_to(tree).as_posix() for p in (tree / package).rglob('*') if p.is_file() or p.is_symlink()}
+        if known != actual:
+            raise ValueError(package + ' package file set differs from reviewed commit')
+        return sorted(known)
+
+    native_sources('native/mcp-gateway')
+    inputs = dict(COMPONENTS)
+    native_center = bool(git('ls-tree', '--name-only', commit, '--', GO_CENTER_RECIPE))
+    if native_center:
+        inputs['fleet-center'] = (GO_CENTER_RECIPE, *native_sources('native/fleet-center'),
+                                  'decklab_fleet/ui/index.html', 'decklab_fleet/ui/style.css', 'packaging/decklab-center-go.service',
+                                  'vendor/preact/preact.umd.js', 'vendor/preact/LICENSE', 'vendor/preact/source.json',
+                                  'LICENSE', 'NOTICE')
     components = {}
-    for component, items in COMPONENTS.items():
-        if component == 'fleet-center' and not git('ls-tree', '--name-only', commit, '--', 'decklab_fleet/ui/app.js'):
+    for component, items in inputs.items():
+        if component == 'fleet-center' and (native_center or not git('ls-tree', '--name-only', commit, '--', 'decklab_fleet/ui/app.js')):
             # New releases derive the bundle from the reviewed frontend tree.
             frontend = git('ls-tree', '-r', '--name-only', commit, '--', 'frontend').decode().splitlines()
             if 'frontend/package-lock.json' not in frontend:

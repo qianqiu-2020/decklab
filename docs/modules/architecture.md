@@ -92,7 +92,7 @@ sequenceDiagram
 | 工位 MCP 网关与工具适配器 | `mcp_host.py` 启动 Go 网关，`native_mcp.py` 和 `decklab_mcp.py` 提供工具目录并按调用方授权调用 Web API |
 | 协作与授权 | `agent_grants.py` 保存网页邀请和 Agent 授权，`collaboration.py` 集中核对网页协作者的操作权限。命令行使用同一工位的 Agent 授权 |
 | 配置和存储 | `web_settings.py`、`storage.py` 和 `schema.py` 管理配置、设备记录和数据库升级 |
-| 多工位调度 | `decklab_fleet/` 保存项目、资源分配和操作记录。`fleet_node.py` 从工位主动同步，`fleet_node_execution.py` 通过原采集器申请占用、执行操作和读取回执 |
+| 多工位调度 | `native/fleet-center/` 是 Go 中心，保存项目、资源分配和操作记录。`fleet_node.py` 从工位主动同步，`fleet_node_execution.py` 通过原采集器申请占用、执行操作和读取回执 |
 
 以启动日志搜索为例，Preact 视图负责时间筛选、分页按钮和打开原文。搜索控制器保存页码、定位和未完成的请求，切换连接后丢弃旧回执。远程 MCP 的 `mcp_tools/archives.py` 负责归档工具定义和请求参数，工位入口负责认证和授权。网页与 MCP 都经 `/api/boot-search` 使用采集服务的同一套索引和权限。首页回执包含最新命中的文件与偏移，翻页和后台计数沿用该位置。改动工位网页脚本时从 `frontend/src/` 编辑。构建会核对 `index.html` 引用的脚本是否由 TypeScript 生成，运行时直接加载构建产物。 [MCP 日志工具](mcp.md#工具与终端行为)
 

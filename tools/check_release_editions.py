@@ -13,6 +13,7 @@ from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core.updates import component_name, package_name, version_key
+from tools.build_go_fleet_center import archive_name as center_archive_name
 from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
 from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker_source, check_worker_provenance,
@@ -77,18 +78,22 @@ def build_public_center(repository, commit, version):
         root = Path(folder)
         archive = root / 'source.zip'
         git = ['git', '-C', str(repository)]
-        # The pinned recipe selects which shared modules enter the zipapp.
-        inputs = ['tools/build_fleet_center.py', 'decklab_fleet', 'decklab_core', 'LICENSE', 'NOTICE']
+        native_recipe = 'tools/build_go_fleet_center.py'
+        native = bool(subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', native_recipe]).strip())
+        recipe = native_recipe if native else 'tools/build_fleet_center.py'
+        inputs = [recipe, 'decklab_fleet', 'decklab_core', 'LICENSE', 'NOTICE']
+        if native:
+            inputs.extend(['native/fleet-center', 'packaging/decklab-center-go.service'])
         preact = 'vendor/preact'
         if subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', preact]).strip():
             inputs.append(preact)
-        if not subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', 'decklab_fleet/ui/app.js']):
+        if native or not subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', 'decklab_fleet/ui/app.js']):
             inputs.extend(['frontend', 'index.html', 'tools/frontend_assets.py'])
         subprocess.run([*git, 'archive', '--format=zip', '--output', str(archive), commit, *inputs], check=True)
         with ZipFile(archive) as source:
             source.extractall(root)
-        center = root / f'decklab-center-{version}.pyz'
-        subprocess.run([sys.executable, '-I', str(root / 'tools/build_fleet_center.py'), str(center)], check=True)
+        center = root / (center_archive_name(version) if native else f'decklab-center-{version}.pyz')
+        subprocess.run([sys.executable, '-I', str(root / recipe), str(center)], check=True)
         return release_file(center)
 
 

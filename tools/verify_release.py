@@ -32,7 +32,7 @@ from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, verify_gateway
 from tools.build_terminal_worker import (check_windows_worker_source, check_worker_provenance,
                                          terminal_source_digests, verify_worker)
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, validate as inspect_desktop_runtime
-from tools.build_fleet_center import build as build_center
+from tools.build_go_fleet_center import archive_name as center_archive_name, build as build_center
 from tools.frontend_assets import prepare_frontend
 from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name as driver_archive
 from tools.build_modbus_driver import verify_archive as verify_driver_archive
@@ -487,7 +487,7 @@ STATION_RECEIPT = 'windows-station-install-verification.json'
 
 
 def inspect_center(path, version):
-    if version != __version__ or path.name != f'decklab-center-{version}.pyz':
+    if version != __version__ or path.name != center_archive_name(version):
         raise ValueError('Center package filename and checkout must match the release version')
     item = release_file(path)
     with tempfile.TemporaryDirectory() as folder:
@@ -765,7 +765,10 @@ def inspect_release(directory, version, require_components=False, require_center
         extra_files.extend(info['assets'][role]['name'] for role in (
             'linux-offline-manifest', 'linux-offline-installer', 'linux-offline-apt', 'linux-hermes-image')
                            if role in info['assets'])
-    center = directory / f'decklab-center-{version}.pyz'
+    center = directory / center_archive_name(version)
+    legacy_center = directory / f'decklab-center-{version}.pyz'
+    if legacy_center.exists():
+        raise ValueError('This release requires the Go resource center archive')
     if require_center or center.exists():
         extra_files.append(center.name)
     driver_files = {}
@@ -857,7 +860,7 @@ def main():
     engine.add_argument('--rancher-sha256', help='approved Rancher Desktop x64 MSI SHA-256 for a Windows offline kit')
     parser.add_argument('--wsl-sha256', help='approved WSL x64 MSI SHA-256 for a Windows offline kit')
     parser.add_argument('--require-components', action='store_true', help='require both station and desktop packages on both platforms')
-    parser.add_argument('--require-center', action='store_true', help='require the independent resource center zipapp')
+    parser.add_argument('--require-center', action='store_true', help='require the independent Go resource center archive')
     parser.add_argument('--require-web-components', action='store_true',
                         help='require matching Linux and Windows independent Web archives and compatibility metadata')
     parser.add_argument('--require-modbus-driver', action='store_true',

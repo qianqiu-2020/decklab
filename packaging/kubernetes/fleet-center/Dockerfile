@@ -16,7 +16,7 @@ COPY native/fleet-center/ ./
 COPY decklab_core/version.py /source/version.py
 RUN version="$(sed -n "s/^__version__ = '\([^']*\)'.*$/\1/p" /source/version.py)" \
     && test -n "$version" \
-    && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w -X main.version=$version" \
+    && CGO_ENABLED=0 GOTOOLCHAIN=go1.26.6 go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$version" \
        -o /artifact/decklab-center ./cmd/decklab-center
 
 FROM scratch AS go-runtime

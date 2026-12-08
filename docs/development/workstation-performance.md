@@ -178,7 +178,9 @@ node tools/demo_smoke.js --measure-homepage .
 
 ### 重跑中央资源调度基准
 
-将同一组参数分别传给两版独立的中心包。下面的小规模示例启动 3 个模拟工位，每个工位共享 2 块板，3 个并发客户端申请并释放 4 份租约。省略规模参数时使用 64 个工位、每个工位 4 块板、8 个并发客户端及 32 份租约。
+用 `python3 tools/benchmark_fleet_center.py --output center-comparison.json` 在同一批板卡和请求下比较当前 Go 中心与 Python 基线。
+
+历史 Python 中心包仍可用下面的小规模示例重跑历史基准。它启动 3 个模拟工位，每个工位共享 2 块板，3 个并发客户端申请并释放 4 份租约。省略规模参数时使用 64 个工位、每个工位 4 块板、8 个并发客户端及 32 份租约。
 
 ```sh
 python3 tools/build_fleet_center.py candidate/decklab-center.pyz
