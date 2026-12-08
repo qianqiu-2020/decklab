@@ -1,4 +1,4 @@
-import {mountTitanXSetup} from './controller';
+import {mountTitanXSetup} from '../../frontend/src/browser-modules/titanx-setup/controller';
 
 const dialog = document.getElementById('titanx-setup') as HTMLDialogElement | null;
 if (dialog) {

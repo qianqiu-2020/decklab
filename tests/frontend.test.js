@@ -10,12 +10,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {readAsset} = require('./browser_assets');
 const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
 const script = fs.readFileSync(path.join(__dirname, '..', 'static', 'ui-common.js'), 'utf8');
-const taskScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'tasks.js'), 'utf8');
+const taskScript = readAsset('static/tasks.js').toString();
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8')
   .replace(/\bimport\(url\)/g, 'importBrowserModule(url)');
 
@@ -361,16 +362,16 @@ function harness(options = {}) {
   vm.runInNewContext(taskScript, sandbox, { filename: 'tasks.js' });
   if (options.wiring) {
     sandbox.dispatchEvent = () => {};
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/control-slots.js'), 'utf8'), sandbox);
+    vm.runInNewContext(readAsset('static/control-slots.js').toString(), sandbox);
   }
-  if (options.transfer) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'file-transfer.js'), 'utf8'), sandbox);
+  if (options.transfer) vm.runInNewContext(readAsset('static/file-transfer.js').toString(), sandbox);
   if (options.agent) {
     standaloneAgent = true;
     get('device-agent').hidden = get('device-agent-history').hidden = get('device-agent-restricted').hidden = true;
     if (options.agent !== 'plaintext') {
       vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'markdown-it', 'markdown-it.min.js'), 'utf8'), sandbox);
     }
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'device-agent.js'), 'utf8'), sandbox);
+    vm.runInNewContext(readAsset('static/device-agent.js').toString(), sandbox);
   }
   const take = (route, predicate = () => true) => {
     const request = requests.find(r => !r.taken && r.url.split('?')[0] === route && predicate(r));
@@ -565,7 +566,7 @@ test('TitanX shows only the selected board in the case library and every slot in
   };
   sandbox.window = sandbox;
   loadPreact(sandbox);
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/titanx-setup.js'), 'utf8'), sandbox);
+  vm.runInNewContext(readAsset('static/titanx-setup.js').toString(), sandbox);
   async function view(serial) {
     dialog.open = false;
     dialog.emit('close');

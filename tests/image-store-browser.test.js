@@ -1,4 +1,5 @@
 'use strict';
+const {hasAsset, readAsset} = require('./browser_assets');
 // Real Chromium/UI; synthetic catalog metadata only. No collector, download or board.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -45,9 +46,9 @@ const server = http.createServer((req,res) => {
     res.setHeader('Content-Type','application/json');res.end(JSON.stringify({entries:tree[directory]}));return;
   }
   const filename = path.resolve(root,'.'+url.pathname);
-  if(!filename.startsWith(root+'/')||!/^\/(static|vendor)\//.test(url.pathname)||!fs.existsSync(filename)){res.statusCode=404;res.end();return;}
+  if(!filename.startsWith(root+path.sep)||!/^\/(static|vendor)\//.test(url.pathname)||!hasAsset(url.pathname, root)){res.statusCode=404;res.end();return;}
   res.setHeader('Content-Type',filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/svg+xml');
-  res.end(fs.readFileSync(filename));
+  res.end(readAsset(url.pathname, root));
 });
 let chrome,ws;
 (async()=>{

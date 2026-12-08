@@ -1,5 +1,6 @@
 'use strict';
-const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const {readAsset} = require('./browser_assets');
+const assert=require('node:assert/strict'), vm=require('node:vm');
 const {prepareElements, loadPreact}=require('./preact-dom');
 class Element {
   constructor(tag='div'){this.tagName=tag;this.children=[];this.events={};this.dataset={};this.value='';this.disabled=false;this.open=false;this.hidden=false;this._text='';this.onclick=this.onchange=this.oninput=this.ontoggle=null;}
@@ -62,7 +63,7 @@ function setup(request, storage=new Map()){
   const sandbox={window,document,setTimeout:setImmediate};
   loadPreact(sandbox);
   window.preact=sandbox.preact;
-  vm.runInNewContext(fs.readFileSync('static/image-store.js','utf8'),sandbox);
+  vm.runInNewContext(readAsset('static/image-store.js').toString(),sandbox);
   const store=window.DeckLabImageStore.create({byId:id=>ids[id],fetch,formatBytes:n=>n+' bytes',openTaskDetails:id=>opened.push(id)});
   function buttons(node=ids['is-list']){return (node.children||[]).flatMap(n=>[n,...buttons(n)]).filter(n=>n.events?.click);}
   return {ids,store,buttons,watches,opened,consent:value=>{consent=value;},source:async value=>{ids['is-source'].value=value;ids['is-source'].fire('change');await flush();}};

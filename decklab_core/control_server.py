@@ -319,12 +319,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     default_language = ''
     settings = None
     allowed_static = frozenset((
-        '/static/app.js', '/static/i18n.js', '/static/ui-common.js', '/static/settings.js', '/static/titanx-setup.js',
-        '/static/file-transfer.js', '/static/flashing.js', '/static/image-store.js',
-        '/static/image-workspaces.js', '/static/share.js', '/static/terminal-policy.js', '/static/serial-progress.js',
-        '/static/shell-highlight.js', '/static/terminal-view.js', '/static/board-links.js', '/static/devices.js',
-        '/static/tasks.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js',
-        '/static/desktop.js', '/static/device-agent.js', '/static/web-update.js', '/static/root-ssh-policy.sh',
+        '/static/app.js', '/static/i18n.js', '/static/ui-common.js', '/static/flashing.js', '/static/board-tests.js',
+        '/static/serial-progress.js', '/static/root-ssh-policy.sh',
         '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg', '/static/icons-LICENSE.txt',
         '/vendor/markdown-it/markdown-it.min.js', '/vendor/preact/preact.umd.js', '/vendor/xterm.js',
         '/vendor/xterm.css', '/vendor/addon-fit.js', '/vendor/ace/ace.js', '/vendor/ace/mode-json.js',

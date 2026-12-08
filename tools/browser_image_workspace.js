@@ -1,4 +1,5 @@
 'use strict';
+const {readAsset} = require('../tests/browser_assets');
 // Chromium exercises real UI modules; every image/board response is simulated.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http');
 const {launchBrowser,stopBrowser}=require('./browser_launch');
@@ -145,7 +146,7 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
      &&url.searchParams.get('serial')===target.serial)return json({task:nativeControl});
  if(url.pathname==='/api/flash-events')return json({events:[],next_after:0});
  if(url.pathname==='/api/image-catalog')return json({entries:[osImage,firmware],sources:[{id:'public'}]});
- if(url.pathname==='/vendor/preact/preact.umd.js'||/^\/(?:static|vendor\/ace)\/[a-z_-]+\.(js|css)$/.test(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
+ if(url.pathname==='/vendor/preact/preact.umd.js'||/^\/(?:static|vendor\/ace)\/[a-z_-]+\.(js|css)$/.test(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(readAsset(url.pathname, root));}
  res.statusCode=404;res.end();
 });
 let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));

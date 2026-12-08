@@ -1,14 +1,13 @@
 'use strict';
+const {readAsset} = require('./browser_assets');
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const {prepareElements, loadPreact} = require('./preact-dom');
 
 const scripts = ['ui-common.js', 'share.js'].map(name => ({
   name,
-  source: fs.readFileSync(path.join(__dirname, '../static', name), 'utf8'),
+  source: readAsset('static/' + name).toString(),
 }));
 const station = 'https://station.example.test:9443';
 const local = 'http://127.0.0.1:8898';

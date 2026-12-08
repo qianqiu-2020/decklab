@@ -1,4 +1,5 @@
 'use strict';
+const {readAsset} = require('../tests/browser_assets');
 // Actual Chromium mouse/drag events with simulated devices; no hardware service.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http');
 const {launchBrowser,stopBrowser}=require('./browser_launch');
@@ -20,7 +21,7 @@ const server=http.createServer((req,res)=>{
       <script src="/vendor/preact/preact.umd.js"></script><script src="/static/devices.js"></script><script>window.ui=DeckLabDevices.create({byId:id=>document.getElementById(id),fetch:fetch,formatBytes:n=>n+' B',age:()=> 'now',open:()=>{window.unexpectedSelection=true},getView:()=>null,isCurrent:()=>false,loadSessions(){},loadActivity(){},renderInfo(){}});ui.poll();setInterval(()=>ui.poll(),100);</script>`);return;
   }
   if(!['/static/app.css','/vendor/preact/preact.umd.js','/static/devices.js'].includes(req.url)){res.statusCode=404;res.end();return;}
-  res.setHeader('Content-Type',req.url.endsWith('.js')?'text/javascript':'text/css');res.end(fs.readFileSync(path.join(root,req.url)));
+  res.setHeader('Content-Type',req.url.endsWith('.js')?'text/javascript':'text/css');res.end(readAsset(req.url, root));
 });
 let chrome,ws;
 (async()=>{

@@ -822,8 +822,7 @@ service_action() {
                 self.assertEqual(first_health['role'], 'collector')
                 self.assertEqual(first_health['version'], package_version)
                 self.assertEqual(first_health['pid'], collector_pid)
-                for name in ('i18n.js', 'app.js', 'terminal-view.js', 'terminal-policy.js', 'serial-progress.js',
-                             'devices.js', 'tasks.js', 'flashing.js'):
+                for name in ('i18n.js', 'ui-common.js', 'app.js', 'board-tests.js', 'flashing.js', 'serial-progress.js'):
                     with urlopen(url + '/static/' + name) as response:
                         self.assertIn('no-cache', response.headers['Cache-Control'])
                         self.assertEqual(response.read(), (SOURCE_ROOT / 'static' / name).read_bytes())

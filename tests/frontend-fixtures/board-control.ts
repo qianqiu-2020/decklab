@@ -1,5 +1,5 @@
-import {boardControl, type BoardControlOptions, type OpenControlSlots} from '.';
-import type {View} from './model';
+import {boardControl, type BoardControlOptions, type OpenControlSlots} from '../../frontend/src/browser-modules/board-control';
+import type {View} from '../../frontend/src/browser-modules/board-control/model';
 
 const browser = window as Window & {DeckLabControlSlots?: {open: OpenControlSlots}};
 function create<CurrentView extends View>(

@@ -199,9 +199,11 @@ class StaticCompressionTests(unittest.TestCase):
         self.assertEqual(self.read('/static/flash-evidence.js')[0], 404)
         for old_global in (b'DeckLabBoardTests', b'DeckLabDeviceAgent', b'DeckLabTitanX'):
             self.assertNotIn(old_global, use_cases)
-        status, _, legacy = self.read('/static/tasks.js')
-        self.assertEqual(status, 200)
-        self.assertIn(b'DeckLabTasks', legacy)
+        for script in ('tasks', 'desktop', 'devices', 'board-links', 'file-transfer', 'image-workspaces', 'web-update'):
+            with self.subTest(script=script):
+                relative = f'static/{script}.js'
+                self.assertEqual(self.read('/' + relative)[0], 404)
+                self.assertFalse((self.handler.static_root / relative).exists())
 
     def test_large_asset_streams_identity_and_revalidates_same_timestamp(self):
         path = self.root / 'static/app.js'

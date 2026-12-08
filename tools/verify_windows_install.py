@@ -39,8 +39,7 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
     source_root = Path(__file__).resolve().parents[1]
     frozen = check_archive(source_root, installation / 'decklab.exe', installation / '_internal')
     verify_frontend_components(installation / '_internal')
-    for relative in ('static/board-links.js', 'decklab_core/ramboot-root.sh',
-                     'decklab_core/ramboot-buildroot-init.sh'):
+    for relative in ('decklab_core/ramboot-root.sh', 'decklab_core/ramboot-buildroot-init.sh'):
         source = source_root / relative
         if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
             raise ValueError('Installed source differs from release checkout: ' + relative)

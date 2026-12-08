@@ -81,6 +81,11 @@ class ReleaseVerificationTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
         verify_frontend_components(self.root)
+        leftover = self.root / 'static/tasks.js'
+        leftover.write_text('legacy fixture')
+        with self.assertRaisesRegex(ValueError, 'Unexpected installed frontend scripts: static/tasks.js'):
+            verify_frontend_components(self.root)
+        leftover.unlink()
         for name in files:
             with self.subTest(name=name):
                 path = self.root / name

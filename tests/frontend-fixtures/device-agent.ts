@@ -1,4 +1,4 @@
-import {mountDeviceAgent, type AgentBoard} from '.';
+import {mountDeviceAgent, type AgentBoard} from '../../frontend/src/browser-modules/device-agent';
 
 const browser = window as Window & {
   DeckLabDeviceAgent?: ReturnType<typeof mountDeviceAgent>;

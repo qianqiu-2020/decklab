@@ -1,4 +1,5 @@
 'use strict';
+const {readAsset} = require('../tests/browser_assets');
 // Measure the shipped directory renderer with an in-memory /api/devices fixture.
 // Node 22+ and a local Chromium; no collector, board or application server.
 // Each round populates an empty grid, refreshes identical data, then changes one
@@ -98,7 +99,7 @@ function serveFixture(source) {
   const hasPage = fs.existsSync(index);
   const template = fs.readFileSync(hasPage ? index : path.join(root, 'index.html'), 'utf8');
   const scripts = ['/static/i18n.js', '/static/ui-common.js'];
-  if (fs.existsSync(path.join(assets, 'device-overview.js'))) {
+  if (fs.existsSync(path.join(path.dirname(assets), 'vendor/preact/preact.umd.js'))) {
     scripts.push('/vendor/preact/preact.umd.js');
   }
   for (const companion of ['device-overview.js', 'device-card.js']) {
@@ -122,7 +123,7 @@ function serveFixture(source) {
   const routes = new Map([['/', ['text/html', html]]]);
   const types = {js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', png: 'image/png'};
   for (const route of [...scripts, '/static/app.css', '/static/icons.svg', '/static/decklab.svg', '/static/decklab.png']) {
-    routes.set(route, [types[route.split('.').pop()], fs.readFileSync(path.join(path.dirname(assets), route))]);
+    routes.set(route, [types[route.split('.').pop()], readAsset(route, path.dirname(assets))]);
   }
   const server = http.createServer((req, res) => {
     const item = routes.get(req.url);

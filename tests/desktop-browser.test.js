@@ -1,4 +1,5 @@
 'use strict';
+const {hasAsset, readAsset} = require('./browser_assets');
 // Real Chromium + unmodified noVNC/xterm modules; all sessions and frames below
 // are synthetic. This fixture never starts a collector or connects to a board.
 const assert = require('node:assert/strict');
@@ -222,10 +223,10 @@ const server = http.createServer((req, res) => {
   if (route === '/fixture.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bootstrap); return; }
   if (!route.startsWith('/static/') && !route.startsWith('/vendor/')) { res.statusCode = 404; res.end(); return; }
   const filename = path.resolve(root, '.' + route);
-  if (!filename.startsWith(root + '/') || !fs.existsSync(filename) || !fs.statSync(filename).isFile()) { res.statusCode = 404; res.end(); return; }
+  if (!filename.startsWith(root + path.sep) || !hasAsset(route, root)) { res.statusCode = 404; res.end(); return; }
   res.setHeader('Content-Type', route.endsWith('.js') ? 'text/javascript' : route.endsWith('.css') ? 'text/css' :
     route.endsWith('.svg') ? 'image/svg+xml' : route.endsWith('.png') ? 'image/png' : 'text/plain');
-  res.end(fs.readFileSync(filename));
+  res.end(readAsset(route, root));
 });
 let chrome, ws;
 (async () => {

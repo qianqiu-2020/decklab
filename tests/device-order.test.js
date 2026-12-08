@@ -1,8 +1,7 @@
 'use strict';
+const {readAsset} = require('./browser_assets');
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const {prepareElements, loadPreact} = require('./preact-dom');
 
@@ -96,7 +95,7 @@ function harness(storage = new Map(), clock = Date) {
   context.window = context;
   loadPreact(context);
   for (const name of ['board-links.js', 'devices.js']) {
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static', name), 'utf8'), context);
+    vm.runInNewContext(readAsset('static/' + name).toString(), context);
   }
   const controller = context.DeckLabDevices.create({ byId,
     fetch: url => new Promise((resolve, reject) => requests.push(Object.assign(

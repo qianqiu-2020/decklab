@@ -1,10 +1,9 @@
 'use strict';
+const {readAsset} = require('./browser_assets');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const vm = require('node:vm');
-const path = require('node:path');
 const {prepareElements, loadPreact} = require('./preact-dom');
-const source = ['tasks.js', 'board-control.js'].map(name => fs.readFileSync(path.join(__dirname, '../static', name), 'utf8')).join('\n');
+const source = ['tasks.js', 'board-control.js'].map(name => readAsset('static/' + name).toString()).join('\n');
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag; this.events = {}; this.children = []; this.text = ''; this.value = '';

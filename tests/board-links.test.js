@@ -1,8 +1,7 @@
 'use strict';
+const {readAsset} = require('./browser_assets');
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const {loadPreact} = require('./preact-dom');
 
@@ -68,7 +67,7 @@ env.document.createTextNode = value => Object.defineProperty(createTextNode(valu
   get() { return this.parentNode; }
 });
 for (const name of ['board-links.js', 'i18n.js']) {
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8'), env);
+  vm.runInNewContext(readAsset('static/' + name).toString(), env);
 }
 function render(links) {
   const host = new Element('div');

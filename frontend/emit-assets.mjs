@@ -6,24 +6,7 @@ const frontendRoot = fileURLToPath(new URL('./', import.meta.url));
 const moduleDirectory = 'browser-modules/';
 const moduleEntries = new Map([
   ['app.js', 'workbench/index.ts'],
-  ['board-links.js', 'board-links/browser-compat.ts'],
-  ['board-control.js', 'board-control/browser-compat.ts'],
-  ['control-slots.js', 'control-slots/browser-compat.ts'],
-  ['device-agent.js', 'device-agent/browser-compat.ts'],
-  ['desktop.js', 'desktop/browser-compat.ts'],
-  ['file-transfer.js', 'file-transfer/browser-compat.ts'],
-  ['image-store.js', 'image-store/browser-compat.ts'],
-  ['image-workspaces.js', 'image-workspaces/browser-compat.ts'],
-  ['devices.js', 'device-directory/browser-compat.ts'],
   ['serial-progress.js', 'terminal-text/serial-progress-compat.ts'],
-  ['settings.js', 'settings/browser-compat.ts'],
-  ['share.js', 'sharing/browser-compat.ts'],
-  ['shell-highlight.js', 'terminal-text/shell-highlight-compat.ts'],
-  ['tasks.js', 'tasks/browser-compat.ts'],
-  ['terminal-policy.js', 'terminal-view/terminal-policy-compat.ts'],
-  ['terminal-view.js', 'terminal-view/browser-compat.ts'],
-  ['titanx-setup.js', 'titanx-setup/index.ts'],
-  ['web-update.js', 'web-update/browser-compat.ts'],
 ]);
 const lazyModuleEntries = new Map([
   ['board-tests.js', 'board-tests/index.ts'],

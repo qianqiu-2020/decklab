@@ -1,5 +1,6 @@
 'use strict';
-const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const {readAsset} = require('./browser_assets');
+const vm = require('vm'), assert = require('assert');
 const {prepareElements, loadPreact} = require('./preact-dom');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -139,7 +140,7 @@ function fixture(configuration = {}) {
   const context = {window, document, AbortController, URLSearchParams, setTimeout, clearTimeout, setInterval(fn, ms) { intervals.push({fn, ms}); return setInterval(fn, ms); }, clearInterval, console, Date, Math, Promise, Map, Uint8Array};
   vm.createContext(context);
   loadPreact(context); window.preact = context.preact;
-  for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+  for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop.js']) vm.runInContext(readAsset(file).toString(), context);
   const desktop = window.DeckLabDesktop.create({byId: $, fetch: window.DeckLabUI.fetch,
     getView: () => view, canPreview: () => false, isOwner: () => !!configuration.quick, clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
     stageCheckDelay: configuration.stageCheckDelay, seatRetryDelay: 10, ackTimeout: configuration.ackTimeout, settingsTimeout: configuration.settingsTimeout,

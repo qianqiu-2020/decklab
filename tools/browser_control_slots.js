@@ -1,4 +1,5 @@
 'use strict';
+const {readAsset} = require('../tests/browser_assets');
 // Exercise the production wiring editor without connected hardware.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,7 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const {launchBrowser, stopBrowser} = require('./browser_launch');
-const source = fs.readFileSync(path.join(__dirname, '../static/control-slots.js'));
+const source = readAsset('static/control-slots.js');
 const origin = 'https://fixture.invalid';
 const groups = ['North', 'South'];
 const controllers = groups.map(id => ({id, origin, name:id, area:'Lab', credential_saved:true}));
@@ -35,7 +36,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.url === '/static/tasks.js') {
     res.setHeader('Content-Type','text/javascript; charset=utf-8');
-    return res.end(fs.readFileSync(path.join(__dirname, '../static/tasks.js')));
+    return res.end(readAsset('static/tasks.js'));
   }
   if (req.url === '/static/control-slots.js') {
     res.setHeader('Content-Type','text/javascript; charset=utf-8');

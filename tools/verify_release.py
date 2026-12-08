@@ -51,7 +51,12 @@ def frontend_component_files():
 
 def verify_frontend_components(resources):
     """Compare every application script, including on-demand components, against this release."""
-    for name in frontend_component_files():
+    expected = frontend_component_files()
+    installed_scripts = {path.relative_to(resources).as_posix() for path in (resources / 'static').glob('*.js')}
+    shipped_scripts = {name for name in expected if name.startswith('static/') and name.endswith('.js')}
+    if extra_scripts := installed_scripts - shipped_scripts:
+        raise ValueError('Unexpected installed frontend scripts: ' + ', '.join(sorted(extra_scripts)))
+    for name in expected:
         path = resources / name
         if not path.is_file() or path.is_symlink() or path.read_bytes() != (ROOT / name).read_bytes():
             raise ValueError('Installed frontend resource differs from the release checkout: ' + name)

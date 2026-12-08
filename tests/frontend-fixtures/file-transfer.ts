@@ -1,4 +1,4 @@
-import {createFileTransfer} from '.';
+import {createFileTransfer} from '../../frontend/src/browser-modules/file-transfer';
 
 Object.assign(window, {DeckLabFileTransfer: createFileTransfer(window, {
   fetch: window.DeckLabUI.fetch,

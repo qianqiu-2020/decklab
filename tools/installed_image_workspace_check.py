@@ -91,9 +91,9 @@ def check(url, owner_token, ca_pem, fixture):
     finally:
         assert request('/api/agent-revoke', {'id': issued['grant']['id']})[0] == 200
 
-    status, script = request('/static/image-workspaces.js')
+    status, script = request('/static/app.js')
     assert status == 200 and b'import-status' in script
-    assert script == Path('/usr/lib/decklab/static/image-workspaces.js').read_bytes()
+    assert script == Path('/usr/lib/decklab/static/app.js').read_bytes()
     status, directory_listing = request(SOURCE_ROUTE, {'action': 'directories', 'directory': str(fixture)})
     assert status == 200 and directory_listing == tool('list_controller_image_sources', directory=str(fixture))
 

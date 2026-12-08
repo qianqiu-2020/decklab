@@ -1,6 +1,6 @@
-import {mountSharing} from '.';
-import type {Access, SelectedBoard} from './model';
-import {reply} from './transport';
+import {mountSharing} from '../../frontend/src/browser-modules/sharing';
+import type {Access, SelectedBoard} from '../../frontend/src/browser-modules/sharing/model';
+import {reply} from '../../frontend/src/browser-modules/sharing/transport';
 
 const browser = window as Window & {DeckLabShareSelection?: SelectedBoard};
 const dialog = document.getElementById('agent-share-dialog') as HTMLDialogElement | null;

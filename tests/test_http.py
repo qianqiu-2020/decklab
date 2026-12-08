@@ -309,17 +309,18 @@ class HandlerTests(unittest.TestCase):
         handler.send_response.assert_called_once_with(200)
         self.assertEqual(handler.wfile.getvalue(), expected)
 
-    def test_shell_highlighting_asset_is_served(self):
-        handler = self.control_handler('/static/shell-highlight.js')
+    def test_workbench_bundle_includes_terminal_shell_highlighting(self):
+        handler = self.control_handler('/static/app.js')
         handler._require_auth = mock.Mock(return_value=False)
         handler.do_GET()
         handler.send_response.assert_called_once_with(200)
-        self.assertEqual(handler.wfile.getvalue(), (ROOT / 'static/shell-highlight.js').read_bytes())
+        self.assertEqual(handler.wfile.getvalue(), (ROOT / 'static/app.js').read_bytes())
+        self.assertIn(b'src/browser-modules/terminal-text/shell-highlight.ts', handler.wfile.getvalue())
 
     def test_page_responses_forbid_heuristic_caching(self):
         # end_headers 里的判断按 self.path 走,两个入口都必须带上 no-cache。
         for path in ('/', '', '/index.html', '/static/app.js', '/static/flashing.js',
-                     '/static/shell-highlight.js', '/static/web-update.js', '/static/icons.svg', '/static/decklab.svg',
+                     '/static/board-tests.js', '/static/ui-common.js', '/static/icons.svg', '/static/decklab.svg',
                      '/static/decklab.png'):
             handler = self.control_handler(path)
             # self.handler() 把 end_headers 换成了 Mock,这里要显式调类上的真实现。

@@ -208,9 +208,9 @@ print('PASS: complete installation automatically discovers embedded flashing exe
         assert access['urls'] == ['http://127.0.0.1:18898/'], access
         with urlopen('http://127.0.0.1:18898/api/image-library', timeout=3) as response:
             assert json.load(response)['artifacts'] == []
-        with urlopen('http://127.0.0.1:18898/static/image-store.js', timeout=3) as response:
-            assert b'DeckLabImageStore' in response.read()
-        print('PASS: installed browser access links, image cache API and image-store static route', flush=True)
+        with urlopen('http://127.0.0.1:18898/static/app.js', timeout=3) as response:
+            assert b'/api/image-library' in response.read()
+        print('PASS: installed browser access links, image cache API and workbench asset', flush=True)
     if addon.is_file():
         assert package == 'decklab-station'
         subprocess.run(['dpkg', '-i', str(addon)], check=True)
