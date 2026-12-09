@@ -40,6 +40,7 @@ interface SerialBinding {
   slot: number;
   allow_agent: boolean;
 }
+export interface PendingUART {key: string; connection_id: string; port: string}
 export interface Inventory {
   revision: string;
   connections: string[];
@@ -48,6 +49,7 @@ export interface Inventory {
   bindings: Binding[];
   serial_controllers?: SerialController[];
   serial_bindings?: SerialBinding[];
+  pending_uarts?: PendingUART[];
   handoff?: {origin: string; key: string};
 }
 interface SerialDraft {
@@ -65,6 +67,13 @@ export interface Scan {
 }
 interface Delta {serial: string; allow_agent: boolean; move_from?: {origin: string; key: string}}
 interface Group {id: string; rows: Slot[]}
+export interface WiringGuide {
+  step: 'access' | 'wiring';
+  accessStatus: string;
+  httpsOrigin: string;
+  pendingKey: string;
+  verified?: {serial: string; uart?: string; usb?: string};
+}
 export interface WiringState {
   inventory: Inventory | null;
   origin: string;
@@ -83,6 +92,7 @@ export interface WiringState {
   local: SerialDraft;
   networkOpen: boolean;
   stationOverview: boolean;
+  guide?: WiringGuide;
 }
 export type ScanSource = 'discover' | 'saved';
 export interface WiringActions {
@@ -106,6 +116,10 @@ export interface WiringActions {
   editSerial: (serial: string) => void;
   editNetwork: (binding: Binding) => void;
   details?: (id: string) => void;
+  guideWiring: () => void;
+  guideAccess: () => void;
+  guideRefresh: () => void;
+  guideChoose: (key: string) => void;
 }
 
 function controllerId(row: Slot): string { return row.key.split('/')[0]; }

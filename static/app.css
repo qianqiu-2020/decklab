@@ -1853,6 +1853,15 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-source-help { flex-basis: 100%; color: var(--ink-2); }
 .wiring-local { padding-bottom: .8rem; }
 .wiring-local h3 { margin: 0 0 .7rem; font-size: 1rem; }
+.wiring-guide-nav, .wiring-guide-picker { display: flex; align-items: end; gap: .6rem; flex-wrap: wrap; }
+.wiring-guide-nav button[aria-current] { font-weight: 700; }
+.wiring-guide { margin-block: .8rem; padding-block-end: .8rem; border-bottom: 1px solid var(--border, #cdd8e6); }
+.wiring-guide h3 { margin: .4rem 0; font-size: 1rem; }
+.wiring-guide a { margin-inline-end: .8rem; }
+.wiring-guide-diagram { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .4rem 1rem; }
+.wiring-guide-diagram li { display: grid; gap: .2rem; padding: .45rem .6rem; border-inline-start: 2px solid currentColor; }
+.wiring-guide-picker label { flex: 1; min-inline-size: min(100%, 14rem); }
+.wiring-guide-verified { font-weight: 600; }
 .wiring-local .wiring-source { margin-bottom: .5rem; }
 .wiring-local .log-note { margin: .4rem 0; }
 .wiring-local-options { display: flex; align-items: baseline; flex-wrap: wrap; gap: .4rem 1rem; }

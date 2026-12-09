@@ -104,7 +104,7 @@ def post(handler, mode):
         elif (not handler.auth_token or not password or len(password) > 256
               or not hmac.compare_digest(password.encode(), handler.auth_token.encode())):
             return page(handler, 'login', status=401, message='管理员密码不正确。')
-        return redirect(handler, '/', token=store.open_admin_session(password))
+        return redirect(handler, '/?setup=workstation' if setup else '/', token=store.open_admin_session(password))
     except (ValueError, UnicodeError) as error:
         return page(handler, mode, status=getattr(error, 'status', 400), message=str(error))
     except (OSError, sqlite3.Error):

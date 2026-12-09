@@ -24,20 +24,74 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
   }
 
   async function open(serial?: string | null, unrecognized?: PendingDevice | null,
-    openTaskDetails?: ((id: string) => void) | null, targetPort?: string) {
+    openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guided = false) {
     if (active) return;
     const dialog = document.createElement('dialog');
     active = dialog;
     dialog.className = 'wiring-dialog';
     dialog.setAttribute('aria-labelledby', 'wiring-title');
     document.body.appendChild(dialog);
-    const title = serial ? '绑定控制槽位 · ' + serial : '工位接线';
+    const title = guided ? '工位初始化向导' : serial ? '绑定控制槽位 · ' + serial : '工位接线';
     const state: WiringState = {inventory:null, serial:serial || '', origin:'', token:'', scanId:'',
       groups:null, changes:new Map(), controller:'', controllers:[], query:'', handoff:null, busy:false, status:'',
       local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized};
+    if (guided) state.guide = {step:'access', accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
     let sequence = 0;
+    let accessTimer = 0, checkingAccess = false;
     const present = () => active === dialog && dialog.open;
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
+
+    async function refreshAccess() {
+      const guide = state.guide;
+      if (!guide || !present() || checkingAccess) return;
+      checkingAccess = true;
+      try {
+        const fetch = global.DeckLabUI.fetch.bind(global.DeckLabUI);
+        const [access, enrollment] = await Promise.all([fetch('/api/access'), fetch('/api/fleet-node')]);
+        const info = access.ok ? await access.json() : {};
+        const fleet = enrollment.ok ? await enrollment.json() : {};
+        if (!present()) return;
+        const origins = Array.isArray(info.managed_https_origins) ? info.managed_https_origins : [];
+        let address = '';
+        if (origins.includes(info.public_origin)) {
+          const url = new URL(info.public_origin);
+          if (url.protocol === 'https:' && url.origin === info.public_origin) address = url.origin;
+        }
+        guide.httpsOrigin = address;
+        guide.accessStatus = address ? '中心签发的证书已加载。' : fleet.error || (fleet.enrolled
+          ? '工位已登记，正在等待中心分配地址并签发证书。' : fleet.center_url
+            ? '等待内部部署下发此工位的一次性注册码。' : '可在系统配置的资源共享页登记中心。');
+      } catch (_) {
+        guide.accessStatus = '暂时无法读取登记状态，仍可在本机继续接线。';
+      } finally {
+        checkingAccess = false;
+        if (present()) {
+          draw();
+          if (!guide.httpsOrigin) accessTimer = global.setTimeout(refreshAccess, 4000);
+        }
+      }
+    }
+
+    async function nextBoard(status: string) {
+      const guide = state.guide;
+      if (!guide || !present()) return;
+      const selected = state.local.controller;
+      const selectedNumber = state.local.controllerNumber;
+      clearScan();
+      state.status = status;
+      unrecognized = null;
+      targetPort = undefined;
+      guide.pendingKey = '';
+      guide.verified = undefined;
+      state.serial = '';
+      const inventory = await api<Inventory>({action:'list'});
+      if (!present()) return;
+      state.inventory = inventory;
+      state.controllers = inventory.controllers.filter(item => item.origin === state.origin);
+      const controller = inventory.serial_controllers?.find(item => item.key === selected);
+      state.local = localDraft(inventory, '');
+      if (controller) state.local = {...state.local, controller:controller.key, controllerNumber:selectedNumber};
+    }
 
     function clearScan() {
       sequence++;
@@ -138,7 +192,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
             .catch(() => { throw new Error('控制回执未收到，请查看原任务和板卡状态。'); });
         }
         id = started.task?.id;
-        const result = await client.watchResult<Task, {serial?: string}>(started.task, {key:''}, task => {
+        const result = await client.watchResult<Task, {serial?: string; flash_usb?: string}>(started.task, {key:''}, task => {
           if (task.progress?.phase === 'reading-board-serial') {
             state.status = 'USB 和串口已核对，正在读取板载序列号…';
             draw();
@@ -151,8 +205,9 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (!result?.serial) throw new Error('未取得已核验的板卡序列号');
         state.serial = result.serial;
         if (!inventory.boards.some(board => board.serial === state.serial)) {
-          inventory.boards.push({serial:state.serial, uart:targetPort});
+          inventory.boards.push({serial:state.serial, uart:targetPort, flash_usb:result.flash_usb});
         }
+        if (state.guide) state.guide.verified = {serial:state.serial, uart:targetPort, usb:result.flash_usb};
         if (row) {
           state.local = localDraft(inventory, state.serial);
           bind(row);
@@ -202,7 +257,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       try {
         await api({action:'save', revision:state.inventory.revision, scan:state.scanId, changes:Object.fromEntries(changes)});
         onSaved();
-        if (present()) dialog.close();
+        if (state.guide) {
+          state.token = '';
+          await nextBoard('已保存接线，可选择下一块板。');
+        } else if (present()) dialog.close();
       } catch (error) {
         if (present()) state.status = errorText(error);
       } finally {
@@ -233,7 +291,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       try {
         await api(payload);
         onSaved();
-        if (present()) dialog.close();
+        if (state.guide) await nextBoard(remove ? '已移除接线。' : '已保存接线，可选择下一块板。');
+        else if (present()) dialog.close();
       } catch (error) {
         if (present()) state.status = errorText(error);
       } finally {
@@ -347,6 +406,37 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (open && !state.scanId) void autoScan();
       },
       details: openTaskDetails ?? undefined,
+      guideWiring: () => {
+        if (!state.guide || state.busy) return;
+        state.guide.step = 'wiring';
+        draw();
+      },
+      guideAccess: () => {
+        if (!state.guide || state.busy) return;
+        global.clearTimeout(accessTimer);
+        state.guide.step = 'access';
+        draw();
+        void refreshAccess();
+      },
+      guideRefresh: async () => {
+        if (state.busy || state.changes.size || state.guide?.verified) return;
+        state.busy = true;
+        draw();
+        try { await nextBoard('已刷新串口和控制器。'); }
+        catch (error) { state.status = errorText(error); }
+        finally { state.busy = false; if (present()) draw(); }
+      },
+      guideChoose: key => {
+        const guide = state.guide;
+        if (!guide || state.busy || guide.verified || state.changes.size) return;
+        const uart = state.inventory?.pending_uarts?.find(item => item.key === key);
+        guide.pendingKey = uart?.key || '';
+        unrecognized = uart ? {key:uart.key, connection_id:uart.connection_id} : null;
+        targetPort = uart?.port;
+        state.local = {...state.local, serial:'', slot:null};
+        state.status = '';
+        draw();
+      },
     };
     function draw() {
       render(h(WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort}), dialog);
@@ -354,12 +444,14 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
 
     dialog.addEventListener('close', () => {
       state.token = '';
+      if (guided) global.clearTimeout(accessTimer);
       if (active === dialog) active = null;
       render(null, dialog);
       dialog.remove();
     });
     draw();
     dialog.showModal();
+    if (guided) void refreshAccess();
     try {
       const inventory = await api<Inventory>({action:'list', serial:state.serial});
       if (!present()) return;
@@ -388,5 +480,5 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       }
     }
   }
-  return {open};
+  return {open, openGuide: (details?: (id: string) => void) => open(null, null, details, undefined, true)};
 }

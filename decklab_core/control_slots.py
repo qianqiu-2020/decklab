@@ -297,8 +297,14 @@ class ControlSlots:
                                'flash_usb': flash.get('endpoint', '') if flash.get('connected') else ''})
             boards.sort(key=lambda row: (not row['uart'], row['label'].casefold(), row['serial']))
             serial_controllers = self._serial_controllers() if op == 'list' else {}
+            pending_uarts = [{'key': device.key, 'connection_id': device.connection_id, 'port': device.dev}
+                             for device in self.manager.devices.values() if op == 'list' and device.present
+                             and not device.serial and not esphome_control.controller_role(device)
+                             and not getattr(device, 'simulated', False) and getattr(device, 'fd', None) is not None
+                             and getattr(device, 'dev', '')]
         result = {'revision': snapshot['revision'], 'connections': sorted(connections), 'boards': boards}
         if op == 'list':
+            result['pending_uarts'] = sorted(pending_uarts, key=lambda row: row['port'])
             result['controllers'] = [row for url, config in sorted(connections.items())
                                      for row in controller_rows(url, config)]
             result['bindings'] = [{'origin': url, 'key': key, **v} for url, c in connections.items()

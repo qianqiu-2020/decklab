@@ -5751,6 +5751,58 @@ test('a local slot identifies a pending UART in download mode and offers to save
   assert.equal(dialog.open, false);
 });
 
+test('the initialization guide links to HTTPS and verifies two boards in succession', async () => {
+  const h = harness({wiring:true, confirm:true});
+  const origin = 'https://workstation.example.test:8443';
+  const controller = {key:'usb-controller', connection_id:'controller-uart', port:'COM7', slots:[0, 1], power_slots:[0]};
+  const pending = [{key:'board-a', connection_id:'uart-a', port:'COM8'}, {key:'board-b', connection_id:'uart-b', port:'COM9'}];
+  const boards = [], serial_bindings = [];
+  const request = action => h.take('/api/control-slots', item => item.body.action === action);
+  const inventory = remaining => ({revision:`revision-${boards.length}`, connections:[], controllers:[], bindings:[],
+    boards:[...boards], serial_bindings:[...serial_bindings], serial_controllers:[controller], pending_uarts:remaining});
+  void h.wiring.openGuide();
+  const access = h.requests.filter(item => item.url === '/api/access');
+  for (const item of access) item.resolve({public_origin:origin, managed_https_origins:[origin]});
+  h.take('/api/fleet-node').resolve({enrolled:true});
+  request('list').resolve(inventory(pending));
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const select = (id, value) => {
+    const node = children(dialog).find(node => node.getAttribute?.('id') === id);
+    node.value = value; node.emit('change');
+  };
+  assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
+  button('开始接线').click();
+  assert.match(dialog.textContent, /开发板刷机口/);
+  for (const [slot, uart] of pending.entries()) {
+    select('wiring-guide-uart', uart.key);
+    select('wiring-local-slot', String(slot));
+    button('进入下载模式并识别').click();
+    const start = request('identify-serial-slot');
+    assert.deepEqual([start.body.key, start.body.connection_id, start.body.slot], [uart.key, uart.connection_id, slot]);
+    assert.equal(start.body.port, undefined);
+    const serial = 'VERIFIED-' + slot, usb = '2.3.' + slot;
+    start.resolve({task:{id:String(slot + 1).repeat(24), state:'completed', result:{serial, flash_usb:usb}}});
+    await drain();
+    assert.match(dialog.textContent, new RegExp(`${serial}.*${uart.port}.*USB ${usb}`));
+    button('保存串口接线').click();
+    const save = request('save-serial');
+    assert.deepEqual([save.body.serial, save.body.controller_key, save.body.slot, save.body.revision],
+      [serial, controller.key, slot, `revision-${slot}`]);
+    save.resolve({ok:true});
+    await drain();
+    boards.push({serial, uart:uart.port, flash_usb:usb});
+    serial_bindings.push({serial, slot, controller_key:controller.key});
+    request('list').resolve(inventory(pending.slice(slot + 1)));
+    await drain();
+    assert.equal(dialog.open, true);
+  }
+  assert.match(dialog.textContent, /VERIFIED-0.*VERIFIED-1/);
+  button('关闭').click();
+});
+
 test('authorized serial rescue diagnostics release only the reviewed task and display the saved acknowledgment', async () => {
   let confirmed = false, reason = '  ';
   const task = {id:'123456789012345678901234', kind:'serial-rescue', state:'interrupted', outcome:'unknown',

@@ -2,16 +2,18 @@
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import socket
 import sqlite3
+import stat
 import threading
 import time
 from urllib.parse import urlsplit
 
-from .fleet_defaults import center_origin, center_tls_context, deployment_center, same_origin
+from .fleet_defaults import center_origin, center_tls_context, deployment_center, packaged_internal, same_origin
 from .fleet_node_execution import FleetError, StationExecutor, resource_id, valid_id
 from .fleet_maintenance import CAPABILITY, LEASE_CAPABILITY, SESSION_SECONDS, STATION_STATE, enabled, verify_ticket
 from .network import station_https_origin
@@ -111,6 +113,8 @@ class FleetNode:
         self._synced_revision = None
         self._db = None
         self._deployment_error = ''
+        self._bootstrap_file = Path(base) / 'fleet-bootstrap.json' if packaged_internal() else None
+        self._retry_bootstrap_at = 0.0
         try:
             self._defaults = deployment_center()
         except FleetError as error:
@@ -225,7 +229,7 @@ class FleetNode:
                 raise FleetError('原工位登记已变更', 409)
         return self.transport(cfg['center_url'], '/api/fleet/station-certificate', cfg['token'], body)
 
-    def enroll(self, center_url, registration_code, name):
+    def enroll(self, center_url, registration_code, name, *, bootstrap=False):
         url = center_origin(center_url)
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or any(ord(c) < 32 for c in name):
             raise FleetError('请输入工位名称（最多 80 个字符）')
@@ -249,8 +253,10 @@ class FleetNode:
                 raise FleetError('中心返回的工位编号无效', 502)
             with self._lock:
                 cfg = self._config()
-                cfg.pop('invite_hash', None)
+                invite_hash = cfg.pop('invite_hash', None)
                 cfg.update(enrolled=True, node_id=node_id, revision=cfg['revision'] + 1)
+                if bootstrap:
+                    cfg['bootstrap_invite'] = invite_hash
                 self._save(cfg)
                 self._error = ''
             self.start()
@@ -318,14 +324,65 @@ class FleetNode:
 
     def start(self):
         with self._lock:
-            if self._config()['enrolled'] and self._thread is None and not self._stop.is_set():
+            configured = self._config()['enrolled'] or bool(self._bootstrap_file and self.deployment_center_configured)
+            if configured and self._thread is None and not self._stop.is_set():
                 self._thread = threading.Thread(target=self._run, name='fleet-node', daemon=True)
                 self._thread.start()
         return self
 
+    def _bootstrap(self):
+        path = self._bootstrap_file
+        if not path or not self.deployment_center_configured or time.monotonic() < self._retry_bootstrap_at:
+            return
+        self._retry_bootstrap_at = time.monotonic() + 15
+        try:
+            if not path.exists():
+                return
+            with _disk_lock(path):
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or (os.name != 'nt' and stat.S_IMODE(info.st_mode) & 0o077):
+                    raise FleetError('首次注册文件必须是仅工位服务可读的普通文件')
+                with self._lock:
+                    cfg = self._config()
+                if cfg['enrolled'] and not cfg.get('bootstrap_invite'):
+                    return
+                descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+                                     | getattr(os, 'O_BINARY', 0))
+                with os.fdopen(descriptor, 'rb') as source:
+                    if not os.path.samestat(info, os.fstat(source.fileno())):
+                        raise FleetError('首次注册文件已变更，将重新读取')
+                    raw = source.read(4097)
+                if len(raw) > 4096:
+                    raise ValueError()
+                profile = json.loads(raw)
+                if (not isinstance(profile, dict) or set(profile) != {'station_name', 'registration_code'}
+                        or not all(isinstance(value, str) for value in profile.values())):
+                    raise ValueError()
+                if cfg['enrolled'] and cfg['bootstrap_invite'] != hashlib.sha256(profile['registration_code'].encode()).hexdigest():
+                    return
+                if not cfg['enrolled']:
+                    if not self._defaults[0].startswith('https://') or self._deployment_error:
+                        raise FleetError('首次注册需要随内部包配置的可信 HTTPS 中心')
+                    self.enroll(self._defaults[0], profile['registration_code'], profile['station_name'], bootstrap=True)
+                live = path.lstat()
+                if (info.st_ino, info.st_mtime_ns, info.st_size) == (live.st_ino, live.st_mtime_ns, live.st_size):
+                    path.unlink()
+        except FileNotFoundError:
+            return
+        except FleetError as error:
+            guidance = {'invalid-invitation': '首次注册码无效或已过期，请重新下发此工位的注册文件。',
+                        'invitation-used': '首次注册码已被使用，请重新下发此工位的注册文件。',
+                        'station-certificate-address-already-assigned': '此工位的证书地址已被占用，请核对中心的地址分配。'}
+            with self._lock:
+                self._error = guidance.get(error.code, str(error))
+        except (OSError, ValueError, sqlite3.Error):
+            with self._lock:
+                self._error = '无法读取或清理首次注册文件'
+
     def _run(self):
         while not self._stop.is_set():
             self._wake.clear()
+            self._bootstrap()
             try:
                 busy = self.sync()
             except (FleetError, sqlite3.Error, OSError, ValueError):

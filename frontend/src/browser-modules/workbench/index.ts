@@ -107,6 +107,12 @@ import {mountWorkbenchToolbar} from './toolbar';
       desktop.refresh(terminalView.current);
       if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
     }
+    if (recovery && new URLSearchParams(window.location.search).get('setup') === 'workstation') {
+      const entryURL = new URL(window.location.href);
+      entryURL.searchParams.delete('setup');
+      window.history.replaceState(window.history.state, '', entryURL);
+      void openWiringGuide();
+    }
   });
   const webUpdate = webUpdateModule.create(access.refresh, id => diagnostics.task(null, id));
   const sessionList: SessionList = sessionModules.createSessionList({
@@ -496,7 +502,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   const openShortcuts = deviceDirectoryModule.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
-  const openSettings = () => openWorkbenchSettings({openWiring: controlSlots.open, openTitanX: titanx?.open,
+  const openWiringGuide = () => controlSlots.openGuide(id => diagnostics.task(null, id));
+  const openSettings = () => openWorkbenchSettings({openWiring: controlSlots.open, openWiringGuide, openTitanX: titanx?.open,
     showActivation: diagnostics.activation});
   mountWorkbenchToolbar({
     openImages: () => imageStore.open(),

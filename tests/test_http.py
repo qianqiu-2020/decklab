@@ -1019,6 +1019,7 @@ class HandlerTests(unittest.TestCase):
             self.assertEqual(request('/setup', data=form, origin='http://example.test')[1], 403)
             _, status, headers = request('/setup', data=form)
             self.assertEqual(status, 303)
+            self.assertEqual(headers['Location'], '/?setup=workstation')
             self.assertIn('HttpOnly; SameSite=Strict', headers['Set-Cookie'])
             self.assertEqual(settings.effective()['environment']['AUTH_TOKEN'], password)
             self.assertEqual(request('/setup', data=form)[1], 403)

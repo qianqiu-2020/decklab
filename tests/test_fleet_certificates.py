@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -22,6 +23,72 @@ from decklab_core.web_tls import https_listener, local_certificate
 from decklab_fleet.certificates import StationIssuer, san_name
 from decklab_fleet.http import FleetHTTP
 from decklab_fleet.store import FleetError as CenterError, FleetStore
+
+
+@unittest.skipUnless(os.environ.get('DECKLAB_TEST_GO_CENTER'), 'Go resource center not built')
+class WorkstationBootstrapTests(unittest.TestCase):
+    def test_provisioned_internal_station_registers_and_gets_a_certificate(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            center_cert, _ = local_certificate(base / 'ca', {'127.0.0.1'})
+            authority = center_cert.with_name('issuer.pem').read_bytes()
+            trust = x509.load_pem_x509_certificate(authority).public_bytes(serialization.Encoding.PEM)
+            chain, signer = base / 'root.pem', base / 'signer.pem'
+            chain.write_bytes(trust)
+            signer.write_bytes(serialization.load_pem_private_key(authority, None).private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            center = [os.environ['DECKLAB_TEST_GO_CENTER'], '--db', str(base / 'center.db')]
+            name = 'rack.example.test'
+            profile = subprocess.check_output(center + ['invite', 'team', '--station-name', 'Rack station',
+                                                         '--certificate-addresses', name])
+            with socket.create_server(('127.0.0.1', 0)) as listener:
+                port = listener.getsockname()[1]
+            origin = f'https://127.0.0.1:{port}'
+            station = base / 'station'
+            station.mkdir()
+            document = station / 'fleet-bootstrap.json'
+            document.write_bytes(profile)
+            document.chmod(0o600)
+            with subprocess.Popen(center + ['serve', '--bind', '127.0.0.1', '--port', str(port), '--cert', str(center_cert),
+                                            '--key', str(center_cert), '--public-origin', origin, '--station-ca-chain', str(chain),
+                                            '--station-ca-key', str(signer), '--station-ca-dns-suffix', 'example.test']) as process:
+                try:
+                    context = ssl.create_default_context(cadata=trust.decode('ascii'))
+                    deadline = time.monotonic() + 5
+                    while True:
+                        try:
+                            with closing(http.client.HTTPSConnection('127.0.0.1', port, context=context, timeout=1)) as connection:
+                                connection.request('GET', '/healthz')
+                                self.assertEqual(connection.getresponse().status, 200)
+                            break
+                        except OSError:
+                            if process.poll() is not None or time.monotonic() >= deadline:
+                                raise
+                            time.sleep(.05)
+                    with patch('decklab_core.fleet_node.packaged_internal', return_value=True), \
+                            patch('decklab_core.fleet_node.deployment_center', return_value=(origin, trust.decode('ascii'))):
+                        node = FleetNode(station, None)
+                    with patch.object(node, 'sync', return_value=False):  # There is no physical collector.
+                        try:
+                            node.start()
+                            deadline = time.monotonic() + 5
+                            while document.exists() and time.monotonic() < deadline:
+                                time.sleep(.05)
+                            self.assertTrue(node.snapshot()['enrolled'], node.snapshot()['error'])
+                            self.assertFalse(document.exists())
+                            status = Mock()
+                            certificate = ManagedWebCertificate(station, node, 8443, deployment_only=True, update=status)
+                            certificate.refresh()
+                            self.assertEqual(status.call_args.args[1], 'active')
+                            self.assertEqual(certificate.active['origins'], ('https://' + name + ':8443',))
+                        finally:
+                            node.close()
+                finally:
+                    process.terminate()
+                    process.wait(timeout=5)
 
 
 class StationCertificateCompatibilityTests(unittest.TestCase):

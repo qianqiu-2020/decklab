@@ -201,6 +201,7 @@ func bindSlotControl(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, 
 	receipt.Observation = "usb-identity-verified"
 	result, err := json.Marshal(map[string]any{"_task_outcome": "observed", "cleanup_confirmed": true,
 		"serial": serial, "key": board.Label, "control_result": "acknowledged", "control": receipt,
+		"flash_usb":        endpoint,
 		"identity_task_id": proof.Reader,
 		"flash_target":     controlDownloadTarget{Serial: serial, TargetID: target.ID, Generation: target.Generation}})
 	if err != nil {

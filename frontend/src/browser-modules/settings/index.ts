@@ -33,6 +33,7 @@ type Input<T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
 type UIAction = () => void | Promise<void>;
 export interface SettingsActions {
   openWiring: UIAction;
+  openWiringGuide?: UIAction;
   openTitanX?: UIAction;
   showActivation?: (target: NodeTarget) => void;
 }
@@ -291,8 +292,10 @@ function SettingsLayout({view}: {view: View}) {
     h('div', {className:'settings-body', inert:view.busy}, view.titles.map(([id]) => {
       const group = view.groups.find(([name]) => name === id);
       const openTitanX = view.actions.openTitanX;
+      const openWiringGuide = view.actions.openWiringGuide;
       const content = group ? h(HostPage, {view, group, onChange:() => changed(view),
             onOpenWiring:() => run(view, view.actions.openWiring),
+            onOpenWiringGuide:openWiringGuide ? () => run(view, openWiringGuide) : undefined,
             onCopyPassword:view.target === 'web' && view.snapshot.local_password_copy_available ? () => whileReady(view, async () => {
               const {password} = await view.api.accessPassword();
               if (view !== session) return;

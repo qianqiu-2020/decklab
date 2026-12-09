@@ -13,6 +13,13 @@ CONFIG_FILE = 'fleet-center.json'
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def packaged_internal(root=None):
+    try:
+        return ((ROOT if root is None else Path(root)) / EDITION_FILE).read_text(encoding='ascii').strip() == 'internal'
+    except (OSError, UnicodeError):
+        return False
+
+
 def center_origin(url):
     if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 or c == '\\' for c in url):
         raise FleetError('中心地址格式无效')

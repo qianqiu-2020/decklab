@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
@@ -35,19 +36,39 @@ func (s *Store) IssueProjectToken(ctx context.Context, project string) (string, 
 	return token, nil
 }
 
-func (s *Store) Invite(ctx context.Context, project, pool string) (string, error) {
+func (s *Store) Invite(ctx context.Context, project, pool string, addresses ...string) (string, error) {
 	if !validText(project, 128) {
 		return "", invalid("invalid-text")
 	}
 	if pool != "personal" && pool != "rack" {
 		return "", invalid("invalid-pool")
 	}
-	token := credential()
-	_, err := s.db.ExecContext(ctx, "INSERT INTO invites VALUES (?,?,?,?,NULL)", digest(token), project, pool, s.now().Unix()+900)
+	names, err := normalizeCertificateNames(addresses)
 	if err != nil {
 		return "", err
 	}
-	return token, nil
+	return transaction(ctx, s, func(tx *sql.Tx) (string, error) {
+		token := credential()
+		key := digest(token)
+		now := s.now().Unix()
+		if _, err := tx.ExecContext(ctx, `DELETE FROM invite_certificate_names WHERE invite IN
+			(SELECT token FROM invites WHERE expires<=?)`, now); err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO invites VALUES (?,?,?,?,NULL)", key, project, pool, now+900); err != nil {
+			return "", err
+		}
+		if len(names) != 0 {
+			value, err := json.Marshal(names)
+			if err != nil {
+				return "", err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO invite_certificate_names VALUES (?,?)", key, string(value)); err != nil {
+				return "", err
+			}
+		}
+		return token, nil
+	})
 }
 
 func (s *Store) Enroll(ctx context.Context, invite string, request Enrollment) (string, error) {
@@ -99,6 +120,22 @@ func (s *Store) Enroll(ctx context.Context, invite string, request Enrollment) (
 		}
 		node := randomID()
 		if _, err := tx.ExecContext(ctx, "INSERT INTO nodes VALUES (?,?,?,?,?,0,1,0)", node, hash, project, pool, request.Name); err != nil {
+			return "", err
+		}
+		var addresses string
+		err = tx.QueryRowContext(ctx, "SELECT addresses FROM invite_certificate_names WHERE invite=?", inviteHash).Scan(&addresses)
+		if err == nil {
+			var names []string
+			if err := json.Unmarshal([]byte(addresses), &names); err != nil {
+				return "", err
+			}
+			if err := assignCertificateNames(ctx, tx, node, names, s.now().Unix()); err != nil {
+				return "", err
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM invite_certificate_names WHERE invite=?", inviteHash); err != nil {
+				return "", err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE invites SET node=? WHERE token=?", node, inviteHash)

@@ -109,6 +109,20 @@ decklab-center --db "$db" station-certificate-addresses "$node_id" 192.0.2.10 19
 取消分配或退休工位后，中心停止为其签发。旧证书在到期前仍能被信任，
 中心会保留相关地址直到旧证书到期。
 
+#### 内部工位首次安装
+
+先在组织 DNS 中准备工位的地址记录，确认客户端可访问工位的 HTTPS 端口。中心管理员在部署时为每台工位生成独立的一次性文件。域名和 IP 由管理员指定，随登记一起保存，工位随后自动申请证书。
+
+```sh
+umask 077
+decklab-center --db "$db" invite team --station-name "Firmware bench" \
+  --certificate-addresses "firmware-bench.example.test" > fleet-bootstrap.json
+```
+
+部署流程把 `fleet-bootstrap.json` 交给对应工位，放在 DeckLab 运行数据目录。Ubuntu 默认在 `/data/decklab-data/`，文件归 `decklab` 所有，权限为 `0600`。Windows 默认为安装目录下的 `data`，文件只授权给运行 DeckLab 的账号及管理员。设置了 `DECKLAB_BASE` 的工位用实际目录。文件包含短期注册码，应在生成后的十五分钟内送达，使用成功后工位会删除它。统一安装包只携带中心地址和信任证书。已登记的工位保留原登记。
+
+首次从本机 `http://127.0.0.1:8898/` 设置管理员密码后，页面打开「工位初始化向导」。证书加载后可从向导打开 HTTPS 入口，并使用同一管理员密码登录。板卡可在等待签发期间接线。已安装的工位从「系统配置 → 刷机与接线 → 初始化向导」继续。
+
 ### 在 Kubernetes 上部署团队中心
 
 仓库的 `packaging/kubernetes/fleet-center/` 提供 Deployment、HTTPS Service、

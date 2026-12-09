@@ -143,10 +143,11 @@ function GroupPart({view, group, part, onChange, onOpenTitanX, onCopyPassword}: 
         onChange:value => { view.draft.documents[name] = documentText(value); onChange(); }}))) : null);
 }
 
-export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring, onCopyPassword}: DraftProps & {
+export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring, onOpenWiringGuide, onCopyPassword}: DraftProps & {
   group: SettingGroup;
   onOpenTitanX?: () => void;
   onOpenWiring: () => void;
+  onOpenWiringGuide?: () => void;
   onCopyPassword?: () => void;
 }) {
   const [id, title] = group;
@@ -154,7 +155,8 @@ export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring, onC
     h('h3', null, title), h('p', null, headers[id]),
     id === 'flash' ? h('div', {className:'settings-callout'},
       h('div', null, h('strong', null, '工位接线'), h('small', null, '将控制器槽位绑定到开发板，用于复位和进入下载模式。')),
-      h('button', {type:'button', onClick:onOpenWiring}, '管理接线')) : null,
+      h('button', {type:'button', onClick:onOpenWiring}, '管理接线'),
+      onOpenWiringGuide ? h('button', {type:'button', onClick:onOpenWiringGuide}, '初始化向导') : null) : null,
     groupParts(group, view.fields, view.snapshot).map(part => h(GroupPart, {
       key:part[0], view, group:id, part, onChange, onOpenTitanX, onCopyPassword})));
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"decklab/fleet-center/internal/maintenance"
 	"decklab/fleet-center/internal/server"
@@ -71,17 +72,31 @@ func run(args []string) error {
 		}
 		invite := flag.NewFlagSet("invite", flag.ContinueOnError)
 		pool := invite.String("pool", "personal", "station pool")
+		stationName := invite.String("station-name", "", "emit a workstation bootstrap document with this display name")
+		addresses := invite.String("certificate-addresses", "", "comma-separated addresses assigned on enrollment")
 		if err := invite.Parse(rest[1:]); err != nil {
 			return err
 		}
 		if invite.NArg() != 0 {
 			return errors.New("unexpected invite options")
 		}
-		token, err := storage.Invite(ctx, rest[0], *pool)
-		if err == nil {
-			fmt.Println(token)
+		var names []string
+		if *addresses != "" {
+			names = strings.Split(*addresses, ",")
 		}
-		return err
+		if *stationName != "" && (strings.TrimSpace(*stationName) != *stationName || len([]rune(*stationName)) > 80 ||
+			strings.ContainsFunc(*stationName, unicode.IsControl)) {
+			return errors.New("invalid workstation display name")
+		}
+		token, err := storage.Invite(ctx, rest[0], *pool, names...)
+		if err != nil {
+			return err
+		}
+		if *stationName != "" {
+			return json.NewEncoder(os.Stdout).Encode(map[string]string{"station_name": *stationName, "registration_code": token})
+		}
+		fmt.Println(token)
+		return nil
 	case "nodes":
 		if len(rest) != 1 {
 			return errors.New("usage: nodes PROJECT")

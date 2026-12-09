@@ -41,7 +41,7 @@ func CertificateName(value string) (string, error) {
 	return name, nil
 }
 
-func (s *Store) AssignCertificateNames(ctx context.Context, id string, addresses []string) ([]string, error) {
+func normalizeCertificateNames(addresses []string) ([]string, error) {
 	names := make([]string, 0, len(addresses))
 	for _, address := range addresses {
 		name, err := CertificateName(address)
@@ -54,6 +54,14 @@ func (s *Store) AssignCertificateNames(ctx context.Context, id string, addresses
 	}
 	if len(names) > 8 {
 		return nil, invalid("too-many-station-certificate-addresses")
+	}
+	return names, nil
+}
+
+func (s *Store) AssignCertificateNames(ctx context.Context, id string, addresses []string) ([]string, error) {
+	names, err := normalizeCertificateNames(addresses)
+	if err != nil {
+		return nil, err
 	}
 	if !validText(id, 128) {
 		return nil, invalid("invalid-text")
@@ -73,25 +81,29 @@ func (s *Store) AssignCertificateNames(ctx context.Context, id string, addresses
 		if _, err := tx.ExecContext(ctx, "UPDATE station_certificate_names SET position=NULL WHERE node=?", id); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM station_certificate_names WHERE position IS NULL AND reserved_until<=?", s.now().Unix()); err != nil {
-			return nil, err
-		}
-		for index, name := range names {
-			var owner string
-			err := tx.QueryRowContext(ctx, "SELECT node FROM station_certificate_names WHERE name=?", name).Scan(&owner)
-			if err == nil && owner != id {
-				return nil, &Error{409, "station-certificate-address-already-assigned"}
-			}
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO station_certificate_names(name,node,position) VALUES (?,?,?)
-				ON CONFLICT(name) DO UPDATE SET position=excluded.position`, name, id, index); err != nil {
-				return nil, err
-			}
-		}
-		return names, nil
+		return names, assignCertificateNames(ctx, tx, id, names, s.now().Unix())
 	})
+}
+
+func assignCertificateNames(ctx context.Context, tx *sql.Tx, id string, names []string, now int64) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM station_certificate_names WHERE position IS NULL AND reserved_until<=?", now); err != nil {
+		return err
+	}
+	for index, name := range names {
+		var owner string
+		err := tx.QueryRowContext(ctx, "SELECT node FROM station_certificate_names WHERE name=?", name).Scan(&owner)
+		if err == nil && owner != id {
+			return &Error{409, "station-certificate-address-already-assigned"}
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO station_certificate_names(name,node,position) VALUES (?,?,?)
+				ON CONFLICT(name) DO UPDATE SET position=excluded.position`, name, id, index); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type Certificate struct {

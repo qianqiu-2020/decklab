@@ -100,6 +100,30 @@ class FleetNodeTests(unittest.TestCase):
         self.node.configure(paused=False, share_all=False, shared_serials=[self.sn], revision=1)
         self.executor = StationExecutor(self.node._db, self.collector.connection, self.node._lock)
 
+    def test_internal_bootstrap_keeps_the_original_registration_after_lost_response(self):
+        path = self.base / 'fleet-bootstrap.json'
+        path.write_text(json.dumps({'station_name': 'Test station', 'registration_code': self.invite}))
+        path.chmod(0o600)
+        origin = 'https://center.example.test'
+        with mock.patch('decklab_core.fleet_node.packaged_internal', return_value=True), \
+                mock.patch('decklab_core.fleet_node.deployment_center', return_value=(origin, None)):
+            node = FleetNode(self.base, self.collector.connection, transport=mock.Mock(side_effect=[FleetError('reply lost', 502),
+                {'node_id': 'a' * 32}]))
+        self.addCleanup(node.close)
+        node.start = lambda: node
+        node._bootstrap()
+        self.assertTrue(path.is_file())
+        self.assertFalse(node.snapshot()['enrolled'])
+        node._retry_bootstrap_at = 0
+        node._bootstrap()
+        self.assertFalse(path.exists())
+        self.assertEqual(node.snapshot()['node_id'], 'a' * 32)
+        first, retry = node.transport.call_args_list
+        self.assertEqual(first, retry)
+        self.assertEqual(first.args[:3], (origin, '/api/fleet/enroll', self.invite))
+        self.assertNotIn('token', node.snapshot())
+        self.assertFalse(node.snapshot()['share_all'])
+
     def cmd(self, op, args=None):
         return {'command_id': secrets.token_hex(16), 'allocation_id': self.aid, 'resource_id': self.sn,
                 'serial': self.sn, 'connection_id': self.cid, 'kind': op, 'args': args or {}}
