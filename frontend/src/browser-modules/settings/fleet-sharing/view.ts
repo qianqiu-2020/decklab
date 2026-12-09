@@ -1,4 +1,4 @@
-import type {BoardChoices, Station} from './client';
+import {maintenanceSupported, type BoardChoices, type Station} from './client';
 
 const {h, Fragment} = window.preact;
 
@@ -15,11 +15,11 @@ export function Registration({station}: {station: Station}) {
 }
 
 type ChangeChoice = (event: import('preact').TargetedEvent<HTMLInputElement>) => void;
-function Choice({label, checked, onChange, serial}: {
-  label: string; checked: boolean; onChange: ChangeChoice; serial?: string;
+function Choice({label, checked, onChange, serial, disabled}: {
+  label: string; checked: boolean; onChange: ChangeChoice; serial?: string; disabled?: boolean;
 }) {
   return h('label', {class: 'fleet-resource-option'},
-    h('input', {type: 'checkbox', checked, onChange, value: serial}),
+    h('input', {type: 'checkbox', checked, onChange, value: serial, disabled}),
     h('span', serial ? {'data-i18n-ignore': ''} : null, label));
 }
 
@@ -45,6 +45,7 @@ export function awaitingSync(station: Station) {
 export function SharingPolicy({station, devices, inventoryError, paused, shareAll, selected, maintenance, onPause, onAll, onBoard, onMaintenance}: PolicyProps) {
   const synced = station.last_sync ? new Date(station.last_sync * 1000) : null;
   const pending = awaitingSync(station);
+  const canMaintain = maintenanceSupported(station);
   return h(Fragment, null,
     h('div', {class: 'fleet-station'},
       h('strong', {'data-i18n-ignore': ''}, station.name), h('span', {'data-i18n-ignore': ''}, station.center_url),
@@ -52,16 +53,21 @@ export function SharingPolicy({station, devices, inventoryError, paused, shareAl
         !pending && synced && h('time', {dateTime: synced.toISOString()}, synced.toLocaleString(document.documentElement.lang)))),
     h(Choice, {label: '暂停接收新申请', checked: paused, onChange: onPause}),
     h(Choice, {label: '共享全部设备（包含以后新增的设备）', checked: shareAll, onChange: onAll}),
-    h('fieldset', {disabled: shareAll}, h('legend', null, '选择共享设备'),
+    h('fieldset', null, h('legend', null, '选择共享设备'),
       inventoryError && h('p', null, '暂时无法读取设备清单，已共享的设备仍保留。'),
-      Array.from(devices, ([serial, label]) => h(Choice, {key: serial, serial, label,
-        checked: shareAll || selected.has(serial), onChange: event => onBoard(serial, event.currentTarget.checked)})),
+      !canMaintain && h('p', null, '向支持维护授权的 HTTPS 中心注册后，可共享维护者权限。'),
+      Array.from(devices, ([serial, label]) => {
+        const shared = shareAll || selected.has(serial);
+        return h('div', {key: serial, class: 'fleet-resource-row'},
+          h(Choice, {serial, label, checked: shared, disabled: shareAll,
+            onChange: event => onBoard(serial, event.currentTarget.checked)}),
+          canMaintain && shared && h('select', {'aria-label': window.DeckLabI18n.translate('共享权限') + ' · ' + label,
+            value: maintenance.has(serial) ? 'maintainer' : 'allocation',
+            onChange: (event: import('preact').TargetedEvent<HTMLSelectElement>) =>
+              onMaintenance(serial, event.currentTarget.value === 'maintainer')},
+          h('option', {value: 'maintainer'}, '维护者'), h('option', {value: 'allocation'}, '仅调度')));
+      }),
       !devices.size && h('p', null, '暂无可选择的设备')),
-    station.center_url.startsWith('https://') && h('fieldset', null,
-      h('legend', null, '通过中心开放维护'),
-      h('p', null, '所选板卡可从中心获取临时网页和 MCP 维护权限。'),
-      Array.from(devices, ([serial, label]) => shareAll || selected.has(serial) ? h(Choice, {
-        key:serial, serial, label, checked: maintenance.has(serial),
-        onChange:event => onMaintenance(serial, event.currentTarget.checked)}) : null)),
+    canMaintain && shareAll && h('p', null, '以后新增的设备仅加入调度，可在列表中开放维护权限。'),
     station.error && h('p', {role: 'alert'}, station.error));
 }

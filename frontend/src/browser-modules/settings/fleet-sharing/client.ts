@@ -43,6 +43,10 @@ export interface BoardChoices {
   inventoryError: boolean;
 }
 
+export function maintenanceSupported(station: Station) {
+  return station.maintenance_serials !== undefined && station.center_url.startsWith('https://');
+}
+
 export async function stationRequest(payload: StationRequest | undefined, signal: AbortSignal): Promise<Station> {
   // The administrative API has a strict schema; terminal client IDs do not belong in it.
   const response = await window.fetch('/api/fleet-node', payload ? {

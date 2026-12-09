@@ -1,5 +1,5 @@
 import type {ClassAttributes} from 'preact';
-import {sharedBoards, stationRequest, type BoardChoices, type ConfigureRequest, type EnrollRequest,
+import {maintenanceSupported, sharedBoards, stationRequest, type BoardChoices, type ConfigureRequest, type EnrollRequest,
   type Station, type StationRequest} from './client';
 import {awaitingSync, Registration, SharingPolicy, type Policy} from './view';
 
@@ -169,11 +169,28 @@ export class FleetSharing extends Component<SharingProps, SharingState> {
         }},
         station.enrolled ? h(SharingPolicy, {...state, station,
           onPause: event => this.setState({paused: event.currentTarget.checked}),
-          onAll: event => this.setState({shareAll: event.currentTarget.checked}),
-          onBoard: (serial, checked) => this.setState(({selected}) => {
-            const next = new Set(selected);
-            if (checked) next.add(serial); else next.delete(serial);
-            return {selected: next};
+          onAll: event => {
+            const shareAll = event.currentTarget.checked;
+            this.setState(({station, devices, selected, maintenance}) => {
+              const next = new Set(maintenance);
+              if (shareAll && station && !station.share_all && maintenanceSupported(station)) {
+                for (const serial of devices.keys()) {
+                  if (!selected.has(serial)) next.add(serial);
+                }
+              }
+              return {shareAll, maintenance: next};
+            });
+          },
+          onBoard: (serial, checked) => this.setState(({selected, maintenance}) => {
+            const boards = new Set(selected), maintained = new Set(maintenance);
+            if (checked) {
+              boards.add(serial);
+              if (maintenanceSupported(station)) maintained.add(serial);
+            } else {
+              boards.delete(serial);
+              maintained.delete(serial);
+            }
+            return {selected: boards, maintenance: maintained};
           }),
           onMaintenance: (serial, checked) => this.setState(({maintenance}) => {
             const next = new Set(maintenance);

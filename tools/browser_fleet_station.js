@@ -298,8 +298,7 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     assert.ok(await evaluate('document.querySelector("#settings-panel-fleet").scrollWidth <= document.querySelector("#settings-panel-fleet").clientWidth'));
     await click(pane + ' form > label:first-of-type input');
     await click(pane + ' form > label:nth-of-type(2) input');
-    assert.ok(await evaluate('document.querySelector("#settings-panel-fleet fieldset").disabled'));
-    assert.ok(await evaluate('Array.from(document.querySelectorAll("#settings-panel-fleet fieldset input")).every(input => input.checked)'));
+    assert.ok(await evaluate('Array.from(document.querySelectorAll("#settings-panel-fleet fieldset input")).every(input => input.checked && input.disabled)'));
     await click(pane + ' form > label:nth-of-type(2) input');
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#settings-panel-fleet fieldset input:checked"), input => input.value)'), ['DEMO-002']);
     await click(pane + ' form > label:nth-of-type(2) input');
@@ -376,10 +375,51 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     await wait('document.querySelector("#settings-panel-fleet input[type=password]")?.value === ""', 'show a fresh enrollment form');
     await click('.settings-header button:last-child');
     await wait('!document.querySelector(".settings-dialog")', 'close unregistered station settings');
+
+    // The fixture's real center runs on HTTP. Exercise HTTPS-only settings
+    // with a saved policy and inspect the exact revision submitted by the UI.
+    await evaluate(`(() => {
+      const send = window.fetch;
+      let station = {enrolled:true, name:'Role fixture', center_url:'https://center.example.test',
+        paused:false, share_all:false, shared_serials:['DEMO-001', 'EXISTING-001'],
+        maintenance_serials:['EXISTING-001'], revision:1, last_sync:0, error:''};
+      window.fetch = (url, options) => {
+        if (url !== '/api/fleet-node') return send(url, options);
+        if (options?.method === 'POST') {
+          window.sharingRoleSave = JSON.parse(options.body);
+          station = {...station, ...window.sharingRoleSave, revision:station.revision + 1};
+        }
+        return Promise.resolve(Response.json(station));
+      };
+    })()`);
+    await click('#b-settings');
+    await wait('document.querySelector(".settings-dialog")?.open', 'open the HTTPS sharing policy fixture');
+    await click('#settings-tab-fleet');
+    const role = serial => `document.querySelector(${JSON.stringify(pane + ` input[value=${serial}]`)})
+      ?.closest('.fleet-resource-row').querySelector('select')`;
+    await wait(`${role('DEMO-001')}?.value === 'allocation'`, 'retain scheduling-only permission from the saved policy');
+    assert.equal(await evaluate(`${role('EXISTING-001')}?.value`), 'maintainer');
+    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(pane + ' fieldset')}).length`), 1);
+    await click(board);
+    await wait(`${role('DEMO-002')}?.value === 'maintainer'`, 'default the newly shared board to maintainer');
+    await evaluate(`(() => {
+      const select = ${role('EXISTING-001')};
+      select.value = 'allocation';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    await apply();
+    await wait('window.sharingRoleSave?.revision === 1', 'save per-board permissions in the existing sharing policy');
+    assert.deepEqual(await evaluate('window.sharingRoleSave.shared_serials'), ['DEMO-001', 'DEMO-002', 'EXISTING-001']);
+    assert.deepEqual(await evaluate('window.sharingRoleSave.maintenance_serials'), ['DEMO-002']);
+    await feedback('共享设置已保存');
+    await wait(`${role('EXISTING-001')}?.value === 'allocation'`, 'restore the saved downgrade');
+    await click('.settings-header button:last-child');
+    await wait('!document.querySelector(".settings-dialog")', 'close the HTTPS sharing policy fixture');
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440, height:960, deviceScaleFactor:1, mobile:false});
     console.log('ok - workstation Web registration, board selection, pause/resume, persisted settings, mobile viewport and translation');
     console.log('ok - workstation Web reflects new sharing revisions and preserves a conflicting draft until refresh');
     console.log('ok - workstation Web unenrollment clears sharing only after center confirmation');
+    console.log('ok - workstation Web saves per-board roles in one list and defaults new shares to maintainer');
   } finally {
     if (center.pid && center.exitCode === null && center.signalCode === null) {
       const stopped = new Promise(resolve => center.once('exit', resolve));

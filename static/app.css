@@ -1349,6 +1349,10 @@
 .settings-pane h3 { font-size:18px; }
 .settings-pane .fleet-resource-option {display:flex; align-items:center; gap:.5rem; margin:.45rem 0}
 .settings-pane .fleet-resource-option input {width:auto; flex:none}
+.settings-pane .fleet-resource-row {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.25rem .75rem; padding:.35rem 0}
+.settings-pane .fleet-resource-row + .fleet-resource-row {border-top:1px solid var(--line)}
+.settings-pane .fleet-resource-row .fleet-resource-option {flex:1 1 15rem; min-width:0; margin:0}
+.settings-pane .fleet-resource-row select {width:auto; max-width:100%; margin-inline-start:auto}
 .fleet-station {display:grid; gap:3px; margin-bottom:12px; overflow-wrap:anywhere}
 .fleet-station > span {font-size:13px; color:var(--ink-3)}
 .fleet-station time {margin-inline-start:.5em}
