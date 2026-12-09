@@ -14,11 +14,16 @@ interface View {
   grantRequest: number;
   revoking: Set<string>;
   creating: boolean;
-  issued: {token: string; id: string} | null;
+  issued: {token: string; id: string; serviceName: string} | null;
   name: string;
   role: Role;
+  targetPrompt: string;
+  promptOnly: boolean;
+  promptCopyId: number;
+  copiedPrompt: string;
   endpointField?: HTMLInputElement | null;
   configField?: HTMLTextAreaElement | null;
+  promptField?: HTMLTextAreaElement | null;
 }
 
 export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => Access, selected: SelectedBoard, openCollaboration: () => void) {
@@ -27,15 +32,39 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
   dialog.textContent = '';
 
   function configText(current: View, endpoint: string) {
-    return current.issued && endpoint ? JSON.stringify({mcpServers:{decklab:{
+    return current.issued && endpoint ? JSON.stringify({mcpServers:{[current.issued.serviceName]:{
       type:'http', url:endpoint, headers:{Authorization:'Bearer ' + current.issued.token},
     }}}, null, 2) : '';
+  }
+
+  function serviceName(current: View, id: string) {
+    const board = current.board;
+    const label = current.scope === 'all' ? 'all' : [board?.label, board?.serial, board?.key]
+      .map(value => (value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 16).replace(/^-|-$/g, ''))
+      .find(Boolean) || 'board';
+    return 'decklab-' + label + '-' + id;
   }
 
   function deviceGrant(board: Board | null): GrantRequest | undefined {
     if (board?.serial) return {scope:'device', serial:board.serial};
     if (board?.alive && board.key && board.connection_id)
       return {scope:'connection', key:board.key, connection_id:board.connection_id};
+  }
+
+  function targetPrompt(board: Board | null) {
+    const target = deviceGrant(board);
+    if (!board || !target) return '';
+    const identity = 'serial' in target ? {name:board.label || board.key, serial:target.serial}
+      : {name:board.label || board.key, key:target.key, connection_id:target.connection_id};
+    const text = '使用已配置的 DeckLab MCP。先调用 list_devices 核对目标 {target}。本次只操作匹配的设备。找不到目标时，停止并告诉我。';
+    return (window.DeckLabI18n?.translate?.(text) ?? text).replace('{target}', () => JSON.stringify(identity));
+  }
+
+  function agentPrompt(current: View, config: string) {
+    if (!current.targetPrompt || !config) return current.targetPrompt || config;
+    const text = '如果已有可用的 DeckLab MCP 连接，请复用。否则将下方配置按名称加入客户端，再核对目标设备。';
+    const setup = window.DeckLabI18n?.translate?.(text) ?? text;
+    return setup + '\n\n' + current.targetPrompt + '\n\n```json\n' + config + '\n```';
   }
 
   function grantHint(current: View) {
@@ -55,6 +84,8 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
   function paint(current: View) {
     if (view !== current) return;
     const {endpoint, error} = connection(access(), current);
+    const config = configText(current, endpoint);
+    const prompt = current.targetPrompt && agentPrompt(current, current.promptOnly ? '' : config);
     const {scope, mode, address, notice, grants, listError, revoking, creating, issued} = current;
     const levels: Role[] = ['observer', 'operator', 'maintainer'];
     const maxRole = access().collaborator?.role ?? 'maintainer';
@@ -63,7 +94,8 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     if (availableRoles.length && !availableRoles.includes(current.role)) current.role = maxRole;
     render(h(AgentSharing, {
       current:{scope, mode, address, notice, grants, listError, revoking, creating, issued:!!issued, name:current.name},
-      endpoint, error, config:configText(current, endpoint), hint:grantHint(current),
+      endpoint, error, config, hint:grantHint(current), serviceName:issued?.serviceName,
+      prompt, promptIncludesConfig:!!config && !current.promptOnly, promptCopied:!!prompt && current.copiedPrompt === prompt,
       publicOrigin:!!access().public_origin, fixedOrigin:!!(access().public_origin || access().dedicated_https),
       canCreate:scope === 'all' || !!deviceGrant(current.board),
       delegated:!!access().collaborator,
@@ -72,12 +104,14 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
       close:() => { dismiss(); dialog.close(); },
       setScope:value => { current.scope = value; current.issued = null; announce(current, ''); },
       setMode:value => chooseAddress(current, value),
-      setAddress:value => { current.address = value; paint(current); },
-      setName:value => { current.name = value; current.issued = null; paint(current); },
-      setRole:value => { current.role = value; current.issued = null; paint(current); },
+      setAddress:value => { current.address = value; announce(current, ''); },
+      setName:value => { current.name = value; current.issued = null; announce(current, ''); },
+      setRole:value => { current.role = value; current.issued = null; announce(current, ''); },
       setEndpointField:node => { current.endpointField = node; },
       setConfigField:node => { current.configField = node; },
-      copy:config => { void copyAgent(current, config); }, issue:() => { void issue(current); },
+      setPromptField:node => { current.promptField = node; },
+      copy:config => { void copyAgent(current, config); }, copyPrompt:() => { void copyDeviceText(current, true); },
+      issue:() => { void issue(current); },
       refresh:() => { void loadGrants(current); }, revoke:grant => { void revoke(current, grant); },
     }), dialog);
   }
@@ -123,7 +157,9 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
         headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:grant.id})});
       const result = await reply<{sessions_closed: boolean}>(response, '撤销失败');
       if (!visible(current)) return;
-      if (current.issued?.id === grant.id) current.issued = null;
+      if (current.issued?.id === grant.id) {
+        current.issued = null;
+      }
       announce(current, result.sessions_closed ? '授权已撤销，相关终端会话已关闭'
         : '授权已撤销；若 collector 暂不可用，请稍后关闭遗留终端会话');
       await loadGrants(current);
@@ -149,10 +185,12 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
       const result = await reply<{token: string; grant: Grant}>(response, '授权失败');
       if (!visible(current)) return;
       if (!result.token || !result.grant?.id) throw new Error('授权失败');
-      current.issued = {token:result.token, id:result.grant.id};
+      current.issued = {token:result.token, id:result.grant.id, serviceName:serviceName(current, result.grant.id)};
       paint(current);
       const text = configText(current, connection(access(), current).endpoint);
-      if (text) {
+      if (text && current.targetPrompt) {
+        await copyDeviceText(current, false, true);
+      } else if (text) {
         const active = () => visible(current) && configText(current, connection(access(), current).endpoint) === text;
         try {
           await copyShareText(text, active, current.configField);
@@ -171,6 +209,7 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
   }
 
   async function copyAgent(current: View, config: boolean) {
+    if (config && current.targetPrompt) return copyDeviceText(current, false);
     const endpoint = connection(access(), current).endpoint;
     const value = config ? configText(current, endpoint) : endpoint;
     if (!visible(current) || !value) return;
@@ -187,10 +226,35 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     }
   }
 
+  async function copyDeviceText(current: View, onlyPrompt: boolean, automatic = false) {
+    if (!visible(current) || !current.targetPrompt) return;
+    const config = onlyPrompt ? '' : configText(current, connection(access(), current).endpoint);
+    if (!onlyPrompt && !config) return;
+    const output = agentPrompt(current, config);
+    const id = ++current.promptCopyId;
+    current.promptOnly = onlyPrompt;
+    current.copiedPrompt = '';
+    paint(current);
+    const active = () => visible(current) && current.promptCopyId === id && current.promptField?.value === output;
+    try {
+      await copyShareText(output, active, current.promptField);
+      if (!active()) return;
+      current.copiedPrompt = output;
+      announce(current, automatic ? '已自动复制给 AI 的内容' : '已复制给 AI 的内容');
+    } catch (_) {
+      if (!active()) return;
+      announce(current, '剪贴板不可用，请手动复制下方内容');
+      current.promptField?.focus();
+      current.promptField?.select();
+    }
+  }
+
   function dismiss() {
     if (!view) return;
     view.issued = null;
     if (view.configField) view.configField.value = '';
+    if (view.promptField) view.promptField.value = '';
+    view.copiedPrompt = '';
     view = null;
     render(null, dialog);
   }
@@ -199,9 +263,10 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     if (dialog.open || !access().agent_share_enabled) return;
     dismiss();
     const board = selected();
-    const current: View = {board:board ? {...board} : null, scope, mode:'local', address:'', notice:'',
+    const current: View = {board:board ? {...board} : null, scope:'all', mode:'local', address:'', notice:'',
       grants:null, listError:'', grantRequest:0, revoking:new Set(), creating:false, issued:null, name:'',
-      role:access().collaborator?.role ?? 'operator'};
+      role:access().collaborator?.role ?? 'operator', targetPrompt:scope === 'device' ? targetPrompt(board ?? null) : '',
+      promptOnly:false, promptCopyId:0, copiedPrompt:''};
     view = current;
     chooseAddress(current, access().dedicated_https || shareOrigin(access()) ? 'lan' : 'local');
     dialog.showModal();

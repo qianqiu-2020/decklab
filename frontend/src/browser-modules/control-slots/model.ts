@@ -70,13 +70,18 @@ interface Group {id: string; rows: Slot[]}
 export interface WiringGuide {
   step: 'access' | 'wiring';
   accessStatus: string;
+  accessChecked?: boolean;
+  accessFailed?: boolean;
   httpsOrigin: string;
   selfEnrollment?: boolean;
   enrolled?: boolean;
+  enrolling?: boolean;
   stationName?: string;
+  registeredName?: string;
+  certificateAttention?: boolean;
   enrollmentError?: string;
   boardType?: WiringBoard;
-  wiringSlot?: number;
+  diagramPower?: boolean;
   pendingKey: string;
   verified?: {serial: string; uart?: string; usb?: string};
 }
@@ -127,7 +132,7 @@ export interface WiringActions {
   guideWiring: () => void;
   guideStationName: (name: string) => void;
   guideEnroll: () => void;
-  guideDiagram: (boardType: WiringBoard, slot: number) => void;
+  guideDiagram: (boardType: WiringBoard, power: boolean) => void;
   guideAccess: () => void;
   guideRefresh: () => void;
   guideChoose: (key: string) => void;

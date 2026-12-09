@@ -187,7 +187,7 @@ async function fixture(access = {}, origin = local) {
 }
 
 const token = id => 'fixture-only-token-' + id;
-const config = fixture => JSON.parse(fixture.byId('agent-share-text').value).mcpServers.decklab;
+const config = fixture => Object.values(JSON.parse(fixture.byId('agent-share-text').value).mcpServers)[0];
 const archiveOrigin = fixture => fixture.context.DeckLabPageShareOrigin();
 
 async function grantLifecycle() {
@@ -196,10 +196,16 @@ async function grantLifecycle() {
   assert.equal(h.byId('b-device-share').hidden, false);
   assert.equal(h.byId('b-agent-share').disabled, false);
   await h.click('b-agent-share');
-  assert.match(h.byId('agent-share-dialog').textContent, /Streamable HTTP/);
+  assert.match(h.byId('agent-share-prompt-help').textContent, /生成授权后会附上 MCP 配置/);
   assert.doesNotMatch(h.byId('agent-share-dialog').textContent, /stdio|pip install|SKILL\.md/);
   assert.equal(h.document.getElementById('agent-share-format'), null);
-  assert.equal(h.byId('agent-share-scope').value, 'device');
+  assert.equal(h.byId('agent-share-scope').value, 'all');
+  assert.match(h.byId('agent-share-prompt').value, /list_devices.*SN-A/);
+  assert.doesNotMatch(h.byId('agent-share-prompt').value, /mcpServers|Bearer/);
+  await h.click('agent-share-copy-prompt');
+  assert.match(h.copied.at(-1), /list_devices.*SN-A/);
+  assert.doesNotMatch(h.copied.at(-1), /mcpServers|Bearer/);
+  assert.equal(h.count('/api/agent-share'), 0);
   assert.equal(h.byId('agent-share-copy-endpoint').disabled, false);
   assert.equal(h.byId('agent-share-address-mode').value, 'lan');
   assert.equal(h.byId('agent-share-url').value, lan);
@@ -212,12 +218,15 @@ async function grantLifecycle() {
 
   await h.click('agent-share-create');
   assert.deepEqual(h.requests.find(request => request.route === '/api/agent-share').body,
-    {scope:'device', serial:boardA.serial});
+    {scope:'all', serial:''});
   const issued = h.byId('agent-share-text').value;
-  assert.deepEqual(JSON.parse(issued), {mcpServers:{decklab:{
+  assert.deepEqual(config(h), {
     type:'http', url:lan + '/mcp', headers:{Authorization:'Bearer ' + token('fixture-1')},
-  }}});
-  assert.equal(h.copied.at(-1), h.byId('agent-share-text').value);
+  });
+  assert.match(h.copied.at(-1), /list_devices.*SN-A/);
+  assert.ok(h.copied.at(-1).includes(issued));
+  assert.equal(h.byId('agent-share-prompt').value, h.copied.at(-1));
+  assert.match(h.byId('agent-share-status').textContent, /已自动复制/);
   assert.equal(h.byId('agent-share-create').hidden, true);
   assert.equal(h.byId('agent-share-copy').hidden, false);
   assert.equal(h.byId('agent-share-text').hidden, false);
@@ -239,7 +248,7 @@ async function grantLifecycle() {
   assert.equal(h.controls.nativeCopies, 1, 'clipboard rejection keeps the HTTP fallback');
   h.controls.rejectClipboard = false;
   await h.click('agent-share-copy');
-  assert.equal(h.copied.at(-1), h.byId('agent-share-text').value);
+  assert.ok(h.copied.at(-1).includes(h.byId('agent-share-text').value));
   h.byId('agent-share-grants').children[0].children[1].click();
   await tick();
   assert.equal(h.grants[0].revoked, 2);
@@ -250,6 +259,7 @@ async function grantLifecycle() {
   h.select({key:'usb-attachment', label:'串口', alive:true, connection_id:'fixture-connection'});
   await h.click('agent-share-close');
   await h.click('b-agent-share');
+  h.change('agent-share-scope', 'device');
   assert.equal(h.byId('agent-share-create').disabled, false, 'an active port can be shared without a board serial');
   assert.match(h.byId('agent-share-hint').textContent, /无需识别/);
   await h.click('agent-share-create');
@@ -263,6 +273,8 @@ async function grantLifecycle() {
   assert.equal(h.document.getElementById('agent-share-text'), null);
   h.select({key:'usb-attachment', label:'串口', alive:false});
   await h.click('b-agent-share');
+  assert.equal(h.document.getElementById('agent-share-copy-prompt'), null);
+  h.change('agent-share-scope', 'device');
   assert.equal(h.byId('agent-share-scope').value, 'device', 'an unavailable port does not widen the grant');
   assert.equal(h.byId('agent-share-create').disabled, true);
 }
@@ -270,6 +282,7 @@ async function grantLifecycle() {
 async function grantRaces() {
   const h = await fixture();
   await h.click('b-agent-share');
+  h.change('agent-share-scope', 'device');
   const grant = h.controls.grantGate = deferred();
   await h.click('agent-share-create');
   h.change('agent-share-address-mode', 'local');
@@ -282,6 +295,7 @@ async function grantRaces() {
   await h.click('agent-share-close');
   h.select(boardB);
   await h.click('b-agent-share');
+  h.change('agent-share-scope', 'device');
   const oldCopies = h.copied.length;
   grant.resolve();
   await tick();
@@ -315,6 +329,7 @@ async function grantRaces() {
     await h.click('agent-share-close');
     h.select(boardA);
     await h.click('b-agent-share');
+    h.change('agent-share-scope', 'device');
   });
   assert.match(h.byId('agent-share-hint').textContent, /SN-A/);
 }

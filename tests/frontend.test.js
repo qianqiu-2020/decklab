@@ -5799,10 +5799,13 @@ test('the initialization guide links to HTTPS and verifies two boards in success
   };
   assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
   button('开始接线').click();
-  assert.match(dialog.textContent, /开发板刷机口/);
+  assert.match(dialog.textContent, /刷机 USB/);
   for (const [slot, uart] of pending.entries()) {
     select('wiring-guide-uart', uart.key);
-    select(slot === 0 ? 'wiring-diagram-slot' : 'wiring-local-slot', String(slot));
+    select('wiring-diagram-slot', slot === 0 ? '0' : '1-3');
+    assert.ok(button('进入下载模式并识别').disabled);
+    select('wiring-local-slot', String(slot));
+    select('wiring-diagram-slot', slot === 0 ? '1-3' : '0');
     button('进入下载模式并识别').click();
     const start = request('identify-serial-slot');
     assert.deepEqual([start.body.key, start.body.connection_id, start.body.slot], [uart.key, uart.connection_id, slot]);
@@ -5829,33 +5832,44 @@ test('the initialization guide links to HTTPS and verifies two boards in success
 
 test('the initialization guide registers by name and shows board-specific pin positions', async () => {
   const h = harness({wiring:true});
+  const slots = [0, 1, 2, 3];
+  const controller = {key:'usb-controller', connection_id:'controller-uart', port:'COM7', slots, power_slots:[0]};
   void h.wiring.openGuide();
   h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({managed_https_origins:[]}));
   h.take('/api/fleet-node').resolve({enrolled:false, self_enrollment:true});
   h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[],
-    boards:[], serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+    boards:[], serial_controllers:[controller], pending_uarts:[],
+    serial_bindings:slots.map(slot => ({slot, controller_key:controller.key, serial:'OCCUPIED-' + slot}))});
   await drain();
   const dialog = h.document.body.children.at(-1);
   const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
   const field = id => children(dialog).find(node => node.getAttribute?.('id') === id);
+  const accessStep = () => children(dialog).find(node => node.tagName === 'button' && node.textContent === '工位访问');
+  accessStep().click();
+  const oldAccess = h.requests.filter(item => item.url === '/api/access').at(-1);
+  const oldRegistration = h.take('/api/fleet-node');
   const name = children(dialog).find(node => node.tagName === 'input');
   name.value = 'test-station';
   name.emit('input');
   children(dialog).find(node => node.tagName === 'form').emit('submit', {type:'submit', preventDefault() {}});
   const enroll = h.take('/api/fleet-node', request => request.body?.action === 'self-enroll');
   assert.deepEqual(enroll.body, {action:'self-enroll', name:'test-station'});
+  assert.match(dialog.textContent, /正在登记工位/);
+  children(dialog).find(node => node.tagName === 'button' && node.textContent === '先接线').click();
+  assert.ok(field('wiring-diagram-board'));
   enroll.resolve({enrolled:true});
   await drain();
-  assert.match(dialog.textContent, /工位已登记，正在申请 HTTPS 证书/);
-  children(dialog).find(node => node.tagName === 'button' && node.textContent === '开始接线').click();
+  oldAccess.resolve({managed_https_origins:[]});
+  oldRegistration.resolve({enrolled:false, self_enrollment:true});
+  await drain();
   assert.match(dialog.textContent, /FDL 右脚 · REC.*RST 左脚 · RESET/);
-  const positions = ['右上', '右下', '左上', '左下'];
-  for (const [slot, position] of positions.entries()) {
-    field('wiring-diagram-slot').value = String(slot);
+  assert.deepEqual(field('wiring-diagram-slot').children.map(option => [option.value, option.textContent, !!option.disabled]),
+    [['0', '槽位 0 · 电源键', false], ['1-3', '槽位 1–3 · 复位键（接法相同）', false]]);
+  assert.ok(field('wiring-local-slot').children.slice(1).every(option => option.disabled));
+  for (const [mode, positions] of [['0', ['0']], ['1-3', ['1', '2', '3']]]) {
+    field('wiring-diagram-slot').value = mode;
     field('wiring-diagram-slot').emit('change');
-    assert.ok(children(dialog).some(node => node.getAttribute?.('data-controller-slot') === String(slot)));
-    assert.ok(children(dialog).some(node => node.tagName === 'summary' &&
-      node.textContent === `控制器实物槽位 · Board${slot} · ${position}`));
+    assert.deepEqual(children(dialog).map(node => node.getAttribute?.('data-controller-slot')).filter(Boolean), positions);
   }
   field('wiring-diagram-slot').value = '0';
   field('wiring-diagram-slot').emit('change');
@@ -5864,7 +5878,7 @@ test('the initialization guide registers by name and shows board-specific pin po
   field('wiring-diagram-board').emit('change');
   assert.match(dialog.textContent, /第 3 针 · FC_REC.*第 1 针 · PWR_BTN/);
   assert.match(dialog.textContent, /黑线第 6 针 GND → 转串口 GND.*白线第 9 针 UART_TXD.*绿线第 10 针 UART_RXD/);
-  field('wiring-diagram-slot').value = '1';
+  field('wiring-diagram-slot').value = '1-3';
   field('wiring-diagram-slot').emit('change');
   assert.match(dialog.textContent, /黑线第 6 针 · GND.*黑线第 2 针 GND → 转串口 GND/);
   field('wiring-diagram-slot').value = '0';
@@ -5873,9 +5887,17 @@ test('the initialization guide registers by name and shows board-specific pin po
   field('wiring-diagram-board').emit('change');
   assert.match(dialog.textContent, /FDL 左脚 · 隔离触点.*PWR 右脚 · POWERKEY/);
   assert.match(dialog.textContent, /白线不能接地.*第 8 针 DEBUG_TX.*第 10 针 DEBUG_RX.*供电与刷机共用的 USB-C 口/);
-  field('wiring-diagram-slot').value = '2';
+  field('wiring-diagram-slot').value = '1-3';
   field('wiring-diagram-slot').emit('change');
   assert.match(dialog.textContent, /RST 右脚 · RESET.*RST 左脚 · GND/);
+  accessStep().click();
+  assert.match(dialog.textContent, /工位已登记，正在申请 HTTPS 证书/);
+  const origin = 'https://workstation.example.test:8443';
+  h.requests.filter(item => item.url === '/api/access').at(-1).resolve({public_origin:origin, managed_https_origins:[origin]});
+  h.take('/api/fleet-node').resolve({enrolled:true, name:'test-station', self_enrollment:true});
+  await drain();
+  assert.match(dialog.textContent, /test-station.*中心签发的证书已加载/);
+  assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
 });
 
 test('authorized serial rescue diagnostics release only the reviewed task and display the saved acknowledgment', async () => {

@@ -1,4 +1,4 @@
-import {localSlotAvailable, type WiringActions, type WiringBoard, type WiringState} from './model';
+import type {WiringActions, WiringBoard, WiringState} from './model';
 
 const {h, Fragment} = window.preact;
 
@@ -96,7 +96,7 @@ function controlLeads(board: WiringBoard, power: boolean): Lead[] {
   return wiring[board];
 }
 
-function WiringPhoto({photo, leads = [], port}: {photo: Photo; leads?: Lead[]; port?: Port}) {
+function WiringPhoto({photo, leads = [], ports = []}: {photo: Photo; leads?: Lead[]; ports?: Port[]}) {
   const [left, top, width, height] = photo.crop;
   const position = ([x, y]: Point) => ({left:`${100 * (x - left) / width}%`, top:`${100 * (y - top) / height}%`});
   return h('figure', {className:'wiring-board-photo', style:{aspectRatio:`${width} / ${height}`}},
@@ -105,8 +105,8 @@ function WiringPhoto({photo, leads = [], port}: {photo: Photo; leads?: Lead[]; p
     }}),
     leads.map(({wire, at}, index) => h('span', {key:wire, className:'wiring-photo-pin', 'data-wire':wire, 'aria-hidden':'true',
       style:{...position(at), '--wire-color':wireColors[wire].color}}, String(index + 1))),
-    port ? h('span', {className:'wiring-photo-port', 'aria-hidden':'true', 'data-controller-slot':port.slot,
-      style:position(port.at)}) : null);
+    ports.map(port => h('span', {key:port.pin, className:'wiring-photo-port', 'aria-hidden':'true', 'data-controller-slot':port.slot,
+      style:position(port.at)})));
 }
 
 function LeadList({leads}: {leads: Lead[]}) {
@@ -117,33 +117,33 @@ function LeadList({leads}: {leads: Lead[]}) {
 export function WiringDiagram({state, actions}: {state: WiringState; actions: WiringActions}) {
   const guide = state.guide!;
   const board = guide.boardType ?? 'pico';
-  const slot = state.local.slot ?? guide.wiringSlot ?? 1;
-  const controller = state.inventory?.serial_controllers?.find(item => item.key === state.local.controller);
-  const power = slot === 0;
+  const power = guide.diagramPower ?? false;
   const leads = controlLeads(board, power);
   const serial = serialPhotos[board];
   const serialLeads: Lead[] = board === 'com260' && !power
     ? [{wire:'black', at:[513, 242], pin:'第 2 针 GND → 转串口 GND'}, ...serial.leads.slice(1)]
     : serial.leads;
   const flash = flashPhotos[board];
-  const physicalSlot = controllerPositions[slot];
+  const physicalSlots = controllerPositions.filter(port => (port.slot === 0) === power);
 
   return h('section', {className:'wiring-diagram'},
     h('div', {className:'wiring-guide-picker'},
       h('label', {className:'ft-field'}, '接线图板型',
         h('select', {id:'wiring-diagram-board', value:board, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
-          actions.guideDiagram(event.currentTarget.value as WiringBoard, slot)},
+          actions.guideDiagram(event.currentTarget.value as WiringBoard, power)},
         Object.entries(boards).map(([value, name]) => h('option', {key:value, value}, name)))),
-      h('label', {className:'ft-field'}, '接线图槽位',
-        h('select', {id:'wiring-diagram-slot', value:String(slot), onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
-          actions.guideDiagram(board, Number(event.currentTarget.value))},
-        [0, 1, 2, 3].map(number => h('option', {value:String(number), key:number,
-          disabled:!!(controller && state.inventory && (!controller.slots.includes(number) ||
-            !localSlotAvailable(state.inventory, state.local, number)))}, '槽位 ' + number))))),
-    physicalSlot ? h('details', {className:'wiring-controller-photo'},
-      h('summary', null, h('span', null, '控制器实物槽位'), ' · Board' + slot + ' · ', h('span', null, physicalSlot.pin)),
-      h(WiringPhoto, {photo:controllerPhoto, port:physicalSlot}),
-      h('p', null, '请面向控制器的四个接口，按图连接所选槽位。')) : null,
+      h('label', {className:'ft-field'}, '接线方式',
+        h('select', {id:'wiring-diagram-slot', value:power ? '0' : '1-3', 'aria-describedby':'wiring-diagram-slot-help',
+          onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
+          actions.guideDiagram(board, event.currentTarget.value === '0')},
+        h('option', {value:'0'}, '槽位 0 · 电源键'),
+        h('option', {value:'1-3'}, '槽位 1–3 · 复位键（接法相同）')))),
+    h('p', {id:'wiring-diagram-slot-help', className:'log-note'}, '要识别或绑定板卡，请在下方「USB 串口接线」选择实际槽位。'),
+    h('details', {className:'wiring-controller-photo'},
+      h('summary', null, '控制器实物槽位'),
+      h(WiringPhoto, {photo:controllerPhoto, ports:physicalSlots}),
+      h('p', null, power ? '面向控制器接口，槽位 0 是右上方的 Board0。'
+        : '面向控制器接口，槽位 1、2、3 分别是右下 Board1、左上 Board2、左下 Board3。')),
     h('div', {className:'wiring-board-illustrated'},
       h(WiringPhoto, {photo:controlPhotos[board], leads}),
       h(LeadList, {leads})),
@@ -168,7 +168,7 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
       board === 'com260' ? h('p', null, '串口黑线可接 J14 任一未占用的 GND。图中已避开当前槽位的控制线。') : null,
       h('p', null, '线色沿用 CoM260 接线示例。不同转串口线请按转接器上的 TX、RX、GND 标识接线，VCC 留空。')),
     h('details', {key:board + '-flash'}, h('summary', null, flash.pin),
-      h(WiringPhoto, {photo:flash, port:flash}),
+      h(WiringPhoto, {photo:flash, ports:[flash]}),
       h('p', null, board === 'muse-pi-pro'
         ? '使用支持数据传输的 USB-C 线。刷机口同时承担板卡供电。'
         : '使用支持数据传输的 USB-C 线，开发板另行供电。')));

@@ -25,9 +25,12 @@ function installFixture() {
     },
     configMatches(field, origin, id) {
       try {
-        const parsed = JSON.parse(field.value).mcpServers.decklab;
-        return parsed.type === 'http' && parsed.url === origin + '/mcp' && grantSecrets.has(id) &&
-          parsed.headers.Authorization === 'Bearer ' + grantSecrets.get(id);
+        const entries = Object.entries(JSON.parse(field.value).mcpServers);
+        const [[name, config]] = entries;
+        return entries.length === 1 && name.startsWith('decklab-') && name.endsWith('-' + id) &&
+          name === document.querySelector('#agent-share-service-name').textContent &&
+          config.type === 'http' && config.url === origin + '/mcp' && grantSecrets.has(id) &&
+          config.headers.Authorization === 'Bearer ' + grantSecrets.get(id);
       } catch (_) { return false; }
     },
     isPublicGrantList() {
@@ -36,8 +39,12 @@ function installFixture() {
     },
   };
   Object.defineProperty(navigator, 'clipboard', {configurable:true, value: {
-    writeText() {
+    writeText(value) {
       fixture.clipboardAttempts++;
+      if (fixture.allowClipboard) {
+        fixture.copied = value;
+        return Promise.resolve();
+      }
       if (fixture.holdClipboard) {
         fixture.holdClipboard = false;
         return new Promise((_,reject) => { fixture.denyClipboard = () => reject(new Error('Fixture copy denied')); });
@@ -212,9 +219,15 @@ module.exports = async function checkShare({evaluate, rpc, until}) {
       'a rejected copy cannot select the previous board link after a switch');
 
     await click('#b-agent-share');
-    await wait(`${by('#agent-share-dialog')}.open && ${status('#agent-share-hint', 'DEMO-002')} &&
+    await wait(`${by('#agent-share-dialog')}.open && ${status('#agent-share-hint', '全部设备')} &&
       ${endpoint}.value === shareFixture.station + '/mcp'`, 'selected device grant uses the station MCP address');
-    assert.equal(await selected('#agent-share-scope'), 'device');
+    assert.equal(await selected('#agent-share-scope'), 'all');
+    const prompt = by('#agent-share-prompt');
+    await check(`${prompt}.checkVisibility() && ${prompt}.value.includes('DEMO-002') &&
+      ${prompt}.value.includes('list_devices') && !${prompt}.value.includes('mcpServers')`, 'device instructions are visible before copying or issuing');
+    await click('#agent-share-copy-prompt');
+    await wait(`${prompt}?.value.includes('DEMO-002') && ${prompt}.value.includes('list_devices')`, 'copy the existing-connection instructions');
+    await check(`!${prompt}.value.includes('mcpServers') && shareFixture.issued.length === 0`, 'instructions alone issue no grant');
     await change('#agent-share-url', 'https://other.example.test:8443', 'input');
     await wait(`${by('#agent-share-create')}.disabled && !${endpoint}.value`, 'reject a forged agent address outside the configured station');
     await click('#agent-share-create');
@@ -227,29 +240,46 @@ module.exports = async function checkShare({evaluate, rpc, until}) {
     await wait(status('#agent-share-status', '手动复制'), 'local endpoint can be manually copied');
     await check(`document.activeElement === ${endpoint} && ${endpoint}.selectionStart === 0 &&
       ${endpoint}.selectionEnd === ${endpoint}.value.length`, 'local endpoint fallback selects the complete address');
+    await evaluate('shareFixture.allowClipboard = true');
     await click('#agent-share-create');
     await wait(`${hasOutput} && shareFixture.configMatches(${output}, shareFixture.local, 'fixture-1') &&
       ${grantList}.querySelectorAll('.agent-grant').length === 1`, 'generated Streamable HTTP config and grant record');
-    await check(`shareFixture.issued[0].scope === 'device' && shareFixture.issued[0].serial === 'DEMO-002' &&
-      Object.keys(shareFixture.issued[0]).length === 2 && shareFixture.isPublicGrantList()`, 'serial scope without a bearer in the list');
+    await check(`shareFixture.issued[0].scope === 'all' && shareFixture.issued[0].serial === '' &&
+      ${prompt}.value.includes('DEMO-002') && ${prompt}.value.includes(${output}.value) &&
+      Object.keys(shareFixture.issued[0]).length === 2 && shareFixture.isPublicGrantList()`, 'workstation token plus a board-specific prompt and importable JSON');
+    await check(`shareFixture.copied === ${prompt}.value && ${status('#agent-share-status', '已自动复制')} &&
+      ${status('#agent-share-prompt-help', '粘贴到 AI 对话')}`, 'the exact automatically copied text remains visible with paste instructions');
+    await click('#agent-share-copy-prompt');
+    await check(`shareFixture.copied === ${prompt}.value && !${prompt}.value.includes('mcpServers')`,
+      'the preview follows the prompt-only action');
+    await evaluate('shareFixture.allowClipboard = false');
     await change('#agent-share-address-mode', 'lan');
     await wait(`shareFixture.configMatches(${output}, shareFixture.station, 'fixture-1')`, 'reuse the grant when switching addresses');
+    await evaluate(`shareFixture.firstConfig = JSON.parse(${output}.value).mcpServers`);
     await click('#agent-share-copy');
     await wait(status('#agent-share-status', '手动复制'), 'failed Agent clipboard allows manual copy');
-    await check(`document.activeElement === ${output} && ${output}.selectionStart === 0 &&
-      ${output}.selectionEnd === ${output}.value.length`, 'manual Agent config copy selects the full text');
+    await check(`document.activeElement === ${prompt} && ${prompt}.selectionStart === 0 &&
+      ${prompt}.selectionEnd === ${prompt}.value.length`, 'manual copy selects the full prompt and config');
     await click('#agent-share-grants .agent-grant button');
     await wait(`${status('#agent-share-status', '相关终端会话已关闭')} && !(${hasOutput}) &&
       !!${grantList}.querySelector('.agent-grant.revoked')`, 'revoked grant hides its config and records session closure');
     await check(`shareFixture.revoked[0] === 'fixture-1' && ${endpoint}.checkVisibility() &&
-      !${grantList}.querySelector('.agent-grant.revoked button')`, 'only the chosen grant is revoked');
+      !${grantList}.querySelector('.agent-grant.revoked button') && ${prompt}.value.includes('DEMO-002') &&
+      !${prompt}.value.includes('mcpServers')`, 'revocation removes the credential from the visible prompt');
     await close();
 
     await board('demo-k1');
     await click('#b-agent-share');
+    await change('#agent-share-scope', 'device');
     await wait(`${status('#agent-share-hint', '当前串口连接')} && !${by('#agent-share-create')}.disabled`, 'online anonymous serial can be shared');
     await click('#agent-share-create');
     await wait(`${hasOutput} && shareFixture.configMatches(${output}, shareFixture.station, 'fixture-2')`, 'connection grant uses current station address');
+    await check(`(() => {
+      const second = JSON.parse(${output}.value).mcpServers;
+      const entries = Object.values({...shareFixture.firstConfig, ...second});
+      return entries.length === 2 && entries[0].url === entries[1].url &&
+        entries[0].headers.Authorization !== entries[1].headers.Authorization;
+    })()`, 'two scoped grants coexist under separate names on the same MCP endpoint');
     await check(`!!shareFixture.connection && shareFixture.issued[1].scope === 'connection' && shareFixture.issued[1].key === 'demo-k1' &&
       shareFixture.issued[1].connection_id === shareFixture.connection && !('serial' in shareFixture.issued[1])`,
     'anonymous grant is pinned to its exact live attachment');
@@ -275,6 +305,7 @@ module.exports = async function checkShare({evaluate, rpc, until}) {
     await close();
     await board('demo-k3');
     await click('#b-agent-share');
+    await change('#agent-share-scope', 'device');
     await wait(`${status('#agent-share-hint', 'DEMO-002')} && !${by('#agent-share-create')}.disabled`, 'reopen with a different device scope');
     const copiesBefore = await evaluate('shareFixture.clipboardAttempts');
     await evaluate('shareFixture.finishGrant()');

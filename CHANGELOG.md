@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.183] - 2026-12-10
+
+### Changed
+
+- 工位初始化向导分开显示中心登记和 HTTPS 证书状态。逐板接线将槽位 1–3 合并为一组复位接法，保留槽位 0 的电源键接法。
+- 设备页可以复制当前板卡的任务提示，也可以把提示和 MCP 配置一起复制给 AI。页面显示实际复制的内容。普通工位默认签发全板授权，中心分配继续使用单板授权。
+- 每份 MCP 授权生成独立配置名，同一工位地址下的多份配置可同时导入支持按名称保存的客户端。
+
+### Fixed
+
+- 已绑定的槽位也能查看接线图。切换示意图时，实际用于识别和保存的控制器槽位保持独立。
+
 ## [1.19.182] - 2026-12-09
 
 ### Added
@@ -997,7 +1009,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.167...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.183...HEAD
+[1.19.183]: https://github.com/qianqiu-2020/decklab/compare/v1.19.182...v1.19.183
 [1.19.182]: #119182---2026-12-09
 [1.19.181]: #119181---2026-12-09
 [1.19.180]: #119180---2026-12-09

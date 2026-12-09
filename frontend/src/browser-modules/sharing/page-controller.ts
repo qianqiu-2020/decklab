@@ -70,7 +70,7 @@ export function createPageSharing(access: () => Access, accessLoaded: () => bool
         else void sharePage('device');
       }), deviceAction);
     render(shareButton('b-agent-share', 'robot', 'AI 接入',
-      agent ? '默认仅授权此设备，可在授权范围中更改' : noAgent, false, !agent, () => openAgent('device')), agentAction);
+      agent ? '复用工位授权并复制当前设备的任务提示' : noAgent, false, !agent, () => openAgent('device')), agentAction);
   }
 
   function selectionChanged() {

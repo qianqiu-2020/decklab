@@ -17,6 +17,10 @@ interface DialogProps {
   endpoint: string;
   error: string;
   config: string;
+  serviceName?: string;
+  prompt: string;
+  promptIncludesConfig: boolean;
+  promptCopied: boolean;
   hint: string;
   publicOrigin: boolean;
   fixedOrigin: boolean;
@@ -33,7 +37,9 @@ interface DialogProps {
   setRole(role: Role): void;
   setEndpointField(node: HTMLInputElement | null): void;
   setConfigField(node: HTMLTextAreaElement | null): void;
+  setPromptField(node: HTMLTextAreaElement | null): void;
   copy(config: boolean): void;
+  copyPrompt(): void;
   issue(): void;
   refresh(): void;
   revoke(grant: Grant): void;
@@ -62,10 +68,12 @@ function GrantRows({current, revoke}: Pick<DialogProps, 'current' | 'revoke'>) {
           onClick:() => revoke(grant)}, '撤销')))));
 }
 
-export function AgentSharing({current, endpoint, error, config, hint, publicOrigin, fixedOrigin, canCreate,
+export function AgentSharing({current, endpoint, error, config, serviceName, prompt, promptIncludesConfig, promptCopied, hint, publicOrigin, fixedOrigin, canCreate,
     delegated, role, availableRoles, openCollaboration, close, setScope, setMode, setAddress, setName, setRole,
-    setEndpointField, setConfigField, copy, issue, refresh, revoke}: DialogProps) {
+    setEndpointField, setConfigField, setPromptField, copy, copyPrompt, issue, refresh, revoke}: DialogProps) {
   const createDisabled = !endpoint || current.creating || current.issued || !canCreate;
+  const rawConfig = h('textarea', {id:'agent-share-text', hidden:!config, readOnly:true, spellcheck:false,
+    'aria-label':'Agent 接入配置', 'data-i18n-ignore':'', value:config, ref:setConfigField});
   return h(Fragment, null,
     h('div', {className:'agent-share-head'},
       h('div', null, h('strong', {id:'agent-share-title'}, openCollaboration ? '协作与授权' : 'AI 授权')),
@@ -95,7 +103,7 @@ export function AgentSharing({current, endpoint, error, config, hint, publicOrig
       h('label', null, 'Agent 可访问的服务地址', h('input', {id:'agent-share-url', type:'url', spellcheck:false,
         placeholder:'http://上位机IP:8898', value:current.address, readOnly:fixedOrigin,
         onInput:(event: AddressChange) => setAddress(event.currentTarget.value)}))),
-    h('p', null, '在客户端选择 Streamable HTTP，填入下方地址。生成授权后，将配置中的 Bearer 令牌保存到客户端凭据设置。'),
+    !prompt && h('p', null, '将生成的配置作为新条目添加到 MCP 客户端。手动添加时，使用生成的名称、下方地址和配置中的 Bearer 令牌。'),
     h('div', {className:'agent-share-endpoint'},
       h('label', {className:'agent-share-launcher'}, 'MCP 服务地址',
         h('input', {id:'agent-share-endpoint', type:'url', readOnly:true, spellcheck:false, 'data-i18n-ignore':'',
@@ -105,13 +113,22 @@ export function AgentSharing({current, endpoint, error, config, hint, publicOrig
     h('p', {id:'agent-share-mcp-status', role:'status', hidden:!error}, error),
     h('div', {className:'agent-share-actions'},
       h('button', {className:'pri', type:'button', id:'agent-share-create', hidden:current.issued, disabled:createDisabled,
-        onClick:issue}, '生成并复制'),
+        onClick:issue}, prompt ? '生成并复制给 AI' : '生成并复制'),
       h('button', {className:'pri', type:'button', id:'agent-share-copy', hidden:!current.issued, disabled:!config,
-        onClick:() => copy(true)}, '再次复制'),
+        onClick:() => copy(true)}, prompt ? '再次复制给 AI' : '再次复制'),
+      prompt && h('button', {type:'button', id:'agent-share-copy-prompt', onClick:copyPrompt}, '复制设备任务提示'),
       h('span', {id:'agent-share-status', role:'status'}, current.notice)),
-    h('textarea', {id:'agent-share-text', hidden:!config, readOnly:true, spellcheck:false,
-      'aria-label':'Agent 接入配置', 'data-i18n-ignore':'', value:config,
-      ref:setConfigField}),
+    prompt && h(Fragment, null,
+      h('label', {htmlFor:'agent-share-prompt'}, '给 AI 的内容'),
+      h('p', {id:'agent-share-prompt-help'}, promptCopied ? '可直接粘贴到 AI 对话。'
+        : promptIncludesConfig ? '复制后可粘贴到 AI 对话。'
+          : config ? '这里只显示设备任务提示。「再次复制给 AI」会附上 MCP 配置。'
+            : '已有 MCP 连接时可直接复制设备任务提示。生成授权后会附上 MCP 配置。'),
+      h('textarea', {id:'agent-share-prompt', readOnly:true, rows:4, spellcheck:false, 'aria-describedby':'agent-share-prompt-help',
+        'data-includes-config':String(promptIncludesConfig), 'data-i18n-ignore':'', value:prompt, ref:setPromptField})),
+    config && h('p', null, 'MCP 配置名称', ' ', h('code', {id:'agent-share-service-name'}, serviceName)),
+    config && h('p', null, '如需隔离会话，请在客户端为每个会话或项目只启用对应的授权配置。'),
+    prompt ? h('details', {hidden:!config}, h('summary', null, '原始 MCP 配置'), rawConfig) : rawConfig,
     h('div', {className:'agent-share-head agent-share-list-head'},
       h('strong', null, delegated ? '我发放的授权' : '全站已有授权'),
       h('button', {id:'agent-share-refresh', type:'button', onClick:refresh}, '刷新')),

@@ -543,8 +543,9 @@ async function until(check, description) {
   })`), true);
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await evaluate('document.querySelector("#b-agent-share").click()');
-  assert.equal(await evaluate('document.querySelector("#agent-share-scope").value'), 'device');
+  assert.equal(await evaluate('document.querySelector("#agent-share-scope").value'), 'all');
   if (await evaluate('fetch("/api/access").then(response => response.json()).then(access => access.mcp_enabled)')) {
+    await evaluate('(() => { const field = document.querySelector("#agent-share-scope"); field.value = "device"; field.dispatchEvent(new Event("change")); })()');
     const selectedSerial = await evaluate(`(async () => {
       const selected = document.querySelector('#grid .dev.sel').dataset.key;
       const {devices} = await (await fetch('/api/devices')).json();
@@ -555,7 +556,7 @@ async function until(check, description) {
     const remote = await evaluate(`(async () => {
       const address = document.querySelector('#agent-share-url');
       address.value = location.origin; address.dispatchEvent(new Event('input'));
-      const {type, url, headers} = JSON.parse(document.querySelector('#agent-share-text').value).mcpServers.decklab;
+      const [{type, url, headers}] = Object.values(JSON.parse(document.querySelector('#agent-share-text').value).mcpServers);
       const response = await fetch(url, {
         method: 'POST',
         headers: {...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream'},

@@ -2,14 +2,16 @@
 
 ## Project Structure & Module Organization
 
-`decklab.py` and `decklab_windows.py` start the Linux collector and Windows host. Application modules live in `decklab_core/`, browser code in `static/` and `index.html`, dependencies in `vendor/`, and release tooling in `tools/` and `packaging/`. Start with the [documentation index](docs/index.md) and the [architecture guide](docs/modules/architecture.md).
+`decklab.py` and `decklab_windows.py` start the Linux collector and Windows host. Application modules live in `decklab_core/`. The TypeScript and Preact browser source lives in `frontend/src/`, the page mount points in `index.html`, and styles and images in `static/`. Test and build commands generate the browser JavaScript from the locked frontend dependencies. Go components live under `native/`, including the resource center in `native/fleet-center/` and the workstation gateway in `native/mcp-gateway/`. Release tooling lives in `tools/` and `packaging/`. Start with the [documentation index](docs/index.md) and the [architecture guide](docs/modules/architecture.md).
 
 ## Build, Test, and Development Commands
 
-Use `python3 decklab_demo.py` for local development with simulated devices. Use the real collector only on an idle development host. Run the checks related to your changes before packaging.
+Run `npm --prefix frontend ci` to install the locked frontend dependencies and `python3 tools/dev.py` for the source development loop. Use `python3 decklab_demo.py` to exercise the application with simulated devices. Use the real collector only on an idle development host. Run the checks related to your changes before packaging.
 
 - `python3 -m unittest discover -s tests` runs backend tests.
 - `node tests/frontend.test.js` runs frontend tests.
+- `npm --prefix frontend run check` checks TypeScript. `node tests/share.test.js` and `node tools/demo_smoke.js --share-only` cover browser sharing and MCP access configuration.
+- Run `go test ./...` from the affected Go module, such as `native/fleet-center/`.
 - `python3 tools/check_public_docs.py` checks public configuration and routes against their references.
 - `node tools/demo_smoke.js` exercises the Web UI, API and simulated devices in Chromium.
 - `bash -n rescue.sh` checks shell syntax without performing recovery.
@@ -57,6 +59,14 @@ History uses concise, action-oriented Chinese subjects prefixed with `decklab:` 
 
 Keep a single long-lived branch, `main`; GitHub `main` must always fast-forward to it and is never force-pushed. Do not create `release/*` or version-named branches (such as `decklab-1.17.40`). A release is an annotated `v<version>` tag on a `main` commit, following [the release guide](docs/operations/release.md). For isolated release acceptance use `git worktree add --detach` and remove the worktree once the release is published. Delete short-lived task branches after they merge. Push tags one by one, never with `--tags`; local archive tags stay local.
 
+Both channels build from the same public commit. Keep private packaging inputs outside the repository. Use `tools/publish_release.py` for a requested GitHub and Nexus release, and check the receipt for the published versions and attachment checksums. Report source changes, local package installation, formal publication, and center deployment according to their actual state.
+
 ## Serial Safety & Configuration
 
 Keep exactly one reader per port; writes use separate write-only descriptors. Configure termios only when opening the collector, never from writers. Do not start another collector against active devices. `DECKLAB_BASE` selects runtime storage; `DECKLAB_STATIC` selects static assets. Recovery helpers must remain root-owned and non-writable by the service account.
+
+## Workstation Access for Agents
+
+Use the existing workstation MCP endpoint or `python3 decklabctl.py` through the running collector. See the [agent access guide](docs/modules/agent-access.md) and [MCP tool reference](docs/modules/mcp.md). Select the workstation through `DECKLAB_URL` or `--url`. Start with `list_devices` or `devices` to verify the target's label, serial number, and current connection. Use `read` to inspect serial output and `exec` for an independently established SSH session. Coordinate before writing to a shared terminal. Match the result to the original task and verify its completion, exit code, and SSH session closure before retrying an uncertain command.
+
+In the browser, keep the copied device instructions and the visible preview consistent. The device name guides the Agent's choice, and the server uses the token to enforce the granted scope. Workstation grants, collaborator delegation, and center allocation grants have separate authorization rules described in the [center guide](docs/modules/fleet.md).

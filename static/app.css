@@ -207,9 +207,10 @@
   .agent-share-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0}
   .update-web{margin:12px 0;padding:4px 12px;border:1px solid var(--line);border-radius:8px}
   #agent-share-status{color:var(--ink-3);font-size:12px}
-  #agent-share-text{display:block;width:100%;height:min(32vh,300px);resize:vertical;padding:12px;
+  #agent-share-text,#agent-share-prompt{display:block;width:100%;height:min(32vh,300px);resize:vertical;padding:12px;
     border:1px solid var(--line-strong);border-radius:9px;background:var(--surface-2);color:var(--ink);
     font:12px/1.5 var(--font-mono)}
+  #agent-share-prompt[data-includes-config="false"]{height:7rem}
   .agent-share-list-head{margin:18px 0 8px}.agent-share-list-head strong{font-size:14px}
   .agent-share-grants{display:grid;gap:6px;max-height:180px;overflow:auto}
   .agent-grant{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;
@@ -1853,15 +1854,53 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-source-help { flex-basis: 100%; color: var(--ink-2); }
 .wiring-local { padding-bottom: .8rem; }
 .wiring-local h3 { margin: 0 0 .7rem; font-size: 1rem; }
-.wiring-guide-nav, .wiring-guide-picker { display: flex; align-items: end; gap: .6rem; flex-wrap: wrap; }
-.wiring-guide-nav button[aria-current] { font-weight: 700; }
-.wiring-guide { margin-block: .8rem; padding-block-end: .8rem; border-bottom: 1px solid var(--border, #cdd8e6); }
-.wiring-guide h3 { margin: .4rem 0; font-size: 1rem; }
-.wiring-guide a { margin-inline-end: .8rem; }
-.wiring-guide-diagram { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .4rem 1rem; }
-.wiring-guide-diagram li { display: grid; gap: .2rem; padding: .45rem .6rem; border-inline-start: 2px solid currentColor; }
+.wiring-onboarding { width: min(59rem, calc(100% - 16px)); max-height: calc(100dvh - 24px); padding: 0; overflow: hidden; background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
+.wiring-onboarding[open] { display: flex; flex-direction: column; }
+.wiring-onboarding > .agent-share-head { padding: .95rem 1.25rem; }
+.wiring-guide-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-inline: 1.25rem; border-bottom: 1px solid var(--line); }
+.wiring-guide-nav button { min-height: 2.65rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: .88rem; }
+.wiring-guide-nav button[aria-current] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 650; }
+.wiring-onboarding .wiring-body { min-height: 0; max-height: none; padding: 1.25rem; }
+.wiring-guide { margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.wiring-guide h2 { margin: 0 0 .8rem; font-size: 1.15rem; }
+.wiring-guide h3 { margin: 0 0 .6rem; font-size: 1rem; }
+.wiring-guide h2:focus { outline: none; }
+.onboarding-access { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: clamp(1rem, 4vw, 2.75rem); margin: 0; padding: .25rem 0; border: 0; }
+.onboarding-access-main { min-width: 0; }
+.onboarding-registration { display: grid; justify-items: start; gap: .65rem; }
+.onboarding-registration label { width: 100%; margin: 0; font-size: .875rem; }
+.onboarding-registration input { width: 100%; }
+.onboarding-registration p { margin: 0; color: var(--ink-2); font-size: .82rem; }
+.onboarding-registration button { margin-top: .35rem; }
+.onboarding-station-name { color: var(--ink-2); overflow-wrap: anywhere; }
+.onboarding-https-link { display: grid; gap: .3rem; width: fit-content; max-width: 100%; margin-top: .85rem; color: var(--accent); }
+.onboarding-https-link span { font: .82rem var(--font-mono); overflow-wrap: anywhere; }
+.onboarding-access-state { border: 1px solid var(--line); border-radius: .5rem; background: var(--ground); padding: .75rem 1rem; }
+.onboarding-access-state dl { margin: 0; }
+.onboarding-access-state dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; padding-block: .4rem; }
+.onboarding-access-state dt { color: var(--ink-2); }
+.onboarding-access-state dd { margin: 0; text-align: end; }
+.onboarding-access-state dd[data-ready="true"] { color: var(--live); font-weight: 650; }
+.onboarding-access-state p { margin: .45rem 0 0; padding-top: .7rem; border-top: 1px solid var(--line); color: var(--ink-2); line-height: 1.45; }
+.onboarding-access-state p[data-attention="true"] { color: var(--dead); }
+.onboarding-board-detection { margin-top: 1.15rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.wiring-onboarding .wiring-footer { margin: 0; padding: .7rem 1.25rem; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); }
+.wiring-onboarding .wiring-footer[hidden] { display: none; }
+.wiring-onboarding .wiring-footer span { min-width: 0; overflow-wrap: anywhere; }
+.wiring-onboarding .wiring-footer a { color: var(--accent); }
+.wiring-onboarding :is(.wiring-footer button, .onboarding-registration button) { min-height: 2.5rem; padding-inline: .9rem; }
+.wiring-onboarding .wiring-footer button:not(.pri) { border-color: var(--line-strong); }
+.wiring-guide-picker { display: flex; align-items: end; gap: .6rem; flex-wrap: wrap; }
 .wiring-guide-picker label { flex: 1; min-inline-size: min(100%, 14rem); }
+.wiring-onboarding .wiring-guide-picker label { margin: 0; }
+.wiring-onboarding .wiring-diagram > .wiring-guide-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wiring-onboarding .wiring-diagram > .wiring-guide-picker label { min-inline-size: 0; }
 .wiring-guide-verified { font-weight: 600; }
+@media (max-width: 620px) {
+  .onboarding-access { grid-template-columns: minmax(0, 1fr); }
+  .wiring-onboarding :is(.agent-share-head, .wiring-guide-nav, .wiring-body, .wiring-footer) { padding-inline: .9rem; }
+  .onboarding-registration button { width: 100%; }
+}
 .wiring-diagram { display: grid; gap: .65rem; }
 .wiring-diagram p, .wiring-board-photo { margin: 0; }
 .wiring-board-illustrated { display: grid; grid-template-columns: minmax(0, 2fr) minmax(12rem, 1fr); gap: .75rem; align-items: center; }

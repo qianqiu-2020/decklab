@@ -1,5 +1,5 @@
 import {number, savedLocal, networkFallback, localSlotAvailable, canUseLocalSlot, canSaveLocal,
-  confirmingHandoff, type Slot, type Inventory, type WiringState, type WiringActions} from './model';
+  confirmingHandoff, type Slot, type Inventory, type WiringGuide, type WiringState, type WiringActions} from './model';
 import {WiringDiagram} from './wiring-diagram';
 
 const {h, Fragment} = window.preact;
@@ -219,60 +219,77 @@ function SavedWiring({state, actions}: {state: WiringState; actions: WiringActio
     })));
 }
 
+function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: WiringActions}) {
+  const canRegister = guide.selfEnrollment && !guide.enrolled;
+  const registration = guide.enrolled ? '已登记' : guide.enrolling ? '登记中' : guide.accessChecked ? '未登记' : '待检查';
+  const certificate = guide.httpsOrigin ? '可用' : !guide.enrolled ? '等待登记'
+    : guide.certificateAttention ? '待处理' : '申请中';
+  const attention = !guide.httpsOrigin && (guide.enrollmentError || guide.accessFailed || (guide.enrolled && guide.certificateAttention));
+  return h('section', {className:'wiring-guide onboarding-access', 'aria-labelledby':'wiring-guide-step-title'},
+    h('div', {className:'onboarding-access-main'},
+      h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, '中心登记与 HTTPS'),
+      canRegister ? h('form', {className:'onboarding-registration',
+        onSubmit:(event: Event) => { event.preventDefault(); actions.guideEnroll(); }},
+        h('label', {className:'ft-field'}, '工位名称',
+          h('input', {value:guide.stationName ?? '', required:true, maxLength:63, disabled:guide.enrolling,
+            'aria-describedby':'onboarding-name-help', autocapitalize:'none', spellcheck:false,
+            pattern:'[A-Za-z0-9](?:[A-Za-z0-9\\-]{0,61}[A-Za-z0-9])?',
+            placeholder:'例如 zhangsan',
+            onInput:(event: import('preact').TargetedEvent<HTMLInputElement>) =>
+              actions.guideStationName(event.currentTarget.value)})),
+        h('p', {id:'onboarding-name-help'}, '建议使用姓名拼音。重名时可加工位编号。'),
+        h('button', {type:'submit', className:'pri', disabled:guide.enrolling},
+          guide.enrolling ? '正在登记工位…' : '登记并申请证书')) : null,
+      guide.registeredName ? h('p', {className:'onboarding-station-name', 'data-i18n-ignore':''}, guide.registeredName) : null,
+      guide.httpsOrigin ? h('a', {className:'onboarding-https-link', href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'},
+        h('strong', null, '打开工位 HTTPS'), h('span', {'data-i18n-ignore':''}, guide.httpsOrigin)) : null),
+    h('div', {className:'onboarding-access-state'},
+      h('dl', null,
+        h('div', null, h('dt', null, '中心登记'), h('dd', {'data-ready':!!guide.enrolled}, registration)),
+        h('div', null, h('dt', null, 'HTTPS 证书'), h('dd', {'data-ready':!!guide.httpsOrigin}, certificate))),
+      h('p', {role:'status', 'data-attention':!!attention}, guide.accessStatus)));
+}
+
 export function WiringDialog({title, state, actions, unrecognized, targetPort}: {
   title: string; state: WiringState; actions: WiringActions; unrecognized: boolean; targetPort?: string;
 }) {
   const taskId = state.details, details = actions.details;
   const guide = state.guide;
   const showWiring = !guide || guide.step === 'wiring';
+  const pendingSerials = state.inventory?.pending_uarts || [];
+  const saveNetwork = showWiring && state.networkOpen && (!guide || state.changes.size > 0);
+  const canFinishAccessLater = guide && !guide.httpsOrigin && (guide.selfEnrollment || !guide.accessChecked && !guide.accessFailed);
   return h(Fragment, null,
     h('div', {className:'agent-share-head'},
       h('strong', {id:'wiring-title'}, title),
       h('button', {type:'button', onClick:actions.close}, '关闭')),
+    guide ? h('nav', {className:'wiring-guide-nav', 'aria-label':'初始化步骤'},
+      h('button', {type:'button', 'aria-current':guide.step === 'access' ? 'step' : undefined,
+        disabled:state.busy, onClick:actions.guideAccess}, '工位访问'),
+      h('button', {type:'button', 'aria-current':guide.step === 'wiring' ? 'step' : undefined,
+        disabled:state.busy, onClick:actions.guideWiring}, '逐板接线')) : null,
     h('div', {className:'wiring-body', inert:state.busy},
-      guide ? h('nav', {className:'wiring-guide-nav', 'aria-label':'初始化步骤'},
-        h('button', {type:'button', 'aria-current':guide.step === 'access' ? 'step' : undefined,
-          onClick:actions.guideAccess}, '工位访问'),
-        h('button', {type:'button', 'aria-current':guide.step === 'wiring' ? 'step' : undefined,
-          onClick:actions.guideWiring}, '逐板接线')) : null,
-      guide && !showWiring ? h('section', {className:'wiring-guide'},
-        h('h3', null, '中心登记与 HTTPS'),
-        h('p', {role:'status'}, guide.accessStatus),
-        guide.selfEnrollment && !guide.enrolled ? h('form', {className:'wiring-guide-picker',
-          onSubmit:(event: Event) => { event.preventDefault(); actions.guideEnroll(); }},
-          h('label', {className:'ft-field'}, '工位名称',
-            h('input', {value:guide.stationName ?? '', required:true, maxLength:63,
-              pattern:'[A-Za-z0-9](?:[A-Za-z0-9\\-]{0,61}[A-Za-z0-9])?',
-              placeholder:'例如 zhangsan',
-              onInput:(event: import('preact').TargetedEvent<HTMLInputElement>) =>
-                actions.guideStationName(event.currentTarget.value)}),
-            h('small', null, '建议使用姓名拼音。重名时可加工位编号。')),
-          h('button', {type:'submit', className:'pri', disabled:state.busy}, '登记并申请证书')) : null,
-        guide.httpsOrigin ? h('a', {href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'},
-          '打开工位 HTTPS') : null,
-        h('button', {type:'button', onClick:actions.guideWiring}, '开始接线')) : null,
+      guide && !showWiring ? h(WorkstationAccess, {guide, actions}) : null,
       showWiring ? h(Fragment, null,
       guide ? h('section', {className:'wiring-guide'},
-        h('h3', null, '接好当前板卡'),
+        h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, '接好当前板卡'),
         h(WiringDiagram, {state, actions}),
-        h('ul', {className:'wiring-guide-diagram', 'aria-label':'工位接线示意'},
-          h('li', null, h('strong', null, '工位 USB'), h('span', null, '→ 控制器 USB')),
-          h('li', null, h('strong', null, '控制器槽位'), h('span', null, '→ 开发板复位和下载控制线')),
-          h('li', null, h('strong', null, '工位 USB 转串口'), h('span', null, '→ 开发板日志串口')),
-          h('li', null, h('strong', null, '工位 USB'), h('span', null, '→ 开发板刷机口'))),
-        h('p', null, '选择当前板的日志串口和控制槽位。使用网络控制器时，展开 Home Assistant 网络接线。'),
-        h('div', {className:'wiring-guide-picker'},
-          h('label', {className:'ft-field'}, '待识别板卡的日志串口',
-            h('select', {id:'wiring-guide-uart', value:guide.pendingKey, disabled:!!guide.verified || !!state.changes.size,
-              onChange:(event: SelectChange) => actions.guideChoose(event.currentTarget.value)},
-              h('option', {value:''}, '请选择串口'),
-              (state.inventory?.pending_uarts || []).map(item => h('option', {key:item.key, value:item.key}, item.port)))),
-          h('button', {type:'button', disabled:!!guide.verified || !!state.changes.size,
-            onClick:actions.guideRefresh}, '重新检测连接')),
-        guide.verified ? h('p', {className:'wiring-guide-verified'}, '已核实 · ',
-          [guide.verified.serial, guide.verified.uart, guide.verified.usb && 'USB ' + guide.verified.usb].filter(Boolean).join(' · ')) :
-          h('p', {className:'log-note'}, '已识别的板卡可在下方选择并编辑接线。')) : null,
-      state.stationOverview ? h(SavedWiring, {state, actions}) : null,
+        h('div', {className:'onboarding-board-detection'},
+          h('h3', null, '识别与绑定板卡'),
+          h('div', {className:'wiring-guide-picker'},
+            h('label', {className:'ft-field'}, '待识别板卡的日志串口',
+              h('select', {id:'wiring-guide-uart', value:guide.pendingKey,
+                disabled:!!guide.verified || !!state.changes.size || !pendingSerials.length,
+                onChange:(event: SelectChange) => actions.guideChoose(event.currentTarget.value)},
+                h('option', {value:''}, pendingSerials.length ? '请选择串口' : '尚未检测到待识别串口'),
+                pendingSerials.map(item => h('option', {key:item.key, value:item.key}, item.port)))),
+            h('button', {type:'button', disabled:!!guide.verified || !!state.changes.size,
+              onClick:actions.guideRefresh}, '重新检测连接')),
+          guide.verified ? h('p', {className:'wiring-guide-verified'}, '已核实 · ',
+            [guide.verified.serial, guide.verified.uart, guide.verified.usb && 'USB ' + guide.verified.usb].filter(Boolean).join(' · ')) :
+            h('p', {className:'log-note'}, state.inventory?.boards.length ? '已识别的板卡可在下方选择并编辑接线。'
+              : '接好板卡日志串口后，点击重新检测连接。'))) : null,
+      state.stationOverview && !guide ? h(SavedWiring, {state, actions}) : null,
       unrecognized ? h('p', null,
         targetPort ? h('strong', {'data-i18n-ignore':''}, targetPort + ' · ') : null,
         '请确认当前串口接的是目标板，并核对目标板的刷机 USB 与控制槽位。') : null,
@@ -282,13 +299,17 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort}: 
             onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => actions.network(event.currentTarget.open)},
             h('summary', null, 'Home Assistant 网络接线'),
             h(SlotSource, {state, actions}), h(SlotInventory, {state, actions, unrecognized}))
-        : h(Fragment, null, h(SlotSource, {state, actions}), h(SlotInventory, {state, actions, unrecognized}))) : null),
-    h('div', {className:'ft-actions wiring-footer'},
+        : h(Fragment, null, h(SlotSource, {state, actions}), h(SlotInventory, {state, actions, unrecognized})),
+      state.stationOverview && guide ? h(SavedWiring, {state, actions}) : null) : null),
+    h('div', {className:'ft-actions wiring-footer',
+      hidden:!!guide && showWiring && !saveNetwork && !guide.httpsOrigin && !state.status && !taskId},
       h('span', {role:'status'}, state.status,
         taskId && details ? h('button', {type:'button', onClick:() => details(taskId)}, '任务详情') : null),
       guide?.httpsOrigin && showWiring ? h('a', {href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'},
         '打开工位 HTTPS') : null,
-      showWiring && state.networkOpen ? h('button', {type:'button', className:'pri',
-        disabled:state.busy || !state.scanId || (unrecognized && !state.serial) || (!!guide && !state.changes.size),
+      guide && !showWiring ? h('button', {type:'button', className:canFinishAccessLater ? '' : 'pri',
+        onClick:actions.guideWiring}, canFinishAccessLater ? '先接线' : '开始接线') : null,
+      saveNetwork ? h('button', {type:'button', className:'pri',
+        disabled:state.busy || !state.scanId || (unrecognized && !state.serial),
         onClick:actions.save}, confirmingHandoff(state) ? '确认换板接线' : '保存接线') : null));
 }

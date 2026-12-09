@@ -1,5 +1,5 @@
 import {createClient} from '../tasks/client';
-import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, localSlotAvailable, confirmingHandoff, groupSlots,
+import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots,
   type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions} from './model';
 import {requestWiring} from './client';
 import {WiringDialog} from './view';
@@ -28,7 +28,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     if (active) return;
     const dialog = document.createElement('dialog');
     active = dialog;
-    dialog.className = 'wiring-dialog';
+    dialog.className = guided ? 'wiring-dialog wiring-onboarding' : 'wiring-dialog';
     dialog.setAttribute('aria-labelledby', 'wiring-title');
     document.body.appendChild(dialog);
     const title = guided ? '工位初始化向导' : serial ? '绑定控制槽位 · ' + serial : '工位接线';
@@ -37,30 +37,37 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized};
     if (guided) state.guide = {step:'access', accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
     let sequence = 0;
-    let accessTimer = 0, checkingAccess = false;
+    let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
     const present = () => active === dialog && dialog.open;
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
 
     async function refreshAccess() {
       const guide = state.guide;
-      if (!guide || !present() || checkingAccess) return;
+      if (!guide || !present() || checkingAccess || guide.enrolling) return;
+      global.clearTimeout(accessTimer);
       checkingAccess = true;
+      const generation = accessGeneration;
       try {
         const fetch = global.DeckLabUI.fetch.bind(global.DeckLabUI);
         const [access, enrollment] = await Promise.all([fetch('/api/access'), fetch('/api/fleet-node')]);
-        const info = access.ok ? await access.json() : {};
-        const fleet = enrollment.ok ? await enrollment.json() : {};
-        if (!present()) return;
-        const origins = Array.isArray(info.managed_https_origins) ? info.managed_https_origins : [];
+        const [info, fleet] = await Promise.all([access.ok ? access.json() : null, enrollment.ok ? enrollment.json() : null]);
+        if (!present() || generation !== accessGeneration) return;
+        const origins = Array.isArray(info?.managed_https_origins) ? info.managed_https_origins : [];
         let address = '';
-        const candidate = origins.includes(info.public_origin) ? info.public_origin : origins[0];
+        const preferredOrigin = info?.public_origin;
+        const candidate = origins.includes(preferredOrigin) ? preferredOrigin : origins[0];
         if (typeof candidate === 'string') {
           const url = new URL(candidate);
           if (url.protocol === 'https:' && url.origin === candidate) address = url.origin;
         }
-        guide.selfEnrollment = fleet.self_enrollment === true;
-        guide.enrolled = guide.enrolled || fleet.enrolled === true;
-        guide.stationName ??= typeof fleet.name === 'string' ? fleet.name : '';
+        guide.accessFailed = !access.ok || !enrollment.ok;
+        if (fleet) {
+          guide.accessChecked = true;
+          guide.selfEnrollment = fleet.self_enrollment === true;
+          guide.enrolled = fleet.enrolled === true;
+          guide.stationName ??= typeof fleet.name === 'string' ? fleet.name : '';
+          guide.registeredName = guide.enrolled && typeof fleet.name === 'string' ? fleet.name : '';
+        }
         guide.httpsOrigin = address;
         const certificateState: Record<string, string> = {
           'address-not-assigned': '中心暂未授权签发当前 IP。请核对工位网络或联系中心管理员。',
@@ -69,18 +76,38 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           'issuer-unavailable': '中心的证书签发暂不可用，可以先开始接线。',
           'retrying': '证书申请暂未完成，DeckLab 会自动重试。可以先开始接线。',
         };
-        guide.accessStatus = address ? '中心签发的证书已加载。' : guide.enrollmentError || fleet.error || (guide.enrolled
-          ? certificateState[fleet.certificate_status] || '工位已登记，正在申请 HTTPS 证书。' : guide.selfEnrollment
-            ? '填写工位名称后，DeckLab 会用当前 IP 自动登记。' : '可在系统配置的资源共享页登记中心。');
+        const certificateNotice = certificateState[fleet?.certificate_status];
+        guide.certificateAttention = !!certificateNotice;
+        const registrationError = guide.enrollmentError || fleet?.error;
+        if (address) guide.accessStatus = '中心签发的证书已加载。';
+        else if (registrationError) guide.accessStatus = registrationError;
+        else if (guide.accessFailed) guide.accessStatus = '暂时无法读取登记状态，仍可在本机继续接线。';
+        else if (guide.enrolled) guide.accessStatus = certificateNotice || '工位已登记，正在申请 HTTPS 证书。';
+        else if (guide.selfEnrollment) guide.accessStatus = '填写工位名称后，DeckLab 会用当前 IP 自动登记。';
+        else guide.accessStatus = '可在系统配置的资源共享页登记中心。';
       } catch (_) {
-        guide.accessStatus = '暂时无法读取登记状态，仍可在本机继续接线。';
+        if (generation === accessGeneration) {
+          guide.accessFailed = true;
+          guide.accessStatus = guide.enrollmentError || '暂时无法读取登记状态，仍可在本机继续接线。';
+        }
       } finally {
         checkingAccess = false;
-        if (present()) {
+        if (present() && !guide.enrolling) {
           draw();
-          if (!guide.httpsOrigin) accessTimer = global.setTimeout(refreshAccess, 4000);
+          if (!guide.httpsOrigin || guide.accessFailed) {
+            accessTimer = global.setTimeout(refreshAccess, generation === accessGeneration ? 4000 : 0);
+          }
         }
       }
+    }
+
+    function showGuideStep(step: 'access' | 'wiring') {
+      if (!state.guide || state.busy || state.guide.step === step) return;
+      state.guide.step = step;
+      draw();
+      const body = dialog.querySelector?.('.wiring-body');
+      if (body) body.scrollTop = 0;
+      dialog.querySelector?.<HTMLElement>('#wiring-guide-step-title')?.focus({preventScroll:true});
     }
 
     async function nextBoard(status: string) {
@@ -93,7 +120,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       unrecognized = null;
       targetPort = undefined;
       guide.pendingKey = '';
-      guide.wiringSlot = undefined;
+      guide.diagramPower = undefined;
       guide.verified = undefined;
       state.serial = '';
       const inventory = await api<Inventory>({action:'list'});
@@ -418,21 +445,19 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (open && !state.scanId) void autoScan();
       },
       details: openTaskDetails ?? undefined,
-      guideWiring: () => {
-        if (!state.guide || state.busy) return;
-        state.guide.step = 'wiring';
-        draw();
-      },
+      guideWiring: () => showGuideStep('wiring'),
       guideStationName: name => {
-        if (!state.guide || state.busy) return;
+        if (!state.guide || state.guide.enrolling) return;
         state.guide.stationName = name;
-        draw();
       },
       guideEnroll: async () => {
         const guide = state.guide;
         const name = guide?.stationName?.trim();
-        if (!guide?.selfEnrollment || guide.enrolled || !name || state.busy) return;
-        state.busy = true;
+        if (!guide?.selfEnrollment || guide.enrolled || guide.enrolling || !name) return;
+        accessGeneration++;
+        global.clearTimeout(accessTimer);
+        guide.enrolling = true;
+        guide.accessFailed = false;
         guide.enrollmentError = '';
         guide.accessStatus = '正在登记工位…';
         draw();
@@ -442,31 +467,26 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           const result = await response.json();
           if (!response.ok || result.enrolled !== true) throw new Error(result.error || '无法登记工位');
           guide.enrolled = true;
+          guide.registeredName = typeof result.name === 'string' ? result.name : name;
           guide.accessStatus = '工位已登记，正在申请 HTTPS 证书。';
         } catch (error) {
           guide.accessStatus = guide.enrollmentError = errorText(error);
         } finally {
-          state.busy = false;
-          if (present()) draw();
+          guide.enrolling = false;
+          if (present()) {
+            draw();
+            void refreshAccess();
+          }
         }
       },
-      guideDiagram: (boardType, slot) => {
+      guideDiagram: (boardType, power) => {
         if (!state.guide) return;
         state.guide.boardType = boardType;
-        state.guide.wiringSlot = slot;
-        const inventory = state.inventory;
-        const controller = inventory?.serial_controllers?.find(item => item.key === state.local.controller);
-        if (inventory && controller?.slots.includes(slot) && localSlotAvailable(inventory, state.local, slot)) {
-          state.local.slot = slot;
-          state.status = '';
-        }
+        state.guide.diagramPower = power;
         draw();
       },
       guideAccess: () => {
-        if (!state.guide || state.busy) return;
-        global.clearTimeout(accessTimer);
-        state.guide.step = 'access';
-        draw();
+        showGuideStep('access');
         void refreshAccess();
       },
       guideRefresh: async () => {
