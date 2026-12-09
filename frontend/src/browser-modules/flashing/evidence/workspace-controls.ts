@@ -56,6 +56,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
     destination(): string;
     lockDestination(locked: boolean): void;
     workspaceAvailable(): boolean;
+    hostImportAvailable?(): boolean;
     partitionCount(): number;
     paintPartitionRows(): void;
     selectionProgress(preview: PreviewProgress | null): void;
@@ -191,6 +192,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
       image.show({flow, source:primary ? primary.name + ' · ' + options.format(primary.directory_bytes || primary.size) : '',
         sourceLocked:busy || preparingBoard || submissionUnknown || active && !selecting && !pickingImage || !uploadAvailable,
         directoryLocked:busy || preparingBoard || transfer.active || active && !pickingImage || !options.workspaceAvailable(),
+        directoryHidden:options.hostImportAvailable?.() === false,
         uploading:transfer.active, retry:transfer.retry, downloading:transfer.downloading, cancelPending:transfer.cancelPending,
         clearable:deleteVisible, clearLocked:deleteLocked, artifactLocked:busy || preparingBoard || submissionUnknown || active,
         modeLocked:k1NorOnly || busy || preparingBoard || submissionUnknown || active && !workspace

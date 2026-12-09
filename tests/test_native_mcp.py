@@ -5060,6 +5060,87 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(success('list_downloaded_images', history=True), web_history)
             self.assertIn(artifact['id'], {item['id'] for item in success('list_downloaded_images')['artifacts']})
 
+    def test_board_maintainer_image_workspace_uses_owned_artifacts_and_durable_tasks(self):
+        from decklab_core.flash_runner import LocalFlashExecutor
+        from decklab_core.image_workspaces import ImageWorkspaces
+        from test_image_workspaces import WorkspaceTests
+
+        serial = 'WORKSPACE-BOARD'
+        route = '/api/image-workspace'
+        station = self.native_flash_station([(serial, 'workspace-board'), ('OTHER-BOARD', 'other-board')])
+        with self.https_owner_gateway(station) as (fixture, _, rpc, base):
+            runner = LocalFlashExecutor(Path(fixture.manager.artifacts.root).parent / 'flashing')
+            runner.supports_image_preparation = False
+            fixture.manager.flash_executor = runner
+            workspace = ImageWorkspaces(fixture.manager)
+            token, grant = fixture.grants.issue('device', serial, role='maintainer')
+            another, _ = fixture.grants.issue('device', serial, role='maintainer')
+            cross_board, _ = fixture.grants.issue('device', 'OTHER-BOARD', role='maintainer')
+            observer, _ = fixture.grants.issue('device', serial, role='observer')
+            directory = WorkspaceTests().directory(base)
+            image = workspace.register(str(directory), actor=grant['actor'], serial=serial)['artifact']
+            private = workspace.register(str(directory))['artifact']
+
+            def web(payload, credential=token):
+                return api_request(fixture.url, route, credential, payload=payload)
+
+            def tool(tool_name, **arguments):
+                reply = rpc(token, 'tools/call', {'name': tool_name, 'arguments': arguments})
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def finished(task_id):
+                for _ in range(120):
+                    task = tool('get_task', task_id=task_id)['task']
+                    if task['state'] not in ('queued', 'running'):
+                        self.assertEqual(task['state'], 'completed', task)
+                        return task
+                    time.sleep(.025)
+                self.fail('board image workspace task did not finish')
+
+            listing = {'action': 'list', 'id': image['id']}
+            self.assertEqual(web(listing, another)[0], 404)
+            self.assertEqual(web(listing, cross_board)[0], 404)
+            self.assertEqual(web(listing, observer)[0], 403)
+            self.assertEqual(web({**listing, 'id': private['id']})[0], 404)
+            self.assertEqual(web({'action': 'directories', 'directory': base})[0], 403)
+            tools = {item['name'] for item in rpc(token, 'tools/list', {})['result']['tools']}
+            self.assertTrue({'list_image_workspace', 'read_image_workspace_text', 'stage_image_workspace_file',
+                             'edit_image_workspace', 'prepare_cached_image', 'select_image_partition_table'} <= tools)
+            self.assertFalse({'list_controller_image_sources', 'import_controller_image'} & tools)
+            code, listed = web(listing)
+            self.assertEqual(code, 200, listed)
+            self.assertEqual(listed, tool('list_image_workspace', artifact_id=image['id']))
+            self.assertFalse(listed['directory'])
+
+            original = directory.joinpath('fastboot.yaml').read_text()
+            edit = {'action': 'save', 'id': image['id'], 'revision': listed['revision'], 'path': 'fastboot.yaml',
+                    'text': original + '\n# maintainer edit\n', 'request_id': 'maintainer-workspace-edit'}
+            self.assertEqual(web(dict(edit, revision='stale'))[0], 409)
+            code, response = web(edit)
+            self.assertEqual(code, 202, response)
+            task_id = response['task']['id']
+            self.assertEqual(web(dict(edit, lookup_only=True))[1]['task']['id'], task_id)
+            self.assertEqual(web(dict(edit, lookup_only=True, text='other edit'))[0], 409)
+            revised = finished(task_id)['result']['artifact']
+            self.assertEqual((revised['actor'], revised['serial']), (grant['actor'], serial))
+            revised_list = tool('list_image_workspace', artifact_id=revised['id'])
+            self.assertEqual(tool('read_image_workspace_text', artifact_id=revised['id'],
+                                  revision=revised_list['revision'], path='fastboot.yaml')['text'], edit['text'])
+            self.assertEqual(directory.joinpath('fastboot.yaml').read_text(), original)
+            self.assertEqual(web(dict(listing, id=revised['id']), another)[0], 404)
+
+            upload = tool('stage_image_workspace_file', name='rootfs.ext4', size=3)['artifact']
+            tool('append_artifact', artifact_id=upload['id'], offset=0, data_b64='bmV3')
+            tool('seal_artifact', artifact_id=upload['id'])
+            replaced_task = tool('edit_image_workspace', artifact_id=revised['id'], revision=revised_list['revision'],
+                                 action='replace', path='rootfs.ext4', replacement_id=upload['id'],
+                                 request_id='maintainer-workspace-replace')['task']
+            replaced = finished(replaced_task['id'])['result']['artifact']
+            replaced_root = workspace.locate(replaced['id'], grant['actor'], serial)[2]
+            self.assertEqual(replaced_root.joinpath('rootfs.ext4').read_bytes(), b'new')
+            self.assertEqual(directory.joinpath('rootfs.ext4').read_bytes(), b'fixture root filesystem')
+
     def test_controller_image_import_shares_web_tasks_and_recovers_a_lost_reply(self):
         from zipfile import ZipFile
         from decklab_core.flash_runner import LocalFlashExecutor
@@ -5231,6 +5312,9 @@ class InstalledGatewayTests(unittest.TestCase):
             service = ImageWorkspaces(fixture.manager)
             original_image = service.register(str(root))['artifact']['id']
             grant, _ = fixture.grants.issue('all')
+            serial = 'TABLE-FIXTURE-BOARD'
+            maintainer, scope = fixture.grants.issue('device', serial, role='maintainer')
+            scoped_image = service.register(str(root), actor=scope['actor'], serial=serial)['artifact']['id']
 
             def prepare(argv, artifact, on_event, check):
                 check()
@@ -5284,6 +5368,20 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(stale.get('error') or stale['result'].get('isError'), stale)
                 self.assertIn('409', json.dumps(stale))
                 self.assertEqual(success('get_task', request_id=selection['request_id'])['task']['id'], revised_id)
+
+                scoped_prepare = success('prepare_cached_image', token=maintainer, artifact_id=scoped_image,
+                                          request_id='maintainer-prepare-table')['task']
+                self.assertEqual(await_task(scoped_prepare['id'])['result']['artifact']['serial'], serial)
+                scoped_selection = dict(selection, artifact_id=scoped_image, source_artifact_id=scoped_image,
+                                        request_id='maintainer-select-table')
+                rejected = tool('select_image_partition_table', token=maintainer,
+                                **dict(scoped_selection, source_artifact_id=original_image))
+                self.assertTrue(rejected['result']['isError'])
+                scoped_task = success('select_image_partition_table', token=maintainer, **scoped_selection)['task']
+                scoped_result = await_task(scoped_task['id'])['result']['artifact']
+                self.assertEqual((scoped_result['actor'], scoped_result['serial']), (scope['actor'], serial))
+                scoped_root = service.locate(scoped_result['id'], scope['actor'], serial)[2]
+                self.assertEqual((scoped_root / default).read_bytes(), replacement)
 
             revised_image = revised['result']['artifact']['id']
             self.assertNotEqual(revised_image, original_image)

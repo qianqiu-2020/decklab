@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func changeWorkspaceOutput(ctx context.Context, tx *sql.Tx, req imagePrepareRequest, d imagePrepareDetails, now float64) (bool, error) {
+func changeWorkspaceOutput(ctx context.Context, tx *sql.Tx, req imagePrepareRequest, d imagePrepareDetails, serial string, now float64) (bool, error) {
 	if !taskReceiptID.MatchString(req.ArtifactID) || req.ArtifactID == d.ArtifactID {
 		return false, badImagePrepare
 	}
@@ -14,7 +14,7 @@ func changeWorkspaceOutput(ctx context.Context, tx *sql.Tx, req imagePrepareRequ
 	if err != nil {
 		return false, err
 	}
-	if row.Actor != "web" || row.Serial != "" || row.Direction != "upload" ||
+	if row.Actor != req.Actor || row.Serial != serial || row.Direction != "upload" ||
 		!strings.HasSuffix(row.Name, ".directory") || row.TaskID == nil || *row.TaskID != req.TaskID {
 		return false, staleImagePrepare
 	}

@@ -574,6 +574,7 @@ function create(options: FlashingOptions) {
     showSkippedFirmware:function () { notices.skippedFirmware(fastFirmwareTables); },
     hasLiveLayout:readout.hasLiveLayout, destination:selectors.destination, lockDestination:selectors.lockDestination,
     workspaceAvailable:function () { return !!options.openImageWorkspace; },
+    hostImportAvailable:() => !options.maintenanceActor?.(),
     partitionCount:function () { return partitionView.count; }, paintPartitionRows:paintPartitionRows,
     selectionProgress:function (value) {
       previewProgress = value;

@@ -1,4 +1,4 @@
-// Owner-only host file inspection. Edited bytes become a new reviewed image.
+// Edited bytes become a new image revision for review.
 import type {FlashImageArtifact as ImageArtifact} from '../flashing/evidence/image-inputs';
 import type {FlashImagePreparationJob as ImagePreparationJob} from '../flashing/evidence/image-preparation';
 import {createClient} from '../tasks/client';
@@ -22,6 +22,7 @@ interface WorkspaceOptions {
   fetch: typeof fetch;
   formatBytes(bytes: number): string;
   copyText(value: string): unknown;
+  canBrowseHost?(): boolean;
 }
 interface Editor {
   textInput: {getElement(): HTMLElement};
@@ -80,7 +81,7 @@ function create(options: WorkspaceOptions) {
         h('button', {id:'iw-close', type:'button', disabled:busy, onClick:() => {
           if (!busy) dialog.close();
         }}, '关闭')),
-      h('details', {id:'iw-location', class:'iw-location'},
+      h('details', {id:'iw-location', class:'iw-location', hidden:options.canBrowseHost?.() === false},
         h('summary', null, '控制机路径'),
         h('label', {class:'ft-field'}, h('input', {id:'iw-directory', type:'text', spellcheck:false,
           'aria-label':'控制机路径', placeholder:archiveOnly ? '镜像包的绝对路径' : '镜像包或解压目录的绝对路径',
@@ -152,7 +153,7 @@ function create(options: WorkspaceOptions) {
     ++readRevision; member = ''; reading = false;
   }
   async function browse() {
-    if (busy || !dialog.open) return;
+    if (busy || !dialog.open || options.canBrowseHost?.() === false) return;
     const seq = generation, visit = ++browseRevision, value = directoryInput.value.trim();
     const current = () => seq === generation && visit === browseRevision && dialog.open && directoryInput.value.trim() === value;
     status('正在读取目录…');
@@ -255,7 +256,7 @@ function create(options: WorkspaceOptions) {
     }
   }
   async function importPath(path: string) {
-    if (busy) return;
+    if (busy || options.canBrowseHost?.() === false) return;
     if (!path) { status('请选择镜像包或输入控制机路径。'); return; }
     const data = {action:archiveOnly ? 'import-archive' : 'import', path} as const;
     const signature = JSON.stringify(data);
@@ -309,7 +310,7 @@ function create(options: WorkspaceOptions) {
   dialog.addEventListener('close', () => { if (!dialog.open) ++generation; });
 
   function open(selected?: ImageArtifact | null, onChoose?: (item: ImageArtifact) => void, settings?: {archiveOnly?: boolean}) {
-    if (busy) return;
+    if (busy || !selected && options.canBrowseHost?.() === false) return;
     artifact = selected || null; choose = onChoose || null; archiveOnly = !!settings?.archiveOnly;
     ++generation; files = []; revision = ''; directory = null; resetPreview();
     location.open = !artifact;

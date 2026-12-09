@@ -32,6 +32,7 @@ OPERATE_TASKS = frozenset((
 ))
 MAINTAIN_TASKS = frozenset(('flash', 'ram-boot', 'nor-backup', 'flash-inspect', 'flash-preview', 'identify'))
 BOARD_METADATA_WRITES = frozenset(('label', 'log-alias'))
+BOARD_IMAGE_WORKSPACE_ACTIONS = frozenset(('list', 'read', 'stage', 'save', 'replace', 'fork', 'select-table'))
 FASTBOOT_PRESET_ACTIONS = frozenset(('sequence-list', 'sequence-save', 'sequence-delete'))
 FASTBOOT_SEQUENCE_ACTIONS = FASTBOOT_PRESET_ACTIONS | {'sequence-run'}
 FASTBOOT_SEQUENCE_TOOLS = frozenset(('list_fastboot_sequences', 'save_fastboot_sequence',
@@ -43,6 +44,9 @@ OWNER_OR_DEVICE_MAINTAINER_TOOLS = frozenset({'manage_terminal_input', 'get_visu
                                            'quick_open_desktop', 'get_desktop_login_stage', 'read_board_eeprom',
                                            'read_desktop_clipboard', 'write_desktop_clipboard',
                                            'rename_device', 'set_log_alias',
+                                           'list_image_workspace', 'read_image_workspace_text',
+                                           'stage_image_workspace_file', 'edit_image_workspace',
+                                           'prepare_cached_image', 'select_image_partition_table',
                                            'list_local_test_cases', 'get_local_test_round', 'run_local_test_case'})
 MAINTAINER_VISUAL_TOOLS = frozenset((
     'list_visual_cases', 'start_visual_case_run', 'get_visual_case_run', 'list_visual_case_runs',
@@ -122,7 +126,9 @@ def allows(member, method, route, payload=None, *, agent=False):
         return maintainer and (action in (None, 'eeprom-read') or isinstance(action, str)
                                and action in FASTBOOT_SEQUENCE_ACTIONS)
     if name == 'image-workspace' and payload is not None:
-        return maintainer and payload.get('action') == 'stage'
+        action = payload.get('action', 'list')
+        return maintainer and (action == 'stage' or agent and isinstance(action, str)
+                               and action in BOARD_IMAGE_WORKSPACE_ACTIONS)
     if agent and name in ('adb-connect', 'ssh-connect', 'session-result'):
         return True
     return name in OPERATE or maintainer and name in MAINTAIN

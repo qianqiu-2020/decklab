@@ -53,16 +53,14 @@ OWNER_TOOLS = frozenset({'list_control_slots', 'scan_home_assistant_slots', 'sav
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
                          'identify_board_at_control_slot',
                          'save_local_test_case', 'delete_local_test_case',
-                         'prepare_cached_image', 'confirm_image_preparation_recovery',
-                         'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
+                         'confirm_image_preparation_recovery', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
                          'get_probe_settings', 'set_probe_settings', 'list_device_agent_chats', 'read_device_agent_chat',
                          'get_device_agent_frame',
                          'send_device_agent_message', 'read_device_agent_turn',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
-                         'import_controller_image', 'list_image_workspace', 'read_image_workspace_text',
-                         'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
+                         'import_controller_image', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
                          'download_controller_image', 'confirm_task_recovery'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
                                                        | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS | FLASH_OWNER_TOOLS
@@ -1645,10 +1643,12 @@ class Adapter:
                 '/api/image-prepare', payload={'action': 'recover', 'task_id': task_id, 'attempt_id': attempt_id,
                                                'confirm_stopped': True, 'reason': reason}))
 
-    def select_image_partition_table(self, artifact_id, destination, source_artifact_id, table, request_id, token=None):
+    def select_image_partition_table(self, artifact_id, destination, source_artifact_id, table, request_id, token=None,
+                                     *, revision=''):
+        fields = {'revision': revision} if revision else {}
         return self._submit_image_preparation('/api/image-workspace', artifact_id, request_id, 'image-workspace',
                                               token, action='select-table', path=destination,
-                                              table_id=source_artifact_id, table=table)
+                                              table_id=source_artifact_id, table=table, **fields)
 
     def download_image(self, target, url, request_id, name='', sha256='', task_id='', token=None):
         parameters = dict(url=url, request_id=request_id)
@@ -2223,31 +2223,31 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_image_workspace(artifact_id: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. List the files and current revision of an imported directory or prepared archive, using the same workspace as the Web."""
-        return owner_call(ctx, adapter.image_workspace, artifact_id=artifact_id)
+        """List the files and current revision of a prepared image, using the same workspace as the Web. Single-board maintainers can open their own artifacts for the granted board."""
+        return call(ctx, adapter.image_workspace, artifact_id=artifact_id)
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_image_workspace_text(artifact_id: str, path: str, revision: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. Read a UTF-8 file up to 1 MiB from the selected image revision. Use the relative path and revision returned by list_image_workspace."""
-        return owner_call(ctx, adapter.image_workspace_text, artifact_id=artifact_id, path=path, revision=revision)
+        """Read a UTF-8 file up to 1 MiB from the selected image revision. Use the relative path and revision returned by list_image_workspace."""
+        return call(ctx, adapter.image_workspace_text, artifact_id=artifact_id, path=path, revision=revision)
 
     @server.tool(annotations=staging, structured_output=True)
     def stage_image_workspace_file(name: str, size: int, ctx: Context) -> dict[str, Any]:
-        """Owner only. Reserve an upload for an image workspace member. Append file bytes with append_artifact, then seal_artifact and pass the resulting ID to edit_image_workspace."""
-        return owner_call(ctx, adapter.stage_image_workspace_file, name=name, size=size)
+        """Reserve an upload for an image workspace member. Append file bytes with append_artifact, then seal_artifact and pass the resulting ID to edit_image_workspace."""
+        return call(ctx, adapter.stage_image_workspace_file, name=name, size=size)
 
     @server.tool(annotations=staging, structured_output=True)
     def edit_image_workspace(artifact_id: str, revision: str, request_id: str,
                              action: Literal['save', 'replace', 'fork'], ctx: Context,
                              path: str = '', text: str | None = None, replacement_id: str = '') -> dict[str, Any]:
-        """Owner only. Save UTF-8 text with path and text, replace a path with a sealed upload ID, or fork the workspace as-is. Edits to an imported directory update its working files and seal a new revision. Fork first to keep those files intact. To replace a large text file use a sealed upload. Use get_task with the original request ID and read the resulting image artifact."""
-        return owner_call(ctx, adapter.edit_image_workspace, artifact_id=artifact_id, revision=revision,
+        """Save UTF-8 text with path and text, replace a path with a sealed upload ID, or fork the workspace as-is. A single-board maintainer's edits create a new image for the granted board. An owner editing an imported directory can fork first to preserve the working files. Use get_task with the original request ID to read the result."""
+        return call(ctx, adapter.edit_image_workspace, artifact_id=artifact_id, revision=revision,
                           request_id=request_id, action=action, path=path, text=text, replacement_id=replacement_id)
 
     @server.tool(annotations=staging, structured_output=True)
     def prepare_cached_image(artifact_id: str, request_id: str, ctx: Context) -> dict[str, Any]:
         """Prepare a sealed image from the station's library. Read the existing task with get_task to obtain its partition catalogue. The task operates on the station, with no board IO."""
-        return owner_call(ctx, adapter.prepare_cached_image, artifact_id=artifact_id, request_id=request_id)
+        return call(ctx, adapter.prepare_cached_image, artifact_id=artifact_id, request_id=request_id)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_image_preparation_recovery(task_id: str, attempt_id: str, confirm_stopped: bool, reason: str,
@@ -2259,10 +2259,10 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=staging, structured_output=True)
     def select_image_partition_table(artifact_id: str, destination: Literal['partition_universal.json', 'partition_nor.json'],
                                      source_artifact_id: str, table: str, request_id: str,
-                                     ctx: Context) -> dict[str, Any]:
-        """Create a new image revision with a table from a prepared catalogue. Both artifact IDs must refer to prepared images. For a table from the same image, use the same ID for both. Poll get_task and use the resulting artifact ID for a new flash preview. The original image remains available."""
-        return owner_call(ctx, adapter.select_image_partition_table, artifact_id=artifact_id, destination=destination,
-                          source_artifact_id=source_artifact_id, table=table, request_id=request_id)
+                                     ctx: Context, revision: str = '') -> dict[str, Any]:
+        """Create an image revision with a table from a prepared catalogue. Both artifact IDs must refer to prepared images accessible to this credential. Optionally supply the workspace revision from list_image_workspace. Use get_task to obtain the resulting artifact ID for a new flash preview."""
+        return call(ctx, adapter.select_image_partition_table, artifact_id=artifact_id, destination=destination,
+                    source_artifact_id=source_artifact_id, table=table, request_id=request_id, revision=revision)
 
     @server.tool(annotations=staging, structured_output=True)
     def rename_device(device: str, connection_id: str, label: str, ctx: Context) -> dict[str, Any]:

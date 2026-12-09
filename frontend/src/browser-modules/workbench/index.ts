@@ -331,7 +331,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   const imageStore = imageStoreModule.create({byId:$,fetch:fetch,formatBytes:fmt,
     openTaskDetails: function (id) { diagnostics.task(null, id); }});
-  const imageWorkspaces = imageWorkspacesModule.create({byId:$,fetch:fetch,copyText:copyText,formatBytes:fmt});
+  const imageWorkspaces = imageWorkspacesModule.create({byId:$,fetch:fetch,copyText:copyText,formatBytes:fmt,
+    canBrowseHost: () => !maintenanceActor});
   function selectedBoardStillCurrent(board: Board | null | undefined) {
     if (!board) return () => true;
     const {key, serial, connection_id} = board;

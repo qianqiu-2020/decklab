@@ -1923,6 +1923,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if grant and grant['scope'] == 'connection' and route in ('/api/image-download', '/api/image-catalog', '/api/image-library'):
                 return self._json(403, {'error': '镜像操作需要设备或全部设备范围的授权'})
             scoped_maintainer = device_maintainer(grant)
+            scoped_image_workspace = scoped_maintainer and route in ('/api/image-workspace', '/api/image-prepare')
             if (self.command == 'POST' and agent_actor and route.removeprefix('/api/') in BOARD_METADATA_WRITES
                     and not scoped_maintainer):
                 return self._json(403, {'error': '修改设备标签或日志别名需要单板维护授权'})
@@ -2093,7 +2094,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if grant and grant['scope'] == 'connection' and payload.get('target_id'):
                     return self._json(403, {'error': 'USB 刷机需要设备或全部设备范围的授权'})
                 if grant and grant['scope'] == 'device':
-                    if not sequence_preset and not payload.get('key') and not payload.get('target_id') and route not in ('/api/task-cancel', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete'):
+                    if (not (sequence_preset or scoped_image_workspace or payload.get('key') or payload.get('target_id'))
+                            and route not in ('/api/task-cancel', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')):
                         return self._json(403, {'error': '此令牌需要指定设备 key 或已核实的 USB 目标'})
                     copying_example = sequence_preset and payload.get('action') == 'sequence-save' and 'example_id' in payload
                     if not sequence_preset or copying_example:

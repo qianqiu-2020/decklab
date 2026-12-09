@@ -5,7 +5,7 @@ import type {FlashWorkspaceFlow} from './workspace';
 
 /* Native file and text inputs keep their drafts while the workspace polls tasks and USB. */
 export interface FlashImageInputView {
-  flow: FlashWorkspaceFlow; source?: string; sourceLocked: boolean; directoryLocked: boolean; uploading: boolean;
+  flow: FlashWorkspaceFlow; source?: string; sourceLocked: boolean; directoryLocked: boolean; directoryHidden?: boolean; uploading: boolean;
   retry: boolean; downloading: boolean; cancelPending: boolean; clearable: boolean; clearLocked: boolean;
   verifyLocked: boolean; resetLocked: boolean; requiredSupported: boolean; verifyTitle: string;
   artifactLocked: boolean; workspaceVisible: boolean; workspaceLocked: boolean;
@@ -55,7 +55,7 @@ export const {mountImageInputs} = (function (browser: Window) {
       h('button', {id:'fl-cache', type:'button', disabled:locked, onClick:() => { if (!locked) options.store(true); }}, tr('已下载')),
       h('details', {id:'fl-other-sources', class:'fl-details fl-more'}, h('summary', null, tr('更多来源')),
         h('div', {class:'fl-source-actions'},
-          h('button', {id:'fl-directory', type:'button', disabled:view.directoryLocked,
+          h('button', {id:'fl-directory', type:'button', disabled:view.directoryLocked, hidden:view.directoryHidden,
             onClick:() => { if (!view.directoryLocked) options.directory(); }}, tr('从控制机导入')),
           h('button', {id:'fl-url-toggle', type:'button', disabled:locked, 'aria-controls':'fl-url-panel',
             'aria-expanded':String(urlOpen), onClick:() => { if (!locked) toggle(); }}, tr('从 URL 下载到控制机')))));

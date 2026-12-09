@@ -1,4 +1,4 @@
-"""Controller-side image inputs and editable copies for the web owner."""
+"""Controller-side image inputs and editable copies."""
 from contextlib import nullcontext
 import hashlib
 import json
@@ -13,6 +13,7 @@ import time
 
 from .request_client import request_client_id
 from .archive_io import open_archive
+from .collaboration import BOARD_IMAGE_WORKSPACE_ACTIONS
 from .flash_runner import _json
 from .results import response
 from .tasks import RegistryUnavailable, TaskError
@@ -102,14 +103,15 @@ class ImageWorkspaces:
     def __init__(self, manager):
         self.manager = manager
 
-    def register(self, directory, name=None, table_choice=None, *, context=None, importing=False):
+    def register(self, directory, name=None, table_choice=None, *, context=None, importing=False,
+                 actor='web', serial=''):
         from .flash_tasks import _services
         from .image_preparation import for_manager
         _services(self.manager)
         with self.manager._flash_plans_lock:
-            artifact = self._seal_directory(directory, name, table_choice, context, importing)
+            artifact = self._seal_directory(directory, name, table_choice, context, importing, actor, serial)
         try:
-            task = for_manager(self.manager).after_upload(artifact)
+            task = for_manager(self.manager).after_upload(artifact, actor)
             return {'artifact': artifact, 'preparation_task': task}
         except RegistryUnavailable:
             raise
@@ -119,7 +121,7 @@ class ImageWorkspaces:
                 self.manager.artifacts.remove(artifact['id'])
             raise
 
-    def _seal_directory(self, directory, name, table_choice, context, importing):
+    def _seal_directory(self, directory, name, table_choice, context, importing, actor='web', serial=''):
         check = context.check if context else None
         if check:
             check()
@@ -138,7 +140,7 @@ class ImageWorkspaces:
             raise TaskError('目录清单过大', 413)
         artifacts = self.manager.artifacts
         task_id = context.id if context else None
-        artifact = artifacts.create('upload', (name or root.name)[:220] + '.directory', len(data), 'web', '', task_id)
+        artifact = artifacts.create('upload', (name or root.name)[:220] + '.directory', len(data), actor, serial, task_id)
         artifact_id = artifact['id']
         try:
             if importing:
@@ -150,7 +152,7 @@ class ImageWorkspaces:
             for offset in range(0, len(data), 1024 ** 2):
                 if check:
                     check()
-                artifacts.append(artifact_id, offset, data[offset:offset + 1024 ** 2], task_id=task_id)
+                artifacts.append(artifact_id, offset, data[offset:offset + 1024 ** 2], actor, serial, task_id)
             sidecar = origin_path(artifacts._path(artifact_id, '.bin'))
             fd = os.open(sidecar, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'w') as stream:
@@ -160,7 +162,7 @@ class ImageWorkspaces:
             if importing:
                 artifact = artifacts.finish_import(artifact_id, task_id, check=check)
             else:
-                artifact = artifacts.seal(artifact_id, task_id=task_id, check=check)
+                artifact = artifacts.seal(artifact_id, actor, serial, task_id=task_id, check=check)
         except RegistryUnavailable:
             raise
         except BaseException:
@@ -261,9 +263,11 @@ class ImageWorkspaces:
 
         return run
 
-    def locate(self, artifact_id):
+    def locate(self, artifact_id, actor='web', serial=None):
         from .flash_tasks import _services
-        row = self.manager.artifacts.get(artifact_id, 'web')
+        row = self.manager.artifacts.get(artifact_id, actor, serial)
+        if actor != 'web' and (row['direction'] != 'upload' or row['state'] not in ('ready', 'claimed')):
+            raise TaskError('请先上传并准备镜像', 409)
         _, executor = _services(self.manager)
         sidecar = origin_path(self.manager.artifacts._path(artifact_id, '.bin'))
         if sidecar.exists():
@@ -297,14 +301,18 @@ class ImageWorkspaces:
 
     def request(self, payload, actor='web'):
         try:
-            if actor != 'web':
-                raise TaskError('只有网页所有者可以访问控制机镜像目录', 403)
             if not isinstance(payload, dict) or set(payload) - {
                     'action', 'id', 'directory', 'name', 'size', 'path', 'text', 'replacement_id',
                     'table_id', 'table', 'revision', 'actor', 'client_id', 'request_id', 'lookup_only',
-                    'archive_only'}:
+                    'archive_only', 'serial'}:
                 raise TaskError('invalid image workspace request')
             action = payload.get('action', 'list')
+            if not isinstance(action, str):
+                raise TaskError('invalid image workspace action')
+            scoped = actor != 'web'
+            serial = payload.get('serial') if scoped else None
+            if scoped and (not isinstance(serial, str) or not serial or action not in BOARD_IMAGE_WORKSPACE_ACTIONS):
+                raise TaskError('单板维护者只能访问自己为授权板卡准备的镜像', 403)
             if 'archive_only' in payload and action != 'import-status':
                 raise TaskError('archive_only applies to import-status')
             if not isinstance(payload.get('text', ''), str):
@@ -314,6 +322,8 @@ class ImageWorkspaces:
             request_id = payload.get('request_id')
             lookup_only = payload.get('lookup_only', False)
             edits = ('save', 'replace', 'fork', 'select-table')
+            if scoped and action in ('read', 'save', 'replace', 'fork') and not payload.get('revision'):
+                raise TaskError('请先刷新镜像工作目录，取得当前版本', 409)
             if type(lookup_only) is not bool or lookup_only and (not request_id or action not in edits):
                 raise TaskError('invalid image workspace lookup')
             digest = None
@@ -323,10 +333,10 @@ class ImageWorkspaces:
                         'text_sha256': hashlib.sha256(payload.get('text', '').encode()).hexdigest()})
                 if request_id:
                     if owner is None:
-                        previous = runtime.store.find_request('web', request_id, digest)
+                        previous = runtime.store.find_request(actor, request_id, digest)
                     else:
                         from .native_image_preparation import image_preparation
-                        previous = image_preparation(owner, 'match-workspace', 'web', artifact_id=payload.get('id'),
+                        previous = image_preparation(owner, 'match-workspace', actor, artifact_id=payload.get('id'), serial=serial or '',
                                                      request_id=request_id, input_digest=digest).get('task_id')
                     if previous:
                         return response(200 if lookup_only else 202, {'ok': True, 'task': runtime.store.get(previous)})
@@ -361,7 +371,8 @@ class ImageWorkspaces:
                 return response(200, {'ok':True,'directory':str(root),'parent':str(root.parent),
                                       'directories':directories,'archives':archives,'files':files})
             if action == 'stage':
-                return response(200, {'ok':True, 'artifact':self.manager.artifacts.create('upload', payload.get('name'), payload.get('size'), 'web', '')})
+                artifact = self.manager.artifacts.create('upload', payload.get('name'), payload.get('size'), actor, serial or '')
+                return response(200, {'ok': True, 'artifact': artifact})
             if action in ('import', 'import-archive', 'import-status'):
                 path = Path(payload.get('path') or payload.get('directory') or '')
                 if not path.is_absolute():
@@ -382,10 +393,10 @@ class ImageWorkspaces:
                 if request_id is None and action == 'import' and path.is_dir():
                     return response(202, dict(ok=True, **self.register(str(path), payload.get('name'))))
                 return response(202, {'ok':True, 'task':self.import_image(path, payload, digest)})
-            row, executor, root, files, editable = self.locate(payload.get('id'))
+            row, executor, root, files, editable = self.locate(payload.get('id'), actor, serial)
             revision = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
             if action == 'list':
-                return response(200, {'ok':True, 'directory':str(root), 'editable':editable,
+                return response(200, {'ok':True, 'directory':'' if scoped else str(root), 'editable':editable and not scoped,
                                       'revision':revision, 'files':files})
             if payload.get('revision') and payload['revision'] != revision:
                 raise TaskError('目录已变化，请刷新文件列表后重试', 409)
@@ -408,10 +419,11 @@ class ImageWorkspaces:
                     raise TaskError('请选择 NOR 或系统盘的分区表', 400)
                 medium = {'partition_nor.json':'mtd', 'partition_universal.json':'gpt'}.get(payload.get('path'))
                 def prepared(artifact_id):
-                    job = for_manager(self.manager).latest(artifact_id)
+                    job = for_manager(self.manager).latest(artifact_id, actor)
                     if not job or job['state'] != 'completed':
                         raise TaskError('请先完成镜像准备', 409)
                     return job['result']['preparation']
+                _, _, source_root, _, _ = self.locate(source_id, actor, serial)
                 source_info, target_info = prepared(source_id), prepared(row['id'])
                 families = set(source_info.get('chip_families', []))
                 if families and target_info.get('chip_families') and not families.intersection(target_info['chip_families']):
@@ -422,7 +434,6 @@ class ImageWorkspaces:
                 default = table(target_info, path.name)
                 if not source_table.get('sha256') or not default.get('selected'):
                     raise TaskError('所选分区表不适用于此刷机配置', 409)
-                _, _, source_root, _, _ = self.locate(source_id)
                 source_path = self.selected(source_root, candidate)
                 raw = table_bytes(source_root, dict(name=candidate, size=source_path.stat().st_size, sha256=source_table['sha256']))
                 content = raw.decode('utf-8')
@@ -439,11 +450,11 @@ class ImageWorkspaces:
                 if path.suffix == '.json':
                     json.loads(content)
             elif action == 'replace':
-                replacement = self.manager.artifacts.get(payload.get('replacement_id'), 'web')
-                if replacement['state'] != 'ready':
+                replacement = self.manager.artifacts.get(payload.get('replacement_id'), actor, serial)
+                if replacement['state'] != 'ready' or replacement['direction'] != 'upload':
                     raise TaskError('替换文件尚未上传完成', 409)
             from .image_preparation import for_manager
-            latest = for_manager(self.manager).latest(row['id'])
+            latest = for_manager(self.manager).latest(row['id'], actor)
             if latest and (latest['state'] in ('queued','running') or latest.get('flash', {}).get('recovery_required')):
                 raise TaskError('镜像正在准备或等待恢复，请先完成原任务', 423)
             from .board_maintenance import maintenance_for
@@ -466,7 +477,7 @@ class ImageWorkspaces:
                             context.store.begin_image(context.id, str(executor.image_workspace(row)))
                         if members(root)[1] != files:
                             raise TaskError('目录已变化，请刷新后重试', 409)
-                        if not editable or action in ('fork', 'select-table'):
+                        if scoped or not editable or action in ('fork', 'select-table'):
                             base = executor._directory(executor.root / 'workdirs')
                             budget = executor._cache_size(root)
                             if (shutil.disk_usage(base).free < budget + 256 * 1024 ** 2
@@ -498,7 +509,8 @@ class ImageWorkspaces:
                         context.check()
                         native_context = context if owner is not None else None
                         if action == 'fork':
-                            result = self.register(str(target), root.name + '-work', context=native_context)
+                            result = self.register(str(target), root.name + '-work', context=native_context,
+                                                   actor=actor, serial=serial or '')
                             created = False
                             return result
                         destination = target / path.relative_to(root)
@@ -510,7 +522,7 @@ class ImageWorkspaces:
                                 temporary.write_bytes(content.encode('utf-8'))
                                 checksum = hashlib.sha256(content.encode()).hexdigest()
                             else:
-                                with self.manager.artifacts.open(replacement['id']) as incoming, temporary.open('wb') as outgoing:
+                                with self.manager.artifacts.open(replacement['id'], actor, serial) as incoming, temporary.open('wb') as outgoing:
                                     checksum = hashlib.sha256()
                                     while True:
                                         context.check()
@@ -534,7 +546,8 @@ class ImageWorkspaces:
                             lines = [checksum + line[64:] if len(line) >= 66 and line[64:].strip().lstrip('*').removeprefix('./') == relative else line for line in lines]
                             sums.write_text('\n'.join(lines) + '\n')
                         name = row['name'].removesuffix('.directory')[:155] + ' [' + candidate + ']' if action == 'select-table' else root.name + '-edited'
-                        result = self.register(str(target), name, table_choice, context=native_context)
+                        result = self.register(str(target), name, table_choice, context=native_context,
+                                               actor=actor, serial=serial or '')
                         created = False
                         return result
                 except RegistryUnavailable:
@@ -543,8 +556,8 @@ class ImageWorkspaces:
                     if created:
                         shutil.rmtree(target, ignore_errors=True)
                     raise
-            task = runtime.start('image-prepare', 'web', request_client_id(payload),
-                [{'serial':'','connection_id':'image-workspace:'+row['id']}], modify,
+            task = runtime.start('image-prepare', actor, request_client_id(payload),
+                [{'serial':serial or '','connection_id':'image-workspace:'+row['id']}], modify,
                 request_id=request_id, input_digest=digest, tracks_outcome=owner is not None)
             return response(202, {'ok':True,'task':task})
         except (TaskError, ValueError, OSError, TypeError) as error:

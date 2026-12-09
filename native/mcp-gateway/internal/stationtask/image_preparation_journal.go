@@ -145,6 +145,13 @@ func saveImagePreparation(ctx context.Context, tx *sql.Tx, id string, d imagePre
 	return err
 }
 
+func validWorkspaceScope(actor, serial string) bool {
+	if actor == "web" {
+		return serial == ""
+	}
+	return boardGrantActor.MatchString(actor) && serial != "" && utf8.ValidString(serial) && len(serial) <= 100
+}
+
 func acceptImagePreparation(ctx context.Context, db *sql.Conn, req imagePrepareRequest) (imagePrepareReply, error) {
 	if !taskReceiptID.MatchString(req.ArtifactID) || !utf8.ValidString(req.Serial) || len(req.Serial) > 100 ||
 		!requestIDPattern.MatchString(req.RequestID) || !desktopDigest.MatchString(req.InputDigest) ||
@@ -153,7 +160,7 @@ func acceptImagePreparation(ctx context.Context, db *sql.Conn, req imagePrepareR
 	}
 	operation, target := "image-preparation", imagePrepareTarget
 	if req.Action == "accept-workspace" {
-		if req.Actor != "web" || req.Serial != "" {
+		if !validWorkspaceScope(req.Actor, req.Serial) {
 			return imagePrepareReply{}, badImagePrepare
 		}
 		operation, target = "image-workspace", imageWorkspaceTarget
@@ -224,7 +231,8 @@ func imagePrepareJournal(ctx context.Context, db *sql.Conn, req imagePrepareRequ
 		return acceptControllerImageImport(ctx, db, req)
 	case "match", "match-import", "match-workspace":
 		if !requestIDPattern.MatchString(req.RequestID) || !desktopDigest.MatchString(req.InputDigest) ||
-			(req.Action != "match" && req.Actor != "web") {
+			(req.Action == "match-import" && req.Actor != "web") ||
+			(req.Action == "match-workspace" && !validWorkspaceScope(req.Actor, req.Serial)) {
 			return imagePrepareReply{}, badImagePrepare
 		}
 		connection := controllerImageImport
@@ -303,7 +311,7 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 		if d.Operation != "image-workspace" || !d.Dispatched || d.CleanupConfirmed {
 			return false, staleImagePrepare
 		}
-		return changeWorkspaceOutput(ctx, tx, req, d, now)
+		return changeWorkspaceOutput(ctx, tx, req, d, serial, now)
 	case "update":
 		if len(req.Progress) > 0 && req.Result == nil && json.Valid(req.Progress) && len(req.Progress) < 8192 && req.Progress[0] == '{' {
 			_, err = tx.ExecContext(ctx, `UPDATE tasks SET progress=?,updated=? WHERE id=?`, string(req.Progress), now, req.TaskID)
@@ -387,7 +395,7 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 			if !d.Dispatched || d.CleanupConfirmed || d.RecoveryRequired || d.OutputArtifactID == "" {
 				return false, staleImagePrepare
 			}
-			result, err = controllerImageResult(ctx, tx, req.Result, d.OutputArtifactID)
+			result, err = controllerImageResult(ctx, tx, req.Result, d.OutputArtifactID, actor, serial)
 			if err != nil {
 				return false, err
 			}

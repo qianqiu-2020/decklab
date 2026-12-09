@@ -69,7 +69,7 @@ func changeControllerImageImport(ctx context.Context, tx *sql.Tx, req imagePrepa
 		return err == nil, err
 	case "complete":
 		var err error
-		value, err = controllerImageResult(ctx, tx, req.Result, details.ArtifactID)
+		value, err = controllerImageResult(ctx, tx, req.Result, details.ArtifactID, "web", "")
 		if err != nil {
 			return false, err
 		}
@@ -90,7 +90,7 @@ func changeControllerImageImport(ctx context.Context, tx *sql.Tx, req imagePrepa
 }
 
 // Accept only a published upload and the preparation receipt associated with it.
-func controllerImageResult(ctx context.Context, tx *sql.Tx, raw json.RawMessage, artifactID string) (map[string]json.RawMessage, error) {
+func controllerImageResult(ctx context.Context, tx *sql.Tx, raw json.RawMessage, artifactID, actor, serial string) (map[string]json.RawMessage, error) {
 	var value map[string]json.RawMessage
 	var result struct {
 		Artifact cachedImage     `json:"artifact"`
@@ -105,7 +105,7 @@ func controllerImageResult(ctx context.Context, tx *sql.Tx, raw json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	if row.Actor != "web" || row.Serial != "" || result.Artifact.Serial != "" || row.Direction != "upload" ||
+	if row.Actor != actor || row.Serial != serial || result.Artifact.Serial != serial || row.Direction != "upload" ||
 		(row.State != "ready" && row.State != "claimed") || !desktopDigest.MatchString(row.SHA256) ||
 		row.SHA256 != result.Artifact.SHA256 || row.Size != result.Artifact.Size || row.Name != result.Artifact.Name {
 		return nil, staleImagePrepare

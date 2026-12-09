@@ -890,10 +890,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             except OSError:
                 return self._json(503, {'error': '无法保存或读取工位接线，请重新打开核对'})
         if route == '/api/image-workspace':
-            if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
-                return self._json(403, {'error': '只有网页所有者可以访问控制机镜像目录'})
+            actor = payload.get('actor') or 'web'
+            if (actor != self.headers.get('X-DeckLab-Actor', 'web') or actor != 'web'
+                    and self.headers.get_all(DEVICE_MAINTAINER_HEADER) != ['1']):
+                return self._json(403, {'error': '镜像工作目录需要工位管理员或单板维护授权'})
             from .image_workspaces import ImageWorkspaces
-            result = ImageWorkspaces(self.manager).request(payload, payload.get('actor') or 'web')
+            result = ImageWorkspaces(self.manager).request(payload, actor)
             return self._json(result.status, result.payload)
         if route == '/api/image-prepare':
             from .image_preparation import for_manager
@@ -1127,8 +1129,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             session = d.get_session(sid) if sid.startswith('adb') else None
             if session is None or getattr(session, 'share_creator', '') != creator:
                 return self._json(403, {'error': '分享访客只能控制自己创建的 ADB 会话。可以旁观其他会话。'})
+        maintain_label = route == '/api/label' and self.headers.get(DEVICE_MAINTAINER_HEADER) == '1'
         actions = DeviceActions(self.manager, recover=try_rescue, recovery_binary=RESCUE_BIN,
-                                maintainer_metadata=self.headers.get_all(DEVICE_MAINTAINER_HEADER) == ['1'])
+                                maintainer_metadata=maintain_label)
         expected = self.headers.get('X-DeckLab-Connection') or payload.get('connection_id')
         web_serial_input = actor == 'web' and route == '/api/session-send' and payload.get('sid') == 'serial'
         if expected:
