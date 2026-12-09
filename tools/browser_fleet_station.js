@@ -262,8 +262,8 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
       .find(button => button.textContent === '初始化向导').click()`);
     await wait('document.querySelector(".wiring-guide-nav")?.textContent.includes("工位访问")', 'open workstation setup');
     await click('.wiring-guide-nav button:nth-child(2)');
-    await wait('!!document.querySelector(".wiring-guide-diagram") && !!document.querySelector("#wiring-guide-uart")',
-      'show the wiring diagram and the board serial selector');
+    await wait('document.querySelector(".wiring-diagram #wiring-diagram-slot")?.options.length === 2 && !!document.querySelector("#wiring-guide-uart")',
+      'show the two wiring modes and the board serial selector');
     await click('.wiring-dialog .agent-share-head button');
     await click('#settings-tab-fleet');
     await wait('document.querySelector("#settings-panel-fleet input[type=password]") !== null', 'show station registration');

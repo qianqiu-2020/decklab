@@ -389,7 +389,14 @@ class WindowsSplitRoleTests(unittest.TestCase):
             logfile = Path(directory) / 'station.log'
 
             def receipt():
-                return json.loads((base / RECEIPT).read_text(encoding='utf-8'))
+                for attempt in range(5):
+                    try:
+                        return json.loads((base / RECEIPT).read_text(encoding='utf-8'))
+                    except PermissionError:
+                        if os.name != 'nt' or attempt == 4:
+                            raise
+                        # Windows may briefly deny reads during the supervisor's atomic replacement.
+                        time.sleep(.05)
 
             with logfile.open('wb') as output, subprocess.Popen(
                     [*command, *self.station_arguments(base)], cwd=ROOT, env=env,
@@ -397,12 +404,16 @@ class WindowsSplitRoleTests(unittest.TestCase):
                 try:
                     deadline = time.monotonic() + 28
                     while process.poll() is None and time.monotonic() < deadline:
-                        if (base / RECEIPT).is_file() and receipt()['state'] == 'running':
-                            break
+                        try:
+                            before = receipt()
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            if before['state'] == 'running':
+                                break
                         time.sleep(.1)
                     else:
                         self.fail(logfile.read_text(encoding='utf-8', errors='replace'))
-                    before = receipt()
                     origin = 'http://127.0.0.1:%s' % before['web_port']
 
                     def request(path, payload=None):
