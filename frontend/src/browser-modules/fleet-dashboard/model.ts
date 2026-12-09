@@ -51,6 +51,20 @@ export function leaseOpen(item: Allocation) {
   return (item.expires ?? 0) * 1000 > Date.now();
 }
 
+export function assignedResource(resources: Resource[], allocation?: Allocation) {
+  if (allocation?.state !== 'active' || !leaseOpen(allocation)) return;
+  return resources.find(resource => resource.node_id === allocation.node_id && resource.id === allocation.resource_id);
+}
+
+export function maintenanceAvailable(resource: Resource) {
+  if (resource.maintenance) return resource.maintenance === 'available';
+  return resource.online && !resource.conflict && !resource.paused && resource.capabilities.includes('board-maintainer');
+}
+
+export function leaseMaintenanceAvailable(resource: Resource | undefined) {
+  return Boolean(resource && maintenanceAvailable(resource) && resource.capabilities.includes('board-lease-maintainer'));
+}
+
 export function allows(item: Allocation | undefined, kind: Operation) {
   if (kind === 'task-serial-log') return item?.state === 'active' && item.task_serial_archive === true
     && leaseOpen(item) && item.capabilities.includes('serial');

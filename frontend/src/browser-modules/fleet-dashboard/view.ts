@@ -1,5 +1,6 @@
 import type {RefObject} from 'preact';
-import {allocationTitle, allows, commandTitle, leaseOpen, operationOptions, receiptFollow, states, type Allocation, type Command, type DraftField,
+import {allocationTitle, allows, assignedResource, commandTitle, leaseMaintenanceAvailable, maintenanceAvailable,
+  operationOptions, receiptFollow, states, type Allocation, type Command, type DraftField,
   type NodeSummary, type Operation, type OperationDraft, type Resource} from './model';
 import type {TerminalObservation} from './terminal-watch';
 
@@ -8,7 +9,7 @@ interface Actions {
   submitLogin: Submit; submitRequest: Submit; submitLease: Submit; submitOperation: Submit;
   logout(): void;
   refresh(): void;
-  openMaintenance(resource: Resource, purpose: 'web' | 'mcp', allocationId?: string): void;
+  openMaintenance(resource: Resource, purpose: 'web' | 'mcp', allocationId: string): void;
   release(): void;
   selectAllocation(id: string): void;
   selectCommand(id: string): void;
@@ -53,11 +54,6 @@ function SelectableList<Item extends {id: string}>({items, selected, title, choo
       onClick: () => choose(item.id)}, title(item))));
 }
 
-function maintenanceAvailable(resource: Resource) {
-  if (resource.maintenance) return resource.maintenance === 'available';
-  return resource.online && !resource.conflict && !resource.paused && resource.capabilities.includes('board-maintainer');
-}
-
 function maintenanceReason(resource: Resource) {
   if (!resource.online) return '工位离线，暂时无法直连。';
   if (resource.paused) return '工位已暂停资源共享。';
@@ -67,14 +63,14 @@ function maintenanceReason(resource: Resource) {
 }
 
 function MaintenanceActions({resource, openMaintenance, allocationId}: {
-  resource: Resource; openMaintenance: Actions['openMaintenance']; allocationId?: string;
+  resource: Resource; openMaintenance: Actions['openMaintenance']; allocationId: string;
 }) {
   return h('div', {className: 'maintenance-actions'},
-    h('button', {type:'button', onClick:() => openMaintenance(resource, 'web', allocationId)}, '打开维护网页'),
+    h('button', {type:'button', onClick:() => openMaintenance(resource, 'web', allocationId)}, '打开工位 DeckLab'),
     h('button', {type:'button', onClick:() => openMaintenance(resource, 'mcp', allocationId)}, '获取工位 MCP 权限'));
 }
 
-function ResourceRows({items, openMaintenance}: {items: Resource[]; openMaintenance: Actions['openMaintenance']}) {
+function ResourceRows({items}: {items: Resource[]}) {
   if (!items.length) return h('tr', null, h('td', {colSpan: 4}, '当前项目没有已共享的资源。'));
   return items.map(resource => {
     const state = !resource.online ? '节点离线' : resource.conflict ? '身份冲突' : resource.paused ? '暂停接单'
@@ -83,7 +79,7 @@ function ResourceRows({items, openMaintenance}: {items: Resource[]; openMaintena
       h('td', null, resource.model || resource.id, h('small', null, resource.serial || resource.id)),
       h('td', null, resource.node_name), h('td', null, resource.capabilities.filter(name =>
         name !== 'board-maintainer' && name !== 'board-lease-maintainer').join(' · ')),
-      h('td', null, state, maintenanceAvailable(resource) && h(MaintenanceActions, {resource, openMaintenance})));
+      h('td', null, state));
   });
 }
 
@@ -149,13 +145,12 @@ function AllocationDetail({allocation: a, allocationId, resources, busy, command
     receiptText, canWatch, watch, watchOutput, operation, draft, actions}: DashboardProps) {
   const receipt = currentCommand?.result;
   const next = receiptFollow(currentCommand);
-  const follow = Boolean(next && allows(a, next.kind));
+  const assigned = assignedResource(resources, a);
+  const direct = leaseMaintenanceAvailable(assigned);
+  const follow = Boolean(!direct && next && allows(a, next.kind));
   const watchable = Boolean(canWatch && currentCommand?.status === 'ok' && receipt?.session_id
     && ['terminal-open', 'terminal-read'].includes(currentCommand.kind));
   const expires = a?.expires ?? 0;
-  const assigned = a?.state === 'active' && leaseOpen(a)
-    ? resources.find(resource => resource.node_id === a.node_id && resource.id === a.resource_id)
-    : undefined;
   const summary = a ? [states[a.state] || a.state, a.serial || a.model || '任意板型', a.capabilities.join(' · '),
     expires ? '到期 ' + new Date(expires * 1000).toLocaleTimeString() : '', 'ID ' + a.id].filter(Boolean).join('　') : '请选择一条申请。';
   const pressed = Boolean(watch?.running);
@@ -170,21 +165,19 @@ function AllocationDetail({allocation: a, allocationId, resources, busy, command
         a?.state === 'queued' ? '取消申请' : '释放资源')),
     assigned && h('section', {id: 'allocated-station', 'aria-labelledby': 'allocated-station-title'},
       h('h3', {id: 'allocated-station-title'}, '所属工位 · ' + assigned.node_name),
-      maintenanceAvailable(assigned)
-        ? assigned.capabilities.includes('board-lease-maintainer')
-          ? h(Fragment, null, h('p', null, '维护网页和 MCP 直连工位，沿用本次分配的租约。'),
-              h(MaintenanceActions, {resource: assigned, allocationId: a?.id, openMaintenance: actions.openMaintenance}))
-          : h('p', null, '此工位版本暂不支持使用中心租约直连，可继续由中心转发操作。')
-        : h('p', null, maintenanceReason(assigned))),
-    h(OperationForm, {key: allocationId, allocation:a, busy, operation, draft, actions}),
+      direct
+        ? h(MaintenanceActions, {resource: assigned, allocationId, openMaintenance: actions.openMaintenance})
+        : h('p', null, maintenanceAvailable(assigned)
+          ? '此工位版本暂不支持使用中心租约直连，可继续由中心转发操作。' : maintenanceReason(assigned))),
+    !direct && h(OperationForm, {key: allocationId, allocation:a, busy, operation, draft, actions}),
     h('section', {id: 'history', hidden: !a}, h('h3', null, '操作记录'),
       h('ul', {id: 'commands'}, h(SelectableList<Command>, {items: commands, selected: commandId, title: commandTitle, choose: actions.selectCommand}))),
     h('pre', {id: 'receipt', hidden: !currentCommand, 'aria-label': '操作回执'}, receiptText),
     h('button', {id: 'follow', type: 'button', hidden: !follow, disabled: busy === 'follow', onClick: actions.followReceipt},
       next?.label),
-    h('button', {id: 'watch-terminal', type: 'button', 'aria-pressed': pressed ? 'true' : 'false',
+    !direct && h('button', {id: 'watch-terminal', type: 'button', 'aria-pressed': pressed ? 'true' : 'false',
       'aria-controls': 'watch-output', hidden: !watchable, onClick: actions.toggleWatching}, pressed ? '停止旁观' : '持续旁观'),
-    h('pre', {id: 'watch-output', 'aria-label': '持续旁观的终端输出', ref: watchOutput, hidden: !watch}, watch?.text ?? ''));
+    !direct && h('pre', {id: 'watch-output', 'aria-label': '持续旁观的终端输出', ref: watchOutput, hidden: !watch}, watch?.text ?? ''));
 }
 
 function Dashboard(props: DashboardProps) {
@@ -195,7 +188,7 @@ function Dashboard(props: DashboardProps) {
       h('button', {id: 'refresh', type: 'button', onClick: actions.refresh}, '刷新')),
     h('section', {className: 'panel table-wrap', 'aria-label': '共享资源'},
       h('table', null, h('thead', null, h('tr', null, ['设备', '所属节点', '能力', '状态'].map(label => h('th', {key: label}, label)))),
-        h('tbody', {id: 'resources'}, h(ResourceRows, {items: resources, openMaintenance:actions.openMaintenance})))),
+        h('tbody', {id: 'resources'}, h(ResourceRows, {items: resources})))),
     h('details', {className: 'panel', id: 'node-panel'}, h('summary', null, '项目节点'),
       h('ul', {id: 'nodes'}, h(NodeList, {items: nodes}))),
     h('section', {className: 'panel', 'aria-labelledby': 'request-title'},

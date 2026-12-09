@@ -76,6 +76,7 @@ def maintenance_exchange(handler, *, write=False):
     import json
     import secrets
     import sqlite3
+    from urllib.parse import quote
 
     from . import browser_auth
     from .agent_grants import GrantRevoked
@@ -132,7 +133,8 @@ def maintenance_exchange(handler, *, write=False):
     if purpose == 'mcp':
         return handler._json(200, {'url': origin + '/mcp', 'token': token, 'serial': grant['serial'],
                                    'expires': grant['expires'], 'role': grant['role']})
-    body = json.dumps({'url': '/', 'serial': grant['serial'], 'expires': grant['expires']}).encode()
+    board_url = '/#device=' + quote(grant['serial'], safe='')
+    body = json.dumps({'url': board_url, 'serial': grant['serial'], 'expires': grant['expires']}).encode()
     handler.send_response(200)
     handler.send_header('Content-Type', 'application/json; charset=utf-8')
     handler.send_header('Content-Length', str(len(body)))
@@ -171,7 +173,7 @@ async function exchange() {
     headers:{'Content-Type':'application/json'}, body:JSON.stringify({ticket,purpose})});
   const reply = await response.json();
   if (!response.ok) throw new Error(reply.error);
-  if (purpose === 'web') { location.replace('/'); return; }
+  if (purpose === 'web') { location.replace(reply.url); return; }
   status.textContent = '已获得 ' + reply.serial + ' 的 MCP 维护权限，有效至 ' +
     new Date(reply.expires * 1000).toLocaleTimeString() + '。';
   document.querySelector('#url').value = reply.url;

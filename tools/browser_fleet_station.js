@@ -103,6 +103,7 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
   })()`);
   await click('#refresh');
   await wait('document.querySelector("#allocated-station button") !== null', 'offer direct maintenance on the assigned board');
+  assert.ok(await evaluate('!document.querySelector("#resources button, #operation-form, #watch-terminal") && !!document.querySelector("#history")'));
   await click('#allocated-station button');
   await wait('Boolean(window.stationPage)', 'open the assigned station');
   assert.deepEqual(await evaluate('window.stationTicket'), {
@@ -110,7 +111,14 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
   });
   assert.equal(await evaluate('window.stationPage'),
     'https://station.example.test:8443/fleet-maintenance#ticket=fixture-ticket&purpose=web');
+  await click('#allocated-station button:nth-of-type(2)');
+  await wait('window.stationPage.endsWith("purpose=mcp")', 'open the workstation MCP grant');
+  assert.deepEqual(await evaluate('window.stationTicket'), {
+    node_id:assigned.node_id, resource_id:assigned.resource_id, purpose:'mcp', allocation_id:allocation.id,
+  });
   await evaluate('window.restoreMaintenanceTest()');
+  await click('#refresh');
+  await wait('document.querySelector("#operation-form")?.checkVisibility()', 'keep the operation fallback for older workstations');
   await evaluate(`(() => {
     const send = window.fetch;
     window.eventReconnects = [];

@@ -1889,6 +1889,7 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(exchange(browser_ticket, 'web')[0], 409)
             status, browser, headers = exchange(browser_ticket, 'web')
             self.assertEqual(status, 200, browser)
+            self.assertEqual(browser['url'], '/#device=' + serial)
             self.assertNotIn('token', browser)
             cookie = headers['Set-Cookie']
             for attribute in (COOKIE + '=', 'Secure', 'HttpOnly', 'SameSite=Strict'):

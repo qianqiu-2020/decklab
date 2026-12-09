@@ -1,5 +1,6 @@
 import {errorText, FleetHttpError, ProjectCredentialError, randomId, request, selectionPath} from './client';
-import {allows, leaseOpen, operationArgs, operationDraft, receiptFollow, type Allocation, type Command, type DraftField, type NodeSummary,
+import {allows, assignedResource, leaseMaintenanceAvailable, leaseOpen, operationArgs, operationDraft, receiptFollow,
+  type Allocation, type Command, type DraftField, type NodeSummary,
   type Operation, type Resource} from './model';
 import {createTerminalWatch, outputBytes} from './terminal-watch';
 import {FleetDashboard} from './view';
@@ -33,7 +34,8 @@ function mount(root: HTMLElement) {
   };
 
   function canWatch(id: string) {
-    return Boolean(allocation?.id === id && allocationId === id && allocation.state === 'active' && leaseOpen(allocation));
+    return Boolean(allocation?.id === id && allocationId === id && allocation.state === 'active' && leaseOpen(allocation)
+      && !leaseMaintenanceAvailable(assignedResource(resources, allocation)));
   }
 
   function toggleWatching() {
@@ -257,7 +259,7 @@ function mount(root: HTMLElement) {
     }
   }
 
-  async function openMaintenance(resource: Resource, purpose: 'web' | 'mcp', assignedId?: string) {
+  async function openMaintenance(resource: Resource, purpose: 'web' | 'mcp', assignedId: string) {
     const owner = project;
     if (!owner) return;
     // Reserve the tab synchronously so the browser allows the click to open it.
@@ -266,7 +268,7 @@ function mount(root: HTMLElement) {
     tab.opener = null;
     try {
       const data = await request<{station_origin: string; ticket: string}>(owner.token, '/maintenance-tickets',
-        {node_id:resource.node_id, resource_id:resource.id, purpose, ...(assignedId ? {allocation_id: assignedId} : {})});
+        {node_id:resource.node_id, resource_id:resource.id, purpose, allocation_id:assignedId});
       if (owner !== project) { tab.close(); return; }
       const station = new URL(data.station_origin);
       if (station.protocol !== 'https:' || station.username || station.password || station.pathname !== '/'
