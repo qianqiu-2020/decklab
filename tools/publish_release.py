@@ -286,6 +286,7 @@ def main():
             raise ValueError('Expected a three-part release version')
         commit = git('rev-parse', args.commit + '^{commit}')
         notes = extract(git('show', commit + ':CHANGELOG.md'), args.version)
+        args.receipt.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix='decklab-publish-') as directory:
             temporary = Path(directory)
             candidate = temporary / 'paired-release.json'
@@ -298,10 +299,14 @@ def main():
             if args.xterm_go_source:
                 command += ['--xterm-go-source', str(args.xterm_go_source.resolve())]
             with candidate.open('w') as stream:
-                subprocess.run(command, cwd=ROOT, stdout=stream, check=True)
+                checked = subprocess.run(command, cwd=ROOT, stdout=stream)
+            if checked.returncode:
+                if candidate.stat().st_size:
+                    args.receipt.write_bytes(candidate.read_bytes())
+                    raise ValueError(f'Candidate verification failed. See {args.receipt}')
+                raise ValueError('Candidate verification did not finish. See the error above.')
             pair = read_candidate(candidate, args.version)
             report = {'version': args.version, 'commit': commit, 'candidate': pair, 'result': 'candidates_verified'}
-            args.receipt.parent.mkdir(parents=True, exist_ok=True)
             args.receipt.write_text(json.dumps(report, indent=2) + '\n')
             if not args.publish:
                 return 0
