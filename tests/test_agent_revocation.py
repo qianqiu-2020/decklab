@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -91,19 +92,27 @@ class RevocationTests(unittest.TestCase):
     def test_current_unversioned_grants_keep_confirmation_and_backend_fence(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'current-grants.sqlite3'
+            ticket = SimpleNamespace(serial='GRANT-FIXTURE', nonce='fixture-nonce', node='fixture-node',
+                                     purpose='mcp', expires=int(time.time()) + 600)
             with closing(AgentGrantStore(str(path))) as original:
                 _, grant = original.issue('all', role='operator')
                 original.revoke_request(grant['id'])
                 original.confirm_revocation(grant['id'], 1)
                 original.block_actor(grant['actor'], 1)
+                token, _ = original.issue('device', ticket.serial, ttl=600, role='maintainer', fleet=ticket)
             with closing(sqlite3.connect(path)) as db, db:
                 db.execute('PRAGMA user_version=0')
             with closing(AgentGrantStore(str(path))) as adopted:
                 self.assertEqual(adopted.pending_revocations(), [])
-                self.assertEqual(adopted.list()[0]['backend_confirmed_generation'], 1)
-                self.assertEqual(adopted.list()[0]['role'], 'operator')
+                revoked = next(item for item in adopted.list() if item['id'] == grant['id'])
+                self.assertEqual(revoked['backend_confirmed_generation'], 1)
+                self.assertEqual(revoked['role'], 'operator')
                 with self.assertRaises(GrantRevoked):
                     adopted.check_actor(grant['actor'])
+                self.assertEqual(adopted.lookup(token)['fleet_maintenance'],
+                                 {'node_id': ticket.node, 'purpose': ticket.purpose})
+                with self.assertRaises(GrantRevoked):
+                    adopted.issue('device', ticket.serial, ttl=600, role='maintainer', fleet=ticket)
 
     def test_only_exact_positive_stop_receipt_clears_pending(self):
         store = self.store()

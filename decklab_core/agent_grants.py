@@ -38,11 +38,6 @@ class AgentGrantStore:
         try:
             self.schema_backup = initialize(self.db, path, 'grants')
             self.db.execute('PRAGMA journal_mode=WAL')
-            # A separate credential prefix and an additive table let an older
-            # Web build reopen the database without accepting these grants.
-            self.db.execute('CREATE TABLE IF NOT EXISTS fleet_maintenance_redemptions '
-                            '(nonce TEXT PRIMARY KEY, grant_id TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL, '
-                            'purpose TEXT NOT NULL, ticket_expires INTEGER NOT NULL)')
         except Exception:
             self.db.close()
             raise

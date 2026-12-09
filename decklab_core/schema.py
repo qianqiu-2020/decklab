@@ -230,6 +230,16 @@ TERMINAL_AUDIT_SCHEMA_VERSION = len(REGISTRY_MIGRATIONS) + 1
 TERMINAL_AUDIT_POLICY_TABLE = 'terminal_audit_bootstrap'
 GRANT_MIGRATIONS = (_grants_initial, _grants_connections, _grants_revocations, _grants_collaboration,
                     _grants_roles, _grants_admin_sessions)
+
+
+def _grants_fleet_redemptions(db):
+    # Keep this additive at the current schema version so a Web rollback can
+    # reopen its grant database and ignore the separate fleet token prefix.
+    db.execute('CREATE TABLE IF NOT EXISTS fleet_maintenance_redemptions '
+               '(nonce TEXT PRIMARY KEY, grant_id TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL, '
+               'purpose TEXT NOT NULL, ticket_expires INTEGER NOT NULL)')
+
+
 _SCHEMAS = {
     'registry': (0x444C5247, REGISTRY_MIGRATIONS, {
         'boards': 'serial label info first_seen last_seen last_path last_dev',
@@ -264,6 +274,7 @@ _SCHEMAS = {
         'actor_revocations': 'actor generation updated',
         'collaborators': 'id token_hash name role delegate created expires revoked',
         'administrator_sessions': 'token_hash password_proof expires',
+        'fleet_maintenance_redemptions': 'nonce grant_id node_id purpose ticket_expires',
     }),
 }
 _SCHEMAS['registry-terminal-audit'] = (_SCHEMAS['registry'][0],
@@ -346,6 +357,8 @@ def initialize(db, path, kind, *, fresh_board_audit=False):
         for index in range(version, target):
             migrations[index](db)
             db.execute('PRAGMA user_version={}'.format(index + 1))
+        if kind == 'grants':
+            _grants_fleet_redemptions(db)
         for table, required in expected.items():
             columns = {row[1] for row in db.execute('PRAGMA table_info(' + table + ')')}
             if not set(required.split()).issubset(columns):
