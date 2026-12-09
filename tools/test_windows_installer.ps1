@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
-param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath, [string]$PreviousSetup, [string]$BundleDirectory)
+param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath, [string]$PreviousSetup,
+    [string]$BundleDirectory, [switch]$PreflightOnly)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 if ($BuildWebComponent -and -not $Station) { throw 'Build the Web component from the installed station profile.' }
@@ -8,7 +9,6 @@ if ($PreviousSetup -and $Station) { throw 'PreviousSetup needs a complete Window
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
 if (Test-Path $key) { throw 'Use a clean test account; an existing decklab installation is registered.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-& (Join-Path $PSScriptRoot 'test_windows_retirement.ps1')
 $versionSource = Get-Content -LiteralPath (Join-Path $root 'decklab_core\version.py') -Raw
 if ($versionSource -notmatch "__version__\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'") { throw 'Version missing.' }
 $version = $Matches[1]
@@ -19,12 +19,15 @@ if ($PreviousSetup) {
         [version]$Matches[1] -ge [version]$version) { throw 'Pass a versioned installer for an earlier complete Windows release.' }
     $previousVersion = $Matches[1]
 }
+$desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DeckLab.lnk'
+if (Test-Path -LiteralPath $desktopLink) { throw 'Use a clean test account; a DeckLab desktop shortcut already exists.' }
+if ($PreflightOnly) { return }
+& (Join-Path $PSScriptRoot 'test_windows_retirement.ps1')
+
 $prefix = if ($Station) { "decklab-$version-station" } else { "decklab-$version" }
 $setup = Join-Path $root "dist\$prefix-windows-x64-setup.exe"
 $target = Join-Path $env:TEMP ('decklab installer test ' + [guid]::NewGuid().ToString('N'))
 $uninstaller = Join-Path $target 'unins000.exe'
-$desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DeckLab.lnk'
-if (Test-Path -LiteralPath $desktopLink) { throw 'Use a clean test account; a DeckLab desktop shortcut already exists.' }
 function Run-Setup([string[]]$Options, [string]$Installer = $setup) {
     $process = Start-Process -FilePath $Installer -ArgumentList $Options -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }

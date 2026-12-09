@@ -84,6 +84,10 @@ def build_linux(args, extra, version):
 def build_windows(args, extra, version, staging_root):
     from tools.install_components import verify_internal_flash_executor
 
+    if args.verify_windows_installer:
+        flags = windows_install_flags('station' if args.profile == 'station' else 'complete',
+                                      args.windows_upgrade_from)
+        run_windows_install_check(*flags, '-PreflightOnly')
     recipe = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
               '-File', 'tools/build_windows.ps1', '-LocalFast', '-TerminalWorker', str(args.terminal_worker),
               '-StagingRoot', str(staging_root), *extra]
@@ -154,6 +158,18 @@ def verify_linux_installer(args, packages, version):
     return [final]
 
 
+def windows_install_flags(profile, previous):
+    flags = ['-Station'] if profile == 'station' else []
+    if previous:
+        flags.extend(('-PreviousSetup', str(previous)))
+    return flags
+
+
+def run_windows_install_check(*flags):
+    run('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', 'tools/test_windows_installer.ps1', *flags)
+
+
 def verify_windows_installer(installer, version, edition, profile, *, previous=None, bundle=None):
     from tools.verify_release import check_windows_receipt, STATION_RECEIPT
     from tools.windows_offline import RECEIPT as COMPLETE_RECEIPT
@@ -161,17 +177,14 @@ def verify_windows_installer(installer, version, edition, profile, *, previous=N
     output = ROOT / 'build' / 'windows-install-verification' / version / edition
     output.mkdir(parents=True, exist_ok=True)
     name = STATION_RECEIPT if profile == 'station' else COMPLETE_RECEIPT
-    flags = ['-Station'] if profile == 'station' else []
+    flags = windows_install_flags(profile, previous)
     expected = artifact(installer)
     predecessor = artifact(previous) if previous else None
-    if previous:
-        flags += ['-PreviousSetup', str(previous)]
     if bundle is not None:
         flags += ['-BundleDirectory', str(bundle)]
     with TemporaryDirectory(prefix='.verify-', dir=output) as temporary:
         receipt = Path(temporary) / name
-        run('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-            '-File', 'tools/test_windows_installer.ps1', '-ReceiptPath', str(receipt), *flags)
+        run_windows_install_check('-ReceiptPath', str(receipt), *flags)
         verified = check_windows_receipt(receipt, version, expected['sha256'], edition, station_registry=True,
                                          require_visual_runner=True)
         if (verified.get('profile') != profile or verified.get('terminal_engine') != 'go'

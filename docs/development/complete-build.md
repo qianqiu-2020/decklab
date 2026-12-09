@@ -36,7 +36,7 @@ python3 tools/build_local_release.py --edition community --profile complete \
   --runtime "$DESKTOP_RUNTIME" --components-manifest "$FLASH_COMPONENTS"
 ```
 
-Windows 在干净的验收账户下用 `--windows-upgrade-from` 指定旧安装器。验证脚本会启动旧版，检查升级前后的同端口双 HTTPS 入口，再验证仅由启动参数指定 HTTP 绑定时重启后的两个入口。
+Windows 在干净的验收账户下用 `--windows-upgrade-from` 指定保留了版本号文件名的旧安装器。开始构建前，脚本会核对验收账户和旧安装器路径。验证脚本会启动旧版，检查升级前后的同端口双 HTTPS 入口，再验证仅由启动参数指定 HTTP 绑定时重启后的两个入口。
 在冻结 Windows 运行环境前，构建脚本会校验 `build/platform-tools/` 里的 ADB 和 Fastboot 归档，缺少时尝试下载。离线构建可预先放入与 `tools/stage_platform_tools.py` 中版本和 SHA-256 一致的原始归档。
 
 ```powershell
