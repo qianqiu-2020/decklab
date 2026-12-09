@@ -5,10 +5,57 @@ package stationtask
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestPendingUARTIdentifyRecordsOriginalRecoveryHold(t *testing.T) {
+	conn, admission, change := pendingUARTIdentifyFixture(t)
+	ctx := t.Context()
+	blocker := strings.Repeat("f", 24)
+	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks (id,kind,state) VALUES (?,'flash','interrupted')", blocker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES ('board:mock-board',?,'recovery',1)", blocker); err != nil {
+		t.Fatal(err)
+	}
+	addUARTIdentityRegistryColumns(t, conn)
+	change.Event = "update"
+	change.Progress = json.RawMessage(`{"phase":"applying-probe-result","done":0,"total":1,
+		"stages":[{"phase":"reading-probe-result","at_ms":2},{"phase":"applying-probe-result","at_ms":3}]}`)
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not record the original UART frame: %t %v", changed, err)
+	}
+	_, err := mutateBoardIdentity(ctx, conn, boardIdentityRequest{
+		Action: "bind-uart-identify", IdentifyTaskID: change.TaskID, Serial: "mock-board",
+		Info: json.RawMessage(`{"serial":"mock-board"}`), ConnectionID: &admission.ConnectionID,
+		Path: admission.Identify.Path, Device: admission.Identify.Device,
+	})
+	var conflict *resourceTaskConflict
+	if !errors.As(err, &conflict) || conflict.TaskID != blocker || conflict.QueueFailure.Status != 423 {
+		t.Fatalf("expected the original recovery hold, got %v", err)
+	}
+	change.Event, change.Progress = "identity-blocked", nil
+	change.Result = json.RawMessage(fmt.Sprintf(`{"blocking_task_id":%q}`, blocker))
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not record the blocking task: %t %v", changed, err)
+	}
+	change.Event, change.Result, change.Entered = "fail", nil, true
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not finish the blocked identification: %t %v", changed, err)
+	}
+	var state, reported string
+	var ownHolds, recoveryHolds int
+	err = conn.QueryRowContext(ctx, `SELECT state,json_extract(result,'$.blocking_task_id'),
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=?),
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND state='recovery')
+		FROM tasks WHERE id=?`, change.TaskID, blocker, change.TaskID).Scan(&state, &reported, &ownHolds, &recoveryHolds)
+	if err != nil || state != "failed" || reported != blocker || ownHolds != 0 || recoveryHolds != 1 {
+		t.Fatalf("invalid recovery result: %s %s %d %d %v", state, reported, ownHolds, recoveryHolds, err)
+	}
+}
 
 func pendingUARTIdentifyFixture(t *testing.T, resetSlot ...string) (*sql.Conn, boardAdmission, boardTransition) {
 	t.Helper()

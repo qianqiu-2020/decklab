@@ -26,6 +26,13 @@ type QueueFailure struct {
 
 func (q *QueueFailure) Error() string { return q.Detail }
 
+type resourceTaskConflict struct {
+	*QueueFailure
+	TaskID string
+}
+
+func (e *resourceTaskConflict) Unwrap() error { return e.QueueFailure }
+
 var ErrJournalConnection = errors.New("task journal connection must close")
 
 // A stopped task can still require confirmed cleanup before its actor's

@@ -203,6 +203,33 @@ class WindowsPortableTests(unittest.TestCase):
             self.assertFalse(device.present)
             fallback.assert_not_called()
 
+    def test_esphome_configures_com_with_passive_modem_lines(self):
+        manager = windows_manager.WindowsManager()
+        device = device_module.Device('fixture-usb', 'COM7', manager)
+        device.identity, device.present = (1, 2, 3), True
+        controller = port()
+        controller.vid, controller.pid = 0x303a, 0x1001
+        handle = mock.Mock()
+        handle.in_waiting = 0
+
+        def read(_):
+            device.stop.set()
+            return b''
+
+        handle.read.side_effect = read
+        with mock.patch.object(manager, '_matches', return_value=True), \
+                mock.patch.object(windows_manager.list_ports, 'comports', return_value=[controller]), \
+                mock.patch.object(windows_manager.uart_native, 'open_com', return_value=None) as native, \
+                mock.patch.object(windows_manager.serial, 'Serial', return_value=handle) as fallback:
+            manager._capture(device)
+        self.assertTrue(native.call_args.kwargs['passive_modem'])
+        self.assertFalse(fallback.call_args.args, 'the fallback must be constructed without opening a COM port')
+        self.assertFalse(handle.dtr)
+        self.assertFalse(handle.rts)
+        self.assertEqual(handle.port, 'COM7')
+        handle.open.assert_called_once()
+        handle.close.assert_called_once()
+
     def test_native_com_handshake_checks_identity_before_the_configuration_signal(self):
         transport = mock.Mock()
         with mock.patch.object(adb_native._worker, 'supports_com', return_value=True), \

@@ -616,15 +616,17 @@ class NativeRegistryOwner:
                         raise TaskError(detail, status)
                     if status in (400, 403, 404, 409, 413, 423) and isinstance(detail, str) and detail:
                         raise TaskError(detail, status)
-                if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
+                if status == 423 and operation in ('accept-board', 'board-state', 'board-lease', 'board-identity',
                                                     'accept-desktop', 'desktop-state', 'accept-transfer', 'transfer-state'):
                     detail = reply.get('detail')
                     error = TaskError(detail if isinstance(detail, str) and detail in _BOARD_DENIALS
                                       else 'board execution lease or resource unavailable', 423)
                     blocking = reply.get('blocking_task_id')
-                    if (operation == 'accept-board'
+                    if (operation in ('accept-board', 'board-identity')
                             and isinstance(blocking, str) and TASK_ID.fullmatch(blocking)):
                         error.blocking_task_id = blocking
+                    if operation == 'board-identity':
+                        error.code = 'board-identity-blocked'
                     raise error
                 if status in _ERRORS:
                     detail = reply.get('detail')
@@ -651,7 +653,7 @@ class NativeRegistryOwner:
                     raise TaskError('collector is stopping', 503)
                 if status != 200:
                     if mutates:
-                        self._abort()
+                        self._abort(f'operation-rejected ({operation}, HTTP {status})')
                     raise _unavailable()
                 if operation in ('accept-desktop', 'accept-board', 'accept-transfer'):
                     task_id = reply.get('task_id')

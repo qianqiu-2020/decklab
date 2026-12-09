@@ -560,7 +560,7 @@ class NativeComCapture(NativeUartCapture):
         self._com_endpoint = getattr(transport, 'com_endpoint', None)
 
     @classmethod
-    def open(cls, binary, *, port, settings, verify):
+    def open(cls, binary, *, port, settings, verify, passive_modem=False):
         try:
             if not _worker.supports_com(binary):
                 return None
@@ -569,6 +569,8 @@ class NativeComCapture(NativeUartCapture):
             return None
         parameters = {'path': port, 'baud': settings.baud, 'data_bits': settings.data_bits,
                       'parity': settings.parity, 'stop_bits': settings.stop_bits, 'flow_control': settings.flow_control}
+        if passive_modem:
+            parameters['passive_modem'] = True
         transport, channel, data = NativeAdbTerminal._request(binary, 'open-com', timeout=5, uart=parameters)
         try:
             if channel == _COM_UNSUPPORTED and not data and verify():

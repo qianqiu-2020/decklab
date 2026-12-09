@@ -100,14 +100,17 @@ def open_capture(path, identity, settings):
     return None if binary is None else NativeUartCapture.open(binary, path=path, identity=identity, settings=settings)
 
 
-def open_com(port, settings, verify):
+def open_com(port, settings, verify, *, passive_modem=False):
     if sys.platform != 'win32' or not re.fullmatch(r'COM[1-9][0-9]{0,7}', port, flags=re.I):
         return None
     try:
         binary = bundled_gateway()
     except RuntimeError:
         return None
-    return None if binary is None else NativeComCapture.open(binary, port=port, settings=settings, verify=verify)
+    if binary is None:
+        return None
+    options = {'passive_modem':True} if passive_modem else {}
+    return NativeComCapture.open(binary, port=port, settings=settings, verify=verify, **options)
 
 
 def _exchange(binary, document):

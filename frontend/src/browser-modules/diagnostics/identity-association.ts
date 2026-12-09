@@ -15,6 +15,7 @@ interface Options {
   adopt(view: View, key: string, serial?: string): void;
   showInfo(receipt: Receipt): void;
   refreshDevices(): void;
+  openBlockingTask?(id: string): void;
 }
 interface Selection {view: View; connectionId?: string}
 interface IdentifyRequest extends Selection {expectedSerial?: string; promotedSerial?: string}
@@ -124,9 +125,15 @@ function create(options: Options) {
       if (!live() || selection.promotedSerial) return;
       // Only an initial identify failure can offer recovery. A rejected/lost
       // confirmation must never reopen or silently replay its one-use nonce.
-      const failure = error as {message?: string; result?: {code?: string; identity_confirmation?: Offer}} | null;
+      const failure = error as {message?: string; result?: {code?: string; identity_confirmation?: Offer; blocking_task_id?: string}} | null;
       if (!proof && failure?.result?.code === 'identity-confirmation-required'
           && open(selection, failure.result.identity_confirmation)) return;
+      const blocker = failure?.result?.blocking_task_id, openTask = options.openBlockingTask;
+      if (blocker && /^[a-f0-9]{24}$/.test(blocker) && openTask) {
+        showTerminalStatus(h('span', null, '原任务仍占用板卡或 USB。', ' ',
+          h('button', {type:'button', onClick:() => openTask(blocker)}, '查看占用任务')));
+        return;
+      }
       showTerminalStatus(' 请求失败：' + (failure?.message || String(error)));
     } finally {
       if (request === selection) request = null;

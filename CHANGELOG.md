@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 识别设备遇到原任务占用时，网页可直接打开占用任务，正常的占用拒绝不会中断工位采集。
+- Windows 采集 ESPHome 串口控制器时保持调制解调器控制线关闭，避免收放串口时通过控制线触发复位。
+
 ## [1.19.180] - 2026-12-09
 
 ### Added
@@ -980,6 +985,7 @@
   while preserving horizontal scrolling for long lines.
 
 [Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.167...HEAD
+[1.19.180]: #119180---2026-12-09
 [1.19.179]: #119179---2026-12-09
 [1.19.178]: #119178---2026-12-09
 [1.19.177]: #119177---2026-12-09

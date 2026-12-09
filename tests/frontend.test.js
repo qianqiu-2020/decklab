@@ -4532,6 +4532,30 @@ function verifyAssociation(h) {
   h.get('ia-reason').value = '已核实旧日志归属，另一板已改为独立编号'; h.get('ia-reason').emit('input');
 }
 
+test('identify conflicts open the exact blocking task without starting a replacement', async () => {
+  const blocker = 'fedcba9876543210fedcba98';
+  for (const duringIdentify of [false, true]) {
+    const h = await associationFixture();
+    h.get('b-identify').click();
+    const result = {blocking_task_id: blocker};
+    const start = h.take('/api/task-start');
+    if (duringIdentify) {
+      start.resolve({ok:true, task:{id:'identify-held', state:'failed', result}});
+    } else {
+      start.resolve({...result, error:'board or USB endpoint is reserved by another task'}, 423);
+    }
+    await drain();
+    const viewTask = h.get('d-status').children[0]?.children.find(button => button.textContent === '查看占用任务');
+    assert.ok(viewTask);
+    viewTask.click();
+    const detail = h.take('/api/task', request => new URL(request.url, 'https://example.test').searchParams.get('id') === blocker);
+    detail.resolve({task:{id:blocker, kind:'identify', state:'interrupted'}});
+    await drain();
+    assert.ok(h.get('diagnostics-body').textContent.includes(blocker));
+    assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
+  }
+});
+
 test('identify conflict confirms archive ownership then submits one fresh identification', async () => {
   const h = await associationFixture(); await openAssociation(h);
   assert.equal(h.get('identity-association-dialog').open, true);

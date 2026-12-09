@@ -10,6 +10,7 @@ from serial.tools import list_ports
 from . import uart_native
 from .devices import Manager
 from .esphome_detection import windows_candidate
+from .tasks import RegistryUnavailable
 
 
 def port_key(port):
@@ -148,10 +149,27 @@ class WindowsManager(Manager):
                         device.terminal.reset_input()
                         device.newline = device.profile.line_ending
                     settings = device.profile.serial
-                    device.fd = uart_native.open_com(device.dev, settings, lambda: self._matches(device))
+                    candidate = None
+                    if not device.serial:
+                        try:
+                            candidate = windows_candidate(device.dev, list_ports.comports())
+                        except (OSError, serial.SerialException):
+                            pass
+                    passive_modem = candidate is not None
+                    device.fd = uart_native.open_com(device.dev, settings, lambda: self._matches(device),
+                                                     passive_modem=passive_modem)
                     if device.fd is None:
-                        device.fd = serial.Serial(device.dev, timeout=0.25, write_timeout=5,
-                                                  **settings.pyserial_options())
+                        options = settings.pyserial_options()
+                        if passive_modem:
+                            options['rtscts'] = False
+                            handle = serial.Serial(timeout=0.25, write_timeout=5, **options)
+                            handle.dtr = False
+                            handle.rts = False
+                            handle.port = device.dev
+                            handle.open()
+                            device.fd = handle
+                        else:
+                            device.fd = serial.Serial(device.dev, timeout=0.25, write_timeout=5, **options)
                     device.serial_settings = settings
                 device.fail_count = 0
                 opened = True
@@ -159,10 +177,7 @@ class WindowsManager(Manager):
                 device._say('decklab 已接入 %s' % device.dev)
                 device.flush_capture_events()
                 if not device.serial:
-                    try:
-                        device.set_controller_candidate(windows_candidate(device.dev, list_ports.comports()))
-                    except (OSError, serial.SerialException):
-                        device.set_controller_candidate(None)
+                    device.set_controller_candidate(candidate)
             except (OSError, serial.SerialException) as error:
                 device.fail_count += 1
                 device._say('打不开 %s: %s' % (device.dev, error))
@@ -205,4 +220,8 @@ class WindowsManager(Manager):
                 device.present = False
                 device.close_log()
                 if self.board_registry and device.serial:
-                    device.record['last_seen'] = self.board_registry.touch(device.serial)
+                    try:
+                        device.record['last_seen'] = self.board_registry.touch(device.serial)
+                    except RegistryUnavailable:
+                        # The registry monitor owns shutdown and reports the original loss.
+                        pass

@@ -76,7 +76,7 @@ func TestPendingSlotSubmissionIsScopedToOneControllerAndAttachment(t *testing.T)
 	other.RequestID, other.ConnectionID = "another-slot-attempt", strings.Repeat("4", 24)
 	_, err = acceptBoard(ctx, conn, other)
 	checkDesktopFailure(t, err, 423)
-	var blocking *slotControlConflict
+	var blocking *resourceTaskConflict
 	if !errors.As(err, &blocking) || blocking.TaskID != id {
 		t.Fatalf("same slot on another UART must identify the original running task: %v", err)
 	}

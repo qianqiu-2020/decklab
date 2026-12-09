@@ -320,7 +320,7 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) (bool, error) {
 	if !taskReceiptID.MatchString(req.TaskID) || req.Control || req.ShellCase || req.TerminalOpen || req.SerialRescue || req.ArtifactID != "" ||
 		req.Proof != nil && req.Event != "issue" || req.Outcome != "" ||
-		req.Result != nil && req.Event != "complete" && req.Event != "association-offer" &&
+		req.Result != nil && req.Event != "complete" && req.Event != "association-offer" && req.Event != "identity-blocked" &&
 			req.Event != "boot-marker-observed" && req.Event != "boot-marker-refused" || req.Error != "" ||
 		req.Event != "fail" && (req.Cancelled || req.Entered) || (req.Event == "update") != (req.Progress != nil) {
 		return false, invalidUARTIdentify
@@ -419,6 +419,18 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			outcome = "observed"
 			row.Result["code"] = json.RawMessage(`"identity-mismatch"`)
 			row.Result["cleanup_confirmed"] = json.RawMessage("true")
+		case "identity-blocked":
+			var detail map[string]string
+			if binding.provisionsBootMarker() || !binding.Issued || outcome != "issued" ||
+				progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) ||
+				json.Unmarshal(req.Result, &detail) != nil || len(detail) != 1 ||
+				detail["blocking_task_id"] == req.TaskID || !taskReceiptID.MatchString(detail["blocking_task_id"]) {
+				return false, staleUARTIdentify
+			}
+			row.Result["blocking_task_id"] = json.RawMessage(strconv.Quote(detail["blocking_task_id"]))
+			row.Result["code"] = json.RawMessage(`"board-identity-blocked"`)
+			row.Result["cleanup_confirmed"] = json.RawMessage("true")
+			outcome = "observed"
 		case "association-offer":
 			if binding.provisionsBootMarker() || row.Serial != "" || row.Cancelled || binding.Association != nil || !binding.Issued || outcome != "issued" ||
 				progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) {
@@ -499,6 +511,9 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			if string(row.Result["code"]) == `"identity-confirmation-required"` {
 				outcome = "observed"
 				message = "该序列号已确认不唯一，请核实后确认关联原档案"
+			}
+			if string(row.Result["code"]) == `"board-identity-blocked"` {
+				message = "已读取板卡信息，原任务仍占用设备，暂未更新身份。请查看占用任务。"
 			}
 			if binding.provisionsBootMarker() {
 				if row.Result["boot_marker_refusal"] != nil {

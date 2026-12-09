@@ -18,13 +18,6 @@ type slotControlAdmission struct {
 	Provider    string `json:"provider,omitempty"`
 }
 
-type slotControlConflict struct {
-	*QueueFailure
-	TaskID string
-}
-
-func (e *slotControlConflict) Unwrap() error { return e.QueueFailure }
-
 const slotUSBObservationStopped = "slot-usb-observation-stopped"
 
 func (slot slotControlAdmission) valid() bool {

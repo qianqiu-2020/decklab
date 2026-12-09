@@ -844,11 +844,6 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		accepted, err := board.accept(ctx, req.boardAdmission)
 		if err == nil {
 			reply.TaskID, reply.Replayed = accepted.TaskID, &accepted.Replayed
-		} else {
-			var conflict *slotControlConflict
-			if errors.As(err, &conflict) {
-				reply.BlockingTaskID = conflict.TaskID
-			}
 		}
 		return mutationReply(ctx, reply, err)
 	case "titanx-evidence":
@@ -1135,6 +1130,10 @@ func mutationReply(ctx context.Context, reply registryReply, err error) (registr
 	var failure *QueueFailure
 	if errors.Is(err, ErrJournalConnection) || !errors.As(err, &failure) {
 		return reply, err
+	}
+	var conflict *resourceTaskConflict
+	if errors.As(err, &conflict) && taskReceiptID.MatchString(conflict.TaskID) {
+		reply.BlockingTaskID = conflict.TaskID
 	}
 	reply.ReceiptReply = readFailure(failure.Status, failure.Detail)
 	return reply, nil

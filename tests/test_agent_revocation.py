@@ -93,7 +93,7 @@ class RevocationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'current-grants.sqlite3'
             ticket = SimpleNamespace(serial='GRANT-FIXTURE', nonce='fixture-nonce', node='fixture-node',
-                                     purpose='mcp', expires=int(time.time()) + 600)
+                                     purpose='mcp', expires=int(time.time()) + 600, allocation='')
             with closing(AgentGrantStore(str(path))) as original:
                 _, grant = original.issue('all', role='operator')
                 original.revoke_request(grant['id'])

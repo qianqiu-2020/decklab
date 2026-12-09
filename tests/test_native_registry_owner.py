@@ -22,6 +22,28 @@ APP = Path(__file__).resolve().parents[1]
 
 
 class StationRegistrySelectionTests(unittest.TestCase):
+    def test_identity_resource_conflict_keeps_the_registry_open(self):
+        from decklab_core.native_registry_owner import NativeRegistryOwner
+        from decklab_core.tasks import TaskError
+
+        with tempfile.TemporaryDirectory() as directory:
+            owner = NativeRegistryOwner('gateway', SimpleNamespace(path=Path(directory) / 'station.lock'), 17)
+            owner._proc = Mock()
+            blocker = 'a' * 24
+            with patch.object(owner, '_attachment_loss', return_value=None), \
+                    patch.object(owner, '_dispatch', side_effect=[
+                        {'version':1, 'status':423, 'detail':'board operation or recovery hold is active', 'blocking_task_id':blocker},
+                        {'version':1, 'status':200, 'identity':{'last_seen':1}},
+                    ]), patch.object(owner, '_fail_channel') as abort:
+                with self.assertRaises(TaskError) as rejected:
+                    owner._call('board-identity', {'action':'bind-uart-identify'}, mutates=True)
+                self.assertEqual(rejected.exception.status, 423)
+                self.assertEqual(rejected.exception.blocking_task_id, blocker)
+                self.assertEqual(rejected.exception.code, 'board-identity-blocked')
+                following = owner._call('board-identity', {'action':'touch'}, mutates=True)
+                self.assertEqual(following['identity'], {'last_seen':1})
+                abort.assert_not_called()
+
     def test_installation_default_can_be_overridden_and_demo_stays_python(self):
         from decklab_core.collector_runtime import station_lock
 

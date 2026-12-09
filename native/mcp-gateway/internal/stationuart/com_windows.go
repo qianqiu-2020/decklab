@@ -98,7 +98,7 @@ func (c *comHandle) Configure(req CaptureRequest) error {
 	const dsrOutput, dtrMask, errorChar, discardNull, rtsMask, abortOnError = 1 << 3, 3 << 4, 1 << 10, 1 << 11, 3 << 12, 1 << 14
 	settings.Flags &= ^uint32(binaryMode | parityCheck | ctsOutput | dsrOutput | dtrMask | xonOutput | xonInput |
 		errorChar | discardNull | rtsMask | abortOnError)
-	settings.Flags |= binaryMode | windows.DTR_CONTROL_ENABLE
+	settings.Flags |= binaryMode
 	settings.BaudRate, settings.ByteSize = uint32(req.Baud), uint8(req.DataBits)
 	settings.Parity, settings.StopBits = windows.NOPARITY, windows.ONESTOPBIT
 	if req.Parity != "N" {
@@ -111,10 +111,14 @@ func (c *comHandle) Configure(req CaptureRequest) error {
 	if req.StopBits == 2 {
 		settings.StopBits = windows.TWOSTOPBITS
 	}
-	if req.Flow == "rtscts" {
-		settings.Flags |= windows.RTS_CONTROL_HANDSHAKE | ctsOutput
-	} else {
-		settings.Flags |= windows.RTS_CONTROL_ENABLE
+	// ESPHome USB UARTs can interpret modem-line changes as a reset.
+	if !req.PassiveModem {
+		settings.Flags |= windows.DTR_CONTROL_ENABLE
+		if req.Flow == "rtscts" {
+			settings.Flags |= windows.RTS_CONTROL_HANDSHAKE | ctsOutput
+		} else {
+			settings.Flags |= windows.RTS_CONTROL_ENABLE
+		}
 	}
 	if req.Flow == "xonxoff" {
 		settings.Flags |= xonOutput | xonInput

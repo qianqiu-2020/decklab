@@ -431,6 +431,11 @@ class TaskActions:
                         context.store.confirm_stopped(context.id)
                     context.check()
                     raise
+                except TaskError as error:
+                    if (native_identify and not marker and getattr(error, 'code', None) == 'board-identity-blocked'
+                            and getattr(error, 'blocking_task_id', None)):
+                        context.store.record_blocker(context.id, error.blocking_task_id)
+                    raise
                 if result.status >= 400 or not result.payload.get('ok'):
                     if native_terminal:
                         code = result.payload.get('code')

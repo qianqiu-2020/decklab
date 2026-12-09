@@ -220,17 +220,25 @@ func findFlashPrepareRequest(ctx context.Context, tx *sql.Tx, req flashPrepareRe
 }
 
 func flashEndpointAvailable(ctx context.Context, tx *sql.Tx, endpoint, taskID string) error {
-	var busy bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_resource_holds
-		WHERE task_id<>? AND resource IN (?,?))`, taskID,
-		"flash-usb:local:"+endpoint, "board-test-usb:"+strings.Replace(endpoint, ".", "-", 1)).Scan(&busy)
+	holder, err := flashEndpointHolder(ctx, tx, endpoint, taskID)
 	if err != nil {
 		return err
 	}
-	if busy {
+	if holder != "" {
 		return flashPrepareBusy
 	}
 	return nil
+}
+
+func flashEndpointHolder(ctx context.Context, tx *sql.Tx, endpoint, taskID string) (string, error) {
+	var holder string
+	err := tx.QueryRowContext(ctx, `SELECT task_id FROM flash_resource_holds
+		WHERE task_id<>? AND resource IN (?,?) ORDER BY state='recovery' DESC,task_id LIMIT 1`, taskID,
+		"flash-usb:local:"+endpoint, "board-test-usb:"+strings.Replace(endpoint, ".", "-", 1)).Scan(&holder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return holder, err
 }
 
 func acceptFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, now float64) (flashPrepareReply, error) {

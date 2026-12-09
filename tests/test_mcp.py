@@ -172,7 +172,8 @@ class AdapterTests(APICase):
         self.assertEqual(result, {
             'version': 'fixture', 'package_version': '1.19.142', 'web_component_version': '1.19.143',
             'grant_scope': 'connection',
-            'grant_expires': None, 'workbench_actions': {'web_sharing': False, 'usb_topology': False},
+            'grant_expires': None, 'fleet_allocation_id': None,
+            'workbench_actions': {'web_sharing': False, 'usb_topology': False},
         })
         self.assertEqual(self.api.calls, [(TOKEN_A, '/api/access', {})])
 

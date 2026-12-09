@@ -25,6 +25,9 @@ export function errorMessage(message?: string) {
   if (message === 'board operation or recovery hold is active') {
     return '板卡有操作正在执行或等待恢复。请先查看板卡的任务记录。';
   }
+  if (message === 'board or USB endpoint is reserved by another task') {
+    return '板卡或刷机 USB 正被其他任务占用。';
+  }
   if (message === 'board control preflight failed; no control request sent') {
     return '发送前检查失败，未向控制器发出指令。请核对控制器连接和槽位配置。';
   }

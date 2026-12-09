@@ -415,15 +415,13 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 				return reply, err
 			}
 		}
-		var desktopPending bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM tasks t JOIN task_targets x ON x.task_id=t.id
-			WHERE t.kind IN (?,'file-upload','file-download','file-copy') AND t.state IN ('queued','running') AND x.serial=?)`,
-			desktopTaskKind, req.Serial).Scan(&desktopPending); err != nil {
+		var pendingTask string
+		if err := tx.QueryRowContext(ctx, `SELECT t.id FROM tasks t JOIN task_targets x ON x.task_id=t.id
+			WHERE t.kind IN (?,'file-upload','file-download','file-copy') AND t.state IN ('queued','running') AND x.serial=?
+			ORDER BY t.created,t.id LIMIT 1`, desktopTaskKind, req.Serial).Scan(&pendingTask); err == nil {
+			return reply, &resourceTaskConflict{QueueFailure: &QueueFailure{423, "board task is still active"}, TaskID: pendingTask}
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return reply, err
-		}
-		if desktopPending {
-			return reply, &QueueFailure{423, "board task is still active"}
 		}
 		resources := boardResources(req.Serial, req.USBPort)
 		if req.SerialRescue != nil {
@@ -454,11 +452,10 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		if req.USBPort != "" && !strings.HasPrefix(req.USBPort, "win-") {
 			endpoint := strings.Replace(req.USBPort, "-", ".", 1)
-			if err := flashEndpointAvailable(ctx, tx, endpoint, ""); err != nil {
-				if errors.Is(err, flashPrepareBusy) {
-					err = &QueueFailure{423, "board or USB endpoint is reserved by another task"}
-				}
+			if blocker, err := flashEndpointHolder(ctx, tx, endpoint, ""); err != nil {
 				return reply, err
+			} else if blocker != "" {
+				return reply, &resourceTaskConflict{QueueFailure: &QueueFailure{423, "board or USB endpoint is reserved by another task"}, TaskID: blocker}
 			}
 		}
 		for _, name := range resources {
@@ -466,10 +463,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			err := tx.QueryRowContext(ctx, "SELECT task_id FROM flash_resource_holds WHERE resource=?", name).Scan(&held)
 			if err == nil {
 				busy := &QueueFailure{423, "board or USB endpoint is reserved by another task"}
-				if (req.SlotControl != nil || req.Identify != nil) && taskReceiptID.MatchString(held) {
-					return reply, &slotControlConflict{QueueFailure: busy, TaskID: held}
-				}
-				return reply, busy
+				return reply, &resourceTaskConflict{QueueFailure: busy, TaskID: held}
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return reply, err

@@ -470,7 +470,8 @@ import {mountWorkbenchToolbar} from './toolbar';
     current: function () { return terminalView.current; },
     currentConnection: connectionCurrent, board: deviceDirectory.find,
     run: function (view, proof) { return taskUI.run('identify', view, proof ? {association: proof} : undefined); },
-    adopt: adoptKey, showInfo: renderInfo, refreshDevices: pollDevices
+    adopt: adoptKey, showInfo: renderInfo, refreshDevices: pollDevices,
+    openBlockingTask: id => diagnostics.task(null, id)
   });
   const boardNavigation = terminalWorkspace.createLifecycle<Board, View, Archive>({
     directory: deviceDirectory, terminal: terminalView, workspace: workspace,

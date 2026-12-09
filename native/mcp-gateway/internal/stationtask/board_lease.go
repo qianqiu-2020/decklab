@@ -242,11 +242,11 @@ func checkBoardHolds(ctx context.Context, tx *sql.Tx, serial string) error {
 }
 
 func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID, connection string) error {
-	var held bool
+	var holder string
 	// An unbound download target with a hold cannot prove it belongs to a
 	// different board. Keep that uncertainty fenced until it is reconciled.
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM flash_resource_holds h WHERE (h.resource=? OR EXISTS (
+	err := tx.QueryRowContext(ctx, `SELECT h.task_id
+		FROM flash_resource_holds h WHERE (h.resource=? OR EXISTS (
 			SELECT 1 FROM task_flash_targets t JOIN flash_targets f ON f.id=t.target_id
 			WHERE t.task_id=h.task_id AND (f.serial=? OR f.serial IS NULL OR f.serial='')
 		)) AND NOT (h.task_id=? AND h.state='active' AND h.resource=? AND EXISTS (
@@ -254,37 +254,37 @@ func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID
 			AND (t.kind IN ('serial-command','hardware-reset','hardware-power-on','hardware-power-off',
 				'hardware-wake','hardware-enter-download','hardware-flash','ssh-connect','adb-connect',?,?)
 				OR t.kind=? AND EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=? AND x.serial=?))
-		)))`, "board:"+serial, serial, serialTaskID, "board:"+serial, sshEnableKind, uartIdentifyKind,
-		serialRescueKind, connection, serial).Scan(&held)
+		)) ORDER BY h.state='recovery' DESC,h.task_id LIMIT 1`, "board:"+serial, serial, serialTaskID, "board:"+serial, sshEnableKind, uartIdentifyKind,
+		serialRescueKind, connection, serial).Scan(&holder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if held {
-		return &QueueFailure{423, "board operation or recovery hold is active"}
-	}
-	return nil
+	return &resourceTaskConflict{QueueFailure: &QueueFailure{423, "board operation or recovery hold is active"}, TaskID: holder}
 }
 
 func boardLeaseIdle(ctx context.Context, tx *sql.Tx, serial string) error {
 	if err := checkBoardHolds(ctx, tx, serial); err != nil {
 		return err
 	}
-	var pending bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks t
+	var pending string
+	err := tx.QueryRowContext(ctx, `SELECT t.id FROM tasks t
 		WHERE t.state IN ('queued','running') AND t.kind!='team-plan' AND (
 			EXISTS (SELECT 1 FROM task_targets x LEFT JOIN connection_identities c
 				ON x.connection_id=c.connection_id WHERE x.task_id=t.id AND (x.serial=? OR c.serial=?)) OR
 			EXISTS (SELECT 1 FROM task_board_targets x WHERE x.task_id=t.id AND x.serial=?) OR
 			EXISTS (SELECT 1 FROM task_flash_targets x JOIN flash_targets f ON f.id=x.target_id
 				WHERE x.task_id=t.id AND (f.serial=? OR f.serial IS NULL OR f.serial=''))
-		))`, serial, serial, serial, serial).Scan(&pending)
+		) ORDER BY t.id LIMIT 1`, serial, serial, serial, serial).Scan(&pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if pending {
-		return &QueueFailure{423, "board task is still active"}
-	}
-	return nil
+	return &resourceTaskConflict{QueueFailure: &QueueFailure{423, "board task is still active"}, TaskID: pending}
 }
 
 func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row *boardLeaseRow,

@@ -300,6 +300,9 @@ class NativeUARTIdentifyTaskStore(NativeDesktopTaskStore):
     def record_mismatch(self, task_id):
         return self._state(task_id, 'mismatch')
 
+    def record_blocker(self, task_id, blocker):
+        return self.owner.board_state(task_id, 'identity-blocked', identify=True, result={'blocking_task_id': blocker})
+
     def record_association_offer(self, task_id, offer):
         return self.owner.board_state(task_id, 'association-offer', identify=True, result=offer)
 
