@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.181] - 2026-12-09
+
 ### Fixed
 
 - 识别设备遇到原任务占用时，网页可直接打开占用任务，正常的占用拒绝不会中断工位采集。
@@ -985,6 +987,7 @@
   while preserving horizontal scrolling for long lines.
 
 [Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.167...HEAD
+[1.19.181]: #119181---2026-12-09
 [1.19.180]: #119180---2026-12-09
 [1.19.179]: #119179---2026-12-09
 [1.19.178]: #119178---2026-12-09
