@@ -1,10 +1,11 @@
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.release_center import Center
+from tools.release_center import Center, OCI_REVISION, published_image
 
 
 PREVIOUS_IMAGE = 'registry.example.test/center@sha256:' + '1' * 64
@@ -113,3 +114,24 @@ class CenterReleaseTests(unittest.TestCase):
             {'op': 'test', 'path': prefix + '/image', 'value': PREVIOUS_IMAGE},
             {'op': 'replace', 'path': prefix + '/image', 'value': NEW_IMAGE},
         ])
+
+
+class CenterRegistryTests(unittest.TestCase):
+    def test_harbor_missing_artifact_starts_a_build_but_denial_does_not(self):
+        repository = 'registry.example.test/center'
+        missing = subprocess.CompletedProcess([], 1, '', 'Error: GET https://registry.example.test/v2/center: '
+                                               'NOT_FOUND: artifact center:go-fixture not found\n')
+        ok = subprocess.CompletedProcess([], 0)
+        metadata = {'architecture': 'amd64', 'config': {'Labels': {OCI_REVISION: SOURCE}}}
+        with patch('tools.release_center.subprocess.run', side_effect=[missing, ok]), \
+                patch('tools.release_center.render_image') as build, patch('tools.release_center.run'), \
+                patch('tools.release_center.output', side_effect=['1.19.181', NEW_IMAGE.split('@')[1]]), \
+                patch('tools.release_center.image_config', return_value=metadata):
+            self.assertEqual(published_image(repository, SOURCE, '1.19.181'), NEW_IMAGE)
+            build.assert_called_once()
+        denied = subprocess.CompletedProcess([], 1, '', 'UNAUTHORIZED: authentication required')
+        with patch('tools.release_center.subprocess.run', return_value=denied), \
+                patch('tools.release_center.render_image') as build:
+            with self.assertRaisesRegex(ValueError, 'Could not look up'):
+                published_image(repository, SOURCE, '1.19.181')
+            build.assert_not_called()

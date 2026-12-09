@@ -89,7 +89,8 @@ def published_image(repository, commit, version):
     tag = repository + ':go-' + commit
     lookup = subprocess.run(['crane', 'digest', tag], text=True, capture_output=True, timeout=20)
     if lookup.returncode:
-        if not re.search(r'\bMANIFEST_UNKNOWN\b', lookup.stderr):
+        if not re.search(r'\bMANIFEST_UNKNOWN\b|:\s+NOT_FOUND:\s+artifact\s+\S+\s+not found\s*$',
+                         lookup.stderr):
             raise ValueError('Could not look up the release image: ' + lookup.stderr.strip())
         log('Building center ' + version + ' from ' + commit[:12])
         render_image(commit, tag)
