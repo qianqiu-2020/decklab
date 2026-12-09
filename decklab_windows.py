@@ -94,7 +94,7 @@ elif getattr(sys, 'frozen', False) and (len(sys.argv) == 1 or sys.argv[1] != 'ct
         raise SystemExit(windows_station.main(sys.argv[1:]))
 from decklab_core.settings_restart import SettingsActivation, configure_collector, idle_collector, preflight_listener, preflight_storage, reexecute
 from decklab_core.control_server import (ControlHandler, configured_agent_tokens,
-                                         RevocationReconciler, collector_connection, station_mcp_host)
+                                         RevocationReconciler, collector_connection, station_mcp_host, station_public_origin)
 from decklab_core.agent_grants import AgentGrantStore, attach_agent_grants
 from decklab_core.collector_runtime import monitor_registry, station_lock, station_registry
 from decklab_core.handoff import consume as consume_handoff, write as write_handoff
@@ -254,7 +254,8 @@ def main():
                     webbrowser.open(url)
                 try:
                     with fleet_registration(control, BASE, lambda timeout: collector_connection(
-                            collector.server_address, timeout=timeout)), https_listener(control, BASE), \
+                            collector.server_address, timeout=timeout),
+                            maintenance_origin=lambda: station_public_origin(control)), https_listener(control, BASE), \
                             monitor_registry(owner, control.shutdown):
                         control.serve_forever()
                 except KeyboardInterrupt:

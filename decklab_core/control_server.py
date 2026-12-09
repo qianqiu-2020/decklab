@@ -248,6 +248,10 @@ def _managed_https_origins(server):
     return active['origins'] if active and active['expires'] > time.time() else ()
 
 
+def station_public_origin(server):
+    return PUBLIC_ORIGIN or next(iter(_managed_https_origins(server)), '')
+
+
 def public_mcp_host_allowed(server, authority):
     """Keep SDK DNS-rebinding protection at the public reverse-proxy boundary."""
     if server is None:
@@ -2458,7 +2462,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                                                  and self._owner_authorized()),
                                     'maintenance_browser_session': maintainer,
                                     'default_language': self.default_language,
-                                    'public_origin': PUBLIC_ORIGIN or next(iter(_managed_https_origins(self.server)), ''),
+                                    'public_origin': station_public_origin(self.server),
                                     'managed_https_origins': _managed_https_origins(self.server),
                                     'share_https_port': share_https_port,
                                     'dedicated_https': bool(getattr(self.server, 'organization_https_bind', None)),
@@ -2861,8 +2865,8 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
                     lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
                 print('decklab control on http://%s:%d/' % (url_host(args.bind), server.server_address[1]), flush=True)
                 try:
-                    with fleet_registration(server, BASE, connection, maintenance_origin=lambda: (
-                            PUBLIC_ORIGIN or next(iter(_managed_https_origins(server)), ''))), https_listener(server, BASE):
+                    with fleet_registration(server, BASE, connection, maintenance_origin=lambda: station_public_origin(server)), \
+                            https_listener(server, BASE):
                         if ready is not None:
                             ready(server)
                         server.serve_forever()

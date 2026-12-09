@@ -2,12 +2,13 @@ import base64
 import json
 import tempfile
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from decklab_core.control_server import ControlHandler
+from decklab_core.control_server import ControlHandler, station_public_origin
 from decklab_core.fleet_web import fleet_registration
 from decklab_core.httpd import BoundedThreadingTCPServer
 
@@ -24,7 +25,8 @@ class FleetWebTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.factory = Mock(side_effect=AssertionError('unenrolled station should not probe hardware'))
-        registration = fleet_registration(self.server, Path(self.folder.name), self.factory)
+        registration = fleet_registration(self.server, Path(self.folder.name), self.factory,
+                                          maintenance_origin=lambda: station_public_origin(self.server))
         registration.__enter__()
         self.addCleanup(registration.__exit__, None, None, None)
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -52,6 +54,18 @@ class FleetWebTests(unittest.TestCase):
         self.assertFalse(state['share_all'])
         self.assertEqual(state['shared_serials'], [])
         self.factory.assert_not_called()
+
+    def test_maintenance_uses_the_active_station_https_origin(self):
+        origin = 'https://station.example.test:8443'
+        self.server.managed_web_certificate = Mock(active=None)
+        with patch('decklab_core.control_server.PUBLIC_ORIGIN', ''):
+            self.assertFalse(self.server.fleet_node.maintenance_origin_is(origin))
+            self.server.managed_web_certificate.active = {'origins': (origin,), 'expires': time.time() + 60}
+            self.assertTrue(self.server.fleet_node.maintenance_origin_is(origin))
+            self.assertFalse(self.server.fleet_node.maintenance_origin_is('https://station.example.test'))
+        with patch('decklab_core.control_server.PUBLIC_ORIGIN', 'https://shared.example.test'):
+            self.assertTrue(self.server.fleet_node.maintenance_origin_is('https://shared.example.test'))
+            self.assertFalse(self.server.fleet_node.maintenance_origin_is(origin))
 
     def test_only_owner_can_register_from_current_web_origin(self):
         enroll = {'action': 'enroll', 'center_url': 'https://fleet.example.test', 'registration_code': 'example', 'name': 'bench'}
