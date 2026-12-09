@@ -45,6 +45,7 @@ from .request_client import CLIENT_ID_HEADER, read_client_id, valid_client_id
 from .mcp_host import MCPHost, local_control_url
 from .fleet_web import fleet_registration, fleet_settings, maintenance_exchange
 from .fleet_maintenance import COOKIE as FLEET_COOKIE, persisted_maintenance_allowed, station_grant
+from .fleet_node_execution import FleetError
 from .backend_link import BackendLink
 from .station_queries import collector_grant_headers, device_maintainer, read_station_query, scoped_device_directory
 
@@ -1921,6 +1922,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if self.headers.get('Authorization', '').startswith(BEARER_GRANT_PREFIXES) and grant is None:
                 return self._json(401, {'error': 'Agent 授权已撤销或过期', 'code': 'unauthorized'})
             agent_actor = grant['actor'] if grant else self._agent_actor()
+            allocation = (grant or {}).get('fleet_maintenance', {}).get('allocation_id')
             fleet_browser = access_identity(self).credential == 'fleet-browser'
             if fleet_browser and self.command == 'POST' and not browser_auth.same_origin(self):
                 self.close_connection = True
@@ -2140,6 +2142,25 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if grant and route == '/api/task-start' and (
                         payload.get('kind') == 'ssh-enable' or payload.get('init_boot_marker')):
                     return self._json(403, {'error': 'Agent 分享令牌不能执行此平台管理任务'})
+                if allocation:
+                    if route in ('/api/input-claim', '/api/input-renew', '/api/input-release') and (
+                            route == '/api/input-renew' or payload.get('scope') == 'board'):
+                        return self._json(409, {'code': 'maintenance-lease-managed-by-center',
+                                                'error': '中心已为本次分配占用板卡。请在中心续租或释放。'})
+                    try:
+                        node = getattr(self.server, 'fleet_node', None)
+                        if not node:
+                            raise FleetError('工位无法确认当前中心租约', 503, 'maintenance-lease-unavailable')
+                        lease, _ = node.maintenance_lease(grant['fleet_maintenance'], grant['serial'])
+                    except FleetError as error:
+                        return self._json(error.status, {'error': str(error), 'code': error.code})
+                    if payload.get('key') and (payload['key'] != lease['key'] or
+                            payload.get('connection_id') not in (None, '', lease['binding'])):
+                        return self._json(409, {'error': '板卡连接与中心分配不一致', 'code': 'maintenance-binding-changed'})
+                    if payload.get('key'):
+                        payload['connection_id'] = lease['binding']
+                    payload['execution_lease'] = {'id': lease['lease_id'], 'generation': lease['generation'],
+                                                  'token': lease['token'], 'delegate': agent_actor}
                 payload['actor'] = agent_actor
                 body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
                 length = len(body)
@@ -2202,6 +2223,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                        '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library'):
                 headers['X-DeckLab-Actor'] = agent_actor or 'web'
             headers.update(collector_grant_headers(grant))
+            if allocation and self.command == 'POST':
+                headers['X-DeckLab-Fleet-Delegate'] = '1'
             events = self.command == 'GET' and route == '/api/session-events'
             if events and self.headers.get('Last-Event-ID'):
                 headers['Last-Event-ID'] = self.headers['Last-Event-ID']
@@ -2451,6 +2474,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'grant_actor': grant['actor'] if grant and grant['scope'] == 'device'
                                                      and grant.get('role') == 'maintainer' else None,
                                     'grant_expires': grant['expires'] if grant else None,
+                                    'fleet_allocation_id': (grant or {}).get('fleet_maintenance', {}).get('allocation_id'),
                                     'share_enabled': bool(self.auth_token and self._owner_authorized()),
                                     'collaboration_enabled': bool(self.auth_token and self._owner_authorized() and self.grant_store),
                                     'board_recovery_authorized': self._owner_authorized(),
@@ -2540,6 +2564,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/fleet-node':
             return fleet_settings(self, write=True)
         if route in AGENT_POST_ROUTES:
+            grant = self._agent_grant()
+            if (grant or {}).get('fleet_maintenance', {}).get('allocation_id'):
+                return self._json(409, {'code': 'maintenance-lease-route-unavailable',
+                                        'error': '此用例入口暂不支持中心租约。请通过中心提交用例任务。'})
             update_status = getattr(self.server, 'update_install_status', None)
             receipt = update_status() if update_status else {}
             if receipt.get('state') == 'installing' and receipt.get('component') not in ('web', 'web-rollback'):

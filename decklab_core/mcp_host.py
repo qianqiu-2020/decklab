@@ -19,6 +19,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import native_binary
+from .compat import GRANT_PREFIXES
 from .config import BASE
 
 
@@ -26,6 +27,7 @@ from .config import BASE
 CODE_ROOT = Path(native_binary.__file__).resolve().parents[1]
 LOG_LIMIT = 64 * 1024
 LOG_LINE_LIMIT = 8192
+AGENT_TOKEN = re.compile('(?:' + '|'.join(re.escape(prefix) for prefix in GRANT_PREFIXES) + r')[A-Za-z0-9_-]+')
 
 
 def _safe_log_text(value):
@@ -34,7 +36,7 @@ def _safe_log_text(value):
     text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', text)
     text = ''.join(char for char in text if char in '\r\n\t' or ord(char) >= 32 and ord(char) != 127)
     text = re.sub(r'(?i)(Bearer\s+)[^\s\"\'<>]+', r'\1<redacted>', text)
-    text = re.sub(r'(?:decklab|seriald)-ag-[A-Za-z0-9_-]+', '<redacted-agent-token>', text)
+    text = AGENT_TOKEN.sub('<redacted-agent-token>', text)
     text = re.sub(r'(?i)(https?://)[^\s/@]+@', r'\1<redacted>@', text)
     return text
 

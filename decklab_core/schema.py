@@ -238,6 +238,9 @@ def _grants_fleet_redemptions(db):
     db.execute('CREATE TABLE IF NOT EXISTS fleet_maintenance_redemptions '
                '(nonce TEXT PRIMARY KEY, grant_id TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL, '
                'purpose TEXT NOT NULL, ticket_expires INTEGER NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS fleet_maintenance_allocations '
+               '(grant_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL, resource_id TEXT NOT NULL, '
+               'connection_id TEXT NOT NULL)')
 
 
 _SCHEMAS = {
@@ -275,6 +278,7 @@ _SCHEMAS = {
         'collaborators': 'id token_hash name role delegate created expires revoked',
         'administrator_sessions': 'token_hash password_proof expires',
         'fleet_maintenance_redemptions': 'nonce grant_id node_id purpose ticket_expires',
+        'fleet_maintenance_allocations': 'grant_id allocation_id resource_id connection_id',
     }),
 }
 _SCHEMAS['registry-terminal-audit'] = (_SCHEMAS['registry'][0],

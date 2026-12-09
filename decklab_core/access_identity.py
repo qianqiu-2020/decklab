@@ -5,7 +5,7 @@ import binascii
 from dataclasses import dataclass
 import hmac
 
-from .compat import BEARER_GRANT_PREFIXES, FLEET_GRANT_PREFIX
+from .compat import BEARER_GRANT_PREFIXES, FLEET_GRANT_PREFIXES
 from .fleet_maintenance import COOKIE, station_grant
 
 
@@ -28,7 +28,7 @@ def resolve(handler):
     if handler.require_login and not password:
         return Identity()
     if auth.startswith(BEARER_GRANT_PREFIXES):
-        if auth[7:].startswith(FLEET_GRANT_PREFIX) and not (handler._tls_cookie() or handler._direct_loopback_origin()):
+        if auth[7:].startswith(FLEET_GRANT_PREFIXES) and not (handler._tls_cookie() or handler._direct_loopback_origin()):
             return Identity()
         grant = station_grant(getattr(handler, 'server', None), store, auth[7:], 'mcp')
         return Identity('agent', 'grant', grant=grant, actor=grant['actor']) if grant else Identity()

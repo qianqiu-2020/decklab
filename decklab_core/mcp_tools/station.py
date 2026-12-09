@@ -36,6 +36,7 @@ class StationAccess:
             'web_component_version': access.get('web_component_version'),
             'grant_scope': access.get('grant_scope'),
             'grant_expires': access.get('grant_expires'),
+            'fleet_allocation_id': access.get('fleet_allocation_id'),
             'workbench_actions': actions,
         }
 
@@ -131,7 +132,7 @@ def register_station_tools(server, access, Context, read_only, write, call, owne
     """Expose station maintenance through the same HTTP routes as the Web."""
     @server.tool(annotations=read_only, structured_output=True)
     def get_workbench_access(ctx: Context) -> dict[str, Any]:
-        """Read the installed package and running Web versions, your grant scope and expiry, and Web actions available to your credential. Use tools/list for the MCP tool catalogue and list_devices for current board access. This does not return secrets or local installer access."""
+        """Read the installed and running versions, grant expiry and allowed Web actions. When fleet_allocation_id is set, use the existing lease directly without claim_board and renew or release from the center. Use tools/list and list_devices to discover available access."""
         return call(ctx, access.workbench_access)
 
     @server.tool(annotations=read_only, structured_output=True)

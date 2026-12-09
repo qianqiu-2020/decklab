@@ -257,7 +257,7 @@ function mount(root: HTMLElement) {
     }
   }
 
-  async function openMaintenance(resource: Resource, purpose: 'web' | 'mcp') {
+  async function openMaintenance(resource: Resource, purpose: 'web' | 'mcp', assignedId?: string) {
     const owner = project;
     if (!owner) return;
     // Reserve the tab synchronously so the browser allows the click to open it.
@@ -266,7 +266,7 @@ function mount(root: HTMLElement) {
     tab.opener = null;
     try {
       const data = await request<{station_origin: string; ticket: string}>(owner.token, '/maintenance-tickets',
-        {node_id:resource.node_id, resource_id:resource.id, purpose});
+        {node_id:resource.node_id, resource_id:resource.id, purpose, ...(assignedId ? {allocation_id: assignedId} : {})});
       if (owner !== project) { tab.close(); return; }
       const station = new URL(data.station_origin);
       if (station.protocol !== 'https:' || station.username || station.password || station.pathname !== '/'
@@ -281,6 +281,8 @@ function mount(root: HTMLElement) {
         'station-maintenance-not-enabled': '工位未开放此板卡的维护权限',
         'maintenance-address-unavailable': '工位未登记与证书匹配的 HTTPS 地址',
         'maintenance-target-unavailable': '请在工位核对板卡接线和身份',
+        'maintenance-lease-inactive': '中心租约已结束或需要核实',
+        'station-lease-maintenance-unsupported': '请升级工位后再使用当前租约直连',
       };
       const reason = errorText(error);
       if (owner === project) message('无法打开工位维护入口 · ' + (messages[reason] || reason), true);

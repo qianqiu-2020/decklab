@@ -57,9 +57,13 @@ import {mountWorkbenchToolbar} from './toolbar';
     diagnostics: function (ctx) { diagnostics.device(ctx); }
   });
   const renderTaskStatus = sessionModules.mountTaskStatus($('d-status'));
-  let maintenanceActor = '';
-  function ownsInput(owner: {scope?: string; actor?: string; client_id?: string} | null | undefined) {
-    if (!owner || owner.scope === 'board') return false;
+  let maintenanceActor = '', fleetAllocation = '';
+  function ownsInput(owner: {scope?: string; actor?: string; client_id?: string; state?: string} | null | undefined) {
+    if (!owner) return false;
+    if (owner.scope === 'board') {
+      return Boolean(fleetAllocation && owner.state === 'active' && owner.actor?.startsWith('fleet/')
+        && owner.actor.endsWith('/' + fleetAllocation));
+    }
     return maintenanceActor ? owner.actor === maintenanceActor && !owner.client_id
       : owner.actor === 'web' && owner.client_id === browser.DeckLabUI.clientId;
   }
@@ -85,8 +89,10 @@ import {mountWorkbenchToolbar} from './toolbar';
     fastbootSequenceAuthorized = recovery || result.collaborator?.role === 'maintainer';
     desktopQuickConnect = result.desktop_quick_connect_enabled ?? recovery;
     const actor = result.maintenance_browser_session ? result.grant_actor || '' : '';
-    if (actor !== maintenanceActor) {
+    const allocation = result.maintenance_browser_session ? result.fleet_allocation_id || '' : '';
+    if (actor !== maintenanceActor || allocation !== fleetAllocation) {
       maintenanceActor = actor;
+      fleetAllocation = allocation;
       const view = terminalView.current;
       if (isCurrent(view)) {
         if (view.sid === 'serial') inputMode.fromInventory(view, view.inputOwner);

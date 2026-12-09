@@ -58,6 +58,9 @@ def proxy(handler):
     member = handler._browser_collaborator()
     grant = handler._agent_grant()
     protocol = desktop_stream_protocol(handler.headers)
+    if (grant or {}).get('fleet_maintenance', {}).get('allocation_id') and protocol != DESKTOP_VIEW_PROTOCOL:
+        return handler._json(409, {'code': 'maintenance-lease-route-unavailable',
+                                   'error': '请通过桌面操作接口提交输入，实时连接可继续旁观。'})
     if (member or grant or {}).get('role') == 'observer' and protocol != DESKTOP_VIEW_PROTOCOL:
         return handler._json(403, {'error':'当前邀请仅允许旁观桌面', 'code':'collaboration-permission-required'})
     with _SLOTS_LOCK:

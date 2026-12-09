@@ -80,6 +80,7 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 	mux.HandleFunc("POST /api/fleet/station-certificate", s.stationCertificate)
 	if options.Maintenance != nil {
 		mux.HandleFunc("GET /api/fleet/maintenance-key", s.maintenanceKey)
+		mux.HandleFunc("GET /api/fleet/maintenance-allocations/{allocation}", s.maintenanceAllocation)
 		mux.HandleFunc("POST /api/fleet/maintenance-tickets", s.maintenanceTicket)
 	}
 	mux.HandleFunc("GET /api/fleet/nodes", s.nodes)
@@ -394,21 +395,36 @@ func (s *Server) maintenanceKey(w http.ResponseWriter, r *http.Request) {
 }
 
 type maintenanceRequest struct {
-	Node     string `json:"node_id"`
-	Resource string `json:"resource_id"`
-	Purpose  string `json:"purpose"`
+	Node       string `json:"node_id"`
+	Resource   string `json:"resource_id"`
+	Purpose    string `json:"purpose"`
+	Allocation string `json:"allocation_id,omitempty"`
 }
 
 func (s *Server) issueMaintenance(ctx context.Context, secure bool, token string, input maintenanceRequest) (envelope, error) {
 	if !secure {
 		return nil, &store.Error{Status: 403, Code: "maintenance-requires-https"}
 	}
-	target, err := s.store.MaintenanceTarget(ctx, token, input.Node, input.Resource)
+	if input.Allocation != "" && !fleetID.MatchString(input.Allocation) {
+		return nil, &store.Error{Status: 400, Code: "invalid-allocation-id"}
+	}
+	target, err := s.store.MaintenanceTarget(ctx, token, input.Node, input.Resource, input.Allocation)
 	if err != nil {
 		return nil, err
 	}
 	ticket, err := s.options.Maintenance.Issue(target, input.Purpose, time.Now())
 	return envelope{"ticket": ticket.Value, "expires": ticket.Expires, "station_origin": target.Origin}, err
+}
+
+func (s *Server) maintenanceAllocation(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		id := r.PathValue("allocation")
+		if !fleetID.MatchString(id) {
+			return nil, &store.Error{Status: 400, Code: "invalid-allocation-id"}
+		}
+		expires, err := s.store.MaintenanceLease(r.Context(), token, id)
+		return envelope{"expires": expires}, err
+	})
 }
 
 func (s *Server) maintenanceTicket(w http.ResponseWriter, r *http.Request) {

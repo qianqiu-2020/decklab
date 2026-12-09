@@ -16,6 +16,7 @@ from .request_json import load_object
 
 
 CAPABILITY = 'board-maintainer'
+LEASE_CAPABILITY = 'board-lease-maintainer'
 COOKIE = '__Host-decklab_fleet'
 SESSION_SECONDS = 15 * 60
 STATION_STATE = 'fleet-node.sqlite3'
@@ -35,6 +36,7 @@ class Ticket:
     purpose: str
     nonce: str
     expires: int
+    allocation: str = ''
 
 
 def _decode(encoded, size=None):
@@ -55,14 +57,18 @@ def verify_ticket(value, key, center, station, node, purpose, now=None):
         raise FleetError('维护票据无效', 400, 'invalid-maintenance-ticket')
     try:
         version, claims, signature = value.split('.')
-        if version != 'decklab-fleet-v1':
+        formats = {'decklab-fleet-v1': (1, FIELDS), 'decklab-fleet-v2': (2, FIELDS | {'allocation_id'})}
+        if version not in formats:
             raise ValueError()
+        schema, fields = formats[version]
         verifier = Ed25519PublicKey.from_public_bytes(_decode(key, 32))
         verifier.verify(_decode(signature, 64), f'{version}.{claims}'.encode('ascii'))
         data = load_object(_decode(claims))
-        if (data.keys() != FIELDS or type(data['version']) is not int or data['version'] != 1
+        if (data.keys() != fields or type(data['version']) is not int or data['version'] != schema
                 or data['role'] != 'maintainer' or data['purpose'] != purpose or purpose not in ('web', 'mcp')
                 or not valid_id(data['node_id']) or data['node_id'] != node):
+            raise ValueError()
+        if schema == 2 and not valid_id(data['allocation_id']):
             raise ValueError()
         for field in ('issuer', 'station_origin'):
             if not isinstance(data[field], str) or not station_https_origin(data[field]):
@@ -83,7 +89,7 @@ def verify_ticket(value, key, center, station, node, purpose, now=None):
     if not issued - 15 <= now < expires:
         raise FleetError('维护票据已过期，请回中心重新获取', 403, 'maintenance-ticket-expired')
     return Ticket(node, data['serial'], data['resource_id'], data['connection_id'],
-                  data['project'], purpose, data['nonce'], expires)
+                  data['project'], purpose, data['nonce'], expires, data.get('allocation_id', ''))
 
 
 def enabled(config, serial):

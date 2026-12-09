@@ -95,10 +95,12 @@ class BoardInputOwnership:
 
     @staticmethod
     def _proof(value):
-        if (not isinstance(value, dict) or set(value) != {'id', 'generation', 'token'}
+        if (not isinstance(value, dict) or set(value) - {'delegate'} != {'id', 'generation', 'token'}
                 or not isinstance(value['id'], str) or len(value['id']) != 32
                 or type(value['generation']) is not int or not 1 <= value['generation'] <= 2**63-1
-                or not isinstance(value['token'], str) or not 32 <= len(value['token']) <= 128):
+                or not isinstance(value['token'], str) or not 32 <= len(value['token']) <= 128
+                or 'delegate' in value and (not isinstance(value['delegate'], str)
+                                           or not re.fullmatch(r'shared-agent/[a-f0-9]{16}', value['delegate']))):
             raise TransactionError('invalid-lease', 'invalid execution_lease', 400)
         return dict(value)
 
@@ -194,8 +196,12 @@ class BoardInputOwnership:
         native = self._decision('match', row, 'allow', 'stale-lease', actor=actor, client_id=client_id, proof=proof)
         if native is not None:
             return native['code'] == 'allow'
-        return (proof is not None and row['id'] == proof['id'] and row['generation'] == proof['generation']
-                and row['actor'] == actor and (actor != 'web' or row['client_id'] == client_id)
+        return (proof is not None and 'delegate' not in proof and row['actor'] == actor
+                and (actor != 'web' or row['client_id'] == client_id) and self._matches_proof(row, proof))
+
+    @staticmethod
+    def _matches_proof(row, proof):
+        return (row['id'] == proof['id'] and row['generation'] == proof['generation']
                 and secrets.compare_digest(row['token_hash'], hashlib.sha256(proof['token'].encode()).hexdigest()))
 
     def check(self, serial, actor=None, client_id=None, *, required=False,
@@ -238,7 +244,9 @@ class BoardInputOwnership:
                 return
             if row['state'] != 'active':
                 raise self._error('开发板执行占用等待恢复；须先核对原操作已停止', 'lease-recovery')
-            if not self._matches(row, actor, client_id, proof):
+            delegated = (proof is not None and proof.get('delegate') == actor
+                         and row['actor'].startswith('fleet/') and self._matches_proof(row, proof))
+            if not delegated and not self._matches(row, actor, client_id, proof):
                 raise self._error()
 
     def _idle(self, serial):

@@ -72,3 +72,26 @@ func TestMalformedWireRequestDoesNotEchoInput(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestCenterProofCanAuthorizeAttributedInputWithoutChangingOwnership(t *testing.T) {
+	p := proof{ID: "fixture-id", Generation: 4, Token: "fixture-token", Delegate: "shared-agent/aabbccddeeff0011"}
+	owner := owner{ID: p.ID, Generation: p.Generation, TokenHash: tokenHash(p.Token), State: "active", Actor: "fleet/group/fixture"}
+	for _, tc := range []struct{ action, actor, state, want string }{
+		{"check", p.Delegate, "active", "allow"},
+		{"check", "shared-agent/ffeeddccbbaa0011", "active", "input-owned"},
+		{"check", p.Delegate, "recovery", "lease-recovery"},
+		{"check", p.Delegate, "released", "stale-lease"},
+		{"renew", p.Delegate, "active", "stale-lease"},
+		{"release", p.Delegate, "active", "stale-lease"},
+	} {
+		owner.State = tc.state
+		got, err := evaluate(request{Action: tc.action, Actor: tc.actor, Owner: &owner, Proof: &p})
+		if err != nil || got.Code != tc.want {
+			t.Fatalf("%s as %s in %s: got %s, want %s (%v)", tc.action, tc.actor, tc.state, got.Code, tc.want, err)
+		}
+	}
+	owner.Actor = "web"
+	if got, _ := evaluate(request{Action: "check", Actor: p.Delegate, Owner: &owner, Proof: &p}); got.Code != "input-owned" {
+		t.Fatalf("delegation must not apply to an ordinary local lease: %s", got.Code)
+	}
+}

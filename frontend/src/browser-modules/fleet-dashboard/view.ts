@@ -8,7 +8,7 @@ interface Actions {
   submitLogin: Submit; submitRequest: Submit; submitLease: Submit; submitOperation: Submit;
   logout(): void;
   refresh(): void;
-  openMaintenance(resource: Resource, purpose: 'web' | 'mcp'): void;
+  openMaintenance(resource: Resource, purpose: 'web' | 'mcp', allocationId?: string): void;
   release(): void;
   selectAllocation(id: string): void;
   selectCommand(id: string): void;
@@ -66,10 +66,12 @@ function maintenanceReason(resource: Resource) {
   return '此板卡未开放直连维护，可继续由中心转发操作。';
 }
 
-function MaintenanceActions({resource, openMaintenance}: {resource: Resource; openMaintenance: Actions['openMaintenance']}) {
+function MaintenanceActions({resource, openMaintenance, allocationId}: {
+  resource: Resource; openMaintenance: Actions['openMaintenance']; allocationId?: string;
+}) {
   return h('div', {className: 'maintenance-actions'},
-    h('button', {type:'button', onClick:() => openMaintenance(resource, 'web')}, '打开维护网页'),
-    h('button', {type:'button', onClick:() => openMaintenance(resource, 'mcp')}, '获取工位 MCP 权限'));
+    h('button', {type:'button', onClick:() => openMaintenance(resource, 'web', allocationId)}, '打开维护网页'),
+    h('button', {type:'button', onClick:() => openMaintenance(resource, 'mcp', allocationId)}, '获取工位 MCP 权限'));
 }
 
 function ResourceRows({items, openMaintenance}: {items: Resource[]; openMaintenance: Actions['openMaintenance']}) {
@@ -79,7 +81,8 @@ function ResourceRows({items, openMaintenance}: {items: Resource[]; openMaintena
       : resource.available ? '可申请' : '不可分配';
     return h('tr', {key: resource.node_id + '/' + resource.id},
       h('td', null, resource.model || resource.id, h('small', null, resource.serial || resource.id)),
-      h('td', null, resource.node_name), h('td', null, resource.capabilities.filter(name => name !== 'board-maintainer').join(' · ')),
+      h('td', null, resource.node_name), h('td', null, resource.capabilities.filter(name =>
+        name !== 'board-maintainer' && name !== 'board-lease-maintainer').join(' · ')),
       h('td', null, state, maintenanceAvailable(resource) && h(MaintenanceActions, {resource, openMaintenance})));
   });
 }
@@ -168,8 +171,10 @@ function AllocationDetail({allocation: a, allocationId, resources, busy, command
     assigned && h('section', {id: 'allocated-station', 'aria-labelledby': 'allocated-station-title'},
       h('h3', {id: 'allocated-station-title'}, '所属工位 · ' + assigned.node_name),
       maintenanceAvailable(assigned)
-        ? h(Fragment, null, h('p', null, '维护页面与 MCP 通过工位的 HTTPS 地址访问。当前租约下的写入操作由中心转发。'),
-            h(MaintenanceActions, {resource: assigned, openMaintenance: actions.openMaintenance}))
+        ? assigned.capabilities.includes('board-lease-maintainer')
+          ? h(Fragment, null, h('p', null, '维护网页和 MCP 直连工位，沿用本次分配的租约。'),
+              h(MaintenanceActions, {resource: assigned, allocationId: a?.id, openMaintenance: actions.openMaintenance}))
+          : h('p', null, '此工位版本暂不支持使用中心租约直连，可继续由中心转发操作。')
         : h('p', null, maintenanceReason(assigned))),
     h(OperationForm, {key: allocationId, allocation:a, busy, operation, draft, actions}),
     h('section', {id: 'history', hidden: !a}, h('h3', null, '操作记录'),

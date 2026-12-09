@@ -3,6 +3,7 @@ import type {Access as SharingAccess} from '../sharing/model';
 
 export interface StationAccess extends UpdateAccess, SharingAccess {
   grant_actor?: string | null;
+  fleet_allocation_id?: string | null;
   board_recovery_authorized?: boolean;
   desktop_preview_enabled?: boolean;
   desktop_quick_connect_enabled?: boolean;

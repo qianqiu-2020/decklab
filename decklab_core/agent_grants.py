@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from .compat import FLEET_GRANT_PREFIX, GRANT_PREFIXES
+from .compat import FLEET_ALLOCATION_GRANT_PREFIX, FLEET_GRANT_PREFIX, FLEET_GRANT_PREFIXES, GRANT_PREFIXES
 from .collaboration import COLLABORATOR_FIELDS, ROLES, collaboration_name, collaboration_role
 from .schema import initialize
 
@@ -54,7 +54,10 @@ class AgentGrantStore:
         if not isinstance(role, str) or role and role not in ROLES:
             raise ValueError('请选择有效的 Agent 角色')
         grant_id = secrets.token_hex(8)
-        token = (FLEET_GRANT_PREFIX if fleet else 'decklab-ag-') + secrets.token_urlsafe(32)
+        prefix = 'decklab-ag-'
+        if fleet:
+            prefix = FLEET_ALLOCATION_GRANT_PREFIX if fleet.allocation else FLEET_GRANT_PREFIX
+        token = prefix + secrets.token_urlsafe(32)
         now = int(time.time())
         grant = {'id': grant_id, 'actor': 'shared-agent/' + grant_id,
                  'scope': scope, 'serial': serial if scope == 'device' else '',
@@ -75,6 +78,12 @@ class AgentGrantStore:
                         'INSERT OR IGNORE INTO fleet_maintenance_redemptions VALUES(?,?,?,?,?)',
                         (fleet.nonce, grant_id, fleet.node, fleet.purpose, fleet.expires)).rowcount:
                     raise GrantRevoked('维护票据已使用，请回中心重新获取')
+                if fleet.allocation:
+                    self.db.execute('DELETE FROM fleet_maintenance_allocations WHERE NOT EXISTS '
+                                    '(SELECT 1 FROM fleet_maintenance_redemptions r '
+                                    'WHERE r.grant_id=fleet_maintenance_allocations.grant_id)')
+                    self.db.execute('INSERT INTO fleet_maintenance_allocations VALUES(?,?,?,?)',
+                                    (grant_id, fleet.allocation, fleet.resource, fleet.connection))
             if issuer:
                 self.db.execute('BEGIN IMMEDIATE')
                 member = self.db.execute('SELECT role,expires FROM collaborators WHERE id=? AND revoked IS NULL '
@@ -103,11 +112,14 @@ class AgentGrantStore:
                                   'FROM grants WHERE token_hash=?', (digest,)).fetchone()
             if not row or row['revoked'] is not None or (row['expires'] is not None and row['expires'] <= time.time()):
                 return None
-            if not token.startswith(FLEET_GRANT_PREFIX):
+            if not token.startswith(FLEET_GRANT_PREFIXES):
                 return dict(row)
-            fleet = self.db.execute('SELECT node_id, purpose FROM fleet_maintenance_redemptions WHERE grant_id=?',
-                                    (row['id'],)).fetchone()
-            return dict(row, fleet_maintenance=dict(fleet)) if fleet else None
+            fleet = self.db.execute('SELECT r.node_id,r.purpose,a.allocation_id,a.resource_id,a.connection_id '
+                                    'FROM fleet_maintenance_redemptions r LEFT JOIN fleet_maintenance_allocations a '
+                                    'ON a.grant_id=r.grant_id WHERE r.grant_id=?', (row['id'],)).fetchone()
+            if not fleet or bool(fleet['allocation_id']) != token.startswith(FLEET_ALLOCATION_GRANT_PREFIX):
+                return None
+            return dict(row, fleet_maintenance={key: fleet[key] for key in fleet.keys() if fleet[key] is not None})
 
     def list(self, issuer=None):
         with self.lock:

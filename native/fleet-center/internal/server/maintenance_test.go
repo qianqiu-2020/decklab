@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -142,4 +143,40 @@ func TestMaintainerTicketIsScopedToFreshOptInBoardAndPurpose(t *testing.T) {
 		claims["expires"].(float64)-claims["issued"].(float64) != 120 {
 		t.Fatalf("ticket scope: %v", claims)
 	}
+
+	boolValue = true
+	caps := []string{"serial", store.MaintainerCapability, store.LeaseMaintainerCapability}
+	sync(false, caps, station)
+	allocation := call("POST", "/api/fleet/allocations", owner,
+		`{"request_id":"maintain-fixture","capabilities":["serial"]}`, 200)["allocation"].(map[string]any)
+	id := allocation["id"].(string)
+	leasedRequest := fmt.Sprintf(`{"node_id":%q,"resource_id":"board1","purpose":"mcp","allocation_id":%q}`, node, id)
+	activePath := "/api/fleet/maintenance-allocations/" + id
+	call("POST", "/api/fleet/maintenance-tickets", owner, leasedRequest, 409)
+	paused := false
+	pulse := store.SyncRequest{Paused: &paused, MaintenanceOrigin: station, Receipts: []store.Receipt{},
+		Resources: []store.ResourceInput{{ID: "board1", Serial: "EXAMPLE-BOARD", Model: &model, Connection: &connection,
+			Available: &boolValue, Capabilities: caps}}}
+	delivered, err := db.Sync(ctx, nodeToken, "", pulse)
+	if err != nil || len(delivered) != 1 || delivered[0].Kind != "claim" {
+		t.Fatalf("claim was not delivered: %v (%v)", delivered, err)
+	}
+	pulse.Receipts = []store.Receipt{{CommandID: delivered[0].CommandID, Status: "ok", Result: map[string]any{}}}
+	if _, err := db.Sync(ctx, nodeToken, "", pulse); err != nil {
+		t.Fatal(err)
+	}
+	call("GET", activePath, owner, "", 401)
+	call("GET", activePath, nodeToken, "", 200)
+	call("POST", "/api/fleet/maintenance-tickets", outside, leasedRequest, 404)
+	leased := call("POST", "/api/fleet/maintenance-tickets", owner, leasedRequest, 200)["ticket"].(string)
+	leasedParts := strings.Split(leased, ".")
+	scope, err := base64.RawURLEncoding.DecodeString(leasedParts[1])
+	if err != nil || leasedParts[0] != "decklab-fleet-v2" ||
+		json.Unmarshal(scope, &claims) != nil || claims["allocation_id"] != id || claims["purpose"] != "mcp" {
+		t.Fatalf("allocation ticket scope: %v (%v)", claims, err)
+	}
+	call("POST", "/api/fleet/allocations/"+id+"/commands", owner,
+		`{"request_id":"release-fixture","kind":"release","args":{}}`, 200)
+	call("GET", activePath, nodeToken, "", 409)
+	call("POST", "/api/fleet/maintenance-tickets", owner, leasedRequest, 409)
 }

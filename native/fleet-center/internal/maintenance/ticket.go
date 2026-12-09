@@ -39,6 +39,7 @@ type claims struct {
 	Nonce      string `json:"nonce"`
 	Issued     int64  `json:"issued"`
 	Expires    int64  `json:"expires"`
+	Allocation string `json:"allocation_id,omitempty"`
 }
 
 type Ticket struct {
@@ -83,15 +84,19 @@ func (s *Signer) Issue(target store.MaintenanceTarget, purpose string, now time.
 	nonce := make([]byte, 24)
 	rand.Read(nonce)
 	expires := now.Add(exchangeLifetime).Unix()
-	message, err := json.Marshal(claims{Version: 1, Issuer: s.issuer, Project: target.Project,
+	version, framing := 1, "decklab-fleet-v1"
+	if target.Allocation != "" {
+		version, framing = 2, "decklab-fleet-v2"
+	}
+	message, err := json.Marshal(claims{Version: version, Issuer: s.issuer, Project: target.Project,
 		Node: target.Node, Resource: target.Resource, Serial: target.Serial, Connection: target.Connection,
 		Station: target.Origin, Purpose: purpose, Role: "maintainer", Nonce: base64.RawURLEncoding.EncodeToString(nonce),
-		Issued: now.Unix(), Expires: expires})
+		Issued: now.Unix(), Expires: expires, Allocation: target.Allocation})
 	if err != nil {
 		return Ticket{}, err
 	}
 	encoded := base64.RawURLEncoding.EncodeToString(message)
-	signed := "decklab-fleet-v1." + encoded
+	signed := framing + "." + encoded
 	signature := ed25519.Sign(s.key, []byte(signed))
 	return Ticket{Value: signed + "." + base64.RawURLEncoding.EncodeToString(signature), Expires: expires}, nil
 }

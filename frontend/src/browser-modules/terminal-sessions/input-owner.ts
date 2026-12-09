@@ -65,7 +65,7 @@ function createMode(options: InputModeOptions) {
     renderMode(view);
     if (changed) {
       showTerminalStatus(!owner ? '已恢复共享串口输入'
-        : owner.scope === 'board' ? '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
+        : owner.scope === 'board' ? owns(owner) ? '当前页面使用中心租约' : '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
         : owns(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看');
     }
   }
@@ -163,9 +163,10 @@ function create(options: Options) {
     const board = owner?.scope === 'board';
     const own = options.owns(owner);
     const allowed = options.canRecover();
-    const label = board ? '恢复执行占用' : !owner ? '占用输入'
+    const label = board ? own ? '中心租约' : '恢复执行占用' : !owner ? '占用输入'
       : !own ? '接管输入' : owner.return_controller ? '交还原操作者' : '释放输入';
-    const title = board ? translate(allowed ? '板级执行占用；核实原操作已停止后才能人工恢复'
+    const title = board ? translate(own ? '在中心续租或释放板卡'
+      : allowed ? '板级执行占用；核实原操作已停止后才能人工恢复'
       : '需要主访问身份恢复执行占用；输出仍可查看')
       : owner ? translate('串口输入由 ' + options.controllerName(owner) + ' 占用；输出仍可共享查看')
         : translate('可选占用串口输入，其他人仍可查看输出');

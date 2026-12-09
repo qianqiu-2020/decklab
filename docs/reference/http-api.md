@@ -37,9 +37,14 @@ use `GET /api/fleet/events` with an optional `after` cursor to wait for a change
 
 The Go center's optional board-maintenance service exposes `GET /api/fleet/maintenance-key`
 to enrolled stations for ticket verification. `POST /api/fleet/maintenance-tickets` issues
-a one-time ticket to a project for a single board that the station has opted in. Redeem
+a one-time ticket to a project for a single board that the station has opted in. Include
+`allocation_id` to bind the ticket to a matching, active center allocation. Redeem
 it on the assigned workstation over HTTPS at `POST /fleet-maintenance` with `ticket`
 and `purpose` (`web` or `mcp`). [Board maintenance](../modules/fleet.md#从中心维护单块板卡)
+
+The workstation calls `GET /api/fleet/maintenance-allocations/<allocation>` with its own
+station credential before admitting a direct write. An inactive, expired or mismatched lease
+returns HTTP 409. Renew and release remain center operations.
 
 ## ADB discovery rounds
 

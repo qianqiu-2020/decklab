@@ -11,12 +11,15 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"regexp"
+	"strings"
 )
 
 type proof struct {
 	ID         string `json:"id"`
 	Generation int64  `json:"generation"`
 	Token      string `json:"token"`
+	Delegate   string `json:"delegate,omitempty"`
 }
 
 type owner struct {
@@ -60,11 +63,19 @@ func tokenHash(token string) string {
 	return hex.EncodeToString(digest[:])
 }
 
+var grantedActor = regexp.MustCompile(`^shared-agent/[a-f0-9]{16}$`)
+
 func matches(req request) bool {
 	a, p := req.Owner, req.Proof
-	return a != nil && p != nil && a.ID == p.ID && a.Generation == p.Generation &&
-		a.Actor == req.Actor && (req.Actor != "web" || a.Client == req.Client) &&
-		subtle.ConstantTimeCompare([]byte(a.TokenHash), []byte(tokenHash(p.Token))) == 1
+	if a == nil || p == nil || a.ID != p.ID || a.Generation != p.Generation ||
+		subtle.ConstantTimeCompare([]byte(a.TokenHash), []byte(tokenHash(p.Token))) != 1 {
+		return false
+	}
+	if p.Delegate != "" {
+		return req.Action == "check" && p.Delegate == req.Actor && grantedActor.MatchString(req.Actor) &&
+			strings.HasPrefix(a.Actor, "fleet/")
+	}
+	return a.Actor == req.Actor && (req.Actor != "web" || a.Client == req.Client)
 }
 
 func deadline(req request) (float64, error) {

@@ -3,7 +3,9 @@ import os
 
 
 FLEET_GRANT_PREFIX = 'decklab-fleet-ag-'
-GRANT_PREFIXES = ('decklab-ag-', 'seriald-ag-', FLEET_GRANT_PREFIX)
+FLEET_ALLOCATION_GRANT_PREFIX = 'decklab-allocation-ag-'
+FLEET_GRANT_PREFIXES = (FLEET_GRANT_PREFIX, FLEET_ALLOCATION_GRANT_PREFIX)
+GRANT_PREFIXES = ('decklab-ag-', 'seriald-ag-', *FLEET_GRANT_PREFIXES)
 BEARER_GRANT_PREFIXES = tuple('Bearer ' + prefix for prefix in GRANT_PREFIXES)
 LEGACY_STATIC_ROUTES = {
     '/serialctl.py': '/decklabctl.py',

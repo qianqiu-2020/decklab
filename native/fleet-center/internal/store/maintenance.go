@@ -11,6 +11,7 @@ import (
 // MaintainerCapability is advertised only for boards whose station owner has
 // explicitly opted in to project maintenance access.
 const MaintainerCapability = "board-maintainer"
+const LeaseMaintainerCapability = "board-lease-maintainer"
 
 type MaintenanceTarget struct {
 	Project    string
@@ -19,11 +20,12 @@ type MaintenanceTarget struct {
 	Serial     string
 	Connection string
 	Origin     string
+	Allocation string
 }
 
 // MaintenanceTarget resolves an exact, fresh station inventory entry in a
 // project. A normal shared resource is not an authorization to maintain it.
-func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource string) (MaintenanceTarget, error) {
+func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource, allocation string) (MaintenanceTarget, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) (MaintenanceTarget, error) {
 		var result MaintenanceTarget
 		if !validText(node, 128) || !validText(resource, 128) {
@@ -66,6 +68,44 @@ func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource str
 		if aliases != 1 || result.Connection == "" {
 			return MaintenanceTarget{}, &Error{409, "maintenance-target-unavailable"}
 		}
+		if allocation != "" {
+			if !slices.Contains(advertised, LeaseMaintainerCapability) {
+				return MaintenanceTarget{}, &Error{409, "station-lease-maintenance-unsupported"}
+			}
+			if _, err := s.maintenanceLease(ctx, tx, project, node, allocation, resource, result.Connection); err != nil {
+				return MaintenanceTarget{}, err
+			}
+			result.Allocation = allocation
+		}
 		return result, nil
+	})
+}
+
+func (s *Store) maintenanceLease(ctx context.Context, tx *sql.Tx, project, node, id, resource, binding string) (int64, error) {
+	var expires int64
+	err := tx.QueryRowContext(ctx, `SELECT a.expires FROM allocations a
+		JOIN nodes n ON n.id=a.node
+		JOIN resources r ON r.node=a.node AND r.id=a.resource AND r.serial=a.serial AND r.connection=a.connection
+		WHERE a.id=? AND a.project=? AND a.node=? AND a.state='active' AND a.expires>?
+		AND n.revoked=0 AND n.paused=0 AND n.seen>?
+		AND (?='' OR (a.resource=? AND a.connection=?))
+		AND EXISTS(SELECT 1 FROM json_each(r.caps) WHERE value=?)
+		AND (SELECT count(*) FROM resources other WHERE other.serial=r.serial)=1`,
+		id, project, node, s.now().Unix(), s.cutoff(), resource, resource, binding, LeaseMaintainerCapability).Scan(&expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = &Error{409, "maintenance-lease-inactive"}
+	}
+	return expires, err
+}
+
+// MaintenanceLease verifies an active allocation against the authenticated
+// station. The node route carries no project credentials or lease secret.
+func (s *Store) MaintenanceLease(ctx context.Context, token, id string) (int64, error) {
+	return transaction(ctx, s, func(tx *sql.Tx) (int64, error) {
+		node, project, err := stationFor(ctx, tx, token, false)
+		if err != nil {
+			return 0, err
+		}
+		return s.maintenanceLease(ctx, tx, project, node, id, "", "")
 	})
 }

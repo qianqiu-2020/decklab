@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from .fleet_defaults import center_origin, center_tls_context, deployment_center, same_origin
 from .fleet_node_execution import FleetError, StationExecutor, resource_id, valid_id
-from .fleet_maintenance import CAPABILITY, SESSION_SECONDS, STATION_STATE, enabled, verify_ticket
+from .fleet_maintenance import CAPABILITY, LEASE_CAPABILITY, SESSION_SECONDS, STATION_STATE, enabled, verify_ticket
 from .network import station_https_origin
 from .storage import _private_registry_files
 from .version import __version__
@@ -368,7 +368,7 @@ class FleetNode:
                 if self._supports_maintenance(cfg):
                     for item in resources:
                         if enabled(cfg, item['serial']):
-                            item['capabilities'] = sorted({*item['capabilities'], CAPABILITY})
+                            item['capabilities'] = sorted({*item['capabilities'], CAPABILITY, LEASE_CAPABILITY})
                     message['maintenance_origin'] = origin
             try:
                 answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], message)
@@ -379,8 +379,7 @@ class FleetNode:
                 self._maintenance_support = (self._maintenance_registration(cfg), time.monotonic() + 30, False)
                 del message['maintenance_origin']
                 for item in resources:
-                    if CAPABILITY in item['capabilities']:
-                        item['capabilities'].remove(CAPABILITY)
+                    item['capabilities'] = [cap for cap in item['capabilities'] if cap not in (CAPABILITY, LEASE_CAPABILITY)]
                 answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], message)
             commands = answer.get('commands')
             if not isinstance(commands, list) or len(commands) > 1:
@@ -437,6 +436,36 @@ class FleetNode:
             cfg = self._config()
             return cfg['node_id'] == node and enabled(cfg, serial)
 
+    def maintenance_lease(self, fleet, serial):
+        """Resolve a signed grant to its original lease and confirm it with the center."""
+        allocation = fleet['allocation_id']
+        with self._lock:
+            cfg = self._config()
+            if cfg['node_id'] != fleet['node_id'] or not enabled(cfg, serial):
+                raise FleetError('当前工位未开放该板卡的维护权限', 403, 'station-maintenance-not-enabled')
+            def local_lease():
+                row = self._db.execute('SELECT * FROM allocations WHERE id=?', (allocation,)).fetchone()
+                if (not row or row['state'] != 'active' or row['generation'] < 1 or not row['token']
+                        or (row['serial'], row['resource'], row['binding']) !=
+                        (serial, fleet['resource_id'], fleet['connection_id'])):
+                    raise FleetError('工位租约已结束或需要核实', 409, 'maintenance-lease-inactive')
+                return dict(row)
+            original = local_lease()
+        try:
+            answer = self.transport(cfg['center_url'], '/api/fleet/maintenance-allocations/' + allocation, cfg['token'], None)
+        except FleetError as error:
+            if error.code == 'maintenance-lease-inactive':
+                raise FleetError('中心租约已结束或需要核实，请查看原分配', 409, error.code) from None
+            raise
+        expires = answer.get('expires')
+        if type(expires) is not int or expires <= time.time():
+            raise FleetError('中心租约已过期', 409, 'maintenance-lease-inactive')
+        with self._lock:
+            current = self._config()
+            if cfg['revision'] != current['revision'] or not enabled(current, serial) or local_lease() != original:
+                raise FleetError('工位租约或权限已变更', 409, 'maintenance-lease-inactive')
+        return original, expires
+
     def redeem_maintenance(self, value, purpose, station, grant_store):
         with self._lock:
             cfg = self._config()
@@ -450,12 +479,19 @@ class FleetNode:
         device = executor.devices().get(ticket.serial)
         if not device or device['connection_id'] != ticket.connection or resource_id(device) != ticket.resource:
             raise FleetError('板卡接线已变化，请从中心重新获取权限', 409, 'maintenance-binding-changed')
+        expiry, label = None, f'中心维护 · {ticket.project[:48]}'
+        if ticket.allocation:
+            _, expiry = self.maintenance_lease({'node_id': ticket.node, 'allocation_id': ticket.allocation,
+                                                'resource_id': ticket.resource, 'connection_id': ticket.connection}, ticket.serial)
+            label = f'中心维护 · {ticket.project[:43]} · {ticket.allocation[:8]}'
         with _disk_lock(self.path.with_suffix('.settings')), self._lock:
             current = self._config()
             if current['revision'] != cfg['revision'] or current['node_id'] != ticket.node:
                 raise FleetError('工位配置已变化，请从中心重新获取权限', 409, 'maintenance-binding-changed')
-            token, result = grant_store.issue('device', ticket.serial, ttl=SESSION_SECONDS,
-                                               name=f'中心维护 · {ticket.project[:48]}', role='maintainer', fleet=ticket)
+            ttl = SESSION_SECONDS if expiry is None else min(SESSION_SECONDS, int(expiry - time.time()))
+            if ttl <= 0:
+                raise FleetError('中心租约已过期', 409, 'maintenance-lease-inactive')
+            token, result = grant_store.issue('device', ticket.serial, ttl=ttl, name=label, role='maintainer', fleet=ticket)
         return token, result
 
     def _config_locked(self):

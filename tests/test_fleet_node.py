@@ -1,5 +1,8 @@
 """Outbound work delivery with real collector routes, SQLite leases and an isolated fake serial writer."""
 import base64
+from contextlib import closing
+from email.message import Message
+from http.client import HTTPConnection
 import io
 import json
 import os
@@ -41,9 +44,11 @@ class Collector:
             else:
                 handler = web.Handler.__new__(web.Handler)
                 handler.server = SimpleNamespace(manager=self.manager)
-                handler.headers = {**headers, 'Content-Length': str(len(body or b''))}
+                handler.headers = Message()
+                for name, value in {**headers, 'Content-Length': str(len(body or b''))}.items():
+                    handler.headers[name] = value
                 if self.strip_fleet_header:
-                    handler.headers.pop('X-DeckLab-Fleet', None)
+                    del handler.headers['X-DeckLab-Fleet']
                 handler.path = route
                 handler.rfile, handler.wfile = io.BytesIO(body or b''), io.BytesIO()
                 handler.send_response = mock.Mock()
@@ -57,7 +62,8 @@ class Collector:
             if path == self.lose_after:
                 self.lose_after = ''
                 raise TimeoutError()
-            conn.getresponse = lambda: SimpleNamespace(status=status, read=io.BytesIO(result).read)
+            conn.getresponse = lambda: SimpleNamespace(status=status, read=io.BytesIO(result).read,
+                getheader=lambda name: str(len(result)) if name == 'Content-Length' else None)
         conn = SimpleNamespace(request=send, close=lambda: None)
         return conn
 
@@ -103,6 +109,132 @@ class FleetNodeTests(unittest.TestCase):
 
     def claim(self, cap=None):
         return self.cmd('claim', {'ttl': 90, 'project': 'test', 'capabilities': cap or ['serial']})
+
+    def test_web_cookie_and_agent_keep_the_original_lease_and_audit_actor(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from decklab_core.agent_grants import AgentGrantStore
+        from decklab_core.control_server import ControlHandler
+        from decklab_core.fleet_maintenance import COOKIE
+        from decklab_core.httpd import BoundedThreadingTCPServer
+        from decklab_core.mcp_host import MCPHost
+        from decklab_core.native_mcp import ToolRegistry
+        from decklab_mcp import Adapter, Settings
+
+        self.register()
+        self.node.configure(paused=False, share_all=False, shared_serials=[self.sn],
+                            maintenance_serials=[self.sn], revision=self.node.snapshot()['revision'])
+        self.assertEqual(self.send(self.claim())['status'], 'ok')
+        original = ownership_for(self.manager).current(self.sn)
+        grant_store = AgentGrantStore(':memory:')
+        self.addCleanup(grant_store.close)
+        node = self.node
+        confirmed = True
+        station = 'https://station.example.test'
+        signer = Ed25519PrivateKey.generate()
+        encode = lambda data: base64.urlsafe_b64encode(data).rstrip(b'=').decode('ascii')
+
+        def verify_lease(url, route, token, body):
+            if route == '/api/fleet/maintenance-key':
+                public = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+                return {'algorithm': 'Ed25519', 'public_key': encode(public)}
+            self.assertEqual(route, '/api/fleet/maintenance-allocations/' + self.aid)
+            if not confirmed:
+                raise FleetError('分配正在释放', 409, 'maintenance-lease-inactive')
+            return {'expires': int(original['expires'])}
+        node.transport = verify_lease
+
+        class Workbench(ControlHandler):
+            auth_token = 'demo-workbench-owner'
+            trust_loopback = False
+            require_login = True
+            def _tls_cookie(self):
+                return True
+            def _collector_connection(self, timeout):
+                return collector.connection(timeout)
+
+        collector = self.collector
+        Workbench.grant_store = grant_store
+        server = BoundedThreadingTCPServer(('127.0.0.1', 0), Workbench)
+        server.fleet_node = node
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        url = 'http://127.0.0.1:%d' % server.server_address[1]
+        tools = ToolRegistry(Adapter(Settings(url)))
+        gateway = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
+        if gateway:
+            with mock.patch('decklab_core.mcp_host.BASE', str(self.base)):
+                host = MCPHost(url, demo_gateway=Path(gateway))
+            self.addCleanup(host.close)
+            self.assertTrue(host.start(), host.error)
+            server.mcp_host = host
+
+        def auth(purpose):
+            now = int(time.time())
+            claims = {'version': 2, 'issuer': node.snapshot()['center_url'], 'project': 'test',
+                      'node_id': node.snapshot()['node_id'], 'resource_id': self.sn, 'serial': self.sn,
+                      'connection_id': self.cid, 'station_origin': station, 'purpose': purpose,
+                      'role': 'maintainer', 'nonce': encode(secrets.token_bytes(24)), 'issued': now,
+                      'expires': now + 90, 'allocation_id': self.aid}
+            message = 'decklab-fleet-v2.' + encode(json.dumps(claims).encode())
+            ticket = message + '.' + encode(signer.sign(message.encode('ascii')))
+            if purpose == 'web':
+                with self.assertRaises(FleetError):
+                    node.redeem_maintenance(ticket, 'mcp', station, grant_store)
+            return node.redeem_maintenance(ticket, purpose, station, grant_store)
+
+        browser_token, browser = auth('web')
+        mcp_token, mcp = auth('mcp')
+        self.assertNotEqual(browser['actor'], mcp['actor'])
+
+        def send(token, purpose, key='board'):
+            with closing(HTTPConnection(*server.server_address, timeout=3)) as client:
+                headers = {'Content-Type': 'application/json'}
+                if purpose == 'web':
+                    headers.update(Cookie=f'{COOKIE}={token}', Origin='https://127.0.0.1:%d' % server.server_address[1])
+                else:
+                    headers['Authorization'] = 'Bearer ' + token
+                client.request('POST', '/api/session-send', json.dumps({
+                    'key': key, 'sid': 'serial', 'data': 'test input'}), headers)
+                reply = client.getresponse()
+                return reply.status, json.loads(reply.read())
+
+        def mcp_send(token):
+            arguments = {'device': 'board', 'sid': 'serial', 'data': 'agent input'}
+            authorization = 'Bearer ' + token
+            if not gateway:
+                return tools.call('send_input', arguments, authorization, False)
+            with closing(HTTPConnection(*server.server_address, timeout=5)) as client:
+                client.request('POST', '/mcp', json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': 'send_input', 'arguments': arguments}}), {
+                    'Accept': 'application/json, text/event-stream', 'Content-Type': 'application/json',
+                    'MCP-Protocol-Version': '2025-11-25', 'Authorization': authorization})
+                reply = client.getresponse()
+                self.assertEqual(reply.status, 200)
+                return json.loads(reply.read())['result']
+
+        with (mock.patch.object(self.device, '_write', return_value=(True, '')) as effect,
+              mock.patch.object(self.device, 'record_input') as audit):
+            status, result = send(browser_token, 'web')
+            self.assertEqual(status, 200, result)
+            agent_result = mcp_send(mcp_token)
+            self.assertTrue(agent_result['structuredContent']['ok'], agent_result)
+            self.assertEqual(ownership_for(self.manager).current(self.sn), original)
+            self.assertEqual([entry.args[1] for entry in audit.call_args_list], [browser['actor'], mcp['actor']])
+            opened = self.send(self.cmd('terminal-open', {'channel': 'serial'}))
+            self.assertEqual(opened['status'], 'ok', opened)
+            sent = self.send(self.cmd('terminal-write', {'session_id': 'serial', 'text': 'forwarded input'}))
+            self.assertEqual(sent['status'], 'ok', sent)
+            self.assertEqual(audit.call_args.args[1], original['actor'])
+            self.assertEqual(self.send(self.cmd('terminal-close', {'session_id': 'serial'}))['status'], 'ok')
+            self.assertEqual(send(browser_token, 'web', 'different-board')[0], 409)
+            confirmed = False
+            status, result = send(mcp_token, 'mcp')
+            self.assertEqual((status, result['code']), (409, 'maintenance-lease-inactive'))
+            self.assertEqual(effect.call_count, 3)
 
     def test_reads_the_original_task_serial_archive_in_utf8_pages(self):
         from decklab_core.fleet_node_execution import TASK_LOG_PAGE_BYTES

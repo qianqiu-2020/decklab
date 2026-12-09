@@ -792,6 +792,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         from contextlib import nullcontext
         ownership = ownership_for(self.manager)
         try:
+            proof = payload.get('execution_lease')
+            if isinstance(proof, dict) and 'delegate' in proof and (
+                    self.headers.get_all('X-DeckLab-Fleet-Delegate') != ['1'] or proof.get('delegate') != actor
+                    or self.headers.get('X-DeckLab-Actor') != actor):
+                return self._json(403, {'error': '需要工位核对中心租约', 'code': 'maintenance-lease-unavailable'})
             generation = self.headers.get('X-DeckLab-Grant-Generation')
             if generation is not None:
                 if not generation.isascii() or not generation.isdecimal() or len(generation) > 18:
@@ -800,7 +805,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 if grants is not None:
                     grants.check_actor(actor, int(generation))
             with (client_scope(tab if actor == 'web' else None), actor_request(self.manager, actor),
-                  ownership.scope(actor, request_client_id(payload), payload.get('execution_lease'))
+                  ownership.scope(actor, request_client_id(payload), proof)
                   if ownership else nullcontext()):
                 request = dict(payload)
                 if route not in ('/api/input-claim', '/api/input-renew', '/api/input-release'):

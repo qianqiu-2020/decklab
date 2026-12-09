@@ -515,7 +515,7 @@
   },
   {
     "name": "request_maintenance_access",
-    "description": "Request a one-time board-maintainer ticket for the selected station and board. For MCP, POST the ticket and purpose to station_origin + '/fleet-maintenance' over trusted HTTPS. Use the returned Bearer token at the workstation MCP URL. For Web, open station_origin + '/fleet-maintenance#purpose=web&ticket=' + the URL-encoded ticket. Tickets expire in two minutes.",
+    "description": "Request a one-time board-maintainer ticket for the selected station and board. Include allocation_id to maintain the board under that active allocation. For MCP, POST the ticket and purpose to station_origin + '/fleet-maintenance' over trusted HTTPS. Use the returned Bearer token at the workstation MCP URL. For Web, open station_origin + '/fleet-maintenance#purpose=web&ticket=' + the URL-encoded ticket. Tickets expire in two minutes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -528,6 +528,10 @@
           "type": "string",
           "minLength": 1,
           "description": "Exact board resource ID from that node."
+        },
+        "allocation_id": {
+          "type": "string",
+          "description": "Active allocation ID for this board. Required for direct writes under a center lease."
         },
         "purpose": {
           "type": "string",

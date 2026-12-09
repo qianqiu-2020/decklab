@@ -95,7 +95,7 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
       if (url !== '/api/fleet/resources' || !response.ok) return response;
       const inventory = await response.json();
       for (const resource of inventory.resources) {
-        resource.capabilities.push('board-maintainer');
+        resource.capabilities.push('board-maintainer', 'board-lease-maintainer');
         resource.maintenance = 'available';
       }
       return Response.json(inventory);
@@ -106,7 +106,7 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
   await click('#allocated-station button');
   await wait('Boolean(window.stationPage)', 'open the assigned station');
   assert.deepEqual(await evaluate('window.stationTicket'), {
-    node_id:assigned.node_id, resource_id:assigned.resource_id, purpose:'web',
+    node_id:assigned.node_id, resource_id:assigned.resource_id, purpose:'web', allocation_id:allocation.id,
   });
   assert.equal(await evaluate('window.stationPage'),
     'https://station.example.test:8443/fleet-maintenance#ticket=fixture-ticket&purpose=web');
