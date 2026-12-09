@@ -8,15 +8,15 @@ import json
 import math
 import os
 from pathlib import Path
-from queue import Empty, Queue
 import re
 import secrets
 import signal
+import socket
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
-import threading
 import time
 
 
@@ -27,19 +27,25 @@ def require(condition, message):
 
 @contextmanager
 def running_center(command, directory):
-    process = subprocess.Popen([*command, 'serve', '--bind', '127.0.0.1', '--port', '0'],
-                               cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    lines = Queue()
-    reader = threading.Thread(target=lambda: lines.put(process.stdout.readline()), daemon=True)
+    with socket.create_server(('127.0.0.1', 0)) as listener:
+        port = listener.getsockname()[1]
+    process = subprocess.Popen([*command, 'serve', '--bind', '127.0.0.1', '--port', str(port)],
+                               cwd=directory, stdout=subprocess.DEVNULL)
     try:
-        reader.start()
-        try:
-            line = lines.get(timeout=15).strip()
-        except Empty:
-            raise RuntimeError('Timed out waiting for the local center to start') from None
-        match = re.fullmatch(r'DeckLab center listening at http://127\.0\.0\.1:([0-9]+)', line)
-        require(match and 0 < int(match[1]) < 65536, 'Center did not announce a loopback listener')
-        yield process.pid, int(match[1])
+        deadline = time.monotonic() + 15
+        while process.poll() is None and time.monotonic() < deadline:
+            conn = HTTPConnection('127.0.0.1', port, timeout=1)
+            try:
+                conn.request('GET', '/healthz')
+                if conn.getresponse().status == 200:
+                    break
+            except OSError:
+                time.sleep(.05)
+            finally:
+                conn.close()
+        else:
+            raise RuntimeError('Timed out waiting for the local center to start')
+        yield process.pid, port
     finally:
         if process.poll() is None:
             process.terminate()
@@ -48,9 +54,6 @@ def running_center(command, directory):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        if reader.ident is not None:
-            reader.join()
-        process.stdout.close()
 
 
 def process_usage(pid):
@@ -242,7 +245,7 @@ def positive(raw):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('artifact', type=Path, help='standalone center .pyz to run')
+    parser.add_argument('artifact', type=Path, help='Linux center .tar.gz package or archived .pyz')
     parser.add_argument('--stations', type=positive, default=64, help='simulated stations (default: 64)')
     parser.add_argument('--boards-per-station', type=positive, default=4, help='boards per station (default: 4)')
     parser.add_argument('--allocations', type=positive, help='simultaneous leases (default: up to 32)')
@@ -252,8 +255,8 @@ def main():
     parser.add_argument('--output', type=Path, help='write JSON to a new file (default: stdout)')
     config = parser.parse_args()
     artifact = config.artifact.resolve()
-    if not artifact.is_file() or artifact.suffix.lower() != '.pyz':
-        parser.error('supply a local center .pyz file')
+    if not artifact.is_file() or not artifact.name.endswith(('.tar.gz', '.pyz')):
+        parser.error('supply a local Linux center .tar.gz package or archived .pyz')
     if config.output and config.output.exists():
         parser.error('output file already exists')
     capacity = config.stations * config.boards_per_station
@@ -262,11 +265,26 @@ def main():
         parser.error('leases cannot exceed available boards and a station accepts at most 5000 boards')
     with tempfile.TemporaryDirectory(prefix='decklab-fleet-bench-') as folder:
         db = Path(folder) / 'center.sqlite3'
-        package = Path(folder) / 'center.pyz'
-        contents = artifact.read_bytes()
-        package.write_bytes(contents)
-        digest = hashlib.sha256(contents).hexdigest()
-        command = [sys.executable, '-I', '-B', '-u', str(package), '--db', str(db)]
+        with artifact.open('rb') as source:
+            checksum = hashlib.sha256()
+            for block in iter(lambda: source.read(1024 * 1024), b''):
+                checksum.update(block)
+            digest = checksum.hexdigest()
+        if artifact.suffix == '.pyz':
+            package = Path(folder) / 'center.pyz'
+            package.write_bytes(artifact.read_bytes())
+            command = [sys.executable, '-I', '-B', '-u', str(package)]
+        else:
+            package = Path(folder) / 'decklab-center'
+            with tarfile.open(artifact, 'r:gz') as bundle:
+                member = bundle.getmember('decklab-center')
+                if not member.isfile():
+                    raise RuntimeError('The center package has no executable')
+                with bundle.extractfile(member) as binary:
+                    package.write_bytes(binary.read())
+            package.chmod(0o700)
+            command = [str(package)]
+        command.extend(('--db', str(db)))
 
         def provision(*args):
             return subprocess.check_output([*command, *args], cwd=folder, text=True, timeout=15).strip()

@@ -1,11 +1,13 @@
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
 import http.client
-from ipaddress import ip_network
+from ipaddress import ip_address, ip_network
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import tempfile
@@ -20,9 +22,21 @@ from decklab_core.managed_web_certificate import ManagedWebCertificate
 from decklab_core.control_server import public_mcp_host_allowed
 from decklab_core.httpd import WebTCPServer
 from decklab_core.web_tls import https_listener, local_certificate
-from decklab_fleet.certificates import StationIssuer, san_name
-from decklab_fleet.http import FleetHTTP
-from decklab_fleet.store import FleetError as CenterError, FleetStore
+from tools.test_fleet_station import build_center_fixture, center, center_command, local_port
+
+
+def sign_fixture_leaf(csr_text, issuer, key, expires):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+
+    csr = x509.load_pem_x509_csr(csr_text.encode())
+    leaf = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(issuer.subject)
+            .public_key(csr.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1)).not_valid_after(expires)
+            .add_extension(csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value, True)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False)
+            .sign(key, hashes.SHA256()))
+    return leaf.public_bytes(serialization.Encoding.PEM)
 
 
 @unittest.skipUnless(os.environ.get('DECKLAB_TEST_GO_CENTER'), 'Go resource center not built')
@@ -94,7 +108,7 @@ class WorkstationBootstrapTests(unittest.TestCase):
 class StationCertificateCompatibilityTests(unittest.TestCase):
     def test_issues_with_station_system_cryptography(self):
         from cryptography import x509
-        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives import serialization
 
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
@@ -103,22 +117,15 @@ class StationCertificateCompatibilityTests(unittest.TestCase):
             key = serialization.load_pem_private_key(issuer, None)
             root = x509.load_pem_x509_certificate(issuer)
             pem = serialization.Encoding.PEM
-            now = datetime.now(timezone.utc).replace(microsecond=0)
-            expires = now + timedelta(days=2)
+            expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=2)
             names = ['station.example.test', '192.0.2.15']
 
             def sign(identity, payload):
                 if not payload:
                     return {'names': names}
-                csr = x509.load_pem_x509_csr(payload['csr'].encode())
-                certificate = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(root.subject)
-                               .public_key(csr.public_key()).serial_number(x509.random_serial_number())
-                               .not_valid_before(now - timedelta(minutes=1)).not_valid_after(expires)
-                               .add_extension(csr.extensions[0].value, True)
-                               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False)
-                               .sign(key, hashes.SHA256()))
+                leaf = sign_fixture_leaf(payload['csr'], root, key, expires)
                 trust = root.public_bytes(pem)
-                return dict(names=names, chain=(certificate.public_bytes(pem) + trust).decode(),
+                return dict(names=names, chain=(leaf + trust).decode(),
                             root=trust.decode(), expires=int(expires.timestamp()))
 
             fleet, update = Mock(), Mock()
@@ -132,6 +139,17 @@ class StationCertificateCompatibilityTests(unittest.TestCase):
 
 
 class FleetCertificatesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        binary = os.environ.get('DECKLAB_TEST_GO_CENTER')
+        if not binary and shutil.which('go'):
+            folder = tempfile.TemporaryDirectory()
+            cls.addClassCleanup(folder.cleanup)
+            binary = build_center_fixture(folder.name)
+        if not binary:
+            raise unittest.SkipTest('Go resource center not built')
+        cls.binary = binary
+
     def setUp(self):
         from cryptography import x509
         from cryptography.hazmat.primitives import serialization
@@ -139,29 +157,25 @@ class FleetCertificatesTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.base = Path(folder.name)
+        self.database = self.base / 'center.db'
         self.now = time.time()
-        self.store = FleetStore(self.base / 'center.db', clock=lambda: self.now)
         self.token = 'c' * 40
-        self.node_id = self.store.enroll(self.store.invite('team', 'personal'),
-                                         {'name': 'first station', 'token': self.token})['node_id']
-        self.names = ['192.0.2.15', '198.51.100.15']
-        self.store.assign_certificate_names(self.node_id, self.names)
-        center_cert, _ = local_certificate(self.base / 'ca', {'127.0.0.1'})
-        key_file = center_cert.with_name('issuer.pem')
-        cert = x509.load_pem_x509_certificate(key_file.read_bytes())
-        chain_file = self.base / 'root.pem'
-        chain_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        self.issuer = StationIssuer(chain_file, key_file, ['192.0.2.0/24', '198.51.100.0/24'], [])
-        self.server = FleetHTTP(('127.0.0.1', 0), self.store, secure=True, station_issuer=self.issuer)
-        self.origin = f'https://127.0.0.1:{self.server.server_address[1]}'
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(center_cert)
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
-        worker = threading.Thread(target=self.server.serve_forever)
-        worker.start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(worker.join)
-        self.addCleanup(self.server.shutdown)
+        tls_cert, _ = local_certificate(self.base / 'ca', {'127.0.0.1'})
+        authority = tls_cert.with_name('issuer.pem').read_bytes()
+        self.trust = x509.load_pem_x509_certificate(authority).public_bytes(serialization.Encoding.PEM).decode('ascii')
+        self.chain, self.key, self.root = self.constrained_issuer()
+        self.issuer_args = ('--station-ca-chain', self.chain, '--station-ca-key', self.key,
+                            '--station-ca-ip-range', '192.0.2.0/24', '--station-ca-dns-suffix', 'example.test')
+        port = local_port()
+        self.origin = f'https://127.0.0.1:{port}'
+        runtime = ExitStack()
+        self.addCleanup(runtime.close)
+        runtime.enter_context(center(self.database, port, binary=self.binary,
+                                     tls=ssl.create_default_context(cadata=self.trust), args=('--cert', tls_cert, '--key', tls_cert, '--public-origin', self.origin,
+                                       *self.issuer_args)))
+        self.node_id = self.enroll('first station', self.token)
+        self.names = ['pico.stations.example.test', '192.0.2.15']
+        self.assign_names(self.names)
         self.node = FleetNode(self.base / 'station', None, transport=self.request)
         self.addCleanup(self.node.close)
         self.node._save({**self.node._config(), 'enrolled': True, 'center_url': self.origin,
@@ -171,9 +185,19 @@ class FleetCertificatesTests(unittest.TestCase):
                                              update=lambda cert, status: self.updates.append((cert, status)))
 
     def request(self, origin, route, token, payload):
-        return center_post(origin, route, token, payload, defaults=(self.origin, self.issuer.trust))
+        return center_post(origin, route, token, payload, defaults=(self.origin, self.trust))
 
-    def use_constrained_issuer(self):
+    def command(self, *args):
+        return center_command(self.binary, self.database, *args)
+
+    def enroll(self, name, token):
+        invitation = self.command('invite', 'team')
+        return self.request(self.origin, '/api/fleet/enroll', invitation, {'name': name, 'token': token})['node_id']
+
+    def assign_names(self, names):
+        self.command('station-certificate-addresses', self.node_id, *names)
+
+    def constrained_issuer(self):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
@@ -204,46 +228,49 @@ class FleetCertificatesTests(unittest.TestCase):
         chain_file.write_bytes(intermediate.public_bytes(pem) + root.public_bytes(pem))
         key_file.write_bytes(issuer_key.private_bytes(
             pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        self.server.station_issuer = StationIssuer(chain_file, key_file, ['192.0.2.0/24'], ['example.test'])
-        return root.public_bytes(pem).decode('ascii')
+        return chain_file, key_file, root.public_bytes(pem).decode('ascii')
 
     def test_auto_issue_constrained_dns_and_ip_and_activate_https(self):
-        root = self.use_constrained_issuer()
-        names = ['pico.stations.example.test', 'pico.lab.stations.example.test', '192.0.2.15']
-        self.store.assign_certificate_names(self.node_id, names)
-        self.names = names
-        self.assert_native_listener_serves_certificate(root, (
-            ('DNS', names[0]), ('DNS', names[1]), ('IP Address', names[2]),
+        self.names.insert(1, 'pico.lab.stations.example.test')
+        self.assign_names(self.names)
+        self.assert_native_listener_serves_certificate(self.root, (
+            ('DNS', self.names[0]), ('DNS', self.names[1]), ('IP Address', self.names[2]),
         ))
 
     def test_deny_outside_ca_constraints_even_when_assigned(self):
-        self.use_constrained_issuer()
-        trust = ssl.create_default_context(cadata=self.issuer.trust)
-        with closing(http.client.HTTPSConnection(*self.server.server_address, context=trust, timeout=3)) as connection:
-            for name in ('stations.example.test', 'pico.other.example.test', 'pico.notstations.example.test',
-                         'reserved.stations.example.test', '192.0.2.200'):
-                with self.subTest(name=name):
-                    names = ['pico.stations.example.test', name]
-                    self.store.assign_certificate_names(self.node_id, names)
-                    connection.request('POST', '/api/fleet/station-certificate',
-                                       json.dumps({'csr': self.make_csr(names)}),
-                                       {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.token})
-                    response = connection.getresponse()
-                    self.assertEqual(response.status, 403)
-                    self.assertEqual(json.load(response)['error'], 'station-certificate-outside-issuer-constraints')
+        for name in ('stations.example.test', 'pico.other.example.test', 'pico.notstations.example.test',
+                     'reserved.stations.example.test', '192.0.2.200'):
+            with self.subTest(name=name):
+                names = [self.names[0], name]
+                self.assign_names(names)
+                with self.assertRaises(FleetError) as error:
+                    self.request(self.origin, '/api/fleet/station-certificate', self.token, {'csr': self.make_csr(names)})
+                self.assertEqual(error.exception.status, 403)
+                self.assertIn(error.exception.code, ('station-certificate-address-not-allowed',
+                                                     'station-certificate-outside-issuer-constraints'))
 
     def test_station_rejects_issued_certificate_outside_ca_constraints(self):
-        self.use_constrained_issuer()
-        self.store.assign_certificate_names(self.node_id, ['pico.stations.example.test', 'stations.example.test'])
-        with patch.object(self.server.station_issuer, '_verify_chain', return_value=None):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        chain = self.chain.read_bytes()
+        issuer = x509.load_pem_x509_certificate(chain)
+        key = serialization.load_pem_private_key(self.key.read_bytes(), None)
+        names = [self.names[0], 'stations.example.test']
+        expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=2)
+
+        def untrusted_response(identity, payload):
+            if not payload:
+                return {'names': names}
+            leaf = sign_fixture_leaf(payload['csr'], issuer, key, expires)
+            return dict(names=names, chain=(leaf + chain).decode(), root=self.root, expires=int(expires.timestamp()))
+
+        with patch.object(self.node, 'request_certificate', side_effect=untrusted_response):
             self.managed.refresh()
         self.assertEqual(self.updates[-1], (None, 'retrying'))
         self.assertFalse(self.managed.path.exists())
 
     def test_issue_renew_and_stop_after_revocation(self):
-        root = self.use_constrained_issuer()
-        self.names = ['pico.stations.example.test', '192.0.2.15']
-        self.store.assign_certificate_names(self.node_id, self.names)
         self.managed.refresh()
         original, status = self.updates[-1]
         self.assertEqual(status, 'active')
@@ -262,7 +289,7 @@ class FleetCertificatesTests(unittest.TestCase):
             worker = threading.Thread(target=receive_tls)
             worker.start()
             try:
-                trust = ssl.create_default_context(cadata=root)
+                trust = ssl.create_default_context(cadata=self.root)
                 with socket.create_connection(listener.getsockname(), timeout=3) as raw:
                     with trust.wrap_socket(raw, server_hostname=self.names[0]) as peer:
                         self.assertEqual(peer.getpeercert()['subjectAltName'],
@@ -277,16 +304,18 @@ class FleetCertificatesTests(unittest.TestCase):
         recorded = json.loads(header)
         recorded['expires'] = int(self.now) + 1800
         self.managed.path.write_bytes(json.dumps(recorded).encode('ascii') + b'\n' + pem)
-        self.now += 120
         with patch.object(self.node, 'request_certificate', side_effect=OSError):
             self.managed.refresh()
         self.assertEqual(self.updates[-1], (original, 'retrying'))
+        # Advance the issuing record past the center's per-station retry limit.
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute('UPDATE station_certificates SET issued = issued - 120 WHERE node = ?', (self.node_id,))
         self.managed.refresh()
         renewed, status = self.updates[-1]
         self.assertEqual(status, 'active')
-        self.assertGreater(renewed['expires'], original['expires'])
+        self.assertGreater(renewed['expires'], recorded['expires'])
         self.assertIsNot(renewed['context'], original['context'])
-        self.store.revoke_node(self.node_id)
+        self.command('revoke-node', self.node_id)
         self.managed.refresh()
         self.assertEqual(self.updates[-1], (None, 'registration-refused'))
 
@@ -296,6 +325,12 @@ class FleetCertificatesTests(unittest.TestCase):
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
 
+        def san_name(name):
+            try:
+                return x509.IPAddress(ip_address(name))
+            except ValueError:
+                return x509.DNSName(name)
+
         key = ec.generate_private_key(ec.SECP256R1())
         return (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([]))
                 .add_extension(x509.SubjectAlternativeName([san_name(name) for name in names]), critical=True)
@@ -304,35 +339,26 @@ class FleetCertificatesTests(unittest.TestCase):
     def test_reject_requests_for_another_address_or_project_token(self):
         route = '/api/fleet/station-certificate'
         with self.assertRaises(FleetError) as rejected:
-            self.request(self.origin, route, self.store.project_token('team'), {})
+            self.request(self.origin, route, self.command('project-token', 'team'), {})
         self.assertEqual(rejected.exception.status, 401)
-        second = self.store.enroll(self.store.invite('team', 'personal'),
-                                   {'name': 'second station', 'token': 'd' * 40})['node_id']
-        with self.assertRaisesRegex(CenterError, 'already-assigned'):
-            self.store.assign_certificate_names(second, self.names)
+        second = self.enroll('second station', 'd' * 40)
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            subprocess.check_output([self.binary, '--db', self.database, 'station-certificate-addresses',
+                                     second, *self.names], stderr=subprocess.STDOUT)
+        self.assertIn(b'already-assigned', error.exception.output)
         with self.assertRaises(FleetError) as rejected:
             self.request(self.origin, route, self.token, {'csr': self.make_csr(['192.0.2.99'])})
         self.assertEqual(rejected.exception.status, 400)
-        self.store.assign_certificate_names(self.node_id, ['203.0.113.15'])
+        self.assign_names(['203.0.113.15'])
         with self.assertRaises(FleetError) as rejected:
             self.request(self.origin, route, self.token, {})
         self.assertEqual(rejected.exception.status, 403)
 
     def test_center_does_not_issue_over_plain_http(self):
-        with FleetHTTP(('127.0.0.1', 0), self.store, station_issuer=self.issuer) as server:
-            request = http.client.HTTPConnection(*server.server_address, timeout=3)
-            worker = threading.Thread(target=server.handle_request)
-            worker.start()
-            try:
-                request.request('POST', '/api/fleet/station-certificate', '{}', {
-                    'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.token})
-                self.assertEqual(request.getresponse().status, 403)
-            finally:
-                request.close()
-                worker.join()
-
-    def test_native_listener_activates_signed_addresses(self):
-        self.assert_native_listener_serves_certificate(self.issuer.trust, tuple(('IP Address', n) for n in self.names))
+        result = subprocess.run([self.binary, '--db', self.database, 'serve', '--port', str(local_port()),
+                                 *self.issuer_args], capture_output=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'native HTTPS listener', result.stderr)
 
     def assert_native_listener_serves_certificate(self, root, expected_sans):
         from http.server import SimpleHTTPRequestHandler
@@ -349,7 +375,7 @@ class FleetCertificatesTests(unittest.TestCase):
                         time.sleep(.02)
                     self.assertEqual(web.https_status['certificate'], 'center-issued')
                     self.assertTrue(public_mcp_host_allowed(web, f'{self.names[0]}:{port}'))
-                    trust = ssl.create_default_context(cadata=root)
+                    trust = ssl.create_default_context(cadata=self.root)
                     for name in self.names:
                         with socket.create_connection(('127.0.0.1', port), timeout=2) as raw:
                             with trust.wrap_socket(raw, server_hostname=name) as secured:

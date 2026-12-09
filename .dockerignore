@@ -12,4 +12,3 @@ frontend/.build-state.json
 frontend/.build.lock
 native/visual-runner/target
 static/*.js
-decklab_fleet/ui/app.js

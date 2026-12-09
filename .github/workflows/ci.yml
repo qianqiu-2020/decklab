@@ -341,6 +341,9 @@ jobs:
         run: node tools/settings_smoke.js
       - name: Workstation registration, exclusive lease and task recovery after a center restart
         run: python tools/test_fleet_station.py
+      - name: Go center scheduling, certificates and API
+        working-directory: native/fleet-center
+        run: GOTOOLCHAIN=go1.26.6 go test ./...
       - name: NOR workspace in desktop and mobile browsers without hardware
         run: node tools/browser_nor_workspace.js dist/nor-workspace-browser
       - name: Review the inspected image catalogue and ignore stale board responses

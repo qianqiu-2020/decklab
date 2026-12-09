@@ -15,7 +15,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.request import Request, build_opener, ProxyHandler
+from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -70,17 +70,22 @@ def local_port():
 
 
 @contextmanager
-def center(db, port=0, *, binary):
+def center(db, port=0, *, binary, tls=None, args=()):
     port = port or local_port()
-    origin = f'http://127.0.0.1:{port}'
+    origin = f'{"https" if tls else "http"}://127.0.0.1:{port}'
     with tempfile.TemporaryFile() as output:
-        child = subprocess.Popen([binary, '--db', db, 'serve', '--port', str(port)],
+        child = subprocess.Popen([binary, '--db', db, 'serve', '--port', str(port), *args],
                                  stdout=output, stderr=output)
         try:
             deadline = time.monotonic() + 10
             while child.poll() is None and time.monotonic() < deadline:
                 try:
-                    request(origin, '/healthz')
+                    if tls:
+                        with build_opener(ProxyHandler({}), HTTPSHandler(context=tls)).open(
+                                origin + '/healthz', timeout=1) as reply:
+                            json.load(reply)
+                    else:
+                        request(origin, '/healthz')
                     break
                 except OSError:
                     time.sleep(.05)

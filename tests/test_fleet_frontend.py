@@ -1,43 +1,52 @@
 """Exercise the public center UI and MCP through the same durable project API."""
 import asyncio
+from contextlib import ExitStack, closing
 import http.client
 import importlib.util
 import json
+import os
 from pathlib import Path
+import sqlite3
 import tempfile
-import threading
 import unittest
-import zipfile
 
-from decklab_fleet.http import FleetHTTP
-from decklab_fleet.store import FleetStore
 from decklab_core.fleet_node import center_post
 from decklab_core.version import __version__
-from tools.build_fleet_center import build as build_center
-from tools.frontend_assets import prepare_frontend
-
-
-def setUpModule():
-    prepare_frontend()
+from tools.test_fleet_station import build_center_fixture, center, center_command, request
 
 
 class FleetFrontendTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.binary = os.environ.get('DECKLAB_TEST_GO_CENTER') or build_center_fixture(folder.name)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.store = FleetStore(Path(self.temp.name) / 'center.db')
-        self.token = self.store.project_token('frontend-project')
-        self.server = FleetHTTP(('127.0.0.1', 0), self.store)
-        self.addCleanup(self.server.server_close)
-        thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(self.server.shutdown)
+        self.db = Path(self.temp.name) / 'center.db'
+        self.token = self.project_token('frontend-project')
+        runtime = ExitStack()
+        self.addCleanup(runtime.close)
+        self.port = runtime.enter_context(center(self.db, binary=self.binary))
+        self.origin = f'http://127.0.0.1:{self.port}'
         self.headers = {'Accept': 'application/json, text/event-stream', 'Content-Type': 'application/json',
                         'Authorization': 'Bearer ' + self.token}
 
+    def project_token(self, project):
+        return center_command(self.binary, self.db, 'project-token', project)
+
+    def enroll(self, name, token, *, project='frontend-project', pool='rack'):
+        invite = center_command(self.binary, self.db, 'invite', project, '--pool', pool)
+        return request(self.origin, '/api/fleet/enroll', {'name': name, 'token': token}, invite)
+
+    def sync(self, token, device, receipts):
+        return request(self.origin, '/api/fleet/sync',
+                       {'resources': [device], 'paused': False, 'receipts': list(receipts)}, token)['commands']
+
     def request(self, method, path, body=None, headers=None):
-        connection = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
         try:
             connection.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers or {})
             response = connection.getresponse()
@@ -68,7 +77,6 @@ class FleetFrontendTests(unittest.TestCase):
         self.assertEqual(self.rpc('tools/list', {}, dict(self.headers, Origin='https://other.example.test'))[0], 403)
 
     def test_station_versions_follow_the_latest_sync_and_project_scope(self):
-        origin = 'http://127.0.0.1:%d' % self.server.server_address[1]
         route = '/api/fleet/sync'
         heartbeat = {'resources': [], 'receipts': [], 'paused': False}
         old = 'legacy-station-token'.ljust(40, 'x')
@@ -76,12 +84,11 @@ class FleetFrontendTests(unittest.TestCase):
         foreign = 'foreign-station-token'.ljust(40, 'x')
         for project, name, token in (('frontend-project', 'Legacy', old), ('frontend-project', 'Current', current),
                                      ('other', 'Foreign', foreign)):
-            invitation = self.store.invite(project, 'personal')
-            self.store.enroll(invitation, {'token': token, 'name': name})
+            self.enroll(name, token, project=project, pool='personal')
         old_headers = dict(self.headers, Authorization='Bearer ' + old)
         self.assertEqual(self.request('POST', route, heartbeat, old_headers)[0], 200)
-        self.assertEqual(center_post(origin, route, current, heartbeat), {'commands': []})
-        center_post(origin, route, foreign, heartbeat)
+        self.assertEqual(center_post(self.origin, route, current, heartbeat), {'commands': []})
+        center_post(self.origin, route, foreign, heartbeat)
 
         def visible():
             status, _, data = self.request('GET', '/api/fleet/nodes', headers=self.headers)
@@ -94,55 +101,23 @@ class FleetFrontendTests(unittest.TestCase):
         malformed = dict(current_headers, **{'X-DeckLab-Station-Version': 'invalid-version'})
         self.assertEqual(self.request('POST', route, heartbeat, malformed)[0], 200)
         self.assertEqual(visible(), {'Legacy': None, 'Current': None})
-        center_post(origin, route, current, heartbeat)
+        center_post(self.origin, route, current, heartbeat)
         self.assertEqual(visible(), {'Legacy': None, 'Current': __version__})
         self.assertEqual(self.request('POST', route, heartbeat, current_headers)[0], 200)
         self.assertEqual(visible(), {'Legacy': None, 'Current': None})
 
-    def test_standalone_dashboard_carries_the_same_local_preact_and_license(self):
-        output = Path(self.temp.name) / 'center.pyz'
-        build_center(output)
-        with zipfile.ZipFile(output) as archive:
-            self.assertIn('decklab_fleet/mcp.py', archive.namelist())
-            page = archive.read('decklab_fleet/ui/index.html')
-            self.assertLess(page.index(b'src="/ui/preact.umd.js"'), page.index(b'src="/ui/app.js"'))
-            status, _, script = self.request('GET', '/ui/app.js')
+    def test_dashboard_serves_local_preact_and_license(self):
+        page = self.request('GET', '/')[2]
+        self.assertLess(page.index(b'src="/ui/preact.umd.js"'), page.index(b'src="/ui/app.js"'))
+        for route, name in (('/ui/preact.umd.js', 'preact.umd.js'), ('/ui/preact-license.txt', 'LICENSE')):
+            status, headers, content = self.request('GET', route)
             self.assertEqual(status, 200)
-            self.assertEqual(script, archive.read('decklab_fleet/ui/app.js'))
-            for route, name in (('/ui/preact.umd.js', 'preact.umd.js'), ('/ui/preact-license.txt', 'LICENSE')):
-                status, headers, content = self.request('GET', route)
-                self.assertEqual(status, 200)
-                self.assertEqual(content, archive.read('vendor/preact/' + name))
-                self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
-                self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
-                self.assertEqual(self.request('HEAD', route)[2], b'')
+            vendor = Path(__file__).resolve().parents[1] / 'vendor' / 'preact'
+            self.assertEqual(content, (vendor / name).read_bytes())
+            self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+            self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
+            self.assertEqual(self.request('HEAD', route)[2], b'')
         self.assertEqual(self.request('GET', '/ui/source.json')[0], 404)
-
-    def test_handshake_notifications_and_invalid_requests(self):
-        status, body = self.rpc('initialize', {'protocolVersion': '2025-06-18'})
-        self.assertEqual((status, body['result']['protocolVersion']), (200, '2025-06-18'))
-        status, _, data = self.request('POST', '/mcp', {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
-                                       self.headers)
-        self.assertEqual((status, data), (202, b''))
-        self.assertEqual(self.request('GET', '/mcp', headers=self.headers)[0], 405)
-        self.assertEqual(self.rpc('tools/list', {}, dict(self.headers, Accept='application/json'))[0], 406)
-        for args in [{'allocation_id': 23}, {'allocation_id': 'unknown', 'token': 'wrong'}]:
-            self.assertEqual(self.rpc('tools/call', {'name': 'get_allocation', 'arguments': args})[1]
-                             ['error']['code'], -32602)
-
-    def test_modern_requests_require_matching_operation_headers(self):
-        meta = {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-                'io.modelcontextprotocol/clientCapabilities': {},
-                'io.modelcontextprotocol/clientInfo': {'name': 'tests', 'version': '1'}}
-        headers = dict(self.headers, **{'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'server/discover'})
-        status, data = self.rpc('server/discover', {'_meta': meta}, headers)
-        self.assertEqual((status, data['result']['supportedVersions']), (200, ['2026-07-28']))
-        args = {'_meta': meta, 'name': 'list_nodes', 'arguments': {}}
-        status, data = self.rpc('tools/call', args, headers)
-        self.assertEqual((status, data['error']['code']), (400, -32020))
-        headers.update({'Mcp-Method': 'tools/call', 'Mcp-Name': 'list_nodes'})
-        status, data = self.rpc('tools/call', args, headers)
-        self.assertEqual((status, data['result']['structuredContent']), (200, {'nodes': []}))
 
     def test_rest_and_mcp_share_scope_allocation_and_receipts(self):
         listed = self.rpc('tools/list', {})[1]['result']['tools']
@@ -151,7 +126,7 @@ class FleetFrontendTests(unittest.TestCase):
         aid = lease['structuredContent']['allocation']['id']
         status, _, data = self.request('GET', '/api/fleet/allocations/' + aid, headers=self.headers)
         self.assertEqual((status, json.loads(data)), (200, lease['structuredContent']))
-        foreign = dict(self.headers, Authorization='Bearer ' + self.store.project_token('other'))
+        foreign = dict(self.headers, Authorization='Bearer ' + self.project_token('other'))
         self.assertTrue(self.tool('get_allocation', {'allocation_id': aid}, foreign)['isError'])
         obj = self.tool('release_allocation', {'allocation_id': aid, 'request_id': 'release-123'})
         cid = obj['structuredContent']['command']['id']
@@ -164,12 +139,11 @@ class FleetFrontendTests(unittest.TestCase):
 
     def test_flash_selection_uses_original_task_and_validates_shape(self):
         credential = 'e' * 48
-        invite = self.store.invite('frontend-project', 'rack')
-        self.store.enroll(invite, {'name': 'Rack', 'token': credential})
+        self.enroll('Rack', credential)
         device = {'id': 'demo', 'serial': 'demo', 'model': 'QA', 'capabilities': ['flash'],
                   'connection_id': 'uart', 'available': True}
         def sync(receipts=()):
-            return self.store.sync(credential, {'resources': [device], 'paused': False, 'receipts': list(receipts)})['commands']
+            return self.sync(credential, device, receipts)
         sync()
         allocation = self.tool('request_allocation', {'capabilities': ['flash'], 'request_id': 'allocate-flash'})
         aid = allocation['structuredContent']['allocation']['id']
@@ -187,16 +161,16 @@ class FleetFrontendTests(unittest.TestCase):
         self.assertEqual(queued['command_id'], preview['structuredContent']['command']['id'])
         self.assertEqual(queued['args']['selections'], args['selections'])
         bad = {**args, 'preview': 'false'}
-        self.assertEqual(self.rpc('tools/call', {'name':'select_flash', 'arguments':bad})[1]['error']['code'], -32602)
+        self.assertTrue(self.tool('select_flash', bad)['isError'])
 
     def test_task_serial_archive_uses_the_same_web_and_mcp_receipt(self):
         credential = 'e' * 48
-        self.store.enroll(self.store.invite('frontend-project', 'rack'), {'name':'Rack', 'token':credential})
+        self.enroll('Rack', credential)
         device = {'id':'demo', 'serial':'demo', 'model':'QA', 'capabilities':['serial', 'identify'],
                   'connection_id':'uart', 'available':True}
 
         def sync(receipts=()):
-            return self.store.sync(credential, {'resources':[device], 'paused':False, 'receipts':list(receipts)})['commands']
+            return self.sync(credential, device, receipts)
 
         def finish(command, result):
             sync([{'command_id':command['command_id'], 'status':'ok', 'result':result}])
@@ -208,8 +182,9 @@ class FleetFrontendTests(unittest.TestCase):
         finish(claim, {})
         tid = 'a' * 24
         base = {'allocation_id':aid, 'request_id':'read-task-log', 'task_id':tid}
-        self.assertEqual(self.rpc('tools/call', {'name':'read_task_serial_log', 'arguments':base}),
-                         (403, {'error':'handle-not-in-allocation'}))
+        denied = self.tool('read_task_serial_log', base)
+        self.assertTrue(denied['isError'])
+        self.assertEqual(denied['content'][0]['text'], 'handle-not-in-allocation')
         self.tool('start_task', {'allocation_id':aid, 'request_id':'identify-board', 'kind':'identify'})
         submitted, = sync()
         finish(submitted, {'task_id':tid})
@@ -233,12 +208,12 @@ class FleetFrontendTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(queued['command_id'], json.loads(data)['command']['id'])
         self.assertEqual(queued['args']['cursor'], next_page)
-        foreign = dict(self.headers, Authorization='Bearer ' + self.store.project_token('other'))
+        foreign = dict(self.headers, Authorization='Bearer ' + self.project_token('other'))
         self.assertTrue(self.tool('read_task_serial_log', base, foreign)['isError'])
-        previous = self.store.clock()
-        self.store.clock = lambda: previous + 901
-        expired = self.tool('get_operation', {'allocation_id':aid, 'command_id':cid})['structuredContent']
-        self.assertEqual(expired['command']['result'], {'expired':True})
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute('UPDATE commands SET created = created - 901 WHERE id = ?', (cid,))
+        expired = self.tool('get_operation', {'allocation_id': aid, 'command_id': cid})['structuredContent']
+        self.assertEqual(expired['command']['result'], {'expired': True})
 
     @unittest.skipUnless(importlib.util.find_spec('mcp'), 'optional MCP SDK not installed')
     def test_official_client_lists_tools_and_calls_center(self):
@@ -247,7 +222,7 @@ class FleetFrontendTests(unittest.TestCase):
         from mcp.client.streamable_http import streamable_http_client
 
         async def run():
-            endpoint = 'http://%s:%d/mcp' % self.server.server_address
+            endpoint = self.origin + '/mcp'
             async with httpx2.AsyncClient(headers={'Authorization': 'Bearer ' + self.token}) as http:
                 async with Client(streamable_http_client(endpoint, http_client=http)) as client:
                     tools = await client.list_tools()

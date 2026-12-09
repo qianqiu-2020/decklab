@@ -8,6 +8,7 @@ Kubernetes 集群中部署中心。工位主动连接中心，项目通过中心
 Go 中心在 `native/fleet-center/`。它使用 Go HTTP 服务、MCP Go SDK 和现有 SQLite
 数据库，保留注册、工位同步、调度与操作回执的协议。Go 以 SQLite 的 WAL 模式存储数据，
 备份运行中的中心时使用 SQLite 的备份接口，备份会包含尚未合并的事务。
+旧 Python 中心源码可从相应发布标签获取。工位端的中心接入仍在 `decklab_core/fleet_node.py`。
 
 工位主动向中心发出 `GET /api/fleet/work`，请求最多等待 20 秒。中心保存新分配或命令后立即唤醒工位，
 工位通过原 `/api/fleet/sync` 获取操作并提交回执。连接断开后仍以数据库里的命令编号和状态为准。

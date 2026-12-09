@@ -1,6 +1,6 @@
 """Outbound work delivery with real collector routes, SQLite leases and an isolated fake serial writer."""
 import base64
-from contextlib import closing
+from contextlib import ExitStack, closing
 from email.message import Message
 from http.client import HTTPConnection
 import io
@@ -509,23 +509,36 @@ class FleetNodeTests(unittest.TestCase):
         self.assertIsNone(ownership_for(self.manager).current(self.sn))
 
     def test_unconfirmed_claim_keeps_original_center_allocation_after_connection_changes(self):
-        from decklab_fleet.store import FleetStore
+        from tools.test_fleet_station import build_center_fixture, center, center_command, request
 
         self.register()
-        center = FleetStore(self.base / 'center.sqlite3')
-        project = 'test'
-        project_token = center.project_token(project)
-        token = secrets.token_urlsafe(32)
-        node = center.enroll(center.invite(project, 'rack'), {'name': 'Original', 'token': token})['node_id']
-        peer_token = secrets.token_urlsafe(32)
-        center.enroll(center.invite(project, 'personal'), {'name': 'Ready peer', 'token': peer_token})
+        database = self.base / 'center.sqlite3'
+        binary = os.environ.get('DECKLAB_TEST_GO_CENTER') or build_center_fixture(self.base / 'center-runtime')
+        runtime = ExitStack()
+        self.addCleanup(runtime.close)
+        port = runtime.enter_context(center(database, binary=binary))
+        origin = f'http://127.0.0.1:{port}'
+        project_token = center_command(binary, database, 'project-token', 'test')
+
+        def enroll(name, pool):
+            token = secrets.token_urlsafe(32)
+            invite = center_command(binary, database, 'invite', 'test', '--pool', pool)
+            reply = request(origin, '/api/fleet/enroll', {'name': name, 'token': token}, invite)
+            return token, reply['node_id']
+
+        def sync(token, state):
+            return request(origin, '/api/fleet/sync', state, token)
+
+        token, node = enroll('Original', 'rack')
+        peer_token, _ = enroll('Ready peer', 'personal')
         inventory = self.executor.inventory(self.node.snapshot())
         state = {'paused': False, 'resources': inventory, 'receipts': []}
         peer = {'paused': False, 'receipts': [], 'resources': [
             {**inventory[0], 'id': 'ready-peer', 'serial': 'ready-peer'}]}
-        center.sync(token, state)
-        allocation = center.allocate(project_token, {'request_id': 'original-claim', 'capabilities': ['serial']})
-        [claim] = center.sync(token, state)['commands']
+        sync(token, state)
+        allocation = request(origin, '/api/fleet/allocations', {'request_id': 'original-claim', 'capabilities': ['serial']},
+                             project_token)
+        [claim] = sync(token, state)['commands']
         self.assertEqual(self.send(claim)['status'], 'ok')
         original_owner = ownership_for(self.manager).current(self.sn)
         self.assertIsNotNone(original_owner)
@@ -535,15 +548,15 @@ class FleetNodeTests(unittest.TestCase):
             self.node._db.execute('UPDATE commands SET receipt=NULL WHERE id=?', (claim['command_id'],))
         self.rows[0]['connection_id'] = 'replacement-connection'
         state['resources'] = self.executor.inventory(self.node.snapshot())
-        center.sync(peer_token, peer)
-        self.assertEqual(center.sync(token, state)['commands'], [claim])
+        sync(peer_token, peer)
+        self.assertEqual(sync(token, state)['commands'], [claim])
         receipt = self.send(claim)
-        center.sync(token, {**state, 'receipts': [receipt]})
-        result = center.allocation(project_token, allocation['allocation']['id'])['allocation']
+        sync(token, {**state, 'receipts': [receipt]})
+        result = request(origin, '/api/fleet/allocations/' + allocation['allocation']['id'], token=project_token)['allocation']
         self.assertEqual((result['state'], result['node_id']), ('recovery', node))
         self.assertEqual(receipt['status'], 'unknown')
         self.assertEqual(receipt['result']['code'], 'lease-recovery')
-        self.assertFalse(center.sync(peer_token, peer)['commands'])
+        self.assertFalse(sync(peer_token, peer)['commands'])
         self.assertEqual(self.collector.calls.count(('/api/input-claim', 'POST')), 1)
         self.assertEqual(ownership_for(self.manager).current(self.sn), original_owner)
 

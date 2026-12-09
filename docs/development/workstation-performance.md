@@ -178,16 +178,18 @@ node tools/demo_smoke.js --measure-homepage .
 
 ### 重跑中央资源调度基准
 
-用 `python3 tools/benchmark_fleet_center.py --output center-comparison.json` 在同一批板卡和请求下比较当前 Go 中心与 Python 基线。
+用 `python3 tools/benchmark_fleet_center.py --output center-heartbeat.json` 测量 Go 中心在多个模拟工位并发发送心跳时的延迟。
 
-历史 Python 中心包仍可用下面的小规模示例重跑历史基准。它启动 3 个模拟工位，每个工位共享 2 块板，3 个并发客户端申请并释放 4 份租约。省略规模参数时使用 64 个工位、每个工位 4 块板、8 个并发客户端及 32 份租约。
+下面的小规模示例启动 3 个模拟工位，每个工位共享 2 块板，3 个并发客户端申请并释放 4 份租约。省略规模参数时使用 64 个工位、每个工位 4 块板、8 个并发客户端及 32 份租约。
 
 ```sh
-python3 tools/build_fleet_center.py candidate/decklab-center.pyz
-python3 tools/benchmark_fleet.py candidate/decklab-center.pyz \
+python3 tools/build_go_fleet_center.py candidate/decklab-center-linux-amd64.tar.gz
+python3 tools/benchmark_fleet.py candidate/decklab-center-linux-amd64.tar.gz \
   --stations 3 --boards-per-station 2 --allocations 4 --clients 3 \
   --output candidate-fleet.json
 ```
+
+重跑历史基准时也可把归档的独立中心 `.pyz` 作为输入。
 
 每次测量都会在临时目录运行输入包的副本，创建独立 SQLite 数据库，由模拟工位向随机回环端口登记和发送心跳。客户端通过 MCP 申请、查询和释放资源。工具核对每块板只被分配一次、重复请求返回原租约、工位回执与连接匹配、租约从生效到释放、最后所有板卡重新可用。额外的四个并发请求会用两个幂等编号争抢同一块板，核对其中一个排队。按 Ctrl+C 可中止并回收本次中心。
 
