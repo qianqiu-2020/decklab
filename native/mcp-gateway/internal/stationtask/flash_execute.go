@@ -730,7 +730,8 @@ func recoverFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 
 func skipFlashExecuteVerification(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
 	details map[string]json.RawMessage, now float64) error {
-	if d.K1NOROnly || req.TargetID != d.TargetID || req.Generation != d.effectiveGeneration() || !d.Issued {
+	if d.K1NOROnly || req.TargetID != d.TargetID || req.Generation != d.effectiveGeneration() || !d.Issued ||
+		(req.Actor != "web" && req.Serial != d.Serial) {
 		return flashExecuteStale
 	}
 	if string(details["verify_skip_requested"]) == "true" {
@@ -757,7 +758,7 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires an authorized actor"}
 		}
 		switch req.Action {
-		case "execute-accept", "execute-accept-workspace", "execute-claims", "execute-recover":
+		case "execute-accept", "execute-accept-workspace", "execute-claims", "execute-recover", "execute-skip":
 			if !req.Maintainer {
 				return flashPrepareReply{}, &QueueFailure{403, "ordinary flash requires a maintainer grant"}
 			}

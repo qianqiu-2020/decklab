@@ -1725,11 +1725,14 @@ class FlashActions:
         try:
             if set(payload) - {'id', 'action', 'key', 'serial', 'actor', 'client_id', 'target_id', 'target_generation'}:
                 raise TaskError('invalid skip verification request')
+            if actor != 'web' and (not self.maintainer or not payload.get('serial')):
+                raise TaskError('跳过剩余回读校验需要原任务的单板维护授权', 403)
             owner = getattr(self.manager.tasks, 'registry_owner', None)
             if owner is not None:
                 task = self._owned_task(payload.get('id'), actor, payload.get('serial'))
                 owner.flash_prepare('execute-skip', task_id=task['id'], actor=actor, target_id=payload.get('target_id'),
-                                    generation=payload.get('target_generation'))
+                                    generation=payload.get('target_generation'), serial=payload.get('serial') or '',
+                                    maintainer=self.maintainer)
                 return response(200, {'ok': True, 'task': self.manager.tasks.store.get(task['id'])})
             with self.manager.store.lock:
                 task = self._owned_task(payload.get('id'), actor, payload.get('serial'))

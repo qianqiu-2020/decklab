@@ -5,7 +5,6 @@ from typing import Any, Literal
 
 
 OWNER_TOOLS = frozenset({
-    'skip_flash_verification',
     'save_board_eeprom',
 })
 
@@ -154,8 +153,8 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
 
     @server.tool(annotations=write, structured_output=True)
     def skip_flash_verification(target: FlashTarget, task_id: str, confirm_skip: bool, ctx: Context) -> dict[str, Any]:
-        """Owner only. Stop the remaining readback of the original task when its current phase allows it. Use the task's exact USB target and effective generation, or its registered board for a fixed binding. Set confirm_skip only after the user confirms. Check the final verify_result separately from the accepted skip request."""
-        return owner_call(ctx, adapter.skip_flash_verification, target=target, task_id=task_id, confirm_skip=confirm_skip)
+        """Stop the remaining readback of your original task when its current phase allows it. Use its exact USB target and effective generation, or its registered board for a fixed binding. Set confirm_skip after operator confirmation. Read the final verify_result from the task."""
+        return call(ctx, adapter.skip_flash_verification, target=target, task_id=task_id, confirm_skip=confirm_skip)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_flash_recovery(target: FlashTarget, task_id: str, attempt_id: str, confirm_stopped: bool,

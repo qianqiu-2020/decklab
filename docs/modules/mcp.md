@@ -369,6 +369,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `watch_desktop` | 用 `list_devices` 返回的当前连接编号旁观已有桌面，返回等待、繁忙或正在旁观的状态。取得画面时附带 PNG 和实际传输方式 |
 | `read_desktop_clipboard` / `write_desktop_clipboard` | 在自己打开的 RDP 或 VNC 会话中读取或替换文本剪贴板。传入原连接编号、会话和最近截图。工位管理员沿用原控制编号，单板维护者沿用原授权。写入回执可用原请求编号查询 |
+| `skip_flash_verification` | 工位管理员或单板维护者可在本人发起的刷机任务进入回读校验后，按原任务和 USB 连接确认停止剩余校验。最终结果以任务中的 `verify_result` 为准 |
 | `quick_open_desktop` / `get_desktop_login_stage` | 自动连接桌面并查询自己打开的 Debian 首次设置会话。工位管理员沿用原 `control_id`，单板维护者沿用原授权，且该板的桌面接入须已允许 AI。均须指定当前连接编号 |
 | `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |

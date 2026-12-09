@@ -1058,7 +1058,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             result = task_handler('flash-preview')(self.manager, d, payload, actor)
             return self._json(result.status, result.payload)
         if route == '/api/flash-selection':
-            result = FlashActions(self.manager).selection(payload, d, actor)
+            result = self._flash_actions(actor).selection(payload, d, actor)
             return self._json(result.status, result.payload)
         if route == '/api/flash-recovery':
             result = FlashActions(self.manager).recovery(payload, d, actor)

@@ -2084,6 +2084,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if ('association' in payload and (route == '/api/identify'
                         or route == '/api/task-start')):
                     return self._json(403, {'error': 'Agent 令牌不能确认关联历史档案'})
+                if (route == '/api/flash-selection' and payload.get('action') == 'skip-verification'
+                        and not scoped_maintainer):
+                    return self._json(403, {'error': '跳过剩余回读校验需要原任务的单板维护授权'})
                 if grant and grant['scope'] == 'connection' and payload.get('target_id'):
                     return self._json(403, {'error': 'USB 刷机需要设备或全部设备范围的授权'})
                 if grant and grant['scope'] == 'device':

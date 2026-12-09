@@ -234,8 +234,7 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
             result.update(supported=True, reason='', modes=data.get('modes') or ['full'], can_upload=True,
                           readback_supported=readback, verification={'required': readback},
                           reset_after_supported=bool(getattr(discovery.executor, 'supports_reset_after', False)),
-                          skip_verification_supported=actor == 'web' and bool(
-                              getattr(discovery.executor, 'supports_skip_verification', False)),
+                          skip_verification_supported=bool(getattr(discovery.executor, 'supports_skip_verification', False)),
                           image_preparation_supported=bool(getattr(discovery.executor, 'supports_image_preparation', False)))
             if bootrom:
                 from .flash_loaders import installed_for

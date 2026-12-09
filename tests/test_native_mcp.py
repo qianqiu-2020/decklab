@@ -4634,11 +4634,13 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(len(posts), 1)
 
     def test_mcp_skips_readback_of_original_web_flash_and_recovers_lost_reply(self):
-        from test_flash_discovery_integration import FlashDiscoveryHTTPIntegrationTests, automatic_flashing
+        from test_flash_discovery_integration import FlashDiscoveryHTTPIntegrationTests, automatic_flashing, usb_candidate
 
         web = FlashDiscoveryHTTPIntegrationTests()
-        with self.https_owner_gateway(automatic_flashing()) as (fixture, _, rpc, _):
+        serial = 'VERIFY-FIXTURE-42'
+        with self.https_owner_gateway(automatic_flashing([(serial, 'verify-board')])) as (fixture, _, rpc, _):
             verifying = threading.Event()
+            fixture.executor.candidates = [usb_candidate(serial=serial, strong=True)]
             fixture.executor.supports_skip_verification = True
 
             def execute(binding, plan, on_event, check, skip_verification, **identity):
@@ -4672,6 +4674,10 @@ class InstalledGatewayTests(unittest.TestCase):
                 return rpc(token, 'tools/call', {'name': 'skip_flash_verification', 'arguments': {**args, **changes}})
 
             self.assertIn('error', skip(grant))
+            maintainer, _ = fixture.grants.issue('device', target['serial'], role='maintainer')
+            tools = rpc(maintainer, 'tools/list', {})['result']['tools']
+            self.assertIn('skip_flash_verification', {tool['name'] for tool in tools})
+            self.assertTrue(skip(maintainer)['result']['isError'])
             self.assertTrue(skip(confirm_skip=False)['result']['isError'])
             self.assertTrue(skip()['result']['isError'], 'writing cannot skip readback')
             fixture.executor.release.set()
@@ -5450,7 +5456,10 @@ class InstalledGatewayTests(unittest.TestCase):
     def test_fleet_maintainers_can_recover_only_their_original_usb_attempt(self):
         self._check_fleet_partition_workspace(failed=True)
 
-    def _check_fleet_partition_workspace(self, *, failed):
+    def test_fleet_maintainers_can_stop_only_their_own_flash_readback(self):
+        self._check_fleet_partition_workspace(failed=False, skip_readback=True)
+
+    def _check_fleet_partition_workspace(self, *, failed, skip_readback=False):
         from decklab_core.fleet_maintenance import COOKIE, Ticket
         from decklab_core.flash_runner import FlashRunnerError
         from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL, SCOPE
@@ -5521,7 +5530,30 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(executor.executions, [])
             if failed:
                 executor.failure = FlashRunnerError('fixture writer exit could not be confirmed', cleanup_confirmed=False)
+            if skip_readback:
+                execute = executor.execute
+                executor.supports_skip_verification = True
+
+                def wait_for_skip(binding, plan, on_event, check, skip_verification, **options):
+                    verified = execute(binding, plan, on_event, check, **options)
+                    on_event({'event':'progress', 'phase':'verifying-nor', 'done':1, 'total':100})
+                    deadline = time.monotonic() + 8
+                    while not skip_verification():
+                        check()
+                        if time.monotonic() >= deadline:
+                            raise AssertionError('original task did not receive a skip request')
+                        time.sleep(.025)
+                    return dict(verified, verify_result='skipped')
+
+                executor.execute = wait_for_skip
             self.assertEqual(accepted('confirm_flash_selection', **confirm)['task']['id'], ready['id'])
+            if skip_readback:
+                verifying = wait(fetch, 'verifying-nor')
+                skip = dict(target=target, task_id=verifying['id'], confirm_skip=True)
+                for credential in (other, operator, wrong_board, fixture.token):
+                    denied('skip_flash_verification', credential, **skip)
+                denied('skip_flash_verification', agent, **dict(skip, confirm_skip=False))
+                self.assertTrue(accepted('skip_flash_verification', **skip)['task']['flash']['verify_skip_requested'])
             terminal = wait(fetch, '', 'failed' if failed else 'completed')
             if failed:
                 self.assertTrue(terminal['flash']['recovery_required'])
@@ -5553,7 +5585,7 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(recovered['flash']['recovery_confirmation']['actor'], identity['actor'])
                 self.assertEqual(recovered['result']['write_result'], terminal['result']['write_result'])
             else:
-                self.assertEqual(terminal['flash']['verify_result'], 'verified')
+                self.assertEqual(terminal['flash']['verify_result'], 'skipped' if skip_readback else 'verified')
             self.assertEqual(accepted('confirm_flash_selection', **confirm)['task']['id'], ready['id'])
             self.assertEqual(len(executor.executions), 1)
 

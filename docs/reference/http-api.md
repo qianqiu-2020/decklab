@@ -715,6 +715,8 @@ and input digest and returns HTTP 200 for a match. A lookup never starts an edit
 
 Go 工位支持通过 `POST /api/flash-selection` 的 `action=boot-priority` 修改 K3 的优先启动介质。`id` 指向已完成的设备存储读取任务，`target_generation` 使用该任务结果所给的连接代号。`expected` 和 `value` 使用 `SSD`、`UFS`、`MMC` 或 `USB`，原值为空时 `expected` 使用 `-`。返回 202 及独立修改任务，相同 `request_id` 和内容返回原任务。通过 `GET /api/task` 查看回读和执行状态。
 
+当原刷机任务允许停止回读且正在校验时，任务的发起者可提交 `action=skip-verification`，传入原任务的 `id`、`target_id` 和当前有效的 `target_generation`。单板维护者使用发起任务时的授权。响应返回原任务，最终校验状态以该任务的 `verify_result` 为准。
+
 For the URL flashing disk picker, `kind=nor-backup` accepts `read_system: true` and
 `inventory_only: true` from the owner. The same preparation checks the USB board
 and, when required, loads the RAM environment. The task completes with the disk
