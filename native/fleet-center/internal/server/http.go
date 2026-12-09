@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -27,14 +28,17 @@ const (
 )
 
 type Options struct {
-	Port         string
-	NativeTLS    bool
-	PublicOrigin string
-	Version      string
-	Assets       fs.FS
-	Issuer       store.Issuer
-	Maintenance  *maintenance.Signer
-	Logger       *slog.Logger
+	Port              string
+	NativeTLS         bool
+	PublicOrigin      string
+	Version           string
+	Assets            fs.FS
+	Issuer            store.Issuer
+	SelfEnrollProject string
+	SelfEnrollRanges  []netip.Prefix
+	EnrollmentProxies []netip.Addr
+	Maintenance       *maintenance.Signer
+	Logger            *slog.Logger
 }
 
 type Server struct {
@@ -77,6 +81,12 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 	mux.HandleFunc("POST /api/fleet/browser-session", s.startBrowserSession)
 	mux.HandleFunc("POST /api/fleet/browser-session/logout", s.endBrowserSession)
 	mux.HandleFunc("POST /api/fleet/enroll", s.enroll)
+	if options.SelfEnrollProject != "" {
+		if !options.NativeTLS || options.Issuer == nil || len(options.SelfEnrollRanges) == 0 {
+			return nil, errors.New("self-enrollment needs native HTTPS, a station issuer and explicit station networks")
+		}
+		mux.HandleFunc("POST /api/fleet/self-enroll", s.selfEnroll)
+	}
 	mux.HandleFunc("POST /api/fleet/unenroll", s.unenroll)
 	mux.HandleFunc("POST /api/fleet/sync", s.sync)
 	mux.HandleFunc("GET /api/fleet/work", s.waitForWork)
@@ -230,6 +240,52 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) stationPeerIP(r *http.Request) netip.Addr {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip, _ := netip.ParseAddr(host)
+	ip = ip.Unmap()
+	for _, proxy := range s.options.EnrollmentProxies {
+		if proxy == ip {
+			values := r.Header.Values("X-Real-IP")
+			if len(values) != 1 {
+				return netip.Addr{}
+			}
+			address, _ := netip.ParseAddr(values[0])
+			return address.Unmap()
+		}
+	}
+	return ip
+}
+
+func (s *Server) selfEnroll(w http.ResponseWriter, r *http.Request) {
+	type request struct {
+		Name    string `json:"name"`
+		Address string `json:"address"`
+	}
+	token, err := bearer(r)
+	if err != nil {
+		s.respond(w, nil, err)
+		return
+	}
+	input, err := decode[request](w, r, 2048)
+	if err != nil {
+		s.respond(w, nil, err)
+		return
+	}
+	peer := s.stationPeerIP(r)
+	candidate, _ := netip.ParseAddr(input.Address)
+	if r.TLS != nil && peer.IsValid() && candidate.Unmap() == peer && s.options.Issuer.Allowed(peer.String()) {
+		for _, prefix := range s.options.SelfEnrollRanges {
+			if prefix.Contains(peer) {
+				id, err := s.store.SelfEnroll(r.Context(), s.options.SelfEnrollProject, token, input.Name, peer.String())
+				s.respond(w, envelope{"node_id": id}, err)
+				return
+			}
+		}
+	}
+	s.respond(w, nil, &store.Error{Status: 403, Code: "station-source-address-not-allowed"})
+}
+
 func (s *Server) unenroll(w http.ResponseWriter, r *http.Request) {
 	type request struct {
 		ID string `json:"node_id"`
@@ -377,7 +433,7 @@ func (s *Server) stationCertificate(w http.ResponseWriter, r *http.Request) {
 		CSR *string `json:"csr"`
 	}
 	withBody(s, w, r, 10000, func(token string, input request) (envelope, error) {
-		result, err := s.store.StationCertificate(r.Context(), token, input.CSR, s.options.Issuer)
+		result, err := s.store.StationCertificate(r.Context(), token, s.stationPeerIP(r).String(), input.CSR, s.options.Issuer)
 		value := envelope{"names": result.Names}
 		if result.Chain != "" {
 			value["chain"], value["root"], value["expires"] = result.Chain, result.Root, result.Expires

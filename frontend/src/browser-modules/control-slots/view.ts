@@ -1,5 +1,6 @@
 import {number, savedLocal, networkFallback, localSlotAvailable, canUseLocalSlot, canSaveLocal,
   confirmingHandoff, type Slot, type Inventory, type WiringState, type WiringActions} from './model';
+import {WiringDiagram} from './wiring-diagram';
 
 const {h, Fragment} = window.preact;
 type SelectChange = import('preact').TargetedEvent<HTMLSelectElement>;
@@ -237,12 +238,23 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort}: 
       guide && !showWiring ? h('section', {className:'wiring-guide'},
         h('h3', null, '中心登记与 HTTPS'),
         h('p', {role:'status'}, guide.accessStatus),
+        guide.selfEnrollment && !guide.enrolled ? h('form', {className:'wiring-guide-picker',
+          onSubmit:(event: Event) => { event.preventDefault(); actions.guideEnroll(); }},
+          h('label', {className:'ft-field'}, '工位名称',
+            h('input', {value:guide.stationName ?? '', required:true, maxLength:63,
+              pattern:'[A-Za-z0-9](?:[A-Za-z0-9\\-]{0,61}[A-Za-z0-9])?',
+              placeholder:'例如 zhangsan',
+              onInput:(event: import('preact').TargetedEvent<HTMLInputElement>) =>
+                actions.guideStationName(event.currentTarget.value)}),
+            h('small', null, '建议使用姓名拼音。重名时可加工位编号。')),
+          h('button', {type:'submit', className:'pri', disabled:state.busy}, '登记并申请证书')) : null,
         guide.httpsOrigin ? h('a', {href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'},
           '打开工位 HTTPS') : null,
-        h('button', {type:'button', className:'pri', onClick:actions.guideWiring}, '开始接线')) : null,
+        h('button', {type:'button', onClick:actions.guideWiring}, '开始接线')) : null,
       showWiring ? h(Fragment, null,
       guide ? h('section', {className:'wiring-guide'},
         h('h3', null, '接好当前板卡'),
+        h(WiringDiagram, {state, actions}),
         h('ul', {className:'wiring-guide-diagram', 'aria-label':'工位接线示意'},
           h('li', null, h('strong', null, '工位 USB'), h('span', null, '→ 控制器 USB')),
           h('li', null, h('strong', null, '控制器槽位'), h('span', null, '→ 开发板复位和下载控制线')),

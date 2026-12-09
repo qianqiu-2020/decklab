@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -166,6 +167,9 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 	maintainerKey := flags.String("maintenance-signing-key", os.Getenv("DECKLAB_MAINTENANCE_SIGNING_KEY"), "Ed25519 PEM key for station maintenance tickets")
 	caChain := flags.String("station-ca-chain", os.Getenv("DECKLAB_STATION_CA_CHAIN"), "PEM issuing CA and trust chain")
 	caKey := flags.String("station-ca-key", os.Getenv("DECKLAB_STATION_CA_KEY"), "PEM issuing CA private key")
+	enrollProject := flags.String("station-self-enroll-project", os.Getenv("DECKLAB_STATION_SELF_ENROLL_PROJECT"), "project for automatic workstation registration")
+	enrollNetworks := flags.String("station-self-enroll-networks", os.Getenv("DECKLAB_STATION_SELF_ENROLL_NETWORKS"), "space-separated direct workstation CIDRs")
+	enrollProxyIPs := flags.String("station-self-enroll-proxies", os.Getenv("DECKLAB_STATION_SELF_ENROLL_PROXIES"), "space-separated trusted proxy IPs that replace X-Real-IP")
 	allowedRanges := strings.Fields(os.Getenv("DECKLAB_STATION_CA_IP_RANGES"))
 	allowedSuffixes := strings.Fields(os.Getenv("DECKLAB_STATION_CA_DNS_SUFFIXES"))
 	flags.Func("station-ca-ip-range", "allowed station CIDR (repeatable)", func(value string) error {
@@ -224,7 +228,25 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 			return err
 		}
 	}
-	h, err := server.New(storage, server.Options{Port: listenPort, NativeTLS: tls, PublicOrigin: *origin, Version: version, Assets: browserAssets, Issuer: issuer, Maintenance: maintenanceSigner})
+	var enrollRanges []netip.Prefix
+	for _, network := range strings.Fields(*enrollNetworks) {
+		prefix, err := netip.ParsePrefix(network)
+		if err != nil || prefix.Bits() < 1 || prefix.Addr() != prefix.Masked().Addr() {
+			return errors.New("invalid workstation self-enrollment network")
+		}
+		enrollRanges = append(enrollRanges, prefix)
+	}
+	var enrollProxies []netip.Addr
+	for _, literal := range strings.Fields(*enrollProxyIPs) {
+		ip, err := netip.ParseAddr(literal)
+		if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+			return errors.New("invalid workstation enrollment proxy address")
+		}
+		enrollProxies = append(enrollProxies, ip.Unmap())
+	}
+	h, err := server.New(storage, server.Options{Port: listenPort, NativeTLS: tls, PublicOrigin: *origin, Version: version,
+		Assets: browserAssets, Issuer: issuer, Maintenance: maintenanceSigner,
+		SelfEnrollProject: *enrollProject, SelfEnrollRanges: enrollRanges, EnrollmentProxies: enrollProxies})
 	if err != nil {
 		return err
 	}

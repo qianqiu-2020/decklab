@@ -71,9 +71,17 @@ export interface WiringGuide {
   step: 'access' | 'wiring';
   accessStatus: string;
   httpsOrigin: string;
+  selfEnrollment?: boolean;
+  enrolled?: boolean;
+  stationName?: string;
+  enrollmentError?: string;
+  boardType?: WiringBoard;
+  wiringSlot?: number;
   pendingKey: string;
   verified?: {serial: string; uart?: string; usb?: string};
 }
+export type WiringBoard = 'pico' | 'com260' | 'muse-pi-pro';
+
 export interface WiringState {
   inventory: Inventory | null;
   origin: string;
@@ -117,6 +125,9 @@ export interface WiringActions {
   editNetwork: (binding: Binding) => void;
   details?: (id: string) => void;
   guideWiring: () => void;
+  guideStationName: (name: string) => void;
+  guideEnroll: () => void;
+  guideDiagram: (boardType: WiringBoard, slot: number) => void;
   guideAccess: () => void;
   guideRefresh: () => void;
   guideChoose: (key: string) => void;

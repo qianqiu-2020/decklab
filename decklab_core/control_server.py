@@ -349,6 +349,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         '/static/app.js', '/static/i18n.js', '/static/ui-common.js', '/static/flashing.js', '/static/board-tests.js',
         '/static/serial-progress.js', '/static/root-ssh-policy.sh',
         '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg', '/static/icons-LICENSE.txt',
+        '/static/wiring/com260-header.png', '/static/wiring/pico-overview.png', '/static/wiring/pico-uart.png',
+        '/static/wiring/muse-pi-pro.jpg', '/static/wiring/controller-slots.png',
         '/vendor/markdown-it/markdown-it.min.js', '/vendor/preact/preact.umd.js', '/vendor/xterm.js',
         '/vendor/xterm.css', '/vendor/addon-fit.js', '/vendor/ace/ace.js', '/vendor/ace/mode-json.js',
         '/vendor/ace/mode-yaml.js', '/vendor/ace/theme-github.js', '/vendor/ace/theme-tomorrow_night.js',
@@ -2320,8 +2322,26 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if connection is not None:
                 connection.close()
 
+    def _default_station_https(self):
+        origins = _managed_https_origins(self.server)
+        node = getattr(self.server, 'fleet_node', None)
+        if not origins or not node or self._tls_cookie() or not node.snapshot().get('self_enrolled'):
+            return ''
+        if self._direct_loopback_origin():
+            return origins[0]
+        try:
+            host, port = _mcp_authority(self.headers.get('Host', ''))
+            address, listener_port = self.connection.getsockname()[:2]
+            if (port or 80) == listener_port and ip_address(host) == ip_address(address):
+                return next((origin for origin in origins if urlparse(origin).hostname == host), '')
+        except (AttributeError, OSError, ValueError):
+            pass
+        return ''
+
     def do_GET(self):
         route = urlparse(self.path).path
+        if route in ('/', '/index.html', '/login') and (destination := self._default_station_https()):
+            return browser_auth.redirect(self, destination + route)
         if route == '/mcp':
             return self._mcp_proxy()
         if route == '/fleet-maintenance':

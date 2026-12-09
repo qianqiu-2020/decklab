@@ -1,5 +1,5 @@
 import {createClient} from '../tasks/client';
-import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots,
+import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, localSlotAvailable, confirmingHandoff, groupSlots,
   type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions} from './model';
 import {requestWiring} from './client';
 import {WiringDialog} from './view';
@@ -53,14 +53,25 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (!present()) return;
         const origins = Array.isArray(info.managed_https_origins) ? info.managed_https_origins : [];
         let address = '';
-        if (origins.includes(info.public_origin)) {
-          const url = new URL(info.public_origin);
-          if (url.protocol === 'https:' && url.origin === info.public_origin) address = url.origin;
+        const candidate = origins.includes(info.public_origin) ? info.public_origin : origins[0];
+        if (typeof candidate === 'string') {
+          const url = new URL(candidate);
+          if (url.protocol === 'https:' && url.origin === candidate) address = url.origin;
         }
+        guide.selfEnrollment = fleet.self_enrollment === true;
+        guide.enrolled = guide.enrolled || fleet.enrolled === true;
+        guide.stationName ??= typeof fleet.name === 'string' ? fleet.name : '';
         guide.httpsOrigin = address;
-        guide.accessStatus = address ? '中心签发的证书已加载。' : fleet.error || (fleet.enrolled
-          ? '工位已登记，正在等待中心分配地址并签发证书。' : fleet.center_url
-            ? '等待内部部署下发此工位的一次性注册码。' : '可在系统配置的资源共享页登记中心。');
+        const certificateState: Record<string, string> = {
+          'address-not-assigned': '中心暂未授权签发当前 IP。请核对工位网络或联系中心管理员。',
+          'registration-refused': '中心已拒绝此工位的证书申请。请联系中心管理员。',
+          'registration-changed': '中心的工位登记已变更。请联系中心管理员。',
+          'issuer-unavailable': '中心的证书签发暂不可用，可以先开始接线。',
+          'retrying': '证书申请暂未完成，DeckLab 会自动重试。可以先开始接线。',
+        };
+        guide.accessStatus = address ? '中心签发的证书已加载。' : guide.enrollmentError || fleet.error || (guide.enrolled
+          ? certificateState[fleet.certificate_status] || '工位已登记，正在申请 HTTPS 证书。' : guide.selfEnrollment
+            ? '填写工位名称后，DeckLab 会用当前 IP 自动登记。' : '可在系统配置的资源共享页登记中心。');
       } catch (_) {
         guide.accessStatus = '暂时无法读取登记状态，仍可在本机继续接线。';
       } finally {
@@ -82,6 +93,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       unrecognized = null;
       targetPort = undefined;
       guide.pendingKey = '';
+      guide.wiringSlot = undefined;
       guide.verified = undefined;
       state.serial = '';
       const inventory = await api<Inventory>({action:'list'});
@@ -409,6 +421,45 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       guideWiring: () => {
         if (!state.guide || state.busy) return;
         state.guide.step = 'wiring';
+        draw();
+      },
+      guideStationName: name => {
+        if (!state.guide || state.busy) return;
+        state.guide.stationName = name;
+        draw();
+      },
+      guideEnroll: async () => {
+        const guide = state.guide;
+        const name = guide?.stationName?.trim();
+        if (!guide?.selfEnrollment || guide.enrolled || !name || state.busy) return;
+        state.busy = true;
+        guide.enrollmentError = '';
+        guide.accessStatus = '正在登记工位…';
+        draw();
+        try {
+          const response = await global.DeckLabUI.fetch('/api/fleet-node', {method:'POST',
+            headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'self-enroll', name})});
+          const result = await response.json();
+          if (!response.ok || result.enrolled !== true) throw new Error(result.error || '无法登记工位');
+          guide.enrolled = true;
+          guide.accessStatus = '工位已登记，正在申请 HTTPS 证书。';
+        } catch (error) {
+          guide.accessStatus = guide.enrollmentError = errorText(error);
+        } finally {
+          state.busy = false;
+          if (present()) draw();
+        }
+      },
+      guideDiagram: (boardType, slot) => {
+        if (!state.guide) return;
+        state.guide.boardType = boardType;
+        state.guide.wiringSlot = slot;
+        const inventory = state.inventory;
+        const controller = inventory?.serial_controllers?.find(item => item.key === state.local.controller);
+        if (inventory && controller?.slots.includes(slot) && localSlotAvailable(inventory, state.local, slot)) {
+          state.local.slot = slot;
+          state.status = '';
+        }
         draw();
       },
       guideAccess: () => {

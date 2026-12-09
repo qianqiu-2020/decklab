@@ -122,6 +122,12 @@ decklab-center --db "$db" station-certificate-addresses "$node_id" 192.0.2.10 19
 
 #### 内部工位首次安装
 
+内部版首次安装时，Windows 选择启动 DeckLab 后会打开浏览器。Ubuntu 从已登录图形桌面的账号通过 sudo 安装时，也会打开浏览器。无图形会话时用安装输出的本机地址。首次设置管理员密码后，页面会打开工位初始化向导。填入唯一工位名称，建议使用姓名拼音。重名可加工位编号。中心从连接确认工位当前 IP，为该地址登记工位并签发证书。工位自动领证，并在证书到期前 24 小时尝试续签。证书生效后，从本机书签或同一个已签名 IP 打开网页首页时会转到 HTTPS。原 HTTP 服务仍可供本机接口与接线使用。IP 变更后，请联系中心管理员核对原登记。
+
+中心启用自动登记时，在私有部署配置中填写 `station-self-enroll-project` 和 `station-self-enroll-networks`，并加载现有工位签发 CA。通过 Nginx 等代理接入时，用 `station-self-enroll-proxies` 指定可信代理的实际源 IP。代理必须保留真实客户端地址，并覆盖 `X-Real-IP`。部署可用 Kubernetes 网络策略把中心服务入口限制到对应代理。中心同时核对工位主动连接时使用的本机 IP 和代理确认的地址，二者一致才登记。
+
+使用内部部署文件或手动登记的工位仍可按以下方式接入。
+
 先在组织 DNS 中准备工位的地址记录，确认客户端可访问工位的 HTTPS 端口。中心管理员在部署时为每台工位生成独立的一次性文件。域名和 IP 由管理员指定，随登记一起保存，工位随后自动申请证书。
 
 ```sh
@@ -133,6 +139,12 @@ decklab-center --db "$db" invite team --station-name "Firmware bench" \
 部署流程把 `fleet-bootstrap.json` 交给对应工位，放在 DeckLab 运行数据目录。Ubuntu 默认在 `/data/decklab-data/`，文件归 `decklab` 所有，权限为 `0600`。Windows 默认为安装目录下的 `data`，文件只授权给运行 DeckLab 的账号及管理员。设置了 `DECKLAB_BASE` 的工位用实际目录。文件包含短期注册码，应在生成后的十五分钟内送达，使用成功后工位会删除它。统一安装包只携带中心地址和信任证书。已登记的工位保留原登记。
 
 首次从本机 `http://127.0.0.1:8898/` 设置管理员密码后，页面打开「工位初始化向导」。证书加载后可从向导打开 HTTPS 入口，并使用同一管理员密码登录。板卡可在等待签发期间接线。已安装的工位从「系统配置 → 刷机与接线 → 初始化向导」继续。
+
+逐板接线可切换 Pico-ITX、CoM260 Kit 或 K1 MUSE Pi Pro 以及控制槽位。槽位 0 的绿线接电源按键，槽位 1 至 3 的绿线接复位。接线图同时标出控制线落点、日志串口和刷机 USB 口。日志串口沿用 CoM260 线色，白线从开发板 TX 接到转接器 RX，绿线从开发板 RX 接到转接器 TX，黑线接地。VCC 留空。
+
+面向四槽位控制器的接口时，左上是 Board2，左下是 Board3，右上是 Board0，右下是 Board1。向导的「控制器实物槽位」会框出当前选择的接口。
+
+Pico-ITX V1.1 的左右脚以 USB 接口朝下的俯视方向为准。FDL 用右脚接信号、左脚接地，PWR 和 RST 用左脚接信号、右脚接地。断电后复核地脚。绿黑对接反时，修正后需重新插拔电源。K1 MUSE Pi Pro V1.1 的 FDL 需要隔离常开触点跨接两个焊脚。接线前确认红白线对地隔离。K1 的日志串口接 J24 偶数排的第 6、8、10 针，USB-C 刷机口与供电共用。可对照 [Pico-ITX V1.1 硬件设计资料](https://forum.spacemit.com/t/topic/1407)、[CoM260 Kit 硬件指南](https://forum.spacemit.com/t/topic/983) 和 [K1 MUSE Pi Pro 硬件设计资料](https://github.com/spacemit-com/docs-product/blob/main/zh/k1_series/k1_muse_pi_pro/pi_pro_hw.md)。
 
 ### 在 Kubernetes 上部署团队中心
 

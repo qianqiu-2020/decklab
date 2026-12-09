@@ -249,9 +249,8 @@ let control, collector, chrome, ws;
   await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("将保存：波特率")');
   await clickAction('保存配置');
   await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("配置已保存")');
-  const clientId = await evaluate('DeckLabUI.clientId');
   assert.deepEqual(await evaluate('fixtureSettingsRequests'), ['preview', 'save'].map(action => ({
-    url:'/api/settings?target=backend', body:{action, revision:'backend-v1', client_id:clientId,
+    url:'/api/settings?target=backend', body:{action, revision:'backend-v1',
       configuration:{version:1, environment:{BAUD:'57600'}, documents:{}}},
   })));
   assert.equal((await (await fetch(address + '/api/settings')).json()).configuration.environment.BAUD, '19200');

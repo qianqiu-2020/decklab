@@ -1,3 +1,4 @@
+from contextlib import closing
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -8,6 +9,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -29,6 +31,34 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class WebTLSTests(unittest.TestCase):
+    def test_automatically_enrolled_http_station_redirects_web_but_keeps_http_health(self):
+        class Control(ControlHandler):
+            def log_message(self, *args):
+                pass
+
+        origin = 'https://192.0.2.10:8443'
+        with WebTCPServer(('127.0.0.1', 0), Control) as server:
+            server.fleet_node = Mock()
+            server.fleet_node.snapshot.return_value = {'self_enrolled': True}
+            server.managed_web_certificate = Mock()
+            server.managed_web_certificate.active = {'origins': [origin], 'expires': time.time() + 60}
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with closing(http.client.HTTPConnection(*server.server_address, timeout=2)) as connection:
+                    connection.request('GET', '/')
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 303)
+                    self.assertEqual(response.getheader('Location'), origin + '/')
+                    response.read()
+                    connection.request('GET', '/healthz')
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertTrue(json.load(response)['ok'])
+            finally:
+                server.shutdown()
+                worker.join()
+
     @unittest.skipUnless(socket.has_dualstack_ipv6(), 'dual-stack sockets unavailable')
     def test_lan_http_and_https_serve_both_address_families(self):
         with tempfile.TemporaryDirectory() as folder, WebTCPServer(('0.0.0.0', 0), Handler) as server:

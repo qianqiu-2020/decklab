@@ -172,9 +172,17 @@ case "$1" in
       if $deferred; then exit 0; fi
       rm -f "$restart_marker"
     fi
-    PYTHONPATH=/usr/lib/decklab /usr/bin/python3 - <<'PY' || echo "decklab: could not determine access addresses" >&2
+    setup_user=
+    if [ -z "${2:-}" ] && [ -d /run/systemd/system ]; then
+      setup_user=${SUDO_USER:-}
+    fi
+    DECKLAB_SETUP_DESKTOP_USER="$setup_user" PYTHONPATH=/usr/lib/decklab /usr/bin/python3 - <<'PY' || echo "decklab: could not determine access addresses" >&2
+import os
 from pathlib import Path
+import pwd
+import subprocess
 from decklab_core.access_info import read_environment
+from decklab_core.fleet_defaults import deployment_center, packaged_internal
 from decklab_core.network import lan_hosts, station_https_origin, url_host
 from decklab_core.web_settings import WebSettings
 
@@ -198,6 +206,27 @@ else:
             print('  LAN:   no shareable address detected; check network configuration')
     elif bind not in ('127.0.0.1', 'localhost'):
         print(f'  bind:  http://{url_host(bind)}:{port}/')
+
+desktop_user = os.environ.get('DECKLAB_SETUP_DESKTOP_USER')
+if desktop_user and not public and bind in ('0.0.0.0', '::', '127.0.0.1', 'localhost') and packaged_internal():
+    try:
+        user = pwd.getpwnam(desktop_user)
+        if user.pw_uid and deployment_center()[0]:
+            def login_property(kind, name, prop):
+                return subprocess.check_output(
+                    ['loginctl', f'show-{kind}', name, '-p', prop, '--value'],
+                    text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
+
+            session = login_property('user', str(user.pw_uid), 'Display')
+            if session and login_property('session', session, 'Type') in ('wayland', 'x11') and (
+                    login_property('session', session, 'Active') == 'yes'):
+                runtime = f'/run/user/{user.pw_uid}'
+                subprocess.run(['runuser', '--user', user.pw_name, '--', 'env',
+                                f'XDG_RUNTIME_DIR={runtime}', f'DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus',
+                                'systemd-run', '--user', '--quiet', '--collect', '--', 'xdg-open',
+                                f'http://127.0.0.1:{int(port)}/'], check=True, timeout=5)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        print('decklab: open the local address above to finish setup')
 PY
     ;;
 esac

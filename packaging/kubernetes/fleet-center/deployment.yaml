@@ -36,6 +36,24 @@ spec:
                 configMapKeyRef:
                   name: decklab-center
                   key: public-origin
+            - name: DECKLAB_STATION_SELF_ENROLL_PROJECT
+              valueFrom:
+                configMapKeyRef:
+                  name: decklab-center
+                  key: station-self-enroll-project
+                  optional: true
+            - name: DECKLAB_STATION_SELF_ENROLL_NETWORKS
+              valueFrom:
+                configMapKeyRef:
+                  name: decklab-center
+                  key: station-self-enroll-networks
+                  optional: true
+            - name: DECKLAB_STATION_SELF_ENROLL_PROXIES
+              valueFrom:
+                configMapKeyRef:
+                  name: decklab-center
+                  key: station-self-enroll-proxies
+                  optional: true
           args:
             - --db
             - /var/lib/decklab-center/center.sqlite3

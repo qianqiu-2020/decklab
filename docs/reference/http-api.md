@@ -24,6 +24,13 @@ With `action: "unenroll"` and the observed `revision`, the station retires its
 registration and clears local sharing after the center confirms. Responses
 omit registration credentials.
 
+Internal installations with a configured center can submit `{"action":"self-enroll","name":"example-station"}`
+to the same workstation endpoint. The workstation uses `POST /api/fleet/self-enroll` over HTTPS with
+its new persistent station credential and the local address of the outgoing connection.
+The center confirms that address against the connection and its enrollment policy, reserves the
+case-insensitive name, and assigns that IP for certificate issuance and renewal. Retrying with the
+same name, address and station credential recovers the original registration.
+
 The separate center accepts `POST /api/fleet/enroll`, `POST /api/fleet/sync` and
 `POST /api/fleet/unenroll` from stations. To retire, send `{"node_id": "…"}` with
 that node's station credential. An unsettled allocation returns HTTP 409. On

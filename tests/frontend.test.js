@@ -5802,7 +5802,7 @@ test('the initialization guide links to HTTPS and verifies two boards in success
   assert.match(dialog.textContent, /开发板刷机口/);
   for (const [slot, uart] of pending.entries()) {
     select('wiring-guide-uart', uart.key);
-    select('wiring-local-slot', String(slot));
+    select(slot === 0 ? 'wiring-diagram-slot' : 'wiring-local-slot', String(slot));
     button('进入下载模式并识别').click();
     const start = request('identify-serial-slot');
     assert.deepEqual([start.body.key, start.body.connection_id, start.body.slot], [uart.key, uart.connection_id, slot]);
@@ -5825,6 +5825,57 @@ test('the initialization guide links to HTTPS and verifies two boards in success
   }
   assert.match(dialog.textContent, /VERIFIED-0.*VERIFIED-1/);
   button('关闭').click();
+});
+
+test('the initialization guide registers by name and shows board-specific pin positions', async () => {
+  const h = harness({wiring:true});
+  void h.wiring.openGuide();
+  h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({managed_https_origins:[]}));
+  h.take('/api/fleet-node').resolve({enrolled:false, self_enrollment:true});
+  h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[],
+    boards:[], serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const field = id => children(dialog).find(node => node.getAttribute?.('id') === id);
+  const name = children(dialog).find(node => node.tagName === 'input');
+  name.value = 'test-station';
+  name.emit('input');
+  children(dialog).find(node => node.tagName === 'form').emit('submit', {type:'submit', preventDefault() {}});
+  const enroll = h.take('/api/fleet-node', request => request.body?.action === 'self-enroll');
+  assert.deepEqual(enroll.body, {action:'self-enroll', name:'test-station'});
+  enroll.resolve({enrolled:true});
+  await drain();
+  assert.match(dialog.textContent, /工位已登记，正在申请 HTTPS 证书/);
+  children(dialog).find(node => node.tagName === 'button' && node.textContent === '开始接线').click();
+  assert.match(dialog.textContent, /FDL 右脚 · REC.*RST 左脚 · RESET/);
+  const positions = ['右上', '右下', '左上', '左下'];
+  for (const [slot, position] of positions.entries()) {
+    field('wiring-diagram-slot').value = String(slot);
+    field('wiring-diagram-slot').emit('change');
+    assert.ok(children(dialog).some(node => node.getAttribute?.('data-controller-slot') === String(slot)));
+    assert.ok(children(dialog).some(node => node.tagName === 'summary' &&
+      node.textContent === `控制器实物槽位 · Board${slot} · ${position}`));
+  }
+  field('wiring-diagram-slot').value = '0';
+  field('wiring-diagram-slot').emit('change');
+  assert.match(dialog.textContent, /PWR 左脚 · POWERKEY.*DC 转 DC/);
+  field('wiring-diagram-board').value = 'com260';
+  field('wiring-diagram-board').emit('change');
+  assert.match(dialog.textContent, /第 3 针 · FC_REC.*第 1 针 · PWR_BTN/);
+  assert.match(dialog.textContent, /黑线第 6 针 GND → 转串口 GND.*白线第 9 针 UART_TXD.*绿线第 10 针 UART_RXD/);
+  field('wiring-diagram-slot').value = '1';
+  field('wiring-diagram-slot').emit('change');
+  assert.match(dialog.textContent, /黑线第 6 针 · GND.*黑线第 2 针 GND → 转串口 GND/);
+  field('wiring-diagram-slot').value = '0';
+  field('wiring-diagram-slot').emit('change');
+  field('wiring-diagram-board').value = 'muse-pi-pro';
+  field('wiring-diagram-board').emit('change');
+  assert.match(dialog.textContent, /FDL 左脚 · 隔离触点.*PWR 右脚 · POWERKEY/);
+  assert.match(dialog.textContent, /白线不能接地.*第 8 针 DEBUG_TX.*第 10 针 DEBUG_RX.*供电与刷机共用的 USB-C 口/);
+  field('wiring-diagram-slot').value = '2';
+  field('wiring-diagram-slot').emit('change');
+  assert.match(dialog.textContent, /RST 右脚 · RESET.*RST 左脚 · GND/);
 });
 
 test('authorized serial rescue diagnostics release only the reviewed task and display the saved acknowledgment', async () => {

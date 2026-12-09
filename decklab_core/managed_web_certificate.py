@@ -68,6 +68,7 @@ class ManagedWebCertificate:
         self.update = update
         self.active = None
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._thread = threading.Thread(target=self._run, name='decklab-https-renewal', daemon=True)
 
     def identity(self):
@@ -96,12 +97,19 @@ class ManagedWebCertificate:
 
     def close(self):
         self._stop.set()
+        self._wake.set()
         self._thread.join()
+
+    def request_refresh(self):
+        self._wake.set()
 
     def _run(self):
         while not self._stop.is_set():
+            self._wake.clear()
+            if self._stop.is_set():
+                break
             self.refresh()
-            self._stop.wait(60)
+            self._wake.wait(60)
 
     def refresh(self):
         identity = self.identity()

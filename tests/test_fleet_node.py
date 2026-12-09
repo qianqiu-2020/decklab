@@ -124,6 +124,24 @@ class FleetNodeTests(unittest.TestCase):
         self.assertNotIn('token', node.snapshot())
         self.assertFalse(node.snapshot()['share_all'])
 
+    def test_self_enrollment_recovers_using_the_same_station_token(self):
+        origin = 'https://center.example.test'
+        transport = mock.Mock(side_effect=[FleetError('reply lost', 502), {'node_id': 'a' * 32}])
+        with mock.patch('decklab_core.fleet_node.packaged_internal', return_value=True), \
+                mock.patch('decklab_core.fleet_node.deployment_center', return_value=(origin, None)):
+            node = FleetNode(self.base, self.collector.connection, transport=transport)
+        self.addCleanup(node.close)
+        node.start = lambda: node
+        with self.assertRaises(FleetError):
+            node.self_enroll('ZhangSan')
+        result = node.self_enroll('zhangsan')
+        first, retry = transport.call_args_list
+        self.assertEqual(first, retry)
+        self.assertEqual(first.args[:2], (origin, '/api/fleet/self-enroll'))
+        self.assertEqual(first.args[3], {'name': 'zhangsan'})
+        self.assertTrue(result['self_enrolled'])
+        self.assertNotIn('token', result)
+
     def cmd(self, op, args=None):
         return {'command_id': secrets.token_hex(16), 'allocation_id': self.aid, 'resource_id': self.sn,
                 'serial': self.sn, 'connection_id': self.cid, 'kind': op, 'args': args or {}}

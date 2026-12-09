@@ -1,6 +1,7 @@
 """An enrolled Web node sends inventory and collects work over its own outbound connection."""
 import hashlib
 import http.client
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -58,6 +59,11 @@ def center_post(origin, route, token, payload, *, defaults=('', None), work_wait
         if work_wait is not None:
             conn.connect()
             work_wait.connected(conn)
+        if route == '/api/fleet/self-enroll':
+            if parsed.scheme != 'https':
+                raise ValueError('Self-enrollment requires HTTPS')
+            conn.connect()
+            payload = {**payload, 'address': str(ip_address(conn.sock.getsockname()[0]))}
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode()
         headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}
         if route == '/api/fleet/sync':
@@ -90,7 +96,8 @@ def center_post(origin, route, token, payload, *, defaults=('', None), work_wait
 
 
 DEFAULT = {'enrolled': False, 'name': '', 'center_url': '', 'node_id': '', 'paused': False,
-           'share_all': False, 'shared_serials': [], 'maintenance_serials': [], 'revision': 0}
+           'share_all': False, 'shared_serials': [], 'maintenance_serials': [], 'revision': 0,
+           'self_enrolled': False}
 
 
 class FleetNode:
@@ -208,11 +215,16 @@ class FleetNode:
         with self._lock:
             cfg = self._config()
             return {**{k: cfg[k] for k in DEFAULT}, 'last_sync': self._last_sync,
-                    'synced_revision': self._synced_revision, 'error': self._deployment_error or self._error}
+                    'synced_revision': self._synced_revision, 'error': self._deployment_error or self._error,
+                    'self_enrollment': self.self_enrollment}
 
     @property
     def deployment_center_configured(self):
         return bool(self._defaults[0])
+
+    @property
+    def self_enrollment(self):
+        return bool(self._bootstrap_file and self._defaults[0].startswith('https://') and not self._deployment_error)
 
     def certificate_identity(self, *, deployment_only=False):
         with self._lock:
@@ -236,6 +248,17 @@ class FleetNode:
             raise FleetError('请输入工位名称（最多 80 个字符）')
         if not isinstance(registration_code, str) or not re.fullmatch(r'[!-~]{8,512}', registration_code):
             raise FleetError('请输入有效的中心注册码')
+        return self._register(url, registration_code, name.strip(), bootstrap=bootstrap)
+
+    def self_enroll(self, name):
+        if not self.self_enrollment:
+            raise FleetError('自动登记需要内部版预设的可信 HTTPS 中心', 403)
+        if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', name.strip().lower()):
+            raise FleetError('请填写英文或拼音工位名，可用数字和连字符')
+        return self._register(self._defaults[0], None, name.strip().lower())
+
+    def _register(self, url, registration_code, name, *, bootstrap=False):
+        automatic = registration_code is None
         with self._enroll_lock, _disk_lock(self.path.with_suffix('.settings')):
             with self._lock:
                 cfg = self._config()
@@ -243,19 +266,35 @@ class FleetNode:
                     raise FleetError('工位已注册中心', 409)
                 # Persist before the first POST. A lost enrollment response can be recovered
                 # with the same invitation and the same node secret after process restart.
-                invite_hash = hashlib.sha256(registration_code.encode()).hexdigest()
-                if (cfg.get('invite_hash'), cfg['center_url'], cfg['name']) != (invite_hash, url, name.strip()):
-                    cfg.update(token=secrets.token_urlsafe(40), invite_hash=invite_hash, center_url=url, name=name.strip())
+                invite_hash = 'self-enrollment' if automatic else hashlib.sha256(registration_code.encode()).hexdigest()
+                prior = (cfg.get('invite_hash'), cfg['center_url'])
+                if prior != (invite_hash, url) or cfg['name'] != name:
+                    token = cfg['token'] if automatic and prior == (invite_hash, url) else secrets.token_urlsafe(40)
+                    cfg.update(token=token, invite_hash=invite_hash, center_url=url, name=name)
                     self._save(cfg)
-            answer = self.transport(url, '/api/fleet/enroll', registration_code,
-                                    {'name': cfg['name'], 'token': cfg['token']})
+            if automatic:
+                try:
+                    answer = self.transport(url, '/api/fleet/self-enroll', cfg['token'], {'name': name})
+                except FleetError as error:
+                    messages = {
+                        'station-name-in-use': '这个工位名称已被占用，请换一个名称。',
+                        'station-source-address-not-allowed': '中心无法确认工位当前 IP，或此网络未开放自动登记。',
+                        'station-certificate-address-already-assigned': '此 IP 已分配给另一台工位，请联系中心管理员。',
+                        'station-registration-changed': '中心已有此工位的登记记录，请核对原工位名称和网络。',
+                    }
+                    if error.status == 404:
+                        raise FleetError('中心尚未启用自动登记。请联系中心管理员领取注册码，或先开始接线。', 409) from None
+                    raise FleetError(messages.get(error.code, str(error)), error.status, error.code) from None
+            else:
+                answer = self.transport(url, '/api/fleet/enroll', registration_code,
+                                        {'name': name, 'token': cfg['token']})
             node_id = answer.get('node_id')
             if not valid_id(node_id):
                 raise FleetError('中心返回的工位编号无效', 502)
             with self._lock:
                 cfg = self._config()
                 invite_hash = cfg.pop('invite_hash', None)
-                cfg.update(enrolled=True, node_id=node_id, revision=cfg['revision'] + 1)
+                cfg.update(enrolled=True, self_enrolled=automatic, node_id=node_id, revision=cfg['revision'] + 1)
                 if bootstrap:
                     cfg['bootstrap_invite'] = invite_hash
                 self._save(cfg)

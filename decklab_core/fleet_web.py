@@ -38,7 +38,10 @@ def fleet_settings(handler, write=False):
     if node is None:
         return handler._json(503, {'error': '此节点未运行工位注册服务'})
     if not write:
-        return handler._json(200, node.snapshot())
+        state = node.snapshot()
+        https_status = getattr(handler.server, 'https_status', {})
+        state['certificate_status'] = https_status.get('certificate_status')
+        return handler._json(200, state)
     origins = handler.headers.get_all('Origin', [])
     expected_origin = ('https://' if https else 'http://') + handler.headers.get('Host', '').lower()
     same_origin = len(origins) == 1 and origins[0].lower() == expected_origin
@@ -54,6 +57,13 @@ def fleet_settings(handler, write=False):
         action = body.pop('action', None)
         if action == 'enroll' and set(body) == {'center_url', 'registration_code', 'name'}:
             state = node.enroll(**body)
+        elif action == 'self-enroll' and set(body) == {'name'}:
+            if not (local or https):
+                return handler._json(403, {'error': '请在工位本机或已认证的 HTTPS 页面登记工位'})
+            state = node.self_enroll(**body)
+            certificate = getattr(handler.server, 'managed_web_certificate', None)
+            if certificate:
+                certificate.request_refresh()
         elif action == 'configure' and set(body) in (
                 {'revision', 'paused', 'share_all', 'shared_serials'},
                 {'revision', 'paused', 'share_all', 'shared_serials', 'maintenance_serials'}):

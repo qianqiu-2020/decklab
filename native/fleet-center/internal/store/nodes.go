@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/netip"
+	"strings"
 )
 
 type Node struct {
@@ -22,6 +24,59 @@ type Node struct {
 type Enrollment struct {
 	Name  string `json:"name"`
 	Token string `json:"token"`
+}
+
+// SelfEnroll establishes a station identity and its single authorized IP in
+// one transaction. The HTTP boundary supplies the verified peer address.
+func (s *Store) SelfEnroll(ctx context.Context, project, token, name, address string) (string, error) {
+	name = strings.ToLower(name)
+	if !validText(project, 128) || !dnsLabel.MatchString(name) {
+		return "", invalid("invalid-station-name")
+	}
+	ip, err := netip.ParseAddr(address)
+	if err != nil || ip.String() != address {
+		return "", invalid("invalid-station-certificate-address")
+	}
+	if _, err := CertificateName(address); err != nil {
+		return "", err
+	}
+	hash, err := credentialHash(token)
+	if err != nil {
+		return "", err
+	}
+	return transaction(ctx, s, func(tx *sql.Tx) (string, error) {
+		var id, priorName, priorAddress string
+		var revoked bool
+		err := tx.QueryRowContext(ctx, `SELECT n.id,coalesce(e.name,''),coalesce(e.address,''),n.revoked
+			FROM nodes n LEFT JOIN station_self_enrollments e ON e.node=n.id WHERE n.token=?`, hash).
+			Scan(&id, &priorName, &priorAddress, &revoked)
+		if err == nil {
+			if !revoked && priorName == name && priorAddress == address {
+				return id, nil
+			}
+			return "", &Error{409, "station-registration-changed"}
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		var taken bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM nodes WHERE revoked=0 AND lower(name)=?
+			UNION ALL SELECT 1 FROM station_self_enrollments WHERE name=?)`, name, name).Scan(&taken); err != nil {
+			return "", err
+		}
+		if taken {
+			return "", &Error{409, "station-name-in-use"}
+		}
+		id = randomID()
+		if _, err := tx.ExecContext(ctx, "INSERT INTO nodes VALUES (?,?,?,?,?,0,1,0)", id, hash, project, "personal", name); err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO station_self_enrollments VALUES (?,?,?)", id, name, address); err != nil {
+			return "", err
+		}
+		return id, assignCertificateNames(ctx, tx, id, []string{address}, s.now().Unix())
+	})
 }
 
 func (s *Store) IssueProjectToken(ctx context.Context, project string) (string, error) {
@@ -117,6 +172,13 @@ func (s *Store) Enroll(ctx context.Context, invite string, request Enrollment) (
 		}
 		if inUse {
 			return "", &Error{409, "node-credential-in-use"}
+		}
+		var reserved bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM station_self_enrollments WHERE name=lower(?))", request.Name).Scan(&reserved); err != nil {
+			return "", err
+		}
+		if reserved {
+			return "", &Error{409, "station-name-in-use"}
 		}
 		node := randomID()
 		if _, err := tx.ExecContext(ctx, "INSERT INTO nodes VALUES (?,?,?,?,?,0,1,0)", node, hash, project, pool, request.Name); err != nil {

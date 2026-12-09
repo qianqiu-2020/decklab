@@ -119,12 +119,20 @@ type Issuer interface {
 	Issue(request string, names []string, now time.Time) (Certificate, error)
 }
 
-func (s *Store) StationCertificate(ctx context.Context, token string, csr *string, issuer Issuer) (Certificate, error) {
+func (s *Store) StationCertificate(ctx context.Context, token, peer string, csr *string, issuer Issuer) (Certificate, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) (Certificate, error) {
 		var empty Certificate
 		id, _, err := stationFor(ctx, tx, token, false)
 		if err != nil {
 			return empty, err
+		}
+		var address string
+		err = tx.QueryRowContext(ctx, "SELECT address FROM station_self_enrollments WHERE node=?", id).Scan(&address)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return empty, err
+		}
+		if address != "" && address != peer {
+			return empty, &Error{403, "station-source-address-changed"}
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT name FROM station_certificate_names WHERE node=? AND position IS NOT NULL ORDER BY position", id)
 		names, err := readRows(rows, err, func(row *sql.Rows) (string, error) {
@@ -134,6 +142,9 @@ func (s *Store) StationCertificate(ctx context.Context, token string, csr *strin
 		})
 		if err != nil {
 			return empty, err
+		}
+		if address != "" && !slices.Equal(names, []string{address}) {
+			return empty, &Error{403, "station-certificate-address-not-allowed"}
 		}
 		if len(names) == 0 || slices.ContainsFunc(names, func(name string) bool { return !issuer.Allowed(name) }) {
 			return empty, &Error{403, "station-certificate-address-not-allowed"}
