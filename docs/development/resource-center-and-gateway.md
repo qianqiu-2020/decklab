@@ -2,7 +2,7 @@
 
 The resource center uses Go, the MCP Go SDK, and SQLite. `packaging/kubernetes/fleet-center/Dockerfile` installs the compiled server and its browser assets. The version comes from the checkout. To rehearse reopening a database with a previous center, use the image digest captured when it was deployed.
 
-The dashboard lives in `frontend/src/browser-modules/fleet-dashboard/` and builds to `native/fleet-center/ui/`. Its entry manages the project and allocation lifecycle, its Preact view renders project state, and its terminal watcher resumes reads from the last confirmed cursor. Packaging and tests build the browser assets automatically. Run `python3 tools/frontend_assets.py` to build them separately. Run `node tools/demo_smoke.js --fleet-only` to exercise project login, allocation, and observation of a terminal opened through Streamable HTTP MCP against a local simulated station.
+The dashboard lives in `frontend/src/browser-modules/fleet-dashboard/` and builds to `native/fleet-center/ui/`. Its entry manages the project and allocation lifecycle, its Preact view renders project state, and its terminal watcher resumes reads from the last confirmed cursor. Packaging and tests build the browser assets automatically. Run `python3 tools/frontend_assets.py` to build them separately. `node tools/demo_smoke.js --fleet-only` builds a temporary Go center and uses a simulated station to check project login, allocation, observation of a terminal opened through Streamable HTTP MCP, and access revocation.
 
 ```sh
 docker build -f packaging/kubernetes/fleet-center/Dockerfile -t decklab-center:local .

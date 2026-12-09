@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -18,8 +19,8 @@ from urllib.request import Request, build_opener, ProxyHandler
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from decklab_fleet.http import FleetHTTP
-from decklab_fleet.store import FleetStore
+from decklab_core.version import __version__
+from tools.build_go_fleet_center import ASSETS, GO_TOOLCHAIN, SOURCE, prepare_frontend
 
 opener = build_opener(ProxyHandler({}))
 
@@ -43,46 +44,58 @@ def wait(read, predicate, description):
     raise RuntimeError('Timed out waiting for ' + description)
 
 
+def build_center_fixture(directory):
+    directory = Path(directory).resolve()
+    binary = directory / ('decklab-center.exe' if os.name == 'nt' else 'decklab-center')
+    prepare_frontend(ROOT)
+    (directory / 'ui').mkdir(parents=True)
+    for name, source in ASSETS.items():
+        if name.startswith('ui/'):
+            shutil.copyfile(ROOT / source, directory / name)
+    subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+                    '-ldflags=-X main.version=' + __version__, '-o', str(binary), './cmd/decklab-center'],
+                   cwd=SOURCE, env={**os.environ, 'GOENV': 'off', 'GOFLAGS': '', 'GOWORK': 'off',
+                                    'GOTOOLCHAIN': GO_TOOLCHAIN, 'CGO_ENABLED': '0'}, check=True)
+    return binary
+
+
+def center_command(binary, database, *args):
+    return subprocess.check_output([binary, '--db', database, *args], text=True, timeout=12).strip()
+
+
+def local_port():
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        return listener.getsockname()[1]
+
+
 @contextmanager
-def center(db, port=0, *, binary=None):
-    if binary is not None:
-        if not port:
-            with socket.socket() as listener:
-                listener.bind(('127.0.0.1', 0))
-                port = listener.getsockname()[1]
-        origin = f'http://127.0.0.1:{port}'
-        with tempfile.TemporaryFile() as output:
-            child = subprocess.Popen([binary, '--db', db, 'serve', '--port', str(port)],
-                                     stdout=output, stderr=output)
-            try:
-                deadline = time.monotonic() + 10
-                while child.poll() is None and time.monotonic() < deadline:
-                    try:
-                        request(origin, '/healthz')
-                        break
-                    except OSError:
-                        time.sleep(.05)
-                else:
-                    output.seek(0)
-                    raise RuntimeError('Go center failed to start: ' + output.read(4000).decode(errors='replace'))
-                yield port
-            finally:
-                if child.poll() is None:
-                    child.terminate()
-                    try:
-                        child.wait(timeout=12)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait()
-        return
-    with FleetHTTP(('127.0.0.1', port), FleetStore(db)) as server:
-        thread = threading.Thread(target=server.serve_forever)
-        thread.start()
+def center(db, port=0, *, binary):
+    port = port or local_port()
+    origin = f'http://127.0.0.1:{port}'
+    with tempfile.TemporaryFile() as output:
+        child = subprocess.Popen([binary, '--db', db, 'serve', '--port', str(port)],
+                                 stdout=output, stderr=output)
         try:
-            yield server.server_address[1]
+            deadline = time.monotonic() + 10
+            while child.poll() is None and time.monotonic() < deadline:
+                try:
+                    request(origin, '/healthz')
+                    break
+                except OSError:
+                    time.sleep(.05)
+            else:
+                output.seek(0)
+                raise RuntimeError('Go center failed to start: ' + output.read(4000).decode(errors='replace'))
+            yield port
         finally:
-            server.shutdown()
-            thread.join(10)
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
 
 
 @contextmanager
@@ -117,9 +130,10 @@ def demo():
 
 def check(binary=None):
     with tempfile.TemporaryDirectory() as base, ExitStack() as cleanup:
+        binary = binary or build_center_fixture(Path(base) / 'runtime')
         path = Path(base) / 'center.sqlite3'
-        store = FleetStore(path)
-        token = store.project_token('regression')
+        token = center_command(binary, path, 'project-token', 'regression')
+        invite = center_command(binary, path, 'invite', 'regression')
         instance = cleanup.enter_context(ExitStack())
         port = instance.enter_context(center(path, binary=binary))
         origin = 'http://127.0.0.1:%d' % port
@@ -132,7 +146,7 @@ def check(binary=None):
 
         assert request(station, '/api/fleet-node')['enrolled'] is False
         node = request(station, '/api/fleet-node', {'action': 'enroll', 'name': 'Simulated workstation',
-                       'center_url': origin, 'registration_code': store.invite('regression', 'personal')})
+                       'center_url': origin, 'registration_code': invite})
         assert not tool('list_resources')['resources']
         request(station, '/api/fleet-node', {'action': 'configure', 'paused': False, 'share_all': False,
                 'shared_serials': ['DEMO-002'], 'revision': node['revision']})
@@ -177,8 +191,23 @@ def check(binary=None):
         print('PASS: enrolled station, selected private board, exclusive lease, serial output, task lookup after center restart, release')
 
 
+def prepare_browser(directory):
+    directory = directory.resolve(strict=True)
+    binary = build_center_fixture(directory / 'center-runtime')
+    database = directory / 'center.sqlite3'
+    return {'binary': str(binary), 'database': str(database), 'port': local_port(),
+            'invite': center_command(binary, database, 'invite', 'demo'),
+            'token': center_command(binary, database, 'project-token', 'demo'),
+            'browser': center_command(binary, database, 'project-token', 'demo')}
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--center-binary', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--center-binary', type=Path)
+    mode.add_argument('--prepare-browser', type=Path, metavar='TEST_DIRECTORY')
     options = parser.parse_args()
-    check(options.center_binary.resolve(strict=True) if options.center_binary else None)
+    if options.prepare_browser:
+        print(json.dumps(prepare_browser(options.prepare_browser)))
+    else:
+        check(options.center_binary.resolve(strict=True) if options.center_binary else None)

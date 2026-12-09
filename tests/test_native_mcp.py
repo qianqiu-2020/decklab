@@ -4159,9 +4159,8 @@ class InstalledGatewayTests(unittest.TestCase):
         from http.client import HTTPConnection
         from decklab_core.fleet_node import FleetNode
         from decklab_core.models import Board
-        from decklab_fleet.store import FleetStore
-        from tools.fleet_ci_acceptance import until
-        from tools.test_fleet_station import center
+        from tools.fleet_ci_acceptance import Client, until
+        from tools.test_fleet_station import build_center_fixture, center, center_command
 
         with self.https_owner_gateway() as (fixture, _, rpc, base), ExitStack() as cleanup:
             cleanup.enter_context(mock.patch('decklab_core.fleet_node.deployment_center', return_value=('', None)))
@@ -4175,10 +4174,12 @@ class InstalledGatewayTests(unittest.TestCase):
             device.probe_info = dict(record['info'])
             device.history_loaded = True
             path = Path(base) / 'fleet-center.sqlite3'
-            registry = FleetStore(path)
-            project_token = registry.project_token('fixture-team')
-            invite = registry.invite('fixture-team', 'personal')
-            port = cleanup.enter_context(center(path))
+            binary = build_center_fixture(Path(base) / 'center-runtime')
+            project_token = center_command(binary, path, 'project-token', 'fixture-team')
+            invite = center_command(binary, path, 'invite', 'fixture-team')
+            port = cleanup.enter_context(center(path, binary=binary))
+            origin = f'http://127.0.0.1:{port}'
+            registry = Client(origin, project_token, allow_loopback=True)
             collector_address = fixture.control.RequestHandlerClass.collector_socket
             local = FleetNode(Path(base) / 'station',
                              lambda timeout: HTTPConnection(*collector_address, timeout=timeout), interval=.05)
@@ -4206,31 +4207,31 @@ class InstalledGatewayTests(unittest.TestCase):
                              'sharing revision acknowledged by the center', 6, .05)
 
             def state(aid):
-                return registry.allocation(project_token, aid)['allocation']['state']
+                return registry.tool('get_allocation', allocation_id=aid)['allocation']['state']
 
             def release(aid):
-                registry.command(project_token, aid, {'request_id': 'release-' + aid, 'kind': 'release', 'args': {}})
+                registry.tool('release_allocation', allocation_id=aid, request_id='release-' + aid)
                 until(lambda: state(aid), lambda value: value == 'released', 'original allocation released', 6, .05)
 
             self.assertEqual(tool('get_fleet_station'), web())
-            details = {'center_url': f'http://127.0.0.1:{port}', 'name': 'Fixture workstation',
+            details = {'center_url': origin, 'name': 'Fixture workstation',
                        'registration_code': invite}
             self.assertIn('error', call('enroll_fleet_station', token=grant, **details))
             self.assertIn('error', call('get_fleet_station', token=grant))
             self.assertFalse(web()['enrolled'])
             enrolled = tool('enroll_fleet_station', **details)
             self.assertEqual(sync(enrolled['revision'])['node_id'], web()['node_id'])
-            self.assertEqual(registry.resources(project_token)['resources'], [])
+            self.assertEqual(registry.tool('list_resources')['resources'], [])
 
             sharing = {'paused': False, 'share_all': False, 'shared_serials': [serial]}
             self.assertIn('error', call('configure_fleet_sharing', token=grant,
                                         revision=enrolled['revision'], **sharing))
             selected = tool('configure_fleet_sharing', revision=enrolled['revision'], **sharing)
             self.assertEqual(sync(selected['revision'])['shared_serials'], web()['shared_serials'])
-            resource, = registry.resources(project_token)['resources']
+            resource, = registry.tool('list_resources')['resources']
             self.assertEqual(resource['serial'], serial)
             self.assertTrue(resource['available'])
-            first = registry.allocate(project_token, {'request_id': 'initial-ci-case', 'capabilities': ['serial']})['allocation']['id']
+            first = registry.tool('request_allocation', request_id='initial-ci-case', capabilities=['serial'])['allocation']['id']
             until(lambda: state(first), lambda value: value == 'active', 'first allocation active', 6, .05)
 
             paused = web({'action': 'configure', **sharing, 'revision': selected['revision'], 'paused': True})
@@ -4243,7 +4244,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertTrue(refused['isError'])
             self.assertIn('409', json.dumps(refused))
             self.assertEqual(state(first), 'active')
-            queued = registry.allocate(project_token, {'request_id': 'after-pause', 'capabilities': ['serial']})['allocation']
+            queued = registry.tool('request_allocation', request_id='after-pause', capabilities=['serial'])['allocation']
             self.assertEqual(queued['state'], 'queued')
             release(first)
             self.assertEqual(state(queued['id']), 'queued')
@@ -4256,10 +4257,10 @@ class InstalledGatewayTests(unittest.TestCase):
             left = tool('unenroll_fleet_station', revision=resumed['revision'])
             self.assertEqual(left, web())
             self.assertFalse(left['enrolled'])
-            retired, = registry.nodes(project_token)['nodes']
+            retired, = registry.tool('list_nodes')['nodes']
             self.assertEqual(retired['id'], enrolled['node_id'])
             self.assertTrue(retired['revoked'])
-            self.assertEqual(registry.resources(project_token)['resources'], [])
+            self.assertEqual(registry.tool('list_resources')['resources'], [])
             fixture.send.assert_not_called()
             fixture.probe.assert_not_called()
 

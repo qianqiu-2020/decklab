@@ -148,27 +148,22 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
 
 // Register through the workstation Web UI and verify which boards the real center receives.
 module.exports = async function checkFleetStation({address, profile, evaluate, rpc, until}) {
-  const fixture = [
-    'import json, sys',
-    'from decklab_fleet.http import FleetHTTP',
-    'from decklab_fleet.store import FleetStore',
-    'store = FleetStore(sys.argv[1])',
-    'with FleetHTTP(("127.0.0.1", 0), store) as server:',
-    '    print(json.dumps({"port": server.server_port, "invite": store.invite("demo", "personal"), "token": store.project_token("demo"), "browser": store.project_token("demo")}), flush=True)',
-    '    server.serve_forever()',
-  ].join('\n');
   const python = process.env.PYTHON || 'python3';
   const cwd = path.resolve(__dirname, '..');
-  const database = path.join(profile, 'center.sqlite3');
-  const center = spawn(python, ['-c', fixture, database], {
-    cwd, stdio:['ignore', 'pipe', 'ignore'],
+  const {binary, database, port, invite, token, browser} = JSON.parse(execFileSync(python,
+    ['tools/test_fleet_station.py', '--prepare-browser', profile], {cwd, encoding:'utf8', stdio:['ignore', 'pipe', 'inherit']}));
+  const origin = 'http://127.0.0.1:' + port;
+  const center = spawn(binary, ['--db', database, 'serve', '--port', String(port)], {
+    cwd, stdio:['ignore', 'ignore', 'inherit'],
   });
-  let ready = '';
-  center.stdout.on('data', chunk => { ready += chunk; });
+  let startError;
+  center.on('error', error => { startError = error; });
   try {
-    await until(() => ready.includes('\n'), 'start temporary resource scheduler');
-    const {port, invite, token, browser} = JSON.parse(ready);
-    const origin = 'http://127.0.0.1:' + port;
+    await until(async () => {
+      if (startError) throw startError;
+      if (center.exitCode !== null) throw new Error('Go center exited with code ' + center.exitCode);
+      try { return (await fetch(origin + '/healthz')).ok; } catch { return false; }
+    }, 'start temporary Go resource scheduler');
     const pane = '#settings-panel-fleet';
     const wait = (condition, label) => until(() => evaluate(condition), label);
     const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
@@ -245,7 +240,7 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     await wait('!document.querySelector(".settings-dialog")', 'close saved settings before visiting the center');
     const revokeCredential = () => {
       const id = createHash('sha256').update(browser).digest('hex').slice(0, 24);
-      execFileSync(python, ['-m', 'decklab_fleet', '--db', database, 'revoke-token', 'demo', id], {cwd});
+      execFileSync(binary, ['--db', database, 'revoke-token', 'demo', id], {cwd, timeout:12000});
     };
     await checkTerminalObserver({origin, token:browser, revokeCredential, api, mcp, rpc, evaluate, click, wait, until});
     await rpc('Page.navigate', {url:address});
@@ -355,7 +350,10 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     console.log('ok - workstation Web reflects new sharing revisions and preserves a conflicting draft until refresh');
     console.log('ok - workstation Web unenrollment clears sharing only after center confirmation');
   } finally {
-    const stopped = new Promise(resolve => center.once('exit', resolve));
-    if (center.exitCode === null && center.signalCode === null) { center.kill('SIGTERM'); await stopped; }
+    if (center.pid && center.exitCode === null && center.signalCode === null) {
+      const stopped = new Promise(resolve => center.once('exit', resolve));
+      center.kill('SIGTERM');
+      await stopped;
+    }
   }
 };

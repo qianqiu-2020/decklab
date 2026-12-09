@@ -23,9 +23,8 @@ from decklab_core.hardware import HardwareBook
 from decklab_core.httpd import BoundedThreadingTCPServer
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
-from decklab_fleet.store import FleetStore
 from tools.fleet_ci_acceptance import CenterUnavailable, CheckError, Client, Pipeline, RejectedOperation, until
-from tools.test_fleet_station import center
+from tools.test_fleet_station import build_center_fixture, center, center_command
 
 
 SERIAL = 'CI-CASE-FIXTURE'
@@ -160,9 +159,11 @@ class CICaseTests(unittest.TestCase):
             self.assertEqual(actions.start(fake_payload, device, 'agent').status, 403)
 
             target = base / 'center.sqlite3'
-            registry = FleetStore(target)
-            token = registry.project_token('ci')
-            center_port = stack.enter_context(center(target))
+            binary = build_center_fixture(base / 'center-runtime')
+            token = center_command(binary, target, 'project-token', 'ci')
+            board_invite = center_command(binary, target, 'invite', 'ci', '--pool', 'rack')
+            peer_invite = center_command(binary, target, 'invite', 'ci', '--pool', 'personal')
+            center_port = stack.enter_context(center(target, binary=binary))
             origin = 'http://127.0.0.1:%d' % center_port
             interrupted = {}
             connection = stack.enter_context(serving_collector(manager, interrupted))
@@ -170,8 +171,8 @@ class CICaseTests(unittest.TestCase):
             peer = FleetNode(base / 'private-station', connection, interval=0.05)
             stack.callback(station.close)
             stack.callback(peer.close)
-            board_node = station.enroll(origin, registry.invite('ci', 'rack'), 'Fixture board station')
-            peer_node = peer.enroll(origin, registry.invite('ci', 'personal'), 'Fixture independent peer')
+            board_node = station.enroll(origin, board_invite, 'Fixture board station')
+            peer_node = peer.enroll(origin, peer_invite, 'Fixture independent peer')
             station.configure(paused=False, share_all=False, shared_serials=[SERIAL], revision=board_node['revision'])
             direct = Client(origin, token, allow_loopback=True)
             until(lambda: direct.tool('list_nodes')['nodes'], lambda rows: len(rows) == 2 and all(
