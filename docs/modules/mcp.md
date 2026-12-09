@@ -368,7 +368,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主访问客户端可查看、保存或轮换图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。单板维护者可用 `get_visual_login_account` 查看授权板卡的账号就绪状态和运行许可。回执不含口令，板端账号由板端维护 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `watch_desktop` | 用 `list_devices` 返回的当前连接编号旁观已有桌面，返回等待、繁忙或正在旁观的状态。取得画面时附带 PNG 和实际传输方式 |
-| `read_desktop_clipboard` / `write_desktop_clipboard` | 在自己打开的 RDP 或 VNC 会话中读取或替换文本剪贴板。沿用原连接编号、会话、控制编号和最近截图。写入回执可用原请求编号查询 |
+| `read_desktop_clipboard` / `write_desktop_clipboard` | 在自己打开的 RDP 或 VNC 会话中读取或替换文本剪贴板。传入原连接编号、会话和最近截图。工位管理员沿用原控制编号，单板维护者沿用原授权。写入回执可用原请求编号查询 |
 | `quick_open_desktop` / `get_desktop_login_stage` | 自动连接桌面并查询自己打开的 Debian 首次设置会话。工位管理员沿用原 `control_id`，单板维护者沿用原授权，且该板的桌面接入须已允许 AI。均须指定当前连接编号 |
 | `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |

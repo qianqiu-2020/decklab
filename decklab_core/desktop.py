@@ -208,7 +208,7 @@ class DesktopSessions:
             raise TaskError('desktop session not found', 404)
         return session
 
-    def public(self, session):
+    def public(self, session, *, maintainer=False):
         data = {key: session[key] for key in ('id', 'serial', 'connection_id', 'actor', 'client_id', 'display', 'login_stage',
             'display_kind', 'scale', 'created', 'needs_observation') if key in session}
         if session.get('collaborator'):
@@ -218,15 +218,15 @@ class DesktopSessions:
             usb = 'usb_vnc_argv' in config or 'usb_rdp_endpoint' in config
             data.update(provider=config['provider'], transport='usb' if usb else 'helper'
                         if config['provider'] == 'helper' else 'network')
-        clipboard = self._clipboard_capabilities(session)
+        clipboard = self._clipboard_capabilities(session, maintainer=maintainer)
         if clipboard:
             data['clipboard'] = clipboard
         return data
 
-    def _clipboard_capabilities(self, session):
+    def _clipboard_capabilities(self, session, *, maintainer=False):
         owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
         capabilities = getattr(session.get('provider'), 'capabilities', None)
-        if (session.get('reserved') or session['actor'] != 'web' or not callable(capabilities)
+        if (session.get('reserved') or (session['actor'] != 'web' and not maintainer) or not callable(capabilities)
                 or owner is not None and not getattr(owner, 'supports_desktop_clipboard', False)):
             return {}
         clipboard = capabilities().get('clipboard', {})
@@ -246,7 +246,7 @@ class DesktopSessions:
                 return result
             raise
         with self.lock:
-            sessions = [self.public(s) for s in self.sessions.values() if not s['closed']
+            sessions = [self.public(s, maintainer=maintainer) for s in self.sessions.values() if not s['closed']
                 and s['serial'] == device.serial and (actor == 'web' or s['actor'] == actor)]
         result = {'supported': True, 'provider': config['provider'], 'display': config['display'],
                   'display_kind': config['display_kind'], 'sessions': sessions,
@@ -259,7 +259,7 @@ class DesktopSessions:
         return result
 
     def open(self, device, actor, client_id, quick=False, *, reserved_id='', system_login=False,
-             initial_setup=False, expected_connection=None, collaborator=None):
+             initial_setup=False, expected_connection=None, collaborator=None, maintainer=False):
         if initial_setup and (not reserved_id or actor == 'web'):
             raise TaskError('首次设置检查需要设备助手的板卡执行占用', 403)
         stage = ''
@@ -343,7 +343,7 @@ class DesktopSessions:
                             and (not system_login or session.get('login_stage') == 'login')):
                         if quick and session['connection_id'] != connection_id:
                             raise TaskError('板卡接线已变化，请关闭原会话后重新打开桌面', 409)
-                        return {'session': self.public(session)}
+                        return {'session': self.public(session, maintainer=maintainer)}
                     creator = (session.get('collaborator') or {}).get('name')
                     message = '该设备已有桌面会话，请协调原操作者关闭'
                     raise TaskError(message + (' · ' + creator if creator else ''), 423)
@@ -383,9 +383,9 @@ class DesktopSessions:
         record(config['provider'].upper() + ' · 连接已建立' + (' · ' + stage if stage else ''))
         if collaborator:
             self.setup.log_activity(device.serial, actor, 'desktop-connection', collaborator['name'] + ' · ' + session['id'])
-        return {'session': self.public(session)}
+        return {'session': self.public(session, maintainer=maintainer)}
 
-    def frame(self, device, sid, actor, client_id=''):
+    def frame(self, device, sid, actor, client_id='', *, maintainer=False):
         session = self.get(device, sid, actor, client_id)
         with session['lock']:
             check_reservation(session['config'])
@@ -407,7 +407,7 @@ class DesktopSessions:
             pixels = base64.b64encode(raw).decode()
             if 'reservation' not in session['config']:
                 session['preview_frame'] = (time.monotonic(), pixels)
-            return {'session': self.public(session), 'frame': {'id': frame_id, 'display': session['display'],
+            return {'session': self.public(session, maintainer=maintainer), 'frame': {'id': frame_id, 'display': session['display'],
                 'display_kind': session['display_kind'], 'width': width, 'height': height,
                 'scale': session['scale'], 'captured_at': time.time(),
                 'source_updated_at': result.get('source_updated_at'), 'mime_type': 'image/png'},
@@ -494,7 +494,7 @@ class DesktopSessions:
         if session.get('live_channel') is not None:
             raise TaskError('桌面已有实时会话，请在该会话操作剪贴板', 423)
 
-    def clipboard(self, device, payload, actor, client_id):
+    def clipboard(self, device, payload, actor, client_id, *, maintainer=False):
         action = payload.get('action')
         fields = {'key', 'serial', 'connection_id', 'sid', 'frame_id', 'client_id', 'action', 'actor'}
         if action == 'write':
@@ -504,7 +504,8 @@ class DesktopSessions:
                        for k in ('serial', 'connection_id', 'sid', 'frame_id'))):
             raise TaskError('剪贴板需要已确认的板卡、连接和截图')
         session = self.get(device, payload['sid'], actor, client_id)
-        if (actor != 'web' or not client_id or session['actor'] != actor or session['client_id'] != client_id
+        original_controller = client_id if actor == 'web' else maintainer
+        if (not original_controller or session['actor'] != actor or session['client_id'] != client_id
                 or session['reserved']):
             raise TaskError('剪贴板仅限原桌面的主操作者', 403)
         connection_id = payload['connection_id']
@@ -514,7 +515,7 @@ class DesktopSessions:
             if owner is not None and not getattr(owner, 'supports_desktop_clipboard', False):
                 raise TaskError('当前工位不支持单次剪贴板操作', 409)
             provider = session['provider']
-            capabilities = self._clipboard_capabilities(session)
+            capabilities = self._clipboard_capabilities(session, maintainer=maintainer)
             if action == 'write':
                 if not capabilities.get('write'):
                     raise TaskError('当前桌面组件不支持单次剪贴板写入', 409)
@@ -737,10 +738,10 @@ class DesktopSessions:
                     raise TaskError('system_login 必须为布尔值')
                 options = {'collaborator':collaborator} if collaborator else {}
                 result = self.open(device, actor, client_id, quick=True, system_login=system_login,
-                                   expected_connection=payload.get('connection_id'), **options)
+                                   expected_connection=payload.get('connection_id'), maintainer=maintainer, **options)
             elif route == 'open':
                 options = {'collaborator':collaborator} if collaborator else {}
-                result = self.open(device, actor, client_id, **options)
+                result = self.open(device, actor, client_id, maintainer=maintainer, **options)
             elif route == 'reserved-open':
                 initial_setup = payload.get('initial_setup', False)
                 system_login = payload.get('system_login', False)
@@ -749,9 +750,9 @@ class DesktopSessions:
                 result = self.open(device, actor, client_id, reserved_id=payload['sid'],
                                    initial_setup=initial_setup, system_login=system_login)
             elif route in ('frame', 'reserved-frame'):
-                result = self.frame(device, payload.get('sid'), actor, client_id)
+                result = self.frame(device, payload.get('sid'), actor, client_id, maintainer=maintainer)
             elif route == 'clipboard':
-                return self.clipboard(device, payload, actor, client_id)
+                return self.clipboard(device, payload, actor, client_id, maintainer=maintainer)
             elif route in ('input', 'reserved-input'):
                 return response(202, self.input(device, payload, actor, client_id, reserved=route == 'reserved-input'))
             elif route == 'close':

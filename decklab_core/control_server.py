@@ -1938,8 +1938,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '自动连接需要网页操作权限或单板维护授权'})
             if route == '/api/desktop/preview' and not (self._private_web_authorized() or member or scoped_maintainer):
                 return self._json(403, {'error': '旁观桌面需要网页协作权限或单板维护授权'})
-            if route == '/api/desktop/clipboard':
-                if agent_actor or not (self._private_web_authorized() or member) or self.headers.get('Sec-Fetch-Site') == 'cross-site':
+            desktop_clipboard = route == '/api/desktop/clipboard'
+            if desktop_clipboard:
+                clipboard_authorized = scoped_maintainer or not agent_actor and (self._private_web_authorized() or member)
+                if not clipboard_authorized or self.headers.get('Sec-Fetch-Site') == 'cross-site':
                     return self._json(403, {'error': '剪贴板仅限桌面主操作者'})
                 if self.command == 'POST' and self.headers.get_content_type() != 'application/json':
                     return self._json(400, {'error': '需要 application/json 请求'})
@@ -2174,7 +2176,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['X-DeckLab-Flash-Maintainer'] = '1'
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
                 headers['Range'] = self.headers['Range']
-            if scoped_maintainer and (desktop_setup or route in ('/api/desktop/preview', '/api/desktop/sessions')):
+            if scoped_maintainer and route.startswith('/api/desktop/'):
                 headers['X-DeckLab-Desktop-Maintainer'] = '1'
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
                                        '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library'):

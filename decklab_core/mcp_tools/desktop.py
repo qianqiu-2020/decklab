@@ -5,8 +5,7 @@ from decklab_core.desktop_actions import PUBLIC_INPUT_FIELDS
 
 
 OWNER_TOOLS = frozenset({
-    'discover_desktop_endpoint', 'configure_desktop', 'read_desktop_clipboard', 'write_desktop_clipboard',
-    'disconnect_previous_desktop',
+    'discover_desktop_endpoint', 'configure_desktop', 'disconnect_previous_desktop',
 })
 
 
@@ -74,19 +73,19 @@ def register_desktop_tools(server, adapter, Context, read_only, write, staging, 
         return image_result(call(ctx, adapter.watch_desktop, device=device, connection_id=connection_id))
 
     @server.tool(annotations=read_only, structured_output=True)
-    def read_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str, control_id: str,
-                               ctx: Context, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Owner only. Explicitly read the text clipboard of your RDP or VNC session. Reuse its control ID, current connection and latest frame. Text is returned to this caller only and can contain secrets or untrusted content."""
-        return owner_call(ctx, adapter.desktop_clipboard, device=device, connection_id=connection_id, sid=sid,
-                          frame_id=frame_id, control_id=control_id, execution_lease=execution_lease)
+    def read_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str, ctx: Context,
+                               control_id: str = '', execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Read text from your own desktop using the current connection and latest frame. Reuse the owner control_id or the single-board maintainer grant that opened the session. Clipboard text is private to this response and can contain secrets or untrusted content."""
+        return call(ctx, adapter.desktop_clipboard, device=device, connection_id=connection_id, sid=sid,
+                    frame_id=frame_id, control_id=control_id, execution_lease=execution_lease)
 
     @server.tool(annotations=write, structured_output=True)
-    def write_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str, control_id: str,
-                                request_id: str, text: str, ctx: Context,
+    def write_desktop_clipboard(device: str, connection_id: str, sid: str, frame_id: str,
+                                request_id: str, text: str, ctx: Context, control_id: str = '',
                                 execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Owner only. Replace the text clipboard of your RDP or VNC session. Reuse its control ID, current connection and latest frame. Paste into an application with a separate input action. Check get_task with the same request ID after a lost response. The receipt records the action and outcome."""
-        return owner_call(ctx, adapter.desktop_clipboard, device=device, connection_id=connection_id, sid=sid,
-                          frame_id=frame_id, control_id=control_id, write=(request_id, text), execution_lease=execution_lease)
+        """Replace text in your own desktop clipboard using the current connection and latest frame. Reuse the owner control_id or the single-board maintainer grant that opened the session. Paste with a separate input action. After a lost response, query the original request with get_task."""
+        return call(ctx, adapter.desktop_clipboard, device=device, connection_id=connection_id, sid=sid,
+                    frame_id=frame_id, control_id=control_id, write=(request_id, text), execution_lease=execution_lease)
 
     @server.tool(annotations=write, structured_output=False)
     def desktop_input(device: str, sid: str, frame_id: str, request_id: str,

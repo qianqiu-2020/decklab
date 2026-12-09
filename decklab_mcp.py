@@ -559,8 +559,8 @@ class Adapter:
             raise SubmissionUnconfirmed(payload['request_id'], 'desktop input receipt unavailable') from error
 
     def desktop_clipboard(self, device, connection_id, sid, frame_id, control_id, token=None, *, write=None):
-        if not connection_id or not control_id:
-            raise ClientError('Supply the current connection_id and this desktop client’s control_id')
+        if not connection_id or MCP_OWNER.get() and not control_id:
+            raise ClientError('Use the current connection_id and, for the station owner, the original control_id')
         caller = self._control_client(control_id)
         client = self.client(token, device, connection_id=connection_id, writing=write is not None)
         if not client.serial:
@@ -579,7 +579,7 @@ class Adapter:
                 dict(payload, action='write', request_id=request_id, text=value))
         result = task.get('result')
         targets = task.get('targets')
-        if (task.get('client_id') != caller['client_id']
+        if ((task.get('client_id') or '') != caller.get('client_id', '')
                 or not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict)
                 or targets[0].get('serial') != client.serial or targets[0].get('connection_id') != connection_id
                 or result and (not isinstance(result, dict) or result.get('session_id') != sid

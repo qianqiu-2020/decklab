@@ -1354,8 +1354,9 @@ system login returns 409. The saved desktop remains available for later use.
 
 The owner can use `action: "secret"` with `{text}` on a certificate-pinned FreeRDP system-login session opened by the same `client_id`. This sends keyboard input without clipboard transfer. Use it only after confirming the target's password prompt. Agent grants and the MCP tool cannot request this action. Neither the typed value nor an unkeyed digest of it is kept in the task record.
 
-`POST /api/desktop/clipboard` requires main access, the same `client_id` that opened the desktop and
-`key`, `serial`, `connection_id`, `sid` and a frame observed within 30 seconds. On
+`POST /api/desktop/clipboard` requires `key`, `serial`, `connection_id`, `sid` and a frame
+observed within 30 seconds. A browser operator reuses the `client_id` that opened the desktop.
+A single-board maintainer reuses the grant that opened the session on the authorized board. On
 `action: "read"` it returns whether text is available and the text if present.
 Session metadata includes `clipboard.read`, `clipboard.write` and `clipboard.encoding` when the
 provider supports single-request clipboard access.

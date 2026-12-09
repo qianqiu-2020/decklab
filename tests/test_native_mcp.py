@@ -1921,6 +1921,7 @@ class InstalledGatewayTests(unittest.TestCase):
                              'prepare_stream_flash', 'confirm_prepared_stream_flash', 'inspect_flash_disks',
                              'set_boot_priority', 'manage_terminal_input', 'watch_desktop', 'verify_adb_wiring',
                              'quick_open_desktop', 'get_desktop_login_stage',
+                             'read_desktop_clipboard', 'write_desktop_clipboard',
                              'list_team_test_cases', 'get_team_test_case', 'get_team_test_round', 'run_team_test_case'} <= tools)
             self.assertFalse({'create_agent_grant', 'copy_file'} & tools)
             status, devices, _ = mcp_call('tools/call', {'name':'list_devices', 'arguments':{}})
@@ -2209,8 +2210,12 @@ class InstalledGatewayTests(unittest.TestCase):
                       allow_agent=False)
         target = {'key':device.key, 'connection_id':device.connection_id}
         arguments = {'device':device.key, 'connection_id':device.connection_id}
+        screen = Screen()
+        clipboard = 'fixture clipboard text'
+        screen.capabilities = mock.Mock(return_value={'clipboard': {'read':True, 'encoding':'utf-8'}})
+        screen.clipboard_read = mock.Mock(return_value={'ok':True, 'available':True, 'encoding':'utf-8', 'text':clipboard})
         desktop = DesktopSessions(fixture.manager, DesktopBook({'boards':{device.serial:config}}),
-                                  provider_factory=lambda _: Screen())
+                                  provider_factory=lambda _: screen)
 
         def web(action, payload):
             status, result, _ = request(station_url, '/api/desktop/' + action, tls,
@@ -2252,6 +2257,10 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertEqual(opened['connection_id'], device.connection_id)
                 self.assertEqual(success('list_desktop_sessions', {'device':device.key})['owned_session'], opened)
                 stage = {'sid':opened['id']}
+                captured = tool('capture_desktop', {'device':device.key, **stage})
+                frame_id = json.loads(captured['content'][0]['text'])['frame']['id']
+                self.assertEqual(success('read_desktop_clipboard', dict(arguments, **stage, frame_id=frame_id))['text'], clipboard)
+                self.assertEqual(web('clipboard', dict(target, **stage, frame_id=frame_id, action='read'))[0], 404)
                 self.assertEqual(web('login-stage', dict(target, **stage))[0], 404)
                 quick.return_value = (None, 'login')
                 self.assertEqual(success('get_desktop_login_stage', dict(arguments, **stage))['login_stage'], 'login')
@@ -2264,6 +2273,14 @@ class InstalledGatewayTests(unittest.TestCase):
                 session = opened['session']
                 self.assertEqual(session['actor'], browser_actor)
                 stage = {'sid':session['id']}
+                status, frame, _ = request(station_url, '/api/desktop/frame?' + urlencode(dict(target, **stage)), tls,
+                                           headers=browser_headers)
+                self.assertEqual(status, 200, frame)
+                frame_id = frame['frame']['id']
+                status, result = web('clipboard', dict(target, **stage, frame_id=frame_id, action='read'))
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result['text'], clipboard)
+                self.assertTrue(tool('read_desktop_clipboard', dict(arguments, **stage, frame_id=frame_id))['isError'])
                 self.assertTrue(tool('get_desktop_login_stage', dict(arguments, **stage))['isError'])
                 quick.return_value = (None, 'login')
                 self.assertEqual(web('login-stage', dict(target, **stage)), (200, {'key':device.key, 'login_stage':'login'}))
@@ -4252,8 +4269,8 @@ class InstalledGatewayTests(unittest.TestCase):
             def call(name, arguments, token=fixture.token):
                 return rpc(token, 'tools/call', {'name': name, 'arguments': arguments})
 
-            def result(name, arguments):
-                reply = call(name, arguments)
+            def result(name, arguments, token=fixture.token):
+                reply = call(name, arguments, token)
                 self.assertIn('structuredContent', reply['result'], reply)
                 return reply['result']['structuredContent']
 
@@ -4316,7 +4333,39 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIn('desktop-clipboard-read', audit)
             self.assertNotIn(initial, audit)
             self.assertNotIn(edited, audit)
+
+            maintainer, _ = fixture.grants.issue('device', serial, role='maintainer')
+            other_maintainer, _ = fixture.grants.issue('device', serial, role='maintainer')
+            tools = {tool['name'] for tool in rpc(maintainer, 'tools/list', {})['result']['tools']}
+            self.assertTrue({'read_desktop_clipboard', 'write_desktop_clipboard'} <= tools)
+            own_args = {key: value for key, value in args.items() if key != 'control_id'}
+            self.assertTrue(call('read_desktop_clipboard', own_args, maintainer)['result']['isError'])
             result('close_desktop', dict(target, sid=args['sid']))
+
+            shared_target = {'device': device.key}
+            shared = result('open_desktop', shared_target, maintainer)['session']
+            self.assertEqual(shared['clipboard'], {'read': True, 'write': True, 'encoding': 'utf-8'})
+            captured = call('capture_desktop', dict(shared_target, sid=shared['id']), maintainer)
+            shared_frame = json.loads(captured['result']['content'][0]['text'])['frame']['id']
+            own_args.update(sid=shared['id'], frame_id=shared_frame)
+            self.assertTrue(call('read_desktop_clipboard', own_args, other_maintainer)['result']['isError'])
+            self.assertTrue(call('read_desktop_clipboard', dict(own_args, frame_id='stale'), maintainer)['result']['isError'])
+            self.assertEqual(result('read_desktop_clipboard', own_args, maintainer)['text'], initial)
+            scoped_api_args.update(sid=shared['id'], frame_id=shared_frame)
+            self.assertEqual(api_request(fixture.url, route, maintainer, scoped_api_args)[0], 200)
+            self.assertEqual(api_request(fixture.url, route, other_maintainer, scoped_api_args)[0], 404)
+            self.assertEqual(api_request(fixture.url, route, maintainer, scoped_api_args,
+                                         headers={'Sec-Fetch-Site': 'cross-site'})[0], 403)
+
+            shared_write = dict(own_args, request_id='clipboard-maintainer-request', text=edited)
+            with mock.patch.object(Client, 'request', drop_reply):
+                shared_receipt = result('write_desktop_clipboard', shared_write, maintainer)['task']
+            self.assertEqual(shared_receipt['state'], 'completed')
+            self.assertNotIn(edited, json.dumps(shared_receipt))
+            self.assertEqual(result('write_desktop_clipboard', shared_write, maintainer)['task']['id'],
+                             shared_receipt['id'])
+            self.assertEqual(screen.clipboard_write.call_count, 2)
+            result('close_desktop', dict(shared_target, sid=shared['id']), maintainer)
 
     def test_mcp_observes_the_existing_web_desktop_without_taking_control(self):
         from test_desktop import png, setup
