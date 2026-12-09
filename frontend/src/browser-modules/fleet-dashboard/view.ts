@@ -159,7 +159,7 @@ function AllocationDetail({allocation: a, allocationId, resources, busy, command
     assigned && h('section', {id: 'allocated-station', 'aria-labelledby': 'allocated-station-title'},
       h('h3', {id: 'allocated-station-title'}, '所属工位 · ' + assigned.node_name),
       maintenanceAvailable(assigned)
-        ? h(Fragment, null, h('p', null, '维护页面与 MCP 通过工位的 HTTPS 地址访问。'),
+        ? h(Fragment, null, h('p', null, '维护页面与 MCP 通过工位的 HTTPS 地址访问。当前租约下的写入操作由中心转发。'),
             h(MaintenanceActions, {resource: assigned, openMaintenance: actions.openMaintenance}))
         : h('p', null, '当前仅可由中心转发操作。直连维护需要工位启用该板的维护权限。')),
     h(OperationForm, {key: allocationId, allocation:a, busy, operation, draft, actions}),
