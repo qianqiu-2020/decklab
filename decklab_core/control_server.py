@@ -1932,10 +1932,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if agent_actor and route == '/api/control-slots':
                 return self._json(403, {'error': '只有管理员可以管理工位接线'})
             member = self._browser_collaborator()
-            if (route in ('/api/desktop/quick-open', '/api/desktop/login-stage') and not self._owner_authorized()
-                    and not (member and collaboration_allows(member, 'POST', route)
-                             or fleet_browser and collaboration_allows(dict(grant, delegate=False), 'POST', route))):
-                return self._json(403, {'error': '自动连接仅限网页主操作者'})
+            desktop_setup = route in ('/api/desktop/quick-open', '/api/desktop/login-stage')
+            if (desktop_setup and not (self._owner_authorized() or scoped_maintainer
+                                      or member and collaboration_allows(member, 'POST', route))):
+                return self._json(403, {'error': '自动连接需要网页操作权限或单板维护授权'})
             if route == '/api/desktop/preview' and not (self._private_web_authorized() or member or scoped_maintainer):
                 return self._json(403, {'error': '旁观桌面需要网页协作权限或单板维护授权'})
             if route == '/api/desktop/clipboard':
@@ -2002,7 +2002,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     sequence_maintainer = (grant and grant.get('role') == 'maintainer'
                                            and grant['scope'] in ('device', 'all')
                                            or member and member['role'] == 'maintainer')
-                    if not self._owner_authorized() and (action == 'eeprom-read' and not share_token
+                    if not self._owner_authorized() and (action == 'eeprom-read' and not (share_token or scoped_maintainer)
                             or action == 'eeprom-save' or sequence_action and not sequence_maintainer):
                         return self._json(403, {'error': '此刷机操作需要主访问身份'})
                 except (ValueError, AttributeError):
@@ -2172,7 +2172,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['X-DeckLab-Flash-Maintainer'] = '1'
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
                 headers['Range'] = self.headers['Range']
-            if route == '/api/desktop/preview' and scoped_maintainer:
+            if scoped_maintainer and (desktop_setup or route in ('/api/desktop/preview', '/api/desktop/sessions')):
                 headers['X-DeckLab-Desktop-Maintainer'] = '1'
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
                                        '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library'):

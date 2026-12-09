@@ -5,8 +5,7 @@ from decklab_core.desktop_actions import PUBLIC_INPUT_FIELDS
 
 
 OWNER_TOOLS = frozenset({
-    'discover_desktop_endpoint', 'configure_desktop', 'quick_open_desktop',
-    'get_desktop_login_stage', 'read_desktop_clipboard', 'write_desktop_clipboard',
+    'discover_desktop_endpoint', 'configure_desktop', 'read_desktop_clipboard', 'write_desktop_clipboard',
     'disconnect_previous_desktop',
 })
 
@@ -50,18 +49,18 @@ def register_desktop_tools(server, adapter, Context, read_only, write, staging, 
                     control_id=control_id)
 
     @server.tool(annotations=staging, structured_output=True)
-    def quick_open_desktop(device: str, connection_id: str, control_id: str, ctx: Context,
+    def quick_open_desktop(device: str, connection_id: str, ctx: Context, control_id: str = '',
                            system_login: bool = False) -> dict[str, Any]:
-        """Use the Web automatic desktop connection for a verified board. Station owner only. Use connection_id from list_devices and a random 32-character lowercase hex control_id. Returns the session or a manual setup stage. Set system_login to require the verified system login screen. After a lost reply use list_desktop_sessions with the same control_id before trying again."""
-        return owner_call(ctx, adapter.desktop, device=device, action='quick-open', connection_id=connection_id,
-                          control_id=control_id, system_login=system_login)
+        """Use the automatic desktop connection for a verified board. A single-board maintainer can use an Agent-enabled desktop binding. Use the connection_id from list_devices. The station owner supplies a random 32-character lowercase hex control_id, and maintainers reuse their current grant. Set system_login to require the verified system login screen. If the reply is lost, check list_desktop_sessions before trying again."""
+        return call(ctx, adapter.desktop, device=device, action='quick-open', connection_id=connection_id,
+                    control_id=control_id, system_login=system_login)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def get_desktop_login_stage(device: str, connection_id: str, sid: str, control_id: str,
-                                ctx: Context) -> dict[str, Any]:
-        """Read the current board login stage for your open Debian initial-setup desktop. Station owner only. Reuse the connection_id, session id and control_id from quick_open_desktop. Credentials remain on the station."""
-        return owner_call(ctx, adapter.desktop, device=device, action='login-stage', sid=sid,
-                          connection_id=connection_id, control_id=control_id)
+    def get_desktop_login_stage(device: str, connection_id: str, sid: str, ctx: Context,
+                                control_id: str = '') -> dict[str, Any]:
+        """Read the login stage of your Debian initial-setup desktop. Reuse the connection_id and session ID from quick_open_desktop, together with the original owner control_id or single-board maintenance grant. Credentials remain on the station."""
+        return call(ctx, adapter.desktop, device=device, action='login-stage', sid=sid,
+                    connection_id=connection_id, control_id=control_id)
 
     @server.tool(annotations=read_only, structured_output=False)
     def capture_desktop(device: str, sid: str, ctx: Context, control_id: str = '') -> list:

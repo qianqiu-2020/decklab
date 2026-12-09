@@ -369,7 +369,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `watch_desktop` | 用 `list_devices` 返回的当前连接编号旁观已有桌面，返回等待、繁忙或正在旁观的状态。取得画面时附带 PNG 和实际传输方式 |
 | `read_desktop_clipboard` / `write_desktop_clipboard` | 在自己打开的 RDP 或 VNC 会话中读取或替换文本剪贴板。沿用原连接编号、会话、控制编号和最近截图。写入回执可用原请求编号查询 |
-| `quick_open_desktop` / `get_desktop_login_stage` | 走网页的自动连接流程，查询本客户端已打开的 Debian 首次设置会话当前处于哪个登录阶段 |
+| `quick_open_desktop` / `get_desktop_login_stage` | 自动连接桌面并查询自己打开的 Debian 首次设置会话。工位管理员沿用原 `control_id`，单板维护者沿用原授权，且该板的桌面接入须已允许 AI。均须指定当前连接编号 |
 | `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |
 | `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录并导入镜像。为内存启动准备原始压缩包时传 `archive_only=true`。按原请求编号查询导入任务 |
@@ -489,7 +489,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 ### 板载序列号与以太网 MAC
 
-工位主访问客户端使用 `list_flash_targets` 选定支持板载身份维护的物理 USB 设备，再用 `read_board_eeprom` 发起读取。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。后续使用读取结果中的 `target_generation`，因为加载过程可能改变 USB 枚举代次。
+工位主访问客户端使用 `list_flash_targets` 选定支持板载身份维护的物理 USB 设备，再用 `read_board_eeprom` 发起读取。单板维护者也可以读取已经核实属于该板的 USB 目标。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。后续使用读取结果中的 `target_generation`，因为加载过程可能改变 USB 枚举代次。
 
 核对 USB 位置和新旧值后，用 `save_board_eeprom` 提交读取任务的 `read_id`、`field`（`serial` 或 `mac`）及新值。网页和 MCP 的读取回执可以互用。用原 `request_id` 跟踪任务，`outcome` 为 `verified` 才表示板上回读验证通过。如果保存结果不明，先查询原任务。再次修改前重新读取当前板载身份。 [实板操作与回读](flashing.md#修改-eeprom-中的序列号或以太网基础-mac)
 

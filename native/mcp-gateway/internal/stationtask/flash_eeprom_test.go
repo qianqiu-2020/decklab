@@ -39,6 +39,45 @@ func eepromContentsFixture() json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"ok":true,"serial":"SERIAL-DUPLICATED","mac":"02:11:22:33:44:55","digest":%q}`, strings.Repeat("a", 64)))
 }
 
+func TestNativeEEPROMMaintainerReadAndRecoveryRequireTheOriginalBoardAndActor(t *testing.T) {
+	db, req := flashEEPROMFixture(t)
+	ctx := t.Context()
+	if err := db.QueryRowContext(ctx, "SELECT serial FROM flash_targets WHERE id=?", req.TargetID).Scan(&req.Serial); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM board_input_owners WHERE serial=?", req.Serial); err != nil {
+		t.Fatal(err)
+	}
+	req.Actor, req.Action, req.EEPROMOperation = "shared-agent/"+strings.Repeat("a", 16), "accept", flashEEPROMRead
+	_, err := flashEEPROMJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 403)
+	req.Maintainer = true
+	if _, err := db.ExecContext(ctx, "UPDATE flash_targets SET serial=NULL WHERE id=?", req.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = flashEEPROMJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+	if _, err := db.ExecContext(ctx, "UPDATE flash_targets SET serial=? WHERE id=?", req.Serial, req.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	flashEEPROMCall(t, db, req, "accept")
+	worker := flashPrepareRequest{Actor: req.Actor, TaskID: req.TaskID, Generation: req.Generation}
+	stranger := worker
+	stranger.Actor, stranger.Action = "shared-agent/"+strings.Repeat("b", 16), "issue"
+	_, err = flashEEPROMJournal(ctx, db, stranger)
+	checkDesktopFailure(t, err, 404)
+	flashEEPROMCall(t, db, worker, "issue")
+	if count, err := RecoverBoard(ctx, db); err != nil || count != 1 {
+		t.Fatalf("could not recover the interrupted scoped read: %d %v", count, err)
+	}
+	req.Action, req.Attempt, req.Stopped, req.Reason = "recover", req.TaskID, true, "original helper stopped"
+	wrong := req
+	wrong.Generation = strings.Repeat("f", 24)
+	_, err = flashEEPROMJournal(ctx, db, wrong)
+	checkDesktopFailure(t, err, 409)
+	flashEEPROMCall(t, db, req, "recover")
+}
+
 func TestNativeEEPROMReadUsesOnlyPhysicalUSBAndOriginalRequest(t *testing.T) {
 	db, req := flashEEPROMFixture(t)
 	ctx := t.Context()

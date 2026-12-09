@@ -8,6 +8,7 @@ import time
 from types import SimpleNamespace
 
 from .board_maintenance import check_local_attachment
+from .board_ownership import ownership_for
 from .request_client import request_client_id, request_with_legacy_client_field
 from .flash_discovery import _diagnostic, _encoded, _profile, _selector
 from .flash_identity import validate_change
@@ -204,15 +205,16 @@ class EEPROMTask:
 
 
 def start(actions, discovery, payload, actor):
-    if actor != 'web':
-        raise TaskError('读取或修改板载身份需要主访问身份', 403)
     operation = payload['action']
     writing = operation == 'eeprom-save'
+    scoped = actor != 'web'
+    if scoped and (writing or not actions.maintainer):
+        raise TaskError('读取已核实板卡的身份需要单板维护授权，修改需要主访问身份', 403)
     fields = {'action', 'target_id', 'target_generation', 'client_id', 'actor', 'request_id'}
     if writing:
         fields.update(('read_id', 'field', 'value'))
     else:
-        fields.add('expected_serial')
+        fields.add('serial' if scoped else 'expected_serial')
     if set(payload) - fields:
         raise TaskError('invalid EEPROM request')
     target, generation, client = payload.get('target_id'), payload.get('target_generation'), request_client_id(payload)
@@ -243,8 +245,10 @@ def start(actions, discovery, payload, actor):
             value = value.lower()
     row = discovery.get(target, generation)
     device = _selector(row['document']['device'])
-    expected = payload.get('expected_serial')
-    if 'expected_serial' in payload:
+    expected = payload.get('serial' if scoped else 'expected_serial')
+    if scoped and (not expected or row.get('serial') != expected):
+        raise TaskError('读取板载身份前，请先核对授权板卡的当前 USB 连接', 403)
+    if scoped or 'expected_serial' in payload:
         if not isinstance(expected, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{3,99}', expected):
             raise TaskError('invalid expected board serial')
         registry = discovery.manager.board_registry
@@ -259,14 +263,16 @@ def start(actions, discovery, payload, actor):
     binding = FlashBinding('', 1, '', {}, BoardControl(), SerialEndpoint('none'), 'auto-' + target, discovery.argv,
                            device, target_id=target, target_generation=generation)
     job = EEPROMTask(discovery, binding, actor, operation, field, value, expected_serial=expected)
+    proof = ownership_for(discovery.manager).proof() if expected else None
 
     def accept(capacity):
         mutation = {'read_id': payload['read_id'], 'field': field, 'value': value} if writing else {}
         if expected is not None:
             check_local_attachment(discovery.manager, expected, actor, client)
-        return job.with_available_serial('accept', worker_capacity=capacity, client_id=client, target_id=target, generation=generation,
-                                         selector=_encoded(device), request_id=request_id, input_digest=digest,
-                                         eeprom_operation=operation, serial=expected or '', **mutation)
+        return job.with_available_serial('accept', worker_capacity=capacity, client_id=client, target_id=target,
+                                         generation=generation, selector=_encoded(device), request_id=request_id,
+                                         input_digest=digest, eeprom_operation=operation, serial=expected or '',
+                                         maintainer=scoped, proof=proof, **mutation)
 
     def worker_not_started():
         job.call('finish', generation=generation, cleanup=True, error='USB EEPROM worker could not start')

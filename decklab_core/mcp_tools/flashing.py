@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 OWNER_TOOLS = frozenset({
     'skip_flash_verification',
-    'read_board_eeprom', 'save_board_eeprom',
+    'save_board_eeprom',
 })
 
 
@@ -221,9 +221,10 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
                     revision=revision, request_id=request_id, execution_lease=execution_lease)
 
     @server.tool(annotations=staging, structured_output=True)
-    def read_board_eeprom(target: FlashTarget, request_id: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. Read the board serial and base Ethernet MAC of the exact discovered USB download device. BootROM may need a temporary loader in RAM. Poll get_task and keep the completed read task ID and the USB generation in its result for any subsequent save."""
-        return owner_call(ctx, adapter.read_board_eeprom, target=target, request_id=request_id)
+    def read_board_eeprom(target: FlashTarget, request_id: str, ctx: Context,
+                          execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Read the board serial and base Ethernet MAC on the specified USB attachment. A single-board maintainer must use a target already verified for the authorized board. BootROM may need a temporary loader in RAM. Poll get_task for the completed result and final USB generation."""
+        return call(ctx, adapter.read_board_eeprom, target=target, request_id=request_id, execution_lease=execution_lease)
 
     @server.tool(annotations=write, structured_output=True)
     def save_board_eeprom(target: FlashTarget, read_id: str, field: Literal['serial', 'mac'], value: str,

@@ -460,8 +460,9 @@ class Adapter:
 
     def desktop(self, device, action='sessions', sid='', token=None, *, control_id='', connection_id='',
                 system_login=False):
-        if action in ('quick-open', 'login-stage') and (not control_id or not connection_id):
-            raise ClientError('Supply the current connection_id and this desktop client’s control_id')
+        if action in ('quick-open', 'login-stage'):
+            if not connection_id or MCP_OWNER.get() and not control_id:
+                raise ClientError('Supply the current connection_id and, for the station owner, this desktop client’s control_id')
         caller = self._control_client(control_id)
         client = self.client(token, device, connection_id, writing=action in ('open', 'close', 'quick-open'))
         if not client.serial:
@@ -483,6 +484,9 @@ class Adapter:
             if session and not attachment:
                 # Older collectors can prove the controller but omit the session's attachment.
                 result['unverified_session'] = session
+        elif action == 'sessions' and not MCP_OWNER.get():
+            result['owned_session'] = next((session for session in result.get('sessions', [])
+                if session.get('connection_id') == client.connection_id), None)
         return result
 
     def discover_desktop_endpoint(self, device, provider, host, port, token=None):
@@ -1100,7 +1104,7 @@ class Adapter:
                               'or ask the Web operator to read the board identity and click Copy USB target details.')
         request_id = validate_request_id(request_id)
         client, scope = self.flash_client(target, token)
-        if action == 'sequence-run':
+        if action in ('sequence-run', 'eeprom-read'):
             self._use_cached_flash_lease(client, scope)
         payload = {'action': action, 'request_id': request_id, **fields, **scope}
 

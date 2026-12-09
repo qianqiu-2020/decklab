@@ -38,7 +38,8 @@ FASTBOOT_SEQUENCE_TOOLS = frozenset(('list_fastboot_sequences', 'save_fastboot_s
 MAINTAINER_FLASH_TOOLS = FASTBOOT_SEQUENCE_TOOLS | {'inspect_flash_disks', 'set_boot_priority',
                                                    'prepare_stream_flash', 'confirm_prepared_stream_flash'}
 OWNER_OR_DEVICE_MAINTAINER_TOOLS = frozenset({'manage_terminal_input', 'get_visual_login_account',
-                                           'confirm_flash_recovery', 'watch_desktop'})
+                                           'confirm_flash_recovery', 'watch_desktop',
+                                           'quick_open_desktop', 'get_desktop_login_stage', 'read_board_eeprom'})
 MAINTAINER_VISUAL_TOOLS = frozenset((
     'list_visual_cases', 'start_visual_case_run', 'get_visual_case_run', 'list_visual_case_runs',
     'get_visual_case_replay', 'check_board_visual_agent', 'diagnose_board', 'run_board_visual_test', 'get_board_visual_test',

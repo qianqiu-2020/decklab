@@ -186,11 +186,16 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if !row.Present || row.Generation != req.Generation || digest != selection {
 		return flashPrepareReply{}, flashEEPROMStale
 	}
+	if req.Actor != "web" && (row.Serial == nil || *row.Serial != req.Serial) {
+		return flashPrepareReply{}, flashEEPROMStale
+	}
 	if req.Serial != "" {
 		if row.Serial != nil && *row.Serial != "" && *row.Serial != req.Serial {
 			return flashPrepareReply{}, flashEEPROMStale
 		}
-		if err := permitProbeBoard(ctx, tx, flashProbeRequest{Serial: req.Serial, Actor: req.Actor, ClientID: req.ClientID}, now); err != nil {
+		if err := permitProbeBoard(ctx, tx, flashProbeRequest{
+			Serial: req.Serial, Actor: req.Actor, ClientID: req.ClientID, Proof: req.Proof,
+		}, now); err != nil {
 			return flashPrepareReply{}, err
 		}
 		if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
@@ -441,7 +446,7 @@ func finishFlashEEPROMSave(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding
 	return storeFlashEEPROMResult(ctx, tx, d, req, result, state, phase, false, now)
 }
 
-func readFlashEEPROM(ctx context.Context, tx *sql.Tx, id string) (flashEEPROMBinding, string, bool, error) {
+func readFlashEEPROM(ctx context.Context, tx *sql.Tx, id, expectedActor string) (flashEEPROMBinding, string, bool, error) {
 	var d flashEEPROMBinding
 	var document, state, actor string
 	var cancel, matches bool
@@ -452,7 +457,8 @@ func readFlashEEPROM(ctx context.Context, tx *sql.Tx, id string) (flashEEPROMBin
 			AND b.serial<>coalesce(json_extract(d.document,'$.expected_serial'),''))
 		AND (json_extract(d.document,'$.expected_serial') IS NULL OR EXISTS(
 			SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=json_extract(d.document,'$.expected_serial')))
-		FROM tasks t JOIN flash_details d ON d.task_id=t.id WHERE t.id=? AND t.kind='flash-inspect'`, id).
+		FROM tasks t JOIN flash_details d ON d.task_id=t.id WHERE t.id=? AND t.kind='flash-inspect'
+		AND (?='' OR t.actor=?)`, id, expectedActor, expectedActor).
 		Scan(&document, &state, &actor, &cancel, &matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, "", false, &QueueFailure{404, "task not found"}
@@ -460,7 +466,8 @@ func readFlashEEPROM(ctx context.Context, tx *sql.Tx, id string) (flashEEPROMBin
 	if err != nil {
 		return d, "", false, err
 	}
-	if !matches || actor != "web" || json.Unmarshal([]byte(document), &d) != nil || !d.valid(id) {
+	if !matches || json.Unmarshal([]byte(document), &d) != nil || !d.valid(id) ||
+		actor != "web" && (!boardGrantActor.MatchString(actor) || d.saving() || d.ExpectedSerial == "") {
 		return d, "", false, flashEEPROMStale
 	}
 	return d, state, cancel, nil
@@ -678,7 +685,7 @@ func recoverFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, r
 }
 
 func restartFlashEEPROM(ctx context.Context, tx *sql.Tx, id string, now float64) error {
-	d, state, _, err := readFlashEEPROM(ctx, tx, id)
+	d, state, _, err := readFlashEEPROM(ctx, tx, id, "")
 	if err != nil {
 		return err
 	}
@@ -692,16 +699,19 @@ func restartFlashEEPROM(ctx context.Context, tx *sql.Tx, id string, now float64)
 }
 
 func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
-	if req.Actor != "web" {
-		return flashPrepareReply{}, &QueueFailure{403, "EEPROM maintenance requires the primary web user"}
+	scoped := req.Actor != "web"
+	if scoped && (!boardGrantActor.MatchString(req.Actor) || req.EEPROMOperation == flashEEPROMSave ||
+		(req.Action == "accept" || req.Action == "recover") && (!req.Maintainer || req.Serial == "")) {
+		return flashPrepareReply{}, &QueueFailure{403, "EEPROM read requires a board maintainer grant and a verified board"}
 	}
 	if req.EEPROMOperation != "" && req.EEPROMOperation != flashEEPROMRead && req.EEPROMOperation != flashEEPROMSave {
 		return flashPrepareReply{}, flashEEPROMInvalid
 	}
 	if len(req.Error) > 2048 || len(req.ClientID) > 80 || len(req.Observation) > 8192 ||
-		len(req.Result) > 8192 || len(req.Event) > 8192 || req.Proof != nil ||
-		(req.Serial != "" && (req.Action != "accept" || req.EEPROMOperation != flashEEPROMRead ||
-			req.ParentTaskID != "" || !validRegistrySerial(req.Serial))) ||
+		len(req.Result) > 8192 || len(req.Event) > 8192 ||
+		req.Proof != nil && (req.Action != "accept" || req.Serial == "") ||
+		req.Serial != "" && (!validRegistrySerial(req.Serial) || req.ParentTaskID != "" ||
+			!(req.Action == "accept" && req.EEPROMOperation == flashEEPROMRead || scoped && req.Action == "recover")) ||
 		(req.ParentTaskID != "" && (req.Action != "accept" || !taskReceiptID.MatchString(req.ParentTaskID))) {
 		return flashPrepareReply{}, flashEEPROMInvalid
 	}
@@ -729,7 +739,11 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		if !taskReceiptID.MatchString(req.TaskID) {
 			return flashPrepareReply{}, flashEEPROMInvalid
 		}
-		d, state, cancelled, err := readFlashEEPROM(ctx, tx, req.TaskID)
+		actor := req.Actor
+		if !scoped && req.Action == "recover" {
+			actor = ""
+		}
+		d, state, cancelled, err := readFlashEEPROM(ctx, tx, req.TaskID, actor)
 		if err != nil {
 			return flashPrepareReply{}, err
 		}
@@ -742,6 +756,9 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 			return flashPrepareReply{}, flashEEPROMStale
 		}
 		if req.Action == "recover" {
+			if !matchesScopedFlashRecovery(req.Actor, req.Serial, req.Generation, d.ExpectedSerial, d.Generation, d.FinalGeneration) {
+				return flashPrepareReply{}, flashEEPROMStale
+			}
 			reply.Workspace = d.Workspace
 			return reply, recoverFlashEEPROM(ctx, tx, d, req, state, now)
 		}

@@ -26,6 +26,7 @@ interface Options {
   fetch: typeof fetch;
   isOwner(): boolean;
   canQuickConnect?(): boolean;
+  maintenanceActor?(): string;
   canPreview(): boolean;
   getView(): View | null;
   clientId?: string;
@@ -162,7 +163,7 @@ function create(options: Options) {
       const view = options.getView();
       return identified(view) ? view : null;
     }, version:() => version,
-    current:current, clientId:options.clientId, settingsTimeout:options.settingsTimeout,
+    current:current, clientId:options.clientId, maintenanceActor:options.maintenanceActor, settingsTimeout:options.settingsTimeout,
     canQuickConnect:options.canQuickConnect ?? options.isOwner,
     sessionId:function () { return sid; }, enterSettings:enterSettings, closePanel:closePanel,
     sessionClosed:function (closing) { if (sid === closing) { sid = ''; detach(); } },

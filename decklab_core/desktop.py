@@ -235,7 +235,7 @@ class DesktopSessions:
         return {'read': clipboard.get('read') is True, 'write': clipboard.get('discrete_write') is True,
                 'encoding': clipboard.get('encoding')}
 
-    def list(self, device, actor):
+    def list(self, device, actor, *, maintainer=False):
         try:
             config = self.config(device, actor)
         except TaskError as error:
@@ -253,6 +253,9 @@ class DesktopSessions:
                   'reservation': 'console-check-required' if config.get('reservation') else 'local-only'}
         if actor == 'web':
             result['setup'] = self.setup.public(device)
+        elif maintainer:
+            from .desktop_setup import connection_fields
+            result['quick_connect'] = self.setup.quick_eligible(device, connection_fields(config))
         return result
 
     def open(self, device, actor, client_id, quick=False, *, reserved_id='', system_login=False,
@@ -272,7 +275,7 @@ class DesktopSessions:
             from .desktop_setup import connection_fields
             approved = self.config(device, actor)
             fields = connection_fields(approved)
-            quick = usb or system_login or initial_setup or (approved.get('certificate_policy') == 'accept'
+            quick = quick or usb or system_login or initial_setup or (approved.get('certificate_policy') == 'accept'
                      and fields.get('port') == 3389 and self.setup.quick_eligible(device, fields))
         from .updates import desktop_installed, platform_name, station_profile
         if (saved.get('provider') != 'helper' and station_profile() and not desktop_installed(platform_name())
@@ -685,15 +688,18 @@ class DesktopSessions:
             self.close_session(session)
         return len(rows)
 
-    def execute(self, route, device, actor, payload, *, collaborator=None, allow_preview=False):
+    def execute(self, route, device, actor, payload, *, collaborator=None, maintainer=False):
         try:
             client_id = request_client_id(payload) if actor == 'web' else ''
             if not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client_id):
                 raise TaskError('invalid desktop client')
+            if route in ('quick-open', 'login-stage') and actor != 'web' and (
+                    not maintainer or not payload.get('connection_id')):
+                raise TaskError('自动连接需要单板维护授权和当前连接', 403)
             if route == 'sessions':
-                result = self.list(device, actor)
+                result = self.list(device, actor, maintainer=maintainer)
             elif route == 'preview':
-                if actor != 'web' and not allow_preview:
+                if actor != 'web' and not maintainer:
                     raise TaskError('旁观桌面需要网页协作权限或单板维护授权', 403)
                 if not payload.get('serial') or not payload.get('connection_id'):
                     raise TaskError('旁观桌面需要确认板号和当前连接')
@@ -715,18 +721,17 @@ class DesktopSessions:
                 result = self.setup.configure(device, payload)
             elif route == 'login-stage':
                 session = self.get(device, payload.get('sid'), actor, client_id)
-                if (actor != 'web' or session['actor'] != 'web' or session['client_id'] != client_id
+                if (session['actor'] != actor or session['client_id'] != client_id
                         or session['login_stage'] not in ('initial', 'finishing')):
                     raise TaskError('仅首次设置的当前操作者可以查询登录状态', 403)
                 if session['connection_id'] != device.connection_id:
                     raise TaskError('板卡接线已变化，请重新打开桌面', 409)
-                _, stage = self.setup.quick_config(device, self.book.boards.get(device.serial), stage_only=True)
+                source = {'actor': actor} if actor != 'web' else {}
+                _, stage = self.setup.quick_config(device, self.book.boards.get(device.serial), stage_only=True, **source)
                 if session['connection_id'] != device.connection_id:
                     raise TaskError('板卡接线已变化，请重新打开桌面', 409)
                 result = {'login_stage': stage}
             elif route == 'quick-open':
-                if actor != 'web':
-                    raise TaskError('自动连接仅限网页主操作者', 403)
                 system_login = payload.get('system_login', False)
                 if type(system_login) is not bool:
                     raise TaskError('system_login 必须为布尔值')

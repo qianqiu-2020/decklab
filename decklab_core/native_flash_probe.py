@@ -155,7 +155,8 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
     profile = data.get('profile') or {}
     from .flash_tasks import _flash_features
     features = _flash_features(discovery.executor, discovery.argv)
-    eeprom = (actor == 'web' and data['device'].get('vendor_id') == 0x361c and 'usb_address' in data['device']
+    eeprom = ((actor == 'web' or maintainer and row['serial']) and data['device'].get('vendor_id') == 0x361c
+              and 'usb_address' in data['device']
               and features['eeprom_identity_supported'])
     inventory = (data.get('supported') is True and bool(row.get('serial')) and bool(discovery.argv)
                  and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') == 'k3'
@@ -173,7 +174,7 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 readback_supported=False, reset_after_supported=False, preparable=False,
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
                 storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False,
-                eeprom_identity_supported=bool(eeprom), eeprom_identity_write_supported=bool(eeprom),
+                eeprom_identity_supported=bool(eeprom), eeprom_identity_write_supported=bool(actor == 'web' and eeprom),
                 custom_fastboot_sequence=bool(sequence_owner is not None and (not sequence_owner or row['serial'])
                     and (actor == 'web' or sequence_owner) and features.get('custom_fastboot_sequence') and
                     all(data['device'].get(key) for key in ('vendor_id', 'product_id', 'usb_address'))))

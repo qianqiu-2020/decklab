@@ -372,6 +372,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const desktop = desktopModule.create({byId:$,fetch:fetch,
     isOwner:function () { return boardRecoveryAuthorized; },
     canQuickConnect:function () { return desktopQuickConnect; },
+    maintenanceActor:function () { return maintenanceActor; },
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
     prepareSetup:function () { ssh.close(); selectSetupSerial(); },getView:function () { return terminalView.current; }});

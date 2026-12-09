@@ -252,10 +252,10 @@ class FlashActions:
                 targets = [dict(target, **features) for target in result['targets']]
                 for target in targets:
                     usb = target.get('usb') or {}
-                    eeprom = bool(actor == 'web' and target['present']
+                    eeprom = bool((actor == 'web' or self.maintainer and target['serial']) and target['present']
                         and usb.get('vendor_id') == 0x361c and usb.get('usb_address')
                         and features['eeprom_identity_supported'])
-                    target.update(eeprom_identity_supported=eeprom, eeprom_identity_write_supported=eeprom)
+                    target.update(eeprom_identity_supported=eeprom, eeprom_identity_write_supported=actor == 'web' and eeprom)
                     if not eeprom:
                         target.pop('last_verified_serial', None)
                     elif not target['serial'] and sys.platform.startswith('linux'):
@@ -1475,7 +1475,7 @@ class FlashActions:
                 eeprom = (task.get('flash') or {}).get('native_eeprom') == 'native-flash-eeprom-read-v1'
                 priority = (task.get('flash') or {}).get('native_priority') == 'native-boot-priority-v1'
                 calibration = (task.get('flash') or {}).get('native_calibration') == 'native-usb-calibration-v1'
-                if scoped and (eeprom or calibration):
+                if scoped and calibration:
                     raise TaskError('this USB maintenance task requires the station owner', 403)
                 with runtime._lock:
                     options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),

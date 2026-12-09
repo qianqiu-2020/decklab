@@ -1918,6 +1918,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertTrue({'list_devices', 'boot_ram', 'list_flash_targets', 'run_fastboot_sequence',
                              'prepare_stream_flash', 'confirm_prepared_stream_flash', 'inspect_flash_disks',
                              'set_boot_priority', 'manage_terminal_input', 'watch_desktop', 'verify_adb_wiring',
+                             'quick_open_desktop', 'get_desktop_login_stage',
                              'list_team_test_cases', 'get_team_test_case', 'get_team_test_round', 'run_team_test_case'} <= tools)
             self.assertFalse({'create_agent_grant', 'copy_file'} & tools)
             status, devices, _ = mcp_call('tools/call', {'name':'list_devices', 'arguments':{}})
@@ -1936,6 +1937,8 @@ class InstalledGatewayTests(unittest.TestCase):
             agent_actor, browser_actor = agent_access['grant_actor'], access['grant_actor']
             self.assertNotEqual(agent_actor, browser_actor)
             browser_post = {**browser_headers, 'Origin': station_origin}
+            self.check_center_maintenance_desktop(fixture, request, station_transport, tls, mcp_call,
+                                                  browser_post, agent_actor, browser_actor, other)
             original = {'key': fixture.device.key, 'serial': serial, 'connection_id': fixture.device.connection_id,
                         'client_id': 'original-browser-fixture', 'actor': 'web'}
             post = mcp.Client.post
@@ -2192,6 +2195,79 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertTrue(interrupted['lease_released'], interrupted)
             node.configure(paused=False, share_all=False, shared_serials=[serial], maintenance_serials=[serial],
                            revision=node.snapshot()['revision'])
+
+    def check_center_maintenance_desktop(self, fixture, request, station_url, tls, mcp_call,
+                                         browser_headers, agent_actor, browser_actor, other):
+        from decklab_core.desktop import DesktopBook, DesktopSessions
+        from test_desktop import Screen
+
+        device = fixture.device
+        secret = 'fixture-maintenance-desktop-secret'
+        config = dict(provider='helper', argv=[sys.executable], display='fixture', display_kind='virtual',
+                      allow_agent=False)
+        target = {'key':device.key, 'connection_id':device.connection_id}
+        arguments = {'device':device.key, 'connection_id':device.connection_id}
+        desktop = DesktopSessions(fixture.manager, DesktopBook({'boards':{device.serial:config}}),
+                                  provider_factory=lambda _: Screen())
+
+        def web(action, payload):
+            status, result, _ = request(station_url, '/api/desktop/' + action, tls,
+                                        headers=browser_headers, payload=payload)
+            self.assertNotIn(secret, json.dumps(result))
+            return status, result
+
+        def tool(name, arguments):
+            _, reply, _ = mcp_call('tools/call', {'name':name, 'arguments':arguments})
+            self.assertNotIn(secret, json.dumps(reply))
+            return reply['result']
+
+        def success(name, arguments):
+            result = tool(name, arguments)
+            self.assertFalse(result.get('isError'), result)
+            return result['structuredContent']
+
+        transient = dict(config, provider='rdp', secret_url='rdp+ntlm-password://fixture:' + secret + '@example.test')
+        with mock.patch.object(fixture.manager, 'desktop', desktop), \
+                mock.patch.object(desktop.setup, 'quick_eligible', return_value=True), \
+                mock.patch.object(desktop.setup, 'quick_config', return_value=(transient, 'initial')) as quick:
+            try:
+                self.assertEqual(web('quick-open', target)[0], 404)
+                self.assertTrue(tool('quick_open_desktop', arguments)['isError'])
+                config['allow_agent'] = True
+                status, availability, _ = request(station_url, '/api/desktop/sessions?' + urlencode(target), tls,
+                                                  headers=browser_headers)
+                self.assertEqual(status, 200, availability)
+                self.assertTrue(availability['quick_connect'])
+                self.assertNotIn('setup', availability)
+                self.assertTrue(tool('quick_open_desktop', dict(arguments, device=other.key,
+                                     connection_id=other.connection_id))['isError'])
+                self.assertEqual(web('quick-open', dict(target, key=other.key, connection_id=other.connection_id))[0], 404)
+                self.assertTrue(tool('quick_open_desktop', dict(arguments, connection_id='stale'))['isError'])
+                quick.assert_not_called()
+
+                opened = success('quick_open_desktop', arguments)['session']
+                self.assertEqual(opened['actor'], agent_actor)
+                self.assertEqual(opened['connection_id'], device.connection_id)
+                self.assertEqual(success('list_desktop_sessions', {'device':device.key})['owned_session'], opened)
+                stage = {'sid':opened['id']}
+                self.assertEqual(web('login-stage', dict(target, **stage))[0], 404)
+                quick.return_value = (None, 'login')
+                self.assertEqual(success('get_desktop_login_stage', dict(arguments, **stage))['login_stage'], 'login')
+                quick.assert_called_with(device, config, stage_only=True, actor=agent_actor)
+                self.assertTrue(success('close_desktop', {'device':device.key, **stage})['ok'])
+
+                quick.return_value = (transient, 'initial')
+                status, opened = web('quick-open', target)
+                self.assertEqual(status, 200, opened)
+                session = opened['session']
+                self.assertEqual(session['actor'], browser_actor)
+                stage = {'sid':session['id']}
+                self.assertTrue(tool('get_desktop_login_stage', dict(arguments, **stage))['isError'])
+                quick.return_value = (None, 'login')
+                self.assertEqual(web('login-stage', dict(target, **stage)), (200, {'key':device.key, 'login_stage':'login'}))
+                self.assertEqual(web('close', dict(target, **stage))[0], 200)
+            finally:
+                desktop.close_actor()
 
     def test_mcp_confirms_the_archive_offer_from_a_web_identify_task(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
@@ -5825,6 +5901,58 @@ class InstalledGatewayTests(unittest.TestCase):
             reread = completed('fixture-eeprom-reread')
             self.assertEqual(reread['result']['mac'], written['result']['mac'])
             self.assertEqual(executor.call_count, 3)
+
+    def test_board_maintainer_can_read_only_the_verified_usb_eeprom(self):
+        from decklab_core.flash_runner import flash_features
+        from test_flash_discovery_integration import usb_candidate
+
+        with self.https_owner_gateway(self.native_flash_station()) as (fixture, _, rpc, _), \
+                mock.patch('decklab_core.native_flash_identity.executor_capabilities', return_value={'eeprom_identity'}):
+            serial = 'EEPROM-FIXTURE'
+            fixture.executor.features = lambda argv: {**flash_features(()), 'eeprom_identity_supported': True}
+            known = usb_candidate((1, 4), serial, strong=True)
+            known.update(mode='loader', serial_source='eeprom')
+            known['identity']['eeprom-serial'] = serial
+            fixture.executor.candidates = [known, dict(usb_candidate((1, 5)), mode='loader')]
+            raw = {'serial':serial, 'mac':'02:00:00:00:00:14', 'digest':'a' * 64}
+            fixture.executor.board_eeprom = executor = mock.Mock(return_value=raw)
+
+            def call(name, token=fixture.token, **arguments):
+                return rpc(token, 'tools/call', {'name':name, 'arguments':arguments})
+
+            def success(name, **arguments):
+                result = call(name, **arguments)
+                self.assertIn('structuredContent', result.get('result', {}), result)
+                return result['result']['structuredContent']
+
+            targets = sorted(success('list_flash_targets')['targets'], key=lambda row: row['usb']['port_path'])
+            target, unbound = [{key: row[key] for key in ('target_id', 'target_generation')} for row in targets]
+            self.assertEqual(success('probe_flash_target', target=target)['target']['serial'], serial)
+            token, grant = fixture.grants.issue('device', serial=serial, role='maintainer')
+            operator, _ = fixture.grants.issue('device', serial=serial, role='operator')
+            other, _ = fixture.grants.issue('device', serial=serial, role='maintainer')
+            caps = success('flash_capabilities', token=token, target=target)
+            self.assertTrue(caps['eeprom_identity_supported'])
+            self.assertFalse(caps['eeprom_identity_write_supported'])
+
+            arguments = {'target':target, 'request_id':'verified-maintainer-eeprom'}
+            self.assertIn('error', call('read_board_eeprom', token=operator, **arguments))
+            self.assertTrue(call('read_board_eeprom', token=token, **dict(arguments, target=unbound))['result']['isError'])
+            executor.assert_not_called()
+            started = success('read_board_eeprom', token=token, **arguments)['task']
+            self.assertEqual(started['actor'], grant['actor'])
+            for _ in range(100):
+                task = success('get_task', token=token, task_id=started['id'])['task']
+                if task['state'] not in ('queued', 'running'):
+                    break
+                time.sleep(.025)
+            self.assertEqual(task['state'], 'completed', task)
+            self.assertEqual(task['result']['mac'], raw['mac'])
+            self.assertEqual(success('read_board_eeprom', token=token, **arguments)['task']['id'], started['id'])
+            self.assertTrue(call('get_task', token=other, task_id=started['id'])['result']['isError'])
+            self.assertIn('error', call('save_board_eeprom', token=token, target=target, read_id=started['id'],
+                                       field='mac', value='02:00:00:00:00:15', request_id='guard-maintainer-write'))
+            executor.assert_called_once()
 
     def test_control_slot_edits_and_credential_rotation_share_web_state(self):
         from types import SimpleNamespace

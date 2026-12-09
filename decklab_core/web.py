@@ -541,7 +541,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             maintainer = self.headers.get_all('X-DeckLab-Desktop-Maintainer') == ['1']
             result = self.manager.desktop.execute(route.rsplit('/', 1)[1], device,
                 self.headers.get('X-DeckLab-Actor') or 'web', {k: v[0] for k, v in q.items()},
-                allow_preview=maintainer)
+                maintainer=maintainer)
             return self._json(result.status, result.payload)
         if route == '/api/hardware':
             device = self._dev(q)
@@ -1035,6 +1035,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if collaborator:
                 collaborator_options['collaborator'] = collaborator
         if route.startswith('/api/desktop/'):
+            if self.headers.get_all('X-DeckLab-Desktop-Maintainer') == ['1']:
+                collaborator_options['maintainer'] = True
             result = self.manager.desktop.execute(route.rsplit('/', 1)[1], d, actor, payload, **collaborator_options)
             return self._json(result.status, result.payload)
         if route == '/api/artifact-create':

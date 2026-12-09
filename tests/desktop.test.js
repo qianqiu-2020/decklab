@@ -95,6 +95,7 @@ function fixture(configuration = {}) {
     const serial = body && body.serial || new URL(url, 'http://decklab.test').searchParams.get('serial');
     let data = {ok: true};
     if (url.startsWith('/api/desktop/sessions')) data = {supported: configured, sessions: configuration.previous ? [configuration.previous] : [],
+      ...(configuration.maintenanceActor ? {quick_connect:true} : {}),
       ...(configuration.setup ? {setup:{revision:'revision-1',quick_connect:!!configuration.quick,connection,hosts:['10.0.0.2'],suggested_user:'user'}} : {})};
     else if (url === '/api/desktop/discover') data = configuration.discovery ? await configuration.discovery() : {candidates:[
       {id:'rdp-service',provider:'rdp',host:'10.0.0.2',port:3389,certificate_sha256:'a'.repeat(64)},
@@ -142,7 +143,10 @@ function fixture(configuration = {}) {
   loadPreact(context); window.preact = context.preact;
   for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop.js']) vm.runInContext(readAsset(file).toString(), context);
   const desktop = window.DeckLabDesktop.create({byId: $, fetch: window.DeckLabUI.fetch,
-    getView: () => view, canPreview: () => false, isOwner: () => !!configuration.quick, clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
+    getView: () => view, canPreview: () => false, isOwner: () => !!configuration.quick,
+    canQuickConnect: () => !!(configuration.quick || configuration.maintenanceActor),
+    maintenanceActor: () => configuration.maintenanceActor || '',
+    clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
     stageCheckDelay: configuration.stageCheckDelay, seatRetryDelay: 10, ackTimeout: configuration.ackTimeout, settingsTimeout: configuration.settingsTimeout,
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: clearImmediate});
   $('desktop-scale').value = 'fit';
@@ -201,6 +205,16 @@ function fixture(configuration = {}) {
     assert.equal(recovered.calls.filter(x => x.url === '/api/desktop/close').length, 0);
     recovered.desktop.close();
   }
+  const maintainer = fixture({connectionId:'current-maintenance-attachment', maintenanceActor:'fixture-maintainer',
+    lostOpen:{actor:'fixture-maintainer', client_id:''}});
+  maintainer.desktop.refresh({key:'board-a', serial:'SERIAL-A', connectionId:'current-maintenance-attachment'});
+  maintainer.$('b-desktop').fire('click');
+  await tick(); await tick();
+  assert.equal(maintainer.calls.filter(x => x.url === '/api/desktop/quick-open').length, 1);
+  assert.equal(maintainer.calls.filter(x => x.url === '/api/desktop/open').length, 0);
+  assert.equal(maintainer.sockets.length, 1);
+  assert.equal(maintainer.calls.filter(x => x.url.startsWith('/api/desktop/sessions?')).length, 2);
+  maintainer.desktop.close();
   for (const switchBoard of [false, true]) {
     const greeter = fixture({setup:true, quick:true, stage:'lxqt-greeter'});
     const login = await greeter.open();

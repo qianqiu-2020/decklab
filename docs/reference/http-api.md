@@ -188,7 +188,7 @@ the recent task list. `serial_artifact`, when present, gives the original
 download artifact ID, byte offset, size of this round's segment and whole-file
 SHA-256. The report and serial artifact must belong to the same task and board.
 
-`POST /api/desktop/login-stage` lets the owner of an active Debian setup viewer check whether the greeter has finished, using the same device, session and client identifiers. Send the active `connection_id` to reject a replaced attachment before the probe. It returns only the login stage.
+`POST /api/desktop/login-stage` lets the controller of an active Debian setup viewer check whether the greeter has finished. Send the session and active `connection_id`. Use the original Web client ID or single-board maintenance credential. It returns only the login stage.
 
 `GET /api/team-test-cases` lets the owner browse the team catalogue. Use
 `view=cases` for the paginated list, `view=groups` for groups, and
@@ -1333,7 +1333,9 @@ If USB ADB is unavailable when the requested desktop requires it, the open reque
 
 `GET /api/desktop/preview` requires the main Web credential and `key`, `serial`, and the active `connection_id`. On an instance without a credential, the route accepts only loopback requests. It reads the existing session and returns `state` (`waiting`, `busy` or `watching`). `watching` includes `png_base64` and the active session's `provider` and `transport`. The response contains no frame ID or session ID and preserves the session owner's observation and input state.
 
-`POST /api/desktop/quick-open` is the Web owner's automatic connection entry.
+`POST /api/desktop/quick-open` is the automatic connection entry for the Web owner
+and the board's maintainer. A maintenance credential requires a configured
+desktop with Agent access enabled and the active `connection_id`.
 For supported images it uses a verified USB ADB connection to identify the board
 and its desktop setup state. Send `connection_id` to bind the request to that
 attachment. Session metadata includes the attachment's `connection_id` for
@@ -1412,7 +1414,7 @@ or cleanup closes the native connection. Summaries omit keys, text and images.
 
 Managed external devices query the **original console**, not DeckLab, at `GET /api/ops/v1/devices`; activity updates go to that console's `/api/ops/v1/devices/<device>/reservations/<lease>`. These are integration dependencies, not additional DeckLab public routes. See [desktop configuration and reservation boundaries](../modules/remote-desktop.md).
 
-主访问身份和持有效网页分享会话的浏览器可以对 `POST /api/flash-target` 提交 `action=eeprom-read`。仅主访问身份可以提交 `action=eeprom-save`。两种操作均通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。以读取结果中的连接代号发起保存，保存尝试后需重新读取才能再次修改。
+主访问身份和持有效网页分享会话的浏览器可以对 `POST /api/flash-target` 提交 `action=eeprom-read`。单板维护授权可读取已经核实属于该板的 USB 目标。仅主访问身份可以提交 `action=eeprom-save`。两种操作均通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。以读取结果中的连接代号发起保存，保存尝试后需重新读取才能再次修改。
 
 Go 工位可在同一路由管理自定义 Fastboot。`sequence-list` 读取工位命令库。`sequence-save` 接收 `name` 和 `script`，编辑时另传 `id` 和 `revision`。`sequence-delete` 接收 `id` 和 `revision`。执行器声明 `custom_fastboot_sequence` 时，主访问身份可用 `sequence-run` 提交 `id`、`revision`、`target_id`、`target_generation` 和唯一的 `request_id`。接口返回 202 和 `flash.operation=fastboot-sequence` 的任务记录。`GET /api/flash-events` 读取 `sequence-step` 记录。出现提交超时，应按原 `request_id` 和 USB 目标查询。命令格式见[自定义 Fastboot](../modules/flashing.md#自定义-fastboot)。
 

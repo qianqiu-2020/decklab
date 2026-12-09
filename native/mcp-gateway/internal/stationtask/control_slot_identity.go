@@ -149,7 +149,7 @@ func bindSlotControl(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, 
 	if proof.USB == nil || req.ConnectionID == nil || *req.ConnectionID != parent.Connection {
 		return nil, controlDownloadIdentity
 	}
-	d, state, _, err := readFlashEEPROM(ctx, tx, proof.Reader)
+	d, state, _, err := readFlashEEPROM(ctx, tx, proof.Reader, "web")
 	if err != nil {
 		return nil, err
 	}

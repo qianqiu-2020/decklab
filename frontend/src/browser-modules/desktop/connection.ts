@@ -38,7 +38,7 @@ interface Session {
   actor?: string;
   client_id?: string;
 }
-interface Availability {supported: boolean; setup?: Setup; sessions?: Session[]}
+interface Availability {supported: boolean; quick_connect?: boolean; setup?: Setup; sessions?: Session[]}
 type OpenReply = {manual: true; login_stage?: string} | {manual?: false; session: Session};
 interface Discovery {candidates?: Service[]; reason?: string}
 interface OpenError extends Error {
@@ -69,6 +69,7 @@ interface Options {
   version(): number;
   current(view: Target, version: number): boolean;
   clientId?: string;
+  maintenanceActor?(): string;
   settingsTimeout?: number;
   canQuickConnect(): boolean;
   sessionId(): string;
@@ -256,7 +257,7 @@ export function createConnection(options: Options) {
 
   function openRoute(manual: boolean): 'read' | 'setup' | 'quick-open' | 'open' {
     if (!availability) return 'read';
-    if (!manual && setup()?.quick_connect && options.canQuickConnect()) return 'quick-open';
+    if (!manual && (setup()?.quick_connect || availability.quick_connect) && options.canQuickConnect()) return 'quick-open';
     return !availability.supported && setup() ? 'setup' : 'open';
   }
 
@@ -276,9 +277,11 @@ export function createConnection(options: Options) {
       const readSessions = () => request<Availability>(sessions(view)).catch(() => null);
       let data = uncertain ? await readSessions() : null;
       if (!options.current(view, version)) return;
-      const original = uncertain && view.connectionId && options.clientId && data?.sessions?.find(session =>
+      const maintainer = options.maintenanceActor?.();
+      const original = uncertain && view.connectionId && (maintainer || options.clientId) && data?.sessions?.find(session =>
         session.id && session.serial === view.serial && session.connection_id === view.connectionId
-        && session.actor === 'web' && session.client_id === options.clientId);
+        && (maintainer ? session.actor === maintainer && !session.client_id
+          : session.actor === 'web' && session.client_id === options.clientId));
       if (original) {
         await actions.connected(original);
         return;
