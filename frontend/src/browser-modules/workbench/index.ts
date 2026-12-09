@@ -266,7 +266,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     openArchive: function (ctx, name, label, url, anchor, query) {
       if (isCurrent(ctx)) archiveTabs.open(ctx, name, label, url, anchor, query);
     },
-    canEdit: function () { return boardRecoveryAuthorized; }
+    canEdit: function () { return boardRecoveryAuthorized || !!maintenanceActor; }
   });
   const loadLogs = archives.load;
   const terminalSearch = terminalWorkspace.mountSearch({

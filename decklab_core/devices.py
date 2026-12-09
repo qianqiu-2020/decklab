@@ -553,7 +553,7 @@ class Manager:
                 self.board_registry.record_identification(serial, 'identified-usb-link', device.by_path)
             return board
 
-    def rename(self, device, label, connection_id=None, expected_serial=None):
+    def rename(self, device, label, connection_id=None, expected_serial=None, *, actor='web'):
         with self.lock:
             if expected_serial is not None and device.serial != expected_serial:
                 raise IdentityError('设备身份已变化，请刷新后修改标签')
@@ -580,9 +580,9 @@ class Manager:
                 if board is None or self._board_view(board) is not device:
                     raise IdentityError('设备身份已变化，请刷新后修改标签')
                 device.record = self.board_registry.rename(
-                    device.serial, label, device.connection_id if device.present else None)
+                    device.serial, label, device.connection_id if device.present else None, actor=actor)
             else:
-                device.record = self.store.rename(device.serial, label)
+                device.record = self.store.rename(device.serial, label, actor=actor)
             return device.key
 
     def prepare_switch(self, device, actor='web', *, serial=None, connection_id=None, client_id=''):

@@ -31,7 +31,7 @@ from .web_settings import SettingsError
 from .settings_restart import activation_status, configure_control, reexecute
 from .agent_grants import AgentGrantStore, GrantRevoked
 from .access_identity import resolve as access_identity
-from .collaboration import FASTBOOT_PRESET_ACTIONS, FASTBOOT_SEQUENCE_ACTIONS, allows as collaboration_allows
+from .collaboration import BOARD_METADATA_WRITES, FASTBOOT_PRESET_ACTIONS, FASTBOOT_SEQUENCE_ACTIONS, allows as collaboration_allows
 from .artifact_actions import body_limit
 from .web_tls import https_listener
 from .httpd import TERMINAL_STREAM_LIMIT, WebTCPServer, admit_terminal_stream
@@ -347,7 +347,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         allowed_static |= frozenset(('/vendor/novnc/source.json',))
     except (OSError, ValueError, KeyError, TypeError):
         pass  # Other services remain usable; packaging verifies the asset set.
-    agent_denied_posts = frozenset(('/api/label', '/api/switch-mode', '/api/rescue', '/api/ssh-enable',
+    agent_denied_posts = frozenset(('/api/switch-mode', '/api/rescue', '/api/ssh-enable',
                                     '/api/probe-settings', '/api/flash-calibrate'))
     session_handoff_routes = frozenset(('/api/session-takeover', '/api/session-release'))
 
@@ -1923,6 +1923,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if grant and grant['scope'] == 'connection' and route in ('/api/image-download', '/api/image-catalog', '/api/image-library'):
                 return self._json(403, {'error': '镜像操作需要设备或全部设备范围的授权'})
             scoped_maintainer = device_maintainer(grant)
+            if (self.command == 'POST' and agent_actor and route.removeprefix('/api/') in BOARD_METADATA_WRITES
+                    and not scoped_maintainer):
+                return self._json(403, {'error': '修改设备标签或日志别名需要单板维护授权'})
             scoped_flash_list = scoped_maintainer and route == '/api/flash-discover'
             if grant and grant['scope'] != 'all' and route == '/api/flash-discover' and not scoped_flash_list:
                 return self._json(403, {'code': 'usb-discovery-scope-required',
@@ -2530,10 +2533,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._agent_route(route, write=True)
         if route == '/api/visual-login-account':
             return self._visual_login_account(write=True)
-        if route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases', '/api/log-alias', '/api/label'):
-            if not self._owner_authorized():
+        board_metadata = route.removeprefix('/api/') in BOARD_METADATA_WRITES
+        if board_metadata or route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases'):
+            if not (self._owner_authorized() or board_metadata and device_maintainer(self._agent_grant())):
+                self._discard_denied_body(body_limit(route))
                 return self._json(403, {'error': '只有主访问凭证可以管理此配置'})
             if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+                self._discard_denied_body(body_limit(route))
                 return self._json(400, {'error': '需要 application/json 请求'})
             return self._proxy()
         if route == '/api/settings-activate':

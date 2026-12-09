@@ -92,9 +92,10 @@ class NativeBoardCatalogue:
             raise RegistryUnavailable()
         return settings
 
-    def rename(self, serial, label, connection_id=None):
+    def rename(self, serial, label, connection_id=None, *, actor='web'):
         label = validate_label(label)
-        reply = self._write('rename', serial=serial, label=label, connection_id=connection_id)
+        audit = {'actor': actor} if actor != 'web' else {}
+        reply = self._write('rename', serial=serial, label=label, connection_id=connection_id, **audit)
         try:
             record = _board(reply.get('board'))
         except RegistryUnavailable:
@@ -131,9 +132,10 @@ class NativeBoardCatalogue:
     def prune_board_usage(self, cutoff):
         self.owner.board_usage('prune', cutoff=cutoff)
 
-    def set_log_alias(self, serial, kind, name, alias):
+    def set_log_alias(self, serial, kind, name, alias, *, actor='web'):
+        audit = {'actor': actor} if actor != 'web' else {}
         reply = self.owner.board_identity('set-log-alias', serial=serial,
-                                          archive_alias=dict(kind=kind, name=name, alias=alias))
+                                          archive_alias=dict(kind=kind, name=name, alias=alias), **audit)
         if reply.get('changed') is not True:
             raise RegistryOutcomeUnknown(None, 'set-log-alias')
 

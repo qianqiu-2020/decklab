@@ -33,6 +33,7 @@ from .httpd import TERMINAL_STREAM_LIMIT, admit_terminal_stream
 from .request_json import load_object
 from .request_client import client_scope, read_client_id, request_client_id
 from .station_queries import DEVICE_MAINTAINER_HEADER
+from .collaboration import BOARD_METADATA_WRITES
 from .terminal_backend import screen_for, terminal_payload
 
 MGR = None  # Direct-handler fixtures may inject a manager; production uses server.manager.
@@ -830,6 +831,13 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
 
     def _post_payload(self, route, payload):
         kind = payload.get('kind')
+        if route.removeprefix('/api/') in BOARD_METADATA_WRITES:
+            actor = payload.get('actor', 'web')
+            if (actor != self.headers.get('X-DeckLab-Actor', 'web') or actor != 'web' and (
+                    self.headers.get_all(DEVICE_MAINTAINER_HEADER) != ['1'] or not payload.get('serial'))):
+                return self._json(403, {'error': '修改设备标签或日志别名需要单板维护授权'})
+            if actor != 'web' and route == '/api/label' and not payload.get('connection_id'):
+                return self._json(400, {'error': '需要当前板卡连接编号'})
         if route == '/api/identify':
             owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
             if owner is not None and owner.supports_board:
@@ -868,8 +876,6 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if route == '/api/switch-mode' and (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                                              or payload.get('actor', 'web') != 'web'):
             return self._json(403, {'error': '只有主访问身份可以准备换板'})
-        if route == '/api/label' and self.headers.get('X-DeckLab-Actor', 'web') != 'web':
-            return self._json(403, {'error': '只有主访问凭证可以修改设备标签'})
         if route == '/api/control-slots':
             if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                     or payload.get('actor', 'web') != 'web'):
@@ -1013,12 +1019,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
 
         actor = str(payload.get('actor') or 'web')[:80]
         if route == '/api/log-alias':
-            if actor != 'web' or self.headers.get('X-DeckLab-Actor', 'web') != 'web':
-                return self._json(403, {'error': '只有主访问凭证可以修改日志别名'})
             try:
                 # Serialize the existence check and saving the mark with log deletion.
                 with self.manager.lock:
-                    result = self._archives().set_alias(d, payload)
+                    if self._dev(q) is not d:
+                        return self._json(404, {'error': 'device connection changed'})
+                    result = self._archives().set_alias(d, payload, actor=actor)
                 return self._json(result.status, result.payload)
             except RegistryOutcomeUnknown:
                 return self._json(503, {'error': '日志别名保存结果未知，请先刷新日志列表核对',
@@ -1121,7 +1127,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             session = d.get_session(sid) if sid.startswith('adb') else None
             if session is None or getattr(session, 'share_creator', '') != creator:
                 return self._json(403, {'error': '分享访客只能控制自己创建的 ADB 会话。可以旁观其他会话。'})
-        actions = DeviceActions(self.manager, recover=try_rescue, recovery_binary=RESCUE_BIN)
+        actions = DeviceActions(self.manager, recover=try_rescue, recovery_binary=RESCUE_BIN,
+                                maintainer_metadata=self.headers.get_all(DEVICE_MAINTAINER_HEADER) == ['1'])
         expected = self.headers.get('X-DeckLab-Connection') or payload.get('connection_id')
         web_serial_input = actor == 'web' and route == '/api/session-send' and payload.get('sid') == 'serial'
         if expected:

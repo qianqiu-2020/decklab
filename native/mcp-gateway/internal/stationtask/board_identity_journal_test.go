@@ -141,6 +141,18 @@ func TestBoardRenamePreservesIdentityAndAuditsOnlyChange(t *testing.T) {
 		generation).Scan(&auditCount, &mappedCount); err != nil || auditCount != 1 || mappedCount != 1 {
 		t.Fatalf("wrong audit or changed identity: %d %d %v", auditCount, mappedCount, err)
 	}
+	rename.Actor = "shared-agent/1234567890abcdef"
+	label := "Maintained"
+	rename.Label = &label
+	for i := 0; i < 2; i++ {
+		if _, err := mutateBoardIdentity(ctx, conn, rename); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE serial=?
+		AND actor=? AND action='board-label-changed'`, rename.Serial, rename.Actor).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("maintainer label audit count = %d, %v", auditCount, err)
+	}
 }
 
 func TestBoardIdentityBindsGenerationAndOnlyProvenArtifacts(t *testing.T) {
@@ -265,7 +277,7 @@ func TestArchiveAliasWritesAreVisibleInOriginalRegistry(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	change := boardIdentityRequest{Action: "set-log-alias", Serial: serial,
+	change := boardIdentityRequest{Action: "set-log-alias", Serial: serial, Actor: "shared-agent/1234567890abcdef",
 		ArchiveAlias: &boardArchiveAlias{Kind: "file", Name: name, Alias: "夜间记录"}}
 	for _, want := range []string{"夜间记录", "重命名", "", ""} {
 		change.ArchiveAlias.Alias = want
@@ -285,6 +297,12 @@ func TestArchiveAliasWritesAreVisibleInOriginalRegistry(t *testing.T) {
 	change.ArchiveAlias.Alias = "line\nfeed"
 	if _, err := mutateBoardIdentity(ctx, conn, change); err == nil {
 		t.Fatal("accepted control character in archive alias")
+	}
+	var events int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE serial=?
+		AND actor=? AND action='log-alias-changed' AND json_extract(detail,'$.name')=?`,
+		serial, change.Actor, name).Scan(&events); err != nil || events != 3 {
+		t.Fatalf("maintainer alias audit count = %d, %v", events, err)
 	}
 }
 

@@ -484,7 +484,7 @@ another board. It limits each side to 4 MiB / 12000 lines and at most 1500 diff
 context rows. Full boot retrieval has no such comparison limit. The newest boot
 ID means the newest detected boundary, not necessarily a currently running board.
 
-An owner can submit `POST /api/log-alias` with `key`, `serial`, `kind`
+An owner or the board's scoped maintainer can submit `POST /api/log-alias` with `key`, `serial`, `kind`
 (`file` or `boot`), `name` (the original filename or boot ID), and `alias`
 (up to 80 characters, or empty to clear). Aliases leave file and boot IDs intact.
 Copied web links carry the board identity, filename, and byte offset in the URL
@@ -530,7 +530,7 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | `/api/identify` | Active serial shell probe, may log in. Optional `init_boot_marker=true` or `association={nonce,serial,reason}`. On Go-owned stations the primary operator's request is backed by an identify task and returns `task_id` and `request_id` after admission. To safely retry an explicit `request_id`, supply the original `serial` (empty for an unidentified connection) and `connection_id`. |
 | `/api/probe` | Sends CR to request a prompt; this writes to the shared console |
 | `/api/ssh-enable` | Explicitly install/start SSH from an already-root serial shell; requires authorization for board changes |
-| `/api/label` | `label`. The main Web operator can rename without moving archives. Pending serial attachments require expected `serial=""` and `connection_id`. Their display label leaves the API key and board registry intact. |
+| `/api/label` | `label`. The owner or the board's scoped maintainer can rename without moving archives. A maintainer must provide the confirmed board `serial` and its current `connection_id`. Owners can also rename pending serial attachments with expected `serial=""` and `connection_id`. The display label for a pending attachment leaves the API key and board registry intact. |
 | `/api/switch-mode` | Prepare this physical attachment for another board |
 | `/api/rescue` | Explicit host USB recovery where supported |
 
@@ -1199,8 +1199,9 @@ continues through its existing `/api/flash-recovery` attempt-bound contract.
 
 ## Agent grant restrictions
 
-Web-issued agent grants, including all-board grants, cannot call `/api/label`,
-`/api/switch-mode`, `/api/rescue`, `/api/ssh-enable` or `/api/session-takeover`.
+Web-issued agent grants, including all-board grants, cannot call `/api/switch-mode`,
+`/api/rescue`, `/api/ssh-enable` or `/api/session-takeover`. Device label and log alias
+writes by an agent require a scoped board maintainer grant.
 GET/POST `/api/probe-settings` is restricted to human web access, including when
 using an environment-configured agent credential.
 They cannot start `kind=ssh-enable` tasks or create board identity markers through

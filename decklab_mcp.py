@@ -49,8 +49,7 @@ from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTermina
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
 MCP_GRANT_SCOPE = ContextVar('decklab_mcp_grant_scope', default=None)
-OWNER_TOOLS = frozenset({'set_log_alias',
-                         'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
+OWNER_TOOLS = frozenset({'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
                          'identify_board_at_control_slot',
                          'save_local_test_case', 'delete_local_test_case',
@@ -60,7 +59,7 @@ OWNER_TOOLS = frozenset({'set_log_alias',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
                          'get_probe_settings', 'set_probe_settings', 'list_device_agent_chats', 'read_device_agent_chat',
                          'get_device_agent_frame',
-                         'send_device_agent_message', 'read_device_agent_turn', 'rename_device',
+                         'send_device_agent_message', 'read_device_agent_turn',
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_image_workspace', 'read_image_workspace_text',
                          'stage_image_workspace_file', 'edit_image_workspace', 'list_team_test_groups',
@@ -2163,7 +2162,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Request cancellation of a task owned by this grant; completed board writes cannot be undone."""
         return call(ctx, adapter.task, device=device, task_id=task_id, cancel=True, execution_lease=execution_lease)
 
-    register_archive_tools(server, adapter.archives, Context, read_only, write, call, owner_call)
+    register_archive_tools(server, adapter.archives, Context, read_only, write, call)
     register_flash_tools(server, adapter, Context, read_only, write, staging, call, owner_call, ToolError)
 
     @server.tool(annotations=staging, structured_output=True)
@@ -2267,8 +2266,8 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=staging, structured_output=True)
     def rename_device(device: str, connection_id: str, label: str, ctx: Context) -> dict[str, Any]:
-        """Owner only. Change the display label of a board or a pending serial connection. Use its connection ID from list_devices, including for historical boards. A label change preserves identity and log history."""
-        return owner_call(ctx, adapter.rename_device, device=device, connection_id=connection_id, label=label)
+        """Change the display label of a board without changing its identity or log history. Use its connection ID from list_devices. A single-board maintainer can rename the authorized board. The station owner can also rename a pending serial connection."""
+        return call(ctx, adapter.rename_device, device=device, connection_id=connection_id, label=label)
 
     @server.tool(annotations=write, structured_output=True)
     def prepare_device_replacement(device: str, connection_id: str, confirmed: bool, ctx: Context) -> dict[str, Any]:

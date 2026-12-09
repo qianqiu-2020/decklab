@@ -31,6 +31,7 @@ OPERATE_TASKS = frozenset((
     'hardware-power-on', 'hardware-power-off', 'hardware-wake', 'hardware-reset', 'hardware-enter-download',
 ))
 MAINTAIN_TASKS = frozenset(('flash', 'ram-boot', 'nor-backup', 'flash-inspect', 'flash-preview', 'identify'))
+BOARD_METADATA_WRITES = frozenset(('label', 'log-alias'))
 FASTBOOT_PRESET_ACTIONS = frozenset(('sequence-list', 'sequence-save', 'sequence-delete'))
 FASTBOOT_SEQUENCE_ACTIONS = FASTBOOT_PRESET_ACTIONS | {'sequence-run'}
 FASTBOOT_SEQUENCE_TOOLS = frozenset(('list_fastboot_sequences', 'save_fastboot_sequence',
@@ -41,6 +42,7 @@ OWNER_OR_DEVICE_MAINTAINER_TOOLS = frozenset({'manage_terminal_input', 'get_visu
                                            'confirm_flash_recovery', 'skip_flash_verification', 'watch_desktop',
                                            'quick_open_desktop', 'get_desktop_login_stage', 'read_board_eeprom',
                                            'read_desktop_clipboard', 'write_desktop_clipboard',
+                                           'rename_device', 'set_log_alias',
                                            'list_local_test_cases', 'get_local_test_round', 'run_local_test_case'})
 MAINTAINER_VISUAL_TOOLS = frozenset((
     'list_visual_cases', 'start_visual_case_run', 'get_visual_case_run', 'list_visual_case_runs',
@@ -103,6 +105,8 @@ def allows(member, method, route, payload=None, *, agent=False):
     if not operator:
         return False
     if agent and maintainer and name in BOARD_VISUAL_WRITE:
+        return True
+    if agent and maintainer and name in BOARD_METADATA_WRITES:
         return True
     if name == 'task-start':
         if payload is None:

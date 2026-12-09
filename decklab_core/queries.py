@@ -138,7 +138,7 @@ class ArchiveQueries:
         except OSError:
             return response(404, {'error': 'log unavailable'})
 
-    def set_alias(self, device, payload):
+    def set_alias(self, device, payload, *, actor='web'):
         serial = payload.get('serial')
         if not serial or device.serial != serial:
             return response(409, {'error': '需要选定已识别的设备'})
@@ -156,7 +156,7 @@ class ArchiveQueries:
             return response(404, {'error': '找不到该日志'})
         alias = alias.strip()
         registry = getattr(self.manager, 'board_registry', None) or self.manager.store
-        registry.set_log_alias(serial, kind, name, alias)
+        registry.set_log_alias(serial, kind, name, alias, actor=actor)
         return response(200, {'alias': alias})
 
     def _query(self, action, params, d, allow_connection_history=True, actor='web'):

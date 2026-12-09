@@ -53,7 +53,8 @@ def validate_identify_request(payload, actor):
 
 
 class DeviceActions:
-    def __init__(self, manager, recover=None, recovery_binary=RESCUE_BIN):
+    def __init__(self, manager, recover=None, recovery_binary=RESCUE_BIN, *, maintainer_metadata=False):
+        self.maintainer_metadata = maintainer_metadata
         self.manager = manager
         self.recover = recover if recover is not None else try_rescue
         self.recovery_binary = recovery_binary
@@ -510,11 +511,12 @@ class DeviceActions:
             return response(200 if r.get('ok') else 502, r)
 
         if action == 'label':
-            if actor != 'web':
-                return response(403, {'ok': False, 'error': '只有主访问凭证可以修改设备标签'})
+            if actor != 'web' and (not self.maintainer_metadata or not d.serial
+                                   or payload.get('serial') != d.serial or not payload.get('connection_id')):
+                return response(403, {'ok': False, 'error': '修改标签需要已核实板卡的单板维护授权'})
             try:
                 key = self.manager.rename(d, payload.get('label'), payload.get('connection_id'),
-                                          payload.get('serial'))
+                                          payload.get('serial'), actor=actor)
                 return response(200, {'ok': True, 'label': d.label, 'device_key': key, 'serial': d.serial,
                                       'attachment_label': d.attachment_label if not d.serial else ''})
             except IdentityError as error:

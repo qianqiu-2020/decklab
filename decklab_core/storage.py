@@ -197,8 +197,16 @@ class Store:
             return {(kind, name): alias for kind, name, alias in self.db.execute(
                 'SELECT kind,name,alias FROM log_aliases WHERE serial=?', (serial,))}
 
-    def set_log_alias(self, serial, kind, name, alias):
+    def set_log_alias(self, serial, kind, name, alias, *, actor='web'):
         with self.lock, self.db:
+            if actor != 'web':
+                old = self.db.execute('SELECT alias FROM log_aliases WHERE serial=? AND kind=? AND name=?',
+                                      (serial, kind, name)).fetchone()
+                if alias == (old[0] if old else ''):
+                    return
+                detail = json.dumps({'kind': kind, 'name': name, 'cleared': not alias}, ensure_ascii=False)
+                self.db.execute('INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)',
+                                (serial, time.time(), actor, 'log-alias-changed', detail))
             if alias:
                 self.db.execute('INSERT INTO log_aliases(serial,kind,name,alias) VALUES(?,?,?,?) '
                                 'ON CONFLICT(serial,kind,name) DO UPDATE SET alias=excluded.alias',
@@ -411,15 +419,20 @@ class Store:
                         'HAVING (SELECT COUNT(*) FROM task_targets t WHERE t.task_id=task_targets.task_id)=1)',
                         (serial, connection_id))
 
-    def rename(self, serial, label):
+    def rename(self, serial, label, *, actor='web'):
         label = validate_label(label)
         with self.lock, self.db:
+            old = self.db.execute('SELECT label FROM boards WHERE serial=?', (serial,)).fetchone() if actor != 'web' else None
             try:
                 cursor = self.db.execute('UPDATE boards SET label=? WHERE serial=?', (label, serial))
             except sqlite3.IntegrityError as e:
                 raise IdentityError('标签已被其他设备使用') from e
             if not cursor.rowcount:
                 raise IdentityError('请先识别设备序列号')
+            if old and old[0] != label:
+                detail = json.dumps({'previous': old[0], 'label': label})
+                self.db.execute('INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)',
+                                (serial, time.time(), actor, 'board-label-changed', detail))
         return self.get(serial)
 
     def touch(self, serial):

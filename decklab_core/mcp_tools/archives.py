@@ -156,11 +156,10 @@ class ArchiveAccess:
         client = self.client(token, device)
         if not client.serial:
             raise ClientError('Log aliases require an identified board')
-        client.actor = 'web'
-        return client.post('/api/log-alias', kind=kind, name=name, alias=alias)
+        return client.post('/api/log-alias', serial=client.serial, kind=kind, name=name, alias=alias)
 
 
-def register_archive_tools(server, access, Context, read_only, write, call, owner_call):
+def register_archive_tools(server, access, Context, read_only, write, call):
     """Register the HTTP archive operations with the selected MCP transport."""
     @server.tool(annotations=read_only, structured_output=True)
     def list_logs(device: str, ctx: Context, archive_connection: str = '') -> dict[str, Any]:
@@ -242,5 +241,5 @@ def register_archive_tools(server, access, Context, read_only, write, call, owne
     @server.tool(annotations=write, structured_output=True)
     def set_log_alias(device: str, kind: Literal['file', 'boot'], name: str, alias: str,
                       ctx: Context) -> dict[str, Any]:
-        """Owner only. Set or clear an archive filename or boot ID alias. An alias can protect a log from retention cleanup; an empty alias clears it."""
-        return owner_call(ctx, access.set_log_alias, device=device, kind=kind, name=name, alias=alias)
+        """Set or clear an archive filename or boot ID alias on the authorized board. An alias can protect a log from retention cleanup; an empty alias clears it."""
+        return call(ctx, access.set_log_alias, device=device, kind=kind, name=name, alias=alias)

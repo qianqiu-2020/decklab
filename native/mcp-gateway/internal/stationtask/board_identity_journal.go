@@ -14,6 +14,7 @@ import (
 
 type boardIdentityRequest struct {
 	Action             string                   `json:"action"`
+	Actor              string                   `json:"actor,omitempty"`
 	Serial             string                   `json:"serial"`
 	Info               json.RawMessage          `json:"info"`
 	Path               string                   `json:"path"`
@@ -66,6 +67,10 @@ func validIdentityConflictReason(reason string) bool {
 }
 
 func validateBoardIdentity(req boardIdentityRequest) error {
+	if req.Actor != "" && (!boardGrantActor.MatchString(req.Actor) ||
+		(req.Action != "rename" && req.Action != "set-log-alias")) {
+		return &QueueFailure{403, "invalid board metadata actor"}
+	}
 	if req.Action == "rename" || req.Action == "rename-attachment" {
 		return validateBoardRename(req)
 	}
@@ -210,8 +215,12 @@ func renameBoardRegistry(ctx context.Context, tx *sql.Tx, req boardIdentityReque
 		return nil, err
 	}
 	detail, _ := json.Marshal(map[string]string{"previous": old.Label, "label": *req.Label})
+	actor := req.Actor
+	if actor == "" {
+		actor = "web"
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
-		VALUES(?,?,'web','board-label-changed',?)`, req.Serial, now, string(detail)); err != nil {
+		VALUES(?,?,?,'board-label-changed',?)`, req.Serial, now, actor, string(detail)); err != nil {
 		return nil, err
 	}
 	old.Label = *req.Label
@@ -542,7 +551,7 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 			changed := err == nil
 			reply.Changed = &changed
 		case "set-log-alias":
-			err = saveArchiveAlias(ctx, tx, req.Serial, *req.ArchiveAlias)
+			err = setBoardArchiveAlias(ctx, tx, req, now)
 			changed := err == nil
 			reply.Changed = &changed
 		}
@@ -552,4 +561,27 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 		}
 		return reply, err
 	})
+}
+
+func setBoardArchiveAlias(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) error {
+	item := *req.ArchiveAlias
+	if req.Actor == "" {
+		return saveArchiveAlias(ctx, tx, req.Serial, item)
+	}
+	var previous string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(
+		(SELECT alias FROM log_aliases WHERE serial=? AND kind=? AND name=?),'')`,
+		req.Serial, item.Kind, item.Name).Scan(&previous); err != nil {
+		return err
+	}
+	if previous == item.Alias {
+		return nil
+	}
+	if err := saveArchiveAlias(ctx, tx, req.Serial, item); err != nil {
+		return err
+	}
+	detail, _ := json.Marshal(map[string]any{"kind": item.Kind, "name": item.Name, "cleared": item.Alias == ""})
+	_, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+		VALUES(?,?,?,'log-alias-changed',?)`, req.Serial, now, req.Actor, string(detail))
+	return err
 }

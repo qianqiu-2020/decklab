@@ -1922,6 +1922,7 @@ class InstalledGatewayTests(unittest.TestCase):
                              'set_boot_priority', 'manage_terminal_input', 'watch_desktop', 'verify_adb_wiring',
                              'quick_open_desktop', 'get_desktop_login_stage',
                              'read_desktop_clipboard', 'write_desktop_clipboard',
+                             'rename_device', 'set_log_alias',
                              'list_team_test_cases', 'get_team_test_case', 'get_team_test_round', 'run_team_test_case'} <= tools)
             self.assertFalse({'create_agent_grant', 'copy_file'} & tools)
             status, devices, _ = mcp_call('tools/call', {'name':'list_devices', 'arguments':{}})
@@ -2040,11 +2041,48 @@ class InstalledGatewayTests(unittest.TestCase):
                              for action in expected_actions} <= audited, audited)
             self.check_center_visual_runner(fixture, base, serial, other, node, mcp_call,
                                             request, station_transport, tls, browser_post, agent['token'])
+            self.check_center_board_metadata(fixture, other, mcp_call, handoff_web, agent_actor, browser_actor)
             self.assertEqual(exchange(agent_ticket, 'mcp')[0], 403)
             node.configure(paused=False, share_all=False, shared_serials=[serial],
                            maintenance_serials=[], revision=node.snapshot()['revision'])
             self.assertEqual(mcp_call('tools/list', {})[0], 401)
             self.assertEqual(request(station_transport, '/api/devices', tls, headers=browser_headers)[0], 401)
+
+    def check_center_board_metadata(self, fixture, other, mcp_call, web, agent_actor, browser_actor):
+        device = fixture.device
+        scope = {'key':device.key, 'serial':device.serial, 'connection_id':device.connection_id}
+        label_route, alias_route = '/api/label', '/api/log-alias'
+        self.assertEqual(web(label_route, dict(scope, key=other.key, label='Wrong'))[0], 404)
+        self.assertEqual(web(label_route, dict(scope, connection_id='stale-fixture', label='Wrong'))[0], 404)
+        self.assertEqual(web(label_route, {'key':device.key, 'serial':device.serial, 'label':'Wrong'})[0], 400)
+        status, renamed = web(label_route, dict(scope, label='Browser-fixture-label', actor='web'))
+        self.assertEqual(status, 200, renamed)
+        self.assertEqual(renamed['serial'], scope['serial'])
+
+        def tool(tool_name, **arguments):
+            return mcp_call('tools/call', {'name':tool_name, 'arguments':arguments})[1]['result']
+
+        label = tool('rename_device', device=device.key, connection_id=scope['connection_id'],
+                     label='MCP-fixture-label')['structuredContent']
+        self.assertEqual(label['serial'], scope['serial'])
+        self.assertEqual(device.label, 'MCP-fixture-label')
+        self.assertEqual(device.connection_id, scope['connection_id'])
+        self.assertTrue(tool('rename_device', device=other.key, connection_id=other.connection_id,
+                             label='Wrong')['isError'])
+        name = 'fixture-serial.log'
+        with mock.patch.object(device, 'log_files', return_value=[{'name':name, 'kind':'serial'}]):
+            scope['key'] = device.key
+            self.assertEqual(web(alias_route, dict(scope, key=other.key, kind='file', name=name, alias='Wrong'))[0], 404)
+            self.assertEqual(web(alias_route, dict(scope, kind='file', name='missing.log', alias='Wrong'))[0], 404)
+            self.assertEqual(web(alias_route, dict(scope, kind='file', name=name, alias='Browser archive'))[1]['alias'],
+                             'Browser archive')
+            self.assertEqual(tool('set_log_alias', device=device.key, kind='file', name=name,
+                                  alias='MCP archive')['structuredContent']['alias'], 'MCP archive')
+            self.assertTrue(tool('set_log_alias', device=other.key, kind='file', name=name, alias='Wrong')['isError'])
+        self.assertEqual(fixture.manager.store.log_aliases(scope['serial']), {('file',name):'MCP archive'})
+        recorded = {(item['actor'],item['action']) for item in fixture.manager.store.events(scope['serial'])}
+        self.assertTrue({(actor, action) for actor in (agent_actor,browser_actor)
+                         for action in ('board-label-changed','log-alias-changed')} <= recorded, recorded)
 
     def check_center_visual_runner(self, fixture, base, serial, other, node, mcp_call,
                                    request, station, tls, browser, agent_token):
