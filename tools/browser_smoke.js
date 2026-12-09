@@ -194,7 +194,7 @@ const server = http.createServer((req, res) => {
       req.on('end', () => {
         const payload = JSON.parse(body);
         if (u.pathname === '/api/probe-settings') {
-          probeSettingsPosts.push(payload);
+          probeSettingsPosts.push({payload, clientId:req.headers['x-decklab-client-id']});
           return sendProbeSettings(() => { probeSettings = {...probeSettings, ...payload}; return {ok:true, ...probeSettings}; });
         }
         if (u.pathname === '/api/task-start') {

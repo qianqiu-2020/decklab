@@ -80,8 +80,10 @@ module.exports = async function probeSettings({evaluate, rpc, out, posts, fixtur
   await pendingSave();
   await wait(status + '.textContent.includes("已保存")', 'save receipt missing');
   assert.equal(probeSettingsPosts.length, before + 1);
-  assert.deepEqual(probeSettingsPosts.at(-1), {key:board.key, connection_id:connection, mode:'custom', command:draft,
-    client_id:await evaluate('DeckLabUI.clientId')});
+  assert.deepEqual(probeSettingsPosts.at(-1), {
+    payload:{key:board.key, connection_id:connection, mode:'custom', command:draft},
+    clientId:await evaluate('DeckLabUI.clientId'),
+  });
   assert.equal(writes(), initialWrites, 'saving settings must not run a task or enter a shell command');
   fs.writeFileSync(path.join(out, 'ui-probe-settings.png'), Buffer.from((await rpc('Page.captureScreenshot', {format:'png'})).data, 'base64'));
 
