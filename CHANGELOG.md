@@ -998,6 +998,7 @@
   while preserving horizontal scrolling for long lines.
 
 [Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.167...HEAD
+[1.19.182]: #119182---2026-12-09
 [1.19.181]: #119181---2026-12-09
 [1.19.180]: #119180---2026-12-09
 [1.19.179]: #119179---2026-12-09
