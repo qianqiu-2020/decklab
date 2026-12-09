@@ -26,6 +26,32 @@ git push github v1.19.0
 
 内部打包项目维护更新目录、资源中心、信任的 CA 证书和可选组件清单。发布凭据和签名私钥由受保护的流水线变量或组织密钥服务提供。工位安装包只接收运行时需要的默认地址、公开证书和选定组件。本地构建也通过参数显式传入这些输入。`build/` 可暂存文件和回执，长期配置由私有打包项目按版本管理。
 
+## 发布 Kubernetes 中心
+
+在有 Docker、kubectl 和 crane 的 Linux 发布机上配置一次 `~/.config/decklab/center-release.json`。流水线也可通过 `--config` 传入同样的私有配置。用现有 Docker 登录和 Kubernetes 身份访问镜像仓库与集群。备份镜像需要 Python 3 和 SQLite，并使用组织审核过的镜像摘要。
+
+```json
+{
+  "context": "example-work-cluster",
+  "namespace": "decklab-fleet",
+  "image_repository": "registry.example.test/platform/decklab-center",
+  "origin": "https://fleet.example.test",
+  "backup_image": "registry.example.test/platform/python-sqlite@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+```
+
+使用中心的实际外部地址和镜像仓库。部署名称和容器名默认是 `decklab-center` 和 `center`，可在配置文件中通过 `deployment` 和 `container` 修改。发布机需要信任中心证书。也可用 `ca_file` 指定相对于配置文件的信任链路径。
+
+```sh
+python3 tools/release_center.py deploy --ref HEAD
+python3 tools/release_center.py status
+python3 tools/release_center.py rollback
+```
+
+`deploy` 从所选 Git 提交构建镜像，复用 Go 依赖和编译缓存，按提交号推送并核对镜像摘要。它通过临时只读容器备份 SQLite，更新 Deployment 中的镜像，等待 Kubernetes 就绪并从实际 HTTPS 入口核对版本。已上线的同一提交直接返回当前状态。中断后用同一提交重跑会继续之前的切换。HTTPS 验收失败时恢复前一个镜像。手动回滚同样沿用当前数据库，数据库结构变更前应在备份副本上验证旧服务能够读取。
+
+配置旁边的 `center-release.state/` 保存最近一次发布的回执和备份。普通发布自动检查 Kubernetes 和中心 HTTPS。需要验证板卡行为时，另按变更选择相应的实板场景。
+
 ## 构建与草稿
 
 推送主分支后，Linux 和 Windows 并行构建，并上传通过验收的包。Linux 在 Ubuntu 22.04 和 24.04 分别验证全新安装。Windows 使用安装器执行安装和卸载，逐文件核对安装结果、USB 驱动材料和第三方声明。两条渠道以 1.19.148 为升级验收起点，后续按同渠道上一受支持版本验证更新。

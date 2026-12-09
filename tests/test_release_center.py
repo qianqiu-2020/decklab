@@ -1,0 +1,115 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools.release_center import Center
+
+
+PREVIOUS_IMAGE = 'registry.example.test/center@sha256:' + '1' * 64
+NEW_IMAGE = 'registry.example.test/center@sha256:' + '2' * 64
+SOURCE = 'a' * 40
+
+
+class LocalCenter(Center):
+    def __init__(self, state):
+        self.state = state
+        self.repository = 'registry.example.test/center'
+        self.container = 'center'
+        self.image = PREVIOUS_IMAGE
+        self.version = '1.19.180'
+        self.source = 'b' * 40
+        self.snapshots = []
+        self.transitions = []
+        self.failure = None
+
+    def deployment(self):
+        return {'spec': {'template': {'spec': {'containers': [{'name': 'center', 'image': self.image}]}}}}
+
+    def status(self):
+        return dict(image=self.image, health={'version': self.version}, source=self.source, ready_replicas=1)
+
+    def snapshot(self, image, destination):
+        self.snapshots.append(image)
+        destination.write_bytes(b'fixture')
+        return '3' * 64
+
+    def switch(self, expected, desired):
+        assert self.read_receipt()['backup_sha256'] == '3' * 64
+        assert (self.state / 'before.sqlite3').is_file()
+        assert self.image == expected
+        self.transitions.append((expected, desired))
+        self.image = desired
+
+    def ready(self, image, version):
+        if image == NEW_IMAGE and self.failure:
+            raise self.failure
+        if self.image != image:
+            raise ValueError('Wrong image')
+        self.version = version
+        self.source = SOURCE if self.image == NEW_IMAGE else 'b' * 40
+        return self.status()
+
+
+class CenterReleaseTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.center = LocalCenter(Path(root.name))
+        source = patch('tools.release_center.source_at', return_value=(SOURCE, '1.19.181'))
+        publish = patch('tools.release_center.published_image', return_value=NEW_IMAGE)
+        self.addCleanup(source.stop)
+        self.addCleanup(publish.stop)
+        source.start()
+        self.publish = publish.start()
+
+    def test_deploy_saves_backup_then_switches_and_repeat_is_a_noop(self):
+        receipt = self.center.deploy('HEAD')
+        self.assertEqual(receipt['result'], 'deployed')
+        self.assertEqual(self.center.read_receipt(), receipt)
+        self.assertEqual(self.center.deploy('HEAD')['result'], 'already-deployed')
+        self.assertEqual(self.center.snapshots, [PREVIOUS_IMAGE])
+        self.assertEqual(self.center.transitions, [(PREVIOUS_IMAGE, NEW_IMAGE)])
+        self.publish.assert_called_once()
+
+    def test_unhealthy_release_restores_the_previous_image(self):
+        self.center.failure = ValueError('Health check failed')
+        with self.assertRaisesRegex(ValueError, 'Health check failed'):
+            self.center.deploy('HEAD')
+        self.assertEqual(self.center.transitions, [(PREVIOUS_IMAGE, NEW_IMAGE), (NEW_IMAGE, PREVIOUS_IMAGE)])
+        receipt = self.center.read_receipt()
+        self.assertEqual(receipt['result'], 'rolled-back')
+        self.assertEqual(receipt['final']['health']['version'], '1.19.180')
+
+    def test_interrupted_rollout_resumes_without_another_build_or_backup(self):
+        self.center.failure = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.center.deploy('HEAD')
+        self.assertEqual(self.center.read_receipt()['result'], 'prepared')
+        self.center.failure = None
+        self.assertEqual(self.center.deploy('HEAD')['result'], 'deployed')
+        self.assertEqual(self.center.transitions, [(PREVIOUS_IMAGE, NEW_IMAGE)])
+        self.assertEqual(self.center.snapshots, [PREVIOUS_IMAGE])
+        self.publish.assert_called_once()
+
+    def test_rollback_will_not_replace_an_unrelated_deployment(self):
+        self.center.deploy('HEAD')
+        self.center.image = 'registry.example.test/center@sha256:' + '4' * 64
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            self.center.rollback()
+        self.assertEqual(len(self.center.transitions), 1)
+
+    def test_json_patch_guards_current_image_and_preserves_other_fields(self):
+        deployment = self.center.deployment()
+        with patch.object(self.center, 'deployment', return_value=deployment), patch('tools.release_center.run') as run:
+            self.center.command = ('kubectl', '-n', 'example')
+            self.center.name = 'decklab-center'
+            Center.switch(self.center, PREVIOUS_IMAGE, NEW_IMAGE)
+        patch_doc = json.loads(run.call_args.args[-1])
+        prefix = '/spec/template/spec/containers/0'
+        self.assertEqual(patch_doc, [
+            {'op': 'test', 'path': prefix + '/name', 'value': 'center'},
+            {'op': 'test', 'path': prefix + '/image', 'value': PREVIOUS_IMAGE},
+            {'op': 'replace', 'path': prefix + '/image', 'value': NEW_IMAGE},
+        ])

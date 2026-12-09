@@ -10,10 +10,11 @@ RUN node frontend/build.mjs
 FROM ${GO_IMAGE} AS native-builder
 WORKDIR /source
 COPY native/fleet-center/go.mod native/fleet-center/go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod GOTOOLCHAIN=go1.26.6 go mod download
 COPY native/fleet-center/ ./
 COPY decklab_core/version.py /source/version.py
-RUN version="$(sed -n "s/^__version__ = '\([^']*\)'.*$/\1/p" /source/version.py)" \
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    version="$(sed -n "s/^__version__ = '\([^']*\)'.*$/\1/p" /source/version.py)" \
     && test -n "$version" \
     && CGO_ENABLED=0 GOTOOLCHAIN=go1.26.6 go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$version" \
        -o /artifact/decklab-center ./cmd/decklab-center
