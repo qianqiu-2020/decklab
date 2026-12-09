@@ -432,9 +432,11 @@ class TaskActions:
                     context.check()
                     raise
                 except TaskError as error:
-                    if (native_identify and not marker and getattr(error, 'code', None) == 'board-identity-blocked'
-                            and getattr(error, 'blocking_task_id', None)):
-                        context.store.record_blocker(context.id, error.blocking_task_id)
+                    if native_identify and not marker and getattr(error, 'code', None) == 'board-identity-blocked':
+                        if blocker := getattr(error, 'blocking_task_id', None):
+                            context.store.record_blocker(context.id, {'blocking_task_id': blocker})
+                        elif lease_block := getattr(error, 'lease_block', None):
+                            context.store.record_blocker(context.id, {'lease_block': lease_block})
                     raise
                 if result.status >= 400 or not result.payload.get('ok'):
                     if native_terminal:

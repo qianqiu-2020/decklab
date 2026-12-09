@@ -526,6 +526,8 @@
     '原任务仍占用板卡或 USB。':'The original task still holds the board or USB connection.',
     '查看占用任务':'View blocking task',
     '已读取板卡信息，原任务仍占用设备，暂未更新身份。请查看占用任务。':'Board information was read, but the original task still holds the device. Open the blocking task before updating the identity.',
+    '已读取板卡信息，原设备的执行占用待恢复。请打开已登记的设备，核实原操作停止后恢复执行占用。':'Board information was read. Open the registered board and verify that the original operation has stopped before recovering its execution lease.',
+    '已读取板卡信息，原设备仍被其他操作者占用。请在原设备页面查看占用者，释放后再识别。':'Board information was read. Check who holds the registered board and retry identification after they release it.',
     '发送前检查失败，未向控制器发出指令。请核对控制器连接和槽位配置。':'The preflight check failed before sending a command. Check the controller connection and slot configuration.',
     '控制结果未确认。请先检查板卡当前状态和原任务回执，再执行下一次操作。':'The control outcome is unconfirmed. Check the board state and the original receipt before taking another action.',
     '写入结果待核实':'Write outcome needs verification', '部分写入':'Partial write', '未写盘':'No disk writes',

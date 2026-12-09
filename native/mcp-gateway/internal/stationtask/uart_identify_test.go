@@ -57,6 +57,45 @@ func TestPendingUARTIdentifyRecordsOriginalRecoveryHold(t *testing.T) {
 	}
 }
 
+func TestPendingUARTIdentifyExplainsUnreleasedBoardLease(t *testing.T) {
+	conn, admission, change := pendingUARTIdentifyFixture(t)
+	ctx := t.Context()
+	addUARTIdentityRegistryColumns(t, conn)
+	if _, err := conn.ExecContext(ctx, "UPDATE board_input_owners SET state='recovery' WHERE serial='mock-board'"); err != nil {
+		t.Fatal(err)
+	}
+	change.Event = "update"
+	change.Progress = json.RawMessage(`{"phase":"applying-probe-result","done":0,"total":1,
+		"stages":[{"phase":"reading-probe-result","at_ms":2},{"phase":"applying-probe-result","at_ms":3}]}`)
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not record the original UART frame: %t %v", changed, err)
+	}
+	_, err := mutateBoardIdentity(ctx, conn, boardIdentityRequest{
+		Action: "bind-uart-identify", IdentifyTaskID: change.TaskID, Serial: "mock-board",
+		Info: json.RawMessage(`{"serial":"mock-board"}`), ConnectionID: &admission.ConnectionID,
+		Path: admission.Identify.Path, Device: admission.Identify.Device,
+	})
+	checkDesktopFailure(t, err, 423)
+	if err.Error() != "execution lease requires recovery" {
+		t.Fatalf("expected recovery lease denial, got %v", err)
+	}
+	change.Event, change.Progress, change.Result = "identity-blocked", nil, json.RawMessage(`{"lease_block":"lease-recovery"}`)
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not record the board lease denial: %t %v", changed, err)
+	}
+	change.Event, change.Result, change.Entered = "fail", nil, true
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not finish the blocked identification: %t %v", changed, err)
+	}
+	var code, message, lease string
+	err = conn.QueryRowContext(ctx, `SELECT json_extract(result,'$.code'),error,
+		(SELECT state FROM board_input_owners WHERE serial='mock-board') FROM tasks WHERE id=?`,
+		change.TaskID).Scan(&code, &message, &lease)
+	if err != nil || code != "board-identity-lease-recovery" || !strings.Contains(message, "恢复执行占用") || lease != "recovery" {
+		t.Fatalf("invalid lease recovery result: %s %s %s %v", code, message, lease, err)
+	}
+}
+
 func pendingUARTIdentifyFixture(t *testing.T, resetSlot ...string) (*sql.Conn, boardAdmission, boardTransition) {
 	t.Helper()
 	conn, admission := boardJournalFixture(t)

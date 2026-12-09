@@ -423,12 +423,20 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			var detail map[string]string
 			if binding.provisionsBootMarker() || !binding.Issued || outcome != "issued" ||
 				progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) ||
-				json.Unmarshal(req.Result, &detail) != nil || len(detail) != 1 ||
-				detail["blocking_task_id"] == req.TaskID || !taskReceiptID.MatchString(detail["blocking_task_id"]) {
+				json.Unmarshal(req.Result, &detail) != nil || len(detail) != 1 {
 				return false, staleUARTIdentify
 			}
-			row.Result["blocking_task_id"] = json.RawMessage(strconv.Quote(detail["blocking_task_id"]))
-			row.Result["code"] = json.RawMessage(`"board-identity-blocked"`)
+			switch {
+			case taskReceiptID.MatchString(detail["blocking_task_id"]) && detail["blocking_task_id"] != req.TaskID:
+				row.Result["blocking_task_id"] = json.RawMessage(strconv.Quote(detail["blocking_task_id"]))
+				row.Result["code"] = json.RawMessage(`"board-identity-blocked"`)
+			case detail["lease_block"] == "lease-recovery":
+				row.Result["code"] = json.RawMessage(`"board-identity-lease-recovery"`)
+			case detail["lease_block"] == "input-owned":
+				row.Result["code"] = json.RawMessage(`"board-identity-input-owned"`)
+			default:
+				return false, staleUARTIdentify
+			}
 			row.Result["cleanup_confirmed"] = json.RawMessage("true")
 			outcome = "observed"
 		case "association-offer":
@@ -512,8 +520,13 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 				outcome = "observed"
 				message = "该序列号已确认不唯一，请核实后确认关联原档案"
 			}
-			if string(row.Result["code"]) == `"board-identity-blocked"` {
+			switch string(row.Result["code"]) {
+			case `"board-identity-blocked"`:
 				message = "已读取板卡信息，原任务仍占用设备，暂未更新身份。请查看占用任务。"
+			case `"board-identity-lease-recovery"`:
+				message = "已读取板卡信息，原设备的执行占用待恢复。请打开已登记的设备，核实原操作停止后恢复执行占用。"
+			case `"board-identity-input-owned"`:
+				message = "已读取板卡信息，原设备仍被其他操作者占用。请在原设备页面查看占用者，释放后再识别。"
 			}
 			if binding.provisionsBootMarker() {
 				if row.Result["boot_marker_refusal"] != nil {

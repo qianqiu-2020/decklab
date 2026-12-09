@@ -33,6 +33,7 @@ class StationRegistrySelectionTests(unittest.TestCase):
             with patch.object(owner, '_attachment_loss', return_value=None), \
                     patch.object(owner, '_dispatch', side_effect=[
                         {'version':1, 'status':423, 'detail':'board operation or recovery hold is active', 'blocking_task_id':blocker},
+                        {'version':1, 'status':423, 'detail':'execution lease requires recovery'},
                         {'version':1, 'status':200, 'identity':{'last_seen':1}},
                     ]), patch.object(owner, '_fail_channel') as abort:
                 with self.assertRaises(TaskError) as rejected:
@@ -40,6 +41,10 @@ class StationRegistrySelectionTests(unittest.TestCase):
                 self.assertEqual(rejected.exception.status, 423)
                 self.assertEqual(rejected.exception.blocking_task_id, blocker)
                 self.assertEqual(rejected.exception.code, 'board-identity-blocked')
+                with self.assertRaises(TaskError) as lease:
+                    owner._call('board-identity', {'action':'bind-uart-identify'}, mutates=True)
+                self.assertEqual(lease.exception.lease_block, 'lease-recovery')
+                self.assertFalse(hasattr(lease.exception, 'blocking_task_id'))
                 following = owner._call('board-identity', {'action':'touch'}, mutates=True)
                 self.assertEqual(following['identity'], {'last_seen':1})
                 abort.assert_not_called()

@@ -627,6 +627,10 @@ class NativeRegistryOwner:
                         error.blocking_task_id = blocking
                     if operation == 'board-identity':
                         error.code = 'board-identity-blocked'
+                        if detail == 'execution lease requires recovery':
+                            error.lease_block = 'lease-recovery'
+                        elif detail == 'board execution is owned by another client':
+                            error.lease_block = 'input-owned'
                     raise error
                 if status in _ERRORS:
                     detail = reply.get('detail')
