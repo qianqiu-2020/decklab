@@ -6,8 +6,8 @@ import {fileURLToPath} from 'node:url';
 import {banner, bundleAssets, bundleFleetDashboard} from './emit-assets.mjs';
 
 const staticDir = new URL('../static/', import.meta.url);
-const fleetDirectory = new URL('../decklab_fleet/ui/', import.meta.url);
-const fleetDashboard = new URL('../decklab_fleet/ui/app.js', import.meta.url);
+const fleetDirectory = new URL('../native/fleet-center/ui/', import.meta.url);
+const fleetDashboard = new URL('app.js', fleetDirectory);
 const stationPage = new URL('../index.html', import.meta.url);
 
 const output = mkdtempSync(join(tmpdir(), 'decklab-frontend-'));

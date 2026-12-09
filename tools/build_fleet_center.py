@@ -1,4 +1,4 @@
-"""Build the standalone resource center for hosts with Python 3.10 or newer."""
+"""Build the legacy Python resource center for compatibility tests."""
 import argparse
 import os
 import sys
@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.frontend_assets import prepare_frontend
 
-ASSETS = ('__init__.py', '__main__.py', 'certificates.py', 'frontend.py', 'http.py', 'mcp.py', 'store.py',
-          'ui/index.html', 'ui/app.js', 'ui/style.css')
+MODULES = ('__init__.py', '__main__.py', 'certificates.py', 'frontend.py', 'http.py', 'mcp.py', 'store.py')
+UI = ('index.html', 'app.js', 'style.css')
 
 
 def build(output):
@@ -32,8 +32,10 @@ def build(output):
                                'LICENSE', 'NOTICE', 'vendor/preact/preact.umd.js',
                                'vendor/preact/LICENSE', 'vendor/preact/source.json'):
                     content[shared] = (ROOT / shared).read_bytes()
-                for item in ASSETS:
+                for item in MODULES:
                     content['decklab_fleet/' + item] = (ROOT / 'decklab_fleet' / item).read_bytes()
+                for item in UI:
+                    content['decklab_fleet/ui/' + item] = (ROOT / 'native/fleet-center/ui' / item).read_bytes()
                 for path, data in content.items():
                     member = zipfile.ZipInfo(path)
                     member.external_attr = 0o644 << 16

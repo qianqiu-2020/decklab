@@ -21,9 +21,9 @@ class DevelopmentFrontendTests(unittest.TestCase):
     def test_cold_start_waits_for_valid_sources_and_reloads_after_saves(self):
         with tempfile.TemporaryDirectory(prefix='decklab-dev-test-') as directory:
             checkout = Path(directory)
-            for name in ('frontend', 'static', 'tools', 'decklab_core', 'decklab_fleet', 'vendor'):
+            for name in ('frontend', 'static', 'tools', 'decklab_core', 'vendor'):
                 patterns = ['__pycache__', '.build*', 'node_modules']
-                if name in ('static', 'decklab_fleet'):
+                if name == 'static':
                     patterns.append('*.js')
                 shutil.copytree(ROOT / name, checkout / name, ignore=shutil.ignore_patterns(*patterns))
             (checkout / 'frontend/node_modules').symlink_to(ROOT / 'frontend/node_modules', target_is_directory=True)

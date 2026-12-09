@@ -81,9 +81,12 @@ def build_public_center(repository, commit, version):
         native_recipe = 'tools/build_go_fleet_center.py'
         native = bool(subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', native_recipe]).strip())
         recipe = native_recipe if native else 'tools/build_fleet_center.py'
-        inputs = [recipe, 'decklab_fleet', 'decklab_core', 'LICENSE', 'NOTICE']
+        inputs = [recipe, 'decklab_core', 'LICENSE', 'NOTICE']
         if native:
             inputs.extend(['native/fleet-center', 'packaging/decklab-center-go.service'])
+        if not native or not subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--',
+                                                     'native/fleet-center/ui/index.html']).strip():
+            inputs.append('decklab_fleet')
         preact = 'vendor/preact'
         if subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', preact]).strip():
             inputs.append(preact)

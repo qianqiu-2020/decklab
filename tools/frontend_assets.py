@@ -11,7 +11,7 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FLEET_BUNDLE = 'decklab_fleet/ui/app.js'
+FLEET_BUNDLE = 'native/fleet-center/ui/app.js'
 
 
 @contextmanager

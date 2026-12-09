@@ -33,8 +33,7 @@ def source_state(paths):
 def python_sources():
     for name in ('decklab_demo.py', 'decklab_mcp.py', 'decklabctl.py'):
         yield ROOT / name
-    for directory in ('decklab_core', 'decklab_fleet'):
-        yield from (ROOT / directory).rglob('*.py')
+    yield from (ROOT / 'decklab_core').rglob('*.py')
 
 
 def stop_process(process):

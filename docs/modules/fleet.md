@@ -113,7 +113,7 @@ docker push "$center_image"
 
 从旧 Python 中心切换时，先在生产数据库的备份副本上测试两个版本依次打开。更新镜像时去掉
 旧 Deployment 中指定 Python 命令和挂载代码的覆盖配置，保留数据卷、TLS 及工位签发配置。
-回退需要原镜像摘要、命令和代码 ConfigMap。重建旧镜像可显式指定 `--target python-rollback`。
+回退时使用部署时保留的原镜像摘要、命令和代码 ConfigMap，并先在数据库备份副本上确认可读取。
 
 请用部署版本对应的镜像名替换示例。下面的 Kustomize 覆盖可以放在仓库根下的
 `fleet-site/`，按实际地址和存储类调整。没有动态供给时，由集群管理员准备访问模式和

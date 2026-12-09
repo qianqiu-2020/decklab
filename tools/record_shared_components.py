@@ -20,6 +20,7 @@ COMPONENTS = {
 }
 
 GO_CENTER_RECIPE = 'tools/build_go_fleet_center.py'
+GO_CENTER_BUNDLE = 'native/fleet-center/ui/app.js'
 
 
 def sha(data):
@@ -45,6 +46,7 @@ def build_record(repo, commit, tree, artifacts):
         # Go compiles all matching files, including platform-specific and embedded inputs.
         known = set(git('ls-tree', '-r', '--name-only', commit, '--', package).decode().splitlines())
         actual = {p.relative_to(tree).as_posix() for p in (tree / package).rglob('*') if p.is_file() or p.is_symlink()}
+        actual.discard(GO_CENTER_BUNDLE)
         if known != actual:
             raise ValueError(package + ' package file set differs from reviewed commit')
         return sorted(known)
@@ -53,8 +55,10 @@ def build_record(repo, commit, tree, artifacts):
     inputs = dict(COMPONENTS)
     native_center = bool(git('ls-tree', '--name-only', commit, '--', GO_CENTER_RECIPE))
     if native_center:
-        inputs['fleet-center'] = (GO_CENTER_RECIPE, *native_sources('native/fleet-center'),
-                                  'decklab_fleet/ui/index.html', 'decklab_fleet/ui/style.css', 'packaging/decklab-center-go.service',
+        center_sources = native_sources('native/fleet-center')
+        old_ui = (() if 'native/fleet-center/ui/index.html' in center_sources
+                  else ('decklab_fleet/ui/index.html', 'decklab_fleet/ui/style.css'))
+        inputs['fleet-center'] = (GO_CENTER_RECIPE, *center_sources, *old_ui, 'packaging/decklab-center-go.service',
                                   'vendor/preact/preact.umd.js', 'vendor/preact/LICENSE', 'vendor/preact/source.json',
                                   'LICENSE', 'NOTICE')
     components = {}

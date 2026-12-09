@@ -3,6 +3,8 @@ from importlib.resources import files
 
 PACKAGE = files('decklab_fleet')
 UI = PACKAGE.joinpath('ui')
+if not UI.joinpath('index.html').is_file():
+    UI = PACKAGE.parent.joinpath('native', 'fleet-center', 'ui')
 PREACT = PACKAGE.parent.joinpath('vendor', 'preact')
 ASSETS = {'/': (UI.joinpath('index.html'), 'text/html; charset=utf-8'),
           '/ui/app.js': (UI.joinpath('app.js'), 'text/javascript; charset=utf-8'),
