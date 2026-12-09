@@ -409,14 +409,31 @@ class FleetNodeTests(unittest.TestCase):
         self.node.sync()
         self.assertEqual(received, [(True, True), (None, True), (None, True)])
 
-    def test_inventory_distinguishes_busy_board_from_disconnected_board(self):
+    def test_sync_reports_connected_busy_board_and_removes_it_after_disconnect(self):
         self.register()
+        inventories = []
+
+        def sync_transport(_url, _route, _token, payload):
+            inventories.append(payload['resources'])
+            return {'commands': []}
+
+        self.node.transport = sync_transport
         self.rows[0].update(input_owner={'id': 'owner'})
-        busy, = self.executor.inventory(self.node.snapshot())
-        self.assertEqual((busy['present'], busy['available']), (True, False))
+        self.node.sync()
         self.rows[0].update(alive=False)
-        detached, = self.executor.inventory(self.node.snapshot())
-        self.assertEqual((detached['present'], detached['available']), (False, False))
+        self.node.sync()
+        busy, = inventories[0]
+        self.assertEqual((busy['serial'], busy['present'], busy['available']), (self.sn, True, False))
+        self.assertEqual(inventories[1], [])
+
+    def test_legacy_inventory_accepts_verified_usb_without_a_uart(self):
+        self.register()
+        self.rows[0].update(alive=False, input_owner=None, usb_wiring={'adb': {'state': 'verified'}})
+        board, = self.executor.inventory(self.node.snapshot())
+        self.assertTrue(board['present'])
+        self.assertIn('adb', board['capabilities'])
+        self.rows[0]['usb_wiring']['adb']['state'] = 'last_verified'
+        self.assertEqual(self.executor.inventory(self.node.snapshot()), [])
 
     def test_unverified_and_duplicate_serials_stay_private(self):
         self.register()
@@ -460,9 +477,7 @@ class FleetNodeTests(unittest.TestCase):
             with self.subTest(links=links):
                 self.rows[0]['links'] = links
                 self.collector.calls.clear()
-                resource, = self.executor.inventory(self.node.snapshot())
-                self.assertFalse(resource['available'])
-                self.assertEqual(resource['capabilities'], [])
+                self.assertEqual(self.executor.inventory(self.node.snapshot()), [])
                 self.assertEqual(self.collector.calls, [('/api/devices', 'GET')])
                 self.assertEqual(self.send(self.claim(['serial']))['status'], 'failed')
                 self.assertFalse(any(route == '/api/input-claim' for route, _ in self.collector.calls))

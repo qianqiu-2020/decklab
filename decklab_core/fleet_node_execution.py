@@ -84,12 +84,14 @@ def features(row):
         caps.update(('serial', 'board-test', 'identify', 'task-serial-log'))
         if (row.get('ssh_settings') or {}).get('saved') or str(info.get('sshd', '')).lower() in ('active', 'running'):
             caps.add('ssh')
-    if (wiring.get('adb') or {}).get('state') == 'verified':
+    adb_present = (wiring.get('adb') or {}).get('state') == 'verified'
+    flash_present = row.get('flash_connected') or (wiring.get('flash') or {}).get('state') == 'verified'
+    if adb_present:
         caps.add('adb')
-    if row.get('flash_connected') or (wiring.get('flash') or {}).get('state') == 'verified':
+    if flash_present:
         caps.add('flash')
     caps.update(channel + '-command' for channel in CHANNELS if channel in caps)
-    return caps, bool(row.get('alive') or management.get('reachable'))
+    return caps, bool(row.get('alive') or adb_present or flash_present or management.get('reachable'))
 
 
 class StationExecutor:
@@ -148,23 +150,23 @@ class StationExecutor:
             if not config['share_all'] and sn not in config['shared_serials']:
                 continue
             caps, online = features(row)
-            available = online
+            if not online:
+                continue
             legacy = 'links' not in row
             query = {'serial': sn, 'key': row['key'], 'connection_id': row['connection_id']}
             mgmt = row.get('management') or {}
-            if available:
-                try:
-                    if legacy:
-                        hardware = self.request('/api/hardware', query=query)
-                        actions = set(hardware['actions'])
-                        if mgmt.get('provider') == 'redfish':
-                            actions.intersection_update(mgmt.get('actions', []))
-                        caps.update('hardware-' + a for a in actions if 'hardware-' + a in TASK_FIELDS)
-                    owner = row['input_owner'] if 'input_owner' in row else self.read_owner(query)
-                    available = not (row.get('busy') or row.get('operation') or owner)
-                except (FleetError, KeyError, TypeError):
-                    available = False
-            if legacy and mgmt.get('provider') != 'redfish' and online:
+            try:
+                if legacy:
+                    hardware = self.request('/api/hardware', query=query)
+                    actions = set(hardware['actions'])
+                    if mgmt.get('provider') == 'redfish':
+                        actions.intersection_update(mgmt.get('actions', []))
+                    caps.update('hardware-' + a for a in actions if 'hardware-' + a in TASK_FIELDS)
+                owner = row['input_owner'] if 'input_owner' in row else self.read_owner(query)
+                available = not (row.get('busy') or row.get('operation') or owner)
+            except (FleetError, KeyError, TypeError):
+                available = False
+            if legacy and mgmt.get('provider') != 'redfish':
                 try:
                     flash = self.request('/api/flash-capabilities', query=query)
                     if flash.get('supported') is True:
@@ -176,7 +178,7 @@ class StationExecutor:
             info = row.get('info') or {}
             resources.append({'id': resource_id(row), 'serial': sn, 'model': str(info.get('model') or row.get('label') or sn)[:120],
                               'capabilities': sorted(caps), 'available': available,
-                              'present': online,
+                              'present': True,
                               'connection_id': row['connection_id']})
         return resources
 

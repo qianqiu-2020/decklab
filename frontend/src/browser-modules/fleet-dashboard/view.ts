@@ -1,5 +1,5 @@
 import type {RefObject} from 'preact';
-import {allocationTitle, allows, assignedResource, commandTitle, leaseMaintenanceAvailable, maintenanceAvailable,
+import {allocationTitle, allows, assignedResource, commandTitle, leaseMaintenanceAvailable, leaseOpen, maintenanceAvailable,
   operationOptions, receiptFollow, states, type Allocation, type Command, type DraftField,
   type NodeSummary, type Operation, type OperationDraft, type Resource} from './model';
 import type {TerminalObservation} from './terminal-watch';
@@ -74,12 +74,10 @@ function MaintenanceActions({resource, openMaintenance, allocationId}: {
 }
 
 function ResourceRows({items}: {items: Resource[]}) {
-  if (!items.length) return h('tr', null, h('td', {colSpan: 4}, '当前项目没有已共享的资源。'));
+  if (!items.length) return h('tr', null, h('td', {colSpan: 4}, '当前项目没有在线的共享资源。'));
   return items.map(resource => {
     const duplicate = resource.identity_status === 'possibly-duplicate';
-    const state = duplicate ? '疑似板号重复' : resource.identity_status === 'previous-station' ? '已转到其他工位'
-      : !resource.online ? '工位离线' : resource.identity_status === 'not-connected' ? '板卡未连接'
-      : resource.conflict ? '身份冲突' : resource.paused ? '暂停接单'
+    const state = duplicate ? '疑似板号重复' : resource.conflict ? '身份冲突' : resource.paused ? '暂停接单'
       : resource.available ? '可申请' : '不可分配';
     return h('tr', {key: resource.node_id + '/' + resource.id},
       h('td', null, resource.model || resource.id, h('small', null, resource.serial || resource.id)),
@@ -147,11 +145,13 @@ function durationField() {
   return h('input', {name: 'minutes', type: 'number', defaultValue: '45', step: 1, min: 1, max: 60, required: true});
 }
 
-function AllocationDetail({allocation: a, allocationId, resources, busy, commands, commandId, currentCommand,
+function AllocationDetail({allocation: a, allocationId, resources, nodes, busy, commands, commandId, currentCommand,
     receiptText, canWatch, watch, watchOutput, operation, draft, actions}: DashboardProps) {
   const receipt = currentCommand?.result;
   const next = receiptFollow(currentCommand);
   const assigned = assignedResource(resources, a);
+  const station = nodes.find(node => node.id === a?.node_id);
+  const stationName = assigned?.node_name ?? station?.name;
   const direct = leaseMaintenanceAvailable(assigned);
   const follow = Boolean(!direct && next && allows(a, next.kind));
   const watchable = Boolean(canWatch && currentCommand?.status === 'ok' && receipt?.session_id
@@ -169,12 +169,14 @@ function AllocationDetail({allocation: a, allocationId, resources, busy, command
         h('button', {type: 'submit', disabled: busy === 'lease'}, '续租')),
       h('button', {id: 'release', type: 'button', disabled: Boolean(busy), onClick: actions.release},
         a?.state === 'queued' ? '取消申请' : '释放资源')),
-    assigned && h('section', {id: 'allocated-station', 'aria-labelledby': 'allocated-station-title'},
-      h('h3', {id: 'allocated-station-title'}, '所属工位 · ' + assigned.node_name),
-      direct
+    stationName && h('section', {id: 'allocated-station', 'aria-labelledby': 'allocated-station-title'},
+      h('h3', {id: 'allocated-station-title'}, '所属工位 · ' + stationName),
+      assigned && direct
         ? h(MaintenanceActions, {resource: assigned, allocationId, openMaintenance: actions.openMaintenance})
-        : h('p', null, maintenanceAvailable(assigned)
-          ? '此工位版本暂不支持使用中心租约直连，可继续由中心转发操作。' : maintenanceReason(assigned))),
+        : assigned ? h('p', null, maintenanceAvailable(assigned)
+          ? '此工位版本暂不支持使用中心租约直连，可继续由中心转发操作。' : maintenanceReason(assigned))
+          : a?.state === 'active' && leaseOpen(a) &&
+            h('p', null, station?.online ? '工位当前未上报这块板卡，租约仍有效。' : '工位离线，租约仍有效。')),
     !direct && h(OperationForm, {key: allocationId, allocation:a, busy, operation, draft, actions}),
     h('section', {id: 'history', hidden: !a}, h('h3', null, '操作记录'),
       h('ul', {id: 'commands'}, h(SelectableList<Command>, {items: commands, selected: commandId, title: commandTitle, choose: actions.selectCommand}))),
@@ -188,13 +190,15 @@ function AllocationDetail({allocation: a, allocationId, resources, busy, command
 
 function Dashboard(props: DashboardProps) {
   const {authenticated, resources, nodes, allocations, allocationId, busy, actions} = props;
-  const models = new Set(resources.map(item => item.model).filter(Boolean));
+  const onlineResources = resources.filter(item =>
+    item.online && item.identity_status !== 'previous-station' && item.identity_status !== 'not-connected');
+  const models = new Set(onlineResources.map(item => item.model).filter(Boolean));
   return h('div', {id: 'dashboard', hidden: !authenticated},
     h('div', {className: 'section-title'}, h('h1', null, '共享资源'),
       h('button', {id: 'refresh', type: 'button', onClick: actions.refresh}, '刷新')),
     h('section', {className: 'panel table-wrap', 'aria-label': '共享资源'},
       h('table', null, h('thead', null, h('tr', null, ['设备', '所属节点', '能力', '状态'].map(label => h('th', {key: label}, label)))),
-        h('tbody', {id: 'resources'}, h(ResourceRows, {items: resources})))),
+        h('tbody', {id: 'resources'}, h(ResourceRows, {items: onlineResources})))),
     h('details', {className: 'panel', id: 'node-panel'}, h('summary', null, '项目节点'),
       h('ul', {id: 'nodes'}, h(NodeList, {items: nodes}))),
     h('section', {className: 'panel', 'aria-labelledby': 'request-title'},
