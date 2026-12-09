@@ -94,6 +94,7 @@ func TestBoardMovesToTheLatestStationAndWarnsOnRepeatedOverlap(t *testing.T) {
 	// An older workstation keeps a historical row and reports it unavailable.
 	offline, online := false, true
 	previous.Resources[0].Available = &offline
+	previous.Resources[0].Capabilities = []string{}
 	next.Resources[0].Present = &online
 	now = now.Add(time.Second)
 	sync(windows, previous)
@@ -110,6 +111,11 @@ func TestBoardMovesToTheLatestStationAndWarnsOnRepeatedOverlap(t *testing.T) {
 	next.Receipts = []Receipt{{CommandID: claim[0].CommandID, Status: "ok", Result: map[string]any{}}}
 	now = now.Add(time.Second)
 	sync(ubuntu, next)
+	next.Receipts = []Receipt{}
+	for range 5 {
+		now = now.Add(20 * time.Second)
+		sync(ubuntu, next)
+	}
 	states(identityPrevious, identityCurrent, false)
 	active, err := storage.Allocation(ctx, project, lease.ID)
 	if err != nil || active.State != "active" || active.Node == nil || *active.Node != nodes[0].ID {
@@ -120,6 +126,7 @@ func TestBoardMovesToTheLatestStationAndWarnsOnRepeatedOverlap(t *testing.T) {
 	// confirmed since this center started tracking presence.
 	historical := next.Resources[0]
 	historical.ID, historical.Serial = "historical-board", "TEST-HISTORICAL"
+	historical.Capabilities = []string{}
 	next.Receipts = []Receipt{}
 	next.Resources = append(next.Resources, historical)
 	sync(ubuntu, next)

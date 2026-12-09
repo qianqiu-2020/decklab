@@ -1,4 +1,4 @@
-import {errorText, randomId, request, selectionPath} from './client';
+import {errorText, randomId, request, selectionPath, type ProjectCredential} from './client';
 import type {Command, Receipt} from './model';
 
 interface Watch {
@@ -31,10 +31,10 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
     if (clear) watch = null;
   }
 
-  function nextRead(token: string, current: Watch, signal: AbortSignal, delay = 0, waitingForReceipt = false) {
+  function nextRead(credential: ProjectCredential, current: Watch, signal: AbortSignal, delay = 0, waitingForReceipt = false) {
     current.retryReceipt = waitingForReceipt ? () => {
       window.clearTimeout(current.timer);
-      nextRead(token, current, signal);
+      nextRead(credential, current, signal);
     } : null;
     current.timer = window.setTimeout(async () => {
       current.retryReceipt = null;
@@ -49,8 +49,8 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
         const path = selectionPath(current.allocationId) + '/commands';
         const observedRevision = receiptRevision;
         const result = current.commandId
-          ? await request<{command: Command}>(token, path + '/' + current.commandId, undefined, signal)
-          : await request<{command: Command}>(token, path,
+          ? await request<{command: Command}>(credential, path + '/' + current.commandId, undefined, signal)
+          : await request<{command: Command}>(credential, path,
             {request_id: current.requestId, kind: 'terminal-read', args: {session_id: current.sid, offset: current.off}}, signal);
         if (signal.aborted || watch !== current) return;
         if (!canWatch(current.allocationId)) {
@@ -63,7 +63,7 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
             || current.commandId && entry.id !== current.commandId) throw new Error('读取回执与当前请求不符');
         current.commandId = entry.id;
         if (entry.status === 'queued' || entry.status === 'sent') {
-          nextRead(token, current, signal, observedRevision === receiptRevision ? 900 : 0, true);
+          nextRead(credential, current, signal, observedRevision === receiptRevision ? 900 : 0, true);
           return;
         }
         const receipt = entry.result;
@@ -92,7 +92,7 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
           message('终端会话已结束。');
           return;
         }
-        nextRead(token, current, signal, bytes.length ? 200 : 2000);
+        nextRead(credential, current, signal, bytes.length ? 200 : 2000);
       } catch (error) {
         if (!signal.aborted && watch === current) {
           stopWatching();
@@ -102,7 +102,7 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
     }, delay);
   }
 
-  function toggle(token: string, allocationId: string, receipt: Receipt) {
+  function toggle(credential: ProjectCredential, allocationId: string, receipt: Receipt) {
     if (watch?.controller) {
       stopWatching();
       changed();
@@ -118,7 +118,7 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
     }
     watch.controller = new AbortController();
     changed();
-    nextRead(token, watch, watch.controller.signal);
+    nextRead(credential, watch, watch.controller.signal);
   }
 
   return {

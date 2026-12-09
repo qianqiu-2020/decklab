@@ -9,11 +9,19 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-export async function request<T>(token: string, path: string, body?: object, signal?: AbortSignal): Promise<T> {
-  const headers = new Headers({Authorization: 'Bearer ' + token});
+export type ProjectCredential = {bearer: string} | {session: string};
+
+export async function request<T>(credential: ProjectCredential | null, path: string, body?: object, signal?: AbortSignal): Promise<T> {
+  const headers = new Headers();
+  const bearer = credential && 'bearer' in credential;
+  if (credential) {
+    if ('bearer' in credential) headers.set('Authorization', 'Bearer ' + credential.bearer);
+    else headers.set('X-DeckLab-Center-Session', credential.session);
+  }
   if (body) headers.set('Content-Type', 'application/json');
   const response = await window.fetch(api + path, {method: body ? 'POST' : 'GET', headers, signal,
-    body: body ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'omit',
+    body: body ? JSON.stringify(body) : undefined, cache: 'no-store',
+    credentials: bearer && path !== '/browser-session' ? 'omit' : 'same-origin',
     referrerPolicy: 'no-referrer', redirect: 'error'});
   const data = await response.json().catch(error => {
     if (response.ok) throw error;

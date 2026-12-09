@@ -19,14 +19,14 @@ func (s *Store) WaitForProject(ctx context.Context, token string, after *int64, 
 	var changed <-chan struct{}
 	var unsubscribe func()
 	read := func(tx *sql.Tx) (int64, error) {
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return 0, err
 		}
 		return projectRevision(ctx, tx, project)
 	}
 	initial, err := transaction(ctx, s, func(tx *sql.Tx) (int64, error) {
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return 0, err
 		}

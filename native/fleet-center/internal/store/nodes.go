@@ -208,7 +208,7 @@ func (s *Store) ProjectNodes(ctx context.Context, project string) ([]Node, error
 
 func (s *Store) Nodes(ctx context.Context, token string) ([]Node, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) ([]Node, error) {
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return nil, err
 		}

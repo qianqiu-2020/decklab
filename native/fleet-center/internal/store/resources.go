@@ -143,7 +143,7 @@ func (s *Store) inventory(ctx context.Context, db *sql.Tx, project string) ([]Re
 
 func (s *Store) Resources(ctx context.Context, token string) ([]Resource, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) ([]Resource, error) {
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return nil, err
 		}

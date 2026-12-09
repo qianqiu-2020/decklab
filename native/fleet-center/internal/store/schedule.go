@@ -39,7 +39,7 @@ func validTTL(ttl int64) bool { return ttl >= 30 && ttl <= 3600 }
 func (s *Store) Allocate(ctx context.Context, token string, request AllocationRequest) (Allocation, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) (Allocation, error) {
 		var empty Allocation
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return empty, err
 		}
@@ -119,7 +119,7 @@ func allocation(ctx context.Context, tx *sql.Tx, project, id string) (Allocation
 
 func (s *Store) Allocation(ctx context.Context, token, id string) (Allocation, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) (Allocation, error) {
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return Allocation{}, err
 		}
@@ -132,7 +132,7 @@ func (s *Store) Allocation(ctx context.Context, token, id string) (Allocation, e
 
 func (s *Store) Allocations(ctx context.Context, token string) ([]Allocation, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) ([]Allocation, error) {
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return nil, err
 		}

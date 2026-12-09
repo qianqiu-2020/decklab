@@ -73,6 +73,9 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 		}
 		s.respond(w, envelope{"service": "decklab-fleet", "api_version": 1, "version": options.Version}, nil)
 	})
+	mux.HandleFunc("GET /api/fleet/browser-session", s.browserSession)
+	mux.HandleFunc("POST /api/fleet/browser-session", s.startBrowserSession)
+	mux.HandleFunc("POST /api/fleet/browser-session/logout", s.endBrowserSession)
 	mux.HandleFunc("POST /api/fleet/enroll", s.enroll)
 	mux.HandleFunc("POST /api/fleet/unenroll", s.unenroll)
 	mux.HandleFunc("POST /api/fleet/sync", s.sync)
@@ -81,17 +84,17 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 	if options.Maintenance != nil {
 		mux.HandleFunc("GET /api/fleet/maintenance-key", s.maintenanceKey)
 		mux.HandleFunc("GET /api/fleet/maintenance-allocations/{allocation}", s.maintenanceAllocation)
-		mux.HandleFunc("POST /api/fleet/maintenance-tickets", s.maintenanceTicket)
+		mux.HandleFunc("POST /api/fleet/maintenance-tickets", s.projectRequest(s.maintenanceTicket))
 	}
-	mux.HandleFunc("GET /api/fleet/nodes", s.nodes)
-	mux.HandleFunc("GET /api/fleet/events", s.projectEvents)
-	mux.HandleFunc("GET /api/fleet/resources", s.resources)
-	mux.HandleFunc("GET /api/fleet/allocations", s.allocations)
-	mux.HandleFunc("POST /api/fleet/allocations", s.allocate)
-	mux.HandleFunc("GET /api/fleet/allocations/{allocation}", s.allocation)
-	mux.HandleFunc("GET /api/fleet/allocations/{allocation}/commands", s.commands)
-	mux.HandleFunc("POST /api/fleet/allocations/{allocation}/commands", s.submit)
-	mux.HandleFunc("GET /api/fleet/allocations/{allocation}/commands/{command}", s.result)
+	mux.HandleFunc("GET /api/fleet/nodes", s.projectRequest(s.nodes))
+	mux.HandleFunc("GET /api/fleet/events", s.projectRequest(s.projectEvents))
+	mux.HandleFunc("GET /api/fleet/resources", s.projectRequest(s.resources))
+	mux.HandleFunc("GET /api/fleet/allocations", s.projectRequest(s.allocations))
+	mux.HandleFunc("POST /api/fleet/allocations", s.projectRequest(s.allocate))
+	mux.HandleFunc("GET /api/fleet/allocations/{allocation}", s.projectRequest(s.allocation))
+	mux.HandleFunc("GET /api/fleet/allocations/{allocation}/commands", s.projectRequest(s.commands))
+	mux.HandleFunc("POST /api/fleet/allocations/{allocation}/commands", s.projectRequest(s.submit))
+	mux.HandleFunc("GET /api/fleet/allocations/{allocation}/commands/{command}", s.projectRequest(s.result))
 	mcpHandler, err := s.mcp()
 	if err != nil {
 		return nil, err
@@ -194,7 +197,7 @@ func decode[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, erro
 }
 
 func withBody[T any](s *Server, w http.ResponseWriter, r *http.Request, limit int64, call func(string, T) (envelope, error)) {
-	token, err := bearer(r)
+	token, err := requestCredential(r)
 	if err != nil {
 		s.respond(w, nil, err)
 		return
@@ -209,7 +212,7 @@ func withBody[T any](s *Server, w http.ResponseWriter, r *http.Request, limit in
 }
 
 func withToken(s *Server, w http.ResponseWriter, r *http.Request, call func(string) (envelope, error)) {
-	token, err := bearer(r)
+	token, err := requestCredential(r)
 	if err != nil {
 		s.respond(w, nil, err)
 		return

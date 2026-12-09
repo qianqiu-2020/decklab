@@ -188,7 +188,10 @@ var stationVersion = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
 
 func (s *Store) cutoff() int64 { return s.now().Add(-s.heartbeatTimeout).Unix() }
 
-func projectFor(ctx context.Context, db *sql.Tx, token string) (string, error) {
+func (s *Store) projectFor(ctx context.Context, db *sql.Tx, token string) (string, error) {
+	if token == "" && BrowserSession(ctx) != "" {
+		return s.browserProject(ctx, db)
+	}
 	hash, err := credentialHash(token)
 	if err != nil {
 		return "", err
@@ -202,7 +205,7 @@ func projectFor(ctx context.Context, db *sql.Tx, token string) (string, error) {
 }
 
 func (s *Store) Project(ctx context.Context, token string) (string, error) {
-	return transaction(ctx, s, func(tx *sql.Tx) (string, error) { return projectFor(ctx, tx, token) })
+	return transaction(ctx, s, func(tx *sql.Tx) (string, error) { return s.projectFor(ctx, tx, token) })
 }
 
 func readRows[T any](rows *sql.Rows, err error, scan func(*sql.Rows) (T, error)) ([]T, error) {

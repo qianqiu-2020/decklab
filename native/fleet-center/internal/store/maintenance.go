@@ -31,7 +31,7 @@ func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource, al
 		if !validText(node, 128) || !validText(resource, 128) {
 			return result, invalid("invalid-maintenance-target")
 		}
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return result, err
 		}

@@ -26,7 +26,7 @@ type Command struct {
 func (s *Store) Submit(ctx context.Context, token, id string, request CommandRequest) (Command, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) (Command, error) {
 		var empty Command
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return empty, err
 		}
@@ -149,7 +149,7 @@ func commandResult(ctx context.Context, tx *sql.Tx, id, cid string) (Command, er
 
 func (s *Store) Result(ctx context.Context, token, id, cid string) (Command, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) (Command, error) {
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return Command{}, err
 		}
@@ -165,7 +165,7 @@ func (s *Store) Result(ctx context.Context, token, id, cid string) (Command, err
 
 func (s *Store) Commands(ctx context.Context, token, id string) ([]Command, error) {
 	return transaction(ctx, s, func(tx *sql.Tx) ([]Command, error) {
-		project, err := projectFor(ctx, tx, token)
+		project, err := s.projectFor(ctx, tx, token)
 		if err != nil {
 			return nil, err
 		}

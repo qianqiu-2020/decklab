@@ -1,4 +1,4 @@
-import {errorText, FleetHttpError, ProjectCredentialError, randomId, request, selectionPath} from './client';
+import {errorText, FleetHttpError, ProjectCredentialError, randomId, request, selectionPath, type ProjectCredential} from './client';
 import {allows, assignedResource, leaseMaintenanceAvailable, leaseOpen, operationArgs, operationDraft, receiptFollow,
   type Allocation, type Command, type DraftField, type NodeSummary,
   type Operation, type Resource} from './model';
@@ -8,7 +8,7 @@ import {FleetDashboard} from './view';
 interface Pending {signature: string; id: string}
 type Action = 'request' | 'lease' | 'release' | 'operation' | 'follow';
 interface Project {
-  token: string; busy: Action | null; request: Pending | null; operation: Pending | null;
+  credential: ProjectCredential; busy: Action | null; request: Pending | null; operation: Pending | null;
   cursor: string; eventRetryDelay: number;
 }
 
@@ -27,7 +27,7 @@ function mount(root: HTMLElement) {
   const watch = createTerminalWatch({canWatch, output:() => watchOutput.current, changed:paint, message});
   const actions = {
     submitLogin, submitRequest, submitLease, submitOperation, selectAllocation, selectCommand, release, followReceipt, toggleWatching, openMaintenance,
-    logout:() => reset(),
+    logout,
     refresh:() => { void refresh(); },
     selectOperation(kind: Operation) { operation = kind; paint(); },
     editDraft(name: DraftField, value: string) { draft[name] = value; },
@@ -40,7 +40,7 @@ function mount(root: HTMLElement) {
 
   function toggleWatching() {
     const receipt = currentCommand?.result;
-    if (project && receipt) watch.toggle(project.token, allocationId, receipt);
+    if (project && receipt) watch.toggle(project.credential, allocationId, receipt);
   }
 
   function paint() {
@@ -110,9 +110,9 @@ function mount(root: HTMLElement) {
     let overview = true;
     try {
       const [inventory, requests, registered] = await Promise.all([
-        request<{resources: Resource[]}>(owner.token, '/resources', undefined, signal),
-        request<{allocations: Allocation[]}>(owner.token, '/allocations', undefined, signal),
-        request<{nodes: NodeSummary[]}>(owner.token, '/nodes', undefined, signal),
+        request<{resources: Resource[]}>(owner.credential, '/resources', undefined, signal),
+        request<{allocations: Allocation[]}>(owner.credential, '/allocations', undefined, signal),
+        request<{nodes: NodeSummary[]}>(owner.credential, '/nodes', undefined, signal),
       ]);
       if (!current()) return false;
       overview = false;
@@ -131,13 +131,13 @@ function mount(root: HTMLElement) {
       paint();
       if (!a) return true;
       const path = selectionPath(a.id) + '/commands';
-      const history = await request<{commands: Command[]}>(owner.token, path, undefined, signal);
+      const history = await request<{commands: Command[]}>(owner.credential, path, undefined, signal);
       if (!current()) return false;
       commands = history.commands.filter(item => item.allocation_id === a.id);
       paint();
       const selected = commandId;
       if (!selected) return true;
-      const result = await request<{command: Command}>(owner.token, path + '/' + encodeURIComponent(selected), undefined, signal);
+      const result = await request<{command: Command}>(owner.credential, path + '/' + encodeURIComponent(selected), undefined, signal);
       if (!current() || commandId !== selected) return false;
       const entry = result.command;
       if (entry?.id !== selected || entry?.allocation_id !== a.id) {
@@ -159,7 +159,7 @@ function mount(root: HTMLElement) {
       return true;
     } catch (error) {
       if (current()) {
-        if (overview && error instanceof ProjectCredentialError) reset('项目令牌已失效，请重新连接。');
+        if (overview && error instanceof ProjectCredentialError) reset('项目会话已失效，请重新连接。');
         else message('读取项目状态失败 · ' + errorText(error), true);
       }
       return false;
@@ -187,7 +187,7 @@ function mount(root: HTMLElement) {
     try {
       while (owner === project && !signal.aborted) {
         const after = owner.cursor;
-        const event = await request<{revision: string}>(owner.token, '/events' + (after ? '?after=' + after : ''),
+        const event = await request<{revision: string}>(owner.credential, '/events' + (after ? '?after=' + after : ''),
           undefined, signal);
         if (signal.aborted || project !== owner) return;
         if (!/^\d+$/.test(event.revision)) throw new Error('中心返回了无效的更新位置');
@@ -206,7 +206,7 @@ function mount(root: HTMLElement) {
     } catch (error) {
       if (signal.aborted || owner !== project) return;
       if (error instanceof ProjectCredentialError) {
-        reset('项目令牌已失效，请重新连接。');
+        reset('项目会话已失效，请重新连接。');
       } else {
         subscription = null;
         void refresh();
@@ -234,6 +234,53 @@ function mount(root: HTMLElement) {
     message(reason, Boolean(reason));
   }
 
+  function activate(credential: ProjectCredential) {
+    project = {credential, busy: null, request: null, operation: null, cursor: '', eventRetryDelay: 750};
+    message('');
+    void subscribe();
+  }
+
+  function browserCredential(result: {session: string}): ProjectCredential {
+    if (!/^[a-f0-9]{32}$/.test(result.session)) throw new Error('中心返回的网页登录状态无效');
+    return {session: result.session};
+  }
+
+  async function restoreBrowserSession() {
+    authenticating = true;
+    paint();
+    try {
+      activate(browserCredential(await request<{session: string}>(null, '/browser-session')));
+    } catch (error) {
+      if (!(error instanceof ProjectCredentialError || error instanceof FleetHttpError && error.status === 404)) {
+        message('无法恢复项目会话 · ' + errorText(error), true);
+      }
+    } finally {
+      authenticating = false;
+      paint();
+    }
+  }
+
+  async function logout() {
+    const owner = project;
+    if (!owner || authenticating) return;
+    if ('session' in owner.credential) {
+      authenticating = true;
+      paint();
+      try {
+        await request(owner.credential, '/browser-session/logout', {});
+      } catch (error) {
+        if (!(error instanceof ProjectCredentialError)) {
+          if (project === owner) message('退出项目失败 · ' + errorText(error), true);
+          return;
+        }
+      } finally {
+        authenticating = false;
+        paint();
+      }
+    }
+    if (project === owner) reset();
+  }
+
   async function submitLogin(event: SubmitEvent & {currentTarget: HTMLFormElement}) {
     event.preventDefault();
     if (authenticating || project) return;
@@ -243,12 +290,18 @@ function mount(root: HTMLElement) {
     authenticating = true;
     paint();
     try {
-      await request<{resources: Resource[]}>(token, '/resources');
+      let credential: ProjectCredential = {bearer: token};
+      if (location.protocol === 'https:') {
+        try {
+          credential = browserCredential(await request<{session: string}>(credential, '/browser-session', {}));
+        } catch (error) {
+          if (!(error instanceof FleetHttpError && error.status === 404)) throw error;
+        }
+      }
+      if ('bearer' in credential) await request(credential, '/resources');
       if (attempt !== loginAttempt) return;
       form.reset();
-      project = {token, busy: null, request: null, operation: null, cursor: '', eventRetryDelay: 750};
-      message('');
-      void subscribe();
+      activate(credential);
     } catch (error) {
       if (attempt === loginAttempt) message('无法连接项目 · ' + errorText(error), true);
     } finally {
@@ -267,7 +320,7 @@ function mount(root: HTMLElement) {
     if (!tab) { message('浏览器拦截了维护窗口，请允许弹窗后重试。', true); return; }
     tab.opener = null;
     try {
-      const data = await request<{station_origin: string; ticket: string}>(owner.token, '/maintenance-tickets',
+      const data = await request<{station_origin: string; ticket: string}>(owner.credential, '/maintenance-tickets',
         {node_id:resource.node_id, resource_id:resource.id, purpose, allocation_id:assignedId});
       if (owner !== project) { tab.close(); return; }
       const station = new URL(data.station_origin);
@@ -314,7 +367,7 @@ function mount(root: HTMLElement) {
   async function command(owner: Project, id: string, kind: string, args: object) {
     const signature = JSON.stringify([id, kind, args]);
     if (owner.operation?.signature !== signature) owner.operation = {signature, id: randomId()};
-    const data = await request<{command: Command}>(owner.token, selectionPath(id) + '/commands',
+    const data = await request<{command: Command}>(owner.credential, selectionPath(id) + '/commands',
       {request_id: owner.operation.id, kind, args});
     const entry = data.command;
     if (entry?.allocation_id !== id || entry?.kind !== kind || !/^[0-9a-f]{32}$/.test(entry?.id)) {
@@ -337,7 +390,7 @@ function mount(root: HTMLElement) {
       // A lost response must be looked up using the original request key.
       const signature = JSON.stringify(spec);
       if (owner.request?.signature !== signature) owner.request = {signature, id: randomId()};
-      const result = await request<{allocation: Allocation}>(owner.token, '/allocations',
+      const result = await request<{allocation: Allocation}>(owner.credential, '/allocations',
         {...spec, request_id: owner.request.id});
       owner.request = null;
       if (owner !== project) return;
@@ -392,7 +445,8 @@ function mount(root: HTMLElement) {
       paint();
     } else void subscribe();
   });
-  paint();
+  if (location.protocol === 'https:') void restoreBrowserSession();
+  else paint();
 }
 
 const root = document.getElementById('fleet-app');

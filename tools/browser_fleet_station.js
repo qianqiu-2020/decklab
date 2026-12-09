@@ -196,7 +196,7 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
   assert.doesNotMatch(await evaluate('document.querySelector("#resources").textContent'), /obsolete-project-serial/);
   revokeCredential();
   await click('#refresh');
-  await wait('document.querySelector("#status").textContent.includes("令牌已失效")', 'react to real project credential revocation');
+  await wait('document.querySelector("#status").textContent.includes("会话已失效")', 'react to real project credential revocation');
   assert.ok(await evaluate('!document.querySelector("#dashboard").checkVisibility() && !document.querySelector("#auth-form [name=token]").value'));
   assert.doesNotMatch(await evaluate('document.querySelector("#resources").textContent'), /DEMO-002/);
   console.log('ok - center preserves request drafts, retries the same allocation and discards responses from a signed-out session');

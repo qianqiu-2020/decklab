@@ -1,4 +1,7 @@
 CREATE TABLE IF NOT EXISTS projects(token TEXT PRIMARY KEY, project TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_browser_sessions(session TEXT PRIMARY KEY, project_token TEXT NOT NULL,
+    expires INTEGER NOT NULL, FOREIGN KEY(project_token) REFERENCES projects(token) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS browser_session_expiry ON project_browser_sessions(expires);
 CREATE TABLE IF NOT EXISTS invites(token TEXT PRIMARY KEY, project TEXT NOT NULL, pool TEXT NOT NULL,
     expires INTEGER NOT NULL, node TEXT);
 CREATE TABLE IF NOT EXISTS invite_certificate_names(invite TEXT PRIMARY KEY, addresses TEXT NOT NULL);

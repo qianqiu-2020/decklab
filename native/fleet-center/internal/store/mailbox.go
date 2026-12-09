@@ -121,6 +121,12 @@ func (s *Store) Sync(ctx context.Context, token, version string, request SyncReq
 				}
 				var observation int64
 				reported := request.Resources[i].Present
+				// Older stations omit presence. Their serial capability is
+				// advertised only while the collector has a live UART.
+				if reported == nil && slices.Contains(r.Capabilities, "serial") {
+					present := true
+					reported = &present
+				}
 				if r.Connection != "" && (r.Available || reported != nil && *reported) {
 					observation = reportedAt.UnixNano()
 				}
