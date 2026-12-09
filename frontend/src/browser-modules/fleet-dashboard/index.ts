@@ -282,6 +282,8 @@ function mount(root: HTMLElement) {
         'maintenance-station-offline': '工位离线或已暂停共享',
         'station-maintenance-not-enabled': '工位未开放此板卡的维护权限',
         'maintenance-address-unavailable': '工位未登记与证书匹配的 HTTPS 地址',
+        'maintenance-board-moved': '板卡已转到其他工位，请刷新资源列表',
+        'maintenance-board-possibly-duplicate': '疑似板号重复，请在工位核对实板序列号',
         'maintenance-target-unavailable': '请在工位核对板卡接线和身份',
         'maintenance-lease-inactive': '中心租约已结束或需要核实',
         'station-lease-maintenance-unsupported': '请升级工位后再使用当前租约直连',

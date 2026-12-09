@@ -167,13 +167,14 @@ func (s *Store) schedule(ctx context.Context, tx *sql.Tx, project string) error 
 	if err := s.expire(ctx, tx); err != nil {
 		return err
 	}
-	type claim struct{ command, allocation, spec, node, resource, serial, connection string }
-	rows, err := tx.QueryContext(ctx, `SELECT c.id,a.id,a.spec,a.node,a.resource,a.serial,a.connection
+	type claim struct{ command, allocation, project, spec, node, resource, serial, connection string }
+	rows, err := tx.QueryContext(ctx, `SELECT c.id,a.id,a.project,a.spec,a.node,a.resource,a.serial,a.connection
 		FROM commands c JOIN allocations a ON a.id=c.allocation
-		WHERE a.project=? AND c.kind='claim' AND c.status='queued'`, project)
+		WHERE c.kind='claim' AND c.status='queued' AND (a.project=? OR EXISTS (
+			SELECT 1 FROM resources r JOIN nodes n ON n.id=r.node WHERE r.serial=a.serial AND n.project=?))`, project, project)
 	pending, err := readRows(rows, err, func(row *sql.Rows) (claim, error) {
 		var c claim
-		err := row.Scan(&c.command, &c.allocation, &c.spec, &c.node, &c.resource, &c.serial, &c.connection)
+		err := row.Scan(&c.command, &c.allocation, &c.project, &c.spec, &c.node, &c.resource, &c.serial, &c.connection)
 		return c, err
 	})
 	if err != nil {
@@ -183,13 +184,17 @@ func (s *Store) schedule(ctx context.Context, tx *sql.Tx, project string) error 
 		var model, caps string
 		err := tx.QueryRowContext(ctx, `SELECT r.model,r.caps FROM resources r JOIN nodes n ON n.id=r.node
 			WHERE r.node=? AND r.id=? AND r.serial=? AND r.connection=? AND r.available=1 AND n.paused=0
-			AND n.seen>? AND (SELECT count(*) FROM resources WHERE serial=r.serial)=1`,
+			AND n.seen>?`,
 			c.node, c.resource, c.serial, c.connection, s.cutoff()).Scan(&model, &caps)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		candidate := err == nil
 		if candidate {
+			identities, err := s.resourceIdentities(ctx, tx, []string{c.serial})
+			if err != nil {
+				return err
+			}
 			var spec AllocationSpec
 			var provided []string
 			if err := json.Unmarshal([]byte(c.spec), &spec); err != nil {
@@ -198,12 +203,13 @@ func (s *Store) schedule(ctx context.Context, tx *sql.Tx, project string) error 
 			if err := json.Unmarshal([]byte(caps), &provided); err != nil {
 				return err
 			}
-			candidate = matches(spec, model, provided)
+			candidate = identities.status(c.serial, c.node, c.resource) == identityCurrent && matches(spec, model, provided)
 		}
 		if !candidate {
 			if err := unissued(ctx, tx, c.allocation, c.command); err != nil {
 				return err
 			}
+			s.pendingProjects = append(s.pendingProjects, c.project)
 		}
 	}
 	rows, err = tx.QueryContext(ctx, "SELECT id,spec FROM allocations WHERE project=? AND state='queued' ORDER BY rowid", project)

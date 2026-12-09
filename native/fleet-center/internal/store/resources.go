@@ -15,6 +15,7 @@ type ResourceInput struct {
 	Model        *string  `json:"model"`
 	Capabilities []string `json:"capabilities"`
 	Available    *bool    `json:"available"`
+	Present      *bool    `json:"present,omitempty"`
 	Connection   *string  `json:"connection_id"`
 }
 
@@ -29,6 +30,7 @@ type Resource struct {
 	Capabilities []string `json:"capabilities"`
 	Online       bool     `json:"online"`
 	Conflict     bool     `json:"conflict"`
+	Identity     string   `json:"identity_status"`
 	Paused       bool     `json:"paused"`
 	Available    bool     `json:"available"`
 	Maintenance  string   `json:"maintenance"`
@@ -61,6 +63,9 @@ func (r ResourceInput) normalize() (Resource, error) {
 	if *r.Available && *r.Connection == "" {
 		return Resource{}, invalid("missing-binding")
 	}
+	if *r.Available && r.Present != nil && !*r.Present {
+		return Resource{}, invalid("invalid-resource-presence")
+	}
 	if !validText(r.ID, 128) || !validText(r.Serial, 128) ||
 		*r.Model != "" && !validText(*r.Model, 128) || *r.Connection != "" && !validText(*r.Connection, 128) {
 		return Resource{}, invalid("invalid-text")
@@ -79,23 +84,21 @@ func (s *Store) inventory(ctx context.Context, db *sql.Tx, project string) ([]Re
 		n.seen,n.paused,r.available,EXISTS(SELECT 1 FROM maintenance_origins m
 		  JOIN station_certificate_names c ON c.node=m.node AND c.name=m.hostname AND c.position IS NOT NULL
 		  WHERE m.node=n.id),
-		(SELECT COUNT(*) FROM resources other WHERE other.serial=r.serial),
 		EXISTS(SELECT 1 FROM allocations a WHERE a.state NOT IN ('queued','released')
 		  AND ((a.node=r.node AND a.resource=r.id) OR a.serial=r.serial))
 		FROM resources r JOIN nodes n ON r.node=n.id WHERE n.project=?
 		ORDER BY CASE n.pool WHEN 'rack' THEN 0 ELSE 1 END,n.name,r.id`, project)
-	return readRows(rows, err, func(row *sql.Rows) (Resource, error) {
+	inventory, err := readRows(rows, err, func(row *sql.Rows) (Resource, error) {
 		var r Resource
 		var seen int64
-		var aliases int
 		var caps string
-		var available, taken, maintenanceAddress bool
+		var taken, maintenanceAddress bool
 		if err := row.Scan(&r.ID, &r.NodeID, &r.NodeName, &r.Pool, &r.Serial, &r.Model, &r.Connection, &caps,
-			&seen, &r.Paused, &available, &maintenanceAddress, &aliases, &taken); err != nil {
+			&seen, &r.Paused, &r.Available, &maintenanceAddress, &taken); err != nil {
 			return r, err
 		}
-		r.Online, r.Conflict = seen > cutoff, aliases > 1
-		r.Available = available && r.Online && !r.Paused && aliases == 1 && !taken
+		r.Online = seen > cutoff
+		r.Available = r.Available && r.Online && !r.Paused && !taken
 		err := json.Unmarshal([]byte(caps), &r.Capabilities)
 		switch {
 		case !r.Online:
@@ -106,13 +109,36 @@ func (s *Store) inventory(ctx context.Context, db *sql.Tx, project string) ([]Re
 			r.Maintenance = "disabled"
 		case !maintenanceAddress:
 			r.Maintenance = "address-unavailable"
-		case r.Conflict || r.Connection == "":
+		case r.Connection == "":
 			r.Maintenance = "binding-unavailable"
 		default:
 			r.Maintenance = "available"
 		}
 		return r, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	serials := make([]string, 0, len(inventory))
+	for _, r := range inventory {
+		serials = append(serials, r.Serial)
+	}
+	identities, err := s.resourceIdentities(ctx, db, serials)
+	if err != nil {
+		return nil, err
+	}
+	for i := range inventory {
+		r := &inventory[i]
+		r.Identity = identities.status(r.Serial, r.NodeID, r.ID)
+		r.Conflict = r.Identity == identityDuplicate
+		if r.Identity != identityCurrent {
+			r.Available = false
+			if r.Maintenance == "available" {
+				r.Maintenance = "binding-unavailable"
+			}
+		}
+	}
+	return inventory, nil
 }
 
 func (s *Store) Resources(ctx context.Context, token string) ([]Resource, error) {

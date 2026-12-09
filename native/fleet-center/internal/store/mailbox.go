@@ -62,7 +62,8 @@ func (s *Store) Sync(ctx context.Context, token, version string, request SyncReq
 			seen = append(seen, resource.ID)
 			resources = append(resources, resource)
 		}
-		now := s.now().Unix()
+		reportedAt := s.now()
+		now := reportedAt.Unix()
 		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET seen=?,paused=? WHERE id=? AND (seen<>? OR paused<>?)",
 			now, *request.Paused, node, now, *request.Paused); err != nil {
 			return nil, err
@@ -95,12 +96,36 @@ func (s *Store) Sync(ctx context.Context, token, version string, request SyncReq
 				return nil, err
 			}
 			defer write.Close()
-			for _, r := range resources {
+			presence, err := tx.PrepareContext(ctx, `INSERT INTO resource_presence(node,id,serial,connection,present,first_seen,last_seen)
+				VALUES (?,?,?,?,?,?,?) ON CONFLICT(node,id) DO UPDATE SET serial=excluded.serial,
+				connection=excluded.connection,present=excluded.present,
+				last_seen=CASE WHEN resource_presence.serial=excluded.serial AND resource_presence.connection=excluded.connection
+					AND excluded.present IS NULL AND excluded.last_seen=0 THEN resource_presence.last_seen ELSE excluded.last_seen END,
+				first_seen=CASE WHEN resource_presence.serial=excluded.serial AND resource_presence.connection=excluded.connection
+					AND (excluded.present IS NULL AND excluded.last_seen=0 OR excluded.last_seen>0 AND resource_presence.last_seen>?)
+					THEN resource_presence.first_seen ELSE excluded.first_seen END
+				WHERE resource_presence.serial<>excluded.serial OR resource_presence.connection<>excluded.connection
+					OR resource_presence.present IS NOT excluded.present
+					OR ((excluded.last_seen>0 OR excluded.present IS NOT NULL) AND resource_presence.last_seen<>excluded.last_seen)`)
+			if err != nil {
+				return nil, err
+			}
+			defer presence.Close()
+			for i, r := range resources {
 				caps, err := canonicalJSON(r.Capabilities)
 				if err != nil {
 					return nil, err
 				}
 				if _, err := write.ExecContext(ctx, node, r.ID, r.Serial, r.Model, caps, r.Available, r.Connection); err != nil {
+					return nil, err
+				}
+				var observation int64
+				reported := request.Resources[i].Present
+				if r.Connection != "" && (r.Available || reported != nil && *reported) {
+					observation = reportedAt.UnixNano()
+				}
+				if _, err := presence.ExecContext(ctx, node, r.ID, r.Serial, r.Connection, reported, observation,
+					observation, reportedAt.Add(-identityOverlap).UnixNano()); err != nil {
 					return nil, err
 				}
 			}

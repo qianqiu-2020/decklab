@@ -98,6 +98,7 @@ class FleetNode:
         self.path = Path(base) / STATION_STATE
         self.transport = transport or self._post
         self.interval = interval
+        self._presence_legacy = (None, 0.)
         self._maintenance_origin = maintenance_origin or (lambda: '')
         self._maintenance_support = (None, 0., False)
         self._factory = connection_factory
@@ -417,6 +418,12 @@ class FleetNode:
                 pending = [json.loads(row[0]) for row in self._db.execute(
                     'SELECT receipt FROM commands WHERE pending=1 AND receipt IS NOT NULL ORDER BY rowid LIMIT 1')]
             resources = executor.inventory(cfg)
+            registration = (cfg['center_url'], cfg['node_id'])
+            legacy, retry_at = self._presence_legacy
+            report_presence = bool(resources) and (legacy != registration or time.monotonic() >= retry_at)
+            if not report_presence:
+                for item in resources:
+                    item.pop('present', None)
             message = {'resources': resources, 'paused': cfg['paused'], 'receipts': pending}
             origin = station_https_origin(self._maintenance_origin()) if cfg['maintenance_serials'] else ''
             if any(enabled(cfg, item['serial']) for item in resources):
@@ -430,14 +437,25 @@ class FleetNode:
             try:
                 answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], message)
             except FleetError as error:
-                if ('maintenance_origin' not in message or error.status != 400 or error.code != 'invalid-fields'):
+                if (not (report_presence or 'maintenance_origin' in message)
+                        or error.status != 400 or error.code != 'invalid-fields'):
                     raise
                 # The old center rejects unknown fields before consuming receipts.
-                self._maintenance_support = (self._maintenance_registration(cfg), time.monotonic() + 30, False)
-                del message['maintenance_origin']
                 for item in resources:
-                    item['capabilities'] = [cap for cap in item['capabilities'] if cap not in (CAPABILITY, LEASE_CAPABILITY)]
-                answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], message)
+                    item.pop('present', None)
+                try:
+                    answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], message)
+                except FleetError as legacy_error:
+                    if ('maintenance_origin' not in message or legacy_error.status != 400
+                            or legacy_error.code != 'invalid-fields'):
+                        raise
+                    self._maintenance_support = (self._maintenance_registration(cfg), time.monotonic() + 30, False)
+                    del message['maintenance_origin']
+                    for item in resources:
+                        item['capabilities'] = [cap for cap in item['capabilities'] if cap not in (CAPABILITY, LEASE_CAPABILITY)]
+                    answer = self.transport(cfg['center_url'], '/api/fleet/sync', cfg['token'], message)
+                if report_presence:
+                    self._presence_legacy = (registration, time.monotonic() + 300)
             commands = answer.get('commands')
             if not isinstance(commands, list) or len(commands) > 1:
                 raise FleetError('中心返回的操作队列无效', 502)

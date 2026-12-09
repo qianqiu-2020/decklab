@@ -176,6 +176,7 @@ class StationExecutor:
             info = row.get('info') or {}
             resources.append({'id': resource_id(row), 'serial': sn, 'model': str(info.get('model') or row.get('label') or sn)[:120],
                               'capabilities': sorted(caps), 'available': available,
+                              'present': online,
                               'connection_id': row['connection_id']})
         return resources
 

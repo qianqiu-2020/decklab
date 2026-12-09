@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS resources(node TEXT NOT NULL, id TEXT NOT NULL, seria
     model TEXT NOT NULL, caps TEXT NOT NULL, available INTEGER NOT NULL, connection TEXT NOT NULL,
     PRIMARY KEY(node,id));
 CREATE INDEX IF NOT EXISTS inventory_serial ON resources(serial);
+CREATE TABLE IF NOT EXISTS resource_presence(node TEXT NOT NULL, id TEXT NOT NULL, serial TEXT NOT NULL,
+    connection TEXT NOT NULL, present INTEGER, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+    PRIMARY KEY(node,id), FOREIGN KEY(node,id) REFERENCES resources(node,id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS allocations(id TEXT PRIMARY KEY, project TEXT NOT NULL, request_key TEXT NOT NULL,
     spec TEXT NOT NULL, state TEXT NOT NULL, node TEXT, resource TEXT, serial TEXT, connection TEXT,
     created INTEGER NOT NULL, expires INTEGER NOT NULL DEFAULT 0, UNIQUE(project,request_key));

@@ -11,7 +11,7 @@
   },
   {
     "name": "list_resources",
-    "description": "List resources shared with this project, their capabilities and availability.",
+    "description": "List resources shared with this project, including capabilities, availability and identity_status. A possibly-duplicate board needs its physical serial numbers checked before allocation; a previous-station row has moved.",
     "inputSchema": {
       "type": "object",
       "properties": {},

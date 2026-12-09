@@ -393,6 +393,31 @@ class FleetNodeTests(unittest.TestCase):
         self.assertEqual(self.node.snapshot()['synced_revision'], 3)
         self.assertEqual(received, [False, True])
 
+    def test_old_center_still_accepts_sync_without_board_presence(self):
+        self.register()
+        received = []
+
+        def sync_transport(_url, _route, _token, payload):
+            resource, = payload['resources']
+            received.append((resource.get('present'), resource['available']))
+            if 'present' in resource:
+                raise FleetError('Unsupported field', 400, 'invalid-fields')
+            return {'commands': []}
+
+        self.node.transport = sync_transport
+        self.node.sync()
+        self.node.sync()
+        self.assertEqual(received, [(True, True), (None, True), (None, True)])
+
+    def test_inventory_distinguishes_busy_board_from_disconnected_board(self):
+        self.register()
+        self.rows[0].update(input_owner={'id': 'owner'})
+        busy, = self.executor.inventory(self.node.snapshot())
+        self.assertEqual((busy['present'], busy['available']), (True, False))
+        self.rows[0].update(alive=False)
+        detached, = self.executor.inventory(self.node.snapshot())
+        self.assertEqual((detached['present'], detached['available']), (False, False))
+
     def test_unverified_and_duplicate_serials_stay_private(self):
         self.register()
         self.rows.append({**self.rows[0], 'serial': 'SECRET'})

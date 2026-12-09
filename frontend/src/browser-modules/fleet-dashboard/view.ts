@@ -55,7 +55,10 @@ function SelectableList<Item extends {id: string}>({items, selected, title, choo
 }
 
 function maintenanceReason(resource: Resource) {
+  if (resource.identity_status === 'possibly-duplicate') return '多个工位重复上报同一板号，请核对实板序列号。';
+  if (resource.identity_status === 'previous-station') return '板卡已由其他工位上报，请在资源列表查看最新工位。';
   if (!resource.online) return '工位离线，暂时无法直连。';
+  if (resource.identity_status === 'not-connected') return '工位未检测到板卡在线。';
   if (resource.paused) return '工位已暂停资源共享。';
   if (resource.maintenance === 'address-unavailable') return '工位未登记可用的 HTTPS 地址，请核对工位地址和证书。';
   if (resource.conflict || resource.maintenance === 'binding-unavailable') return '板卡接线或身份有变，请在工位核对。';
@@ -73,13 +76,16 @@ function MaintenanceActions({resource, openMaintenance, allocationId}: {
 function ResourceRows({items}: {items: Resource[]}) {
   if (!items.length) return h('tr', null, h('td', {colSpan: 4}, '当前项目没有已共享的资源。'));
   return items.map(resource => {
-    const state = !resource.online ? '节点离线' : resource.conflict ? '身份冲突' : resource.paused ? '暂停接单'
+    const duplicate = resource.identity_status === 'possibly-duplicate';
+    const state = duplicate ? '疑似板号重复' : resource.identity_status === 'previous-station' ? '已转到其他工位'
+      : !resource.online ? '工位离线' : resource.identity_status === 'not-connected' ? '板卡未连接'
+      : resource.conflict ? '身份冲突' : resource.paused ? '暂停接单'
       : resource.available ? '可申请' : '不可分配';
     return h('tr', {key: resource.node_id + '/' + resource.id},
       h('td', null, resource.model || resource.id, h('small', null, resource.serial || resource.id)),
       h('td', null, resource.node_name), h('td', null, resource.capabilities.filter(name =>
         name !== 'board-maintainer' && name !== 'board-lease-maintainer').join(' · ')),
-      h('td', null, state));
+      h('td', null, state, duplicate && h('small', null, '请核对两边的实板序列号，确认重复后修改板号。')));
   });
 }
 

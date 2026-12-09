@@ -37,15 +37,13 @@ func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource, al
 		}
 		result.Project, result.Node, result.Resource = project, node, resource
 		var caps string
-		var aliases int
 		var seen int64
 		var paused, revoked bool
-		err = tx.QueryRowContext(ctx, `SELECT r.serial,r.connection,r.caps,n.seen,n.paused,n.revoked,COALESCE(m.origin,''),
-			(SELECT count(*) FROM resources other WHERE other.serial=r.serial)
+		err = tx.QueryRowContext(ctx, `SELECT r.serial,r.connection,r.caps,n.seen,n.paused,n.revoked,COALESCE(m.origin,'')
 			FROM resources r JOIN nodes n ON n.id=r.node LEFT JOIN maintenance_origins m ON m.node=n.id
 			AND EXISTS(SELECT 1 FROM station_certificate_names a WHERE a.node=m.node AND a.name=m.hostname AND a.position IS NOT NULL)
 			WHERE n.project=? AND r.node=? AND r.id=?`,
-			project, node, resource).Scan(&result.Serial, &result.Connection, &caps, &seen, &paused, &revoked, &result.Origin, &aliases)
+			project, node, resource).Scan(&result.Serial, &result.Connection, &caps, &seen, &paused, &revoked, &result.Origin)
 		if errors.Is(err, sql.ErrNoRows) {
 			return MaintenanceTarget{}, &Error{404, "maintenance-target-not-found"}
 		}
@@ -59,14 +57,24 @@ func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource, al
 		if revoked || paused || seen <= s.cutoff() {
 			return MaintenanceTarget{}, &Error{409, "maintenance-station-offline"}
 		}
+		identities, err := s.resourceIdentities(ctx, tx, []string{result.Serial})
+		if err != nil {
+			return MaintenanceTarget{}, err
+		}
+		switch identities.status(result.Serial, node, resource) {
+		case identityDuplicate:
+			return MaintenanceTarget{}, &Error{409, "maintenance-board-possibly-duplicate"}
+		case identityPrevious:
+			return MaintenanceTarget{}, &Error{409, "maintenance-board-moved"}
+		case identityCurrent:
+		default:
+			return MaintenanceTarget{}, &Error{409, "maintenance-target-unavailable"}
+		}
 		if !slices.Contains(advertised, MaintainerCapability) {
 			return MaintenanceTarget{}, &Error{403, "station-maintenance-not-enabled"}
 		}
 		if result.Origin == "" {
 			return MaintenanceTarget{}, &Error{409, "maintenance-address-unavailable"}
-		}
-		if aliases != 1 || result.Connection == "" {
-			return MaintenanceTarget{}, &Error{409, "maintenance-target-unavailable"}
 		}
 		if allocation != "" {
 			if !slices.Contains(advertised, LeaseMaintainerCapability) {
@@ -83,19 +91,30 @@ func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource, al
 
 func (s *Store) maintenanceLease(ctx context.Context, tx *sql.Tx, project, node, id, resource, binding string) (int64, error) {
 	var expires int64
-	err := tx.QueryRowContext(ctx, `SELECT a.expires FROM allocations a
+	var serial, attached string
+	err := tx.QueryRowContext(ctx, `SELECT a.expires,a.serial,a.resource FROM allocations a
 		JOIN nodes n ON n.id=a.node
 		JOIN resources r ON r.node=a.node AND r.id=a.resource AND r.serial=a.serial AND r.connection=a.connection
 		WHERE a.id=? AND a.project=? AND a.node=? AND a.state='active' AND a.expires>?
 		AND n.revoked=0 AND n.paused=0 AND n.seen>?
 		AND (?='' OR (a.resource=? AND a.connection=?))
-		AND EXISTS(SELECT 1 FROM json_each(r.caps) WHERE value=?)
-		AND (SELECT count(*) FROM resources other WHERE other.serial=r.serial)=1`,
-		id, project, node, s.now().Unix(), s.cutoff(), resource, resource, binding, LeaseMaintainerCapability).Scan(&expires)
+		AND EXISTS(SELECT 1 FROM json_each(r.caps) WHERE value=?)`,
+		id, project, node, s.now().Unix(), s.cutoff(), resource, resource, binding, LeaseMaintainerCapability).
+		Scan(&expires, &serial, &attached)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = &Error{409, "maintenance-lease-inactive"}
+		return 0, &Error{409, "maintenance-lease-inactive"}
 	}
-	return expires, err
+	if err != nil {
+		return 0, err
+	}
+	identities, err := s.resourceIdentities(ctx, tx, []string{serial})
+	if err != nil {
+		return 0, err
+	}
+	if identities.status(serial, node, attached) != identityCurrent {
+		return 0, &Error{409, "maintenance-lease-inactive"}
+	}
+	return expires, nil
 }
 
 // MaintenanceLease verifies an active allocation against the authenticated
