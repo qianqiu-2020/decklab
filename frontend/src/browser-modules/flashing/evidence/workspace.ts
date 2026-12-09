@@ -94,7 +94,8 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
       ? (v.systemPlan ? '准备环境并核对写入范围' : '准备环境并核对固件范围') : v.prepareOnly ? '准备刷机环境并读取布局' : '开始刷写';
     return {
       edit: {label:'返回修改', hidden:stage !== 'review' || !(v.plan && !task || v.hasSelectionPlan && !v.fullConfirmation), disabled:locked},
-      new: {label:v.mediaMismatch ? '调整写入介质' : retry ? '重新检测设备' : v.flow === 'ram' ? '再次内存启动' : '准备下一次刷写',
+      new: {label:v.mediaMismatch ? '调整写入介质' : retry ? '重新检测设备' : v.flow === 'ram' ? '再次内存启动'
+        : task?.flash?.operation === 'fastboot-sequence' ? '准备下一轮' : '准备下一次刷写',
         hidden:stage !== 'run' && !retry || active || task?.flash?.recovery_required, disabled:preparing, primary:retry},
       'fast-start': {label:v.fastPrepareDevice ? '准备设备并核对写入范围' : v.fastPrepare ? '准备刷机环境' : '确认覆盖并刷写',
         hidden:v.flow !== 'fast' || stage !== 'setup' || v.otherPreparation,

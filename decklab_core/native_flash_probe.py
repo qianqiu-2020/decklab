@@ -25,7 +25,7 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
         if _selector(candidate.get('device')) != selected:
             raise TaskError('USB connection changed during capability detection', 409)
         serial = _strong_serial(candidate)
-        identity = candidate.get('identity') or {}
+        identity = dict(candidate.get('identity') or {})
         bootrom = (candidate.get('mode') == 'bootrom' and
                    (candidate.get('preparable') is True or candidate.get('can_prepare_from_image') is True))
         expected = serial if unbound else controlled_serial or row['serial']
@@ -34,9 +34,13 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
         # attachment still checks the selector above. A new enumeration has no
         # bound serial and cannot inherit this proof from its port hint.
         verified_bootrom = bool(expected and row['serial'] == expected and row['document'].get('mode') == 'bootrom')
+        eeprom_serial = identity.get('eeprom-serial')
+        if bootrom and isinstance(eeprom_serial, str) and eeprom_serial.strip().lower() in ('unknown', 'unknow'):
+            del identity['eeprom-serial']
+            eeprom_serial = None
         if (serial != expected and not (not serial and bootrom and (controlled_serial or verified_bootrom))
-                or expected and identity.get('eeprom-serial') not in (None, '', expected)
-                or controlled_serial and not bootrom and identity.get('eeprom-serial') != expected):
+                or expected and eeprom_serial not in (None, '', expected)
+                or controlled_serial and not bootrom and eeprom_serial != expected):
             raise TaskError('USB probe did not verify the selected board serial', 409)
         profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
         echoed = links.finish(token) if candidate.get('link_sent') is True else []
@@ -46,7 +50,7 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
         if console_connection is not None and (not link or link['state'] != 'linked' or link['serial'] != expected
                                                or link['connection_id'] != console_connection):
             raise TaskError('下载设备没有在原板当前串口连接上返回唯一匹配的识别回显', 409)
-        document = dict(row['document'], identity=candidate.get('identity', {}), mode=candidate.get('mode', 'unknown'),
+        document = dict(row['document'], identity=identity, mode=candidate.get('mode', 'unknown'),
                         usb_link_speed=_link_speed(candidate), chip=candidate.get('chip', ''), profile=profile,
                         inspection=candidate.get('inspection'), modes=candidate.get('modes') or [],
                         supported=candidate.get('supported') is True and profile is not None,

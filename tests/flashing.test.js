@@ -4694,25 +4694,32 @@ test('remembered flash wiring prioritizes the read-only probe without assuming t
 });
 
 test('the unique known loader port or the only unverified loader verifies the current board', async () => {
-  for (const state of ['verified', 'companion', 'mismatch', 'multiple', 'ambiguous', 'only-loader', 'with-verified-other']) {
+  for (const state of ['verified', 'companion', 'mismatch', 'multiple', 'ambiguous', 'only-loader', 'with-verified-other',
+    'other-identified-during-probe', 'moved-cable']) {
     const h = harness(new Map(), {isOwner:() => true});
     h.api.open(state === 'companion' ? {...controlledBoard, usb_wiring:{flash:{state:'last_verified', path:'4-2.2'}}} : controlledBoard);
     h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
     h.take('/api/tasks').resolve({tasks:[]}); await drain();
     const usb = {port_path:[3,4,2]};
-    const hint = state === 'companion' ? {usb_companion_path:[4,2,2]} : ['only-loader', 'with-verified-other'].includes(state) ? {}
+    const hint = state === 'companion' ? {usb_companion_path:[4,2,2]} : state === 'moved-cable' ? {last_verified_serial:'OTHER-BOARD-42'}
+      : ['only-loader', 'with-verified-other', 'other-identified-during-probe'].includes(state) ? {}
       : {last_verified_serial:controlledBoard.serial};
     const target = {...scopedUSB, usb, mode:'loader', serial:'', ...hint};
     const other = {...target, usb:{port_path:[3,4,3]}, target_id:'other-usb', target_generation:'other-generation',
       last_verified_serial:state === 'ambiguous' ? controlledBoard.serial : ''};
     const attached = state === 'with-verified-other' ? [{...other, serial:'OTHER-BOARD-42'}, target]
-      : state === 'multiple' ? [other,target] : state === 'ambiguous' ? [target,other] : [target];
+      : state === 'multiple' ? [other,target] : ['ambiguous', 'other-identified-during-probe'].includes(state) ? [target,other] : [target];
     h.take('/api/flash-discover').resolve({targets:attached}); await drain();
     const needsIdentity = {reason:'board-identity-read-required'};
     const initial = h.take('/api/flash-target');
     assert.equal(initial.payload.target_id, target.target_id);
     assert.equal(initial.payload.serial, undefined);
     initial.resolve({target,capabilities:needsIdentity}); await drain();
+    if (state === 'other-identified-during-probe') {
+      const second = h.take('/api/flash-target');
+      assert.equal(second.payload.target_id, other.target_id);
+      second.resolve({target:{...other,serial:'OTHER-BOARD-42'},capabilities:usbCapabilities}); await drain();
+    }
     if (state === 'ambiguous') {
       const second = h.take('/api/flash-target');
       assert.equal(second.payload.action, undefined);
@@ -4883,7 +4890,7 @@ test('a failed automatic identity read can recover after the same USB port recon
   assert.equal(h.requests.length,0);
 });
 
-async function nextSequenceAfterLostIdentity(knownPort, withAnotherBoard = false, stagesPayload = false) {
+async function nextSequenceAfterLostIdentity(knownPort, otherBoard = '', stagesPayload = false) {
   const confirmations = [];
   const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true,
     confirm:message => { confirmations.push(message); return true; }});
@@ -4908,12 +4915,13 @@ async function nextSequenceAfterLostIdentity(knownPort, withAnotherBoard = false
   first.resolve({task:{id:'first-run',kind:'flash-inspect',state:'completed',
     flash:{operation:'fastboot-sequence'},result:{steps_completed:1}}}); await drain();
   h.take('/api/flash-events?id=first-run').resolve({events:[]}); await drain();
+  assert.equal(h.get('fl-new').textContent, '准备下一轮');
   h.get('fl-new').click();
   const returned = {...scopedUSB, mode:'bootrom', target_generation:'returned-bootrom', usb:{port_path:[3,4,2]},
     ...(knownPort === 'companion' ? {usb_companion_path:[4,2,2]} : {})};
-  const other = {...scopedUSB, mode:'loader', serial:'OTHER-BOARD-42', target_id:'other-usb',
+  const other = {...scopedUSB, mode:'loader', serial:otherBoard === 'unverified' ? '' : 'OTHER-BOARD-42', target_id:'other-usb',
     target_generation:'other-scoped-loader', usb:{port_path:[3,4,3]}};
-  const targets = withAnotherBoard ? [returned, other] : [returned];
+  const targets = otherBoard ? [returned, other] : [returned];
   h.take('/api/flash-discover').resolve({targets}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   const rejected = h.take('/api/flash-target');
@@ -4932,7 +4940,11 @@ async function nextSequenceAfterLostIdentity(knownPort, withAnotherBoard = false
 }
 
 test('the next Fastboot sequence offers board control when there are multiple USB targets and no known wiring', async () => {
-  const {h} = await nextSequenceAfterLostIdentity(false, true);
+  const {h} = await nextSequenceAfterLostIdentity(false, 'unverified');
+  const probe = h.take('/api/flash-target');
+  assert.equal(probe.payload.target_id, 'other-usb');
+  probe.resolve({target:{...scopedUSB,serial:'',mode:'loader',target_id:'other-usb',target_generation:'other-scoped-loader'},
+    capabilities:{reason:'board-identity-read-required'}}); await drain();
   h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'next-round'}}); await drain();
   assert.equal(h.get('fl-reenter-dialog').open, true);
   assert.equal(h.requests.length, 0);
@@ -4974,8 +4986,8 @@ test('a staged Fastboot diagnostic without board control asks to select the phys
 });
 
 test('the next Fastboot sequence verifies a known or sole returned BootROM without a board-control reset', async () => {
-  for (const knownPort of ['saved', 'workspace', 'companion', false]) {
-    const {h, returned, confirmations} = await nextSequenceAfterLostIdentity(knownPort);
+  for (const [knownPort, otherBoard] of [['saved'], ['workspace'], ['companion'], [false], [false, 'verified']]) {
+    const {h, returned, confirmations} = await nextSequenceAfterLostIdentity(knownPort, otherBoard);
     const read = h.take('/api/flash-target');
     assert.equal(read.payload.action, 'eeprom-read');
     assert.equal(read.payload.target_generation, returned.target_generation);

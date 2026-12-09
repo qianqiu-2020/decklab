@@ -137,11 +137,10 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         return '请绑定控制槽位，或从工位刷机入口按实际接线选择 BootROM 设备。';
       if (page && attached.some(target => rejectedFor(target, page)))
         return 'USB 尚未核实为当前开发板，请重新准备设备。';
-      if (manual && page?.serial && attached.length === 1) {
-        const target = attached[0];
-        if (!linkedSerial(target) && eligible(target, page) && target.mode === 'bootrom'
-            && target.eeprom_identity_supported && options.canBind()
-            && (!target.last_verified_serial || target.last_verified_serial === page.serial))
+      if (manual && page?.serial && options.canBind()) {
+        const pending = attached.filter(target => !linkedSerial(target) && eligible(target, page));
+        if (pending.length === 1 && pending[0].mode === 'bootrom' && pending[0].eeprom_identity_supported
+            && (!pending[0].last_verified_serial || pending[0].last_verified_serial === page.serial))
           return '检测到一个启动下载设备，准备设备时会自动核对板载序列号。';
       }
       if (!manual && attached.length)
@@ -196,20 +195,26 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       };
       const unverified = candidates.filter(target => eligible(target, context)
         && (!linkedSerial(target) || rejectedFor(target, context)));
-      const bestPriority = Math.max(0, ...unverified.map(portPriority));
-      const known = unverified.filter(target => bestPriority > 0 && portPriority(target) === bestPriority);
+      const remaining = new Set(unverified);
       const canIdentify = (target: FlashBoard) => {
+        const pending = [...remaining];
+        const bestPriority = Math.max(0, ...pending.map(portPriority));
+        const known = pending.filter(candidate => bestPriority > 0 && portPriority(candidate) === bestPriority);
         if (known.length) return known.length === 1 && known[0] === target;
-        if (unverified.length !== 1 || unverified[0] !== target || target.last_verified_serial) return false;
-        // Preparing a lone BootROM in place can verify its EEPROM without
-        // sending a board-control reset. An automatic scan only reads loaders.
-        return target.mode === 'loader' || prepare && candidates.length === 1;
+        if (remaining.size !== 1 || !remaining.has(target)) return false;
+        // A loader can prove its own identity even if the cable was moved.
+        // Preparing BootROM changes its stage, so keep that action explicit.
+        return target.mode === 'loader' || prepare && !target.last_verified_serial;
       };
+      const canReadIdentity = (target: FlashBoard) => allowIdentityRead && !!context.serial && options.canBind()
+        && target.eeprom_identity_supported && (target.mode === 'loader'
+          || (prepare && target.mode === 'bootrom' && !preserveBootROM));
       candidates.sort((left, right) => portPriority(right) - portPriority(left));
 
       // BootROM may have no serial in its USB descriptor. Identity must come
       // from a probe of this exact attachment, never from the number of devices.
       let probeFailure: DiscoveryError | undefined;
+      const identityCandidates: FlashBoard[] = [];
       for (const candidate of candidates) {
         if (!stillWaiting() || options.view().page !== context) return null;
         if (!unverified.includes(candidate)) continue;
@@ -218,7 +223,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         if (rejectedFor(candidate, context)) {
           // The normal capability probe already failed for this attachment.
           // An explicit Prepare may verify it in place, if the wiring points here.
-          if (!prepare || !canIdentify(candidate)) continue;
+          if (!prepare) continue;
         } else {
           const attachment = attachmentKey(candidate);
           let probe = attempted.get(attachment);
@@ -255,12 +260,24 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
           if (conflicts(probe.target)) throw identityConflict();
           if (linkedSerial(probe.target) === context.serial) return {target:probe.target, probe};
           Object.assign(candidate, probe.target);
-          if (linkedSerial(candidate) || probe.capabilities?.reason !== 'board-identity-read-required') continue;
+          if (linkedSerial(candidate)) {
+            remaining.delete(candidate);
+            continue;
+          }
+          if (probe.capabilities?.reason !== 'board-identity-read-required') continue;
         }
-        // An existing loader can be read in place. Entering a temporary loader
-        // from BootROM requires an explicit preparation action.
-        if (!allowIdentityRead || !canIdentify(candidate) || !context.serial || !options.canBind() || !candidate.eeprom_identity_supported
-            || (candidate.mode !== 'loader' && !(prepare && candidate.mode === 'bootrom' && !preserveBootROM))) continue;
+        if (canReadIdentity(candidate)) {
+          identityCandidates.push(candidate);
+          if (canIdentify(candidate)) break;
+        }
+      }
+      // Classify other attachments in the same scan before falling back to the
+      // only device still awaiting identity. Do not wait for another poll.
+      for (const candidate of identityCandidates) {
+        if (!stillWaiting() || options.view().page !== context) return null;
+        if (!canIdentify(candidate) || !context.serial) continue;
+        const id = idOf(candidate), generation = generationOf(candidate);
+        if (!id || !generation) continue;
         let tried = attemptedIdentity.get(context);
         if (!tried) { tried = new Map(); attemptedIdentity.set(context, tried); }
         // A failed read must not repeat on each poll, but a reconnect at the

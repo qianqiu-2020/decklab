@@ -33,6 +33,11 @@ class BoundBootROMProbeTests(unittest.TestCase):
         self.assertEqual(result['label'], 'Fixture board')
         self.assertEqual(result['identity'], {})
 
+        candidate['identity'] = {'serialno': 'unknow', 'eeprom-serial': 'unknow'}
+        result = _evidence(discovery, row, selected, lambda: None)
+        self.assertEqual(result['label'], 'Fixture board')
+        self.assertNotIn('eeprom-serial', result['identity'])
+
         fresh = dict(row, serial='', document=dict(row['document'], last_verified_serial='REAL-BOARD'))
         _, verified = _evidence(discovery, fresh, selected, lambda: None, unbound=True)
         self.assertEqual(verified, '')

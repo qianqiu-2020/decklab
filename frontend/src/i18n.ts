@@ -789,6 +789,7 @@
     '极速刷写': 'Fast flash', '普通刷机': 'Standard flash', 'URL 极速刷机': 'Flash directly from URL',
     '刷机与启动': 'Flash and boot', '刷新 USB 列表': 'Refresh USB list', '系统盘选项': 'System disk options',
     'USB 尚未核实为当前开发板，请重新准备设备。': 'The USB connection has not been verified for this board. Prepare the device again.',
+    '准备下一轮': 'Prepare next run',
     '检测到一个启动下载设备，准备设备时会自动核对板载序列号。': 'One BootROM device detected. Preparing the device will check its board serial number.',
     '请绑定控制槽位，或从工位刷机入口按实际接线选择 BootROM 设备。': 'Bind a control slot or select the BootROM device by its physical USB connection from the station flash workspace.',
     '下载加载器': 'Download loader',

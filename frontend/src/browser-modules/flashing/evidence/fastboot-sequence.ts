@@ -155,7 +155,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
           h('button', {type:'button', disabled:disabled || changed || !name.trim() || !script.trim(), onClick:() => edit(false)}, '保存序列'),
           h('button', {type:'button', disabled:disabled || changed || !selected, onClick:() => edit(true)}, '删除序列'),
           h('button', {id:'fl-sequence-run', type:'button', class:'pri',
-            disabled:disabled || !(canRun || canPrepare) || !reference && (!selected || dirty || changed), onClick:run},
+            disabled:disabled || !reference && (!(canRun || canPrepare) || !selected || dirty || changed), onClick:run},
             reference ? '查询原任务' : canPrepare ? '准备设备' : '运行序列'),
           reference && board?.target_id && missing.has(board.target_id) ? h('button', {type:'button', disabled,
             onClick:() => {
@@ -276,7 +276,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       if (!canManage || busy || working || uploading || flow !== 'normal') return;
       const original = requestFor(target), preset = selected;
       if (!original && (!preset || presetChanged() || draftChanged(preset))) return;
-      if (canPrepare) {
+      if (canPrepare && !original) {
         working = true;
         note = '';
         draw();
@@ -287,7 +287,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
         finally { working = false; draw(); }
         return;
       }
-      if (!supported || !board || !target || !board.target_generation) return;
+      if ((!supported && !original) || !board || !target || !board.target_generation) return;
       const stage = board.mode === 'bootrom' ? 'BootROM' : board.mode === 'loader' ? tr('下载加载器') : '';
       const identity = [board.label, board.serial && 'SN ' + board.serial, options.port(board), stage].filter(Boolean).join(' · ');
       if (!original && !browser.confirm(identity + '\n' + name + '\n\n' + script)) return;
