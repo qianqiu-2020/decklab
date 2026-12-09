@@ -120,48 +120,21 @@ def check_web_component():
     assert config.read_bytes() == saved and marker.read_text() == 'preserve runtime across service upgrades'
     print('PASS: installed updater switched and rolled back Web runtime without restarting the collector or Agent', flush=True)
 
-def check_image_workspace():
-    import secrets
+def check_image_workspace(url, certificate):
     import tempfile
     from installed_image_workspace_check import check
 
-    unit = pathlib.Path('/run/systemd/system/decklab.service.d/90-installed-image-check.conf')
-    ca = base / 'web-tls/issuer.pem'
-    unit.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='decklab-install-check-', dir='/run') as temporary:
-        directory = pathlib.Path(temporary)
-        token = secrets.token_urlsafe(32)
-        environment = directory / 'web.env'
-        environment.touch(mode=0o600)
-        environment.write_text(f'DECKLAB_AUTH_TOKEN={token}\nDECKLAB_BIND=127.0.0.1\nDECKLAB_HTTPS_PORT=8443\n')
-        source = directory / 'images'
-        directory.chmod(0o755)
-        source.mkdir(mode=0o755)
-        with unit.open('x') as config_override:
-            config_override.write(f'[Service]\nEnvironmentFile={environment}\n')
-        try:
-            command('systemctl', 'daemon-reload')
-            command('systemctl', 'restart', 'decklab.service')
-            until = time.monotonic() + 30
-            while time.monotonic() < until:
-                with subprocess.Popen(['ss', '-Hltn', 'sport', '=', ':8443'], stdout=subprocess.PIPE) as listener:
-                    if listener.communicate()[0] and ca.is_file():
-                        break
-                time.sleep(.1)
-            else:
-                raise AssertionError('installed HTTPS listener did not start')
-            certificate = ca.read_text().split('-----END CERTIFICATE-----', 1)[0] + '-----END CERTIFICATE-----\n'
-            check('https://127.0.0.1:8443', token, certificate, source)
-        finally:
-            unit.unlink()
-            command('systemctl', 'daemon-reload')
-            command('systemctl', 'restart', 'decklab.service')
+        fixture = pathlib.Path(temporary)
+        fixture.chmod(0o755)
+        check(url, owner_password, certificate, fixture)
     assert ready() == first
 
 @contextmanager
 def https_acceptance(config):
-    if not pathlib.Path('/tmp/decklab-https-acceptance').is_file():
-        yield lambda: None
+    if not any(pathlib.Path(path).is_file() for path in (
+            '/tmp/decklab-https-acceptance', '/tmp/installed_image_workspace_check.py')):
+        yield (lambda: None), None
         return
     import http.client
     import ssl
@@ -180,9 +153,12 @@ def https_acceptance(config):
         proxy_context.load_cert_chain(proxy_cert)
         proxy_trust = ssl.create_default_context(cadata=proxy_root)
 
-        def station_trust():
+        def station_ca():
             authority = (base / 'web-tls' / 'issuer.pem').read_text().split('-----END CERTIFICATE-----', 1)[0]
-            return ssl.create_default_context(cadata=authority + '-----END CERTIFICATE-----\n')
+            return authority + '-----END CERTIFICATE-----\n'
+
+        def station_trust():
+            return ssl.create_default_context(cadata=station_ca())
 
         class Proxy(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -222,7 +198,7 @@ def https_acceptance(config):
 
                 ready()
                 verify()
-                yield verify
+                yield verify, (f'https://127.0.0.1:{port}', station_ca())
             finally:
                 proxy.shutdown()
                 worker.join()
@@ -293,13 +269,13 @@ def upgrade_previous(first, check_https, expected_config):
     print(f'PASS: upgrade from {original_version} to {installed_version()} preserves configuration and runtime data', flush=True)
     return upgraded
 
-with https_acceptance(config) as check_https:
+with https_acceptance(config) as (check_https, image_https):
     if previous:
         first = upgrade_previous(first, check_https, config.read_bytes())
     agent_ready()
     check_mcp()
     if pathlib.Path('/tmp/installed_image_workspace_check.py').is_file():
-        check_image_workspace()
+        check_image_workspace(*image_https)
     account = pwd.getpwnam('decklab')
     control_pid = command('systemctl', 'show', '-p', 'MainPID', '--value', 'decklab.service').strip()
     assert pathlib.Path('/proc/' + control_pid).stat().st_uid == account.pw_uid
