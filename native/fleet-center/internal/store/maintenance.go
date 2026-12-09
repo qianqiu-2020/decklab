@@ -54,10 +54,16 @@ func (s *Store) MaintenanceTarget(ctx context.Context, token, node, resource str
 		if err := json.Unmarshal([]byte(caps), &advertised); err != nil {
 			return MaintenanceTarget{}, err
 		}
+		if revoked || paused || seen <= s.cutoff() {
+			return MaintenanceTarget{}, &Error{409, "maintenance-station-offline"}
+		}
 		if !slices.Contains(advertised, MaintainerCapability) {
 			return MaintenanceTarget{}, &Error{403, "station-maintenance-not-enabled"}
 		}
-		if paused || revoked || seen <= s.cutoff() || aliases != 1 || result.Connection == "" || result.Origin == "" {
+		if result.Origin == "" {
+			return MaintenanceTarget{}, &Error{409, "maintenance-address-unavailable"}
+		}
+		if aliases != 1 || result.Connection == "" {
 			return MaintenanceTarget{}, &Error{409, "maintenance-target-unavailable"}
 		}
 		return result, nil

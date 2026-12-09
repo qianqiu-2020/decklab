@@ -97,12 +97,22 @@ func TestMaintainerTicketIsScopedToFreshOptInBoardAndPurpose(t *testing.T) {
 		return out
 	}
 	request := `{"node_id":"` + node + `","resource_id":"board1","purpose":"web"}`
+	checkReason := func(status int, code, state string) {
+		t.Helper()
+		if got := call("POST", "/api/fleet/maintenance-tickets", owner, request, status)["error"]; got != code {
+			t.Fatalf("maintenance error %v, want %s", got, code)
+		}
+		rows := call("GET", "/api/fleet/resources", owner, "", 200)["resources"].([]any)
+		if got := rows[0].(map[string]any)["maintenance"]; got != state {
+			t.Fatalf("maintenance status %v, want %s", got, state)
+		}
+	}
 	sync(false, []string{"serial"}, station)
-	call("POST", "/api/fleet/maintenance-tickets", owner, request, 403)
+	checkReason(403, "station-maintenance-not-enabled", "disabled")
 	sync(true, []string{"serial", store.MaintainerCapability}, station)
-	call("POST", "/api/fleet/maintenance-tickets", owner, request, 409)
+	checkReason(409, "maintenance-station-offline", "paused")
 	sync(false, []string{"serial", store.MaintainerCapability}, "https://unassigned.example.test")
-	call("POST", "/api/fleet/maintenance-tickets", owner, request, 409)
+	checkReason(409, "maintenance-address-unavailable", "address-unavailable")
 	sync(false, []string{"serial", store.MaintainerCapability}, station)
 	call("POST", "/api/fleet/maintenance-tickets", outside, request, 404)
 	call("POST", "/api/fleet/maintenance-tickets", nodeToken, request, 401)

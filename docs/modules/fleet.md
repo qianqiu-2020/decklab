@@ -9,6 +9,14 @@ Go 中心在 `native/fleet-center/`。它使用 Go HTTP 服务、MCP Go SDK 和�
 数据库，保留注册、工位同步、调度与操作回执的协议。Go 以 SQLite 的 WAL 模式存储数据，
 备份运行中的中心时使用 SQLite 的备份接口，备份会包含尚未合并的事务。
 
+工位主动向中心发出 `GET /api/fleet/work`，请求最多等待 20 秒。中心保存新分配或命令后立即唤醒工位，
+工位通过原 `/api/fleet/sync` 获取操作并提交回执。连接断开后仍以数据库里的命令编号和状态为准。
+工位连接到旧版中心时沿用定时同步。
+
+中心网页用 `GET /api/fleet/events?after=<revision>` 等待项目状态变化，读取分配列表和回执后保存更新位置。
+短暂断线或重启中心后，网页用上次的位置继续等待，按原分配和操作编号查询当前记录。
+持续旁观也使用更新通知来提前读取已完成的终端回执，并按输出偏移续读。
+
 ```sh
 docker build -f packaging/kubernetes/fleet-center/Dockerfile -t decklab-center:local .
 docker run --rm decklab-center:local --version
@@ -84,7 +92,8 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 像 `pico.stations.example.test`，父域 `stations.example.test` 本身仍在该约束范围之外。
 
 工位注册后，中心管理员先用 `nodes` 查到编号，再为该工位指派实际使用的 IP 或域名。
-下面用两个文档示例 IP 代表局域网和另一条可访问通路。将首选地址放在最前面。
+下面用两个文档示例 IP 代表局域网和另一条可访问通路。工位优先登记管理员配置的对外 HTTPS 地址，
+其次用证书中排在最前的域名。证书只有 IP 时使用第一个 IP。
 
 ```sh
 decklab-center --db "$db" station-certificate-addresses "$node_id" 192.0.2.10 198.51.100.10

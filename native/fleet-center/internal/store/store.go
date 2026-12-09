@@ -42,6 +42,10 @@ func denied() error             { return &Error{401, "invalid-token"} }
 type Store struct {
 	db               *sql.DB
 	writeGate        chan struct{}
+	work             workSignals
+	pendingWork      []string // guarded by writeGate, published at commit
+	projects         workSignals
+	pendingProjects  []string // guarded by writeGate, published at commit
 	now              func() time.Time
 	heartbeatTimeout time.Duration
 }
@@ -85,7 +89,11 @@ func transaction[T any](ctx context.Context, s *Store, action func(*sql.Tx) (T, 
 	// submits another request. database/sql can otherwise choose any waiter.
 	select {
 	case s.writeGate <- struct{}{}:
-		defer func() { <-s.writeGate }()
+		defer func() {
+			s.pendingWork = nil
+			s.pendingProjects = nil
+			<-s.writeGate
+		}()
 	case <-ctx.Done():
 		return zero, ctx.Err()
 	}
@@ -100,6 +108,12 @@ func transaction[T any](ctx context.Context, s *Store, action func(*sql.Tx) (T, 
 	}
 	if err := tx.Commit(); err != nil {
 		return zero, err
+	}
+	for _, node := range s.pendingWork {
+		s.work.notify(node)
+	}
+	for _, project := range s.pendingProjects {
+		s.projects.notify(project)
 	}
 	return out, nil
 }

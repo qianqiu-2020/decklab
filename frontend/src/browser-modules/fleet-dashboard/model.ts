@@ -1,6 +1,7 @@
 export interface Resource {
   id: string; node_id: string; serial: string; model: string; node_name: string;
   capabilities: string[]; online: boolean; conflict: boolean; paused: boolean; available: boolean;
+  maintenance?: 'available' | 'disabled' | 'offline' | 'paused' | 'address-unavailable' | 'binding-unavailable';
 }
 export interface NodeSummary {
   id: string; name: string; pool: string; online: boolean; paused: boolean; revoked: boolean; version?: string;

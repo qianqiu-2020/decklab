@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,12 +76,14 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 	mux.HandleFunc("POST /api/fleet/enroll", s.enroll)
 	mux.HandleFunc("POST /api/fleet/unenroll", s.unenroll)
 	mux.HandleFunc("POST /api/fleet/sync", s.sync)
+	mux.HandleFunc("GET /api/fleet/work", s.waitForWork)
 	mux.HandleFunc("POST /api/fleet/station-certificate", s.stationCertificate)
 	if options.Maintenance != nil {
 		mux.HandleFunc("GET /api/fleet/maintenance-key", s.maintenanceKey)
 		mux.HandleFunc("POST /api/fleet/maintenance-tickets", s.maintenanceTicket)
 	}
 	mux.HandleFunc("GET /api/fleet/nodes", s.nodes)
+	mux.HandleFunc("GET /api/fleet/events", s.projectEvents)
 	mux.HandleFunc("GET /api/fleet/resources", s.resources)
 	mux.HandleFunc("GET /api/fleet/allocations", s.allocations)
 	mux.HandleFunc("POST /api/fleet/allocations", s.allocate)
@@ -211,7 +214,9 @@ func withToken(s *Server, w http.ResponseWriter, r *http.Request, call func(stri
 		return
 	}
 	value, err := call(token)
-	s.respond(w, value, err)
+	if r.Context().Err() == nil {
+		s.respond(w, value, err)
+	}
 }
 
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
@@ -239,6 +244,31 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
 		}
 		items, err := s.store.Sync(r.Context(), token, version, input)
 		return envelope{"commands": items}, err
+	})
+}
+
+func (s *Server) waitForWork(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		ready, err := s.store.WaitForWork(r.Context(), token, 20*time.Second)
+		return envelope{"ready": ready}, err
+	})
+}
+
+func (s *Server) projectEvents(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		var after *int64
+		if fields, exists := r.URL.Query()["after"]; exists {
+			if len(fields) != 1 {
+				return nil, &store.Error{Status: 400, Code: "invalid-event-cursor"}
+			}
+			value, err := strconv.ParseInt(fields[0], 10, 64)
+			if err != nil || value < 0 {
+				return nil, &store.Error{Status: 400, Code: "invalid-event-cursor"}
+			}
+			after = &value
+		}
+		revision, err := s.store.WaitForProject(r.Context(), token, after, 20*time.Second)
+		return envelope{"revision": strconv.FormatInt(revision, 10)}, err
 	})
 }
 

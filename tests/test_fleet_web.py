@@ -60,8 +60,12 @@ class FleetWebTests(unittest.TestCase):
         self.server.managed_web_certificate = Mock(active=None)
         with patch('decklab_core.control_server.PUBLIC_ORIGIN', ''):
             self.assertFalse(self.server.fleet_node.maintenance_origin_is(origin))
-            self.server.managed_web_certificate.active = {'origins': (origin,), 'expires': time.time() + 60}
+            lan = 'https://192.0.2.10:8443'
+            self.server.managed_web_certificate.active = {'origins': (lan,), 'expires': time.time() + 60}
+            self.assertTrue(self.server.fleet_node.maintenance_origin_is(lan))
+            self.server.managed_web_certificate.active['origins'] = (lan, origin, 'https://other.example.test:8443')
             self.assertTrue(self.server.fleet_node.maintenance_origin_is(origin))
+            self.assertFalse(self.server.fleet_node.maintenance_origin_is(lan))
             self.assertFalse(self.server.fleet_node.maintenance_origin_is('https://station.example.test'))
         with patch('decklab_core.control_server.PUBLIC_ORIGIN', 'https://shared.example.test'):
             self.assertTrue(self.server.fleet_node.maintenance_origin_is('https://shared.example.test'))

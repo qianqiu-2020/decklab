@@ -1,6 +1,9 @@
 const api = '/api/fleet';
 
 export class ProjectCredentialError extends Error {}
+export class FleetHttpError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
 
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -12,11 +15,14 @@ export async function request<T>(token: string, path: string, body?: object, sig
   const response = await window.fetch(api + path, {method: body ? 'POST' : 'GET', headers, signal,
     body: body ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'omit',
     referrerPolicy: 'no-referrer', redirect: 'error'});
-  const data = await response.json() as T & {error?: string; code?: string};
+  const data = await response.json().catch(error => {
+    if (response.ok) throw error;
+    return {};
+  }) as T & {error?: string; code?: string};
   if (!response.ok) {
     const reason = data.error || data.code || String(response.status);
     if (response.status === 401) throw new ProjectCredentialError(reason);
-    throw new Error(reason);
+    throw new FleetHttpError(reason, response.status);
   }
   return data;
 }

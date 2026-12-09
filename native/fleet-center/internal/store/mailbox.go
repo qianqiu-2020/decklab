@@ -39,6 +39,10 @@ func (s *Store) Sync(ctx context.Context, token, version string, request SyncReq
 		if err != nil {
 			return nil, err
 		}
+		before, err := projectRevision(ctx, tx, project)
+		if err != nil {
+			return nil, err
+		}
 		if request.Paused == nil || request.Resources == nil || len(request.Resources) > 5000 ||
 			request.Receipts == nil || len(request.Receipts) > 100 {
 			return nil, invalid("invalid-sync")
@@ -112,7 +116,15 @@ func (s *Store) Sync(ctx context.Context, token, version string, request SyncReq
 		if err := s.schedule(ctx, tx, project); err != nil {
 			return nil, err
 		}
-		return s.deliver(ctx, tx, node, now)
+		deliveries, err := s.deliver(ctx, tx, node, now)
+		if err != nil {
+			return nil, err
+		}
+		after, err := projectRevision(ctx, tx, project)
+		if err == nil && after != before {
+			s.pendingProjects = append(s.pendingProjects, project)
+		}
+		return deliveries, err
 	})
 }
 
@@ -170,6 +182,16 @@ func (s *Store) enqueue(ctx context.Context, tx *sql.Tx, aid string, node any, k
 	id := randomID()
 	_, err = tx.ExecContext(ctx, "INSERT INTO commands VALUES (?,?,?,?,?,?,?,?,?,?)",
 		id, aid, node, key, kind, payload, digest(payload), status, "{}", s.now().Unix())
+	if err == nil && status == "queued" {
+		switch station := node.(type) {
+		case string:
+			s.pendingWork = append(s.pendingWork, station)
+		case *string:
+			if station != nil {
+				s.pendingWork = append(s.pendingWork, *station)
+			}
+		}
+	}
 	return id, err
 }
 

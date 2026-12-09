@@ -23,3 +23,22 @@ CREATE INDEX IF NOT EXISTS node_mail ON commands(node,status);
 CREATE TABLE IF NOT EXISTS handles(allocation TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
     PRIMARY KEY(allocation,kind,value));
 CREATE TABLE IF NOT EXISTS maintenance_origins(node TEXT PRIMARY KEY, origin TEXT NOT NULL, hostname TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_revisions(project TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS project_allocation_insert AFTER INSERT ON allocations BEGIN
+    INSERT INTO project_revisions VALUES(NEW.project,1)
+    ON CONFLICT(project) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS project_allocation_update AFTER UPDATE ON allocations
+WHEN OLD.state<>NEW.state OR OLD.node IS NOT NEW.node OR OLD.resource IS NOT NEW.resource OR OLD.expires<>NEW.expires BEGIN
+    INSERT INTO project_revisions VALUES(NEW.project,1)
+    ON CONFLICT(project) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS project_command_insert AFTER INSERT ON commands BEGIN
+    INSERT INTO project_revisions SELECT project,1 FROM allocations WHERE id=NEW.allocation
+    ON CONFLICT(project) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS project_command_update AFTER UPDATE ON commands
+WHEN OLD.status<>NEW.status OR OLD.result<>NEW.result BEGIN
+    INSERT INTO project_revisions SELECT project,1 FROM allocations WHERE id=NEW.allocation
+    ON CONFLICT(project) DO UPDATE SET revision=revision+1;
+END;

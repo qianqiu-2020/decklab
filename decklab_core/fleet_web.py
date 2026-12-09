@@ -88,8 +88,11 @@ def maintenance_exchange(handler, *, write=False):
         origin = station_https_origin('https://' + handler.headers.get('Host', ''))
     except ValueError:
         origin = ''
-    if not origin or not handler._tls_cookie() or not node or not node.maintenance_origin_is(origin):
-        return handler._json(403, {'error': '请使用工位已登记的 HTTPS 地址'})
+    if not origin or not handler._tls_cookie():
+        return handler._json(403, {'error': '请通过工位的 HTTPS 入口打开维护链接', 'code': 'maintenance-requires-https'})
+    if not node or not node.maintenance_origin_is(origin):
+        return handler._json(403, {'error': '当前地址与工位登记的维护地址不一致，请从中心重新打开',
+                                   'code': 'maintenance-address-mismatch'})
     if not write:
         nonce = secrets.token_urlsafe(18)
         body = _MAINTENANCE_PAGE.replace('SCRIPT_NONCE', nonce).encode('utf-8')

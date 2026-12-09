@@ -81,6 +81,7 @@ func (s *Store) Allocate(ctx context.Context, token string, request AllocationRe
 		if err := s.schedule(ctx, tx, project); err != nil {
 			return empty, err
 		}
+		s.pendingProjects = append(s.pendingProjects, project)
 		return allocation(ctx, tx, project, id)
 	})
 }

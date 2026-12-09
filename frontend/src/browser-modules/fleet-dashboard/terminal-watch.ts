@@ -3,7 +3,7 @@ import type {Command, Receipt} from './model';
 
 interface Watch {
   allocationId: string; sid: string; off: number; commandId: string; requestId: string; decoder: TextDecoder;
-  controller: AbortController | null; timer: number; text: string;
+  controller: AbortController | null; timer: number; text: string; retryReceipt: (() => void) | null;
 }
 
 export interface TerminalObservation {running: boolean; text: string}
@@ -19,18 +19,25 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
   message(text: string, error?: boolean): void;
 }) {
   let watch: Watch | null = null;
+  let receiptRevision = 0;
 
   function stopWatching(clear = false) {
     if (watch) {
       window.clearTimeout(watch.timer);
+      watch.retryReceipt = null;
       watch.controller?.abort();
       watch.controller = null;
     }
     if (clear) watch = null;
   }
 
-  function nextRead(token: string, current: Watch, signal: AbortSignal, delay = 0) {
+  function nextRead(token: string, current: Watch, signal: AbortSignal, delay = 0, waitingForReceipt = false) {
+    current.retryReceipt = waitingForReceipt ? () => {
+      window.clearTimeout(current.timer);
+      nextRead(token, current, signal);
+    } : null;
     current.timer = window.setTimeout(async () => {
+      current.retryReceipt = null;
       if (signal.aborted || watch !== current) return;
       if (document.hidden || !canWatch(current.allocationId)) {
         stopWatching(!canWatch(current.allocationId));
@@ -40,6 +47,7 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
       try {
         // Keep the original read key until its result is known, including across a pause.
         const path = selectionPath(current.allocationId) + '/commands';
+        const observedRevision = receiptRevision;
         const result = current.commandId
           ? await request<{command: Command}>(token, path + '/' + current.commandId, undefined, signal)
           : await request<{command: Command}>(token, path,
@@ -55,7 +63,7 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
             || current.commandId && entry.id !== current.commandId) throw new Error('读取回执与当前请求不符');
         current.commandId = entry.id;
         if (entry.status === 'queued' || entry.status === 'sent') {
-          nextRead(token, current, signal, 900);
+          nextRead(token, current, signal, observedRevision === receiptRevision ? 900 : 0, true);
           return;
         }
         const receipt = entry.result;
@@ -103,7 +111,7 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
     if (!receipt.session_id || !canWatch(allocationId) || document.hidden) return;
     if (!watch) {
       watch = {allocationId, sid: receipt.session_id, off: receipt.off || 0, commandId: '', requestId: randomId(),
-        decoder: new TextDecoder(), controller: null, timer: 0, text: ''};
+        decoder: new TextDecoder(), controller: null, timer: 0, text: '', retryReceipt: null};
       if (typeof receipt.data_b64 === 'string') {
         watch.text = watch.decoder.decode(outputBytes(receipt.data_b64), {stream: true});
       }
@@ -116,6 +124,10 @@ export function createTerminalWatch({canWatch, output, changed, message}: {
   return {
     stop:stopWatching,
     toggle,
+    receiptChanged() {
+      receiptRevision++;
+      watch?.retryReceipt?.();
+    },
     view:(): TerminalObservation | null => watch && {running:!!watch.controller, text:watch.text},
   };
 }

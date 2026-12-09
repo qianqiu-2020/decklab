@@ -54,7 +54,16 @@ function SelectableList<Item extends {id: string}>({items, selected, title, choo
 }
 
 function maintenanceAvailable(resource: Resource) {
+  if (resource.maintenance) return resource.maintenance === 'available';
   return resource.online && !resource.conflict && !resource.paused && resource.capabilities.includes('board-maintainer');
+}
+
+function maintenanceReason(resource: Resource) {
+  if (!resource.online) return '工位离线，暂时无法直连。';
+  if (resource.paused) return '工位已暂停资源共享。';
+  if (resource.maintenance === 'address-unavailable') return '工位未登记可用的 HTTPS 地址，请核对工位地址和证书。';
+  if (resource.conflict || resource.maintenance === 'binding-unavailable') return '板卡接线或身份有变，请在工位核对。';
+  return '此板卡未开放直连维护，可继续由中心转发操作。';
 }
 
 function MaintenanceActions({resource, openMaintenance}: {resource: Resource; openMaintenance: Actions['openMaintenance']}) {
@@ -161,7 +170,7 @@ function AllocationDetail({allocation: a, allocationId, resources, busy, command
       maintenanceAvailable(assigned)
         ? h(Fragment, null, h('p', null, '维护页面与 MCP 通过工位的 HTTPS 地址访问。当前租约下的写入操作由中心转发。'),
             h(MaintenanceActions, {resource: assigned, openMaintenance: actions.openMaintenance}))
-        : h('p', null, '当前仅可由中心转发操作。直连维护需要工位启用该板的维护权限。')),
+        : h('p', null, maintenanceReason(assigned))),
     h(OperationForm, {key: allocationId, allocation:a, busy, operation, draft, actions}),
     h('section', {id: 'history', hidden: !a}, h('h3', null, '操作记录'),
       h('ul', {id: 'commands'}, h(SelectableList<Command>, {items: commands, selected: commandId, title: commandTitle, choose: actions.selectCommand}))),

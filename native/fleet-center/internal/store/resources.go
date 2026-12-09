@@ -31,6 +31,7 @@ type Resource struct {
 	Conflict     bool     `json:"conflict"`
 	Paused       bool     `json:"paused"`
 	Available    bool     `json:"available"`
+	Maintenance  string   `json:"maintenance"`
 }
 
 var capabilityName = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
@@ -75,7 +76,9 @@ func (r ResourceInput) normalize() (Resource, error) {
 func (s *Store) inventory(ctx context.Context, db *sql.Tx, project string) ([]Resource, error) {
 	cutoff := s.cutoff()
 	rows, err := db.QueryContext(ctx, `SELECT r.id,r.node,n.name,n.pool,r.serial,r.model,r.connection,r.caps,
-		n.seen,n.paused,r.available,
+		n.seen,n.paused,r.available,EXISTS(SELECT 1 FROM maintenance_origins m
+		  JOIN station_certificate_names c ON c.node=m.node AND c.name=m.hostname AND c.position IS NOT NULL
+		  WHERE m.node=n.id),
 		(SELECT COUNT(*) FROM resources other WHERE other.serial=r.serial),
 		EXISTS(SELECT 1 FROM allocations a WHERE a.state NOT IN ('queued','released')
 		  AND ((a.node=r.node AND a.resource=r.id) OR a.serial=r.serial))
@@ -86,14 +89,28 @@ func (s *Store) inventory(ctx context.Context, db *sql.Tx, project string) ([]Re
 		var seen int64
 		var aliases int
 		var caps string
-		var available, taken bool
+		var available, taken, maintenanceAddress bool
 		if err := row.Scan(&r.ID, &r.NodeID, &r.NodeName, &r.Pool, &r.Serial, &r.Model, &r.Connection, &caps,
-			&seen, &r.Paused, &available, &aliases, &taken); err != nil {
+			&seen, &r.Paused, &available, &maintenanceAddress, &aliases, &taken); err != nil {
 			return r, err
 		}
 		r.Online, r.Conflict = seen > cutoff, aliases > 1
 		r.Available = available && r.Online && !r.Paused && aliases == 1 && !taken
 		err := json.Unmarshal([]byte(caps), &r.Capabilities)
+		switch {
+		case !r.Online:
+			r.Maintenance = "offline"
+		case r.Paused:
+			r.Maintenance = "paused"
+		case !slices.Contains(r.Capabilities, MaintainerCapability):
+			r.Maintenance = "disabled"
+		case !maintenanceAddress:
+			r.Maintenance = "address-unavailable"
+		case r.Conflict || r.Connection == "":
+			r.Maintenance = "binding-unavailable"
+		default:
+			r.Maintenance = "available"
+		}
 		return r, err
 	})
 }

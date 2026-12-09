@@ -32,6 +32,9 @@ credential can repeat the retirement request after a lost reply to recover that
 confirmation. Projects use the center's `/mcp` or `/api/fleet/resources` and
 `/api/fleet/allocations`. [Center deployment and usage](../modules/fleet.md)
 
+`GET /api/fleet/work` lets an authenticated station wait for queued operations. Project clients can
+use `GET /api/fleet/events` with an optional `after` cursor to wait for a change to allocations or receipts.
+
 The Go center's optional board-maintenance service exposes `GET /api/fleet/maintenance-key`
 to enrolled stations for ticket verification. `POST /api/fleet/maintenance-tickets` issues
 a one-time ticket to a project for a single board that the station has opted in. Redeem

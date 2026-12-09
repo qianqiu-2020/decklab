@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import socket
 import sqlite3
 import threading
 import time
@@ -19,7 +20,32 @@ from .version import __version__
 from .web_settings import _disk_lock
 
 
-def center_post(origin, route, token, payload, *, defaults=('', None)):
+class CenterWorkWait:
+    """Interrupt the idle HTTPS request when local settings change or Web stops."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._socket = None
+        self._cancelled = False
+
+    def connected(self, connection):
+        with self._lock:
+            if self._cancelled:
+                raise OSError('work wait cancelled')
+            self._socket = connection.sock
+            self._socket.settimeout(24)
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+            if self._socket is not None:
+                try:
+                    self._socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
+def center_post(origin, route, token, payload, *, defaults=('', None), work_wait=None):
     parsed = urlsplit(center_origin(origin))
     if parsed.scheme == 'https':
         conn = http.client.HTTPSConnection(parsed.hostname, parsed.port, context=center_tls_context(origin, defaults),
@@ -27,6 +53,9 @@ def center_post(origin, route, token, payload, *, defaults=('', None)):
     else:
         conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=12)
     try:
+        if work_wait is not None:
+            conn.connect()
+            work_wait.connected(conn)
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode()
         headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}
         if route == '/api/fleet/sync':
@@ -74,6 +103,9 @@ class FleetNode:
         self._poll_lock = threading.Lock()
         self._enroll_lock = threading.Lock()
         self._stop, self._wake = threading.Event(), threading.Event()
+        self._work_wait = None
+        self._retry_work_at = 0.0
+        self._can_wait_for_work = transport is None
         self._thread = None
         self._last_sync, self._error = 0, ''
         self._synced_revision = None
@@ -87,10 +119,37 @@ class FleetNode:
         if self.path.exists():
             self._open()
 
-    def _post(self, origin, route, token, payload):
+    def _post(self, origin, route, token, payload, *, work_wait=None):
         if self._deployment_error and self._defaults[0] and same_origin(origin, self._defaults[0]):
             raise FleetError(self._deployment_error, 503)
-        return center_post(origin, route, token, payload, defaults=self._defaults)
+        return center_post(origin, route, token, payload, defaults=self._defaults, work_wait=work_wait)
+
+    def _wake_worker(self):
+        with self._lock:
+            self._wake.set()
+            if self._work_wait is not None:
+                self._work_wait.cancel()
+
+    def _wait_for_work(self):
+        if not self._can_wait_for_work or time.monotonic() < self._retry_work_at:
+            return False
+        with self._lock:
+            if self._wake.is_set() or self._stop.is_set():
+                return True
+            cfg = self._config()
+            if not cfg['enrolled']:
+                return False
+            wait = self._work_wait = CenterWorkWait()
+        try:
+            answer = self._post(cfg['center_url'], '/api/fleet/work', cfg['token'], None, work_wait=wait)
+            return type(answer.get('ready')) is bool
+        except FleetError as error:
+            if error.status in (404, 405):
+                self._retry_work_at = time.monotonic() + 60
+            return self._wake.is_set()
+        finally:
+            with self._lock:
+                self._work_wait = None
 
     def _open(self):
         if self._db is None:
@@ -195,7 +254,7 @@ class FleetNode:
                 self._save(cfg)
                 self._error = ''
             self.start()
-            self._wake.set()
+            self._wake_worker()
         return self.snapshot()
 
     def configure(self, *, paused, share_all, shared_serials, revision, maintenance_serials=None):
@@ -219,7 +278,7 @@ class FleetNode:
                        maintenance_serials=maintained,
                        revision=revision + 1)
             self._save(cfg)
-        self._wake.set()
+        self._wake_worker()
         return self.snapshot()
 
     def unenroll(self, revision):
@@ -254,7 +313,7 @@ class FleetNode:
                 self._db.execute('UPDATE settings SET data=? WHERE id=1', (json.dumps(fresh),))
                 self._last_sync, self._error = 0, ''
                 self._synced_revision = None
-        self._wake.set()
+        self._wake_worker()
         return self.snapshot()
 
     def start(self):
@@ -266,18 +325,20 @@ class FleetNode:
 
     def _run(self):
         while not self._stop.is_set():
+            self._wake.clear()
             try:
                 busy = self.sync()
             except (FleetError, sqlite3.Error, OSError, ValueError):
                 with self._lock:
                     self._error = '工位同步未完成，请检查中心和采集器连接'
-                busy = False
-            self._wake.wait(0.05 if busy else self.interval)
-            self._wake.clear()
+                self._wake.wait(self.interval)
+                continue
+            if busy or not self._wait_for_work():
+                self._wake.wait(0.05 if busy else self.interval)
 
     def close(self):
         self._stop.set()
-        self._wake.set()
+        self._wake_worker()
         if self._thread:
             self._thread.join()
         with self._lock:
@@ -301,7 +362,7 @@ class FleetNode:
             resources = executor.inventory(cfg)
             message = {'resources': resources, 'paused': cfg['paused'], 'receipts': pending}
             origin = station_https_origin(self._maintenance_origin()) if cfg['maintenance_serials'] else ''
-            if origin and any(enabled(cfg, item['serial']) for item in resources):
+            if any(enabled(cfg, item['serial']) for item in resources):
                 # Negotiate without touching the command mailbox. A rollback to
                 # an older center continues regular station scheduling.
                 if self._supports_maintenance(cfg):

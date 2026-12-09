@@ -249,7 +249,15 @@ def _managed_https_origins(server):
 
 
 def station_public_origin(server):
-    return PUBLIC_ORIGIN or next(iter(_managed_https_origins(server)), '')
+    if PUBLIC_ORIGIN:
+        return PUBLIC_ORIGIN
+    origins = _managed_https_origins(server)
+    for origin in origins:
+        try:
+            ip_address(urlparse(origin).hostname)
+        except ValueError:
+            return origin
+    return next(iter(origins), '')
 
 
 def public_mcp_host_allowed(server, authority):

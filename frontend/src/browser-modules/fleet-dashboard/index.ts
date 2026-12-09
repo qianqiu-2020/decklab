@@ -1,4 +1,4 @@
-import {errorText, ProjectCredentialError, randomId, request, selectionPath} from './client';
+import {errorText, FleetHttpError, ProjectCredentialError, randomId, request, selectionPath} from './client';
 import {allows, leaseOpen, operationArgs, operationDraft, receiptFollow, type Allocation, type Command, type DraftField, type NodeSummary,
   type Operation, type Resource} from './model';
 import {createTerminalWatch, outputBytes} from './terminal-watch';
@@ -6,13 +6,18 @@ import {FleetDashboard} from './view';
 
 interface Pending {signature: string; id: string}
 type Action = 'request' | 'lease' | 'release' | 'operation' | 'follow';
-interface Project {token: string; busy: Action | null; request: Pending | null; operation: Pending | null}
+interface Project {
+  token: string; busy: Action | null; request: Pending | null; operation: Pending | null;
+  cursor: string; eventRetryDelay: number;
+}
 
 function mount(root: HTMLElement) {
   const {h, render, createRef} = window.preact;
   const watchOutput = createRef<HTMLPreElement>();
   let project: Project | null = null, loginAttempt = 0, authenticating = false, dashboardKey = 0;
   let status = {text: '', error: false}, revision = 0, pollId = 0, poll: AbortController | null = null;
+  let eventRetry = 0, subscription: AbortController | null = null;
+  let latestRefresh: Promise<boolean> | null = null;
   let resources: Resource[] = [], nodes: NodeSummary[] = [], allocations: Allocation[] = [], commands: Command[] = [];
   let allocationId = '', commandId = '', allocation: Allocation | undefined, currentCommand: Command | undefined;
   let operation: Operation = 'task-start', draft = operationDraft();
@@ -86,10 +91,15 @@ function mount(root: HTMLElement) {
     poll = null;
   }
 
-  async function refresh() {
+  function refresh() {
+    latestRefresh = readOverview();
+    return latestRefresh;
+  }
+
+  async function readOverview() {
     stopPolling();
     const owner = project;
-    if (!owner) return;
+    if (!owner) return false;
     const round = ++revision;
     const load = new AbortController();
     poll = load;
@@ -102,7 +112,7 @@ function mount(root: HTMLElement) {
         request<{allocations: Allocation[]}>(owner.token, '/allocations', undefined, signal),
         request<{nodes: NodeSummary[]}>(owner.token, '/nodes', undefined, signal),
       ]);
-      if (!current()) return;
+      if (!current()) return false;
       overview = false;
       resources = inventory.resources;
       allocations = requests.allocations;
@@ -117,16 +127,16 @@ function mount(root: HTMLElement) {
         commands = [];
       }
       paint();
-      if (!a) return;
+      if (!a) return true;
       const path = selectionPath(a.id) + '/commands';
       const history = await request<{commands: Command[]}>(owner.token, path, undefined, signal);
-      if (!current()) return;
+      if (!current()) return false;
       commands = history.commands.filter(item => item.allocation_id === a.id);
       paint();
       const selected = commandId;
-      if (!selected) return;
+      if (!selected) return true;
       const result = await request<{command: Command}>(owner.token, path + '/' + encodeURIComponent(selected), undefined, signal);
-      if (!current() || commandId !== selected) return;
+      if (!current() || commandId !== selected) return false;
       const entry = result.command;
       if (entry?.id !== selected || entry?.allocation_id !== a.id) {
         watch.stop(true);
@@ -144,20 +154,71 @@ function mount(root: HTMLElement) {
       }
       currentCommand = entry;
       paint();
+      return true;
     } catch (error) {
       if (current()) {
         if (overview && error instanceof ProjectCredentialError) reset('项目令牌已失效，请重新连接。');
         else message('读取项目状态失败 · ' + errorText(error), true);
       }
+      return false;
     } finally {
       if (current()) {
         poll = null;
-        if (!document.hidden) pollId = window.setTimeout(() => { void refresh(); }, 4000);
+        if (!document.hidden && !subscription) pollId = window.setTimeout(() => { void refresh(); }, 4000);
       }
     }
   }
 
+  function stopEvents() {
+    window.clearTimeout(eventRetry);
+    subscription?.abort();
+    subscription = null;
+  }
+
+  async function subscribe() {
+    const owner = project;
+    if (!owner || subscription || document.hidden) return;
+    window.clearTimeout(pollId);
+    const stream = new AbortController();
+    subscription = stream;
+    const {signal} = stream;
+    try {
+      while (owner === project && !signal.aborted) {
+        const after = owner.cursor;
+        const event = await request<{revision: string}>(owner.token, '/events' + (after ? '?after=' + after : ''),
+          undefined, signal);
+        if (signal.aborted || project !== owner) return;
+        if (!/^\d+$/.test(event.revision)) throw new Error('中心返回了无效的更新位置');
+        if (after !== event.revision) watch.receiptChanged();
+        let load = refresh();
+        while (!await load) {
+          if (signal.aborted || project !== owner) return;
+          if (!latestRefresh || latestRefresh === load) throw new Error('未能读取中心更新');
+          // A newer snapshot superseded this one. It starts after the event and
+          // can satisfy it, too.
+          load = latestRefresh;
+        }
+        owner.cursor = event.revision;
+        owner.eventRetryDelay = 750;
+      }
+    } catch (error) {
+      if (signal.aborted || owner !== project) return;
+      if (error instanceof ProjectCredentialError) {
+        reset('项目令牌已失效，请重新连接。');
+      } else {
+        subscription = null;
+        void refresh();
+        const oldCenter = error instanceof FleetHttpError && error.status === 404;
+        eventRetry = window.setTimeout(() => { void subscribe(); }, oldCenter ? 20000 : owner.eventRetryDelay);
+        owner.eventRetryDelay = Math.min(owner.eventRetryDelay * 2, 15000);
+      }
+    } finally {
+      if (subscription === stream) subscription = null;
+    }
+  }
+
   function reset(reason = '') {
+    stopEvents();
     stopPolling();
     loginAttempt++;
     authenticating = false;
@@ -183,9 +244,9 @@ function mount(root: HTMLElement) {
       await request<{resources: Resource[]}>(token, '/resources');
       if (attempt !== loginAttempt) return;
       form.reset();
-      project = {token, busy: null, request: null, operation: null};
+      project = {token, busy: null, request: null, operation: null, cursor: '', eventRetryDelay: 750};
       message('');
-      await refresh();
+      void subscribe();
     } catch (error) {
       if (attempt === loginAttempt) message('无法连接项目 · ' + errorText(error), true);
     } finally {
@@ -215,7 +276,14 @@ function mount(root: HTMLElement) {
       tab.location.replace(page.href);
     } catch (error) {
       tab.close();
-      if (owner === project) message('无法获取板卡维护权限 · ' + errorText(error), true);
+      const messages: Record<string, string> = {
+        'maintenance-station-offline': '工位离线或已暂停共享',
+        'station-maintenance-not-enabled': '工位未开放此板卡的维护权限',
+        'maintenance-address-unavailable': '工位未登记与证书匹配的 HTTPS 地址',
+        'maintenance-target-unavailable': '请在工位核对板卡接线和身份',
+      };
+      const reason = errorText(error);
+      if (owner === project) message('无法打开工位维护入口 · ' + (messages[reason] || reason), true);
     }
   }
 
@@ -312,10 +380,11 @@ function mount(root: HTMLElement) {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      stopEvents();
       stopPolling();
       watch.stop();
       paint();
-    } else void refresh();
+    } else void subscribe();
   });
   paint();
 }

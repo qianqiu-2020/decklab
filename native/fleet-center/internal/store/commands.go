@@ -125,6 +125,7 @@ func (s *Store) Submit(ctx context.Context, token, id string, request CommandReq
 		if err != nil {
 			return empty, err
 		}
+		s.pendingProjects = append(s.pendingProjects, project)
 		return commandResult(ctx, tx, id, cid)
 	})
 }

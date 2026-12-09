@@ -94,7 +94,10 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
       const response = await send(url, options);
       if (url !== '/api/fleet/resources' || !response.ok) return response;
       const inventory = await response.json();
-      for (const resource of inventory.resources) resource.capabilities.push('board-maintainer');
+      for (const resource of inventory.resources) {
+        resource.capabilities.push('board-maintainer');
+        resource.maintenance = 'available';
+      }
       return Response.json(inventory);
     };
   })()`);
@@ -108,6 +111,17 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
   assert.equal(await evaluate('window.stationPage'),
     'https://station.example.test:8443/fleet-maintenance#ticket=fixture-ticket&purpose=web');
   await evaluate('window.restoreMaintenanceTest()');
+  await evaluate(`(() => {
+    const send = window.fetch;
+    window.eventReconnects = [];
+    window.fetch = (url, options) => {
+      if (typeof url === 'string' && url.startsWith('/api/fleet/events?after=')) {
+        eventReconnects.push(new URL(url, location.href).searchParams.get('after'));
+        if (eventReconnects.length === 1) return Promise.reject(new TypeError('Event connection disconnected'));
+      }
+      return send(url, options);
+    };
+  })()`);
   const {command: open} = await mcp('open_terminal', {allocation_id:allocation.id,
     request_id:'browser-terminal-open', channel:'ssh'});
   await completed(open);
@@ -117,6 +131,10 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
 
   const receiptButton = `Array.from(document.querySelectorAll('#commands button')).find(b => b.textContent.includes(${JSON.stringify(open.id.slice(0, 8))}))`;
   await wait('!!' + receiptButton, 'find the existing terminal receipt');
+  await wait('window.eventReconnects.length >= 2', 'reopen the project subscription after a network interruption');
+  const [lostCursor, resumedCursor] = await evaluate('window.eventReconnects');
+  assert.match(lostCursor, /^\d+$/);
+  assert.equal(resumedCursor, lostCursor);
   await evaluate(receiptButton + '.click()');
   await wait('document.querySelector("#watch-terminal")?.hidden === false', 'offer continuous observation');
   await click('#watch-terminal');
