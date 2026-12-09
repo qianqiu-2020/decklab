@@ -7,6 +7,7 @@ export interface NodeSummary {
 }
 export interface Allocation {
   id: string; state: string; model: string; serial: string | null; capabilities: string[]; expires: number | null;
+  node_id: string | null; resource_id: string | null;
   task_serial_archive?: boolean;
 }
 interface LogCursor {offset: number; revision: string}

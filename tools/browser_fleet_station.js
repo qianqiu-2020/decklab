@@ -76,7 +76,38 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
     return true;
   }, command.kind);
   await until(async () => (await api(base)).allocation.state === 'active', 'activate the observer fixture lease');
-  assert.equal((await api(base)).allocation.serial, 'DEMO-002');
+  const assigned = (await api(base)).allocation;
+  assert.equal(assigned.serial, 'DEMO-002');
+  await wait('document.querySelector("#allocated-station")?.textContent.includes("由中心转发")',
+    'explain the path for a station without direct maintenance');
+  assert.equal(await evaluate('document.querySelector("#allocated-station button")'), null);
+  await evaluate(`(() => {
+    const send = window.fetch;
+    const open = window.open;
+    window.restoreMaintenanceTest = () => { window.fetch = send; window.open = open; };
+    window.open = () => ({location: {replace: url => { window.stationPage = url; }}});
+    window.fetch = async (url, options) => {
+      if (url === '/api/fleet/maintenance-tickets') {
+        window.stationTicket = JSON.parse(options.body);
+        return Response.json({station_origin: 'https://station.example.test:8443', ticket: 'fixture-ticket'});
+      }
+      const response = await send(url, options);
+      if (url !== '/api/fleet/resources' || !response.ok) return response;
+      const inventory = await response.json();
+      for (const resource of inventory.resources) resource.capabilities.push('board-maintainer');
+      return Response.json(inventory);
+    };
+  })()`);
+  await click('#refresh');
+  await wait('document.querySelector("#allocated-station button") !== null', 'offer direct maintenance on the assigned board');
+  await click('#allocated-station button');
+  await wait('Boolean(window.stationPage)', 'open the assigned station');
+  assert.deepEqual(await evaluate('window.stationTicket'), {
+    node_id:assigned.node_id, resource_id:assigned.resource_id, purpose:'web',
+  });
+  assert.equal(await evaluate('window.stationPage'),
+    'https://station.example.test:8443/fleet-maintenance#ticket=fixture-ticket&purpose=web');
+  await evaluate('window.restoreMaintenanceTest()');
   const {command: open} = await mcp('open_terminal', {allocation_id:allocation.id,
     request_id:'browser-terminal-open', channel:'ssh'});
   await completed(open);

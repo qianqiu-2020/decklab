@@ -1,5 +1,5 @@
 import type {RefObject} from 'preact';
-import {allocationTitle, allows, commandTitle, operationOptions, receiptFollow, states, type Allocation, type Command, type DraftField,
+import {allocationTitle, allows, commandTitle, leaseOpen, operationOptions, receiptFollow, states, type Allocation, type Command, type DraftField,
   type NodeSummary, type Operation, type OperationDraft, type Resource} from './model';
 import type {TerminalObservation} from './terminal-watch';
 
@@ -53,18 +53,25 @@ function SelectableList<Item extends {id: string}>({items, selected, title, choo
       onClick: () => choose(item.id)}, title(item))));
 }
 
+function maintenanceAvailable(resource: Resource) {
+  return resource.online && !resource.conflict && !resource.paused && resource.capabilities.includes('board-maintainer');
+}
+
+function MaintenanceActions({resource, openMaintenance}: {resource: Resource; openMaintenance: Actions['openMaintenance']}) {
+  return h('div', {className: 'maintenance-actions'},
+    h('button', {type:'button', onClick:() => openMaintenance(resource, 'web')}, '打开维护网页'),
+    h('button', {type:'button', onClick:() => openMaintenance(resource, 'mcp')}, '获取工位 MCP 权限'));
+}
+
 function ResourceRows({items, openMaintenance}: {items: Resource[]; openMaintenance: Actions['openMaintenance']}) {
   if (!items.length) return h('tr', null, h('td', {colSpan: 4}, '当前项目没有已共享的资源。'));
   return items.map(resource => {
     const state = !resource.online ? '节点离线' : resource.conflict ? '身份冲突' : resource.paused ? '暂停接单'
       : resource.available ? '可申请' : '不可分配';
-    const maintenance = resource.online && !resource.conflict && !resource.paused && resource.capabilities.includes('board-maintainer');
     return h('tr', {key: resource.node_id + '/' + resource.id},
       h('td', null, resource.model || resource.id, h('small', null, resource.serial || resource.id)),
       h('td', null, resource.node_name), h('td', null, resource.capabilities.filter(name => name !== 'board-maintainer').join(' · ')),
-      h('td', null, state, maintenance && h('small', null,
-        h('button', {type:'button', onClick:() => openMaintenance(resource, 'web')}, '打开维护网页'),
-        h('button', {type:'button', onClick:() => openMaintenance(resource, 'mcp')}, '获取 MCP 权限'))));
+      h('td', null, state, maintenanceAvailable(resource) && h(MaintenanceActions, {resource, openMaintenance})));
   });
 }
 
@@ -126,7 +133,7 @@ function durationField() {
   return h('input', {name: 'minutes', type: 'number', defaultValue: '45', step: 1, min: 1, max: 60, required: true});
 }
 
-function AllocationDetail({allocation: a, allocationId, busy, commands, commandId, currentCommand,
+function AllocationDetail({allocation: a, allocationId, resources, busy, commands, commandId, currentCommand,
     receiptText, canWatch, watch, watchOutput, operation, draft, actions}: DashboardProps) {
   const receipt = currentCommand?.result;
   const next = receiptFollow(currentCommand);
@@ -134,6 +141,9 @@ function AllocationDetail({allocation: a, allocationId, busy, commands, commandI
   const watchable = Boolean(canWatch && currentCommand?.status === 'ok' && receipt?.session_id
     && ['terminal-open', 'terminal-read'].includes(currentCommand.kind));
   const expires = a?.expires ?? 0;
+  const assigned = a?.state === 'active' && leaseOpen(a)
+    ? resources.find(resource => resource.node_id === a.node_id && resource.id === a.resource_id)
+    : undefined;
   const summary = a ? [states[a.state] || a.state, a.serial || a.model || '任意板型', a.capabilities.join(' · '),
     expires ? '到期 ' + new Date(expires * 1000).toLocaleTimeString() : '', 'ID ' + a.id].filter(Boolean).join('　') : '请选择一条申请。';
   const pressed = Boolean(watch?.running);
@@ -146,6 +156,12 @@ function AllocationDetail({allocation: a, allocationId, busy, commands, commandI
         h('button', {type: 'submit', disabled: busy === 'lease'}, '续租')),
       h('button', {id: 'release', type: 'button', disabled: Boolean(busy), onClick: actions.release},
         a?.state === 'queued' ? '取消申请' : '释放资源')),
+    assigned && h('section', {id: 'allocated-station', 'aria-labelledby': 'allocated-station-title'},
+      h('h3', {id: 'allocated-station-title'}, '所属工位 · ' + assigned.node_name),
+      maintenanceAvailable(assigned)
+        ? h(Fragment, null, h('p', null, '维护页面与 MCP 通过工位的 HTTPS 地址访问。'),
+            h(MaintenanceActions, {resource: assigned, openMaintenance: actions.openMaintenance}))
+        : h('p', null, '当前仅可由中心转发操作。直连维护需要工位启用该板的维护权限。')),
     h(OperationForm, {key: allocationId, allocation:a, busy, operation, draft, actions}),
     h('section', {id: 'history', hidden: !a}, h('h3', null, '操作记录'),
       h('ul', {id: 'commands'}, h(SelectableList<Command>, {items: commands, selected: commandId, title: commandTitle, choose: actions.selectCommand}))),
