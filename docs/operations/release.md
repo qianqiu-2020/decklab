@@ -6,7 +6,7 @@ DeckLab 的交付物是 Ubuntu amd64 Debian 包和 Windows x64 安装器。版�
 
 1. 更新版本号和 [CHANGELOG](../../CHANGELOG.md)。把用户可见变化写入本次版本，使用实际发布日期。
 2. 按[贡献指南](../../CONTRIBUTING.md)运行检查，提交到 `main`。安装仓库的 pre-push 闸门，审核代码、作者信息及附件中允许公开的内容。
-3. 推送 `main`，等待该提交的应用回归、Linux 安装和 Windows 安装验收结束。查验流水线提交号等于准备打标签的提交号。
+3. 推送 `main`，等待该提交的应用回归、Linux 安装和 Windows 安装验收结束。查验流水线提交号等于准备打标签的提交号。双渠道发布使用[一键发布](#一键发布-github-和-nexus)创建标签及正式发布。只准备 GitHub 草稿时，才手动推送标签。
 
 ```sh
 sh tools/install_hooks.sh
@@ -25,6 +25,20 @@ git push github v1.19.0
 中心使用同一公共提交构建 `decklab-center-<版本>-linux-amd64.tar.gz`。运行 `python3 tools/build_go_fleet_center.py <输出路径>` 生成，两个渠道使用相同归档和摘要。配对验收从公共提交重建 Go 中心并对照两边的 SHA-256。
 
 内部打包项目维护更新目录、资源中心、信任的 CA 证书和可选组件清单。发布凭据和签名私钥由受保护的流水线变量或组织密钥服务提供。工位安装包只接收运行时需要的默认地址、公开证书和选定组件。本地构建也通过参数显式传入这些输入。`build/` 可暂存文件和回执，长期配置由私有打包项目按版本管理。
+
+## 一键发布 GitHub 和 Nexus
+
+在发布机登录 GitHub CLI，并通过私有流水线变量或密钥服务设置 `NEXUS_BASIC_AUTH`。该变量是 Nexus 发布账号的 HTTP Basic 凭据，勿写入命令历史或提交。准备两个渠道的同版成品及安装回执，目录结构见[成品核对](#两个渠道同时更新时核对实际成品)。`--internal-config` 使用内部包的安装文件目录，脚本从中读取 Nexus 地址和信任证书。
+
+```sh
+python3 tools/publish_release.py "$VERSION" --commit "$CORE_COMMIT" \
+  --community "$COMMUNITY_DIST" --internal "$INTERNAL_DIST" \
+  --internal-config /usr/lib/decklab --receipt build/published-release.json --publish
+```
+
+脚本先核对成品与公共提交，再推送带注释的版本标签。它上传 Nexus 版本附件并核对服务器记录的 SHA-256，随后发布 GitHub 草稿，最后将 Nexus 的网页更新入口指向新版本。回执保存两条渠道读回的版本、提交和附件摘要。省略 `--publish` 可先在本地核对候选包。需要从 GitHub 读回包内容时加 `--verify-github-downloads`。
+
+遇到网络中断，可以用相同目录及提交重跑。已经核对的附件会复用。若同名版本记录或附件的内容不同，脚本会停止并报告差异。两条渠道各自确认发布，GitHub 已公开而 Nexus 尚未生效时，可以用同一命令继续完成发布。
 
 ## 发布 Kubernetes 中心
 

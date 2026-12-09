@@ -57,8 +57,9 @@ function fixture() {
     let data = '';
     req.on('data', chunk => { data += chunk; });
     req.on('end', () => {
-      const {client_id, data_b64, ...body} = JSON.parse(data);
-      assert.match(client_id, /^[a-f0-9]{32}$/, 'browser tab owns its request scope');
+      const {data_b64, ...body} = JSON.parse(data);
+      assert.match(req.headers['x-decklab-client-id'], /^[a-f0-9]{32}$/, 'browser tab owns its request scope');
+      assert(!Object.hasOwn(body, 'client_id'), 'tab scope stays out of the operation payload');
       const bytes = data_b64 === undefined ? null : Buffer.from(data_b64, 'base64');
       const record = {endpoint, body, ...(bytes && {chunkSize:bytes.length})};
       requests.push(record);

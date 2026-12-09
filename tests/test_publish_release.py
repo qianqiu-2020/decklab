@@ -1,0 +1,43 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from tools import publish_release as release
+
+
+class PublishReleaseTests(unittest.TestCase):
+    def test_internal_default_installers_follow_verified_profiles(self):
+        assets = {role: {'name': role, 'size': 10, 'sha256': '1' * 64}
+                  for role in ('linux', 'windows', 'center', 'linux-station')}
+        manifest = json.loads(release.internal_manifest('1.19.181', assets, 'release notes\n'))
+        self.assertEqual(manifest['packages'], {role: assets[role] for role in ('linux', 'windows')})
+        self.assertEqual(manifest['default_installers'],
+                         {'linux': assets['linux-station'], 'windows': assets['windows']})
+        self.assertEqual(manifest['components'], {'linux-station': assets['linux-station']})
+
+    def test_nexus_reuses_an_attachment_using_server_sha_without_downloading(self):
+        nexus = object.__new__(release.Nexus)
+        nexus.base = release.urlsplit('https://example.test/repository/releases/decklab')
+        nexus.repository = 'releases'
+        nexus.prefix = 'decklab'
+        row = {'name': 'package.deb', 'size': 123, 'sha256': '1' * 64}
+        relative = 'v1.19.181/package.deb'
+        asset = {'path': 'decklab/' + relative, 'checksum': {'sha256': row['sha256']}}
+        with patch.object(nexus, 'request', side_effect=[
+            (b'', {'content-length': '123'}), (json.dumps({'items': [asset]}).encode(), {})
+        ]) as request:
+            nexus.verify_asset(relative, row, Path('missing-and-unneeded.deb'))
+        self.assertEqual([call.args[0] for call in request.call_args_list], ['HEAD', 'GET'])
+        self.assertIn('/service/rest/v1/search/assets?', request.call_args.args[1])
+
+    def test_github_refuses_missing_or_different_attachments(self):
+        release_data = {'tag_name': 'v1.19.181', 'prerelease': False, 'assets': []}
+        expected = {'package.deb': {'name': 'package.deb', 'size': 123, 'sha256': '1' * 64}}
+        with TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, 'package.deb'):
+            release.verify_github_assets(release_data, expected, Path(directory), Path('unused'))
+
+
+if __name__ == '__main__':
+    unittest.main()
