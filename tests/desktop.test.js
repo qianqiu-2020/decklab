@@ -133,12 +133,12 @@ function fixture(configuration = {}) {
     }
     return {ok: true, status: 200, json: async () => data};
   };
-  const window = {document, fetch, URL, location: {href: 'http://decklab.test/'},
+  const window = {document, fetch, URL, location: new URL('http://decklab.test/'),
     navigator: {clipboard: {readText: async () => { reads++; return 'LOCAL'; }, writeText: async text => { writes++; copied = text; }}},
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     requestAnimationFrame: fn => setImmediate(fn), cancelAnimationFrame: clearImmediate,
     addEventListener(name, fn) { (listeners[name] ||= []).push(fn); }, confirm: () => true};
-  const context = {window, document, AbortController, URLSearchParams, setTimeout, clearTimeout, setInterval(fn, ms) { intervals.push({fn, ms}); return setInterval(fn, ms); }, clearInterval, console, Date, Math, Promise, Map, Uint8Array};
+  const context = {window, document, AbortController, Headers, URL, URLSearchParams, setTimeout, clearTimeout, setInterval(fn, ms) { intervals.push({fn, ms}); return setInterval(fn, ms); }, clearInterval, console, Date, Math, Promise, Map, Uint8Array};
   vm.createContext(context);
   loadPreact(context); window.preact = context.preact;
   for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop.js']) vm.runInContext(readAsset(file).toString(), context);
@@ -156,7 +156,7 @@ function fixture(configuration = {}) {
     mime: 'image/png', png_base64: Buffer.from('PNG').toString('base64'), reset: sequence === 1}, extra);
   async function open(readyFields = {}) {
     desktop.refresh(view); await tick(); $('b-desktop').fire('click'); await tick(); await tick();
-    const socket = sockets.at(-1); assert.ok(socket, $('desktop-status').textContent); socket.open();
+    const socket = sockets.at(-1); assert.ok(socket, $('desktop-status').textContent || JSON.stringify(calls)); socket.open();
     socket.server({...readyFields, type: 'ready', session: {id: 'session-' + view.serial, serial: view.serial, ...configuration.liveConnection}, capabilities: {text:true, clipboard:{read:true,write:true,encoding:'utf-8'}}});
     socket.server(frame()); await tick(); await tick(); return socket;
   }
