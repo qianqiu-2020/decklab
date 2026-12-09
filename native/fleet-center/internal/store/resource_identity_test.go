@@ -115,6 +115,19 @@ func TestBoardMovesToTheLatestStationAndWarnsOnRepeatedOverlap(t *testing.T) {
 	if err != nil || active.State != "active" || active.Node == nil || *active.Node != nodes[0].ID {
 		t.Fatalf("the original lease did not stay on Ubuntu: %+v (%v)", active, err)
 	}
+
+	// An older station can also report an archived attachment it has never
+	// confirmed since this center started tracking presence.
+	historical := next.Resources[0]
+	historical.ID, historical.Serial = "historical-board", "TEST-HISTORICAL"
+	next.Receipts = []Receipt{}
+	next.Resources = append(next.Resources, historical)
+	sync(ubuntu, next)
+	_, err = storage.MaintenanceTarget(ctx, project, nodes[0].ID, historical.ID, "")
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != "maintenance-target-unavailable" {
+		t.Fatalf("maintenance on unobserved board returned %v", err)
+	}
 }
 
 func TestPresentBusyBoardWinsOverHistoricalCopy(t *testing.T) {

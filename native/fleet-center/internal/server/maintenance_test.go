@@ -71,12 +71,12 @@ func TestMaintainerTicketIsScopedToFreshOptInBoardAndPurpose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boolValue, model, connection := false, "Pico", "fixture-uart"
+	boolValue, present, model, connection := false, true, "Pico", "fixture-uart"
 	sync := func(paused bool, caps []string, advertised string) {
 		t.Helper()
 		_, err := db.Sync(ctx, nodeToken, "", store.SyncRequest{Paused: &paused, MaintenanceOrigin: advertised, Receipts: []store.Receipt{},
 			Resources: []store.ResourceInput{{ID: "board1", Serial: "EXAMPLE-BOARD", Model: &model, Connection: &connection,
-				Available: &boolValue, Capabilities: caps}}})
+				Available: &boolValue, Present: &present, Capabilities: caps}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +156,7 @@ func TestMaintainerTicketIsScopedToFreshOptInBoardAndPurpose(t *testing.T) {
 	paused := false
 	pulse := store.SyncRequest{Paused: &paused, MaintenanceOrigin: station, Receipts: []store.Receipt{},
 		Resources: []store.ResourceInput{{ID: "board1", Serial: "EXAMPLE-BOARD", Model: &model, Connection: &connection,
-			Available: &boolValue, Capabilities: caps}}}
+			Available: &boolValue, Present: &present, Capabilities: caps}}}
 	delivered, err := db.Sync(ctx, nodeToken, "", pulse)
 	if err != nil || len(delivered) != 1 || delivered[0].Kind != "claim" {
 		t.Fatalf("claim was not delivered: %v (%v)", delivered, err)

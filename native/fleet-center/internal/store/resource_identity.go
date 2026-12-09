@@ -111,7 +111,7 @@ func resolveIdentity(sightings []resourceSighting, fresh, overlap int64) resourc
 		// disconnected one. Keep the last observed binding eligible for
 		// maintenance only, without treating this report as presence.
 		first := sightings[0]
-		if first.legacy && (len(sightings) == 1 || first.last > fresh && first.last > sightings[1].last) {
+		if first.legacy && first.last > fresh && (len(sightings) == 1 || first.last > sightings[1].last) {
 			latest = first
 		}
 	}
