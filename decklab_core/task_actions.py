@@ -194,13 +194,15 @@ class TaskActions:
             if kind == 'board-test':
                 if payload.get('source') == 'titanx':
                     from .team_run import start
+                    options = {}
                 else:
                     from .board_cases import start
+                    options = {'maintainer': maintainer}
                 if device is None or not device.serial or payload.get('serial') != device.serial:
                     raise TaskError('板卡用例需要已识别的设备', 404)
                 if not device.present or payload.get('connection_id') != device.connection_id:
                     raise TaskError('板卡串口连接已变化', 409)
-                return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor)})
+                return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor, **options)})
             self.tasks._check_actor(actor)
             request_id, input_digest = payload.get('request_id'), None
             if request_id is None and native_identify and payload.get('init_boot_marker') is True:

@@ -176,17 +176,21 @@ accepts `{name, commands, timeout}` to create a Shell case. A command entry is
 16 commands, with at most 256 UTF-8 bytes of expected text each. Original
 clients can still send a single `script` instead of `commands`. Include its `id` and
 `revision` to edit it. The total input is limited to 8 KiB, with a per-round timeout
-of 1–180 seconds. A stale revision returns 409. Both routes require owner access.
+of 1–180 seconds. A stale revision returns 409. Saving requires owner access.
+Single-board maintainers can list case metadata and test connection availability
+with the authorized device `key` and current `connection_id`.
 To remove a saved Shell case, POST `{action:"delete", id, revision}` to the same
 route. The response gives the removed ID and revision under `deleted`. A missing
 case or changed revision returns 409. Built-in cases and past task records are preserved.
 Start a saved case through `/api/task-start` using `kind:"board-test"`, the
-case ID in `case`, and its revision in `case_revision`.
+case ID in `case`, and its revision in `case_revision`. The Go workstation
+accepts a single-board maintainer credential for the current board attachment.
 Use `GET /api/board-test-cases?view=round` with `key`, `serial`, `task_id` and
 `round` to read a local run's original round summary, including rounds outside
 the recent task list. `serial_artifact`, when present, gives the original
 download artifact ID, byte offset, size of this round's segment and whole-file
 SHA-256. The report and serial artifact must belong to the same task and board.
+Maintainers use the credential that started the task.
 
 `POST /api/desktop/login-stage` lets the controller of an active Debian setup viewer check whether the greeter has finished. Send the session and active `connection_id`. Use the original Web client ID or single-board maintenance credential. It returns only the login stage.
 

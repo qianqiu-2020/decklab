@@ -8,6 +8,11 @@ from .results import ActionResult, response
 
 
 STATION_QUERY_ROUTES = frozenset(('/api/devices', '/api/capabilities'))
+DEVICE_MAINTAINER_HEADER = 'X-DeckLab-Device-Maintainer'
+
+
+def device_maintainer(grant):
+    return bool(grant and grant['scope'] == 'device' and grant.get('role') == 'maintainer')
 
 
 def collector_grant_headers(grant):
@@ -18,6 +23,8 @@ def collector_grant_headers(grant):
         headers['X-DeckLab-Connection'] = grant['connection_id']
     elif grant.get('role') == 'maintainer':
         headers['X-DeckLab-Flash-Maintainer'] = '1'
+        if device_maintainer(grant):
+            headers[DEVICE_MAINTAINER_HEADER] = '1'
     return headers
 
 

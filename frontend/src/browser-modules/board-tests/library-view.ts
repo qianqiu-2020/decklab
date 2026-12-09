@@ -65,7 +65,7 @@ export function CaseLibrary({source, board, scoped, select, openTitanX, close}: 
         h('div', {class:'board-tests-sources is-tabs', role:'group', 'aria-label':'用例来源'},
           librarySources.map(({id, label}) => h('button', {key:id, id:'board-tests-' + id + '-tab',
             type:'button', 'aria-pressed':source === id, 'aria-controls':'board-tests-' + id,
-            onClick:() => select(id)}, scoped && id === 'local' ? '运行记录' : label))),
+            onClick:() => select(id)}, label))),
         h('button', {id:'titanx-setup-open', type:'button', hidden:scoped || source !== 'team', onClick:openTitanX},
           icon('settings'), '工位接入')),
       h(LocalCasePanel, {hidden:source !== 'local'}),

@@ -53,8 +53,7 @@ OWNER_TOOLS = frozenset({'set_log_alias',
                          'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
                          'identify_board_at_control_slot',
-                         'list_local_test_cases', 'save_local_test_case', 'delete_local_test_case', 'run_local_test_case',
-                         'get_local_test_round',
+                         'save_local_test_case', 'delete_local_test_case',
                          'prepare_cached_image', 'confirm_image_preparation_recovery',
                          'select_image_partition_table', 'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
@@ -753,8 +752,9 @@ class Adapter:
 
     def local_test_cases(self, device='', token=None):
         client = self.client(token, device or None)
-        library = client.request('/api/board-test-cases')
-        if device:
+        library = (client.get('/api/board-test-cases', connection_id=client.connection_id) if device
+                   else client.request('/api/board-test-cases'))
+        if device and 'test_cases' not in library:
             hardware = client.get('/api/hardware', test_cases=1)
             library.update({name: hardware[name] for name in
                             ('test_cases', 'test_cases_reason', 'test_case_connection') if name in hardware})
@@ -2041,13 +2041,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_local_test_cases(ctx: Context, device: str = '') -> dict[str, Any]:
-        """List the station's built-in and saved Shell cases with their definitions and revisions. Supply a device to check which built-in cases its current test connection supports."""
-        return owner_call(ctx, adapter.local_test_cases, device=device)
+        """List built-in and saved Shell cases and revisions. A single-board maintainer must specify the authorized device. The maintainer receives case metadata and current test connection availability. The station owner can also read the saved commands."""
+        return call(ctx, adapter.local_test_cases, device=device)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_local_test_round(device: str, task_id: str, round_number: int, ctx: Context) -> dict[str, Any]:
-        """Read a completed round of a local Shell or built-in board test by original task ID, even after its definition is deleted. When serial_artifact is present, pass its artifact_id and byte offset to read_download_artifact and stop at offset + size. Owner only."""
-        return owner_call(ctx, adapter.local_test_round, device=device, task_id=task_id, round_number=round_number)
+        """Read a completed round of a local Shell or built-in board test by original task ID. Maintainers can read rounds created through their own grant. When serial_artifact is present, pass its artifact_id and byte range to read_download_artifact."""
+        return call(ctx, adapter.local_test_round, device=device, task_id=task_id, round_number=round_number)
 
     @server.tool(annotations=write, structured_output=True)
     def save_local_test_case(name: str, commands: list[dict[str, str]], timeout: int, ctx: Context,
@@ -2064,9 +2064,9 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=write, structured_output=True)
     def run_local_test_case(device: str, connection_id: str, case_id: str, request_id: str,
                             ctx: Context, case_revision: int | None = None, rounds: int | None = None,
-                            seconds: int | None = None) -> dict[str, Any]:
+                            seconds: int | None = None, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run a saved Shell or built-in case on the selected board. Shell cases run as root, and built-in cases can suspend or reboot the board. Specify exactly one of rounds or seconds and the revision for saved Shell cases. Follow the original request with get_task."""
-        return owner_call(ctx, adapter.run_local_test_case, device=device, connection_id=connection_id,
+        return call(ctx, adapter.run_local_test_case, device=device, connection_id=connection_id, execution_lease=execution_lease,
                           case_id=case_id, request_id=request_id, case_revision=case_revision,
                           rounds=rounds, seconds=seconds)
 

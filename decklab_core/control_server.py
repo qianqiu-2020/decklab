@@ -46,7 +46,7 @@ from .mcp_host import MCPHost, local_control_url
 from .fleet_web import fleet_registration, fleet_settings, maintenance_exchange
 from .fleet_maintenance import COOKIE as FLEET_COOKIE, persisted_maintenance_allowed, station_grant
 from .backend_link import BackendLink
-from .station_queries import collector_grant_headers, read_station_query, scoped_device_directory
+from .station_queries import collector_grant_headers, device_maintainer, read_station_query, scoped_device_directory
 
 
 VISUAL_CASE_ARCHIVE_READS = frozenset(('/api/visual-case-run', '/api/visual-case-screenshot',
@@ -1922,7 +1922,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '图形操作需要已登记板卡范围的授权'})
             if grant and grant['scope'] == 'connection' and route in ('/api/image-download', '/api/image-catalog', '/api/image-library'):
                 return self._json(403, {'error': '镜像操作需要设备或全部设备范围的授权'})
-            scoped_maintainer = grant and grant['scope'] == 'device' and grant.get('role') == 'maintainer'
+            scoped_maintainer = device_maintainer(grant)
             scoped_flash_list = scoped_maintainer and route == '/api/flash-discover'
             if grant and grant['scope'] != 'all' and route == '/api/flash-discover' and not scoped_flash_list:
                 return self._json(403, {'code': 'usb-discovery-scope-required',
@@ -2018,10 +2018,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 try:
                     task_payload = load_object(body or b'')
                     kind = task_payload.get('kind')
-                    if kind == 'board-test' and not (
-                            grant and grant['scope'] in ('device', 'all') and task_payload.get('source') == 'titanx'
-                            and 'retry' not in task_payload):
-                        return self._json(403, {'error': '运行团队用例需要已登记板卡的授权'})
+                    if kind == 'board-test':
+                        source = task_payload.get('source')
+                        team = grant and grant['scope'] in ('device', 'all') and source == 'titanx'
+                        local = scoped_maintainer and source is None
+                        if not (team or local) or 'retry' in task_payload:
+                            return self._json(403, {'error': '运行用例需要已登记板卡的维护授权'})
                     if kind == 'adb-connect' and 'recover_from' in task_payload:
                         return self._json(403, {'error': 'ADB 服务恢复仅限主访问身份'})
                     if kind == 'adb-connect' and share_token and not member:
@@ -2144,7 +2146,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     capture = route == '/api/activity' and ('capture', '1') in query
                     terminal_read = route in ('/api/session', '/api/session-events', '/api/sessions') or (
                         route == '/api/input-owner' and ('scope', 'serial') in query)
-                    verify_attachment = binding or route == '/api/team-test-cases' or (
+                    verify_attachment = binding or route in ('/api/team-test-cases', '/api/board-test-cases') or (
                         (capture or terminal_read or route == '/api/desktop/preview') and grant['scope'] == 'device')
                     strip = ('serial',) if verify_attachment else ('serial', 'connection_id')
                     query = [(name, value) for name, value in query if name not in strip]
@@ -2390,7 +2392,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if not self._owner_authorized():
                 return self._json(403, {'error': '查看控制机 USB 拓扑需要主访问凭证'})
             return self._proxy()
-        if route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases'):
+        if route == '/api/board-test-cases':
+            if not (self._owner_authorized() or device_maintainer(self._agent_grant())):
+                return self._json(403, {'error': '读取本地用例需要工位管理员或单板维护授权'})
+            return self._proxy()
+        if route in ('/api/device-preferences', '/api/control-slots'):
             if not self._owner_authorized():
                 return self._json(403, {'error': '只有主访问凭证可以管理此配置'})
             return self._proxy()

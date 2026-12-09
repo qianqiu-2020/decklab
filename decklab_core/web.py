@@ -32,6 +32,7 @@ from .flash_tasks import FlashActions
 from .httpd import TERMINAL_STREAM_LIMIT, admit_terminal_stream
 from .request_json import load_object
 from .request_client import client_scope, read_client_id, request_client_id
+from .station_queries import DEVICE_MAINTAINER_HEADER
 from .terminal_backend import screen_for, terminal_payload
 
 MGR = None  # Direct-handler fixtures may inject a manager; production uses server.manager.
@@ -328,8 +329,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(error.status, {'error': str(error)})
 
         if route == '/api/board-test-cases':
-            if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
-                return self._json(403, {'error': '用例库仅限主访问身份'})
+            actor = self.headers.get('X-DeckLab-Actor', 'web')
+            scoped = actor != 'web'
+            if scoped and self.headers.get_all(DEVICE_MAINTAINER_HEADER) != ['1']:
+                return self._json(403, {'error': '读取本地用例需要工位管理员或单板维护授权'})
             try:
                 if q.get('view') == ['round']:
                     from .board_case_rounds import local_round_evidence
@@ -337,11 +340,20 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     if not device or not device.serial or q.get('serial') != [device.serial]:
                         raise TaskError('请选择原任务的板卡', 404)
                     evidence = local_round_evidence(self.manager, device.serial,
-                        (q.get('task_id') or [''])[0], (q.get('round') or [''])[0])
+                        (q.get('task_id') or [''])[0], (q.get('round') or [''])[0], actor=actor)
                     return self._json(200, evidence)
-                from .board_cases import library
+                from .board_cases import case_availability, library
                 owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
-                return self._json(200, library(self.manager.store, registry_owner=owner))
+                if not scoped:
+                    return self._json(200, library(self.manager.store, registry_owner=owner))
+                device = self._dev(q)
+                if not device or not device.serial or not device.present or q.get('connection_id') != [device.connection_id]:
+                    raise TaskError('请选择授权板卡的当前连接', 409)
+                if owner is None or not owner.supports_board:
+                    raise TaskError('单板维护者运行本地用例需要 Go 工位后端', 409)
+                result = library(self.manager.store, registry_owner=owner, include_definitions=False)
+                result.update(case_availability(self.manager, device))
+                return self._json(200, result)
             except TaskError as error:
                 return self._json(error.status, {'error': str(error)})
             except (OSError, sqlite3.Error):
@@ -1056,6 +1068,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             options = {'adb_share_creator': creator} if creator else {}
             if payload.get('resolve_flash_target') is True:
                 options['maintainer'] = self._flash_actions(actor).maintainer
+            if payload.get('kind') == 'board-test' and payload.get('source') is None:
+                options['maintainer'] = self.headers.get_all(DEVICE_MAINTAINER_HEADER) == ['1']
             result = TaskActions(self.manager).start(payload, d, actor, **options, **collaborator_options)
             return self._json(result.status, result.payload)
         return self._device_post(route, payload, d, actor)

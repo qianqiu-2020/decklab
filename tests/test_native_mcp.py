@@ -31,7 +31,7 @@ from test_connection_access import api_request, protected_connection
 
 
 class RegistryTests(unittest.TestCase):
-    def test_maintenance_role_dispatches_only_the_existing_board_scoped_team_case_path(self):
+    def test_maintenance_role_dispatches_saved_board_cases(self):
         from decklab_core.collaboration import allows
 
         maintainer = {'role': 'maintainer', 'delegate': False}
@@ -42,6 +42,8 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(allows(operator, 'POST', route, request, agent=True))
         self.assertFalse(allows(maintainer, 'POST', route, request, agent=False))
         self.assertFalse(allows(maintainer, 'POST', route, dict(request, source='local'), agent=True))
+        self.assertTrue(allows(maintainer, 'POST', route, {'kind':'board-test', 'case':'rtc-wake'}, agent=True))
+        self.assertFalse(allows(operator, 'POST', route, {'kind':'board-test', 'case':'rtc-wake'}, agent=True))
         self.assertFalse(allows(maintainer, 'POST', route, dict(request, retry={}), agent=True))
 
     def test_mcp_flash_options_follow_the_web_preview_and_confirmation_requests(self):
@@ -3403,6 +3405,107 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertEqual(api_request(fixture.url, route, fixture.owner_token,
                 query={**query, 'serial': 'NOT-THE-BOARD', 'round': 1})[0], 404)
 
+    def test_single_board_maintainer_runs_a_saved_case_and_reads_its_own_rounds(self):
+        from io import BytesIO
+
+        serial = 'LOCAL-CASE-BOARD'
+        station = self.native_flash_station([(serial, 'case-board'), ('OTHER-CASE-BOARD', 'another-board')])
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            device = fixture.manager.resolve('case-board')
+            device.present = True
+            device.board.attach(device)
+            fixture.manager.board_registry.attach_connection(serial, device.connection_id)
+            target = {'key':device.key, 'serial':serial, 'connection_id':device.connection_id}
+            route = '/api/board-test-cases'
+            maintainer, grant = fixture.grants.issue('device', serial=serial, role='maintainer')
+            another, _ = fixture.grants.issue('device', serial=serial, role='maintainer')
+            operator, _ = fixture.grants.issue('device', serial=serial, role='operator')
+            raw = b'fixture round output\r\n'
+            step = {'round':1, 'status':'passed', 'serial_offset':0, 'serial_size':len(raw)}
+
+            def call(name, token=maintainer, **arguments):
+                return rpc(token, 'tools/call', {'name':name, 'arguments':arguments})
+
+            def success(name, **arguments):
+                reply = call(name, **arguments)
+                self.assertIn('structuredContent', reply.get('result', {}), reply)
+                return reply['result']['structuredContent']
+
+            def observe_case(operation, context):
+                context.check()
+                self.assertEqual(operation.actor, grant['actor'])
+                dispatch = dict(case=operation.case, case_revision=operation.custom['revision'], in_flight=1,
+                    service=f'decklab-case-{context.id}-1',
+                    adb_receipt={'command':'echo verified', 'round':1, 'usb_port':operation.row['usb_port'],
+                                 'state':'running', 'transport_id':'17',
+                                 'serial_window':{'connection_id':operation.connection, 'start_off':0}})
+                context.issued(dispatch)
+                dispatch['adb_receipt']['state'] = 'exited'
+                context.store.observed_case_step(context.id, dispatch)
+                context.store.finish_case_cleanup(context.id)
+
+                def archive(name, content):
+                    with BytesIO(content) as stream:
+                        stream.seek(len(content))
+                        return operation.artifact(context, name, stream)
+
+                return dict(case=operation.case, case_revision=operation.custom['revision'], completed_rounds=1,
+                            report_artifact_id=archive('rounds.jsonl', json.dumps(step).encode() + b'\n'),
+                            serial_artifact_id=archive('serial.log', raw))
+
+            status, body = api_request(fixture.url, route, fixture.token,
+                                       payload={'name':'Scoped fixture', 'script':'echo verified', 'timeout':5})
+            self.assertEqual(status, 200, body)
+            case = body['case']
+            args = {'device':device.key, 'connection_id':device.connection_id, 'case_id':case['id'],
+                    'case_revision':case['revision'], 'request_id':'maintainer-local-case', 'rounds':1}
+            wiring = {'usb_port':'1-2', 'uart':'fixture-tty', 'cases':['rtc-wake']}
+            with mock.patch('decklab_core.board_cases.platform_tools.adb_executable', return_value='fixture-adb'), \
+                    mock.patch('decklab_core.board_cases.resolve_connection', return_value=wiring), \
+                    mock.patch('decklab_core.board_cases.BoardCase.run', autospec=True, side_effect=observe_case) as execute:
+                status, listed = api_request(fixture.url, route, maintainer, query=target)
+                self.assertEqual(status, 200, listed)
+                self.assertEqual(success('list_local_test_cases', device=device.key), listed)
+                definition = next(row for row in listed['cases'] if row['id'] == case['id'])
+                self.assertEqual(definition['revision'], case['revision'])
+                self.assertNotIn('script', definition)
+                self.assertNotIn('commands', definition)
+                self.assertEqual(api_request(fixture.url, route, operator, query=target)[0], 403)
+                self.assertNotEqual(api_request(fixture.url, route, maintainer,
+                    query=dict(target, key='another-board'))[0], 200)
+                self.assertIn('error', call('run_local_test_case', token=operator, **args))
+                self.assertTrue(call('run_local_test_case', **dict(args, connection_id='old'))['result']['isError'])
+                execute.assert_not_called()
+
+                task = success('run_local_test_case', **args)['task']
+                self.assertEqual(task['actor'], grant['actor'])
+                status, replay = api_request(fixture.url, '/api/task-start', maintainer, payload={**target,
+                    'kind':'board-test', 'case':case['id'], 'case_revision':case['revision'],
+                    'request_id':args['request_id'], 'rounds':1})
+                self.assertEqual(status, 202, replay)
+                self.assertEqual(replay['task']['id'], task['id'])
+                for _ in range(100):
+                    task = success('get_task', task_id=task['id'])['task']
+                    if task['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.025)
+                self.assertEqual(task['state'], 'completed', task)
+                execute.assert_called_once()
+
+            query = dict(target, view='round', task_id=task['id'], round=1)
+            status, evidence = api_request(fixture.url, route, maintainer, query=query)
+            self.assertEqual(status, 200, evidence)
+            self.assertEqual(success('get_local_test_round', device=device.key, task_id=task['id'],
+                                     round_number=1), evidence)
+            self.assertEqual(evidence['round'], step)
+            artifact = evidence['serial_artifact']
+            page = success('read_download_artifact', device=device.key,
+                           artifact_id=artifact['artifact_id'], limit=artifact['size'])
+            self.assertEqual(base64.b64decode(page['data_b64']), raw)
+            self.assertEqual(api_request(fixture.url, route, another, query=query)[0], 404)
+            self.assertTrue(call('get_local_test_round', token=another, device=device.key,
+                                 task_id=task['id'], round_number=1)['result']['isError'])
+
     def test_device_preferences_share_preview_and_revision_with_web(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
             grant, _ = fixture.grant_store.issue('all')
@@ -4708,7 +4811,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertFalse(switched['connection'].get('password_saved'))
 
     @staticmethod
-    def native_flash_station():
+    def native_flash_station(known=None):
         from decklab_core.collector_runtime import station_lock, station_registry
         from test_flash_discovery_integration import automatic_flashing
 
@@ -4718,7 +4821,7 @@ class InstalledGatewayTests(unittest.TestCase):
                     station_registry(guard, gateway=Path(BINARY)) as registry:
                 yield registry
 
-        return automatic_flashing(open_registry=open_registry)
+        return automatic_flashing(known, open_registry=open_registry)
 
     def test_image_preparation_recovery_reads_the_original_web_receipt(self):
         from decklab_core.flash_runner import FlashRunnerError

@@ -17,11 +17,12 @@ const shellBoardTask = "board-test"
 const rtcWakeCaseID = "rtc-wake"
 
 type shellCaseAttempt struct {
-	ID       string `json:"id"`
-	Revision int64  `json:"revision"`
-	Rounds   int    `json:"rounds"`
-	Seconds  int    `json:"seconds"`
-	Builtin  bool   `json:"builtin,omitempty"`
+	ID         string `json:"id"`
+	Revision   int64  `json:"revision"`
+	Rounds     int    `json:"rounds"`
+	Seconds    int    `json:"seconds"`
+	Builtin    bool   `json:"builtin,omitempty"`
+	Maintainer bool   `json:"maintainer,omitempty"`
 }
 
 func (run shellCaseAttempt) valid() bool {

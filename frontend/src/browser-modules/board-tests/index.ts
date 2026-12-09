@@ -321,7 +321,7 @@ export const boardTestsUI = (function (browser: Window) {
       const description = item ? (item.description || '在当前板卡运行 Shell 脚本，按退出码判定。')
         + (usable(item) ? '' : ' 当前板卡尚未配置此用例。') : '';
       mount(h(Fragment, null,
-        !scoped && h('section', {class:'board-tests-form', 'aria-label':'运行用例'},
+        h('section', {class:'board-tests-form', 'aria-label':'运行用例'},
           h('label', {class:'ft-field'}, '用例', h('select', {id:'board-tests-case', value:localCaseId, onChange:changeLocalCase},
             cases.map(row => h('option', {key:row.id, value:row.id}, row.name)))),
           h('label', {class:'ft-field'}, '测试量', h('input', {id:'board-tests-count', type:'number', min:1, max:10000, value:runAmount,
@@ -334,7 +334,7 @@ export const boardTestsUI = (function (browser: Window) {
         h('div', {class:'board-tests-actions'},
           !scoped && h('button', {id:'board-tests-view-case', type:'button', disabled:!item, onClick:() => definition.show(item)}, '查看用例'),
           !scoped && h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate, onClick:() => definition.edit()}, '新建 Shell 用例'),
-          !scoped && h('button', {id:'board-tests-retry-connection', type:'button', hidden:!canCreate || !!allowedBuiltins.length,
+          h('button', {id:'board-tests-retry-connection', type:'button', hidden:(!canCreate && !scoped) || !!allowedBuiltins.length,
             onClick:() => open()}, '重新检测测试连接'),
           h('button', {id:'board-tests-cancel', type:'button', hidden:!active(), disabled:pending || !!task?.cancel_requested,
             onClick:cancelLocal}, '停止用例'),
@@ -478,15 +478,20 @@ export const boardTestsUI = (function (browser: Window) {
       message(scoped ? '正在读取运行记录…' : '正在读取用例…');
       render();
       try {
-        const [hardware, history, definitions]=await Promise.all([
-          scoped ? undefined : client.request<HardwareReply>('/api/hardware?'+query().slice(1)+'&test_cases=1&connection_id='+encodeURIComponent(selected.connectionId || '')),
+        const connectionQuery = query().slice(1) + '&connection_id=' + encodeURIComponent(selected.connectionId || '');
+        const [ownerHardware, history, definitions]=await Promise.all([
+          scoped ? undefined : client.request<HardwareReply>('/api/hardware?' + connectionQuery + '&test_cases=1'),
           client.request<{tasks: BoardTask[]}>('/api/tasks?limit=100&target_serial='+encodeURIComponent(selected.serial)),
-          scoped ? undefined : catalog.request<{cases: LocalCase[]}>('/api/board-test-cases')
+          scoped ? client.request<{cases: LocalCase[]} & HardwareReply>('/api/board-test-cases?' + connectionQuery)
+            .catch((cause): {cases: LocalCase[]} & HardwareReply =>
+              ({cases:[], test_cases:[], test_cases_reason:failure(cause).message}))
+            : catalog.request<{cases: LocalCase[]} & HardwareReply>('/api/board-test-cases')
         ]);
         if (!current(gen)) return;
+        const hardware = scoped ? definitions : ownerHardware;
         allowedBuiltins = hardware?.test_cases || [];
         cases = definitions?.cases || [];
-        canCreate = !!definitions;
+        canCreate = !scoped && !!definitions;
         populateCases();
         const runs=history.tasks.filter(t => t.kind === 'board-test' || t.kind === 'team-plan');
         blockingRun = runs.find(blocksStart);

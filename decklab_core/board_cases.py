@@ -97,13 +97,16 @@ def saved_case(row):
     return dict(row, kind='shell', commands=json.loads(row['commands']))
 
 
-def library(store, *, registry_owner=None):
+def library(store, *, registry_owner=None, include_definitions=True):
     if registry_owner is not None:
         custom = [dict(row, kind='shell') for row in registry_owner.board_case_library('list')]
     else:
         with store.lock:
             custom = [saved_case(row) for row in store.db.execute(
                 'SELECT * FROM board_test_cases ORDER BY name, id')]
+    if not include_definitions:
+        return {'cases': list(BUILTIN_CASES) + [
+            {key: row[key] for key in ('id', 'kind', 'name', 'timeout', 'revision')} for row in custom]}
     return {'cases': [dict(case, script=BUILTIN_COMMANDS[case['id']]) for case in BUILTIN_CASES] + custom}
 
 
@@ -611,7 +614,7 @@ def reboot_media(verified):
 
 
 class BoardCase:
-    def __init__(self, manager, device, row, case, rounds, seconds, executable, custom=None):
+    def __init__(self, manager, device, row, case, rounds, seconds, executable, custom=None, *, actor='web'):
         self.manager, self.device, self.serial = manager, device, device.serial
         self.row, self.case, self.rounds, self.seconds = row, case, rounds, seconds
         self.adb = executable
@@ -619,6 +622,7 @@ class BoardCase:
         self.connection = device.connection_id
         self.board = device.board
         self.custom = custom
+        self.actor = actor
         self.registered = manager.hardware.board_tests.get(self.serial)
 
     def command(self, *args):
@@ -647,14 +651,14 @@ class BoardCase:
         if not size:
             return None
         artifacts = self.manager.artifacts
-        row = artifacts.create('download', name, size, 'web', self.serial, context.id)
+        row = artifacts.create('download', name, size, self.actor, self.serial, context.id)
         try:
             source.seek(0)
             offset = 0
             while chunk := source.read(65536):
-                artifacts.append(row['id'], offset, chunk, 'web', self.serial, context.id)
+                artifacts.append(row['id'], offset, chunk, self.actor, self.serial, context.id)
                 offset += len(chunk)
-            return artifacts.seal(row['id'], 'web', self.serial, context.id)['id']
+            return artifacts.seal(row['id'], self.actor, self.serial, context.id)['id']
         except Exception:
             artifacts.fail(row['id'], context.id)
             raise
@@ -974,12 +978,17 @@ class BoardCase:
                 self.maintenance.release(context.id, confirmed=True)
 
 
-def start(manager, device, payload, actor):
+def start(manager, device, payload, actor, *, maintainer=False):
+    registry_owner = getattr(manager.tasks, 'registry_owner', None)
     if actor != 'web':
-        ownership = ownership_for(manager) if actor.startswith('fleet/') else None
+        fleet = actor.startswith('fleet/')
+        if not fleet and not (maintainer and registry_owner is not None and registry_owner.supports_board
+                              and re.fullmatch(r'shared-agent/[a-f0-9]{16}', actor)):
+            raise TaskError('板卡用例需要主访问身份、单板维护授权或中心分配授权', 403)
+        ownership = ownership_for(manager)
         if ownership is None:
-            raise TaskError('板卡用例需要主访问身份或中心分配授权', 403)
-        ownership.check(device.serial, actor, required=True)
+            raise TaskError('板卡执行权限暂不可核对', 503)
+        ownership.check(device.serial, actor, required=fleet)
     if set(payload) - {'kind', 'key', 'serial', 'actor', 'client_id', 'connection_id', 'request_id',
                        'case', 'case_revision', 'rounds', 'seconds'}:
         raise TaskError('用例仅接受已保存的用例和轮数或时长')
@@ -1003,7 +1012,6 @@ def start(manager, device, payload, actor):
         inputs['case_revision'] = revision
     digest = manager.tasks.store.request_digest(inputs)
     validate_request(request_id, digest)
-    registry_owner = getattr(manager.tasks, 'registry_owner', None)
     if registry_owner is None:
         previous = FlashStore(manager.store).find_request(actor, request_id, digest)
     else:
@@ -1034,13 +1042,16 @@ def start(manager, device, payload, actor):
         raise TaskError('板卡串口连接已变化', 409)
     if manager.hardware.board_tests.get(device.serial) != registered:
         raise TaskError('板卡用例接线已变化', 409)
-    operation = BoardCase(manager, device, row, case, rounds, seconds, executable, custom=custom)
+    operation = BoardCase(manager, device, row, case, rounds, seconds, executable, custom=custom,
+                          actor=actor if maintainer else 'web')
     case_fields = {}
     if registry_owner is not None:
         if custom_case:
             case_fields['case_run'] = {'id': case, 'revision': revision, 'rounds': rounds, 'seconds': seconds}
         elif case in (RTC_WAKE_CASE, REBOOT_CASE):
             case_fields['case_run'] = {'id': case, 'builtin': True, 'rounds': rounds, 'seconds': seconds}
+        if maintainer and actor != 'web':
+            case_fields['case_run']['maintainer'] = True
     return manager.tasks.start_board('board-test', actor, request_client_id(payload), device.serial, operation.run,
         request_id=request_id, input_digest=digest, details={'attempt_id': request_id}, resources=['board-test-usb:' + row['usb_port']],
         maintenance=operation.maintenance, connection_id=device.connection_id, tracks_outcome=True, **case_fields)

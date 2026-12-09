@@ -308,8 +308,11 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 	}
 	control := controlTaskKind(req.Kind)
 	shell := req.Kind == shellBoardTask
+	if shell && req.CaseRun != nil && req.CaseRun.Maintainer && !boardGrantActor.MatchString(req.Actor) {
+		return desktopAdmissionResult{}, &QueueFailure{403, "local cases require a single-board maintainer grant"}
+	}
 	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) || req.Offline && !control ||
-		shell != (req.CaseRun != nil) || shell && (!req.CaseRun.valid() || req.Actor != "web" && req.Proof == nil) ||
+		shell != (req.CaseRun != nil) || shell && (!req.CaseRun.valid() || req.Actor != "web" && !req.CaseRun.Maintainer && req.Proof == nil) ||
 		req.ResolveDownload && (req.Kind != controlDownloadKind || req.Offline || req.Actor != "web" && !req.DownloadMaintainer && req.Proof == nil) ||
 		!validRemoteBoardAdmission(req.Kind, req.Remote) {
 		return desktopAdmissionResult{}, &QueueFailure{400, "invalid board task kind or USB port"}
