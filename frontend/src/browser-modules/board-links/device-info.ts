@@ -64,6 +64,41 @@ interface Wiring {
   check?: {pending?: boolean; error?: string};
   verify?: () => void;
   translate: Translate;
+  portAlias?: PortAliasProps;
+}
+
+interface PortAliasProps {
+  port: string;
+  value: string;
+  save(alias: string): Promise<void>;
+}
+
+interface PortAliasState {draft: string; pending: boolean; error: string}
+
+/** Names the physical port that the serial cable uses; the device list can sort by it. */
+class PortAliasEditor extends window.preact.Component<PortAliasProps, PortAliasState> {
+  state = {draft: this.props.value, pending: false, error: ''};
+
+  componentDidUpdate(previous: PortAliasProps) {
+    if (previous.value !== this.props.value && !this.state.pending) this.setState({draft: this.props.value, error: ''});
+  }
+
+  submit = (event: Event) => {
+    event.preventDefault();
+    if (this.state.pending) return;
+    this.setState({pending: true, error: ''});
+    this.props.save(this.state.draft.trim()).then(() => this.setState({pending: false}),
+      (error: unknown) => this.setState({pending: false, error: error instanceof Error ? error.message : String(error)}));
+  };
+
+  render({value}: PortAliasProps, {draft, pending, error}: PortAliasState) {
+    const {h} = window.preact;
+    return h('form', {className:'dev-port-alias', onSubmit:this.submit},
+      h('label', null, '接口别名', h('input', {value:draft, maxLength:32, placeholder:'如 A3', disabled:pending,
+        onInput:(event: Event) => this.setState({draft:(event.currentTarget as HTMLInputElement).value})})),
+      h('button', {type:'submit', disabled:pending || draft.trim() === value}, pending ? '正在保存…' : '保存'),
+      error ? h('span', {role:'status'}, error) : null);
+  }
 }
 
 const wiringNames = {serial:'串口', adb:'ADB', flash:'刷机口'} as const;
@@ -80,7 +115,7 @@ function knownWiringPath(row?: Wire) {
   return !!row?.path && ['identified','verified','last_verified'].includes(row.state);
 }
 
-function WiringDetails({rows, expanded, setExpanded, check, verify, translate}: Wiring) {
+function WiringDetails({rows, expanded, setExpanded, check, verify, translate, portAlias}: Wiring) {
   const {h, Fragment} = window.preact;
   const {adb, flash} = rows;
   const useAdbDataPort = !!(adb?.state === 'verified' && adb.path && !['verified','ambiguous'].includes(flash?.state || ''));
@@ -106,7 +141,8 @@ function WiringDetails({rows, expanded, setExpanded, check, verify, translate}: 
       h('dd', null, h('strong', null, [status, row.device, current && row.mode && row.mode !== 'unknown' && row.mode].filter(Boolean).join(' · ')),
         path ? h('span', {className:'dev-wiring-path'}, path) : current ? h('span', null, '上位机 USB 位置不可用') : null,
         rate ? h('small', {className:'usb-topology-link-speed', 'data-speed-tier':rate.tier, 'data-i18n-ignore':'', title:rate.title}, rate.text) : null,
-        row.attachment ? h('code', null, row.attachment) : null)));
+        row.attachment ? h('code', null, row.attachment) : null,
+        kind === 'serial' && portAlias ? h(PortAliasEditor, {key:portAlias.port, ...portAlias}) : null)));
   }
   return h('details', {className:'dev-wiring', open:expanded},
     h('summary', {onClick:(event: MouseEvent) => {

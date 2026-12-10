@@ -28,8 +28,15 @@ Internal installations with a configured center can submit `{"action":"self-enro
 to the same workstation endpoint. The workstation uses `POST /api/fleet/self-enroll` over HTTPS with
 its new persistent station credential and the local address of the outgoing connection.
 The center confirms that address against the connection and its enrollment policy, reserves the
-case-insensitive name, and assigns that IP for certificate issuance and renewal. Retrying with the
-same name, address and station credential recovers the original registration.
+case-insensitive name, and assigns that IP for certificate issuance and renewal. When the center
+manages a station DNS zone it also assigns `<name>.<zone>`. Retrying with the same name and
+station credential recovers the original registration, also from a new address.
+
+A self-enrolled station submits `{"action":"rename","name":"new-name","revision":…}` with the
+observed `revision` to correct its name. The workstation sends `POST /api/fleet/self-rename` with
+`{"name": "new-name"}` and its station credential. The center returns `{"name": "new-name"}`
+after checking that the name and its DNS name are free, renames the managed DNS name, and the
+workstation then requests a certificate for it. A taken name returns HTTP 409.
 
 The separate center accepts `POST /api/fleet/enroll`, `POST /api/fleet/sync` and
 `POST /api/fleet/unenroll` from stations. To retire, send `{"node_id": "…"}` with
@@ -172,6 +179,16 @@ revisions and stop the existing collector before that same process re-executes.
 `boards: {serial: {label}}` and `ports: {attachment: {label, probe}}`; it never
 contains SSH passwords, identity/archive data or grants. `probe` uses the
 existing `{mode, command}` schema.
+
+`GET /api/port-aliases` is owner-only and returns `{ports, revision}`, where
+`ports` maps a serial attachment path (the `by_path` of `/api/devices`) to the
+alias of that physical hub port. `POST /api/port-aliases` takes
+`{port, alias}`; an alias is 1–32 characters without control characters and
+names at most one port, compared case-insensitively (409 on a clash). An empty
+`alias` removes it. Aliases are station-wide display metadata stored in
+`port-aliases.json` under the runtime directory. They are not board identity and
+do not change any device record. Control denies Agent and web-share credentials
+before proxying this API.
 
 `POST /api/device-preferences` requires JSON of at most 1 MiB and
 `{action:"preview"|"save", revision, configuration}`. Patches preserve omitted

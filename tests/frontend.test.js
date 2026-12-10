@@ -5900,6 +5900,44 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
 });
 
+test('a self-enrolled station corrects its name from the initialization guide', async () => {
+  const h = harness({wiring:true});
+  void h.wiring.openGuide();
+  const origin = 'https://tempreture.stations.example.test:8443';
+  h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({public_origin:origin, managed_https_origins:[origin]}));
+  h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:true, self_enrollment:true, name:'tempreture', revision:3});
+  h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[],
+    boards:[], serial_controllers:[], pending_uarts:[], serial_bindings:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = text => children(dialog).find(node => node.tagName === 'button' && node.textContent === text);
+  button('工位访问').click();
+  await drain();
+  button('修改名称').click();
+  const input = children(dialog).find(node => node.tagName === 'input');
+  assert.equal(input.value, 'tempreture');
+  input.value = 'lisi';
+  input.emit('input');
+  children(dialog).find(node => node.tagName === 'form').emit('submit', {type:'submit', preventDefault() {}});
+  const taken = h.take('/api/fleet-node', request => request.body?.action === 'rename');
+  assert.deepEqual(taken.body, {action:'rename', name:'lisi', revision:3});
+  taken.resolve({error:'这个工位名称已被占用，请换一个名称。'}, 409);
+  await drain();
+  assert.match(dialog.textContent, /已被占用/);
+  const retry = children(dialog).find(node => node.tagName === 'input');
+  retry.value = 'Temperature';
+  retry.emit('input');
+  children(dialog).find(node => node.tagName === 'form').emit('submit', {type:'submit', preventDefault() {}});
+  const rename = h.take('/api/fleet-node', request => request.body?.action === 'rename');
+  assert.deepEqual(rename.body, {action:'rename', name:'temperature', revision:3});
+  rename.resolve({enrolled:true, self_enrolled:true, name:'temperature', revision:4});
+  await drain();
+  assert.match(dialog.textContent, /temperature.*修改名称/);
+  assert.match(dialog.textContent, /正在按新名称换发 HTTPS 证书/);
+  assert.equal(children(dialog).some(node => node.tagName === 'input'), false);
+});
+
 test('authorized serial rescue diagnostics release only the reviewed task and display the saved acknowledgment', async () => {
   let confirmed = false, reason = '  ';
   const task = {id:'123456789012345678901234', kind:'serial-rescue', state:'interrupted', outcome:'unknown',

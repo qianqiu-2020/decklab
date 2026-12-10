@@ -440,7 +440,7 @@ class SettingsHTTPTests(unittest.TestCase):
         token, _ = handler.grant_store.issue('all')
         share = handler._new_share()
         for credential in ('Bearer ' + token, 'Bearer ' + share):
-            for route in ('/api/settings', '/api/device-preferences'):
+            for route in ('/api/settings', '/api/device-preferences', '/api/port-aliases'):
                 for write in (False, True):
                     candidate = self.handler({'action': 'export', 'include_secrets': True}, authorization=credential)
                     candidate.path = route

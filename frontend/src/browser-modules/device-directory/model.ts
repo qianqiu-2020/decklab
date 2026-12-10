@@ -12,7 +12,9 @@ export type ById = (id: string) => HTMLElement;
 export type BrowserFetch = typeof window.fetch;
 export type Translate = (label: string) => string;
 export type Filter = 'all' | 'active' | 'pending' | 'online' | 'offline';
-export type Sort = 'status' | 'manual';
+export type Sort = 'status' | 'manual' | 'port';
+/** Station-wide aliases keyed by the serial attachment path (by-path). */
+export type PortAliases = Readonly<Record<string, string>>;
 export interface Filters {query: string; filter: Filter; sort: Sort}
 export interface Overview extends Filters {online: number; offline: number; pending: number}
 type InputOwner = TerminalInputLease;

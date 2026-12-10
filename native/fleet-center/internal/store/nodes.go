@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -26,9 +27,10 @@ type Enrollment struct {
 	Token string `json:"token"`
 }
 
-// SelfEnroll establishes a station identity and its single authorized IP in
-// one transaction. The HTTP boundary supplies the verified peer address.
-func (s *Store) SelfEnroll(ctx context.Context, project, token, name, address string) (string, error) {
+// SelfEnroll establishes a station identity, its authorized IP and, when the
+// center manages a DNS zone, the name <station>.<zone> in one transaction. The
+// HTTP boundary supplies the verified peer address.
+func (s *Store) SelfEnroll(ctx context.Context, project, token, name, address, zone string) (string, error) {
 	name = strings.ToLower(name)
 	if !validText(project, 128) || !dnsLabel.MatchString(name) {
 		return "", invalid("invalid-station-name")
@@ -51,10 +53,17 @@ func (s *Store) SelfEnroll(ctx context.Context, project, token, name, address st
 			FROM nodes n LEFT JOIN station_self_enrollments e ON e.node=n.id WHERE n.token=?`, hash).
 			Scan(&id, &priorName, &priorAddress, &revoked)
 		if err == nil {
-			if !revoked && priorName == name && priorAddress == address {
-				return id, nil
+			if revoked || priorName != name {
+				return "", &Error{409, "station-registration-changed"}
 			}
-			return "", &Error{409, "station-registration-changed"}
+			// A station that lost the first response may retry after its IP changed.
+			names, err := activeCertificateNames(ctx, tx, id)
+			if err != nil {
+				return "", err
+			}
+			_, _, err = followSelfEnrolledStation(ctx, tx, id, name, priorAddress, address, names,
+				StationPolicy{Zone: zone, Movable: true}, s.now().Unix())
+			return id, err
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "", err
@@ -64,6 +73,16 @@ func (s *Store) SelfEnroll(ctx context.Context, project, token, name, address st
 			SELECT 1 FROM nodes WHERE revoked=0 AND lower(name)=?
 			UNION ALL SELECT 1 FROM station_self_enrollments WHERE name=?)`, name, name).Scan(&taken); err != nil {
 			return "", err
+		}
+		names := []string{address}
+		if domain := StationDomain(name, zone); domain != "" {
+			if !taken {
+				err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM station_certificate_names WHERE name=?)", domain).Scan(&taken)
+				if err != nil {
+					return "", err
+				}
+			}
+			names = []string{domain, address}
 		}
 		if taken {
 			return "", &Error{409, "station-name-in-use"}
@@ -75,7 +94,62 @@ func (s *Store) SelfEnroll(ctx context.Context, project, token, name, address st
 		if _, err := tx.ExecContext(ctx, "INSERT INTO station_self_enrollments VALUES (?,?,?)", id, name, address); err != nil {
 			return "", err
 		}
-		return id, assignCertificateNames(ctx, tx, id, []string{address}, s.now().Unix())
+		return id, assignCertificateNames(ctx, tx, id, names, s.now().Unix(), address)
+	})
+}
+
+// RenameSelfEnrolled lets a self-enrolled station correct its own name. The
+// station could have chosen any free name when it enrolled, so it may move to
+// another free one. Its managed DNS name follows; the old DNS name stays
+// reserved until certificates that name it expire.
+func (s *Store) RenameSelfEnrolled(ctx context.Context, token, name, zone string) (string, error) {
+	name = strings.ToLower(name)
+	if !dnsLabel.MatchString(name) {
+		return "", invalid("invalid-station-name")
+	}
+	return transaction(ctx, s, func(tx *sql.Tx) (string, error) {
+		id, _, err := stationFor(ctx, tx, token, false)
+		if err != nil {
+			return "", err
+		}
+		var prior string
+		err = tx.QueryRowContext(ctx, "SELECT name FROM station_self_enrollments WHERE node=?", id).Scan(&prior)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", &Error{409, "station-not-self-enrolled"}
+		}
+		if err != nil || prior == name {
+			return name, err
+		}
+		var taken bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM nodes WHERE revoked=0 AND lower(name)=? AND id<>?
+			UNION ALL SELECT 1 FROM station_self_enrollments WHERE name=?
+			UNION ALL SELECT 1 FROM station_certificate_names WHERE name=? AND node<>?)`,
+			name, id, name, StationDomain(name, zone), id).Scan(&taken); err != nil {
+			return "", err
+		}
+		if taken {
+			return "", &Error{409, "station-name-in-use"}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET name=? WHERE id=?", name, id); err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE station_self_enrollments SET name=? WHERE node=?", name, id); err != nil {
+			return "", err
+		}
+		names, err := activeCertificateNames(ctx, tx, id)
+		if err != nil {
+			return "", err
+		}
+		position := slices.Index(names, StationDomain(prior, zone))
+		if zone == "" || position < 0 {
+			return name, nil
+		}
+		names[position] = StationDomain(name, zone)
+		if _, err := tx.ExecContext(ctx, "UPDATE station_certificate_names SET position=NULL WHERE node=?", id); err != nil {
+			return "", err
+		}
+		return name, assignCertificateNames(ctx, tx, id, names, s.now().Unix(), "")
 	})
 }
 
@@ -191,7 +265,7 @@ func (s *Store) Enroll(ctx context.Context, invite string, request Enrollment) (
 			if err := json.Unmarshal([]byte(addresses), &names); err != nil {
 				return "", err
 			}
-			if err := assignCertificateNames(ctx, tx, node, names, s.now().Unix()); err != nil {
+			if err := assignCertificateNames(ctx, tx, node, names, s.now().Unix(), ""); err != nil {
 				return "", err
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM invite_certificate_names WHERE invite=?", inviteHash); err != nil {

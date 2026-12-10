@@ -23,6 +23,7 @@ import (
 	"decklab/fleet-center/internal/maintenance"
 	"decklab/fleet-center/internal/server"
 	"decklab/fleet-center/internal/stationcert"
+	"decklab/fleet-center/internal/stationdns"
 	"decklab/fleet-center/internal/store"
 )
 
@@ -170,6 +171,13 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 	enrollProject := flags.String("station-self-enroll-project", os.Getenv("DECKLAB_STATION_SELF_ENROLL_PROJECT"), "project for automatic workstation registration")
 	enrollNetworks := flags.String("station-self-enroll-networks", os.Getenv("DECKLAB_STATION_SELF_ENROLL_NETWORKS"), "space-separated direct workstation CIDRs")
 	enrollProxyIPs := flags.String("station-self-enroll-proxies", os.Getenv("DECKLAB_STATION_SELF_ENROLL_PROXIES"), "space-separated trusted proxy IPs that replace X-Real-IP")
+	dnsZone := flags.String("station-dns-zone", os.Getenv("DECKLAB_STATION_DNS_ZONE"), "DNS zone that holds self-enrolled workstation names")
+	dnsListen := flags.String("station-dns-listen", os.Getenv("DECKLAB_STATION_DNS_LISTEN"), "UDP and TCP address answering the workstation DNS zone")
+	dnsServers := strings.Fields(os.Getenv("DECKLAB_STATION_DNS_NAMESERVERS"))
+	flags.Func("station-dns-nameserver", "name server published for the workstation DNS zone (repeatable)", func(value string) error {
+		dnsServers = append(dnsServers, value)
+		return nil
+	})
 	allowedRanges := strings.Fields(os.Getenv("DECKLAB_STATION_CA_IP_RANGES"))
 	allowedSuffixes := strings.Fields(os.Getenv("DECKLAB_STATION_CA_DNS_SUFFIXES"))
 	flags.Func("station-ca-ip-range", "allowed station CIDR (repeatable)", func(value string) error {
@@ -244,11 +252,30 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 		}
 		enrollProxies = append(enrollProxies, ip.Unmap())
 	}
+	var zone *stationdns.Server
+	if *dnsZone != "" {
+		if *dnsListen == "" {
+			return errors.New("workstation DNS needs --station-dns-zone, --station-dns-listen and --station-dns-nameserver")
+		}
+		var err error
+		zone, err = stationdns.New(stationdns.Config{Zone: *dnsZone, Nameservers: dnsServers, Lookup: storage.StationAddresses})
+		if err != nil {
+			return err
+		}
+		*dnsZone = zone.Zone()
+	}
 	h, err := server.New(storage, server.Options{Port: listenPort, NativeTLS: tls, PublicOrigin: *origin, Version: version,
 		Assets: browserAssets, Issuer: issuer, Maintenance: maintenanceSigner,
-		SelfEnrollProject: *enrollProject, SelfEnrollRanges: enrollRanges, EnrollmentProxies: enrollProxies})
+		SelfEnrollProject: *enrollProject, SelfEnrollRanges: enrollRanges, EnrollmentProxies: enrollProxies,
+		StationDNSZone: *dnsZone})
 	if err != nil {
 		return err
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	dnsDone := make(chan error, 1)
+	if zone != nil {
+		go func() { dnsDone <- zone.Serve(ctx, *dnsListen) }()
 	}
 	addr := net.JoinHostPort(*bind, listenPort)
 	httpServer := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 5 * time.Second,
@@ -264,6 +291,11 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 	select {
 	case err := <-done:
 		return err
+	case err := <-dnsDone:
+		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		httpServer.Shutdown(drain)
+		return fmt.Errorf("workstation DNS stopped: %w", err)
 	case <-ctx.Done():
 		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

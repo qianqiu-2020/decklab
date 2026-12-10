@@ -360,6 +360,15 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             except (OSError, sqlite3.Error):
                 return self._json(503, {'error': '读取用例或轮次归档失败'})
 
+        if route == '/api/port-aliases':
+            if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
+                return self._json(403, {'error': '接口别名仅限主访问身份'})
+            try:
+                from .port_aliases import PortAliases
+                return self._json(200, PortAliases(BASE).snapshot())
+            except (ValueError, OSError):
+                return self._json(503, {'error': '接口别名读取失败'})
+
         if route == '/api/device-preferences':
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
                 return self._json(403, {'error': '设备偏好仅限主访问身份'})
@@ -770,7 +779,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     or identify) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label', '/api/board-test-cases',
-                    '/api/device-preferences', '/api/probe-settings', '/api/control-slots', '/api/switch-mode', '/api/rescue'):
+                    '/api/device-preferences', '/api/probe-settings', '/api/control-slots', '/api/port-aliases',
+                    '/api/switch-mode', '/api/rescue'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -881,6 +891,18 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if route == '/api/switch-mode' and (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                                              or payload.get('actor', 'web') != 'web'):
             return self._json(403, {'error': '只有主访问身份可以准备换板'})
+        if route == '/api/port-aliases':
+            if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
+                    or payload.get('actor', 'web') != 'web'):
+                return self._json(403, {'error': '接口别名仅限主访问身份'})
+            from .port_aliases import PortAliases
+            from .web_settings import SettingsError
+            try:
+                return self._json(200, PortAliases(BASE).set(payload.get('port'), payload.get('alias')))
+            except SettingsError as error:
+                return self._json(error.status, {'error': str(error)})
+            except (ValueError, OSError):
+                return self._json(503, {'error': '接口别名保存失败'})
         if route == '/api/control-slots':
             if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                     or payload.get('actor', 'web') != 'web'):

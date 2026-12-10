@@ -2,7 +2,10 @@ module decklab/fleet-center
 
 go 1.26.0
 
-require modernc.org/sqlite v1.40.1
+require (
+	golang.org/x/net v0.50.0
+	modernc.org/sqlite v1.40.1
+)
 
 require (
 	github.com/segmentio/asm v1.1.3 // indirect

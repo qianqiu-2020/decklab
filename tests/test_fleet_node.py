@@ -142,6 +142,38 @@ class FleetNodeTests(unittest.TestCase):
         self.assertTrue(result['self_enrolled'])
         self.assertNotIn('token', result)
 
+    def test_self_enrolled_station_corrects_its_name_at_the_center(self):
+        origin = 'https://center.example.test'
+        transport = mock.Mock(side_effect=[{'node_id': 'a' * 32}, FleetError('in use', 409, 'station-name-in-use'),
+                                           {'name': 'temperature'}])
+        with mock.patch('decklab_core.fleet_node.packaged_internal', return_value=True), \
+                mock.patch('decklab_core.fleet_node.deployment_center', return_value=(origin, None)):
+            node = FleetNode(self.base, self.collector.connection, transport=transport)
+        self.addCleanup(node.close)
+        node.start = lambda: node
+        enrolled = node.self_enroll('tempreture')
+        with self.assertRaises(FleetError) as stale:
+            node.rename('temperature', enrolled['revision'] - 1)
+        self.assertEqual(stale.exception.status, 409)
+        with self.assertRaisesRegex(FleetError, '已被占用'):
+            node.rename('lisi', enrolled['revision'])
+        self.assertEqual(node.snapshot()['name'], 'tempreture')
+        renamed = node.rename(' Temperature ', enrolled['revision'])
+        self.assertEqual(transport.call_args.args[1:], ('/api/fleet/self-rename', transport.call_args.args[2], {'name': 'temperature'}))
+        self.assertEqual((renamed['name'], renamed['revision']), ('temperature', enrolled['revision'] + 1))
+        self.assertEqual(node.certificate_identity(), (origin, 'a' * 32))
+
+    def test_only_self_enrolled_stations_rename(self):
+        transport = mock.Mock(return_value={'node_id': 'a' * 32})
+        node = FleetNode(self.base, self.collector.connection, transport=transport)
+        self.addCleanup(node.close)
+        node.start = lambda: node
+        enrolled = node.enroll('https://center.example.test', self.invite, 'Firmware bench')
+        with self.assertRaises(FleetError) as refused:
+            node.rename('bench', enrolled['revision'])
+        self.assertEqual(refused.exception.status, 409)
+        self.assertEqual(transport.call_count, 1)
+
     def cmd(self, op, args=None):
         return {'command_id': secrets.token_hex(16), 'allocation_id': self.aid, 'resource_id': self.sn,
                 'serial': self.sn, 'connection_id': self.cid, 'kind': op, 'args': args or {}}

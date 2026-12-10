@@ -15,7 +15,7 @@ const filterOptions = [
   ['all', '全部设备'], ['active', '待识别＋在线'], ['pending', '待识别'],
   ['online', '在线'], ['offline', '历史 / 离线'],
 ] as const;
-const sortOptions = [['status', '状态优先'], ['manual', '手动排序']] as const;
+const sortOptions = [['status', '状态优先'], ['port', '按接口'], ['manual', '手动排序']] as const;
 
 type Counts = Pick<Overview, 'online' | 'offline' | 'pending'>;
 type ChangeFilters = (changes: Partial<Filters>) => void;

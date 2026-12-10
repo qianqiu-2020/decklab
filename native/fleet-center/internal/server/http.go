@@ -36,6 +36,8 @@ type Options struct {
 	Issuer            store.Issuer
 	SelfEnrollProject string
 	SelfEnrollRanges  []netip.Prefix
+	// StationDNSZone names self-enrolled stations <name>.<zone>; empty disables it.
+	StationDNSZone    string
 	EnrollmentProxies []netip.Addr
 	Maintenance       *maintenance.Signer
 	Logger            *slog.Logger
@@ -85,7 +87,11 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 		if !options.NativeTLS || options.Issuer == nil || len(options.SelfEnrollRanges) == 0 {
 			return nil, errors.New("self-enrollment needs native HTTPS, a station issuer and explicit station networks")
 		}
+		if options.StationDNSZone != "" && !options.Issuer.Allowed(store.StationDomain("station", options.StationDNSZone)) {
+			return nil, errors.New("the station DNS zone is outside the station CA DNS suffixes")
+		}
 		mux.HandleFunc("POST /api/fleet/self-enroll", s.selfEnroll)
+		mux.HandleFunc("POST /api/fleet/self-rename", s.selfRename)
 	}
 	mux.HandleFunc("POST /api/fleet/unenroll", s.unenroll)
 	mux.HandleFunc("POST /api/fleet/sync", s.sync)
@@ -274,16 +280,37 @@ func (s *Server) selfEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	peer := s.stationPeerIP(r)
 	candidate, _ := netip.ParseAddr(input.Address)
-	if r.TLS != nil && peer.IsValid() && candidate.Unmap() == peer && s.options.Issuer.Allowed(peer.String()) {
-		for _, prefix := range s.options.SelfEnrollRanges {
-			if prefix.Contains(peer) {
-				id, err := s.store.SelfEnroll(r.Context(), s.options.SelfEnrollProject, token, input.Name, peer.String())
-				s.respond(w, envelope{"node_id": id}, err)
-				return
-			}
-		}
+	if r.TLS != nil && candidate.Unmap() == peer && s.selfEnrollAddress(peer) {
+		id, err := s.store.SelfEnroll(r.Context(), s.options.SelfEnrollProject, token, input.Name, peer.String(),
+			s.options.StationDNSZone)
+		s.respond(w, envelope{"node_id": id}, err)
+		return
 	}
 	s.respond(w, nil, &store.Error{Status: 403, Code: "station-source-address-not-allowed"})
+}
+
+func (s *Server) selfRename(w http.ResponseWriter, r *http.Request) {
+	type request struct {
+		Name string `json:"name"`
+	}
+	withBody(s, w, r, 2048, func(token string, input request) (envelope, error) {
+		name, err := s.store.RenameSelfEnrolled(r.Context(), token, input.Name, s.options.StationDNSZone)
+		return envelope{"name": name}, err
+	})
+}
+
+// selfEnrollAddress reports whether a verified peer IP may hold a
+// self-enrolled station, either on first registration or after it moves.
+func (s *Server) selfEnrollAddress(peer netip.Addr) bool {
+	if s.options.SelfEnrollProject == "" || !peer.IsValid() || s.options.Issuer == nil || !s.options.Issuer.Allowed(peer.String()) {
+		return false
+	}
+	for _, prefix := range s.options.SelfEnrollRanges {
+		if prefix.Contains(peer) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) unenroll(w http.ResponseWriter, r *http.Request) {
@@ -433,7 +460,13 @@ func (s *Server) stationCertificate(w http.ResponseWriter, r *http.Request) {
 		CSR *string `json:"csr"`
 	}
 	withBody(s, w, r, 10000, func(token string, input request) (envelope, error) {
-		result, err := s.store.StationCertificate(r.Context(), token, s.stationPeerIP(r).String(), input.CSR, s.options.Issuer)
+		peer := s.stationPeerIP(r)
+		policy := store.StationPolicy{Zone: s.options.StationDNSZone, Movable: s.selfEnrollAddress(peer)}
+		result, err := s.store.StationCertificate(r.Context(), token, peer.String(), policy, input.CSR, s.options.Issuer)
+		if err == nil && result.Moved != nil {
+			s.options.Logger.Info("workstation address changed", "node", result.Moved.Node,
+				"from", result.Moved.From, "to", result.Moved.To, "names", result.Names)
+		}
 		value := envelope{"names": result.Names}
 		if result.Chain != "" {
 			value["chain"], value["root"], value["expires"] = result.Chain, result.Root, result.Expires

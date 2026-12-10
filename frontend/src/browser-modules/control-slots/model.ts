@@ -78,6 +78,14 @@ export interface WiringGuide {
   enrolling?: boolean;
   stationName?: string;
   registeredName?: string;
+  selfEnrolled?: boolean;
+  fleetRevision?: number;
+  /** The rename form is open; the draft holds the new name. */
+  renameDraft?: string;
+  renaming?: boolean;
+  renameError?: string;
+  /** Keep reading the certificate for a while after a rename reissues it. */
+  refreshUntil?: number;
   certificateAttention?: boolean;
   enrollmentError?: string;
   boardType?: WiringBoard;
@@ -132,6 +140,8 @@ export interface WiringActions {
   guideWiring: () => void;
   guideStationName: (name: string) => void;
   guideEnroll: () => void;
+  guideRenameDraft: (name: string | null) => void;
+  guideRename: () => void;
   guideDiagram: (boardType: WiringBoard, power: boolean) => void;
   guideAccess: () => void;
   guideRefresh: () => void;

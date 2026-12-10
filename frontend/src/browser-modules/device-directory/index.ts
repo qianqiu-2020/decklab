@@ -1,10 +1,10 @@
 import type {DeviceInfo} from '../board-links/model';
-import type {Board, BrowserFetch, ById, DeviceReply, Filter, Overview, SerialWarning, TerminalView} from './model';
-import {cardContent, cardTelemetry, mountDirectory, type DirectoryRow} from './card';
+import type {Board, BrowserFetch, ById, DeviceReply, Filter, Overview, PortAliases, SerialWarning, TerminalView} from './model';
+import {cardContent, cardTelemetry, mountDirectory, type DirectoryRow, type EmptyPortRow} from './card';
 import {mountConnection, mountOverview} from './overview';
 import {mountUsageHistory} from './usage-history';
 import {mountOrder} from './order';
-import {createDirectoryOrder} from './directory-order';
+import {comparePorts, createDirectoryOrder, portOf} from './directory-order';
 import {bindDeviceShortcuts} from './shortcuts';
 import {SerialWarningContent} from './serial-warning';
 
@@ -47,6 +47,9 @@ function create(options: Options) {
   let ownershipRevision = 0, pollSeq = 0, requestedDevice = '';
   let visibleOrder: string[] = [], directoryOrder: string[] = [];
   let rowViews = new Map<string, RowView>(), emptyMessage = '';
+  // Port aliases are owner-only. Other viewers sort by physical path alone.
+  let portAliases: PortAliases = {}, aliasesReadable = false, aliasesCheckedAt = -Infinity, aliasesLoading = false;
+  let emptyPorts: EmptyPortRow[] = [], rowPorts = new Map<string, string>();
   const order = createDirectoryOrder(() => window.localStorage);
   const {orderId} = order;
   const wiringExpanded = new Set<string>(), wiringChecks = new Map<string | undefined, WiringCheck>();
@@ -87,12 +90,15 @@ function create(options: Options) {
   const renderOverview = mountOverview($, changes => {
     if (changes.query !== undefined) searchText = changes.query;
     if (changes.filter !== undefined) statusFilter = changes.filter;
-    if (changes.sort !== undefined) order.setManual(changes.sort === 'manual');
+    if (changes.sort !== undefined) {
+      order.setMode(changes.sort);
+      if (changes.sort === 'port') loadPortAliases();
+    }
     renderDevices(lastDevices);
   });
 
   function updateOverview(list: Board[]) {
-    const view: Overview = {query: searchText, filter: statusFilter, sort: order.manual ? 'manual' : 'status',
+    const view: Overview = {query: searchText, filter: statusFilter, sort: order.mode,
       online: 0, offline: 0, pending: 0};
     for (const device of list) {
       if (device.serial || device.controller) {
@@ -109,12 +115,58 @@ function create(options: Options) {
   function cardAt(id: string) { return rowViews.get(id)?.node ?? undefined; }
 
   function paintDirectory() {
-    const rows: DirectoryRow[] = [];
+    const rows: (DirectoryRow | EmptyPortRow)[] = [];
+    // Empty ports keep their physical position, but cannot be dragged.
+    const empties = reorder.dragging() || order.mode !== 'port' ? [] : emptyPorts;
+    let next = 0;
     for (const id of reorder.order()) {
       const row = rowViews.get(id)?.props;
-      if (row) rows.push(row);
+      if (!row) continue;
+      const port = rowPorts.get(id) ?? '';
+      while (next < empties.length && comparePorts(empties[next].port, port, portAliases) < 0) rows.push(empties[next++]);
+      rows.push(row);
     }
+    rows.push(...empties.slice(next));
     renderDirectory(rows, emptyMessage, selKey, reorder.dragging());
+  }
+
+  function loadPortAliases(force = false) {
+    // A refused read (non-owner viewer) is retried at the same pace as a refresh.
+    if (aliasesLoading || !force && Date.now() - aliasesCheckedAt < 30000) return;
+    aliasesLoading = true;
+    aliasesCheckedAt = Date.now();
+    void fetch('/api/port-aliases', {cache: 'no-store'}).then(async response => {
+      const reply: {ports?: unknown} = await response.json();
+      if (!response.ok || !reply.ports || typeof reply.ports !== 'object') throw new Error('port aliases unavailable');
+      acceptPortAliases(reply.ports as Record<string, unknown>);
+    }).catch(() => {
+      aliasesReadable = false;
+    }).finally(() => { aliasesLoading = false; });
+  }
+
+  function acceptPortAliases(ports: Record<string, unknown>) {
+    const accepted: Record<string, string> = {};
+    for (const [port, alias] of Object.entries(ports)) if (typeof alias === 'string' && alias) accepted[port] = alias;
+    portAliases = accepted;
+    aliasesReadable = true;
+    aliasesCheckedAt = Date.now();
+    renderDevices(lastDevices);
+    redrawSelectedInfo();
+  }
+
+  function redrawSelectedInfo() {
+    const selected = lastDevices.find(row => row.key === selKey);
+    if (!selected) return;
+    lastInfoIdentity = infoFingerprint(selected);
+    options.renderInfo(selected.info, selected);
+  }
+
+  async function savePortAlias(port: string, alias: string) {
+    const response = await fetch('/api/port-aliases', {method: 'POST', cache: 'no-store',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({port, alias})});
+    const reply: {ports?: Record<string, unknown>; error?: string} = await response.json();
+    if (!response.ok || !reply.ports) throw new Error(reply.error || '接口别名保存失败');
+    acceptPortAliases(reply.ports);
   }
 
   function focusOrder(id: string) { cardAt(id)?.focus(); }
@@ -129,7 +181,11 @@ function create(options: Options) {
     const rows = device?.usb_wiring;
     if (!device || (!rows?.serial && !rows?.adb && !rows?.flash)) return;
     const id = orderId(device), {serial, connection_id: connection} = device;
+    loadPortAliases();
+    const port = device.by_path;
     return {id, rows, expanded: wiringExpanded.has(id), translate,
+      portAlias: aliasesReadable && port && rows.serial ? {port, value: portAliases[port] || '',
+        save: (alias: string) => savePortAlias(port, alias)} : undefined,
       setExpanded(open: boolean) { if (open) wiringExpanded.add(id); else wiringExpanded.delete(id); },
       check: wiringChecks.get(connection),
       verify: rows.adb && serial && connection ? () => checkAdbWiring(device.key, serial, connection) : undefined,
@@ -218,7 +274,8 @@ function create(options: Options) {
       + '\n串口收发验证：' + ago(health.last_success) + (health.reason ? '\n' + health.reason : '') : '');
     if (ambiguous) title += '\n' + translate('设备标识重复，请重新识别设备');
     const flashAge = device.serial && !device.alive && !flashOnly && device.flash_last_seen ? ago(device.flash_last_seen) : '';
-    const identity = JSON.stringify([language, device.key, device.label, device.attachment_label, device.hostname,
+    const portAlias = portAliases[portOf(device)] || '';
+    const identity = JSON.stringify([language, portAlias, device.key, device.label, device.attachment_label, device.hostname,
       device.state, device.alive, device.serial, device.dev, device.last_dev, device.by_path,
       !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
       device.management_observation?.reachable, device.management_observation?.identity_verified,
@@ -233,7 +290,7 @@ function create(options: Options) {
       const pending = device.state === 'pending' && !device.attachment_label;
       const name = (pending ? device.hostname || (device.dev || '').split('/').pop() : device.attachment_label || device.label) ?? '';
       dragLabel = pending ? translate('待识别 · ') + name : name;
-      content = cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, translate});
+      content = cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, portAlias, translate});
     }
     const telemetry = cardTelemetry(device, view.props?.telemetry, {
       now, language, lightTheme, ambiguous, onHistory: view.showUsage, translate,
@@ -249,16 +306,24 @@ function create(options: Options) {
     const query = searchText.trim().toLowerCase(), filter = statusFilter;
     function state(device: Board) { return device.management?.reachable ? 'online' : device.state; }
     function priority(device: Board) { return device.state === 'pending' ? 0 : state(device) === 'online' ? 1 : 2; }
-    const sorted = order.sort(list, priority);
+    const sorted = order.sort(list, priority, portAliases);
     directoryOrder = sorted.map(orderId);
     const visible = sorted.filter(device => {
       if (filter !== 'all' && state(device) !== filter && !(filter === 'active' && priority(device) < 2)) return false;
       if (!query) return true;
       const usbPaths = Object.values(device.usb_wiring || {}).map(row => row.path);
-      return [device.attachment_label, device.label, device.key, device.serial, device.hostname,
+      return [device.attachment_label, device.label, device.key, device.serial, device.hostname, portAliases[portOf(device)],
         device.by_path, device.last_path, device.dev, device.last_dev, ...usbPaths].join(' ').toLowerCase().includes(query);
     });
     visibleOrder = visible.map(orderId);
+    rowPorts = new Map(visible.map((device, index) => [visibleOrder[index], portOf(device)]));
+    const occupied = new Set(list.map(portOf));
+    emptyPorts = order.mode !== 'port' || filter !== 'all' && filter !== 'offline' ? [] : Object.entries(portAliases)
+      .filter(([port, alias]) => !occupied.has(port) && (!query || (alias + ' ' + port).toLowerCase().includes(query)))
+      .sort(([a], [b]) => comparePorts(a, b, portAliases))
+      .map(([port, alias]) => ({id: 'empty-port:' + port, port, alias, remove: () => {
+        void savePortAlias(port, '').catch(() => loadPortAliases(true));
+      }}));
     emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' : '等待连接开发板串口。';
     const now = Date.now(), language = window.DeckLabI18n?.locale;
     const lightTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches;
@@ -320,6 +385,7 @@ function create(options: Options) {
       return response.json();
     }).then((reply: DeviceReply) => {
       if (seq !== pollSeq) return;
+      if (order.mode === 'port') loadPortAliases();
       const list = reply.devices || [];
       const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
       renderConnection({kind:'connected', devices:list.length, checkedAt:Date.now(), storage});
@@ -377,7 +443,7 @@ function create(options: Options) {
   }
 
   function infoFingerprint(board: Board | null | undefined) {
-    return board ? [board.key, board.connection_id, board.info?.ts || 0,
+    return board ? [board.key, board.connection_id, board.info?.ts || 0, aliasesReadable, portAliases[portOf(board)] || '',
       board.info?.serial_source || '', board.info?.identity_status || '',
       JSON.stringify(board.usb_wiring), JSON.stringify(board.links)].join('|') : '';
   }

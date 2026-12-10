@@ -54,6 +54,22 @@ spec:
                   name: decklab-center
                   key: station-self-enroll-proxies
                   optional: true
+            # Answers the workstation zone when station-dns-zone is set. Forward
+            # that zone from the organization's delegated name servers here.
+            - name: DECKLAB_STATION_DNS_ZONE
+              valueFrom:
+                configMapKeyRef:
+                  name: decklab-center
+                  key: station-dns-zone
+                  optional: true
+            - name: DECKLAB_STATION_DNS_NAMESERVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: decklab-center
+                  key: station-dns-nameservers
+                  optional: true
+            - name: DECKLAB_STATION_DNS_LISTEN
+              value: 0.0.0.0:1053
           args:
             - --db
             - /var/lib/decklab-center/center.sqlite3
@@ -71,6 +87,12 @@ spec:
           ports:
             - name: https
               containerPort: 8900
+            - name: dns-udp
+              containerPort: 1053
+              protocol: UDP
+            - name: dns-tcp
+              containerPort: 1053
+              protocol: TCP
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -2461,7 +2461,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if not (self._owner_authorized() or device_maintainer(self._agent_grant())):
                 return self._json(403, {'error': '读取本地用例需要工位管理员或单板维护授权'})
             return self._proxy()
-        if route in ('/api/device-preferences', '/api/control-slots'):
+        if route in ('/api/device-preferences', '/api/control-slots', '/api/port-aliases'):
             if not self._owner_authorized():
                 return self._json(403, {'error': '只有主访问凭证可以管理此配置'})
             return self._proxy()
@@ -2596,7 +2596,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/visual-login-account':
             return self._visual_login_account(write=True)
         board_metadata = route.removeprefix('/api/') in BOARD_METADATA_WRITES
-        if board_metadata or route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases'):
+        if board_metadata or route in ('/api/device-preferences', '/api/control-slots', '/api/port-aliases',
+                                       '/api/board-test-cases'):
             if not (self._owner_authorized() or board_metadata and device_maintainer(self._agent_grant())):
                 self._discard_denied_body(body_limit(route))
                 return self._json(403, {'error': '只有主访问凭证可以管理此配置'})

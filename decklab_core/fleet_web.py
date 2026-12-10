@@ -70,6 +70,11 @@ def fleet_settings(handler, write=False):
             state = node.configure(**body)
         elif action == 'unenroll' and set(body) == {'revision'}:
             state = node.unenroll(**body)
+        elif action == 'rename' and set(body) == {'name', 'revision'}:
+            state = node.rename(**body)
+            certificate = getattr(handler.server, 'managed_web_certificate', None)
+            if certificate:
+                certificate.request_refresh()
         else:
             return handler._json(400, {'error': '工位配置字段无效'})
     except FleetError as error:

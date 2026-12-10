@@ -57,7 +57,7 @@ class Element {
 }
 
 prepareElements(Element);
-for (const event of ['click', 'mouseenter', 'mouseleave', 'focus', 'blur', 'change', 'input', 'pointermove', 'toggle']) Element.prototype['on' + event] = null;
+for (const event of ['click', 'mouseenter', 'mouseleave', 'focus', 'blur', 'change', 'input', 'pointermove', 'toggle', 'submit']) Element.prototype['on' + event] = null;
 Element.prototype.title = '';
 Element.prototype.dateTime = '';
 Element.prototype.open = false;
@@ -114,7 +114,19 @@ function harness(storage = new Map(), clock = Date) {
       context.DeckLabBoardLinks.renderDeviceInfo(host, board?.info, board?.links, controller.describeWiring(board));
       return host.children[0]?.children[0];
     },
-    async poll(devices, warnings) { controller.poll(); requests.shift()({ devices, usb_serial_warnings:warnings }); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); },
+    async poll(devices, warnings) {
+      controller.poll();
+      const index = requests.findIndex(request => request.url === '/api/devices');
+      requests.splice(index, 1)[0]({ devices, usb_serial_warnings:warnings });
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    },
+    async answer(url, payload, ok = true) {
+      const index = requests.findIndex(request => request.url === url);
+      assert.ok(index >= 0, 'no pending request for ' + url);
+      const request = requests.splice(index, 1)[0];
+      if (ok) request(payload); else request.reject(new Error('refused'));
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    },
     cards: () => byId('grid').children,
     order: () => byId('grid').children.filter(card => card.dataset.orderId).map(card => card.dataset.key),
     move: (key, direction) => card(key).emit('keydown', {altKey:true,key:direction === 'up' ? 'ArrowUp' : 'ArrowDown'}),
@@ -485,6 +497,90 @@ test('USB wiring labels distinguish a live path from registered and historical p
   h.byId('device-search').value = '3-4.4.2';
   h.byId('device-search').emit('input');
   assert.deepEqual(h.order(), ['Pico']);
+});
+
+const find = (node, match) => match(node) ? node : node?.children?.map(child => find(child, match)).find(Boolean);
+const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+test('port order follows aliases, keeps offline boards in place and shows aliased empty ports', async () => {
+  const storage = new Map(), h = harness(storage);
+  const ports = {'usb-0:1.4':'A10', 'usb-0:1.1':'A2', 'usb-0:1.2':'A1', 'usb-0:1.9':'B1'};
+  // The hub enumerates 1.1 before 1.2, but the case labels them A2 and A1.
+  const devices = [
+    board('X', {by_path:'usb-0:1.1'}),
+    board('Y', {alive:false, state:'offline', by_path:'', last_path:'usb-0:1.2'}),
+    board('Z', {by_path:'usb-0:1.4'}),
+    board('W', {by_path:'usb-0:3.1'}),
+    board('V', {alive:false, state:'offline'}),
+    pending('usb-0:2.1'),
+  ];
+  await h.poll(devices);
+  const sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {ports, revision:'r1'});
+  assert.deepEqual(h.order(), ['Y', 'X', 'Z', 'pending-usb-0:2.1', 'W', 'V']);
+  const rows = h.cards().map(card => card.dataset.orderId ? card.dataset.key : 'empty:' + card.dataset.port);
+  assert.deepEqual(rows, ['Y', 'X', 'Z', 'empty:usb-0:1.9', 'pending-usb-0:2.1', 'W', 'V']);
+  assert.match(h.card('X').textContent, /A2/);
+  const empty = h.cards().find(card => card.dataset.port === 'usb-0:1.9');
+  assert.match(empty.textContent, /B1.*空接口/);
+  // Status filters that exclude offline rows hide empty ports too.
+  const filter = h.byId('device-filter');
+  filter.value = 'online'; filter.emit('change');
+  assert.equal(h.cards().some(card => card.dataset.port), false);
+  filter.value = 'all'; filter.emit('change');
+  const search = h.byId('device-search');
+  search.value = 'b1'; search.emit('input');
+  assert.deepEqual(h.cards().map(card => card.dataset.port), ['usb-0:1.9']);
+  search.value = ''; search.emit('input');
+  // The choice survives a reload, and older pages still read `manual:false`.
+  const saved = JSON.parse(storage.get('decklab.device-order.v1'));
+  assert.equal(saved.mode, 'port'); assert.equal(saved.manual, false);
+  const reopened = harness(storage);
+  await reopened.poll(devices);
+  assert.equal(reopened.byId('device-sort').value, 'port');
+  // A plain move switches to manual order.
+  h.move('Z', 'up');
+  assert.equal(h.byId('device-sort').value, 'manual');
+  assert.equal(h.cards().some(card => card.dataset.port), false);
+});
+
+test('the serial wiring row edits the port alias and removing it from an empty port re-sorts', async () => {
+  const h = harness();
+  await h.poll([board('X', {by_path:'usb-0:1.1', usb_wiring:{serial:{state:'identified', device:'/dev/ttyUSB0', attachment:'usb-0:1.1', path:'1-1.1'}}}),
+    board('Y', {by_path:'usb-0:1.2'})]);
+  const sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {ports:{'usb-0:1.9':'A0'}, revision:'r1'});
+  assert.deepEqual(h.cards().map(card => card.dataset.port || card.dataset.key), ['usb-0:1.9', 'X', 'Y']);
+  const wiring = h.renderWiring('X');
+  const form = find(wiring, node => node.className === 'dev-port-alias');
+  assert.ok(form, 'serial row offers the alias editor');
+  const input = find(form, node => node.tagName === 'input');
+  input.value = ' B2 '; input.emit('input');
+  await settle();
+  form.emit('submit');
+  await h.answer('/api/port-aliases', {ports:{'usb-0:1.9':'A0', 'usb-0:1.1':'B2'}, revision:'r2'});
+  assert.deepEqual(h.cards().map(card => card.dataset.port || card.dataset.key), ['usb-0:1.9', 'X', 'Y']);
+  assert.match(h.card('X').textContent, /B2/);
+  const remove = find(h.cards()[0], node => node.className === 'empty-port-remove');
+  remove.click();
+  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'B2'}, revision:'r3'});
+  assert.deepEqual(h.cards().map(card => card.dataset.port || card.dataset.key), ['X', 'Y']);
+});
+
+test('viewers without alias access sort by physical path and see no alias editor', async () => {
+  const h = harness();
+  await h.poll([board('B', {by_path:'usb-0:1.10', usb_wiring:{serial:{state:'identified', device:'/dev/ttyUSB1', attachment:'usb-0:1.10'}}}),
+    board('A', {by_path:'usb-0:1.9'})]);
+  const sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {}, false);
+  assert.deepEqual(h.order(), ['A', 'B']);
+  assert.equal(find(h.renderWiring('B'), node => node.className === 'dev-port-alias'), undefined);
+  // A refused read is not retried on every redraw.
+  await h.poll([board('B', {by_path:'usb-0:1.10'}), board('A', {by_path:'usb-0:1.9'})]);
+  assert.equal(h.requests.filter(request => request.url === '/api/port-aliases').length, 0);
 });
 
 test('a shared physical USB path stays in the same label when changing modes', async () => {

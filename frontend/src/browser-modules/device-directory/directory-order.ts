@@ -1,15 +1,26 @@
-import type {Board} from './model';
+import type {Board, PortAliases, Sort} from './model';
 
 const orderStorageKey = 'decklab.device-order.v1';
+const sortModes: readonly Sort[] = ['status', 'manual', 'port'];
+const collator = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+
+/** The serial attachment is where the board's console cable plugs in. */
+export function portOf(device: Board) { return device.by_path || device.last_path || ''; }
+
+/** Aliased ports first, in natural alias order, then unaliased paths, then boards without a port. */
+export function comparePorts(a: string, b: string, aliases: PortAliases) {
+  const rank = (port: string) => aliases[port] ? 0 : port ? 1 : 2;
+  return rank(a) - rank(b) || collator.compare(aliases[a] || a, aliases[b] || b);
+}
 
 export function createDirectoryOrder(storage: () => Storage | undefined) {
-  let deviceOrder: string[] = [], manual = false;
+  let deviceOrder: string[] = [], mode: Sort = 'status';
   let attachmentIds = new WeakMap<Board, string>();
   let primaryCounts = new Map<string, number>(), keyCounts = new Map<string, number>();
   try {
     const saved = JSON.parse(storage()?.getItem(orderStorageKey) || 'null');
     if (saved?.version === 1 && Array.isArray(saved.ids)) {
-      manual = saved.manual === true;
+      mode = sortModes.includes(saved.mode) ? saved.mode : saved.manual === true ? 'manual' : 'status';
       const ids: unknown[] = saved.ids;
       deviceOrder = ids.filter((id, index): id is string => typeof id === 'string' && id.length <= 2048
         && /^(board|port|connection|key|attachment):/.test(id) && ids.indexOf(id) === index).slice(0, 4096);
@@ -45,7 +56,8 @@ export function createDirectoryOrder(storage: () => Storage | undefined) {
 
   function saveOrder() {
     try {
-      storage()?.setItem(orderStorageKey, JSON.stringify({version: 1, ids: deviceOrder, manual}));
+      // Older pages read only `manual`, so keep it beside the newer mode.
+      storage()?.setItem(orderStorageKey, JSON.stringify({version: 1, ids: deviceOrder, manual: mode === 'manual', mode}));
     } catch { /* The current page still keeps its layout when storage is unavailable. */ }
   }
 
@@ -94,20 +106,24 @@ export function createDirectoryOrder(storage: () => Storage | undefined) {
     setManual(true);
   }
 
-  function setManual(value: boolean) {
-    manual = value;
+  function setManual(value: boolean) { setMode(value ? 'manual' : 'status'); }
+
+  function setMode(value: Sort) {
+    mode = value;
     saveOrder();
   }
 
-  function sort(devices: readonly Board[], priority: (board: Board) => number) {
+  function sort(devices: readonly Board[], priority: (board: Board) => number, aliases: PortAliases = {}) {
     const positions = new Map(deviceOrder.map((id, index) => [id, index]));
-    return devices.slice().sort((a, b) => (manual ? 0 : priority(a) - priority(b))
+    return devices.slice().sort((a, b) => (mode === 'port' ? comparePorts(portOf(a), portOf(b), aliases) : 0)
+      || (mode === 'manual' ? 0 : priority(a) - priority(b))
       || (positions.get(orderId(a)) ?? Infinity) - (positions.get(orderId(b)) ?? Infinity));
   }
 
   return {
-    orderId, indexAttachments, reconcileOrder, moveVisible, setManual, sort,
-    get manual() { return manual; },
+    orderId, indexAttachments, reconcileOrder, moveVisible, setManual, setMode, sort,
+    get manual() { return mode === 'manual'; },
+    get mode() { return mode; },
     primaryCount: (id: string) => primaryCounts.get(id) ?? 0,
     keyCount: (key: string) => keyCounts.get(key) ?? 0,
   };

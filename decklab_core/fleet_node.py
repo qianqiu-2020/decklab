@@ -257,6 +257,34 @@ class FleetNode:
             raise FleetError('请填写英文或拼音工位名，可用数字和连字符')
         return self._register(self._defaults[0], None, name.strip().lower())
 
+    def rename(self, name, revision):
+        """Correct a self-enrolled station's name at the center and locally."""
+        if type(revision) is not int:
+            raise FleetError('无效的工位配置版本')
+        if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', name.strip().lower()):
+            raise FleetError('请填写英文或拼音工位名，可用数字和连字符')
+        name = name.strip().lower()
+        with self._enroll_lock, _disk_lock(self.path.with_suffix('.settings')):
+            with self._lock:
+                cfg = self._config()
+                if not cfg['enrolled'] or not cfg.get('self_enrolled') or cfg['revision'] != revision:
+                    raise FleetError('工位配置已变化，请刷新后重试', 409)
+            try:
+                answer = self.transport(cfg['center_url'], '/api/fleet/self-rename', cfg['token'], {'name': name})
+            except FleetError as error:
+                if error.status == 404:
+                    raise FleetError('中心版本不支持修改工位名称，请先更新中心', 409) from None
+                if error.code == 'station-name-in-use':
+                    raise FleetError('这个工位名称已被占用，请换一个名称。', 409, error.code) from None
+                raise
+            if answer.get('name') != name:
+                raise FleetError('中心未确认新的工位名称', 502)
+            with self._lock:
+                cfg = self._config()
+                cfg.update(name=name, revision=cfg['revision'] + 1)
+                self._save(cfg)
+        return self.snapshot()
+
     def _register(self, url, registration_code, name, *, bootstrap=False):
         automatic = registration_code is None
         with self._enroll_lock, _disk_lock(self.path.with_suffix('.settings')):
@@ -280,6 +308,7 @@ class FleetNode:
                         'station-name-in-use': '这个工位名称已被占用，请换一个名称。',
                         'station-source-address-not-allowed': '中心无法确认工位当前 IP，或此网络未开放自动登记。',
                         'station-certificate-address-already-assigned': '此 IP 已分配给另一台工位，请联系中心管理员。',
+                        'station-address-in-use': '工位当前 IP 仍登记在另一台工位名下，请联系中心管理员。',
                         'station-registration-changed': '中心已有此工位的登记记录，请核对原工位名称和网络。',
                     }
                     if error.status == 404:

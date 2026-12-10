@@ -67,6 +67,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           guide.enrolled = fleet.enrolled === true;
           guide.stationName ??= typeof fleet.name === 'string' ? fleet.name : '';
           guide.registeredName = guide.enrolled && typeof fleet.name === 'string' ? fleet.name : '';
+          guide.selfEnrolled = guide.enrolled && fleet.self_enrolled === true;
+          guide.fleetRevision = typeof fleet.revision === 'number' ? fleet.revision : undefined;
         }
         guide.httpsOrigin = address;
         const certificateState: Record<string, string> = {
@@ -94,7 +96,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         checkingAccess = false;
         if (present() && !guide.enrolling) {
           draw();
-          if (!guide.httpsOrigin || guide.accessFailed) {
+          if (!guide.httpsOrigin || guide.accessFailed || Date.now() < (guide.refreshUntil ?? 0)) {
             accessTimer = global.setTimeout(refreshAccess, generation === accessGeneration ? 4000 : 0);
           }
         }
@@ -473,6 +475,48 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           guide.accessStatus = guide.enrollmentError = errorText(error);
         } finally {
           guide.enrolling = false;
+          if (present()) {
+            draw();
+            void refreshAccess();
+          }
+        }
+      },
+      guideRenameDraft: name => {
+        const guide = state.guide;
+        if (!guide || guide.renaming) return;
+        guide.renameDraft = name ?? undefined;
+        guide.renameError = '';
+        draw();
+      },
+      guideRename: async () => {
+        const guide = state.guide;
+        const name = guide?.renameDraft?.trim().toLowerCase();
+        if (!guide?.selfEnrolled || guide.renaming || !name || guide.fleetRevision === undefined) return;
+        if (name === guide.registeredName) {
+          guide.renameDraft = undefined;
+          draw();
+          return;
+        }
+        accessGeneration++;
+        global.clearTimeout(accessTimer);
+        guide.renaming = true;
+        guide.renameError = '';
+        draw();
+        try {
+          const response = await global.DeckLabUI.fetch('/api/fleet-node', {method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({action:'rename', name, revision:guide.fleetRevision})});
+          const result = await response.json();
+          if (!response.ok || result.name !== name) throw new Error(result.error || '无法修改工位名称');
+          guide.registeredName = guide.stationName = name;
+          guide.fleetRevision = result.revision;
+          guide.renameDraft = undefined;
+          guide.refreshUntil = Date.now() + 30000;
+          guide.accessStatus = '工位名称已修改，正在按新名称换发 HTTPS 证书。';
+        } catch (error) {
+          guide.renameError = errorText(error);
+        } finally {
+          guide.renaming = false;
           if (present()) {
             draw();
             void refreshAccess();

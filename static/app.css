@@ -235,6 +235,9 @@
   .pill.dead{color:var(--dead);background:var(--dead-soft);border-color:var(--dead)}
   .pill.sniff,.pill.flash{color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line)}
   .pill.pending{color:var(--idle);background:var(--idle-soft)}
+  .pill.port-alias{color:var(--ink-2);background:var(--surface-2);border:1px solid var(--line)}
+  .dev.empty-port{cursor:default;border-style:dashed}
+  .empty-port-remove{justify-self:start;font-size:11px;padding:3px 7px}
   .dev .meta{font-family:var(--font-mono);font-size:11px;color:var(--ink-3);
     display:flex;flex-direction:column;gap:1px;overflow-wrap:anywhere}
   .dev-wiring{min-width:0;font-size:11px;color:var(--ink-2)}
@@ -257,6 +260,10 @@
   .dev-wiring p{margin:5px 0 0;overflow-wrap:anywhere}
   .dev-wiring-actions{margin-top:5px}
   .dev-wiring-actions button{font-size:11px;padding:3px 7px}
+  .dev-port-alias{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:3px}
+  .dev-port-alias label{display:inline-flex;align-items:center;gap:5px}
+  .dev-port-alias input{width:8em;font-size:11px;padding:2px 5px}
+  .dev-port-alias button{font-size:11px;padding:3px 7px}
   .dev .last{font-family:var(--font-mono);font-size:11.5px;color:var(--ink-2);
     background:transparent;border-radius:5px;padding:3px 0;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1873,6 +1880,8 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .onboarding-registration p { margin: 0; color: var(--ink-2); font-size: .82rem; }
 .onboarding-registration button { margin-top: .35rem; }
 .onboarding-station-name { color: var(--ink-2); overflow-wrap: anywhere; }
+.onboarding-station-name { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.onboarding-rename-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .onboarding-https-link { display: grid; gap: .3rem; width: fit-content; max-width: 100%; margin-top: .85rem; color: var(--accent); }
 .onboarding-https-link span { font: .82rem var(--font-mono); overflow-wrap: anywhere; }
 .onboarding-access-state { border: 1px solid var(--line); border-radius: .5rem; background: var(--ground); padding: .75rem 1rem; }

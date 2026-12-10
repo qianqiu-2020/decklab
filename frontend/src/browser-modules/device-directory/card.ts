@@ -10,6 +10,7 @@ interface CardOptions {
   healthFailed: boolean;
   flashOnly: boolean;
   flashAge: string;
+  portAlias: string;
   translate: Translate;
 }
 
@@ -29,6 +30,7 @@ interface CardProps {
   healthError: string | null;
   identityWarning: string;
   managementNote: string;
+  portAlias: string;
 }
 
 interface Telemetry {
@@ -101,7 +103,7 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
     boardId:d.serial && d.key !== d.label ? d.key : '', flashAge:props.flashAge,
     addresses:(inf.ips || []).map(function (x) { return x.split(' ')[1].split('/')[0]; }).join(' '),
     rescueNote:d.rescue_note, logError:d.log_error, healthError:props.healthFailed ? d.serial_health?.reason || '' : null,
-    identityWarning, managementNote:managementNote ? translate(managementNote) : '',
+    identityWarning, managementNote:managementNote ? translate(managementNote) : '', portAlias:props.portAlias,
   };
 }
 
@@ -111,6 +113,8 @@ function DeviceCard(props: CardProps & {telemetry: Telemetry}) {
     h('div', {className:'r1'},
       props.pending ? h('span', {className:'nm pending-name'}, h('span', null, '待识别 · '),
         h('span', {'data-i18n-ignore':''}, props.name)) : h('span', {className:'nm', 'data-i18n-ignore':''}, props.name),
+      props.portAlias ? h('span', {className:'pill port-alias', title:'接口别名'},
+        h('span', {'data-i18n-ignore':''}, props.portAlias)) : null,
       h('span', {className:'pill ' + props.tone}, props.status),
       props.hostname ? h('span', {className:'pill sniff'}, props.hostname) : null),
     h('div', {className:'meta'},
@@ -288,7 +292,25 @@ class DeviceRow extends window.preact.Component<RowProps> {
   }
 }
 
-function renderDirectory(host: HTMLElement, rows: DirectoryRow[], emptyText: string,
+/** An aliased physical port with no board, shown only in port order. */
+export interface EmptyPortRow {
+  id: string;
+  port: string;
+  alias: string;
+  remove?: () => void;
+}
+
+function EmptyPort({row}: {row: EmptyPortRow}) {
+  const {h} = window.preact;
+  return h('div', {className:'dev offline empty-port', title:row.port, 'data-port':row.port},
+    h('div', {className:'r1'},
+      h('span', {className:'nm', 'data-i18n-ignore':''}, row.alias),
+      h('span', {className:'pill dead'}, '空接口')),
+    h('div', {className:'meta'}, h('code', {'data-i18n-ignore':''}, row.port)),
+    row.remove ? h('button', {type:'button', className:'empty-port-remove', onClick:row.remove}, '移除别名') : null);
+}
+
+function renderDirectory(host: HTMLElement, rows: (DirectoryRow | EmptyPortRow)[], emptyText: string,
                          selected: string | null, dragging: string) {
   const {h, render} = window.preact;
   const focus = host.ownerDocument?.activeElement as HTMLElement | null;
@@ -301,7 +323,7 @@ function renderDirectory(host: HTMLElement, rows: DirectoryRow[], emptyText: str
     (host.contains(anchor) || host.contains(end));
 
   trendColor = undefined;
-  render(rows.length ? rows.map(row => h(DeviceRow, {
+  render(rows.length ? rows.map(row => 'port' in row ? h(EmptyPort, {key:row.id, row}) : h(DeviceRow, {
     key:row.id, row, selected:row.deviceKey === selected, dragging:row.id === dragging,
   })) : h('p', {className:'empty'}, emptyText), host);
 
@@ -316,7 +338,7 @@ function renderDirectory(host: HTMLElement, rows: DirectoryRow[], emptyText: str
 
 export function mountDirectory(host: HTMLElement) {
   let mounted = false;
-  return (rows: DirectoryRow[], emptyText: string, selected: string | null, dragging: string) => {
+  return (rows: (DirectoryRow | EmptyPortRow)[], emptyText: string, selected: string | null, dragging: string) => {
     if (!mounted) {
       // The static page shows its scan message until the first device reply.
       while (host.firstChild) host.removeChild(host.firstChild);
