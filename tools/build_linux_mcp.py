@@ -32,6 +32,8 @@ SOURCES = ('decklab_core/__init__.py', 'decklab_core/compat.py', 'decklab_core/v
            'decklab_core/desktop_freerdp.py', 'decklab_core/adb_protocol.py', 'tools/linux_mcp_entrypoint.py')
 EXECUTABLE = 'decklab-mcp-worker'  # Installed path used by existing collectors.
 EXCLUDED_MODULES = ('decklab_mcp', 'decklabctl', 'mcp', 'mcp_types', 'uvicorn', 'starlette', 'pydantic', 'pydantic_core')
+# The desktop worker sends PNG frames. Keep Pillow's AVIF codec and its bundled library out, as on Windows.
+PILLOW_EXCLUDED_MODULES = ('PIL.AvifImagePlugin', 'PIL._avif')
 DESKTOP_RUNTIME = Path('_internal/desktop-runtime/freerdp')
 TARGET_SCRIPTS = ('onie_target.py', 'board_case_target.py', 'desktop_gnome_target.py', 'desktop_lxqt_target.py')
 
@@ -184,6 +186,9 @@ def smoke_worker(bundle):
     excluded = {module for module in modules if module.split('.')[0] in EXCLUDED_MODULES}
     if excluded:
         raise ValueError('desktop worker contains HTTP MCP modules: ' + ', '.join(sorted(excluded)))
+    avif = sorted(path.name for path in Path(bundle).rglob('*') if path.name.startswith(('_avif', 'libavif')))
+    if avif or modules & set(PILLOW_EXCLUDED_MODULES):
+        raise ValueError('desktop worker unexpectedly contains the Pillow AVIF codec: ' + ', '.join(avif))
     required = {'decklab_core.desktop_providers', 'decklab_core.desktop_freerdp', 'vncdotool', 'aardwolf', 'PIL'}
     if not required.issubset(modules):
         raise ValueError('desktop worker is missing modules: ' + ', '.join(sorted(required - modules)))
@@ -224,7 +229,7 @@ def build_local(output, architecture, wheelhouse, desktop_runtime=None):
                    '--name', EXECUTABLE, '--distpath', str(temporary / 'dist'),
                    '--workpath', str(temporary / 'work'), '--specpath', str(temporary / 'spec'),
                    '--paths', str(ROOT), '--collect-all', 'vncdotool']
-        for module in EXCLUDED_MODULES:
+        for module in (*EXCLUDED_MODULES, *PILLOW_EXCLUDED_MODULES):
             command += ['--exclude-module', module]
         command += ['--hidden-import', 'decklab_core.desktop_freerdp']
         if desktop_manifest is not None:

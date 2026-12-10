@@ -166,6 +166,25 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
         self.assertIn((builder.DESKTOP_RUNTIME / 'runtime-manifest.json').as_posix(), manifest['files'])
         self.assertEqual(len(commands), 2)
 
+    def test_freeze_excludes_pillow_avif_and_smoke_check_rejects_it(self):
+        self.assertTrue({'PIL._avif', 'PIL.AvifImagePlugin'} <= set(builder.PILLOW_EXCLUDED_MODULES))
+        toc = {'decklab_core.desktop_providers', 'decklab_core.desktop_freerdp', 'vncdotool', 'aardwolf', 'PIL'}
+        archive = SimpleNamespace(toc=toc)
+        reader = SimpleNamespace(CArchiveReader=lambda _: SimpleNamespace(open_embedded_archive=lambda _: archive))
+        with tempfile.TemporaryDirectory() as work, \
+                patch.dict(sys.modules, {'PyInstaller': SimpleNamespace(), 'PyInstaller.archive': SimpleNamespace(),
+                                         'PyInstaller.archive.readers': reader}):
+            bundle = Path(work)
+            codec = bundle / '_internal/PIL/_avif.cpython-312-x86_64-linux-gnu.so'
+            codec.parent.mkdir(parents=True)
+            codec.write_bytes(b'')
+            with self.assertRaisesRegex(ValueError, 'AVIF codec'):
+                builder.smoke_worker(bundle)
+            codec.unlink()
+            archive.toc = toc | {'PIL.AvifImagePlugin'}
+            with self.assertRaisesRegex(ValueError, 'AVIF codec'):
+                builder.smoke_worker(bundle)
+
     def test_invalid_prepared_sdk_is_rejected_before_freeze(self):
         sdk, wheels = self.root / 'sdk', self.root / 'wheels'
         wheels.mkdir()
