@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.184] - 2026-12-10
+
 ### Added
 
 - 中心网页改为多页。首页显示工位的域名、指向的 IP、证书和在线状态，资源调度移到 `/resources`，新增接入说明 `/connect`。首页默认需要连接项目，内部部署可用 `public-stations` 免登录显示。
@@ -1046,7 +1048,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.183...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.184...HEAD
+[1.19.184]: https://github.com/qianqiu-2020/decklab/compare/v1.19.183...v1.19.184
 [1.19.183]: https://github.com/qianqiu-2020/decklab/compare/v1.19.182...v1.19.183
 [1.19.182]: #119182---2026-12-09
 [1.19.181]: #119181---2026-12-09
