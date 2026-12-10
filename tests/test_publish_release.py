@@ -17,6 +17,16 @@ class PublishReleaseTests(unittest.TestCase):
                          {'linux': assets['linux-station'], 'windows': assets['windows']})
         self.assertEqual(manifest['components'], {'linux-station': assets['linux-station']})
 
+    def test_fast_compressed_internal_installers_are_refused(self):
+        def pair(linux, windows):
+            community = {'linux': {'size': 54347650}, 'windows': {'size': 56631554}}
+            return {'assets': {'community': community, 'internal': {'linux': {'size': linux}, 'windows': {'size': windows}}}}
+        release.check_compression_parity(pair(54500000, 57900000))
+        with self.assertRaisesRegex(ValueError, 'linux installer is 129%.*--release-compression'):
+            release.check_compression_parity(pair(69876958, 57900000))
+        with self.assertRaisesRegex(ValueError, 'windows installer is 150%.*-FastCompression'):
+            release.check_compression_parity(pair(54500000, 85063442))
+
     def test_nexus_reuses_an_attachment_using_server_sha_without_downloading(self):
         nexus = object.__new__(release.Nexus)
         nexus.base = release.urlsplit('https://example.test/repository/releases/decklab')

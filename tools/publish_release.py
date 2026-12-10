@@ -177,6 +177,22 @@ def internal_manifest(version, assets, notes):
     return (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode()
 
 
+# Both editions install nearly the same content (1.19.184: within 1 %). Fast-compressed internal
+# archives from local test builds were 29-50 % larger than the community ones.
+ARCHIVE_SIZE_RATIO_LIMIT = 1.15
+
+
+def check_compression_parity(pair):
+    community, internal = (pair['assets'][edition] for edition in ('community', 'internal'))
+    for platform, remedy in (('linux', 'build it with --release-compression'),
+                             ('windows', 'build it without -FastCompression')):
+        if platform in community and platform in internal:
+            ratio = internal[platform]['size'] / community[platform]['size']
+            if ratio > ARCHIVE_SIZE_RATIO_LIMIT:
+                raise ValueError(f'The internal {platform} installer is {ratio:.0%} the size of the community one, '
+                                 f'which points to fast archive compression; {remedy}.')
+
+
 def checked_assets(directory, assets):
     for row in assets.values():
         name = row['name']
@@ -306,6 +322,7 @@ def main():
                     raise ValueError(f'Candidate verification failed. See {args.receipt}')
                 raise ValueError('Candidate verification did not finish. See the error above.')
             pair = read_candidate(candidate, args.version)
+            check_compression_parity(pair)
             report = {'version': args.version, 'commit': commit, 'candidate': pair, 'result': 'candidates_verified'}
             args.receipt.write_text(json.dumps(report, indent=2) + '\n')
             if not args.publish:
