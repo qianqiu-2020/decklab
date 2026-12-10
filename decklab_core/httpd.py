@@ -8,8 +8,14 @@ import threading
 TERMINAL_STREAM_LIMIT = {'error': 'terminal event stream limit reached', 'code': 'terminal-stream-limit'}
 
 
+# The bounded server whose worker runs this thread. An HTTPS listener passes
+# the shared control server to its handlers, so handler.server alone may name
+# a server that did not admit this connection.
+_serving = threading.local()
+
+
 def admit_terminal_stream(handler):
-    server = getattr(handler, 'server', None)
+    server = getattr(_serving, 'server', None) or getattr(handler, 'server', None)
     admit = getattr(server, 'admit_terminal_stream', None)
     return admit is None or admit()
 
@@ -52,9 +58,11 @@ class _BoundedMixIn:
 
     def process_request_thread(self, request, client_address):
         self._request_slot.slot = self._workers
+        _serving.server = self
         try:
             super().process_request_thread(request, client_address)
         finally:
+            _serving.server = None
             self._request_slot.slot.release()
             del self._request_slot.slot
 

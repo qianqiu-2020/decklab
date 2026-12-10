@@ -69,7 +69,9 @@ OWNER_TOOLS = frozenset({'list_control_slots', 'scan_home_assistant_slots', 'sav
 # These exclusions mirror unconditional Web scope checks. Board availability,
 # attachment checks and operation-specific permissions are checked at execution.
 STATION_WIDE_TOOLS = frozenset({'list_flash_targets', 'copy_file'})
-USB_TARGET_HELP = ('主访问用户、全部设备授权或单板维护者可调用 list_flash_targets。'
+USB_TARGET_HELP = ('要让板卡进入 BootROM 下载模式并取得已核实的 USB 目标，板卡维护者可直接调用 '
+                   'reboot_to_bootrom(device, request_id)。'
+                   '主访问用户、全部设备授权或单板维护者可调用 list_flash_targets。'
                    '单板授权请让同事在网页「刷机工作区」选中实际 USB 端口、读取板载身份，'
                    '核对板号后点击「复制 USB 目标信息」并交给 AI。')
 DELEGATED_BOARD_TOOLS = frozenset({'diagnose_board', 'run_board_visual_test', 'get_board_visual_test'})
@@ -83,6 +85,7 @@ IDENTIFIED_BOARD_TOOLS = frozenset({
     'probe_flash_target', 'flash_capabilities', 'read_device_storage', 'inspect_flash_disks', 'preview_flash',
     'start_flash', 'boot_ram', 'stream_flash', 'prepare_stream_flash', 'confirm_prepared_stream_flash',
     'confirm_stream_flash_layout', 'preview_flash_selection', 'confirm_flash_selection', 'set_boot_priority',
+    'reboot_to_bootrom', 'get_board_stage',
 })
 TOOL_EXCLUSIONS_BY_SCOPE = {
     'owner': DELEGATED_BOARD_TOOLS,
@@ -108,6 +111,30 @@ FileChannel = Literal['serial', 'adb', 'ssh']
 MCP_POWER_TASKS = tuple('hardware-' + action for action in BOARD_POWER_ACTIONS)
 MCP_TASK_KINDS = ('identify', 'ssh-connect', 'adb-connect', 'ssh-enable', *MCP_POWER_TASKS)
 StationTaskKind = Literal[MCP_TASK_KINDS]
+
+# A wait stays inside one MCP call so an Agent does not spend a model turn per
+# poll. The collector remains the authority; each loop re-reads its receipt.
+TASK_WAIT_MAX_SECONDS = 60
+TASK_POLL_INTERVAL = 0.25
+TASK_ACTIVE_STATES = ('queued', 'running')
+SEQUENCE_EVENT_PAGES = 20
+# Fields an Agent needs to choose a board and its current attachment.
+DEVICE_COMPACT_FIELDS = ('key', 'serial', 'label', 'connection_id', 'state', 'alive', 'busy', 'operation',
+                         'input_owner', 'hostname', 'attachment_label', 'flash_connected', 'flash_mode',
+                         'identity_error', 'needs_provisioning')
+# Boot stage banners, matched at the start of a console line after the
+# collector timestamp. Fastboot command echoes and BootROM "unknown variable"
+# warnings repeat names such as version-bootloader and never mark a stage.
+_LOG_TIMESTAMP = re.compile(r'\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?\s+')
+_BOARD_STAGE_NOISE = re.compile(r'fastboot_handle_command|unknown variable|usb_[rt]x_bytes|getvar', re.I)
+_BOARD_STAGE_MARKERS = (
+    ('bootrom', re.compile(r'ROM: usb download handler')),
+    ('spl', re.compile(r'U-Boot SPL \d{4}\.|DDR training consume')),
+    ('uboot-download', re.compile(r'U-Boot \d{4}\.\d\d')),
+    ('linux', re.compile(r'(?:\[\s*\d+\.\d+\]\s*)?Linux version \d|\S+ login:\s*$|Welcome to .*Linux')),
+)
+# Stages a present USB download target can stand for, by its reported mode.
+_USB_STAGES = {'bootrom': ('bootrom',), 'loader': ('spl', 'uboot-download')}
 
 
 def _sdk_server_class():
@@ -343,8 +370,23 @@ class Adapter:
         finally:
             lock.release()
 
-    def devices(self, token=None):
-        return self.client(token).request('/api/devices')
+    @staticmethod
+    def _compact_device(row):
+        result = {key: row[key] for key in DEVICE_COMPACT_FIELDS if key in row}
+        links = row.get('links')
+        if isinstance(links, dict):
+            result['links'] = {name: link.get('state', '') for name, link in links.items() if isinstance(link, dict)}
+        return result
+
+    def devices(self, token=None, device='', compact=False):
+        result = self.client(token).request('/api/devices')
+        if not device and not compact:
+            return result
+        rows = [row for row in result.get('devices') or [] if isinstance(row, dict)
+                and (not device or device in (row.get('key'), row.get('serial'), row.get('connection_id')))]
+        if compact:
+            return {'devices': [self._compact_device(row) for row in rows], 'server_time': result.get('server_time')}
+        return dict(result, devices=rows)
 
     def check_owner(self, token):
         access = self.client(token).request('/api/access')
@@ -811,9 +853,12 @@ class Adapter:
             if request_id and request_id != recovery_id:
                 raise ClientError('Omit request_id for ADB recovery or use ' + recovery_id)
             request_id = recovery_id
-        if wiring_revision is not None and (kind not in MCP_POWER_TASKS or
-                not isinstance(wiring_revision, str) or wiring_revision and not re.fullmatch('[0-9a-f]{64}', wiring_revision)):
-            raise ClientError('wiring_revision must match the value returned by hardware_actions')
+        if wiring_revision is not None:
+            if kind not in MCP_POWER_TASKS:
+                raise ClientError('wiring_revision and resolve_flash_target only apply to hardware-* tasks; '
+                                  + kind + ' does not use them')
+            if not isinstance(wiring_revision, str) or wiring_revision and not re.fullmatch('[0-9a-f]{64}', wiring_revision):
+                raise ClientError('wiring_revision must be the 64-character revision returned by hardware_actions')
         if control_id and (kind not in ('ssh-connect', 'adb-connect') or not connection_id or not request_id):
             raise ClientError('A terminal control_id requires an SSH or ADB connection task, its attachment and a request ID')
         if resolve_flash_target and (kind != 'hardware-enter-download' or not connection_id
@@ -925,15 +970,81 @@ class Adapter:
             query['target_id'] = target_id
         return client.get('/api/tasks', **query)
 
-    def task(self, device, task_id='', cancel=False, token=None, request_id=''):
+    @staticmethod
+    def _task_signature(result):
+        task = (result or {}).get('task') or {}
+        progress = task.get('progress') if isinstance(task.get('progress'), dict) else {}
+        return (task.get('state'), progress.get('phase'), task.get('outcome'),
+                task.get('updated'), task.get('error'))
+
+    def _wait_for_task(self, read, result, seconds, until='change'):
+        """Re-read until the receipt changes, or with until='terminal' until it ends."""
+        deadline = time.monotonic() + seconds
+        first = self._task_signature(result)
+        latest = result
+        while time.monotonic() < deadline:
+            if (latest.get('task') or {}).get('state') not in TASK_ACTIVE_STATES:
+                break
+            time.sleep(min(TASK_POLL_INTERVAL, max(0, deadline - time.monotonic())))
+            latest = read()
+            if until == 'change' and self._task_signature(latest) != first:
+                break
+        return latest
+
+    @staticmethod
+    def _task_with_flash_hint(result):
+        """Add RAM-only storage_writes to Fastboot sequence details."""
+        task = result.get('task') if isinstance(result, dict) else None
+        flash = task.get('flash') if isinstance(task, dict) else None
+        if not isinstance(flash, dict) or 'storage_writes' in flash:
+            return result
+        sequence = flash.get('fastboot_sequence')
+        if not isinstance(sequence, dict) or not isinstance(sequence.get('script'), str):
+            return result
+        from decklab_core.native_flash_sequence import sequence_storage_writes
+        return dict(result, task=dict(task, flash=dict(
+            flash, storage_writes=sequence_storage_writes(sequence['script']))))
+
+    @classmethod
+    def _compact_task(cls, result):
+        task = result.get('task') or {}
+        progress = task.get('progress') if isinstance(task.get('progress'), dict) else {}
+        data = task.get('result') if isinstance(task.get('result'), dict) else {}
+        summary = {key: data[key] for key in ('flash_target', 'steps_completed', 'download_error')
+                   if key in data}
+        control = data.get('control')
+        if isinstance(control, dict) and 'observation' in control:
+            summary['control'] = {'observation': control['observation']}
+        elif isinstance(data.get('observation'), str):
+            summary['control'] = {'observation': data['observation']}
+        flash = task.get('flash')
+        if isinstance(flash, dict) and flash.get('storage_writes'):
+            summary['storage_writes'] = flash['storage_writes']
+        return {'id': task.get('id', ''), 'kind': task.get('kind', ''),
+                'state': task.get('state', ''), 'outcome': task.get('outcome', ''),
+                'error': task.get('error', ''), 'phase': progress.get('phase', ''),
+                'request_id': task.get('request_id'), 'result': summary,
+                'updated': task.get('updated')}
+
+    def task(self, device, task_id='', cancel=False, token=None, request_id='', wait_seconds=0,
+             compact=False, until='change'):
         if bool(task_id) == bool(request_id) or cancel and not task_id:
             raise ClientError('Choose task_id OR request_id; cancellation requires task_id')
+        bounded(wait_seconds, 0, TASK_WAIT_MAX_SECONDS, 'wait_seconds')
+        if until not in ('change', 'terminal'):
+            raise ClientError('until must be change or terminal')
         client = self.client(token, device or None)
         if cancel:
             return client.post('/api/task-cancel', id=task_id)
-        if request_id:
-            return client.task_by_request(request_id)
-        return client.get('/api/task', id=task_id)
+
+        def read():
+            return client.task_by_request(request_id) if request_id else client.get('/api/task', id=task_id)
+
+        result = read()
+        if wait_seconds:
+            result = self._wait_for_task(read, result, wait_seconds, until)
+        result = self._task_with_flash_hint(result)
+        return self._compact_task(result) if compact else result
 
     def confirm_task_recovery(self, task_id, expected_updated, process_stopped_confirmed, reason, token=None):
         if type(expected_updated) not in (float, int) or not 0 < expected_updated <= 2**53:
@@ -1131,13 +1242,193 @@ class Adapter:
             except ClientError as error:
                 raise SubmissionUnconfirmed(request_id, error) from error
 
-    def run_fastboot_sequence(self, target, preset_id, revision, request_id, token=None):
+    def run_fastboot_sequence(self, target, preset_id, revision, request_id, token=None, wait_seconds=0):
         def matches(flash):
             sequence = flash.get('fastboot_sequence')
             return isinstance(sequence, dict) and sequence.get('revision') == revision
 
-        return self._submit_usb_operation(target, 'sequence-run', 'fastboot-sequence', request_id, token, matches,
-                                          id=preset_id, revision=revision)
+        bounded(wait_seconds, 0, TASK_WAIT_MAX_SECONDS, 'wait_seconds')
+        result = self._submit_usb_operation(target, 'sequence-run', 'fastboot-sequence', request_id, token,
+                                            matches, id=preset_id, revision=revision)
+        if not wait_seconds:
+            return result
+        return self._wait_fastboot_sequence(target, result, wait_seconds, token)
+
+    @staticmethod
+    def _compact_step(event):
+        step = {'step': event.get('step'), 'operation': event.get('step_kind', ''),
+                'state': event.get('status', '')}
+        for key in ('command', 'expected', 'reply', 'error'):
+            if event.get(key):
+                step[key] = event[key]
+        if 'step_elapsed_ms' in event:
+            step['elapsed_ms'] = event['step_elapsed_ms']
+        return step
+
+    def _wait_fastboot_sequence(self, target, result, seconds, token):
+        started = time.monotonic()
+        deadline = started + seconds
+        task_id = (result.get('task') or {}).get('id', '')
+        after, events, truncated = 0, {}, False
+        latest = result
+
+        def collect(page):
+            for event in page.get('events') or []:
+                if (isinstance(event, dict) and event.get('event') == 'sequence-step'
+                        and type(event.get('step')) is int):
+                    events[event['step']] = event
+
+        while True:
+            remaining = max(0, deadline - time.monotonic())
+            page = self.flash_events(target, task_id, after=after, token=token,
+                                     wait_seconds=min(5, int(remaining)) if remaining >= 1 else 0)
+            collect(page)
+            truncated = truncated or bool(page.get('truncated_before'))
+            after = page.get('next_after', after)
+            latest = self.task(device=target.device or '', task_id=task_id, token=token)
+            task = latest.get('task') or {}
+            if task.get('state') not in TASK_ACTIVE_STATES or time.monotonic() >= deadline:
+                break
+            time.sleep(min(TASK_POLL_INTERVAL, max(0, deadline - time.monotonic())))
+        # The task can end after the last event page was read; read the
+        # remaining pages so the step list matches the final receipt.
+        for _ in range(SEQUENCE_EVENT_PAGES):
+            page = self.flash_events(target, task_id, after=after, token=token)
+            collect(page)
+            truncated = truncated or bool(page.get('truncated_before'))
+            if not page.get('events') or page.get('next_after', after) == after:
+                break
+            after = page['next_after']
+        task = latest.get('task') or {}
+        flash = task.get('flash') if isinstance(task.get('flash'), dict) else {}
+        writes = flash.get('storage_writes')
+        sequence = flash.get('fastboot_sequence')
+        if writes is None and isinstance(sequence, dict) and isinstance(sequence.get('script'), str):
+            from decklab_core.native_flash_sequence import sequence_storage_writes
+            writes = sequence_storage_writes(sequence['script'])
+        return {'ok': task.get('state') == 'completed', 'task_id': task_id,
+                'state': task.get('state', ''), 'outcome': task.get('outcome', ''),
+                'error': task.get('error', ''),
+                'storage_writes': writes or 'unknown',
+                'steps': [self._compact_step(events[key]) for key in sorted(events)],
+                'events_truncated': truncated,
+                'elapsed_s': round(time.monotonic() - started, 3),
+                'timed_out': task.get('state') in TASK_ACTIVE_STATES}
+
+    @staticmethod
+    def _board_stage_markers(lines):
+        """Stage banners in log order; command echoes and warnings are ignored."""
+        markers = []
+        for text in lines:
+            line = _LOG_TIMESTAMP.sub('', text, count=1).lstrip('\x00 \t')
+            if _BOARD_STAGE_NOISE.search(line):
+                continue
+            for stage, pattern in _BOARD_STAGE_MARKERS:
+                if pattern.match(line):
+                    markers.append({'stage': stage, 'text': text[:400]})
+                    break
+        return markers
+
+    @staticmethod
+    def _board_stage_decision(usb_mode, markers):
+        """USB first; a newer console banner wins once the log shows the board leaving that USB stage.
+
+        The host can keep a BootROM enumeration after BootROM jumps to SPL, until
+        the next firmware resets USB, so a present BootROM target alone does not
+        prove the board is still there.
+        """
+        last = markers[-1]['stage'] if markers else None
+        if usb_mode is None:
+            return (last, 'serial-log') if last else ('unknown', 'none')
+        stages = _USB_STAGES[usb_mode]
+        if last in stages:
+            return last, 'usb+serial-log'
+        if last and any(marker['stage'] in stages for marker in markers[:-1]):
+            return last, 'serial-log'
+        return stages[-1], 'usb'
+
+    def board_stage(self, device, token=None):
+        """Read-only heuristic: current USB download target mode plus serial markers."""
+        client = self.client(token, device)
+        if not client.serial:
+            raise ClientError('Board stage requires an identified board')
+        evidence, errors = {}, {}
+        targets = []
+        try:
+            rows = self.flash_targets(token=token).get('targets') or []
+            targets = [row for row in rows if isinstance(row, dict) and row.get('serial') == client.serial
+                       and row.get('present', True)]
+            evidence['usb_targets'] = [{
+                'target_id': row.get('target_id', ''), 'mode': row.get('mode', ''),
+                'endpoint': (row.get('usb') or {}).get('port_path', ''),
+            } for row in targets]
+        except ClientError as error:
+            errors['usb_targets'] = str(error)
+        modes = {str(row.get('mode') or '').lower() for row in targets}
+        usb_mode = 'bootrom' if 'bootrom' in modes else 'loader' if modes & {'loader', 'fastboot'} else None
+        lines = []
+        try:
+            preview = self.archives.live_log_preview(device, token=token)
+            lines = [str(row.get('text', '')) for row in preview.get('lines') or []
+                     if isinstance(row, dict)]
+            evidence['log_file'] = preview.get('file', '')
+        except ClientError as error:
+            errors['serial_log'] = str(error)
+        markers = self._board_stage_markers(lines)
+        stage, basis = self._board_stage_decision(usb_mode, markers)
+        evidence['usb_stage'] = _USB_STAGES[usb_mode][-1] if usb_mode else None
+        if markers:
+            evidence['serial_last_marker'] = markers[-1]
+        if lines:
+            evidence['serial_tail'] = [text[:400] for text in lines[-3:]]
+        if errors:
+            evidence['errors'] = errors
+        return {'stage': stage, 'basis': basis, 'evidence': evidence, 'heuristic': True}
+
+    def reboot_to_bootrom(self, device, request_id, connection_id='', wait_seconds=60, token=None):
+        bounded(wait_seconds, 0, TASK_WAIT_MAX_SECONDS, 'wait_seconds')
+        started = time.monotonic()
+        hardware = self.board_information.hardware(device, connection_id=connection_id, token=token)
+        connection_id = connection_id or hardware.get('connection_id') or ''
+        if not connection_id:
+            raise ClientError('Use a registered board with a current connection from list_devices')
+        wiring = hardware.get('wiring')
+        revision = wiring.get('revision') if isinstance(wiring, dict) else ''
+        revision = revision if isinstance(revision, str) else ''
+        existing = None
+        try:
+            existing = self.task(device=device, request_id=request_id, token=token)
+        except ClientError as error:
+            if error.status != 404:
+                raise
+        task = (existing or {}).get('task') or {}
+        if task.get('kind') != 'hardware-enter-download':
+            self.start_task(device=device, kind='hardware-enter-download', connection_id=connection_id,
+                            token=token, request_id=request_id, wiring_revision=revision,
+                            resolve_flash_target=True)
+        result = self.task(device=device, request_id=request_id, token=token, wait_seconds=wait_seconds,
+                           until='terminal')
+        task = result.get('task') or {}
+        data = task.get('result') if isinstance(task.get('result'), dict) else {}
+        target = data.get('flash_target') if isinstance(data.get('flash_target'), dict) else None
+        reply = {'ok': task.get('state') == 'completed' and bool(target and target.get('target_id')),
+                 'task_id': task.get('id', ''), 'state': task.get('state', ''),
+                 'outcome': task.get('outcome', ''),
+                 'flash_target': {key: target[key] for key in ('target_id', 'target_generation', 'serial')
+                                  if key in target} if target else None,
+                 'elapsed_s': round(time.monotonic() - started, 3),
+                 'error': task.get('error', '') or '',
+                 'download_error': data.get('download_error', '') or '',
+                 'timed_out': task.get('state') in TASK_ACTIVE_STATES}
+        if not reply['ok'] and not reply['error'] and reply['state'] == 'completed':
+            reply['error'] = '进入下载模式已完成，但没有核实到 USB 下载目标'
+        if reply['timed_out']:
+            reply['error'] = '任务仍在进行；用同一 request_id 再次调用 reboot_to_bootrom 或 get_task 继续等待'
+        try:
+            reply['stage'] = self.board_stage(device, token=token)['stage']
+        except ClientError:
+            reply['stage'] = 'unknown'
+        return reply
 
     def read_board_eeprom(self, target, request_id, token=None):
         return self._submit_usb_operation(target, 'eeprom-read', 'eeprom-read', request_id, token, lambda _: True)
@@ -1349,12 +1640,41 @@ class Adapter:
         except ClientError as error:
             raise SubmissionUnconfirmed(request_id, error) from error
 
-    def flash_events(self, target, task_id, after=0, token=None):
+    @staticmethod
+    def _task_finished(client, task_id):
+        try:
+            task = client.get('/api/task', id=task_id).get('task') or {}
+        except ClientError:
+            return False
+        return task.get('state') not in TASK_ACTIVE_STATES
+
+    def flash_events(self, target, task_id, after=0, token=None, wait_seconds=0):
         bounded(after, 0, 2 ** 63 - 1, 'after')
-        query = {'id': task_id, 'after': after}
+        bounded(wait_seconds, 0, TASK_WAIT_MAX_SECONDS, 'wait_seconds')
         if target is None:
-            return self.client(token).request('/api/flash-events', query=query)
-        return self.flash_api(target, '/api/flash-events', query, token=token)
+            client, scope = self.client(token), {}
+        else:
+            client, scope = self.flash_client(target, token)
+        query = {**scope, 'id': task_id, 'after': after}
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            result = client.request('/api/flash-events', query=query)
+            if (result.get('events') or not wait_seconds or time.monotonic() >= deadline
+                    or self._task_finished(client, task_id)):
+                return self._events_with_flash_hint(result)
+            time.sleep(min(TASK_POLL_INTERVAL, max(0, deadline - time.monotonic())))
+
+    @staticmethod
+    def _events_with_flash_hint(result):
+        details = result.get('details') if isinstance(result, dict) else None
+        if not isinstance(details, dict) or 'storage_writes' in details:
+            return result
+        sequence = details.get('fastboot_sequence')
+        if not isinstance(sequence, dict) or not isinstance(sequence.get('script'), str):
+            return result
+        from decklab_core.native_flash_sequence import sequence_storage_writes
+        return dict(result, details=dict(
+            details, storage_writes=sequence_storage_writes(sequence['script'])))
 
     @staticmethod
     def _flash_task_generations(task, target_id):
@@ -1837,8 +2157,9 @@ MCP_INSTRUCTIONS = (
     'send_input only confirms byte delivery. execute_command requires an existing usable SSH configuration '
     'and a POSIX shell. Opening SSH follows the device profile and can probe or provision SSH; only do so when authorized. Check completed/exit_code/may_still_be_running. Do not replay uncertain writes. '
     'An owner, all-devices grant or a device maintainer can list USB targets with list_flash_targets. Device maintainers receive only verified targets for their board. '
-    'For a single-board grant, ask the operator to select the physical USB port in the Web flashing workspace, '
-    'read the board identity, and click Copy USB target details to provide the verified target_id and target_generation. '
+    'To put a board into BootROM download mode and get its verified target_id and target_generation in one call, '
+    'use reboot_to_bootrom(device, request_id). Otherwise, for a single-board grant, ask the operator to select '
+    'the physical USB port in the Web flashing workspace, read the board identity, and click Copy USB target details. '
     'For a local image or test file, prefer direct_upload from create_flash_artifact instead of sending file chunks as tool arguments. '
     'Read capabilities first. Flashing and EEPROM changes require explicit user authorization of the concrete scope. '
     'Preview full-image or selected-partition writes and review the returned plan before starting/confirming. '
@@ -1977,9 +2298,9 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                     process_stopped_confirmed=process_stopped_confirmed, reason=reason)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def list_devices(ctx: Context) -> dict[str, Any]:
-        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe."""
-        return call(ctx, adapter.devices)
+    def list_devices(ctx: Context, device: str = '', compact: bool = False) -> dict[str, Any]:
+        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe. Optional device keeps only the row whose key, serial or connection_id equals it. compact=true returns only key, serial, label, connection_id, state, alive, busy, operation, input_owner, hostname, attachment_label, flash_connected, flash_mode, identity_error, needs_provisioning and link states; the default returns the full listing."""
+        return call(ctx, adapter.devices, device=device, compact=compact)
 
     register_desktop_tools(server, adapter, Context, read_only, write, staging, call, owner_call, image_result)
 
@@ -2077,6 +2398,8 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                    recover_from: str = '', ssh_user: str | None = None,
                    ssh_password: str | None = None) -> dict[str, Any]:
         """Start a durable device task. For hardware actions use the wiring revision from hardware_actions.
+        To reset a board into BootROM download mode and get its verified USB target, prefer
+        reboot_to_bootrom(device, request_id): it does the hardware-enter-download steps below in one call.
 
         With hardware-enter-download, resolve_flash_target verifies the new USB target. Poll get_task for
         result.flash_target, then use that exact USB generation. Opening SSH or ADB requires a board grant,
@@ -2112,9 +2435,12 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                     target_id=target_id, connection_id=connection_id)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def get_task(ctx: Context, task_id: str = '', device: str = '', request_id: str = '') -> dict[str, Any]:
-        """Read the original task by task_id OR this actor's request_id. Lifecycle state and physical outcome are independent; completed does not imply verification."""
-        return call(ctx, adapter.task, device=device, task_id=task_id, request_id=request_id)
+    def get_task(ctx: Context, task_id: str = '', device: str = '', request_id: str = '',
+                 wait_seconds: int = 0, compact: bool = False,
+                 until: Literal['change', 'terminal'] = 'change') -> dict[str, Any]:
+        """Read the original task by task_id OR this actor's request_id. Lifecycle state and physical outcome are independent; completed does not imply verification. Set wait_seconds (0-60) to poll inside this call. By default the call returns as soon as state, phase, outcome or updated changes; with until="terminal" it returns only when the task has ended or wait_seconds has passed. Set compact=true for a small summary with id, kind, state, outcome, error, phase, result.flash_target, result.steps_completed, result.control.observation, result.download_error and updated."""
+        return call(ctx, adapter.task, device=device, task_id=task_id, request_id=request_id,
+                    wait_seconds=wait_seconds, compact=compact, until=until)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_task_recovery(task_id: str, expected_updated: float, process_stopped_confirmed: bool,

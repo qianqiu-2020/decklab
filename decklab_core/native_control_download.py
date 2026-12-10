@@ -9,6 +9,11 @@ from .native_flash_probe import _evidence
 from .tasks import RegistryUnavailable, TaskError
 from .usb_topology import usb_device
 
+# Entering download mode usually verifies in about 3.5 s. Firmware that was
+# still running when the controller acknowledged the reset, such as SPL during
+# DDR training, can enumerate first and delay BootROM, so allow extra time.
+VERIFY_SECONDS = 30
+
 
 class ControlledDownload:
     def __init__(self, operation, context):
@@ -100,8 +105,9 @@ class ControlledDownload:
             self.owner.flash_probe_checkpoint()
 
         self.context.stage('checking-usb-identity')
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + VERIFY_SECONDS
         usb_observation = ''
+        rejected = None
         try:
             while True:
                 check()
@@ -110,17 +116,31 @@ class ControlledDownload:
                 allow_uart = self.device.fd is not None and (not self.ports or expired)
                 choice = self._call('candidate', proof=self.proof, allow_uart=allow_uart)
                 row = choice['target']
-                if row is not None:
+                if row is None:
+                    if expired:
+                        if rejected is not None:
+                            raise rejected
+                        usb_observation = 'no-matching-download-device'
+                        if self.ports and self.adb_port and usb_device(self.adb_port).get('generation') == self.adb_generation:
+                            usb_observation = 'original-adb-still-enumerated'
+                        raise TaskError('控制请求已发出，但未发现唯一的新下载设备', 409)
+                    self.context.cancelled.wait(.25)
+                    continue
+                selected = row['document']['device']
+                try:
+                    observation, strong = _evidence(self.discovery, row, selected, check, controlled_serial=self.serial,
+                        console_connection=self.connection if choice['require_uart'] else None)
                     break
-                if expired:
-                    usb_observation = 'no-matching-download-device'
-                    if self.ports and self.adb_port and usb_device(self.adb_port).get('generation') == self.adb_generation:
-                        usb_observation = 'original-adb-still-enumerated'
-                    raise TaskError('控制请求已发出，但未发现唯一的新下载设备', 409)
+                except TaskError as error:
+                    if getattr(error, 'unverified_attachment', False) is not True or time.monotonic() >= deadline:
+                        raise
+                    rejected = error
+                # Firmware still running when the controller acted can enumerate
+                # before the reset takes effect. Release only that enumeration
+                # and wait for the board's next one.
+                check()
+                self._call('discard-candidate', proof=self.proof, target_id=row['id'], generation=row['generation'])
                 self.context.cancelled.wait(.25)
-            selected = row['document']['device']
-            observation, strong = _evidence(self.discovery, row, selected, check, controlled_serial=self.serial,
-                console_connection=self.connection if choice['require_uart'] else None)
             check()
             self._scan()
             check()

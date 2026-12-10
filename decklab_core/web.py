@@ -586,8 +586,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     return self._json(error.status, {'error': str(error)})
             from .board_links import control_capabilities
             result = control_capabilities(self.manager, device.serial, actor)
+            # Agents pin hardware tasks to this revision, as the Web power panel does.
+            # It is a digest of the slot binding and carries no controller credential.
+            result['wiring'] = hardware.wiring(device.serial)
             if actor == 'web':
-                result['wiring'] = hardware.wiring(device.serial)
                 cases = getattr(hardware, 'board_tests', {}).get(device.serial)
                 if cases:
                     result['test_cases'] = cases['cases'] if platform_tools.adb_executable() else []

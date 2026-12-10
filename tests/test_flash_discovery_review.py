@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from decklab_core.board_maintenance import maintenance_for
 from decklab_core.devices import Manager
 from decklab_core.flash_discovery import FlashDiscovery, _profile, _strong_serial
-from decklab_core.native_control_download import ControlledDownload
+from decklab_core.native_control_download import VERIFY_SECONDS, ControlledDownload
 from decklab_core.storage import Store
 from decklab_core.tasks import TaskError, TaskStore
 from test_flash_discovery_integration import FakeDiscoveryExecutor, usb_candidate
@@ -73,7 +73,7 @@ class ControlledDownloadObservationTests(unittest.TestCase):
                 operation.proof = None
                 operation._scan = Mock()
                 operation._call = Mock(return_value={'target': None})
-                with patch('decklab_core.native_control_download.time.monotonic', side_effect=[0, 15]), \
+                with patch('decklab_core.native_control_download.time.monotonic', side_effect=[0, VERIFY_SECONDS]), \
                         patch('decklab_core.native_control_download.usb_device',
                               return_value={'generation': last_seen}), self.assertRaises(TaskError):
                     operation.verify()
@@ -90,6 +90,66 @@ class DiscoveryReviewTests(unittest.TestCase):
         self.addCleanup(self.manager.close)
         self.executor = FakeDiscoveryExecutor()
         self.discovery = FlashDiscovery(self.manager, self.executor, argv=(sys.executable,))
+
+    def _controlled_download(self, serial, offered, after_discard):
+        """Run verify with real identity checks and a journal that offers rows in order."""
+        operation = ControlledDownload.__new__(ControlledDownload)
+        operation.context, operation.owner, operation.device = Mock(), Mock(), Mock()
+        operation.serial, operation.connection, operation.proof = serial, 'connection-1', None
+        operation.discovery = self.discovery
+        operation.ports, operation.adb_port, operation.adb_generation = [[3, 4, 1]], '3-4.1', None
+        operation._scan = Mock()
+        calls = []
+
+        def journal(action, **parameters):
+            calls.append((action, parameters))
+            if action == 'candidate':
+                return {'target': offered.pop(0) if offered else None, 'require_uart': False}
+            if action == 'discard-candidate':
+                self.executor.candidates = after_discard
+            return {'changed': True}
+
+        operation._call = journal
+        return operation, calls
+
+    @staticmethod
+    def _row(target_id, generation, candidate):
+        return {'id': target_id, 'generation': generation, 'serial': None,
+                'document': {'device': candidate['device'], 'endpoint': '3.4.1', 'mode': candidate['mode']}}
+
+    def test_controlled_download_waits_past_an_enumeration_that_does_not_prove_the_board(self):
+        # The acceptance board was reset while SPL trained DDR. SPL enumerated
+        # its own Fastboot gadget first and could not report the EEPROM serial.
+        serial = 'KNOWN-SERIAL-42'
+        spl = usb_candidate(port=(3, 4, 1))
+        spl.update(mode='loader', chip='spacemit,k3')
+        spl['device']['usb_address'] = 8
+        bootrom = usb_candidate(port=(3, 4, 1))
+        bootrom.update(mode='bootrom', preparable=True)
+        bootrom['device']['usb_address'] = 9
+        self.executor.candidates = [spl]
+        first, second = self._row('a' * 24, 'b' * 24, spl), self._row('a' * 24, 'c' * 24, bootrom)
+        operation, calls = self._controlled_download(serial, [first, None, second], [bootrom])
+        operation.verify()
+        self.assertEqual([action for action, _ in calls],
+                         ['candidate', 'discard-candidate', 'candidate', 'candidate', 'publish'])
+        self.assertEqual({key: calls[1][1][key] for key in ('target_id', 'generation')},
+                         {'target_id': 'a' * 24, 'generation': 'b' * 24})
+        published = calls[-1][1]
+        self.assertEqual((published['target_id'], published['generation']), ('a' * 24, 'c' * 24))
+        self.assertEqual(published['observation']['mode'], 'bootrom')
+        self.assertFalse(published['strong_serial'])
+
+    def test_controlled_download_still_fails_on_another_board_identity(self):
+        serial = 'KNOWN-SERIAL-42'
+        other = usb_candidate(port=(3, 4, 1), serial='OTHER-SERIAL-42', strong=True)
+        other.update(mode='loader')
+        other['identity']['eeprom-serial'] = 'OTHER-SERIAL-42'
+        self.executor.candidates = [other]
+        operation, calls = self._controlled_download(serial, [self._row('a' * 24, 'b' * 24, other)], [])
+        with self.assertRaisesRegex(TaskError, 'did not verify the selected board serial'):
+            operation.verify()
+        self.assertEqual([action for action, _ in calls], ['candidate', 'stopped'])
 
     def test_current_flash_target_uses_the_active_board_registry(self):
         serial = 'KNOWN-SERIAL-42'

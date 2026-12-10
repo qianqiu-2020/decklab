@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 )
 
 const controlDownloadKind = "hardware-enter-download"
@@ -20,6 +21,7 @@ var controlDownloadStale = &QueueFailure{409, "controlled download task or USB a
 var controlDownloadAmbiguous = &QueueFailure{409, "multiple new USB targets match the controlled download"}
 var controlDownloadIdentity = &QueueFailure{409, "download target identity does not match the original board"}
 var controlDownloadHeld = &QueueFailure{423, "controlled download USB endpoint is reserved"}
+var controlDownloadExhausted = &QueueFailure{409, "too many unverified USB enumerations for the controlled download"}
 
 type controlDownloadRequest struct {
 	Action         string           `json:"action"`
@@ -463,6 +465,35 @@ func publishControlDownload(ctx context.Context, tx *sql.Tx, req controlDownload
 	return result, nil
 }
 
+// discardControlDownloadCandidate releases a reserved enumeration whose
+// identity probe did not verify the board, for example firmware that was still
+// running when the controller acted and enumerated before the reset took
+// effect. The attachment joins the baseline, so the task waits for a newer
+// enumeration of the board. A published target is never withdrawn.
+func discardControlDownloadCandidate(ctx context.Context, tx *sql.Tx, req controlDownloadRequest, d controlDownloadBinding) error {
+	candidate := d.Candidate
+	if candidate == nil || d.Published || req.TargetID != candidate.TargetID || req.Generation != candidate.Generation {
+		return controlDownloadStale
+	}
+	if len(d.Baseline) >= maxFlashObservations {
+		return controlDownloadExhausted
+	}
+	resources := []string{"flash-target:" + candidate.TargetID}
+	if candidate.RequireUART {
+		// Only an alternate endpoint was reserved with the candidate; a
+		// prepared peer port stays held for the whole task.
+		resources = append(resources, "flash-usb:local:"+candidate.Endpoint)
+	}
+	for _, resource := range resources {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM flash_resource_holds WHERE resource=? AND task_id=?", resource, req.TaskID); err != nil {
+			return err
+		}
+	}
+	d.Baseline = append(d.Baseline, flashTarget{TargetID: candidate.TargetID, Generation: candidate.Generation})
+	d.Candidate = nil
+	return saveControlDownload(ctx, tx, req.TaskID, d)
+}
+
 func permitKnownDownloadBoard(ctx context.Context, tx *sql.Tx, serial, targetID string) error {
 	var conflict bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)
@@ -539,6 +570,8 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 		case "candidate":
 			row, requireUART, err := reserveControlDownloadCandidate(ctx, tx, req, serial, download, now)
 			return controlDownloadReply{Target: &row, RequireUART: &requireUART}, err
+		case "discard-candidate":
+			return controlDownloadReply{Changed: &changed}, discardControlDownloadCandidate(ctx, tx, req, download)
 		case "publish":
 			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 				return controlDownloadReply{}, err
@@ -568,4 +601,17 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 			return controlDownloadReply{}, controlDownloadInvalid
 		}
 	})
+}
+
+// boundedDownloadError returns a single-line, bounded copy of a collector
+// failure for the hardware task receipt.
+func boundedDownloadError(text string) string {
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return r < 32 || r == 127 || r >= 128 && r <= 159
+	}), " ")
+	text = strings.TrimSpace(text)
+	if runes := []rune(text); len(runes) > 400 {
+		text = string(runes[:400]) + "…"
+	}
+	return text
 }

@@ -834,6 +834,86 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertFalse(fixture.executor.executions)
                 sent.assert_called_once()
 
+    def test_reboot_to_bootrom_skips_firmware_that_enumerates_before_the_reset_takes_effect(self):
+        # Acceptance task dcaec3fe...: SPL finished DDR training after the
+        # controller acknowledged the reset and enumerated before BootROM ran.
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.device import Device
+        from decklab_core.hardware import HardwareBook
+        from test_flash_discovery_integration import automatic_flashing, usb_candidate
+
+        @contextmanager
+        def open_registry(base):
+            with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), station_lock(base) as guard, \
+                    station_registry(guard, gateway=Path(BINARY)) as registry:
+                yield registry
+
+        serial = 'FIXTURE-SPL-HANG'
+        station = automatic_flashing([(serial, 'board-spl-hang')], open_registry=open_registry)
+        with self.https_owner_gateway(station) as (fixture, _, rpc, _):
+            manager = fixture.manager
+            device = Device('fixture-uart', 'fixture-uart-path', manager)
+            device.present = True
+            device.board = manager.boards[serial]
+            device.board.attach(device)
+            manager.devices[device.by_path] = device
+            manager.board_registry.attach_connection(serial, device.connection_id)
+            manager.hardware = HardwareBook({'boards': {serial: {'enter-download': {
+                'argv': [sys.executable, '-c', 'pass'], 'allow_agent': True,
+            }}}})
+            spl = usb_candidate()
+            spl.update(mode='loader', chip='spacemit,k3')
+            spl['device']['usb_address'] = 6
+            loader = usb_candidate(serial=serial, strong=True)
+            loader.update(mode='loader', serial_source='eeprom')
+            loader['identity']['eeprom-serial'] = serial
+            executor = fixture.executor
+            executor.candidates = [usb_candidate(port=(1, 5), serial='UNRELATED', strong=True)]
+            discover = executor.discover
+            probed = []
+
+            def reset_lands_after_spl_answered(argv, probe=False, device=None, check=lambda: None, link_token=None):
+                result = discover(argv, probe=probe, device=device, check=check, link_token=link_token)
+                if probe and device is not None:
+                    probed.append(device.get('usb_address'))
+                    if device.get('usb_address') == 6:
+                        executor.candidates = [value for value in executor.candidates if value is not spl] + [loader]
+                return result
+
+            executor.discover = reset_lands_after_spl_answered
+
+            def power(argv, timeout, check, cleanup_failed, outcome):
+                check()
+                outcome('issued')
+                executor.candidates.append(spl)
+                outcome('acknowledged')
+                return {'exit_code': 0}
+
+            attachment = {'serial': serial, 'connection_id': device.connection_id, 'usb_port': '1-4'}
+            with mock.patch('decklab_core.native_control_download.adb_binding', return_value=attachment), \
+                    mock.patch('decklab_core.native_control_download.usb_device', return_value={'generation': 'source-usb'}), \
+                    mock.patch('decklab_core.native_control_download.download_ports', return_value=[[1, 4]]), \
+                    mock.patch('decklab_core.hardware.run_command', side_effect=power) as sent:
+                reply = rpc(fixture.token, 'tools/call', {'name': 'reboot_to_bootrom', 'arguments': {
+                    'device': device.key, 'request_id': 'fixture-spl-hang-reentry', 'wait_seconds': 30}})['result']
+            self.assertFalse(reply.get('isError'), reply)
+            result = reply['structuredContent']
+            self.assertTrue(result['ok'], result)
+            self.assertEqual((result['state'], result['outcome'], result['timed_out']), ('completed', 'observed', False))
+            self.assertEqual(result['flash_target']['serial'], serial)
+            self.assertEqual(probed, [6, 7], 'the SPL enumeration was released and the next one verified')
+            sent.assert_called_once()
+            status, receipt = api_request(fixture.url, '/api/task', fixture.token, query={'id': result['task_id']})
+            self.assertEqual(status, 200, receipt)
+            download = receipt['task']['flash']['control_download']
+            self.assertTrue(download['published'])
+            self.assertEqual(download['candidate']['target_generation'], result['flash_target']['target_generation'])
+            self.assertIn(download['candidate']['target_id'], [row['target_id'] for row in download['baseline']],
+                          'the discarded SPL generation joins the baseline')
+            record = manager.flash_discovery.get(result['flash_target']['target_id'],
+                                                 result['flash_target']['target_generation'])
+            self.assertEqual(record['document']['device']['usb_address'], 7)
+
     def test_boot_search_pages_and_counts_the_original_results_while_the_log_grows(self):
         with self.https_owner_gateway() as (fixture, _, rpc, _):
             now = datetime.now().replace(microsecond=0)
@@ -1102,7 +1182,7 @@ class InstalledGatewayTests(unittest.TestCase):
         gateway = Path(BINARY)
         slow_started, unblock = threading.Event(), threading.Event()
 
-        def devices(_adapter, token=None):
+        def devices(_adapter, token=None, **_):
             self.assertIsNotNone(token)
             return {'sequence': 2**63 - 1}
 
@@ -6755,6 +6835,374 @@ class InstalledGatewayTests(unittest.TestCase):
                         send.assert_called_once_with(session.fd, b'owner input')
                     success('close_' + session.kind, **target, sid=sid, control_id=control_id)
             self.assertEqual(opened, [('ssh123', client_id, 'web'), ('adb123', client_id, 'web')])
+
+
+class McpLatencyTests(unittest.TestCase):
+    """Blocking waits, compact receipts and read-only stage heuristics."""
+
+    def adapter(self):
+        return mcp.Adapter(mcp.Settings())
+
+    def test_get_task_wait_returns_early_on_change_and_times_out_cleanly(self):
+        adapter = self.adapter()
+        task_id = 'a' * 24
+        running = {'task': {'id': task_id, 'state': 'running', 'outcome': 'issued',
+                            'progress': {'phase': 'inspection-issued'}, 'updated': 1.0}}
+        changed = {'task': dict(running['task'], updated=2.0)}
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.get.side_effect = [running, changed]
+            with mock.patch.object(mcp.time, 'sleep'):
+                self.assertEqual(adapter.task('board-a', task_id, wait_seconds=5), changed)
+            self.assertEqual(factory.return_value.get.call_count, 2)
+
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.get.return_value = running
+            with mock.patch.object(mcp.time, 'sleep'), \
+                    mock.patch.object(mcp.time, 'monotonic', side_effect=[0, 0, 0.1, 1.1]):
+                self.assertEqual(adapter.task('board-a', task_id, wait_seconds=1), running)
+            self.assertEqual(factory.return_value.get.call_count, 2)
+        with self.assertRaises(mcp.ClientError):
+            adapter.task('board-a', task_id, wait_seconds=61)
+
+    def test_get_flash_events_wait_returns_for_new_events_or_a_finished_task(self):
+        adapter = self.adapter()
+        task_id = 'a' * 24
+        event = {'event': 'sequence-step', 'step': 1, 'step_kind': 'command',
+                 'status': 'completed', 'command': 'continue', 'reply': 'OKAY', 'step_elapsed_ms': 9}
+        empty = {'events': [], 'next_after': 0}
+        page = {'events': [event], 'next_after': 1}
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.request.side_effect = [empty, page]
+            client.get.return_value = {'task': {'id': task_id, 'state': 'running'}}
+            with mock.patch.object(mcp.time, 'sleep'):
+                self.assertEqual(adapter.flash_events(None, task_id, wait_seconds=5), page)
+            self.assertEqual(client.request.call_count, 2)
+
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.request.return_value = empty
+            client.get.return_value = {'task': {'id': task_id, 'state': 'completed'}}
+            self.assertEqual(adapter.flash_events(None, task_id, wait_seconds=5), empty)
+            self.assertEqual(client.request.call_count, 1)
+
+    def test_get_task_until_terminal_waits_through_intermediate_states(self):
+        adapter = self.adapter()
+        task_id = 'a' * 24
+        acknowledged = {'task': {'id': task_id, 'state': 'running', 'outcome': 'acknowledged',
+                                 'progress': {'phase': 'board-controller-acknowledged'}, 'updated': 1.0}}
+        checking = {'task': dict(acknowledged['task'], progress={'phase': 'checking-usb-identity'}, updated=2.0)}
+        done = {'task': dict(acknowledged['task'], state='completed', outcome='observed', updated=3.0)}
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.get.side_effect = [acknowledged, checking, done]
+            with mock.patch.object(mcp.time, 'sleep'):
+                self.assertEqual(adapter.task('board-a', task_id, wait_seconds=30, until='terminal'), done)
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.get.side_effect = [acknowledged, checking, done]
+            with mock.patch.object(mcp.time, 'sleep'):
+                self.assertEqual(adapter.task('board-a', task_id, wait_seconds=30), checking,
+                                 'the default still returns on the first change')
+        with self.assertRaises(mcp.ClientError):
+            adapter.task('board-a', task_id, wait_seconds=1, until='forever')
+
+    def test_reboot_to_bootrom_waits_for_the_terminal_receipt_and_reuses_request_id(self):
+        adapter = self.adapter()
+        hardware = {'connection_id': 'conn-1', 'wiring': {'revision': 'c' * 64}}
+        target = {'target_id': 'b' * 24, 'target_generation': 'd' * 24, 'serial': 'SERIAL-1'}
+        base = {'id': 'e' * 24, 'kind': 'hardware-enter-download', 'request_id': 'reboot-request'}
+        acknowledged = {'task': dict(base, state='running', outcome='acknowledged', updated=1.0,
+                                     progress={'phase': 'board-controller-acknowledged'})}
+        checking = {'task': dict(acknowledged['task'], updated=2.0, progress={'phase': 'checking-usb-identity'})}
+        completed = {'task': dict(base, state='completed', outcome='observed', updated=3.0,
+                                  result={'flash_target': target,
+                                          'control': {'observation': 'usb-identity-verified'}})}
+        not_found = mcp.ClientError('task not found', status=404)
+
+        def collector(*receipts):
+            factory = mock.patch.object(adapter, 'client')
+            client = factory.start().return_value
+            self.addCleanup(factory.stop)
+            client.task_by_request.side_effect = list(receipts)
+            return client
+
+        with mock.patch.object(adapter.board_information, 'hardware', return_value=hardware), \
+                mock.patch.object(adapter, 'start_task', return_value=acknowledged) as start, \
+                mock.patch.object(adapter, 'board_stage', return_value={'stage': 'bootrom'}), \
+                mock.patch.object(mcp.time, 'sleep'):
+            client = collector(not_found, acknowledged, checking, completed)
+            reply = adapter.reboot_to_bootrom('board-a', 'reboot-request', wait_seconds=30)
+            self.assertEqual(client.task_by_request.call_count, 4)
+        self.assertTrue(reply['ok'], reply)
+        self.assertEqual((reply['state'], reply['outcome']), ('completed', 'observed'))
+        self.assertEqual(reply['flash_target'], target)
+        self.assertEqual(reply['stage'], 'bootrom')
+        self.assertEqual((reply['error'], reply['download_error'], reply['timed_out']), ('', '', False))
+        self.assertEqual(start.call_args.kwargs['kind'], 'hardware-enter-download')
+        self.assertTrue(start.call_args.kwargs['resolve_flash_target'])
+        self.assertEqual(start.call_args.kwargs['wiring_revision'], 'c' * 64)
+
+        with mock.patch.object(adapter.board_information, 'hardware', return_value=hardware), \
+                mock.patch.object(adapter, 'start_task') as start, \
+                mock.patch.object(adapter, 'board_stage', return_value={'stage': 'bootrom'}), \
+                mock.patch.object(mcp.time, 'sleep'):
+            collector(checking, checking, completed)
+            self.assertEqual(adapter.reboot_to_bootrom('board-a', 'reboot-request')['flash_target'], target)
+            start.assert_not_called()
+
+        with mock.patch.object(adapter.board_information, 'hardware', return_value=hardware), \
+                mock.patch.object(adapter, 'start_task') as start, \
+                mock.patch.object(adapter, 'board_stage', return_value={'stage': 'spl'}), \
+                mock.patch.object(mcp.time, 'sleep'), \
+                mock.patch.object(mcp.time, 'monotonic', side_effect=[0, 0, 0, 0.5, 2, 2]):
+            collector(checking, checking, checking)
+            reply = adapter.reboot_to_bootrom('board-a', 'reboot-request', wait_seconds=1)
+        self.assertFalse(reply['ok'])
+        self.assertTrue(reply['timed_out'])
+        self.assertIn('request_id', reply['error'])
+
+        failed = {'task': {'id': 'f' * 24, 'kind': 'hardware-enter-download', 'state': 'failed',
+                           'outcome': 'acknowledged', 'error': 'download controller acknowledged; '
+                           'USB observation did not complete: target is held',
+                           'result': {'download_error': 'target is held'}}}
+        with mock.patch.object(adapter.board_information, 'hardware', return_value=hardware), \
+                mock.patch.object(adapter, 'start_task', return_value=failed), \
+                mock.patch.object(adapter, 'board_stage', return_value={'stage': 'unknown'}):
+            collector(not_found, failed)
+            reply = adapter.reboot_to_bootrom('board-a', 'reboot-failed')
+        self.assertFalse(reply['ok'])
+        self.assertEqual(reply['download_error'], 'target is held')
+        self.assertIn('target is held', reply['error'])
+        self.assertIsNone(reply['flash_target'])
+
+    def test_run_fastboot_sequence_wait_returns_compact_steps_and_storage_writes(self):
+        adapter = self.adapter()
+        target = mcp.FlashTarget(target_id='a' * 24, target_generation='b' * 24)
+        task_id = 'c' * 24
+        receipt = {'task': {'id': task_id, 'state': 'running'}}
+        script = 'fastboot stage FSBL.bin\nfastboot continue\nwait-usb 1001 k3 20'
+        running = {'task': {'id': task_id, 'state': 'running', 'flash': {
+            'fastboot_sequence': {'script': script}}}}
+        done = {'task': {'id': task_id, 'state': 'completed', 'outcome': 'observed',
+                         'result': {'steps_completed': 2}, 'flash': {
+                             'fastboot_sequence': {'script': script}}}}
+        first = {'events': [{'event': 'sequence-step', 'step': 1, 'step_kind': 'command',
+                             'status': 'completed', 'command': 'continue', 'reply': 'OKAY',
+                             'step_elapsed_ms': 9}], 'next_after': 4}
+        second = {'events': [{'event': 'sequence-step', 'step': 2, 'step_kind': 'wait-usb',
+                              'status': 'completed', 'expected': {'product_id': 4097,
+                              'version_ic': 'k3', 'seconds': 20}, 'step_elapsed_ms': 6788}],
+                  'next_after': 7}
+        # The second step is only readable after the final receipt: the wait
+        # must drain the remaining event pages instead of stopping at the end.
+        with mock.patch.object(adapter, '_submit_usb_operation', return_value=receipt), \
+                mock.patch.object(adapter, 'flash_events', side_effect=[
+                    first, {'events': [], 'next_after': 4}, second, {'events': [], 'next_after': 7}]) as events, \
+                mock.patch.object(adapter, 'task', side_effect=[running, done]), \
+                mock.patch.object(mcp.time, 'sleep'):
+            reply = adapter.run_fastboot_sequence(target, 'd' * 24, 'e' * 64,
+                                                  'sequence-request', wait_seconds=10)
+        self.assertEqual([call.kwargs['after'] for call in events.call_args_list], [0, 4, 4, 7])
+        self.assertTrue(reply['ok'])
+        self.assertEqual((reply['state'], reply['outcome']), ('completed', 'observed'))
+        self.assertEqual([step['step'] for step in reply['steps']], [1, 2])
+        self.assertEqual(reply['steps'][0]['command'], 'continue')
+        self.assertEqual(reply['steps'][0]['elapsed_ms'], 9)
+        self.assertEqual(reply['steps'][1]['operation'], 'wait-usb')
+        self.assertEqual(reply['steps'][1]['expected']['version_ic'], 'k3')
+        self.assertEqual(reply['storage_writes'], 'none')
+        self.assertFalse(reply['timed_out'])
+
+    def test_compact_get_task_keeps_agent_fields_and_flags_ram_only_sequences(self):
+        adapter = self.adapter()
+        task_id = 'a' * 24
+        record = {'task': {
+            'id': task_id, 'kind': 'flash-inspect', 'state': 'completed', 'outcome': 'observed',
+            'error': '', 'request_id': 'sequence-request', 'updated': 12.5,
+            'progress': {'phase': 'inspection-completed'},
+            'result': {'flash_target': {'target_id': 'b' * 24, 'target_generation': 'c' * 24,
+                                         'serial': 'SERIAL-1'},
+                       'steps_completed': 2, 'control': {'observation': 'usb-identity-verified'}},
+            'flash': {'fastboot_sequence': {'script': 'fastboot stage a\nfastboot continue'}}}}
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.get.return_value = record
+            compact = adapter.task('board-a', task_id, compact=True)
+        self.assertEqual(compact['id'], task_id)
+        self.assertEqual(compact['phase'], 'inspection-completed')
+        self.assertEqual(compact['result']['steps_completed'], 2)
+        self.assertEqual(compact['result']['control']['observation'], 'usb-identity-verified')
+        self.assertEqual(compact['result']['storage_writes'], 'none')
+        self.assertNotIn('progress', compact)
+
+    def test_live_log_preview_tail_and_grep_filters(self):
+        adapter = self.adapter()
+        client = mock.Mock()
+        client.get.return_value = {'file': 'serial.log', 'end': 3, 'lines': [
+            {'text': 'ROM: usb download handler', 'off': 0},
+            {'text': 'U-Boot SPL 2022.10-decklab-ram', 'off': 25},
+            {'text': 'DDR training consume 5600ms', 'off': 55},
+        ]}
+        with mock.patch.object(adapter.archives, 'client', return_value=client):
+            tail = adapter.archives.live_log_preview('board-a', tail_lines=2)
+        self.assertEqual([row['text'] for row in tail['lines']],
+                         ['U-Boot SPL 2022.10-decklab-ram', 'DDR training consume 5600ms'])
+        self.assertEqual(tail['filtered']['returned'], 2)
+        with mock.patch.object(adapter.archives, 'client', return_value=client):
+            grepped = adapter.archives.live_log_preview('board-a', grep='SPL|ddr')
+            self.assertEqual([row['off'] for row in grepped['lines']], [25, 55])
+            literal = adapter.archives.live_log_preview('board-a', grep='SPL 2022.10-decklab-ram')
+            self.assertEqual(len(literal['lines']), 1)
+            # Patterns are literal, so a backtracking expression is just text.
+            self.assertEqual(adapter.archives.live_log_preview('board-a', grep='(a+)+$')['lines'], [])
+            self.assertEqual(len(adapter.archives.live_log_preview('board-a', grep='ROM|DDR', tail_lines=1)['lines']), 1)
+        for bad in ({'grep': 'x' * 201}, {'grep': '||'}, {'tail_lines': 2001}):
+            with self.assertRaises(mcp.ClientError):
+                adapter.archives.live_log_preview('board-a', **bad)
+
+    def test_parameter_scope_and_verification_errors_name_the_working_path(self):
+        adapter = self.adapter()
+        with self.assertRaisesRegex(mcp.ClientError, 'only apply to hardware-'):
+            adapter.start_task('board-a', 'identify', wiring_revision='a' * 64)
+
+        from decklab_core.flash_tasks import FlashActions
+        from decklab_core.tasks import TaskError
+        actions = FlashActions(SimpleNamespace(store=None))
+        discovery = mock.Mock(registry_owner=None)
+        discovery.probe.side_effect = TaskError('unidentified USB targets require the web owner', 403)
+        with mock.patch('decklab_core.flash_tasks._discovery', return_value=discovery):
+            result = actions.probe({}, actor='maintainer')
+        self.assertEqual(result.status, 403)
+        self.assertEqual(result.payload['code'], 'usb-target-verification-required')
+        self.assertIn('reboot_to_bootrom(device, request_id)', result.payload['error'])
+        self.assertIn('list_flash_targets', result.payload['error'])
+
+    def test_get_board_stage_uses_usb_first_and_ignores_fastboot_noise(self):
+        adapter = self.adapter()
+        client = mock.Mock(serial='SERIAL-1')
+
+        def stage(modes, log):
+            targets = [{'serial': 'SERIAL-1', 'present': True, 'mode': mode, 'target_id': 'a' * 24,
+                        'usb': {'port_path': [3, 4, 1]}} for mode in modes]
+            lines = [{'text': '2026-12-10 13:38:%02d  %s' % (index % 60, text)}
+                     for index, text in enumerate(log.strip('\n').split('\n'))]
+            with mock.patch.object(adapter, 'client', return_value=client), \
+                    mock.patch.object(adapter, 'flash_targets', return_value={'targets': targets}), \
+                    mock.patch.object(adapter.archives, 'live_log_preview',
+                                      return_value={'file': 'serial.log', 'lines': lines}):
+                return adapter.board_stage('board-a')
+
+        bootrom = """
+sys: 0x10001200
+bm:2
+usb_init : enter 3296,3072
+ROM: usb download handler
+setup= 0x1000680 0x400000,
+"""
+        bootrom_getvar = bootrom + """
+fastboot_handle_command: version-bootloader
+WARNING: unknown variable: version-bootloader
+usb_tx_bytes : start len[28]
+"""
+        spl = bootrom_getvar + """
+fastboot_handle_command: continue
+U-Boot SPL 2022.10-decklab-ram (Nov 20 2026 - 03:27:08 +0000)
+LPDDR5 total size: 32 GB, data rate: 6400 MT/s
+"""
+        uboot = spl + """
+DDR training consume 5609ms
+U-Boot 2022.10-seriald-ram (Nov 20 2026 - 03:27:08 +0000)
+fastboot_handle_command: getvar:version-bootloader
+"""
+        linux = uboot + """
+Starting kernel ...
+[    0.000000] Linux version 6.6.63 (builder@example.test) #1 SMP
+bianbu login: """
+        # BootROM answering getvar for a U-Boot variable is not U-Boot.
+        result = stage(['bootrom'], bootrom_getvar)
+        self.assertEqual((result['stage'], result['basis']), ('bootrom', 'usb+serial-log'))
+        self.assertIn('ROM: usb download handler', result['evidence']['serial_last_marker']['text'])
+        # A hung SPL leaves the old BootROM enumeration on the host.
+        result = stage(['bootrom'], spl)
+        self.assertEqual((result['stage'], result['basis']), ('spl', 'serial-log'))
+        self.assertEqual(result['evidence']['usb_stage'], 'bootrom')
+        self.assertEqual(stage(['loader'], spl)['stage'], 'spl')
+        self.assertEqual(stage(['loader'], uboot)['stage'], 'uboot-download')
+        self.assertEqual(stage([], linux)['stage'], 'linux')
+        self.assertEqual(stage([], linux)['basis'], 'serial-log')
+        # Back in BootROM after Linux: the newest banner is BootROM's.
+        self.assertEqual(stage(['bootrom'], linux + '\n' + bootrom_getvar)['stage'], 'bootrom')
+        # Without a transition in the window, the console may be stale; USB decides.
+        result = stage(['bootrom'], 'bianbu login: ')
+        self.assertEqual((result['stage'], result['basis']), ('bootrom', 'usb'))
+        self.assertEqual(stage(['loader'], 'fastboot_handle_command: getvar:version')['stage'], 'uboot-download')
+        unknown = stage([], 'fastboot_handle_command: getvar:version-bootloader')
+        self.assertEqual((unknown['stage'], unknown['basis']), ('unknown', 'none'))
+        self.assertTrue(unknown['heuristic'])
+
+    def test_storage_write_classifier_and_maintainer_permissions(self):
+        from decklab_core.native_flash_sequence import sequence_storage_writes
+
+        self.assertEqual(sequence_storage_writes('fastboot stage a\nfastboot continue'), 'none')
+        self.assertEqual(sequence_storage_writes('fastboot getvar version-IC\nwait-usb 1001 k3 20'), 'none')
+        self.assertEqual(sequence_storage_writes('fastboot flash boot boot.img'), 'possible')
+        self.assertEqual(sequence_storage_writes('fastboot erase misc'), 'possible')
+        self.assertEqual(sequence_storage_writes('fastboot oem speed:super-speed'), 'possible')
+        self.assertEqual(sequence_storage_writes('fastboot frobnicate'), 'unknown')
+
+        from decklab_core.collaboration import (MAINTAIN_TOOLS, MAINTAINER_FLASH_TOOLS,
+                                                OBSERVE_TOOLS, OPERATE_TOOLS)
+        self.assertIn('reboot_to_bootrom', MAINTAINER_FLASH_TOOLS)
+        self.assertIn('reboot_to_bootrom', MAINTAIN_TOOLS)
+        self.assertIn('get_board_stage', MAINTAIN_TOOLS)
+        self.assertNotIn('reboot_to_bootrom', OBSERVE_TOOLS)
+        self.assertNotIn('reboot_to_bootrom', OPERATE_TOOLS)
+        self.assertNotIn('get_board_stage', OBSERVE_TOOLS)
+        self.assertNotIn('get_board_stage', OPERATE_TOOLS)
+        for scope in ('connection:maintainer', 'device:operator', 'all:operator'):
+            self.assertIn('reboot_to_bootrom', mcp.tool_exclusions(scope), scope)
+        self.assertNotIn('reboot_to_bootrom', mcp.tool_exclusions('device:maintainer'))
+        self.assertNotIn('get_board_stage', mcp.tool_exclusions('device:maintainer'))
+        self.assertIn('get_board_stage', mcp.IDENTIFIED_BOARD_TOOLS)
+        self.assertIn('reboot_to_bootrom', mcp.IDENTIFIED_BOARD_TOOLS)
+
+    def test_list_devices_filters_one_board_and_compacts_without_changing_the_default(self):
+        adapter = self.adapter()
+        rows = [{'key': 'board-a', 'serial': 'SERIAL-A', 'label': 'slot 1', 'connection_id': 'conn-a',
+                 'state': 'online', 'alive': True, 'recent_output': ['x' * 2000], 'capture_events': [{}] * 50,
+                 'links': {'serial': {'state': 'ok', 'capabilities': ['read'], 'label': 'serial'}}},
+                {'key': 'board-b', 'serial': 'SERIAL-B', 'connection_id': 'conn-b', 'state': 'offline'}]
+        listing = {'devices': rows, 'by_path': '/dev/serial/by-path', 'server_time': 5.0}
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.request.return_value = listing
+            self.assertIs(adapter.devices(), listing)
+            self.assertEqual(adapter.devices(device='SERIAL-B')['devices'], [rows[1]])
+            self.assertEqual(adapter.devices(device='conn-a')['by_path'], '/dev/serial/by-path')
+            compact = adapter.devices(device='board-a', compact=True)
+            self.assertEqual(adapter.devices(device='missing')['devices'], [])
+        self.assertEqual(compact, {'server_time': 5.0, 'devices': [{
+            'key': 'board-a', 'serial': 'SERIAL-A', 'label': 'slot 1', 'connection_id': 'conn-a',
+            'state': 'online', 'alive': True, 'links': {'serial': 'ok'}}]})
+
+    def test_new_tools_and_wait_arguments_are_registered(self):
+        adapter = self.adapter()
+        registry = ToolRegistry(adapter)
+        names = {tool['name'] for tool in registry.tools}
+        self.assertTrue({'reboot_to_bootrom', 'get_board_stage'} <= names)
+        get_task = next(tool for tool in registry.tools if tool['name'] == 'get_task')
+        self.assertIn('wait_seconds', get_task['inputSchema']['properties'])
+        self.assertIn('compact', get_task['inputSchema']['properties'])
+        events = next(tool for tool in registry.tools if tool['name'] == 'get_flash_events')
+        self.assertIn('wait_seconds', events['inputSchema']['properties'])
+        preview = next(tool for tool in registry.tools if tool['name'] == 'read_live_log_preview')
+        self.assertTrue({'tail_lines', 'grep'} <= set(preview['inputSchema']['properties']))
+        self.assertIn('until', get_task['inputSchema']['properties'])
+        devices = next(tool for tool in registry.tools if tool['name'] == 'list_devices')
+        self.assertTrue({'device', 'compact'} <= set(devices['inputSchema']['properties']))
+        reboot = next(tool for tool in registry.tools if tool['name'] == 'reboot_to_bootrom')
+        self.assertTrue(reboot['description'].startswith('Reset the board into USB BootROM download mode'))
+        for name in ('start_task', 'run_fastboot_sequence', 'list_flash_targets', 'probe_flash_target',
+                     'flash_capabilities'):
+            tool = next(tool for tool in registry.tools if tool['name'] == name)
+            self.assertIn('reboot_to_bootrom(device, request_id)', tool['description'], name)
 
 
 if __name__ == '__main__':

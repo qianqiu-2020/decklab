@@ -410,6 +410,27 @@ class ConnectionAccessTests(unittest.TestCase):
                 self.assertEqual(api_request(fixture.url, '/api/hardware', fixture.token, query=query)[0], 403)
                 read.assert_called_once()
 
+    def test_board_grant_reads_the_wiring_revision_needed_for_hardware_tasks(self):
+        with protected_connection() as fixture:
+            device = fixture.device
+            record = fixture.manager.store.bind({'serial': 'SAMPLE-BOARD', 'identity_status': 'confirmed',
+                'serial_source': 'device-tree'}, device.by_path, device.dev)
+            board = Board(record)
+            fixture.manager.boards[board.serial] = board
+            board.attach(device)
+            token, _ = fixture.grant_store.issue('device', device.serial)
+            wiring = {'name': 'fixture slot', 'number': 1, 'revision': 'a' * 64}
+            query = {'key': device.key, 'connection_id': device.connection_id}
+            with mock.patch.object(fixture.manager.hardware, 'wiring', return_value=wiring) as read:
+                for credential in (fixture.owner_token, token):
+                    status, data = api_request(fixture.url, '/api/hardware', credential, query=query)
+                    self.assertEqual(status, 200, data)
+                    self.assertEqual(data['wiring'], wiring)
+                self.assertEqual({call.args for call in read.call_args_list}, {(device.serial,)})
+            with mock.patch.object(fixture.manager.hardware, 'wiring', return_value=None):
+                status, data = api_request(fixture.url, '/api/hardware', token, query=query)
+                self.assertEqual(status, 200, data)
+                self.assertIsNone(data['wiring'], 'an unconfigured board pins the empty revision')
 
     def test_unidentified_raw_access_and_grant_revocation_use_real_protected_api(self):
         with protected_connection() as fixture:

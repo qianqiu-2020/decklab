@@ -38,7 +38,8 @@ FASTBOOT_SEQUENCE_ACTIONS = FASTBOOT_PRESET_ACTIONS | {'sequence-run'}
 FASTBOOT_SEQUENCE_TOOLS = frozenset(('list_fastboot_sequences', 'save_fastboot_sequence',
                                      'delete_fastboot_sequence', 'run_fastboot_sequence'))
 MAINTAINER_FLASH_TOOLS = FASTBOOT_SEQUENCE_TOOLS | {'inspect_flash_disks', 'set_boot_priority',
-                                                   'prepare_stream_flash', 'confirm_prepared_stream_flash'}
+                                                   'prepare_stream_flash', 'confirm_prepared_stream_flash',
+                                                   'reboot_to_bootrom'}
 OWNER_OR_DEVICE_MAINTAINER_TOOLS = frozenset({'manage_terminal_input', 'get_visual_login_account',
                                            'confirm_flash_recovery', 'skip_flash_verification', 'watch_desktop',
                                            'quick_open_desktop', 'get_desktop_login_stage', 'read_board_eeprom',
@@ -74,7 +75,7 @@ OPERATE_TOOLS = OBSERVE_TOOLS | frozenset('''
 MAINTAIN_TOOLS = OPERATE_TOOLS | frozenset('''
     list_flash_targets probe_flash_target flash_capabilities read_device_storage preview_flash start_flash boot_ram
     stream_flash confirm_stream_flash_layout preview_flash_selection confirm_flash_selection get_flash_events
-    create_flash_artifact download_image list_images list_downloaded_images verify_adb_wiring
+    create_flash_artifact download_image list_images list_downloaded_images verify_adb_wiring get_board_stage
 '''.split()) | MAINTAINER_FLASH_TOOLS | OWNER_OR_DEVICE_MAINTAINER_TOOLS | MAINTAINER_VISUAL_TOOLS | MAINTAINER_TEAM_TOOLS
 ROLE_TOOLS = dict(zip(ROLES, (OBSERVE_TOOLS, OPERATE_TOOLS, MAINTAIN_TOOLS)))
 

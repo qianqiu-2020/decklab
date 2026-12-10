@@ -61,6 +61,56 @@ class TerminalStreamCapacityTests(unittest.TestCase):
                 worker.join(2)
 
 
+    def test_listener_that_hands_requests_to_the_control_server_admits_streams(self):
+        # Like the HTTPS listener: its worker runs the handler with the shared
+        # control server, which did not admit this connection itself.
+        release = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                if not admit_terminal_stream(self):
+                    self.send_error(503)
+                    return
+                self.send_response(200)
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.wfile.write(b'ready\n')
+                self.wfile.flush()
+                release.wait(5)
+
+        class Listener(BoundedThreadingTCPServer):
+            max_workers = 2
+            max_terminal_streams = 1
+
+            def finish_request(self, request, client_address):
+                self.RequestHandlerClass(request, client_address, self.control)
+
+        with BoundedThreadingTCPServer(('127.0.0.1', 0), Handler) as control, \
+                Listener(('127.0.0.1', 0), Handler) as listener:
+            listener.control = control
+            worker = threading.Thread(target=listener.serve_forever, kwargs={'poll_interval': .05})
+            worker.start()
+            try:
+                with ExitStack() as open_requests:
+                    def request():
+                        connection = open_requests.enter_context(
+                            closing(HTTPConnection(*listener.server_address, timeout=2)))
+                        connection.request('GET', '/terminal')
+                        return open_requests.enter_context(closing(connection.getresponse()))
+
+                    first = request()
+                    self.assertEqual((first.status, first.readline()), (200, b'ready\n'))
+                    self.assertEqual(request().status, 503, 'the listener stream limit must apply')
+                    release.set()
+            finally:
+                release.set()
+                listener.shutdown()
+                worker.join(2)
+
+
 @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux Unix socket queue semantics')
 class LocalCollectorBacklogTests(unittest.TestCase):
     def test_short_connection_burst_fits_the_existing_worker_capacity(self):

@@ -1,11 +1,26 @@
 """Log tools for authorized callers of the station archive API."""
 import base64
+import re
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
 from decklabctl import ClientError
 
 from . import bounded
+
+
+def _log_pattern(value):
+    """Case-insensitive substrings separated by |.
+
+    Caller-supplied regular expressions could backtrack for a long time on
+    console lines, so only literal alternatives are matched.
+    """
+    if not isinstance(value, str) or len(value) > 200:
+        raise ClientError('grep must be a string of at most 200 characters')
+    words = [word for word in value.split('|') if word]
+    if not words:
+        raise ClientError('grep needs at least one non-empty substring')
+    return re.compile('|'.join(map(re.escape, words)), re.I)
 
 
 class ArchiveAccess:
@@ -105,8 +120,22 @@ class ArchiveAccess:
             raise ClientError('Use the original task ID from get_task or list_tasks')
         return self.client(token, device).get('/api/logs', task_window=task_id)
 
-    def live_log_preview(self, device, token=None):
-        return self.client(token, device).get('/api/log', view='live')
+    def live_log_preview(self, device, token=None, *, tail_lines=0, grep=''):
+        bounded(tail_lines, 0, 2000, 'tail_lines')
+        pattern = _log_pattern(grep) if grep else None
+        result = self.client(token, device).get('/api/log', view='live')
+        lines = result.get('lines')
+        if not isinstance(lines, list):
+            return result
+        if pattern is not None:
+            lines = [row for row in lines
+                     if isinstance(row, dict) and pattern.search(str(row.get('text', '')))]
+        if tail_lines:
+            lines = lines[-tail_lines:]
+        result = dict(result, lines=lines)
+        if tail_lines or grep:
+            result['filtered'] = {'tail_lines': tail_lines, 'grep': grep, 'returned': len(lines)}
+        return result
 
     def log_download(self, device, file, token=None, *, archive_connection=''):
         client = self.client(token, device)
@@ -205,9 +234,10 @@ def register_archive_tools(server, access, Context, read_only, write, call):
                     archive_connection=archive_connection, complete_small=complete_small)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def read_live_log_preview(device: str, ctx: Context) -> dict[str, Any]:
-        """Read the latest shareable serial log lines for an identified board. Each line's off is its original byte offset in file. Pass both to create_log_line_link to keep the location after the line leaves this window. Requires board-level log access."""
-        return call(ctx, access.live_log_preview, device=device)
+    def read_live_log_preview(device: str, ctx: Context, tail_lines: int = 0,
+                              grep: str = '') -> dict[str, Any]:
+        """Read the latest shareable serial log lines for an identified board. Each line's off is its original byte offset in file. Pass both to create_log_line_link to keep the location after the line leaves this window. Optional tail_lines (1-2000) returns only the newest lines. Optional grep (at most 200 characters) keeps lines containing a case-insensitive substring; separate alternatives with |, for example "ROM:|U-Boot SPL". Regular expressions are not interpreted. tail_lines applies after grep. The default returns the full live window. Requires board-level log access."""
+        return call(ctx, access.live_log_preview, device=device, tail_lines=tail_lines, grep=grep)
 
     @server.tool(annotations=read_only, structured_output=True)
     def read_task_serial_log(device: str, task_id: str, ctx: Context) -> dict[str, Any]:

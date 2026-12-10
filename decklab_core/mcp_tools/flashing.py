@@ -20,18 +20,18 @@ class FlashTarget:
 def register_flash_tools(server, adapter, Context, read_only, write, staging, call, owner_call, ToolError):
     @server.tool(annotations=read_only, structured_output=True)
     def list_flash_targets(ctx: Context) -> dict[str, Any]:
-        """List USB download attachments without loading RAM or writing storage. Requires an all-devices grant. Keep exact target_id and target_generation."""
+        """List USB download attachments without loading RAM or writing storage. Requires an all-devices grant. Keep exact target_id and target_generation. To put one board into BootROM download mode and get its verified target, call reboot_to_bootrom(device, request_id) instead."""
         return call(ctx, adapter.flash_targets)
 
     @server.tool(annotations=staging, structured_output=True)
     def probe_flash_target(target: FlashTarget, ctx: Context,
                            execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Read capabilities/physical EEPROM identity of a discovered USB target. May associate a verified board; never writes storage or changes EEPROM. Use the returned target generation."""
+        """Read capabilities/physical EEPROM identity of a discovered USB target. May associate a verified board; never writes storage or changes EEPROM. Use the returned target generation. If an unverified BootROM attachment returns usb-target-verification-required, call reboot_to_bootrom(device, request_id) to get a verified target instead of retrying here."""
         return call(ctx, adapter.probe_flash, target=target, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
     def flash_capabilities(target: FlashTarget, ctx: Context) -> dict[str, Any]:
-        """Read cached storage layout, supported modes, binding_revision and verification/backup capabilities. Target is device OR target_id + target_generation."""
+        """Read cached storage layout, supported modes, binding_revision and verification/backup capabilities. Target is device OR target_id + target_generation. A device alone does not select a USB attachment; get the verified target_id and target_generation from reboot_to_bootrom(device, request_id)."""
         return call(ctx, adapter.flash_capabilities, target=target)
 
     @server.tool(annotations=staging, structured_output=True)
@@ -147,9 +147,23 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
                     expected=expected, value=value, request_id=request_id, execution_lease=execution_lease)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def get_flash_events(task_id: str, ctx: Context, after: int = 0, target: FlashTarget | None = None) -> dict[str, Any]:
-        """Read an authorized flash task's events by ID, including after its USB device is unplugged. Continue with next_after and check truncated_before for a gap. An optional target filters by the recorded task attachment."""
-        return call(ctx, adapter.flash_events, target=target, task_id=task_id, after=after)
+    def get_flash_events(task_id: str, ctx: Context, after: int = 0, target: FlashTarget | None = None,
+                         wait_seconds: int = 0) -> dict[str, Any]:
+        """Read an authorized flash task's events by ID, including after its USB device is unplugged. Continue with next_after and check truncated_before for a gap. Set wait_seconds (0-60) to wait inside this call until events after `after` exist or the task ends; the default returns immediately. An optional target filters by the recorded task attachment."""
+        return call(ctx, adapter.flash_events, target=target, task_id=task_id, after=after,
+                    wait_seconds=wait_seconds)
+
+    @server.tool(annotations=write, structured_output=True)
+    def reboot_to_bootrom(device: str, request_id: str, ctx: Context, connection_id: str = '',
+                          wait_seconds: int = 60, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Reset the board into USB BootROM download mode and return the verified USB target (flash_target) to use with run_fastboot_sequence and flashing tools. This is the recommended way back to BootROM from Linux, U-Boot, a hung SPL or BootROM itself. One call reads the current connection and wiring revision, starts hardware-enter-download with resolve_flash_target, waits until the task ends (up to wait_seconds, 0-60), and returns ok, task_id, state, outcome, flash_target (target_id, target_generation, serial), elapsed_s, error, download_error, timed_out and a heuristic stage. Reusing a request_id returns that original task, so after a lost reply or a timeout call again with the same request_id; use a new request_id for a new attempt. Requires the same grant as start_task with resolve_flash_target."""
+        return call(ctx, adapter.reboot_to_bootrom, device=device, request_id=request_id,
+                    connection_id=connection_id, wait_seconds=wait_seconds, execution_lease=execution_lease)
+
+    @server.tool(annotations=read_only, structured_output=True)
+    def get_board_stage(device: str, ctx: Context) -> dict[str, Any]:
+        """Read a heuristic boot stage for an identified board: bootrom, spl, uboot-download, linux or unknown. Uses only existing data: the mode of present USB download targets verified for this board, then stage banners in the live serial log (ROM: usb download handler, U-Boot SPL, U-Boot, Linux login). Fastboot command echoes and "unknown variable" warnings are ignored. A newer banner overrides the USB mode only when the log shows the board leaving that stage, because the host can keep a BootROM enumeration after BootROM jumps to SPL. basis names the evidence used. Makes no hardware control calls and does not guarantee the physical state; read the serial console when the result matters."""
+        return call(ctx, adapter.board_stage, device=device)
 
     @server.tool(annotations=write, structured_output=True)
     def skip_flash_verification(target: FlashTarget, task_id: str, confirm_skip: bool, ctx: Context) -> dict[str, Any]:
@@ -194,7 +208,9 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
     def save_fastboot_sequence(ctx: Context, name: str = '', script: str = '', preset_id: str = '',
                                revision: str = '', files: dict[str, str] | None = None,
                                example_id: str = '', serial: str = '') -> dict[str, Any]:
-        """Save an explicit sequence, or copy an example from list_fastboot_sequences without running it. Use name and script to edit; map staged filenames to sealed uploads. To copy an example, pass example_id alone. A multi-board maintainer also supplies the intended board serial."""
+        """Save an explicit sequence, or copy an example from list_fastboot_sequences without running it. Use name and script to edit; map staged filenames to sealed uploads. To copy an example, pass example_id alone. A multi-board maintainer also supplies the intended board serial.
+
+        One step per line; # starts a comment. Syntax: fastboot stage <file> loads a workspace file into RAM, fastboot continue, fastboot getvar X, oem ..., download <artifact id> loads a sealed upload, and wait-usb <hex product id> <chip> <1-60 s> waits for USB re-enumeration (chip matches the k3 or k1 family, or the exact version-IC such as SPA3609 for BootROM and spacemit,k3 for SPL)."""
         if example_id:
             if name or script or preset_id or revision or files is not None:
                 raise ToolError('Copy an example before editing the saved sequence')
@@ -214,10 +230,12 @@ def register_flash_tools(server, adapter, Context, read_only, write, staging, ca
 
     @server.tool(annotations=write, structured_output=True)
     def run_fastboot_sequence(target: FlashTarget, preset_id: str, revision: str, request_id: str,
-                              ctx: Context, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Run a saved sequence on the exact USB download attachment. Maintainers need a previously verified, authorized board. Review the script, target, and revision with the user. Steps may reset the board or write storage. Recover an uncertain reply using the original request_id. Use get_task and get_flash_events for receipts."""
+                              ctx: Context, execution_lease: dict[str, Any] | None = None,
+                              wait_seconds: int = 0) -> dict[str, Any]:
+        """Run a saved sequence on the exact USB download attachment. Get target_id and target_generation from reboot_to_bootrom(device, request_id), which puts the board in BootROM and verifies it in one call. Maintainers need a previously verified, authorized board. Review the script, target, and revision with the user. Sequence syntax: fastboot stage <file>, fastboot continue, fastboot getvar X, oem ..., download <artifact id>, and wait-usb <hex product id> <chip> <1-60 s>; chip matches the k3 or k1 family or the exact version-IC (SPA3609 for BootROM, spacemit,k3 for SPL). Set wait_seconds (0-60) to wait until the task ends and return compact per-step receipts with storage_writes; the default returns the task receipt immediately. A completed sequence only proves its steps; read the serial log for the stage the board reached. Steps may reset the board or write storage. Recover an uncertain reply using the original request_id. Use get_task and get_flash_events for receipts."""
         return call(ctx, adapter.run_fastboot_sequence, target=target, preset_id=preset_id,
-                    revision=revision, request_id=request_id, execution_lease=execution_lease)
+                    revision=revision, request_id=request_id, execution_lease=execution_lease,
+                    wait_seconds=wait_seconds)
 
     @server.tool(annotations=staging, structured_output=True)
     def read_board_eeprom(target: FlashTarget, request_id: str, ctx: Context,

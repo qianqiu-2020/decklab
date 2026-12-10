@@ -25,6 +25,14 @@ _DIGEST = re.compile(r'[a-f0-9]{64}\Z')
 _COMMAND = re.compile(r'[ -~]{1,256}\Z')
 _WAIT = re.compile(r'wait-usb (?:0x)?([0-9a-fA-F]{1,4}) ([A-Za-z0-9,._-]{1,100})(?: ([0-9]{1,2}))?\Z')
 _HOST_PATH = re.compile(r'(?:[A-Za-z]:\\|(?:^|\s)/)[^ ]+')
+# Verbs that write board storage. The remaining verbs this parser produces are
+# RAM-only (stage, continue, getvar, wait-usb, download) or do not touch the
+# boot media; oem is kept conservative because its payload is board-defined.
+_STORAGE_WRITE_VERBS = frozenset((
+    'flash', 'erase', 'format', 'wipe', 'resize', 'create-logical-partition',
+    'delete-logical-partition', 'set_active', 'set-active',
+))
+_RAM_VERBS = frozenset(('stage', 'continue', 'getvar', 'wait-usb', 'download', 'reboot', 'reboot-bootloader'))
 
 
 def _digest(value):
@@ -85,6 +93,29 @@ def parse_script(script, files=None):
     if not 1 <= len(steps) <= 100:
         raise TaskError('Fastboot 命令序列需要 1–100 步')
     return steps, '\n'.join(commands)
+
+
+def sequence_storage_writes(script):
+    """Classify whether a Fastboot sequence can write board storage.
+
+    Returns 'none' when every step only loads or continues from RAM,
+    'possible' when a known write verb is present, and 'unknown' otherwise.
+    The classification is advisory; the executor's receipt remains the proof.
+    """
+    if not isinstance(script, str):
+        return 'unknown'
+    verdict = 'none'
+    for value in script.split('\n'):
+        line = value.strip()
+        if not line or line.startswith('#'):
+            continue
+        wire = line.removeprefix('fastboot ')
+        verb = re.split('[: ]', wire.lower(), maxsplit=1)[0]
+        if verb in _STORAGE_WRITE_VERBS or verb == 'oem':
+            return 'possible'
+        if verb not in _RAM_VERBS and verdict == 'none':
+            verdict = 'unknown'
+    return verdict
 
 
 def _visible_text(value):

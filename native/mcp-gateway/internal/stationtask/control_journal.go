@@ -453,6 +453,12 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 					outcome = stoppedControlDownloadOutcome(*binding.Download)
 					value["cleanup_confirmed"] = json.RawMessage(`true`)
 					message = "download controller acknowledged; USB observation did not complete"
+					// Keep the collector's reason so a caller can tell a held,
+					// ambiguous or vanished target from a missing device.
+					if reason := boundedDownloadError(req.Error); reason != "" {
+						message += ": " + reason
+						value["download_error"], _ = json.Marshal(reason)
+					}
 					var observation string
 					if json.Unmarshal(value["download_observation"], &observation) == nil {
 						switch observation {

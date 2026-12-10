@@ -9,6 +9,17 @@ from .models import Board
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 
 
+def _unverified(message):
+    """The selected enumeration vanished, changed or gave no board identity.
+
+    Nothing it returned contradicts the expected board, so controlled download
+    may release it and wait for a newer enumeration instead of failing.
+    """
+    error = TaskError(message, 409)
+    error.unverified_attachment = True
+    return error
+
+
 def _evidence(discovery, row, selected, check, *, controlled_serial=None, console_connection=None, unbound=False):
     links = discovery.manager.console_links
     token = links.start()
@@ -17,13 +28,15 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
                                              link_token=token)
         check()
         devices = result.get('devices')
+        if isinstance(devices, list) and not devices:
+            raise _unverified('selected USB flash target is missing or ambiguous')
         if not isinstance(devices, list) or len(devices) != 1:
             raise TaskError('selected USB flash target is missing or ambiguous', 409)
         candidate = devices[0]
         if not isinstance(candidate, dict) or not isinstance(candidate.get('identity', {}), dict):
             raise TaskError('flashing discovery returned invalid identity metadata', 502)
         if _selector(candidate.get('device')) != selected:
-            raise TaskError('USB connection changed during capability detection', 409)
+            raise _unverified('USB connection changed during capability detection')
         serial = _strong_serial(candidate)
         identity = dict(candidate.get('identity') or {})
         bootrom = (candidate.get('mode') == 'bootrom' and
@@ -41,13 +54,19 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
         if (serial != expected and not (not serial and bootrom and (controlled_serial or verified_bootrom))
                 or expected and eeprom_serial not in (None, '', expected)
                 or controlled_serial and not bootrom and eeprom_serial != expected):
-            raise TaskError('USB probe did not verify the selected board serial', 409)
+            # A strong serial or EEPROM serial of another board is a mismatch;
+            # an answer without either only failed to prove this board.
+            if serial and serial != expected or eeprom_serial not in (None, '', expected):
+                raise TaskError('USB probe did not verify the selected board serial', 409)
+            raise _unverified('USB probe did not verify the selected board serial')
         profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
         echoed = links.finish(token) if candidate.get('link_sent') is True else []
         link, _ = discovery._link_document(echoed, expected)
         if link and (link['state'] in ('ambiguous', 'mismatch') or not unbound and link['state'] == 'pending-bind'):
             raise TaskError('USB probe could not confirm the selected board console link', 409)
-        if console_connection is not None and (not link or link['state'] != 'linked' or link['serial'] != expected
+        if console_connection is not None and not link:
+            raise _unverified('下载设备没有在原板当前串口连接上返回唯一匹配的识别回显')
+        if console_connection is not None and (link['state'] != 'linked' or link['serial'] != expected
                                                or link['connection_id'] != console_connection):
             raise TaskError('下载设备没有在原板当前串口连接上返回唯一匹配的识别回显', 409)
         document = dict(row['document'], identity=identity, mode=candidate.get('mode', 'unknown'),

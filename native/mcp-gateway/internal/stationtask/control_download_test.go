@@ -275,3 +275,153 @@ func TestControlledDownloadUARTAndInterruptedResourceRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestControlledDownloadKeepsTheCollectorReasonWhenObservationStops(t *testing.T) {
+	db, req, transition := controlledDownloadFixture(t, [][]int{})
+	ctx := t.Context()
+	if _, err := controlDownloadJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := transition("issue", "", ""); err != nil || !changed {
+		t.Fatalf("issue: %t %v", changed, err)
+	}
+	if changed, err := transition("update", mockControlAck, "acknowledged"); err != nil || !changed {
+		t.Fatalf("acknowledge: %t %v", changed, err)
+	}
+	req.Action = "stopped"
+	if _, err := controlDownloadJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+	reason := "selected USB download target is held by another task\n" + strings.Repeat("x", 600)
+	changed, err := changeBoard(ctx, db, boardTransition{Control: true, desktopTransition: desktopTransition{
+		TaskID: req.TaskID, Event: "fail", Error: reason}})
+	if err != nil || !changed {
+		t.Fatalf("fail: %t %v", changed, err)
+	}
+	var message, stored string
+	if err := db.QueryRowContext(ctx, `SELECT error,json_extract(result,'$.download_error') FROM tasks WHERE id=?`, req.TaskID).
+		Scan(&message, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(message, "download controller acknowledged; USB observation did not complete: selected USB download target is held by another task x") ||
+		stored != strings.TrimPrefix(message, "download controller acknowledged; USB observation did not complete: ") ||
+		strings.ContainsAny(message, "\n\r") || len([]rune(stored)) != 401 {
+		t.Fatalf("collector reason was not kept as one bounded line: %q / %q", message, stored)
+	}
+}
+
+// A board hung in SPL can finish DDR training and enumerate its own Fastboot
+// gadget after the controller acknowledged the reset but before BootROM runs.
+// The task must release that enumeration and verify the next one.
+func TestControlledDownloadDiscardsAnUnverifiedEnumerationAndVerifiesTheNextOne(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ports [][]int
+		uart  bool
+	}{
+		{"prepared peer port", [][]int{{1, 2, 3}}, false},
+		{"UART-verified alternate port", [][]int{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, req, transition := controlledDownloadFixture(t, tc.ports)
+			ctx := t.Context()
+			call := func(action string) (controlDownloadReply, error) {
+				req.Action = action
+				return controlDownloadJournal(ctx, db, req)
+			}
+			commit := func(observations ...flashObservation) {
+				t.Helper()
+				if _, err := commitFlashSnapshot(ctx, db, observations); err != nil {
+					t.Fatal(err)
+				}
+			}
+			holds := func() []string {
+				t.Helper()
+				rows, err := db.QueryContext(ctx, "SELECT resource FROM flash_resource_holds WHERE task_id=? ORDER BY resource", req.TaskID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var result []string
+				for rows.Next() {
+					var resource string
+					if err := rows.Scan(&resource); err != nil {
+						t.Fatal(err)
+					}
+					result = append(result, resource)
+				}
+				return result
+			}
+			commit(flashObservation{Selector: `{"port_path":[1,2,3],"usb_address":7}`, Mode: "bootrom"})
+			if _, err := call("prepare"); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := transition("issue", "", ""); err != nil || !changed {
+				t.Fatalf("issue: %t %v", changed, err)
+			}
+			if changed, err := transition("update", mockControlAck, "acknowledged"); err != nil || !changed {
+				t.Fatalf("acknowledge: %t %v", changed, err)
+			}
+			before := holds()
+			req.AllowUART = tc.uart
+			spl := flashObservation{Selector: `{"port_path":[1,2,3],"usb_address":8}`, Mode: "loader"}
+			commit(spl)
+			reply, err := call("candidate")
+			if err != nil || reply.Target == nil || *reply.Target == nil || *reply.RequireUART != tc.uart {
+				t.Fatalf("first enumeration not reserved: %+v %v", reply, err)
+			}
+			first := **reply.Target
+			if len(holds()) <= len(before) {
+				t.Fatalf("candidate reservation did not hold its target: %v", holds())
+			}
+			req.TargetID, req.Generation = first.ID, strings.Repeat("0", 24)
+			_, err = call("discard-candidate")
+			checkManualRecoveryFailure(t, err, 409, controlDownloadStale.Detail)
+			req.Generation = first.Generation
+			if _, err := call("discard-candidate"); err != nil {
+				t.Fatalf("discard unverified enumeration: %v", err)
+			}
+			if got := holds(); strings.Join(got, ",") != strings.Join(before, ",") {
+				t.Fatalf("discard kept candidate holds: %v, want %v", got, before)
+			}
+			_, err = call("discard-candidate")
+			checkManualRecoveryFailure(t, err, 409, controlDownloadStale.Detail)
+			commit(spl)
+			if reply, err := call("candidate"); err != nil || reply.Target == nil || *reply.Target != nil {
+				t.Fatalf("the released enumeration was offered again: %+v %v", reply, err)
+			}
+			bootrom := flashObservation{Selector: `{"port_path":[1,2,3],"usb_address":9}`, Mode: "bootrom"}
+			commit(bootrom)
+			reply, err = call("candidate")
+			if err != nil || reply.Target == nil || *reply.Target == nil {
+				t.Fatalf("next enumeration not reserved: %+v %v", reply, err)
+			}
+			second := **reply.Target
+			if second.ID != first.ID || second.Generation == first.Generation {
+				t.Fatalf("expected a newer generation of the same attachment: %+v after %+v", second, first)
+			}
+			console := ""
+			if tc.uart {
+				console = req.Connection
+			}
+			req.TargetID, req.Generation, req.Selector = second.ID, second.Generation, bootrom.Selector
+			req.Observation = controlledDownloadProbe(req, bootrom.Selector, "", "", console)
+			published, err := call("publish")
+			if err != nil || published.FlashTarget == nil || published.FlashTarget.Generation != second.Generation {
+				t.Fatalf("publish verified enumeration: %+v %v", published, err)
+			}
+			_, err = call("discard-candidate")
+			checkManualRecoveryFailure(t, err, 409, controlDownloadStale.Detail)
+			if changed, err := transition("complete", controlledDownloadComplete, ""); err != nil || !changed {
+				t.Fatalf("completion: %t %v", changed, err)
+			}
+			var state, outcome string
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT state,json_extract(result,'$._task_outcome'),
+				(SELECT count(*) FROM flash_resource_holds WHERE task_id=?) FROM tasks WHERE id=?`, req.TaskID, req.TaskID).
+				Scan(&state, &outcome, &count); err != nil || state != "completed" || outcome != "observed" || count != 0 {
+				t.Fatalf("receipt after a discarded enumeration: %s %s holds=%d %v", state, outcome, count, err)
+			}
+		})
+	}
+}
