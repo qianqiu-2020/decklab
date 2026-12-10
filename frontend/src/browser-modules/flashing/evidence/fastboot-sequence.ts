@@ -150,7 +150,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
         h('details', {class:'fl-details', key:'syntax'},
           h('summary', null, '命令示例'),
           h('pre', null, 'fastboot stage u-boot.itb\nfastboot continue'),
-          h('p', {class:'fl-hint'}, '换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。')),
+          h('p', {class:'fl-hint'}, '换接下载设备时，可用 wait-usb 产品号 阶段 秒数 等待同一块板重新出现，阶段写 bootrom、spl 或 uboot。')),
         h('div', {class:'fl-sequence-footer'},
           h('button', {type:'button', disabled:disabled || changed || !name.trim() || !script.trim(), onClick:() => edit(false)}, '保存序列'),
           h('button', {type:'button', disabled:disabled || changed || !selected, onClick:() => edit(true)}, '删除序列'),

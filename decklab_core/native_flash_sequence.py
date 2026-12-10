@@ -87,8 +87,10 @@ def parse_script(script, files=None):
             stages = wait and wait_stages(wait[2])
             if not steps or not stages or not int(wait[1], 16) or not 1 <= int(wait[3] or 20) <= 60:
                 raise TaskError(f'第 {index} 行需要前序命令、USB 产品编号、启动阶段（bootrom、spl 或 uboot）和 1–60 秒超时')
-            step = {'wait_usb': {'product_id': int(wait[1], 16), 'version_ic': wait[2], 'seconds': int(wait[3] or 20),
-                                 'stages': list(stages)}}
+            # version_ic keeps its old name and value for existing readers; stage
+            # names the same expected boot stage under the field it describes.
+            step = {'wait_usb': {'product_id': int(wait[1], 16), 'version_ic': wait[2], 'stage': wait[2],
+                                 'seconds': int(wait[3] or 20), 'stages': list(stages)}}
         else:
             if match := re.fullmatch(r'getvar ([^ :]+)', wire):
                 wire = 'getvar:' + match[1]
@@ -312,7 +314,10 @@ def run_steps(discovery, steps, wire, row, selector, waiter, check, event):
         number, expected = wait
         receipt = {'event': 'sequence-step', 'step': number, 'step_kind': 'wait-usb',
                    'selector': _public_selector(selector),
-                   'expected': {key: expected[key] for key in ('product_id', 'version_ic', 'seconds', 'stages')}}
+                   # stage repeats version_ic for readers of the newer field.
+                   'expected': {'product_id': expected['product_id'], 'version_ic': expected['version_ic'],
+                                'stage': expected.get('stage', expected['version_ic']),
+                                'seconds': expected['seconds'], 'stages': expected['stages']}}
         event(dict(receipt, status='running'))
         started = time.monotonic()
         try:
@@ -387,10 +392,16 @@ def public_step(value):
             record['artifact'] = {'name': _visible_text(artifact.get('name')), 'size': size, 'sha256': digest}
     else:
         expected = value.get('expected') or {}
-        product, chip, timeout = (expected.get(key) for key in ('product_id', 'version_ic', 'seconds'))
-        if (type(product) is int and 1 <= product <= 65535 and isinstance(chip, str) and
-                re.fullmatch(r'[A-Za-z0-9,._-]{1,100}', chip) and type(timeout) is int and 1 <= timeout <= 60):
-            record['expected'] = {'product_id': product, 'version_ic': chip, 'seconds': timeout}
+        # version_ic is the pre-existing, misnamed field; echo it unchanged and
+        # also return the same value as stage. An executor that only reports
+        # stage still produces both fields.
+        stage = expected.get('version_ic')
+        if stage is None:
+            stage = expected.get('stage')
+        product, timeout = expected.get('product_id'), expected.get('seconds')
+        if (type(product) is int and 1 <= product <= 65535 and isinstance(stage, str) and
+                re.fullmatch(r'[A-Za-z0-9,._-]{1,100}', stage) and type(timeout) is int and 1 <= timeout <= 60):
+            record['expected'] = {'product_id': product, 'version_ic': stage, 'stage': stage, 'seconds': timeout}
     for key in ('reply', 'error'):
         if text := _visible_text(value.get(key)):
             record[key] = text

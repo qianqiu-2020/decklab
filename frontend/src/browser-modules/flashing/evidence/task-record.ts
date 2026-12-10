@@ -44,7 +44,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
     step_elapsed_ms?: number;
     selector?: FlashUSBSelector;
     observed_selector?: FlashUSBSelector;
-    expected?: {product_id:number; version_ic:string; seconds:number};
+    expected?: {product_id:number; stage?:string; version_ic?:string; seconds:number};
     artifact?: {name:string; size:number; sha256:string};
     reply?: string;
     error?: string;
@@ -170,9 +170,12 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
         (selector?.usb_address ? ' @' + selector.usb_address : '') : '';
     }
     const expected = event.expected;
+    // stage is the field that names the boot stage; version_ic is the old
+    // name kept for receipts written before the rename.
+    const stage = expected ? (expected.stage || expected.version_ic || '') : '';
     const description = event.command || (event.artifact ? [event.artifact.name, event.artifact.size + ' B',
       'SHA-256 ' + event.artifact.sha256].join(' · ') : expected
-      ? '0x' + expected.product_id.toString(16) + ' ' + expected.version_ic + ' ' + expected.seconds + ' s' : '');
+      ? '0x' + expected.product_id.toString(16) + ' ' + stage + ' ' + expected.seconds + ' s' : '');
     const wire = event.step_kind === 'command' && event.status === 'completed' ? 'OKAY' : '';
     return [eventTime(event), event.invocation, translate('步骤') + ' ' + event.step, event.step_kind,
       description, port(event.selector), port(event.observed_selector), event.status, wire, event.reply || event.error,

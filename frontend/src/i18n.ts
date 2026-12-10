@@ -1703,7 +1703,7 @@
     '载入工位版本': 'Load saved revision', '清空已删除序列': 'Clear deleted sequence',
     '运行序列': 'Run sequence', '命令序列已删除': 'Sequence deleted',
     '命令序列已保存': 'Sequence saved', '暂存 Fastboot 文件': 'Stage Fastboot file', '文件已暂存': 'File staged',
-    '换接下载设备时，可用 wait-usb 产品号 芯片 秒数 等待同一端口。': 'Use wait-usb PRODUCT CHIP SECONDS to wait for the selected USB path.',
+    '换接下载设备时，可用 wait-usb 产品号 阶段 秒数 等待同一块板重新出现，阶段写 bootrom、spl 或 uboot。': 'Use wait-usb PRODUCT STAGE SECONDS to wait for the same board to enumerate again; STAGE is bootrom, spl or uboot.',
     'NOR 分区写入未确认，请先回读核对。': 'NOR partition write was unconfirmed. Read it back before another write.',
     '控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。': 'The controller has reached its file cache quota. Reuse the image from Downloads or delete unused cached images and try again.',
     "读取与核对": "Read and check",

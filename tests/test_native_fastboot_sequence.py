@@ -105,8 +105,8 @@ class FastbootSequenceTests(unittest.TestCase):
         artifact = 'b' * 24
         steps, commands = parse_script(f'# example\ngetvar:version-IC\ndownload {artifact}\ncontinue\nwait-usb 0x1001 spl 30')
         self.assertEqual(steps[1], {'artifact_id': artifact})
-        self.assertEqual(steps[-1]['wait_usb'], {'product_id': 0x1001, 'version_ic': 'spl', 'seconds': 30,
-                                                 'stages': ['spl']})
+        self.assertEqual(steps[-1]['wait_usb'], {'product_id': 0x1001, 'version_ic': 'spl', 'stage': 'spl',
+                                                 'seconds': 30, 'stages': ['spl']})
         self.assertNotIn('#', commands)
         for script in ('download:00000020', 'download /tmp/file', 'stage /tmp/file',
                        'wait-usb 1001 spl', 'getvar:version-IC\nwait-usb 1001 spl 0'):

@@ -4,7 +4,7 @@ from unittest import mock
 
 from decklab_core import native_flash_sequence
 from decklab_core.flash_discovery import FlashDiscovery
-from decklab_core.native_flash_sequence import _UsbWait, board_stage, parse_script, run_steps, wait_stages
+from decklab_core.native_flash_sequence import _UsbWait, board_stage, parse_script, public_step, run_steps, wait_stages
 from decklab_core.tasks import TaskError
 from test_flash_discovery_integration import FakeDiscoveryExecutor
 
@@ -82,15 +82,28 @@ class WaitStageTests(unittest.TestCase):
         for stage in ('bootrom', 'spl', 'uboot', 'SPL', 'UBoot'):
             self.assertEqual(wait_stages(stage), (stage.lower(),), stage)
         steps, _ = parse_script('fastboot continue\nwait-usb 1001 spl 60\nwait-usb 0x1001 uboot')
-        self.assertEqual(steps[1]['wait_usb'], {'product_id': 0x1001, 'version_ic': 'spl', 'seconds': 60,
-                                                'stages': ['spl']})
+        self.assertEqual(steps[1]['wait_usb'], {'product_id': 0x1001, 'version_ic': 'spl', 'stage': 'spl',
+                                                'seconds': 60, 'stages': ['spl']})
         self.assertEqual(steps[2]['wait_usb']['stages'], ['uboot'])
+        # The old field keeps its value and stage carries the same boot stage.
+        self.assertEqual((steps[1]['wait_usb']['version_ic'], steps[1]['wait_usb']['stage']), ('spl', 'spl'))
         # Chip names cannot tell SPL from U-Boot, so they are no longer accepted.
         for legacy in ('k3', 'K3', 'spacemit,k3', 'k1', 'SPA3609', 'spa3609', 'x86'):
             with self.subTest(stage=legacy):
                 self.assertIsNone(wait_stages(legacy))
                 with self.assertRaisesRegex(TaskError, '启动阶段（bootrom、spl 或 uboot）'):
                     parse_script(f'fastboot continue\nwait-usb 1001 {legacy} 20')
+
+    def test_public_wait_receipts_return_stage_and_version_ic_together(self):
+        legacy = public_step({'step': 2, 'operation': 'wait-usb', 'state': 'completed',
+                              'expected': {'product_id': 0x1001, 'version_ic': 'spl', 'seconds': 20}})
+        self.assertEqual(legacy['expected'], {'product_id': 0x1001, 'version_ic': 'spl', 'stage': 'spl',
+                                              'seconds': 20})
+        current = public_step({'step': 2, 'operation': 'wait-usb', 'state': 'completed',
+                               'expected': {'product_id': 0x1001, 'version_ic': 'uboot', 'stage': 'uboot',
+                                            'seconds': 20}})
+        self.assertEqual(current['expected'], {'product_id': 0x1001, 'version_ic': 'uboot', 'stage': 'uboot',
+                                               'seconds': 20})
 
     def test_stage_comes_from_the_probe_variables(self):
         device = {'port_path': PORT, 'vendor_id': 0x361c, 'product_id': 0x1001, 'usb_address': 5}
@@ -381,7 +394,8 @@ class SegmentTests(unittest.TestCase):
         wait = events[7]
         self.assertEqual((wait['step_kind'], wait['observed_stage'], wait['usb_path']), ('wait-usb', 'uboot', '2-3.1'))
         self.assertNotIn('watched_paths', wait)
-        self.assertEqual(wait['expected'], {'product_id': 0x1001, 'version_ic': 'uboot', 'seconds': 60, 'stages': ['uboot']})
+        self.assertEqual(wait['expected'], {'product_id': 0x1001, 'version_ic': 'uboot', 'stage': 'uboot',
+                                            'seconds': 60, 'stages': ['uboot']})
         self.assertIsInstance(wait['step_elapsed_ms'], int)
         self.assertEqual(wait['observed_selector']['port_path'], MOVED)
 

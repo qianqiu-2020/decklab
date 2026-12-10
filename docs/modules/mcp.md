@@ -525,7 +525,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 - `fastboot getvar <变量>`：读取板端变量，例如 `version-IC`。
 - `oem ...`：发送板端厂商命令。它可能写存储，结果按执行器回执判断。
 - `download <文件编号>`：加载一个已封存的上传文件，同样只进 RAM。
-- `wait-usb <十六进制产品号> <bootrom|spl|uboot> <1–60 秒>`：由 DeckLab 等待同一块板重新枚举并到达指定阶段。阶段只能写这三个名字，芯片名一律在保存时拒绝。工位按同一端口链或相同的板卡序列号（USB 描述符或探测读到的 EEPROM）认定这块板，核对身份和阶段后把任务转到新的目标代次，再继续后续步骤。多个候选、身份或阶段不符、超时都会让序列停止，任务保留已完成步骤。回执带 `observed_stage` 和匹配到的 `usb_path`，结束后的 `result.flash_target` 是最后一次核实的目标。
+- `wait-usb <十六进制产品号> <bootrom|spl|uboot> <1–60 秒>`：由 DeckLab 等待同一块板重新枚举并到达指定阶段。阶段只能写这三个名字，芯片名一律在保存时拒绝。工位按同一端口链或相同的板卡序列号（USB 描述符或探测读到的 EEPROM）认定这块板，核对身份和阶段后把任务转到新的目标代次，再继续后续步骤。多个候选、身份或阶段不符、超时都会让序列停止，任务保留已完成步骤。回执带 `observed_stage` 和匹配到的 `usb_path`；等待步骤的 `expected` 同时带 `stage` 和 `version_ic`，值都是等待指定的启动阶段。`version_ic` 是保留的旧字段名，旧回执没有 `stage`，读取时先看 `stage`，没有再看 `version_ic`。结束后的 `result.flash_target` 是最后一次核实的目标。
 
 只包含 `stage`、`continue`、`getvar`、`wait-usb`、`download`、`reboot` 等内存步骤的序列，任务回执和 `get_task` 的 `flash.storage_writes` 会明确写 `none`，不再只留下 `write_result: "unknown"`。出现 `flash`、`erase`、`format`、`wipe` 或 `oem` 时写 `possible`，无法判断时写 `unknown`。这只是提示，是否写入仍以执行器回执为准。
 

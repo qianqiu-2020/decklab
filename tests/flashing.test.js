@@ -5407,6 +5407,24 @@ test('flash history shows a disconnected target and its recorded commands withou
   assert.equal(h.requests.some(r => /flash-capabilities|task-start|flash-plan/.test(r.url)),false);
 });
 
+test('flash history reads the wait-usb stage first and falls back to version_ic', async () => {
+  const h = harness();
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:[{id:'wait-stage',kind:'flash-inspect',state:'completed',created:1}]});
+  await drain();
+  const row = h.get('fl-history-list').children[0];
+  row.open = true; row.emit('toggle');
+  h.take('/api/flash-events?id=wait-stage').resolve({events:[
+    {cursor:1,event:'sequence-step',step:1,step_kind:'wait-usb',status:'completed',
+      expected:{product_id:0x1001,version_ic:'spl',seconds:20}},
+    {cursor:2,event:'sequence-step',step:2,step_kind:'wait-usb',status:'completed',
+      expected:{product_id:0x1001,stage:'uboot',version_ic:'spl',seconds:20}},
+  ],next_after:2});
+  await drain();
+  assert.match(row.textContent, /0x1001 spl 20 s/);
+  assert.match(row.textContent, /0x1001 uboot 20 s/);
+});
+
 test('flash history copies all evidence pages for a failed preview', async () => {
   let copied = '';
   const h = harness(null, {copyText(value) { copied = value; return true; }});

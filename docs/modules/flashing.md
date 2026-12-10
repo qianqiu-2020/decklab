@@ -122,7 +122,7 @@ MCP 和网页共用同一套写法，常用命令如下：
 
 认定之后，新枚举仍要通过与平时相同的身份核对，再用探测读到的变量判断阶段：回答 `version-brom` 的是 BootROM；`version-bootloader` 以 `U-Boot ` 开头且不含 `SPL` 的是 U-Boot；其余回答 `version-IC` 的加载器按 SPL 处理。阶段不在 `wait-usb` 指定的范围内时立即失败，所以板子掉回 BootROM 不会被当成 U-Boot。工位随后把任务占用转到新的目标代次，再在新连接上运行下一段。任务结束后，`result.flash_target` 给出最后一次核实的目标，后续操作用它的 `target_generation`。
 
-同时出现多个候选项、身份不符（包括移到其他路径却没有序列号或序列号是别的板）、阶段不符或超时，任务都会失败，并保留已完成步骤。等待步骤的回执与其他步骤同样编号，另外带观察到的 `observed_stage` 和实际匹配的 `usb_path`。Windows 采集端从 libusb 同样能读到端口链和序列号，规则一致。
+同时出现多个候选项、身份不符（包括移到其他路径却没有序列号或序列号是别的板）、阶段不符或超时，任务都会失败，并保留已完成步骤。等待步骤的回执与其他步骤同样编号，另外带观察到的 `observed_stage` 和实际匹配的 `usb_path`。回执的 `expected` 同时带 `stage` 和 `version_ic`，两者的值都是等待指定的启动阶段；`version_ic` 是保留的旧字段名，旧记录没有 `stage`，读取时先看 `stage`，没有再看 `version_ic`。Windows 采集端从 libusb 同样能读到端口链和序列号，规则一致。
 
 只包含 `stage`、`continue`、`getvar`、`wait-usb`、`download` 等内存步骤的序列，任务回执的 `flash.storage_writes` 会写 `none`，表示按脚本判断没有写存储的命令；出现 `flash`、`erase`、`format`、`wipe` 或 `oem` 时写 `possible`。这只是脚本层面的提示，真正的写入结果仍以执行器回执为准。MCP 的 `run_fastboot_sequence` 传 `wait_seconds` 时会等到任务结束，并直接返回每步的命令、状态、回复和耗时。
 
