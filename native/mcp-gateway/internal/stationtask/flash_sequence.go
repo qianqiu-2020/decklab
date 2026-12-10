@@ -90,6 +90,7 @@ func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort
 // sequenceBoardSerial drops the defaults firmware reports instead of a board
 // serial, such as K1 SPL's 0123456789ABCDEF; it mirrors placeholder_serial in
 // decklab_core/flash_discovery.py.
+// tests/test_placeholder_serials.py keeps the two tables equal.
 func sequenceBoardSerial(value string) string {
 	compact := strings.NewReplacer("-", "", ":", "").Replace(strings.ToLower(strings.TrimSpace(value)))
 	switch compact {

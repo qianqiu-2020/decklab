@@ -21,12 +21,9 @@ def _unverified(message):
 
 
 def _evidence(discovery, row, selected, check, *, controlled_serial=None, console_connection=None, unbound=False,
-              console_fallback=None, descriptor_serial=None):
+              descriptor_serial=None):
     """Probe one attachment and prove which board it is.
 
-    console_fallback names the board's current console connection. When the
-    firmware reports no serial, a unique echo of the probe nonce on that
-    console proves the attachment instead; another board's serial still fails.
     descriptor_serial is the USB iSerialNumber the host read for this
     attachment; when it names the expected board, a probe that answers no
     serial still identifies it.
@@ -70,19 +67,13 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
                 raise TaskError('USB probe did not verify the selected board serial', 409)
             # Hosts report the descriptor serial in either case.
             descriptor = bool(descriptor_serial and expected and descriptor_serial.casefold() == expected.casefold())
-            if console_fallback is None and not descriptor:
+            if not descriptor:
                 raise _unverified('USB probe did not verify the selected board serial')
-            unproven = console_fallback is not None and not descriptor
-        else:
-            unproven = False
         profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
         echoed = links.finish(token) if candidate.get('link_sent') is True else []
         link, _ = discovery._link_document(echoed, expected)
         if link and (link['state'] in ('ambiguous', 'mismatch') or not unbound and link['state'] == 'pending-bind'):
             raise TaskError('USB probe could not confirm the selected board console link', 409)
-        if unproven and not (link and link['state'] == 'linked' and link['serial'] == expected
-                             and link['connection_id'] == console_fallback):
-            raise _unverified('USB probe did not verify the selected board serial')
         if console_connection is not None and not link:
             raise _unverified('下载设备没有在原板当前串口连接上返回唯一匹配的识别回显')
         if console_connection is not None and (link['state'] != 'linked' or link['serial'] != expected

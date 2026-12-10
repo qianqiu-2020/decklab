@@ -195,6 +195,9 @@ def _strong_serial(candidate):
 def placeholder_serial(serial):
     """A default value firmware reports instead of a board serial, such as U-Boot's 0123456789ABCDEF."""
     compact = str(serial or '').strip().lower().replace('-', '').replace(':', '')
+    # Same table as sequenceBoardSerial in
+    # native/mcp-gateway/internal/stationtask/flash_sequence.go;
+    # tests/test_placeholder_serials.py keeps the two copies equal.
     return (compact in ('unknown', 'unknow', 'default', 'serial', 'serialno', '0123456789', '123456789',
                         '12345678', '1234567890', 'abcdef', 'none', 'null', 'dfudevice', 'spacemit', 'fastboot',
                         'device', '123456789abcdef', '0123456789abcdef') or len(set(compact)) <= 1)
