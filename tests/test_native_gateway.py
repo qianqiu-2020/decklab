@@ -83,6 +83,11 @@ class GatewayPackageTests(unittest.TestCase):
                 go_version.return_value = json.dumps(metadata)
                 with self.assertRaisesRegex(ValueError, 'linked modules'):
                     verify_gateway(exe, 'linux-amd64', notices, station_registry=True)
+            with patch('tools.build_native_gateway.shutil.which', return_value=None), \
+                    patch('tools.build_native_gateway.subprocess.check_output') as go_version:
+                with self.assertRaisesRegex(ValueError, 'needs the Go toolchain on PATH'):
+                    verify_gateway(exe, 'linux-amd64', notices, station_registry=True)
+                go_version.assert_not_called()
 
     def test_prebuilt_gateway_requires_source_provenance_matching_the_checkout(self):
         with tempfile.TemporaryDirectory() as work:

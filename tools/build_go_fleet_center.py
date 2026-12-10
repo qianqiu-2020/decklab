@@ -15,7 +15,7 @@ from decklab_core.version import __version__
 from tools.frontend_assets import prepare_frontend
 
 SOURCE = ROOT / 'native/fleet-center'
-GO_TOOLCHAIN = 'go1.26.6'
+GO_TOOLCHAIN = 'go1.26.12'
 EXECUTABLE = 'decklab-center'
 ASSETS = {
     **{'ui/' + name: 'native/fleet-center/ui/' + name for name in ('index.html', 'resources.html', 'connect.html', 'style.css', 'app.js')},

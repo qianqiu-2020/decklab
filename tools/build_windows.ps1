@@ -31,8 +31,13 @@ foreach ($command in @($pythonCommand, 'node.exe', 'npm.cmd', 'go.exe')) {
 }
 Push-Location (Join-Path $root 'native\mcp-gateway')
 try {
-    & go env GOVERSION | Write-Host
-    if ($LASTEXITCODE -ne 0) { throw 'The Go toolchain required to build and inspect the MCP gateway is unavailable.' }
+    # Capture Go's output instead of letting go.exe inherit this script's stdout and stderr.
+    # Go 1.25.0 through 1.26.8 changes the completion mode of an inherited overlapped pipe,
+    # after which large writes to that pipe from this script can block forever
+    # (golang/go#80979). go.mod requires a fixed release; this check names it early.
+    $goVersion = cmd.exe /d /c 'go env GOVERSION 2>&1'
+    if ($LASTEXITCODE -ne 0) { throw "The Go toolchain required by native\mcp-gateway\go.mod is unavailable: $goVersion" }
+    Write-Host $goVersion
 } finally {
     Pop-Location
 }

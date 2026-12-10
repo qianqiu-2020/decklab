@@ -21,6 +21,10 @@ if ($PreviousSetup) {
 }
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DeckLab.lnk'
 if (Test-Path -LiteralPath $desktopLink) { throw 'Use a clean test account; a DeckLab desktop shortcut already exists.' }
+# Installed content verification reads the gateway's linked modules with `go version -m`.
+if (-not (Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    throw 'Add the Go toolchain to PATH; installed content verification runs go version -m on the MCP gateway.'
+}
 if ($PreflightOnly) { return }
 & (Join-Path $PSScriptRoot 'test_windows_retirement.ps1')
 
@@ -378,8 +382,23 @@ try {
         }
     }
     $python = Join-Path $root 'build\windows-venv\Scripts\python.exe'
-    & $python (Join-Path $root 'tools\verify_windows_install.py') $target $setup $bundle $verification @extra
-    if ($LASTEXITCODE -ne 0) { throw 'Installed distribution content verification failed.' }
+    # Keep the verifier's traceback readable: a separate UTF-8 file instead of the console stream.
+    $verifyErrors = Join-Path $env:TEMP ('decklab-install-verify-' + [guid]::NewGuid().ToString('N') + '.log')
+    $verifyArguments = @((Join-Path $root 'tools\verify_windows_install.py'), $target, $setup, $bundle, $verification) + $extra |
+        ForEach-Object { '"' + $_ + '"' }
+    $previousEncoding = $env:PYTHONIOENCODING
+    $env:PYTHONIOENCODING = 'utf-8'
+    try {
+        $verifier = Start-Process -FilePath $python -ArgumentList $verifyArguments -NoNewWindow -Wait -PassThru `
+            -RedirectStandardError $verifyErrors
+    } finally {
+        $env:PYTHONIOENCODING = $previousEncoding
+    }
+    if ($verifier.ExitCode -ne 0) {
+        $detail = (Get-Content -LiteralPath $verifyErrors -Tail 20 -Encoding UTF8) -join [Environment]::NewLine
+        throw "Installed distribution content verification failed ($($verifier.ExitCode)). $detail"
+    }
+    Remove-Item -LiteralPath $verifyErrors -ErrorAction SilentlyContinue
     if ($BuildWebComponent) {
         $archive = Join-Path $root "dist\decklab-$version-web-windows-amd64.zip"
         & $python (Join-Path $root 'tools\build_web_assets.py') --platform windows --installation $target --version $version --output $archive --include-runtime

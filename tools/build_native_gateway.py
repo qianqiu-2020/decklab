@@ -112,6 +112,8 @@ def gateway_source_inputs(project=None, *, station_registry=False):
 
 
 def verify_registry_build(executable, platform, go_version, modules):
+    if not shutil.which('go'):
+        raise ValueError('Verifying the station registry gateway needs the Go toolchain on PATH (go version -m)')
     command = ['go', 'version', '-m', '-json', str(Path(executable).resolve())]
     build = json.loads(subprocess.check_output(command, cwd=SOURCE, env={**os.environ, 'GOWORK': 'off'}, text=True))
     settings = {row['Key']: row['Value'] for row in build['Settings']}
