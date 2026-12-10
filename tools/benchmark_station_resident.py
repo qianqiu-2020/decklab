@@ -4,6 +4,8 @@ Each systemd unit is sampled through its cgroup, so child processes such as the
 native gateway, terminal workers and desktop workers are included. The receipt
 reports average CPU use over the run, memory percentiles, and the memory trend
 in MB per hour, which shows a slow leak during a long idle or loaded run.
+A unit that restarts during the run is counted in `restarts` instead of ending
+the measurement, because a restart is itself a stability result.
 
 Run it on an idle station for the baseline (for example 30 minutes with the
 usual boards attached), and with the same boards and duration for a candidate.
@@ -44,15 +46,28 @@ def slope_per_hour(points):
     return slope * 3600 / 1e6
 
 
-def summarize(unit, samples):
+def summarize(unit, samples, missed=0):
+    if not samples:
+        return {'unit': unit, 'samples': 0, 'missed_samples': missed, 'restarts': 0}
     first, last = samples[0], samples[-1]
     elapsed = last['t'] - first['t']
     memory = sorted(row['memory_bytes'] for row in samples)
+    # A restarted unit gets a new cgroup whose counter starts again near zero.
+    # Count the restart and add only the usage seen within each cgroup.
+    cpu_usec = restarts = 0
+    for before, after in zip(samples, samples[1:]):
+        if after['cpu_usec'] < before['cpu_usec']:
+            restarts += 1
+            cpu_usec += after['cpu_usec']
+        else:
+            cpu_usec += after['cpu_usec'] - before['cpu_usec']
     return {
         'unit': unit,
         'samples': len(samples),
+        'missed_samples': missed,
+        'restarts': restarts,
         'seconds': round(elapsed, 1),
-        'cpu_percent': round((last['cpu_usec'] - first['cpu_usec']) / 1e4 / elapsed, 3) if elapsed else None,
+        'cpu_percent': round(cpu_usec / 1e4 / elapsed, 3) if elapsed else None,
         'memory_mb': {'min': round(memory[0] / 1e6, 1),
                       'median': round(statistics.median(memory) / 1e6, 1),
                       'max': round(memory[-1] / 1e6, 1)},
@@ -72,15 +87,20 @@ def installed_version():
 
 def measure(units, duration, interval, root=CGROUP, clock=time.monotonic, sleep=time.sleep):
     samples = {unit: [] for unit in units}
+    missed = dict.fromkeys(units, 0)
     start = now = clock()
     while True:
         for unit in units:
-            samples[unit].append(dict(read_unit(unit, root), t=now - start))
+            try:
+                samples[unit].append(dict(read_unit(unit, root), t=now - start))
+            except (OSError, ValueError, StopIteration):
+                # The unit is restarting or stopped; its cgroup is gone for now.
+                missed[unit] += 1
         if now - start >= duration:
             break
         sleep(min(interval, max(0.0, duration - (now - start))))
         now = clock()
-    return [summarize(unit, rows) for unit, rows in samples.items()]
+    return [summarize(unit, rows, missed[unit]) for unit, rows in samples.items()]
 
 
 def main():
