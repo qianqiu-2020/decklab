@@ -111,13 +111,22 @@ MCP 和网页共用同一套写法，常用命令如下：
 | `fastboot getvar <变量>` | 读取板端变量，例如 `version-IC` |
 | `oem ...` | 发送厂商命令；可能写存储，按执行器回执判断 |
 | `download <文件编号>` | 加载已封存的上传文件，同样只进 RAM |
-| `wait-usb <十六进制产品号> <芯片> <1–60 秒>` | 等待同一 USB 路径重新枚举 |
+| `wait-usb <十六进制产品号> <阶段> <1–60 秒>` | 等待同一块板重新枚举并到达指定启动阶段 |
 
-会重新枚举 USB 的命令之后可以添加 `wait-usb 1001 spacemit,k3 20`。该示例等待同一 USB 路径上的新地址，核对十六进制产品号 `1001`，再向新连接查询芯片。芯片参数可以写 `k3` 或 `k1` 系列，也可以写精确的 version-IC：SPL 回答 `spacemit,k3`，BootROM 回答 `SPA3609`。超时后停止，任务保留已完成的步骤。若设备切换到另一条总线路径，需要重新检测并选择。
+会重新枚举 USB 的命令之后可以添加 `wait-usb 1001 uboot 20`。阶段只能写 `bootrom`、`spl` 或 `uboot`，大小写不限；其他写法（包括芯片名 `k3`、`K3`、`spacemit,k3`、`k1` 和 `SPA3609`）在保存时直接报错，错误信息会列出这三个阶段。
+
+`wait-usb` 由 DeckLab 自己执行，不再交给刷机执行器。工位把序列在每个 `wait-usb` 处切成几段，每段只把命令和文件下载交给执行器。两段之间，DeckLab 等待板子重新枚举，只接受等待开始前不存在、厂商号和产品号都相符的新枚举，并按下面两条之一认定它是这块板：
+
+- 同一端口链：新枚举的 `port_path` 与等待前相同。BootROM 到 SPL 之间板子就停在同一端口，只是 USB 地址变了。
+- 板卡序列号：新枚举的 USB 描述符序列号（`usb_serial`）或探测读到的 EEPROM 序列号等于任务的板卡序列号。U-Boot 在 USB 3 超高速一侧重新枚举时路径会变，这时靠序列号认回来；描述符没有序列号时用 EEPROM 序列号。
+
+认定之后，新枚举仍要通过与平时相同的身份核对，再用探测读到的变量判断阶段：回答 `version-brom` 的是 BootROM；`version-bootloader` 以 `U-Boot ` 开头且不含 `SPL` 的是 U-Boot；其余回答 `version-IC` 的加载器按 SPL 处理。阶段不在 `wait-usb` 指定的范围内时立即失败，所以板子掉回 BootROM 不会被当成 U-Boot。工位随后把任务占用转到新的目标代次，再在新连接上运行下一段。任务结束后，`result.flash_target` 给出最后一次核实的目标，后续操作用它的 `target_generation`。
+
+同时出现多个候选项、身份不符（包括移到其他路径却没有序列号或序列号是别的板）、阶段不符或超时，任务都会失败，并保留已完成步骤。等待步骤的回执与其他步骤同样编号，另外带观察到的 `observed_stage` 和实际匹配的 `usb_path`。Windows 采集端从 libusb 同样能读到端口链和序列号，规则一致。
 
 只包含 `stage`、`continue`、`getvar`、`wait-usb`、`download` 等内存步骤的序列，任务回执的 `flash.storage_writes` 会写 `none`，表示按脚本判断没有写存储的命令；出现 `flash`、`erase`、`format`、`wipe` 或 `oem` 时写 `possible`。这只是脚本层面的提示，真正的写入结果仍以执行器回执为准。MCP 的 `run_fastboot_sequence` 传 `wait_seconds` 时会等到任务结束，并直接返回每步的命令、状态、回复和耗时。
 
-板子卡在哪个启动阶段不好判断时，可先调用只读的 `get_board_stage`。它先看本板已核实的 USB 下载目标是 BootROM 还是加载器，再看最近串口日志里的启动横幅，例如 `ROM: usb download handler`、`U-Boot SPL`、`U-Boot 2022.10` 和 Linux 登录提示，给出 BootROM、SPL、U-Boot 下载或 Linux。Fastboot 命令回显和 BootROM 的 `WARNING: unknown variable` 不算阶段标记。BootROM 跳到 SPL 后，主机可能仍保留原来的 BootROM 枚举，所以日志显示板子已离开该阶段时，以较新的横幅为准。结果仅作线索，需要确定时仍要读串口。板卡维护者回到 BootROM 的入口是 `reboot_to_bootrom(device, request_id)`，它返回已核实的 USB 目标，省去手工组合 `hardware-enter-download`、接线版本和请求编号。
+板子卡在哪个启动阶段不好判断时，可先调用只读的 `get_board_stage`。它先看本板已核实的 USB 下载目标是 BootROM 还是加载器，再看最近串口日志里的启动横幅，例如 `ROM: usb download handler`、`U-Boot SPL`、`U-Boot 2022.10` 和 Linux 登录提示，给出 BootROM、SPL、U-Boot 下载或 Linux。Fastboot 命令回显和 BootROM 的 `WARNING: unknown variable` 不算阶段标记。BootROM 跳到 SPL 后，主机可能仍保留原来的 BootROM 枚举，所以日志显示板子已离开该阶段时，以较新的横幅为准，并把那些旧枚举标为 `stale`。结果仅作线索，需要确定时仍要读串口。板卡维护者回到 BootROM 的入口是 `reboot_to_bootrom(device, request_id)`，它返回已核实的 USB 目标，省去手工组合 `hardware-enter-download`、接线版本和请求编号。返回的 `flash_target` 可以原样传给 `run_fastboot_sequence`。所谓“新目标”指新的 `target_generation`，同一端口的 `target_id` 可能不变。板卡已在 BootROM 时调用它也会再复位一次，内存里已加载的内容会丢失。
 
 执行器按行记录命令、回复、耗时和 USB 地址。第一处失败会停止后续步骤。日志可在运行中查看，也能从刷机记录回查。Fastboot 应答只证明对应命令的结果，启动后的系统状态仍以串口或其他板端证据为准。
 

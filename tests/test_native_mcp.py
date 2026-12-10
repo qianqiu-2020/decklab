@@ -6859,7 +6859,11 @@ class McpLatencyTests(unittest.TestCase):
             factory.return_value.get.return_value = running
             with mock.patch.object(mcp.time, 'sleep'), \
                     mock.patch.object(mcp.time, 'monotonic', side_effect=[0, 0, 0.1, 1.1]):
-                self.assertEqual(adapter.task('board-a', task_id, wait_seconds=1), running)
+                waited = adapter.task('board-a', task_id, wait_seconds=1)
+            # An unchanged task reports the timeout and the call that continues the wait.
+            self.assertEqual(waited['task'], running['task'])
+            self.assertTrue(waited['timed_out'])
+            self.assertIn("get_task(task_id='%s'" % task_id, waited['hint'])
             self.assertEqual(factory.return_value.get.call_count, 2)
         with self.assertRaises(mcp.ClientError):
             adapter.task('board-a', task_id, wait_seconds=61)
@@ -6953,7 +6957,7 @@ class McpLatencyTests(unittest.TestCase):
                 mock.patch.object(adapter, 'start_task') as start, \
                 mock.patch.object(adapter, 'board_stage', return_value={'stage': 'spl'}), \
                 mock.patch.object(mcp.time, 'sleep'), \
-                mock.patch.object(mcp.time, 'monotonic', side_effect=[0, 0, 0, 0.5, 2, 2]):
+                mock.patch.object(mcp.time, 'monotonic', side_effect=[0, 0, 0, 0, 0.5, 2, 2]):
             collector(checking, checking, checking)
             reply = adapter.reboot_to_bootrom('board-a', 'reboot-request', wait_seconds=1)
         self.assertFalse(reply['ok'])
@@ -7011,6 +7015,143 @@ class McpLatencyTests(unittest.TestCase):
         self.assertEqual(reply['steps'][1]['expected']['version_ic'], 'k3')
         self.assertEqual(reply['storage_writes'], 'none')
         self.assertFalse(reply['timed_out'])
+
+    def fake_clock(self):
+        """A monotonic clock that only advances when the code under test waits."""
+        now = [0.0]
+        patches = (mock.patch.object(mcp.time, 'monotonic', side_effect=lambda: now[0]),
+                   mock.patch.object(mcp.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return now
+
+    def test_waiting_tools_return_within_the_call_budget_with_a_continue_hint(self):
+        adapter = self.adapter()
+        budget = mcp.WAIT_CALL_BUDGET_SECONDS
+        self.assertLess(budget + 5, 60)
+        target = mcp.FlashTarget(target_id='a' * 24, target_generation='b' * 24)
+        task_id = 'c' * 24
+        running = {'task': {'id': task_id, 'state': 'running', 'updated': 1.0}}
+        now = self.fake_clock()
+
+        def submit(*args, **kwargs):
+            now[0] += 1  # submission round trip
+            return running
+
+        def events(*args, wait_seconds=0, **kwargs):
+            now[0] += wait_seconds or .05  # the collector holds the poll open
+            return {'events': [], 'next_after': 0}
+
+        # A 60 s sequence wait on a 67 s run must not reach the client's 60 s limit.
+        with mock.patch.object(adapter, '_submit_usb_operation', side_effect=submit), \
+                mock.patch.object(adapter, 'flash_events', side_effect=events), \
+                mock.patch.object(adapter, 'task', return_value=running):
+            reply = adapter.run_fastboot_sequence(target, 'd' * 24, 'e' * 64, 'sequence-request', wait_seconds=60)
+        self.assertLessEqual(now[0], budget)
+        self.assertLessEqual(reply['elapsed_s'], budget)
+        self.assertTrue(reply['timed_out'])
+        self.assertEqual(reply['state'], 'running')
+        self.assertIn(f"get_task(task_id='{task_id}', until='terminal'", reply['hint'])
+        self.assertNotIn('waiting', reply)
+
+        # A run still in a wait-usb step says so: the board stays held while
+        # DeckLab waits, which an Agent read as a hung task.
+        wait_step = {'event': 'sequence-step', 'step': 8, 'step_kind': 'wait-usb', 'status': 'running',
+                     'expected': {'product_id': 4097, 'seconds': 60, 'stages': ['uboot']}}
+        pages = [{'events': [wait_step], 'next_after': 1}]
+
+        def waiting_events(*args, wait_seconds=0, **kwargs):
+            now[0] += wait_seconds or .05
+            return pages.pop(0) if pages else {'events': [], 'next_after': 1}
+        now[0] = 0.0
+        with mock.patch.object(adapter, '_submit_usb_operation', side_effect=submit), \
+                mock.patch.object(adapter, 'flash_events', side_effect=waiting_events), \
+                mock.patch.object(adapter, 'task', return_value=running):
+            reply = adapter.run_fastboot_sequence(target, 'd' * 24, 'e' * 64, 'sequence-request', wait_seconds=60)
+        self.assertEqual({key: reply['waiting'][key] for key in ('step', 'stages', 'timeout_s')},
+                         {'step': 8, 'stages': ['uboot'], 'timeout_s': 60})
+
+        now[0] = 0.0
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.get.return_value = running
+            waited = adapter.task('board-a', task_id, wait_seconds=60, until='terminal')
+        self.assertLessEqual(now[0], budget + mcp.TASK_POLL_INTERVAL)
+        self.assertTrue(waited['timed_out'])
+        self.assertIn("until='terminal'", waited['hint'])
+        self.assertEqual(waited['task'], running['task'])
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.get.return_value = running
+            self.assertNotIn('hint', adapter.task('board-a', task_id), 'no wait, no hint')
+
+        # reboot_to_bootrom keeps its preamble and the final stage read inside the budget.
+        now[0] = 0.0
+        hardware = {'connection_id': 'conn-1', 'wiring': {'revision': 'c' * 64}}
+
+        def slow_hardware(*args, **kwargs):
+            now[0] += 10
+            return hardware
+
+        acknowledged = {'task': {'id': task_id, 'kind': 'hardware-enter-download', 'state': 'running',
+                                 'request_id': 'reboot-request', 'updated': 1.0}}
+        with mock.patch.object(adapter.board_information, 'hardware', side_effect=slow_hardware), \
+                mock.patch.object(adapter, 'board_stage', return_value={'stage': 'spl'}), \
+                mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.task_by_request.return_value = acknowledged
+            reply = adapter.reboot_to_bootrom('board-a', 'reboot-request', wait_seconds=60)
+        self.assertLessEqual(now[0], budget)
+        self.assertTrue(reply['timed_out'])
+        self.assertIn("device='board-a', request_id='reboot-request'", reply['hint'])
+
+        now[0] = 0.0
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.request.return_value = {'events': []}
+            factory.return_value.get.return_value = running
+            adapter.flash_events(None, task_id, wait_seconds=60)
+        self.assertLessEqual(now[0], budget + mcp.TASK_POLL_INTERVAL)
+
+    def test_reboot_to_bootrom_target_is_accepted_unchanged_and_its_serial_is_checked(self):
+        registry = ToolRegistry(self.adapter())
+        for name in ('run_fastboot_sequence', 'probe_flash_target'):
+            schema = next(tool for tool in registry.tools if tool['name'] == name)['inputSchema']
+            target = schema['$defs']['FlashTarget']
+            self.assertFalse(target['additionalProperties'])
+            self.assertIn('serial', target['properties'], name)
+
+        adapter = self.adapter()
+        copied = {'target_id': 'a' * 24, 'target_generation': 'b' * 24, 'serial': 'SERIAL-1'}
+        target = mcp.FlashTarget(**copied)
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.request.return_value = {'board_serial': 'SERIAL-1'}
+            _, scope = adapter.flash_client(target)
+        self.assertEqual(scope, {'target_id': 'a' * 24, 'target_generation': 'b' * 24})
+        self.assertEqual(client.request.call_args.kwargs['query'], scope)
+        for board in ('SERIAL-2', None):
+            with mock.patch.object(adapter, 'client') as factory:
+                factory.return_value.request.return_value = {'board_serial': board}
+                with self.assertRaises(mcp.ClientError) as raised:
+                    adapter.flash_client(target)
+            self.assertEqual(raised.exception.code, 'usb-target-serial-mismatch')
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.serial = 'SERIAL-1'
+            factory.return_value.key = 'board-a'
+            self.assertEqual(adapter.flash_client(mcp.FlashTarget(device='board-a', serial='SERIAL-1'))[1],
+                             {'key': 'board-a', 'serial': 'SERIAL-1'})
+            with self.assertRaises(mcp.ClientError):
+                adapter.flash_client(mcp.FlashTarget(device='board-a', serial='SERIAL-2'))
+        # Without serial, the existing target form makes no extra request.
+        with mock.patch.object(adapter, 'client') as factory:
+            adapter.flash_client(mcp.FlashTarget(target_id='a' * 24, target_generation='b' * 24))
+            factory.return_value.request.assert_not_called()
+        # Reading a submitted task keeps working after wait-usb moved it to a
+        # new generation: the copied target's own generation no longer names
+        # the board, and the task does.
+        with mock.patch.object(adapter, 'client') as factory:
+            factory.return_value.request.return_value = {'events': []}
+            adapter.flash_events(target, 'c' * 24)
+            routes = [call.args[0] for call in factory.return_value.request.call_args_list]
+        self.assertEqual(routes, ['/api/flash-events'])
 
     def test_compact_get_task_keeps_agent_fields_and_flags_ram_only_sequences(self):
         adapter = self.adapter()
@@ -7123,7 +7264,14 @@ bianbu login: """
         # A hung SPL leaves the old BootROM enumeration on the host.
         result = stage(['bootrom'], spl)
         self.assertEqual((result['stage'], result['basis']), ('spl', 'serial-log'))
-        self.assertEqual(result['evidence']['usb_stage'], 'bootrom')
+        # The left-behind enumeration is reported as stale, not as the USB stage.
+        self.assertIsNone(result['evidence']['usb_stage'])
+        self.assertEqual(result['evidence']['stale_usb_stage'], 'bootrom')
+        self.assertTrue(all(row['stale'] for row in result['evidence']['usb_targets']))
+        current = stage(['bootrom'], bootrom_getvar)['evidence']
+        self.assertEqual(current['usb_stage'], 'bootrom')
+        self.assertNotIn('stale_usb_stage', current)
+        self.assertNotIn('stale', current['usb_targets'][0])
         self.assertEqual(stage(['loader'], spl)['stage'], 'spl')
         self.assertEqual(stage(['loader'], uboot)['stage'], 'uboot-download')
         self.assertEqual(stage([], linux)['stage'], 'linux')

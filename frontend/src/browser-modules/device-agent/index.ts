@@ -539,7 +539,10 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     }
     loadMarkdown();
     const {available, configured, board_commands} = model.runtime;
-    settings.open = !available && (!conversation || conversation.chat.source === 'web');
+    // Only the owner configures the model; maintainers see readiness instead.
+    const configurable = model.runtime.can_configure !== false;
+    settings.hidden = !configurable;
+    settings.open = configurable && !available && (!conversation || conversation.chat.source === 'web');
     if (pendingArchive) {
       const {id, live} = pendingArchive;
       pendingArchive = null;
@@ -551,7 +554,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
       if (conversation) paintTimeline(chatTurns());
       void loadChat(active);
     }
-    if (!available && !configured) $('device-agent-url').focus();
+    if (configurable && !available && !configured) $('device-agent-url').focus();
     if (available && !board_commands) void model.load(false);
   }
 
@@ -651,7 +654,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     panelAccess = 'restricted';
     panelMode = 'directory';
     accessNotice = reason ||
-      '设备助手需要主访问权限。请在控制机使用本机地址访问，或为远程访问配置主访问凭证。';
+      '设备助手需要主访问权限，或维护者角色对授权板卡的权限。请在控制机使用本机地址访问，或为远程访问配置主访问凭证。';
     chatNotice = null; chatWarnings = [];
     render(null, history); render(null, log); render(null, form);
     paintShell();

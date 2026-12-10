@@ -1,6 +1,7 @@
 """Exercise an owner HTTP request through the real Go journal and a fake USB process."""
 from contextlib import contextmanager, nullcontext
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -102,12 +103,13 @@ class FastbootSequenceTests(unittest.TestCase):
 
     def test_script_requires_explicit_usb_and_file_steps(self):
         artifact = 'b' * 24
-        steps, commands = parse_script(f'# example\ngetvar:version-IC\ndownload {artifact}\ncontinue\nwait-usb 0x1001 spacemit,k3 30')
+        steps, commands = parse_script(f'# example\ngetvar:version-IC\ndownload {artifact}\ncontinue\nwait-usb 0x1001 spl 30')
         self.assertEqual(steps[1], {'artifact_id': artifact})
-        self.assertEqual(steps[-1]['wait_usb'], {'product_id': 0x1001, 'version_ic': 'spacemit,k3', 'seconds': 30})
+        self.assertEqual(steps[-1]['wait_usb'], {'product_id': 0x1001, 'version_ic': 'spl', 'seconds': 30,
+                                                 'stages': ['spl']})
         self.assertNotIn('#', commands)
         for script in ('download:00000020', 'download /tmp/file', 'stage /tmp/file',
-                       'wait-usb 1001 spacemit,k3', 'getvar:version-IC\nwait-usb 1001 spacemit,k3 0'):
+                       'wait-usb 1001 spl', 'getvar:version-IC\nwait-usb 1001 spl 0'):
             with self.subTest(script=script), self.assertRaises(TaskError):
                 parse_script(script)
 
@@ -206,7 +208,21 @@ class FastbootSequenceTests(unittest.TestCase):
             fixture.manager.flash_discovery_argv = (sys.executable, str(helper))
             fixture.executor.features = lambda argv: {'custom_fastboot_sequence': True,
                 'eeprom_identity_supported': False, 'stream_flash_extended': False, 'k3_usb_speed_supported': False}
-            fixture.executor.fastboot_sequence = LocalFlashExecutor(root / 'flashing').fastboot_sequence
+            segments = []
+
+            def fastboot_sequence(argv, device, steps, check, *, on_event):
+                # DeckLab runs wait-usb itself: after the first segment's
+                # continue, the board enumerates again at the same port as SPL.
+                segments.append([step.get('command') or 'download' for step in steps])
+                result = LocalFlashExecutor(root / 'flashing').fastboot_sequence(argv, device, steps, check,
+                                                                                 on_event=on_event)
+                loader = copy.deepcopy(fixture.executor.candidates[0])
+                loader['device']['usb_address'] = 8
+                loader['identity']['version-IC'] = 'spacemit,k3'
+                fixture.executor.candidates = [loader]
+                return result
+
+            fixture.executor.fastboot_sequence = fastboot_sequence
             code, response = api('/api/flash-discover')
             self.assertEqual(code, 200, response)
             target, = response['targets']
@@ -222,7 +238,7 @@ class FastbootSequenceTests(unittest.TestCase):
             self.assertEqual(api('/api/artifact-seal', {'id':file_id})[0], 200)
             code, response = api('/api/flash-target', {'action':'sequence-save', 'name':'Debug loader',
                 'files':{'factory/loader.bin':file_id},
-                'script':'fastboot getvar version-IC\nfastboot stage factory/loader.bin\nfastboot continue\nwait-usb 1001 spacemit,k3'})
+                'script':'fastboot getvar version-IC\nfastboot stage factory/loader.bin\nfastboot continue\nwait-usb 1001 spl'})
             self.assertEqual(code, 200, response)
             self.assertEqual(response['preset']['files'], {'factory/loader.bin':file_id})
             preset = {key: response['preset'][key] for key in ('id', 'revision')}
@@ -254,6 +270,9 @@ class FastbootSequenceTests(unittest.TestCase):
             self.assertEqual(receipts[1]['artifact']['sha256'], hashlib.sha256(payload).hexdigest())
             self.assertEqual(receipts[2]['command'], 'continue')
             self.assertEqual(receipts[-1]['observed_selector']['usb_address'], 8)
+            self.assertEqual((receipts[-1]['step'], receipts[-1]['step_kind'], receipts[-1]['observed_stage']),
+                             (4, 'wait-usb', 'spl'))
+            self.assertEqual(segments, [['getvar:version-IC', 'download', 'continue']])
             self.assertEqual(fixture.manager.artifacts.get(file_id)['state'], 'ready')
             fixture.manager.artifacts.expire(now=time.time() + 8 * 86400)
             self.assertEqual(fixture.manager.artifacts.get(file_id)['state'], 'ready')

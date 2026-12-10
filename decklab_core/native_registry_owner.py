@@ -622,7 +622,7 @@ class NativeRegistryOwner:
                     error = TaskError(detail if isinstance(detail, str) and detail in _BOARD_DENIALS
                                       else 'board execution lease or resource unavailable', 423)
                     blocking = reply.get('blocking_task_id')
-                    if (operation in ('accept-board', 'board-identity')
+                    if (operation in ('accept-board', 'board-identity', 'board-lease')
                             and isinstance(blocking, str) and TASK_ID.fullmatch(blocking)):
                         error.blocking_task_id = blocking
                     if operation == 'board-identity':
@@ -1255,7 +1255,7 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         result = self._call('board-lease', dict(document, action=action),
                             mutates=action in ('claim', 'renew', 'release', 'recover'))
-        return {key: result[key] for key in ('input_owner', 'execution_lease') if key in result}
+        return {key: result[key] for key in ('input_owner', 'execution_lease', 'center_hold') if key in result}
 
     def fence_board_actor(self, actor):
         self._require_board_runtime()

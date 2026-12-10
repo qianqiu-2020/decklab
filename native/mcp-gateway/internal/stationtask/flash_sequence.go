@@ -42,6 +42,173 @@ func (s flashSequence) valid() bool {
 	return true
 }
 
+type flashSequenceTarget struct {
+	TargetID   string `json:"target_id"`
+	Generation string `json:"target_generation"`
+	Endpoint   string `json:"usb_endpoint"`
+}
+
+func (t flashSequenceTarget) valid() bool {
+	return taskReceiptID.MatchString(t.TargetID) && taskReceiptID.MatchString(t.Generation) && validProbeEndpoint(t.Endpoint)
+}
+
+func (d flashProbeDetails) currentTarget() flashSequenceTarget {
+	if d.Current != nil {
+		return *d.Current
+	}
+	return flashSequenceTarget{TargetID: d.TargetID, Generation: d.Generation, Endpoint: d.Endpoint}
+}
+
+// sequenceIdentityProven mirrors controlled download: a new enumeration of a
+// registered board needs its EEPROM or strong serial, a matching USB
+// iSerialNumber, an echo on its console, or a BootROM that DeckLab reset
+// itself. An enumeration on the port chain the task already holds is the
+// board's by that exclusive hold, because neither ROM nor SPL answers a
+// serial. Another board's serial is a mismatch either way. Hosts report the
+// descriptor serial in either case, so it is compared without case.
+func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort bool) bool {
+	var device struct {
+		USBSerial *string `json:"usb_serial"`
+	}
+	described := json.Unmarshal(observed.Device, &device) == nil && device.USBSerial != nil && *device.USBSerial != ""
+	descriptor := described && strings.EqualFold(*device.USBSerial, serial)
+	reported, eeprom := sequenceBoardSerial(observed.Identity.Serial), sequenceBoardSerial(observed.Identity.EEPROM)
+	if reported != "" && reported != serial || eeprom != "" && eeprom != serial {
+		return false
+	}
+	if samePort {
+		return true
+	}
+	var link struct {
+		State  string `json:"state"`
+		Serial string `json:"serial"`
+	}
+	linked := json.Unmarshal(observed.UARTLink, &link) == nil && link.State == "linked" && link.Serial == serial
+	return observed.bootROM() || eeprom == serial || reported == serial || descriptor || linked
+}
+
+// sequenceBoardSerial drops the defaults firmware reports instead of a board
+// serial, such as K1 SPL's 0123456789ABCDEF; it mirrors placeholder_serial in
+// decklab_core/flash_discovery.py.
+func sequenceBoardSerial(value string) string {
+	compact := strings.NewReplacer("-", "", ":", "").Replace(strings.ToLower(strings.TrimSpace(value)))
+	switch compact {
+	case "unknown", "unknow", "default", "serial", "serialno", "0123456789", "123456789", "12345678", "1234567890",
+		"abcdef", "none", "null", "dfudevice", "spacemit", "fastboot", "device", "123456789abcdef", "0123456789abcdef":
+		return ""
+	}
+	for _, char := range compact {
+		if char != rune(compact[0]) {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// retargetFlashSequence pins the enumeration a wait-usb step verified, so the
+// task's holds follow the board to its new generation or USB path.
+func retargetFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, now float64) error {
+	current := d.currentTarget()
+	if d.Sequence == nil || d.Phase != "inspection-issued" || !taskReceiptID.MatchString(req.NextTarget) ||
+		!taskReceiptID.MatchString(req.NextGen) || !safeFlashExecuteValue(req.Document) {
+		return invalidFlashSequence
+	}
+	if req.NextTarget == current.TargetID && req.NextGen == current.Generation {
+		return flashProbeStale
+	}
+	var row flashObservationRow
+	err := row.scan(tx.QueryRowContext(ctx, "SELECT "+flashObservedColumns+" FROM flash_targets f WHERE f.id=?", req.NextTarget))
+	if errors.Is(err, sql.ErrNoRows) {
+		return flashProbeStale
+	}
+	if err != nil {
+		return err
+	}
+	var stored struct {
+		Device     json.RawMessage `json:"device"`
+		Endpoint   string          `json:"endpoint"`
+		Superseded string          `json:"superseded_by"`
+	}
+	if json.Unmarshal(row.Document, &stored) != nil {
+		return flashProbeStale
+	}
+	observed, err := normalizeObservedFlashDevice(flashObservation{Selector: string(stored.Device)})
+	if err != nil || observed.Endpoint != stored.Endpoint || !validProbeEndpoint(stored.Endpoint) || !row.Present ||
+		stored.Superseded != "" || row.Generation != req.NextGen || !selectedSequenceAttachment(row.Document) ||
+		row.Serial != nil && *row.Serial != "" && *row.Serial != d.Serial {
+		return flashProbeStale
+	}
+	var evidence flashPreviewTarget
+	if json.Unmarshal(req.Document, &evidence) != nil {
+		return invalidFlashSequence
+	}
+	expected, err := flashExecuteFingerprint(string(stored.Device))
+	if err != nil {
+		return flashProbeStale
+	}
+	if fingerprint, err := flashExecuteFingerprint(string(evidence.Device)); err != nil || fingerprint != expected {
+		return flashProbeStale
+	}
+	if d.Serial != "" {
+		// The task's own previous attachment may still be listed until the
+		// next discovery snapshot; any other present target of this board is
+		// a conflict, as in controlled download.
+		var conflict bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)
+			OR EXISTS(SELECT 1 FROM flash_targets WHERE id NOT IN (?,?) AND serial=? AND present=1
+			AND coalesce(json_extract(document,'$.superseded_by'),'')='')`,
+			d.Serial, row.ID, current.TargetID, d.Serial).Scan(&conflict); err != nil {
+			return err
+		}
+		if conflict || !sequenceIdentityProven(evidence, d.Serial, stored.Endpoint == current.Endpoint) {
+			return flashProbeStale
+		}
+	}
+	next := flashSequenceTarget{TargetID: row.ID, Generation: row.Generation, Endpoint: stored.Endpoint}
+	var busy bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_resource_holds WHERE resource IN (?,?,?) AND task_id<>?)`,
+		"flash-target:"+next.TargetID, "flash-usb:local:"+next.Endpoint,
+		"board-test-usb:"+strings.Replace(next.Endpoint, ".", "-", 1), req.TaskID).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return flashProbeHeld
+	}
+	if d.Serial != "" {
+		var original, fields map[string]json.RawMessage
+		if json.Unmarshal(row.Document, &original) != nil || original == nil || json.Unmarshal(req.Document, &fields) != nil {
+			return invalidFlashSequence
+		}
+		for _, key := range []string{"identity", "mode", "usb_link_speed", "chip", "profile", "inspection", "modes", "supported",
+			"reason", "diagnostic", "preparable", "label", "uart_link"} {
+			if field, ok := fields[key]; ok {
+				original[key] = field
+			}
+		}
+		document, err := json.Marshal(original)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE flash_targets SET serial=?,document=?,seen=? WHERE id=? AND generation=?",
+			d.Serial, string(document), now, row.ID, row.Generation); err != nil {
+			return err
+		}
+	}
+	previous := flashProbeResources(d)
+	d.Current = &next
+	for _, resource := range previous {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM flash_resource_holds WHERE resource=? AND task_id=?", resource, req.TaskID); err != nil {
+			return err
+		}
+	}
+	for _, resource := range flashProbeResources(d) {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)", resource, req.TaskID, now); err != nil {
+			return err
+		}
+	}
+	return saveFlashProbeDetails(ctx, tx, req.TaskID, d)
+}
+
 func selectedSequenceAttachment(raw json.RawMessage) bool {
 	var observation struct {
 		Device flashUSBSelector `json:"device"`
@@ -103,7 +270,10 @@ func finishFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeRequest,
 		if issued {
 			d.Write, outcome = "unknown", "unknown"
 		}
-		return terminalFlashProbe(ctx, tx, req.TaskID, d, state, outcome, req.Error, req.Cleanup, now)
+		if err := terminalFlashProbe(ctx, tx, req.TaskID, d, state, outcome, req.Error, req.Cleanup, now); err != nil {
+			return err
+		}
+		return recordSequenceTarget(ctx, tx, req.TaskID, d)
 	}
 	var result struct {
 		Steps int `json:"steps_completed"`
@@ -115,6 +285,22 @@ func finishFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeRequest,
 	if err := terminalFlashProbe(ctx, tx, req.TaskID, d, "completed", "observed", "", true, now); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE tasks SET result=json_set(result,'$.steps_completed',?) WHERE id=?`, result.Steps, req.TaskID)
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET result=json_set(result,'$.steps_completed',?) WHERE id=?`, result.Steps, req.TaskID); err != nil {
+		return err
+	}
+	return recordSequenceTarget(ctx, tx, req.TaskID, d)
+}
+
+// recordSequenceTarget reports the verified enumeration a wait-usb step moved
+// to, so the next operation uses that target generation.
+func recordSequenceTarget(ctx context.Context, tx *sql.Tx, id string, d flashProbeDetails) error {
+	if d.Current == nil || d.Serial == "" {
+		return nil
+	}
+	target, err := json.Marshal(controlDownloadTarget{Serial: d.Serial, TargetID: d.Current.TargetID, Generation: d.Current.Generation})
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE tasks SET result=json_set(result,'$.flash_target',json(?)) WHERE id=?`, string(target), id)
 	return err
 }

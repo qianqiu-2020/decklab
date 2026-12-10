@@ -5,6 +5,7 @@ export interface Runtime {
   configured?: boolean;
   board_commands?: boolean;
   terminal_observe?: boolean;
+  can_configure?: boolean;
   url?: string;
   runtime?: string;
   model_url_guard?: boolean;

@@ -61,6 +61,7 @@ interface FlashingOptions {
   copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
   clientId?: string;
   isOwner?(): boolean;
+  canRecoverHolds?(): boolean;
   maintenanceActor?(): string;
   canManageFastbootSequences?(): boolean;
   bindControl(target: Board): void;
@@ -205,7 +206,7 @@ function create(options: FlashingOptions) {
     select:function (target, capabilities) { return selectTarget(target, true, {target:target, capabilities:capabilities}); }
   });
   var downloadPreparation = createDownloadPreparation({
-    request:client.request, canRecoverBoard:function () { return !!options.isOwner?.(); },
+    request:client.request, canRecoverBoard:function () { return !!(options.canRecoverHolds ?? options.isOwner)?.(); },
     control:downloadControl, targets:downloadTargets, discover:async function (preserveBootROM) {
       return !!await downloadTargets.discover(undefined, true, preserveBootROM);
     },

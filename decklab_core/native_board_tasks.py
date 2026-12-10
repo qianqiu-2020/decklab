@@ -46,7 +46,10 @@ class NativeBoardOwnership(BoardInputOwnership):
         except TaskError as error:
             code = ('lease-worker-unavailable' if error.status == 503 else
                     _LEASE_CODES.get(str(error), 'input-owned'))
-            raise self._error(str(error), code, error.status) from error
+            failure = self._error(str(error), code, error.status)
+            # Name the task that holds the board so the caller can read or cancel it.
+            failure.blocking_task_id = getattr(error, 'blocking_task_id', None)
+            raise failure from error
 
     def check_serial_access(self, serial, task_id='', connection_id='', *, uart_path=''):
         if not TASK_ID.fullmatch(connection_id):

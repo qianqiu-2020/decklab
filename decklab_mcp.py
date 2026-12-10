@@ -3,7 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
-from decklab_core.collaboration import (MAINTAINER_FLASH_TOOLS, MAINTAINER_VISUAL_TOOLS,
+from decklab_core.collaboration import (MAINTAINER_FLASH_TOOLS, MAINTAINER_RECOVERY_TOOLS, MAINTAINER_VISUAL_TOOLS,
                                         OWNER_OR_DEVICE_MAINTAINER_TOOLS, ROLE_TOOLS)
 from decklab_core.compat import GRANT_PREFIXES
 from dataclasses import dataclass, field
@@ -53,7 +53,7 @@ OWNER_TOOLS = frozenset({'list_control_slots', 'scan_home_assistant_slots', 'sav
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
                          'identify_board_at_control_slot',
                          'save_local_test_case', 'delete_local_test_case',
-                         'confirm_image_preparation_recovery', 'get_fleet_station', 'enroll_fleet_station',
+                         'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
                          'list_agent_grants', 'create_agent_grant', 'revoke_agent_grant', 'create_web_share_link',
                          'get_probe_settings', 'set_probe_settings', 'list_device_agent_chats', 'read_device_agent_chat',
@@ -62,7 +62,7 @@ OWNER_TOOLS = frozenset({'list_control_slots', 'scan_home_assistant_slots', 'sav
                          'prepare_device_replacement', 'reconnect_serial', 'list_controller_image_sources',
                          'import_controller_image', 'list_team_test_groups',
                          'list_team_test_group_members', 'inspect_team_test_failure', 'retry_team_test_case',
-                         'download_controller_image', 'confirm_task_recovery'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
+                         'download_controller_image'}) | (STATION_OWNER_TOOLS | DEVICE_AGENT_MODEL_OWNER_TOOLS
                                                        | DESKTOP_OWNER_TOOLS | BOARD_INFORMATION_OWNER_TOOLS | FLASH_OWNER_TOOLS
                                                        | TITANX_OWNER_TOOLS | VISUAL_CASE_OWNER_TOOLS)
 
@@ -74,6 +74,8 @@ USB_TARGET_HELP = ('要让板卡进入 BootROM 下载模式并取得已核实的
                    '主访问用户、全部设备授权或单板维护者可调用 list_flash_targets。'
                    '单板授权请让同事在网页「刷机工作区」选中实际 USB 端口、读取板载身份，'
                    '核对板号后点击「复制 USB 目标信息」并交给 AI。')
+TARGET_SERIAL_MISMATCH = ('USB 目标的 serial 与该连接代次核实的板号不一致；请用 reboot_to_bootrom 或 '
+                          'list_flash_targets 重新取得目标')
 DELEGATED_BOARD_TOOLS = frozenset({'diagnose_board', 'run_board_visual_test', 'get_board_visual_test'})
 SINGLE_BOARD_AGENT_TOOLS = MAINTAINER_VISUAL_TOOLS
 IDENTIFIED_BOARD_TOOLS = frozenset({
@@ -101,7 +103,7 @@ def tool_exclusions(scope):
     if base == 'device' and role == 'maintainer':
         excluded -= {'list_flash_targets'}
     if scope != 'owner' and (role != 'maintainer' or base not in ('all', 'device')):
-        excluded |= MAINTAINER_FLASH_TOOLS
+        excluded |= MAINTAINER_FLASH_TOOLS | MAINTAINER_RECOVERY_TOOLS
     if scope not in ('owner', 'device:maintainer'):
         excluded |= OWNER_OR_DEVICE_MAINTAINER_TOOLS
     return excluded
@@ -115,6 +117,12 @@ StationTaskKind = Literal[MCP_TASK_KINDS]
 # A wait stays inside one MCP call so an Agent does not spend a model turn per
 # poll. The collector remains the authority; each loop re-reads its receipt.
 TASK_WAIT_MAX_SECONDS = 60
+# MCP clients commonly abandon a call after 60 s. Every waiting tool returns
+# within this budget, measured from the start of the call, and reports a
+# still-running task with the get_task call that continues the wait.
+WAIT_CALL_BUDGET_SECONDS = 45
+# Time kept back from the wait for reading the final receipt and event pages.
+WAIT_DRAIN_RESERVE_SECONDS = 5
 TASK_POLL_INTERVAL = 0.25
 TASK_ACTIVE_STATES = ('queued', 'running')
 SEQUENCE_EVENT_PAGES = 20
@@ -330,6 +338,19 @@ class Adapter:
 
     def renew_board(self, device, ttl=300, token=None):
         return self._change_board_lease(device, 'renew', ttl=ttl, token=token)
+
+    def recover_board_lease(self, device, expected_generation, process_stopped_confirmed, reason, token=None):
+        if type(expected_generation) is not int or not 1 <= expected_generation <= 2 ** 63 - 1:
+            raise ClientError('Recovery requires the observed lease generation from get_input_owner')
+        reason = self._recovery_reason(process_stopped_confirmed, reason)
+        client = self.client(token, device)
+        with self.writing(client, 'board-lease-recovery:' + client.serial):
+            result = client.post('/api/input-release', scope='board', expected_generation=expected_generation,
+                                 process_stopped_confirmed=True, reason=reason)
+        if not isinstance(result, dict) or result.get('ok') is not True or result.get('input_owner') is not None:
+            raise ClientError('Board lease recovery is unconfirmed; inspect get_input_owner',
+                              code='lease-unconfirmed')
+        return self._public_owner(result)
 
     def release_board(self, device, process_stopped_confirmed=False, reason='', token=None):
         return self._change_board_lease(device, 'release', token=token,
@@ -1041,10 +1062,27 @@ class Adapter:
             return client.task_by_request(request_id) if request_id else client.get('/api/task', id=task_id)
 
         result = read()
+        waited = None
         if wait_seconds:
-            result = self._wait_for_task(read, result, wait_seconds, until)
+            first = self._task_signature(result)
+            result = self._wait_for_task(read, result, min(wait_seconds, WAIT_CALL_BUDGET_SECONDS), until)
+            waited = until == 'terminal' or self._task_signature(result) == first
         result = self._task_with_flash_hint(result)
-        return self._compact_task(result) if compact else result
+        reply = self._compact_task(result) if compact else result
+        task = result.get('task') if isinstance(result, dict) else None
+        if waited and isinstance(task, dict) and task.get('state') in TASK_ACTIVE_STATES:
+            reply = dict(reply, timed_out=True, hint=self._continue_hint(task_id=task.get('id', '')))
+        return reply
+
+    @staticmethod
+    def _continue_hint(task_id='', device='', request_id=''):
+        """The call that resumes a wait that ended inside the call budget."""
+        if task_id:
+            selector = f"task_id='{task_id}'"
+        else:
+            selector = f"device='{device}', request_id='{request_id}'"
+        return (f'任务仍在进行，本次调用已在 {WAIT_CALL_BUDGET_SECONDS} 秒内返回。请调用 '
+                f"get_task({selector}, until='terminal', wait_seconds={WAIT_CALL_BUDGET_SECONDS}) 继续等待")
 
     def confirm_task_recovery(self, task_id, expected_updated, process_stopped_confirmed, reason, token=None):
         if type(expected_updated) not in (float, int) or not 0 < expected_updated <= 2**53:
@@ -1158,7 +1196,7 @@ class Adapter:
                                       to_serial=destination.serial or '', to_connection_id=destination.connection_id,
                                       to_path=to_path, destination_channel=to_channel, overwrite=overwrite)
 
-    def flash_client(self, target, token=None, writing=False):
+    def flash_client(self, target, token=None, writing=False, verify_serial=True):
         if not isinstance(target, FlashTarget) or bool(target.device) == bool(target.target_id):
             raise ClientError('Choose a registered device OR a USB target_id with target_generation')
         if target.device:
@@ -1167,10 +1205,22 @@ class Adapter:
             client = self.client(token, target.device, writing=writing)
             if not client.serial:
                 raise ClientError('Use a registered board or discover its USB flashing target')
+            if target.serial and target.serial != client.serial:
+                raise ClientError(TARGET_SERIAL_MISMATCH, status=409, code='usb-target-serial-mismatch')
             return client, {'key': client.key, 'serial': client.serial}
         if not re.fullmatch(r'[0-9a-f]{24}', target.target_id) or not target.target_generation or len(target.target_generation) > 200:
             raise ClientError('Use the exact USB target and generation returned by discovery')
-        return self.client(token), {'target_id': target.target_id, 'target_generation': target.target_generation}
+        client = self.client(token)
+        scope = {'target_id': target.target_id, 'target_generation': target.target_generation}
+        if target.serial and verify_serial:
+            # A copied reboot_to_bootrom target carries its verified board. The
+            # collector's capability reply names the board for that generation.
+            # Calls about an existing task skip this: a wait-usb step moves the
+            # task to a new generation, and the task itself names its board.
+            current = client.request('/api/flash-capabilities', query=scope)
+            if not isinstance(current, dict) or current.get('board_serial') != target.serial:
+                raise ClientError(TARGET_SERIAL_MISMATCH, status=409, code='usb-target-serial-mismatch')
+        return client, scope
 
     def flash_api(self, target, route, parameters=None, *, post=False, token=None):
         client, scope = self.flash_client(target, token, writing=post)
@@ -1248,11 +1298,12 @@ class Adapter:
             return isinstance(sequence, dict) and sequence.get('revision') == revision
 
         bounded(wait_seconds, 0, TASK_WAIT_MAX_SECONDS, 'wait_seconds')
+        started = time.monotonic()
         result = self._submit_usb_operation(target, 'sequence-run', 'fastboot-sequence', request_id, token,
                                             matches, id=preset_id, revision=revision)
         if not wait_seconds:
             return result
-        return self._wait_fastboot_sequence(target, result, wait_seconds, token)
+        return self._wait_fastboot_sequence(target, result, wait_seconds, token, started=started)
 
     @staticmethod
     def _compact_step(event):
@@ -1265,9 +1316,11 @@ class Adapter:
             step['elapsed_ms'] = event['step_elapsed_ms']
         return step
 
-    def _wait_fastboot_sequence(self, target, result, seconds, token):
-        started = time.monotonic()
-        deadline = started + seconds
+    def _wait_fastboot_sequence(self, target, result, seconds, token, started=None):
+        # The budget includes submission and leaves time to drain events.
+        started = time.monotonic() if started is None else started
+        budget = started + WAIT_CALL_BUDGET_SECONDS
+        deadline = min(started + seconds, budget - WAIT_DRAIN_RESERVE_SECONDS)
         task_id = (result.get('task') or {}).get('id', '')
         after, events, truncated = 0, {}, False
         latest = result
@@ -1292,11 +1345,15 @@ class Adapter:
             time.sleep(min(TASK_POLL_INTERVAL, max(0, deadline - time.monotonic())))
         # The task can end after the last event page was read; read the
         # remaining pages so the step list matches the final receipt.
+        pending = True
         for _ in range(SEQUENCE_EVENT_PAGES):
+            if time.monotonic() >= budget:
+                break
             page = self.flash_events(target, task_id, after=after, token=token)
             collect(page)
             truncated = truncated or bool(page.get('truncated_before'))
             if not page.get('events') or page.get('next_after', after) == after:
+                pending = False
                 break
             after = page['next_after']
         task = latest.get('task') or {}
@@ -1306,14 +1363,29 @@ class Adapter:
         if writes is None and isinstance(sequence, dict) and isinstance(sequence.get('script'), str):
             from decklab_core.native_flash_sequence import sequence_storage_writes
             writes = sequence_storage_writes(sequence['script'])
+        active = task.get('state') in TASK_ACTIVE_STATES
+        last = events[max(events)] if events else {}
+        waiting = None
+        if active and last.get('step_kind') == 'wait-usb' and last.get('status') == 'running':
+            expected = last.get('expected') if isinstance(last.get('expected'), dict) else {}
+            # The task holds the board while it waits; the wait ends by itself.
+            waiting = {'step': last.get('step'), 'stages': expected.get('stages') or [],
+                       'timeout_s': expected.get('seconds'),
+                       'note': 'DeckLab is waiting for the board to re-enumerate on USB; the board stays held '
+                               'until this step matches or times out. Read the serial log to see whether the '
+                               'loader started, or cancel_task to stop it.'}
         return {'ok': task.get('state') == 'completed', 'task_id': task_id,
                 'state': task.get('state', ''), 'outcome': task.get('outcome', ''),
                 'error': task.get('error', ''),
                 'storage_writes': writes or 'unknown',
+                **({'waiting': waiting} if waiting else {}),
                 'steps': [self._compact_step(events[key]) for key in sorted(events)],
                 'events_truncated': truncated,
+                **({'events_pending': True, 'next_after': after} if pending else {}),
                 'elapsed_s': round(time.monotonic() - started, 3),
-                'timed_out': task.get('state') in TASK_ACTIVE_STATES}
+                'timed_out': task.get('state') in TASK_ACTIVE_STATES,
+                **({'hint': self._continue_hint(task_id=task_id)}
+                   if task.get('state') in TASK_ACTIVE_STATES else {})}
 
     @staticmethod
     def _board_stage_markers(lines):
@@ -1377,6 +1449,12 @@ class Adapter:
         markers = self._board_stage_markers(lines)
         stage, basis = self._board_stage_decision(usb_mode, markers)
         evidence['usb_stage'] = _USB_STAGES[usb_mode][-1] if usb_mode else None
+        if usb_mode and basis == 'serial-log':
+            # The log shows the board left the stage of these enumerations.
+            # Report them as stale so the evidence does not contradict stage.
+            evidence['stale_usb_stage'], evidence['usb_stage'] = evidence['usb_stage'], None
+            for row in evidence.get('usb_targets', []):
+                row['stale'] = True
         if markers:
             evidence['serial_last_marker'] = markers[-1]
         if lines:
@@ -1406,7 +1484,10 @@ class Adapter:
             self.start_task(device=device, kind='hardware-enter-download', connection_id=connection_id,
                             token=token, request_id=request_id, wiring_revision=revision,
                             resolve_flash_target=True)
-        result = self.task(device=device, request_id=request_id, token=token, wait_seconds=wait_seconds,
+        # Keep the whole call, including the stage read below, inside the budget.
+        remaining = WAIT_CALL_BUDGET_SECONDS - WAIT_DRAIN_RESERVE_SECONDS - (time.monotonic() - started)
+        wait = max(0, min(wait_seconds, int(remaining)))
+        result = self.task(device=device, request_id=request_id, token=token, wait_seconds=wait,
                            until='terminal')
         task = result.get('task') or {}
         data = task.get('result') if isinstance(task.get('result'), dict) else {}
@@ -1424,6 +1505,7 @@ class Adapter:
             reply['error'] = '进入下载模式已完成，但没有核实到 USB 下载目标'
         if reply['timed_out']:
             reply['error'] = '任务仍在进行；用同一 request_id 再次调用 reboot_to_bootrom 或 get_task 继续等待'
+            reply['hint'] = self._continue_hint(device=device, request_id=request_id)
         try:
             reply['stage'] = self.board_stage(device, token=token)['stage']
         except ClientError:
@@ -1654,9 +1736,9 @@ class Adapter:
         if target is None:
             client, scope = self.client(token), {}
         else:
-            client, scope = self.flash_client(target, token)
+            client, scope = self.flash_client(target, token, verify_serial=False)
         query = {**scope, 'id': task_id, 'after': after}
-        deadline = time.monotonic() + wait_seconds
+        deadline = time.monotonic() + min(wait_seconds, WAIT_CALL_BUDGET_SECONDS)
         while True:
             result = client.request('/api/flash-events', query=query)
             if (result.get('events') or not wait_seconds or time.monotonic() >= deadline
@@ -1690,7 +1772,7 @@ class Adapter:
     def skip_flash_verification(self, target, task_id, confirm_skip, token=None):
         if confirm_skip is not True:
             raise ClientError('Explicit confirmation is required to stop the remaining readback')
-        client, scope = self.flash_client(target, token)
+        client, scope = self.flash_client(target, token, verify_serial=False)
         query = {**scope, 'id': task_id}
 
         def matches(task):
@@ -1713,7 +1795,7 @@ class Adapter:
 
     def confirm_flash_recovery(self, target, task_id, attempt_id, confirm_stopped, reason, token=None):
         reason = self._recovery_reason(confirm_stopped, reason)
-        client, scope = self.flash_client(target, token, writing=True)
+        client, scope = self.flash_client(target, token, writing=True, verify_serial=False)
 
         def read_task():
             task = client.request('/api/task', query={**scope, 'id': task_id}).get('task') or {}
@@ -2290,6 +2372,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         """Renew this caller's cached board lease; secret proof is never returned. An unconfirmed response blocks subsequent writes until renewal is confirmed or the original lease is recovered. Never claim another lease to repair a lost proof."""
         return call(ctx, adapter.renew_board, device=device, ttl=ttl)
 
+    @server.tool(annotations=write, structured_output=True)
+    def recover_board_lease(device: str, expected_generation: int, process_stopped_confirmed: bool, reason: str,
+                            ctx: Context) -> dict[str, Any]:
+        """Recover another caller's board execution lease after the operator confirms its original work has stopped. The station owner, or a maintainer for a board in its grant; leases held by a center allocation stay with the center. Read get_input_owner first and pass its generation as expected_generation, with the operator's reason. A changed lease is refused; read it again."""
+        return call(ctx, adapter.recover_board_lease, device=device, expected_generation=expected_generation,
+                    process_stopped_confirmed=process_stopped_confirmed, reason=reason)
+
     @server.tool(annotations=staging, structured_output=True)
     def release_board(device: str, ctx: Context, process_stopped_confirmed: bool = False,
                       reason: str = '') -> dict[str, Any]:
@@ -2438,15 +2527,15 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     def get_task(ctx: Context, task_id: str = '', device: str = '', request_id: str = '',
                  wait_seconds: int = 0, compact: bool = False,
                  until: Literal['change', 'terminal'] = 'change') -> dict[str, Any]:
-        """Read the original task by task_id OR this actor's request_id. Lifecycle state and physical outcome are independent; completed does not imply verification. Set wait_seconds (0-60) to poll inside this call. By default the call returns as soon as state, phase, outcome or updated changes; with until="terminal" it returns only when the task has ended or wait_seconds has passed. Set compact=true for a small summary with id, kind, state, outcome, error, phase, result.flash_target, result.steps_completed, result.control.observation, result.download_error and updated."""
+        """Read the original task by task_id OR this actor's request_id. Lifecycle state and physical outcome are independent; completed does not imply verification. Set wait_seconds (0-60) to poll inside this call; the call returns within 45 s whatever the value, and a task still running when that wait ends comes back with timed_out and a hint naming the call that continues it. By default the call returns as soon as state, phase, outcome or updated changes; with until="terminal" it returns only when the task has ended or wait_seconds has passed. Set compact=true for a small summary with id, kind, state, outcome, error, phase, result.flash_target, result.steps_completed, result.control.observation, result.download_error and updated."""
         return call(ctx, adapter.task, device=device, task_id=task_id, request_id=request_id,
                     wait_seconds=wait_seconds, compact=compact, until=until)
 
     @server.tool(annotations=write, structured_output=True)
     def confirm_task_recovery(task_id: str, expected_updated: float, process_stopped_confirmed: bool,
                               reason: str, ctx: Context) -> dict[str, Any]:
-        """Record the human operator's explicit confirmation that the original task and its external processes stopped. Station owner only. Review get_task first and supply its updated value as expected_updated. Use the operator's reason. Releases the matching recovery hold and preserves the original outcome. A lost response is checked by original task ID."""
-        return owner_call(ctx, adapter.confirm_task_recovery, task_id=task_id, expected_updated=expected_updated,
+        """Record the operator's explicit confirmation that the original task and its external processes stopped. The station owner, or a maintainer for a task on a board in its grant; holds from a center allocation stay with the center. Review get_task first and supply its updated value as expected_updated. Use the operator's reason. Releases the matching recovery hold and preserves the original outcome. A lost response is checked by original task ID."""
+        return call(ctx, adapter.confirm_task_recovery, task_id=task_id, expected_updated=expected_updated,
                           process_stopped_confirmed=process_stopped_confirmed, reason=reason)
 
     @server.tool(annotations=staging, structured_output=True)
@@ -2578,8 +2667,8 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=write, structured_output=True)
     def confirm_image_preparation_recovery(task_id: str, attempt_id: str, confirm_stopped: bool, reason: str,
                                            ctx: Context) -> dict[str, Any]:
-        """Owner only. After the operator confirms the original workstation image preparation process has stopped, release its cache hold using the task ID and flash.attempt_id from get_task. This preserves the original outcome and does not start a new preparation. After a lost response the tool reads back the original confirmation."""
-        return owner_call(ctx, adapter.confirm_image_preparation_recovery, task_id=task_id, attempt_id=attempt_id,
+        """The station owner, or a maintainer when the preparation belongs to a board in its grant. After the operator confirms the original workstation image preparation process has stopped, release its cache hold using the task ID and flash.attempt_id from get_task. This preserves the original outcome and does not start a new preparation. After a lost response the tool reads back the original confirmation."""
+        return call(ctx, adapter.confirm_image_preparation_recovery, task_id=task_id, attempt_id=attempt_id,
                           confirm_stopped=confirm_stopped, reason=reason)
 
     @server.tool(annotations=staging, structured_output=True)

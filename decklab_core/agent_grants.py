@@ -121,6 +121,12 @@ class AgentGrantStore:
                 return None
             return dict(row, fleet_maintenance={key: fleet[key] for key in fleet.keys() if fleet[key] is not None})
 
+    def center_actor(self, actor):
+        """Whether the actor's grant was redeemed from a center maintenance ticket."""
+        with self.lock:
+            return self.db.execute('SELECT 1 FROM grants g JOIN fleet_maintenance_redemptions r ON r.grant_id=g.id '
+                                   'WHERE g.actor=? LIMIT 1', (actor,)).fetchone() is not None
+
     def list(self, issuer=None):
         with self.lock:
             where, args = (' WHERE issuer=?', (issuer,)) if issuer is not None else ('', ())

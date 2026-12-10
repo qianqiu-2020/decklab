@@ -82,11 +82,15 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
   let fastbootSequenceAuthorized = false;
+  // Board maintainers recover holds on their boards; owner-only controls keep boardRecoveryAuthorized.
+  let maintainerRecoveryAuthorized = false;
+  const canRecoverHolds = () => boardRecoveryAuthorized || maintainerRecoveryAuthorized;
   const wiringEntry = mountWiringEntry(window, $('wiring-entry'), () => { void openWiringGuide('wiring'); });
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
     webUpdate.observeAccess(result);
     const recovery = result.board_recovery_authorized === true;
+    maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
     wiringEntry.authorize(recovery);
     const preview = result.desktop_preview_enabled === true;
     fastbootSequenceAuthorized = recovery || result.collaborator?.role === 'maintainer';
@@ -238,7 +242,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const isCurrent = terminalView.isCurrent;
   const serialInputOwner = sessionModules.serialInput.create({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
-    canRecover: function () { return boardRecoveryAuthorized; },
+    canRecover: canRecoverHolds,
     controllerName: terminalControllerName, owns: ownsInput, advance: deviceDirectory.advanceOwnership,
     update: function (view, owner) { if (isCurrent(view)) inputMode.fromReceipt(view, owner); }
   });
@@ -312,7 +316,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   updateWorkspaceTools = workspace.updateTools;
   const diagnostics = diagnosticsModule.create({
     byId:$, fetch:fetch, getBoard:deviceDirectory.find, isCurrent:isCurrent, formatBytes:fmt, copyText:copyText,
-    controllerName:terminalControllerName, canRecover: function () { return boardRecoveryAuthorized; }
+    controllerName:terminalControllerName, canRecover: canRecoverHolds
   });
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
   const taskUI: TaskUI = mountWorkbenchTasks({
@@ -328,7 +332,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     retrySSH:user => { void ssh.open(terminalView.current, user); },
     openBoardTest:task => { void boardTests.open(task); }, openTransfer:fileTransfer.review,
     openDetails:(ctx, id) => diagnostics.task(ctx, id), openLogs:() => { records.open('logs'); },
-    canRecover:() => boardRecoveryAuthorized,
+    canRecover:canRecoverHolds,
   });
   const titanxDialog = browser.document.getElementById('titanx-setup') as HTMLDialogElement | null;
   const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser) : undefined;
@@ -361,6 +365,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const flashing = createWorkbenchFlashEntry({
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
     isOwner: function () { return boardRecoveryAuthorized; },
+    canRecoverHolds: canRecoverHolds,
     maintenanceActor: () => maintenanceActor,
     canManageFastbootSequences: () => fastbootSequenceAuthorized,
     bindControl: function (context) {

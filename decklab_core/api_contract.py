@@ -61,7 +61,8 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
             'cross_platform_exclusive': False,
             'expiry': 'recovery', 'restart': 'recovery',
             'claim_replay_supported': False, 'proof_storage': 'hash-only',
-            'recovery': {'endpoint': '/api/input-release', 'human_owner_only': True,
+            'recovery': {'endpoint': '/api/input-release', 'human_owner_only': False,
+                         'authorized': ['station-owner', 'board-maintainer'], 'center_allocations': 'center-only',
                          'requires_expected_generation': True, 'requires_stop_confirmation': True},
         },
         'features': {
@@ -117,7 +118,8 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
                 'endpoint': '/api/task-cancel', 'cooperative': True,
                 'request_is_stop_confirmation': False, 'rollback': False,
             },
-            'cleanup_recovery': {'endpoint': '/api/task-recovery', 'human_owner_only': True,
+            'cleanup_recovery': {'endpoint': '/api/task-recovery', 'human_owner_only': False,
+                                 'authorized': ['station-owner', 'board-maintainer'], 'center_allocations': 'center-only',
                                  'requires_expected_updated': True, 'preserves_original_outcome': True},
         },
         'authorization': {

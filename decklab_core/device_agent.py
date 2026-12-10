@@ -384,6 +384,8 @@ class BoardTools:
         self.command_serial = ''
         self.terminal_serial = ''
         self.command_actor = 'device-agent/' + uuid.uuid4().hex
+        # A maintainer's turn is never presented to the collector as the owner.
+        self.owner = True
         self.borrowed_inputs = {}
         self.events = []
 
@@ -418,13 +420,14 @@ class BoardTools:
         if timeout <= 0:
             raise TimeoutError('board command deadline elapsed')
         conn = self.connect(timeout)
+        principal = {} if self.owner else {'X-DeckLab-Owner': '0'}
         try:
             if read:
                 conn.request('GET', route + '?' + urlencode(target),
-                             headers={'X-DeckLab-Actor': self.command_actor})
+                             headers={'X-DeckLab-Actor': self.command_actor, **principal})
             else:
                 conn.request('POST', route, body=json.dumps(target).encode(),
-                             headers={'Content-Type': 'application/json'})
+                             headers={'Content-Type': 'application/json', **principal})
             result = conn.getresponse()
             data = read_json(result, 4 * LIMIT)
             if not 200 <= result.status < 300:
@@ -788,8 +791,10 @@ class BoardTools:
 class DesktopTurn:
     """A short-lived actor with one board, one session and one current observation."""
     def __init__(self, tools, mode, grant_store, revoke, *, grant=None, execution_lease=None, include_screenshot=False,
-                 input_limits=None):
+                 input_limits=None, collaborator=None):
         self.tools = tools
+        # The maintainer who started this turn; the desktop session records it.
+        self.collaborator = collaborator
         self.mode = mode
         self.grant_store = grant_store
         self.revoke = revoke
@@ -824,6 +829,8 @@ class DesktopTurn:
         conn = self.tools.connect(40 if target.get('initial_setup') or target.get('system_login') else 15)
         try:
             if write:
+                if self.collaborator and path == '/api/desktop/open':
+                    headers['X-DeckLab-Collaborator'] = json.dumps(self.collaborator, ensure_ascii=True)
                 conn.request('POST', path, body=json.dumps({**target, 'actor': grant['actor']}).encode(),
                              headers={**headers, 'Content-Type': 'application/json'})
             else:
@@ -870,7 +877,8 @@ class DesktopTurn:
             if not board or not board.get('serial'):
                 raise AgentError('请选择在线且已确认板号的设备')
             if not self.grant:
-                _, self.grant = self.grant_store.issue('device', serial=board['serial'], ttl=180)
+                name = '设备助手 · ' + self.collaborator['name'] if self.collaborator else ''
+                _, self.grant = self.grant_store.issue('device', serial=board['serial'], ttl=180, name=name[:64])
             session = self.request('/api/desktop/open', write=True).get('session') or {}
             self.session_id = session.get('id') or ''
             if not self.session_id or session.get('serial') != self.grant['serial']:

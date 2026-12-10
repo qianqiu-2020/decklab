@@ -16,9 +16,12 @@
 - 自动登记的工位可以在初始化向导中修改工位名称，中心同步修改域名并换发证书。
 - 设备列表新增「按接口」排序，按串口线所在的物理 USB 口排列，离线板卡留在原位。工位管理员可在「USB 接线」中给每个口起别名，列表按别名排序，并显示已命名但当前没有板卡的空接口。
 - MCP 新增 `reboot_to_bootrom`，一次调用让板卡回到 BootROM 下载模式，并返回核实过的 USB 下载目标。从 BootROM、SPL、U-Boot 或系统中调用都适用。
+- 板卡维护者可以恢复授权板卡上的任何占用，包括执行占用、刷机任务、板卡用例、属于该板卡的工位镜像准备、清理失败的后台任务和团队任务。此前只有工位管理员可以恢复其他人留下的占用。网页具名邀请的维护者作用于整个工位，Agent 授权和中心授权只作用于各自的板卡范围。恢复仍须填写原因，采集服务在服务端核对板卡范围，并在板卡事件中记录恢复者。中心分配留下的占用仍只能在中心处理。MCP 新增 `recover_board_lease`，`confirm_task_recovery` 和 `confirm_image_preparation_recovery` 对维护者开放。
+- 维护者可以使用网页设备助手，权限与管理员相同，包括执行板端命令、旁观共享终端和操作桌面，但只能作用于授权的板卡。每个人只能看到自己的会话。模型配置和运行环境设置仍只有工作站管理员能改。维护者发起的操作记在该成员名下，不再记成管理员。
 - MCP 新增 `get_board_stage`，根据本板在线 USB 下载目标和串口启动横幅判断板卡停在哪个阶段，并在 `basis` 中说明判断依据。
 - `get_task` 和 `get_flash_events` 可以用 `wait_seconds` 等待变化，`get_task` 还可以用 `until="terminal"` 等到任务结束。`run_fastboot_sequence` 可以等待序列结束，并返回逐步结果。
 - `list_devices` 可以按 `device` 只返回一块板，并用 `compact` 精简返回字段。`read_live_log_preview` 可以用 `tail_lines` 和 `grep` 只取需要的行。
+- 自定义 Fastboot 序列的 `wait-usb` 改为写启动阶段：`bootrom`、`spl` 或 `uboot`。芯片名不再接受，保存时直接报错，因为芯片名分不出 SPL 和 U-Boot，还会丢掉对 BootROM 的检查。
 
 ### Changed
 
@@ -30,7 +33,15 @@
 - 板级授权的 Agent 可以读到接线版本，用 `start_task` 执行硬件任务时不再因为缺少 `wiring_revision` 返回 409。
 - 通过 HTTPS 监听访问终端流时不再报 `slot` 属性错误。
 - 进入下载模式的任务失败时，回执保留采集端给出的原因，便于区分目标被占用、匹配到多个设备和设备消失。
+- 自定义 Fastboot 序列的 `wait-usb` 改由 DeckLab 执行：按同一 USB 端口链或相同的板卡序列号（USB 描述符或探测读到的 EEPROM）认定重新枚举的板子。此前调试版 U-Boot 在 USB 3 超高速一侧枚举时路径变了，序列会报找不到新枚举。现在新枚举仍要通过板卡身份核对，阶段不符（例如掉回 BootROM）时直接失败，任务转到新的目标代次后再继续，结束时在 `result.flash_target` 返回最后核实的目标。Windows 工位用同样的规则。
 - 中心管理员可以为自动登记的工位分配域名。分配时须保留登记 IP，工位随后签发同时覆盖域名和 IP 的证书。此前自动登记的工位只能签发 IP 证书，加上域名后证书申请会被拒绝。
+- `reboot_to_bootrom` 返回的 `flash_target` 可以原样传给 `run_fastboot_sequence` 和其他刷机工具。此前其中的 `serial` 字段不符合参数格式，调用会被拒绝。现在 `serial` 可选，传入时须与该连接代次核实的板号一致。
+- 带等待的 MCP 工具在 45 秒内返回。此前 `run_fastboot_sequence(wait_seconds=60)` 遇到 67 秒的任务时，客户端会在 60 秒报超时，拿不到结果。现在任务仍在进行时，回执带 `timed_out` 和继续等待用的 `get_task` 调用。
+- `get_board_stage` 在 SPL 卡住时不再同时给出 `usb_stage: bootrom`。BootROM 留下的旧枚举改为标记 `stale`。
+- `wait-usb` 在真板上能从 BootROM 走到 SPL 再到 U-Boot，K3 和 K1 都已验证。同一端口链上的新枚举按任务独占的端口认定，不再要求 SPL 报出板号；SPL 本来就不报，此前每次都等满 60 秒失败。SPL 和 U-Boot 答的 `version-bootloader` 相同，现在按是否报出真实板号区分，U-Boot 的默认值 `0123456789ABCDEF` 和 `dfu-device` 这类占位值不算板号。USB 描述符序列号不区分大小写。加载器先枚举、Fastboot 还没应答时（K1 SPL 约 150 毫秒后枚举），工位会重新探测，不再直接失败。
+- `run_fastboot_sequence` 等待期间不再返回 409「USB flash connection changed」。此前传入带 `serial` 的目标时，`wait-usb` 把任务移到新代次后，读取事件会按原代次重新核对板号而失败，任务其实还在执行。
+- 序列停在 `wait-usb` 时，超时回执带 `waiting`，说明在等哪一步、哪个阶段和超时。板卡被任务占用时，423 回复带 `blocking_task_id`，指出占用它的任务。
+- 维护者恢复占用在正式工位上可用。此前采集端查不到注册库，`recover_board_lease` 返回 503。中心分配的核对改由注册库完成；中心维护票据授权的成员留下的任务，只能由该成员或中心处理。
 
 ## [1.19.183] - 2026-12-10
 

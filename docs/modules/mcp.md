@@ -263,9 +263,9 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `start_task` | 提交设备识别、建立终端或板卡控制，包括复位、上电、断电、唤醒和进入下载模式。建立 SSH 或 ADB 会话需要板卡授权、全设备授权或主访问凭据。主访问 MCP 可用 `kind=ssh-connect` 和原连接编号、请求编号提交 SSH 用户及密码。登录成功并核对板卡身份后可保存凭据，回执无密码 |
 | `hardware_actions` | 查询可用控制动作、通路、接线版本和控制器观测。用 `list_devices` 返回的 `connection_id` 核对设备连接。带 `request_id` 提交板控任务后，`start_task` 会核对回执中的动作、板卡序列号和连接编号 |
 | `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
-| `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务。`category=flashing` 使用网页刷机记录的筛选，`target_id` 可限定为记录中指定的 USB 目标。`category=file-transfer` 查询文件传输。`connection_id` 按原连接筛选，给出未识别设备的 `device` 时默认使用该设备的当前连接。`get_task` 可传 `wait_seconds`（0–60）在本次调用内等待：默认在任务状态、阶段、结果或 `updated` 变化时返回，加 `until="terminal"` 则一直等到任务结束或超时。传 `compact=true` 只取小体积摘要 |
-| `reboot_to_bootrom` | 让板卡复位进入 USB BootROM 下载模式，并返回已核实的下载目标。这是回到 BootROM 的推荐入口。工具自己读取当前连接和接线版本，提交带 `resolve_flash_target=true` 的 `hardware-enter-download`，一直等到任务结束（最多 `wait_seconds`，默认 60 秒）。回执包含 `ok`、`flash_target`、耗时、错误、`download_error`、`timed_out` 和启发式启动阶段。同一个 `request_id` 返回原任务，应答丢失或超时后用它继续等；新的一次尝试换新的 `request_id` |
-| `get_board_stage` | 只读查询已识别板卡当前大概处于 BootROM、SPL、U-Boot 下载还是 Linux。先看本板已核实且在线的 USB 下载目标模式，再看最近串口日志中的启动横幅。Fastboot 命令回显和 `unknown variable` 警告不算阶段标记。只有日志显示板子已离开 USB 所示阶段时，较新的横幅才覆盖 USB 结论。`basis` 说明用了哪类证据。不发起板控动作，也不保证物理状态；需要确定时仍以串口为准 |
+| `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务。`category=flashing` 使用网页刷机记录的筛选，`target_id` 可限定为记录中指定的 USB 目标。`category=file-transfer` 查询文件传输。`connection_id` 按原连接筛选，给出未识别设备的 `device` 时默认使用该设备的当前连接。`get_task` 可传 `wait_seconds`（0–60）在本次调用内等待：默认在任务状态、阶段、结果或 `updated` 变化时返回，加 `until="terminal"` 则一直等到任务结束或超时。无论 `wait_seconds` 填多少，本次调用都在 45 秒内返回；任务仍在进行时，回执带 `timed_out=true` 和 `hint`，`hint` 写明继续等待要调用的 `get_task`。传 `compact=true` 只取小体积摘要 |
+| `reboot_to_bootrom` | 让板卡复位进入 USB BootROM 下载模式，并返回已核实的下载目标。这是回到 BootROM 的推荐入口。工具自己读取当前连接和接线版本，提交带 `resolve_flash_target=true` 的 `hardware-enter-download`，一直等到任务结束（最多 `wait_seconds`，整个调用在 45 秒内返回）。回执包含 `ok`、`flash_target`、耗时、错误、`download_error`、`timed_out` 和启发式启动阶段，任务仍在进行时另带 `hint`。`flash_target` 可以原样作为 `run_fastboot_sequence`、`probe_flash_target` 等工具的 `target` 参数。板卡已在 BootROM 时调用它，仍会再复位一次，已加载到内存的内容会丢失。同一个 `request_id` 返回原任务，应答丢失或超时后用它继续等；新的一次尝试换新的 `request_id` |
+| `get_board_stage` | 只读查询已识别板卡当前大概处于 BootROM、SPL、U-Boot 下载还是 Linux。先看本板已核实且在线的 USB 下载目标模式，再看最近串口日志中的启动横幅。Fastboot 命令回显和 `unknown variable` 警告不算阶段标记。只有日志显示板子已离开 USB 所示阶段时，较新的横幅才覆盖 USB 结论。这时那些 USB 目标是板子离开前留下的旧枚举，回执把它们标为 `stale`，`evidence.usb_stage` 为空，原来的模式放在 `evidence.stale_usb_stage`。`basis` 说明用了哪类证据。不发起板控动作，也不保证物理状态；需要确定时仍以串口为准 |
 | `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |
 | `compare_boots` | 返回网页「启动对比」同一份变化与线索。两块板都须在当前授权范围内 |
 | `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「复制此行链接」的定位路径。收件人使用自己的网页访问权限打开 |
@@ -306,7 +306,13 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 网页点一次按钮就在工位后台跑完整个流程，进度轮询几乎不花时间。MCP 每次轮询都是一次完整的模型回合，所以 `get_task` 和 `get_flash_events` 现在可以带 `wait_seconds`（0–60）。工具在本次调用内用较短间隔重新读取采集器。`get_task` 默认在任务状态、阶段、结果或 `updated` 有变化，或者任务结束时立即返回；只关心最终结果时加 `until="terminal"`，工具会跳过中间状态，等到任务结束或超时。默认值 0 保持原来的立即返回行为。
 
-`get_task(compact=true)` 只返回 `id`、`kind`、`state`、`outcome`、`error`、`phase`、`request_id`、`updated`，以及从结果中挑出的 `flash_target`、`steps_completed`、`control.observation` 和 `download_error`；Fastboot 序列还会带 `storage_writes`。需要完整进度阶段列表时不要传 `compact`。`reboot_to_bootrom` 和带 `wait_seconds` 的 `run_fastboot_sequence` 默认就是紧凑回执，并且都等到任务结束才返回。
+不少 MCP 客户端在一次调用超过 60 秒后会放弃等待，并报告 `The operation timed out.`，这时工位上的任务其实还在继续。所以所有带等待的工具（`get_task`、`get_flash_events`、`run_fastboot_sequence`、`reboot_to_bootrom`）都按整次调用计时，在 45 秒内返回。提交、等待和读取剩余步骤事件都算在里面。`wait_seconds` 仍可填 0–60，超过的部分不会生效。任务还没结束时，回执带 `timed_out=true` 和 `hint`，按 `hint` 调用 `get_task(task_id=…, until="terminal", wait_seconds=45)` 即可接着等，不会重复提交任务。
+
+`run_fastboot_sequence` 超时返回时，如果任务正停在某个 `wait-usb` 步骤，回执另带 `waiting`：`step` 是步骤编号，`stages` 是等待的启动阶段，`timeout_s` 是这一步的超时。这期间任务一直占着板卡，`reboot_to_bootrom` 等操作会得到 423，这是正常的；等它自己匹配或超时，或者用 `cancel_task` 停掉。板卡被其他任务占用时，423 回复会带 `blocking_task_id`，指出占用它的任务。
+
+从 `reboot_to_bootrom` 原样复制的 `flash_target` 带着 `serial`，工具只在提交新操作时核对它；读取已提交任务的事件、跳过回读和确认恢复时不再核对，因为 `wait-usb` 会把任务移到新的 `target_generation`。
+
+`get_task(compact=true)` 只返回 `id`、`kind`、`state`、`outcome`、`error`、`phase`、`request_id`、`updated`，以及从结果中挑出的 `flash_target`、`steps_completed`、`control.observation` 和 `download_error`；Fastboot 序列还会带 `storage_writes`。需要完整进度阶段列表时不要传 `compact`。`reboot_to_bootrom` 和带 `wait_seconds` 的 `run_fastboot_sequence` 默认就是紧凑回执，并且都等到任务结束或 45 秒的调用时限才返回。
 
 已结束的图形用例由工位直接读取原执行记录，执行服务离线时也可查看步骤与回执。
 用 `get_visual_case_replay` 传 `recorded=true` 读取最终截图。读取输入前截图时传入
@@ -337,9 +343,10 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | --- | --- |
 | `set_log_alias` | 给日志文件或单次启动设置或清除别名。单板维护者可修改授权板卡的日志别名 |
 | `disconnect_previous_desktop` | 操作者确认后，按 `list_desktop_sessions` 返回的会话编号断开原桌面连接，使用 `list_devices` 返回的当前板卡连接和自己的 `control_id`。确认断开后，用同一个 `control_id` 打开桌面。回执丢失时先回查原会话 |
-| `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。响应丢失时按原任务编号查找确认记录 |
-| `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次确认执行器已停止。单板维护者可解除自己发起的 USB 刷机任务的恢复占用。工位管理员也可处理其他发起者和板卡用例的恢复。原写入结果保留，掉线后按原任务查询 |
-| `confirm_image_preparation_recovery` | 用 `get_task` 核对工位镜像准备的原任务及 `flash.attempt_id`。操作者确认进程已停止后，提交原编号和判断依据，释放镜像缓存占用。响应丢失时回查原确认，保留任务结果 |
+| `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。工位管理员和授权板卡的维护者都可以调用，见下文「板卡维护者的恢复权限」。响应丢失时按原任务编号查找确认记录 |
+| `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次确认执行器已停止。维护者可以解除授权板卡上任何发起者的刷机、板卡用例和团队任务的恢复占用。中心分配留下的占用除外。原写入结果保留，掉线后按原任务查询 |
+| `confirm_image_preparation_recovery` | 用 `get_task` 核对工位镜像准备的原任务及 `flash.attempt_id`。操作者确认进程已停止后，提交原编号和判断依据，释放镜像缓存占用。维护者只能恢复属于授权板卡的镜像准备；不属于具体板卡的缓存占用仍由工位管理员处理。响应丢失时回查原确认，保留任务结果 |
+| `recover_board_lease` | 恢复其他调用者留下的板级执行占用。先用 `get_input_owner` 读取占用代次，操作者确认原操作已停止后，提交 `expected_generation` 和原因。工位管理员和授权板卡的维护者都可以调用；占用已变化时拒绝，需要重新读取 |
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
@@ -402,7 +409,13 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 单机默认仍可直接使用；平台或 Agent 需要跨连接执行占用时，先查询能力，再申请板级占用。
 占用只约束当前 collector，不能代替云平台的业务设备申请。到期、撤销或 collector 重启后进入恢复，
 不自动换一个占用重试。MCP 重启可能丢失内存中的证明，先用 `get_input_owner` 查看；
-原证明无法恢复时由主访问用户在网页明确恢复，查询不会泄露证明。
+原证明无法恢复时由工位管理员或该板卡的维护者明确恢复（网页或 `recover_board_lease`），查询不会泄露证明。
+
+#### 板卡维护者的恢复权限
+
+维护者可以恢复授权板卡上的任何占用：执行占用、刷机任务、板卡用例、属于该板卡的工位镜像准备、清理失败的后台任务和团队任务。网页具名邀请的维护者作用于整个工位。Agent 授权和中心授权只作用于各自范围：指定板卡的授权只能恢复该板卡，全部设备授权可以恢复任何已登记板卡。旁观者、操作者和串口连接范围的授权都不能恢复。
+
+恢复仍需填写原因，并照常核对原任务版本、执行编号、USB 目标代次和原连接。采集服务在服务端核对板卡范围，不依赖网页按钮。中心分配留下的占用仍由中心处理：板卡当前被中心分配占用时，或原任务属于中心分配时，维护者的恢复会被拒绝。每次恢复都写入板卡事件 `maintainer-recovery`，记录恢复者（Agent 的授权身份或 `collaborator/<邀请编号>`）和原因；原任务的恢复确认仍按工位管理员路径记录。维护者还可以用 `get_task(task_id=…)` 查看授权板卡上其他人留下、仍在等待恢复的任务，以便先核对再恢复。
 
 `start_task` 可传预先保存的 `request_id`；提交回执丢失后，用 `get_task(request_id=原编号)`
 读取原任务，不重新发送硬件动作。读取顶层 `state` 与 `outcome` 两个字段：
@@ -507,7 +520,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 - `fastboot getvar <变量>`：读取板端变量，例如 `version-IC`。
 - `oem ...`：发送板端厂商命令。它可能写存储，结果按执行器回执判断。
 - `download <文件编号>`：加载一个已封存的上传文件，同样只进 RAM。
-- `wait-usb <十六进制产品号> <芯片> <1–60 秒>`：等待同一条 USB 路径上重新枚举。芯片参数可以写 `k3` 或 `k1` 系列，也可以写精确的 version-IC；SPL 回答 `spacemit,k3`，BootROM 回答 `SPA3609`。超时后序列停止，任务保留已完成步骤。
+- `wait-usb <十六进制产品号> <bootrom|spl|uboot> <1–60 秒>`：由 DeckLab 等待同一块板重新枚举并到达指定阶段。阶段只能写这三个名字，芯片名一律在保存时拒绝。工位按同一端口链或相同的板卡序列号（USB 描述符或探测读到的 EEPROM）认定这块板，核对身份和阶段后把任务转到新的目标代次，再继续后续步骤。多个候选、身份或阶段不符、超时都会让序列停止，任务保留已完成步骤。回执带 `observed_stage` 和匹配到的 `usb_path`，结束后的 `result.flash_target` 是最后一次核实的目标。
 
 只包含 `stage`、`continue`、`getvar`、`wait-usb`、`download`、`reboot` 等内存步骤的序列，任务回执和 `get_task` 的 `flash.storage_writes` 会明确写 `none`，不再只留下 `write_result: "unknown"`。出现 `flash`、`erase`、`format`、`wipe` 或 `oem` 时写 `possible`，无法判断时写 `unknown`。这只是提示，是否写入仍以执行器回执为准。
 
@@ -523,11 +536,11 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 已登记并接好控制线的板卡，工位管理员和该板卡的维护者都可用 MCP 发起与网页一致的下载模式准备流程。维护者使用的板控动作须已启用「允许 AI」。先用 `list_devices` 取得当前连接编号，再用 `hardware_actions` 核对 `enter-download` 和接线版本。
 
-最省事的入口是 `reboot_to_bootrom(device, request_id)`：它自己读取当前连接和接线版本，提交带 `resolve_flash_target=true` 的 `hardware-enter-download`，等待任务结束并返回已核实的 `flash_target`。从 Linux、U-Boot、卡住的 SPL 或已在 BootROM 的状态都能用，重试时沿用同一个 `request_id`。控制器确认后，工位最多等约 30 秒核实新的 USB 枚举。复位生效前仍在运行的固件（例如正在做 DDR 训练的 SPL）可能先枚举出一个 USB 设备；这个设备读不到本板身份时，工位会放掉它，继续等下一次枚举。返回别的板号或串口回显不唯一时仍直接失败。需要自己控制参数时，也可以直接调用 `start_task`，传入 `kind="hardware-enter-download"`、`resolve_flash_target=true`、原连接编号、`wiring_revision` 和稳定的 `request_id`。返回未配置接线时，传空字符串作为接线版本。
+最省事的入口是 `reboot_to_bootrom(device, request_id)`：它自己读取当前连接和接线版本，提交带 `resolve_flash_target=true` 的 `hardware-enter-download`，等待任务结束并返回已核实的 `flash_target`。从 Linux、U-Boot、卡住的 SPL 或已在 BootROM 的状态都能用，重试时沿用同一个 `request_id`。板卡已在 BootROM 时，它同样会让控制器复位板卡，所以之前 `stage` 到内存里的 SPL 或 U-Boot 都会丢失，需要重新加载。控制器确认后，工位最多等约 30 秒核实新的 USB 枚举。复位生效前仍在运行的固件（例如正在做 DDR 训练的 SPL）可能先枚举出一个 USB 设备；这个设备读不到本板身份时，工位会放掉它，继续等下一次枚举。返回别的板号或串口回显不唯一时仍直接失败。需要自己控制参数时，也可以直接调用 `start_task`，传入 `kind="hardware-enter-download"`、`resolve_flash_target=true`、原连接编号、`wiring_revision` 和稳定的 `request_id`。返回未配置接线时，传空字符串作为接线版本。
 
 `wiring_revision` 和 `resolve_flash_target` 只用于 `hardware-*` 任务。其它任务传这些参数会明确报错，不会提示成接线版本不匹配。
 
-通过 `get_task(request_id=…)` 查看执行状态和 USB 核对结果。后续操作使用 `result.flash_target` 中的 `target_id` 和 `target_generation`，再调用 `flash_capabilities` 核对当前连接。只进入下载模式和核对 USB 时，磁盘数据保持原样。想知道板子当前大致在哪个启动阶段，可调用只读的 `get_board_stage`。
+通过 `get_task(request_id=…)` 查看执行状态和 USB 核对结果。后续操作使用 `result.flash_target` 中的 `target_id` 和 `target_generation`，再调用 `flash_capabilities` 核对当前连接。`flash_target` 也可以原样传给 `target` 参数；其中的 `serial` 会与该连接代次核实的板号比对，不一致时返回 `usb-target-serial-mismatch`。判断是不是新目标只看 `target_generation`：板子每次重新枚举都会得到新的代次，而同一个 USB 端口上的 `target_id` 往往保持不变。只进入下载模式和核对 USB 时，磁盘数据保持原样。想知道板子当前大致在哪个启动阶段，可调用只读的 `get_board_stage`。
 
 刷机进入支持跳过的回读阶段后，主访问客户端可在操作者明确确认时调用 `skip_flash_verification`。传入原任务编号、当前任务的 USB 目标与代次，以及 `confirm_skip=true`。任务若已切换到临时加载器，使用回执中的 `prepared_target_generation`。旧版固定板卡绑定使用已登记板卡目标。提交应答丢失时按原任务查询。回执中的 `verify_skip_requested` 表示已接受请求，最终的 `verify_result` 表示实际校验结果。
 

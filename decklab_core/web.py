@@ -442,14 +442,34 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 if not actor or len(actor) > 80:
                     return self._json(400, {'error': 'invalid lookup_actor'})
             connection_scope = self.headers.get('X-DeckLab-Connection')
-            result = TaskActions(self.manager).query(task_id, actor,
-                                           (q.get('serial') or [None])[0], limit, offset,
+            serial = (q.get('serial') or [None])[0]
+            principal = None
+            if task_id and not connection_scope:
+                from . import maintainer_recovery as recovery
+                try:
+                    principal = recovery.principal_from(self.headers, actor)
+                except TaskError as error:
+                    return self._json(error.status, {'error': str(error)})
+
+            def query(reader):
+                return TaskActions(self.manager).query(task_id, reader,
+                                           serial, limit, offset,
                                            connection_scope or (q.get('connection_id') or [None])[0],
                                            (q.get('target_serial') or [None])[0],
                                            (q.get('target_id') or [None])[0], request_id=request_id,
                                            flash_history=q.get('category') == ['flashing'],
                                            file_transfer_history=q.get('category') == ['file-transfer'],
                                            connection_scope=bool(connection_scope))
+            result = query(actor)
+            if (result.status == 404 and principal is not None and principal['serial'] in ('', serial)
+                    and actor != 'web'):
+                # A maintainer reviews another actor's task on its boards only
+                # while that task still waits for recovery.
+                owned = query('web')
+                task = owned.payload.get('task') if owned.status == 200 else None
+                if task and recovery.task_serials(task) and recovery.awaits_recovery(task) and (
+                        not principal['serial'] or recovery.task_serials(task) == [principal['serial']]):
+                    result = owned
             return self._json(result.status, result.payload)
 
         if route == '/api/input-owner':
@@ -824,7 +844,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     request.pop('execution_lease', None)
                 return self._post_payload(route, request)
         except (TransactionError, GrantRevoked) as error:
-            return self._json(error.status, {'ok': False, 'error': str(error), 'code': error.code})
+            failure = {'ok': False, 'error': str(error), 'code': error.code}
+            if getattr(error, 'blocking_task_id', None):
+                failure['blocking_task_id'] = error.blocking_task_id
+            return self._json(error.status, failure)
         except RegistryUnavailable as error:
             return self._json(error.status, {'ok': False, 'code': 'registry-unavailable', 'error': str(error)})
 
@@ -928,16 +951,46 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(result.status, result.payload)
         if route == '/api/image-prepare':
             from .image_preparation import for_manager
-            result = for_manager(self.manager).request(payload, payload.get('actor') or 'web')
+            from . import maintainer_recovery as recovery
+            actor = payload.get('actor') or 'web'
+            principal = None
+            if payload.get('action') == 'recover':
+                try:
+                    principal = recovery.principal_from(self.headers, actor)
+                    if principal is not None:
+                        original = self.manager.tasks.store.get(payload.get('task_id'))
+                        if original.get('kind') != 'image-prepare':
+                            raise TaskError('select the original image preparation task', 409)
+                        serials = recovery.authorize(self.manager, principal, recovery.task_serials(original),
+                                                     task=original)
+                        actor = 'web'
+                except TaskError as error:
+                    return self._json(error.status, {'ok': False, 'error': str(error)})
+            result = for_manager(self.manager).request(payload, actor)
+            if principal is not None and result.status == 200:
+                recovery.audit(self.manager, principal, serials, 'image-prepare', payload.get('task_id'),
+                               payload.get('reason'))
+                return self._json(200, dict(result.payload, recovered_by=principal['actor']))
             return self._json(result.status, result.payload)
         if route == '/api/task-recovery':
             from .board_maintenance import maintenance_for
+            from . import maintainer_recovery as recovery
             tasks = self.manager.tasks
             try:
+                actor = payload.get('actor') or 'web'
+                principal = recovery.principal_from(self.headers, actor)
+                if principal is not None:
+                    original = tasks.store.get(payload.get('id'))
+                    serials = recovery.authorize(self.manager, principal, recovery.task_serials(original),
+                                                 task=original)
+                    actor = 'web'
                 recover = (tasks.recover_native_operation if getattr(tasks, 'registry_owner', None) is not None
                            else maintenance_for(self.manager).recover_operation)
-                task = recover(payload.get('id'), payload.get('actor') or 'web', payload.get('expected_updated'),
+                task = recover(payload.get('id'), actor, payload.get('expected_updated'),
                                payload.get('process_stopped_confirmed'), payload.get('reason'))
+                if principal is not None:
+                    recovery.audit(self.manager, principal, serials, 'task', task['id'], payload.get('reason'))
+                    return self._json(200, {'ok': True, 'task': task, 'recovered_by': principal['actor']})
                 return self._json(200, {'ok': True, 'task': task})
             except TaskError as error:
                 return self._json(error.status, {'ok': False, 'error': str(error)})
@@ -1011,7 +1064,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             elif route == '/api/flash-selection':
                 result = flash.selection(payload, None, actor)
             elif route == '/api/flash-recovery':
-                result = flash.recovery(payload, None, actor)
+                result = self._flash_recovery(payload, None, actor, flash)
             elif route == '/api/flash-stream':
                 result = flash.stream(payload, None, actor)
             elif route == '/api/flash-calibrate':
@@ -1098,7 +1151,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             result = self._flash_actions(actor).selection(payload, d, actor)
             return self._json(result.status, result.payload)
         if route == '/api/flash-recovery':
-            result = FlashActions(self.manager).recovery(payload, d, actor)
+            result = self._flash_recovery(payload, d, actor, FlashActions(self.manager))
             return self._json(result.status, result.payload)
         if route == '/api/task-start':
             creator = self.headers.get('X-DeckLab-ADB-Share-Creator')
@@ -1110,6 +1163,38 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             result = TaskActions(self.manager).start(payload, d, actor, **options, **collaborator_options)
             return self._json(result.status, result.payload)
         return self._device_post(route, payload, d, actor)
+
+    def _flash_recovery(self, payload, device, actor, flash):
+        """A maintainer may recover another actor's flash, case or team hold on a board in scope."""
+        from . import maintainer_recovery as recovery
+        try:
+            principal = recovery.principal_from(self.headers, actor)
+            if principal is None:
+                return flash.recovery(payload, device, actor)
+            task = self.manager.tasks.store.get(payload.get('id'))
+            if task.get('actor') == actor != 'web':
+                # The caller's own task keeps the scoped maintainer path.
+                return flash.recovery(payload, device, actor)
+            target, generation = payload.get('target_id'), payload.get('target_generation')
+            if target:
+                details = task.get('flash') if isinstance(task.get('flash'), dict) else {}
+                known = {row.get('generation') for row in task.get('flash_targets') or []
+                         if isinstance(row, dict) and row.get('target_id') == target}
+                if not known:
+                    raise TaskError('flash task not found', 404)
+                known |= {details.get('target_generation'), details.get('prepared_target_generation')}
+                if generation is None and actor != 'web' or generation is not None and generation not in known - {None}:
+                    raise TaskError('USB flash recovery requires the original attachment', 409)
+            serials = recovery.authorize(self.manager, principal, recovery.task_serials(task), task=task)
+            if payload.get('serial') not in (None, '') and payload['serial'] not in serials:
+                raise TaskError('select the original board for recovery', 409)
+        except TaskError as error:
+            return api_response(error.status, {'ok': False, 'error': str(error)})
+        result = FlashActions(self.manager).recovery(dict(payload, actor='web'), device, 'web')
+        if result.status != 200:
+            return result
+        recovery.audit(self.manager, principal, serials, 'flash', task['id'], payload.get('reason'))
+        return api_response(200, dict(result.payload, recovered_by=principal['actor']))
 
     def _input_lease_post(self, route, payload, device, actor):
         from .board_ownership import ownership_for
@@ -1145,8 +1230,21 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 result = ownership.release(device.serial, actor, client, payload['execution_lease'],
                     stopped=payload.get('process_stopped_confirmed', False), reason=payload.get('reason', ''))
             else:
-                result = ownership.recover(device.serial, actor, payload.get('expected_generation'),
+                from . import maintainer_recovery as recovery
+                try:
+                    principal = recovery.principal_from(self.headers, actor)
+                    if principal is not None:
+                        serials = recovery.authorize(self.manager, principal, [device.serial] if device.serial else [],
+                                                     lease=ownership.current(device.serial))
+                except TaskError as error:
+                    return self._json(error.status, {'ok': False, 'error': str(error)})
+                result = ownership.recover(device.serial, 'web' if principal else actor,
+                    payload.get('expected_generation'),
                     stopped=payload.get('process_stopped_confirmed', False), reason=payload.get('reason', ''))
+                if principal is not None:
+                    recovery.audit(self.manager, principal, serials, 'board-lease',
+                                   str(payload.get('expected_generation')), payload.get('reason'))
+                    result = dict(result, recovered_by=principal['actor'])
             return self._json(200, result)
         except TransactionError as error:
             return self._json(error.status, {'ok': False, 'error': str(error), 'code': error.code})

@@ -37,7 +37,7 @@ from .web_tls import https_listener
 from .httpd import TERMINAL_STREAM_LIMIT, WebTCPServer, admit_terminal_stream
 from .terminal_access import terminal_channel
 from .network import ip_address, lan_hosts, station_https_origin, url_host
-from . import __version__, browser_auth, static_assets
+from . import __version__, browser_auth, maintainer_recovery, static_assets
 from .version import installation_version
 from .results import response as api_response
 from .request_json import load_object
@@ -937,6 +937,35 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _agent_execution_grant(self, token, purpose):
         return station_grant(self.server, self.grant_store, token, purpose)
 
+    def _assistant_member(self):
+        return self._current_collaborator()
+
+    def _assistant_principal(self):
+        """Who may use the browser device assistant, or None.
+
+        The owner sees every chat and any board. A maintainer is pinned to its
+        authorized boards ('serial' empty means station-wide) and its own chats.
+        """
+        if self._private_web_authorized():
+            return {'id': 'web', 'owner': True, 'serial': '', 'name': '', 'collaborator': None}
+        grant = self._agent_grant()
+        if grant is not None:
+            if grant.get('role') != 'maintainer' or grant['scope'] not in ('device', 'all'):
+                return None
+            name = (grant.get('name') or '').strip()[:64] or '板卡维护 Agent'
+            return {'id': grant['actor'], 'owner': False, 'name': name,
+                    'serial': grant['serial'] if grant['scope'] == 'device' else '',
+                    'collaborator': {'id': grant['id'], 'name': name}}
+        member = self._assistant_member()
+        if member and member['role'] == 'maintainer':
+            return {'id': 'collaborator/' + member['id'], 'owner': False, 'serial': '', 'name': member['name'],
+                    'collaborator': {'id': member['id'], 'name': member['name']}}
+        return None
+
+    def _assistant_still_authorized(self, principal):
+        current = self._assistant_principal()
+        return bool(current and current['id'] == principal['id'] and current['serial'] == principal['serial'])
+
     def _agent_route(self, route, *, write=False):
         if write and access_identity(self).credential == 'fleet-browser' and not browser_auth.same_origin(self):
             self.close_connection = True
@@ -961,7 +990,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _agent_execution_proxy(self, write):
         owner = self._private_web_authorized()
         grant = self._agent_grant()
-        if not owner and (not grant or grant['scope'] != 'device'):
+        principal = None if owner or grant and grant['scope'] == 'device' else self._assistant_principal()
+        if not owner and (not grant or grant['scope'] != 'device') and principal is None:
             if urlparse(self.path).path in VISUAL_CASE_ROUTES | {VISUAL_CASE_DEFINITION, '/api/board-visual-test'}:
                 return self._management_required('运行图形用例')
             return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
@@ -970,6 +1000,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         # checks scoped grants again.
         if owner:
             headers = {'X-DeckLab-Runner-Owner': '1'}
+        elif not grant:
+            # A maintainer invitation: the runner verifies the same member token.
+            headers = {'X-DeckLab-Runner-Member': self._share_cookie()}
         else:
             token, purpose = self._agent_execution_credential()
             headers = {'X-DeckLab-Runner-Fleet-Web': token} if purpose == 'web' else {'Authorization': 'Bearer ' + token}
@@ -1027,18 +1060,23 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _device_agent_chats(self, route):
         from .device_agent_chats import ChatError, chat_store
         from .visual_suites import visual_suites
-        if not self._private_web_authorized():
-            return self._json(403, {'error': '只有主访问凭证可以查看设备助手会话'})
+        principal = self._assistant_principal()
+        if principal is None:
+            return self._json(403, {'error': '查看设备助手会话需要主访问凭证或板卡维护权限'})
+        # The owner reviews every chat; a maintainer reads only chats it started.
+        reader = None if principal['owner'] else principal['id']
         try:
             query = dict(parse_qsl(urlparse(self.path).query))
             chats = chat_store(BASE)
             archived = self._has_separate_agent_runner()
+            if reader is not None and query.get('chat_id') and chats.principal(chat_id=query['chat_id']) != reader:
+                raise ChatError('会话不存在', 404)
             if route == '/api/device-agent/frame':
                 chat_id, turn_id, frame_id = (query.get(key) for key in ('chat_id', 'turn_id', 'frame_id'))
                 try:
-                    image = chats.frame(chat_id, turn_id, frame_id)
+                    image = chats.frame(chat_id, turn_id, frame_id, reader)
                 except ChatError as error:
-                    if error.status != 404 or not chat_id or not turn_id or not frame_id:
+                    if error.status != 404 or not chat_id or not turn_id or not frame_id or reader is not None:
                         raise
                     service = visual_suites(BASE)
                     _, frames = service.archive(chat_id, archived=archived)
@@ -1052,16 +1090,16 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._png(image)
             before = query.get('before', '')
             if 'chat_id' not in query and 'turn_id' not in query:
-                return self._json(200, chats.list(before, query.get('q', ''), query.get('source', '')))
+                return self._json(200, chats.list(before, query.get('q', ''), query.get('source', ''), reader))
             chat_id = query.get('chat_id')
             # Read the suite first so its terminal state cannot arrive ahead of the final archived turn.
             run_state, saved = visual_suites(BASE).archive(chat_id, archived=archived)
             if 'turn_id' in query:
-                source, turn = chats.turn_with_source(chat_id, query['turn_id'])
+                source, turn = chats.turn_with_source(chat_id, query['turn_id'], reader)
                 data = {'chat_id': chat_id, 'turn': turn}
                 turns = [turn]
             else:
-                data = chats.detail(chat_id, before)
+                data = chats.detail(chat_id, before, reader)
                 source, turns = data['chat']['source'], data['turns']
             if run_state and source == 'visual':
                 data['visual_run_state'] = run_state
@@ -1333,8 +1371,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         from .device_agent import AgentError
         from .device_agent_chats import ChatError, checked_id
 
-        if not self._private_web_authorized():
-            return self._json(403, {'error': '只有主访问凭证可以使用设备助手'})
+        principal = self._assistant_principal()
+        if principal is None:
+            return self._json(403, {'error': '使用设备助手需要主访问凭证或板卡维护权限'})
         if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
             return self._json(400, {'error': '需要 application/json 请求'})
         try:
@@ -1356,6 +1395,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         entry = browser_turn(turn_id)
         if entry is None:
             return self._json(404, {'error': '本轮已结束，请查看原会话'})
+        if not principal['owner']:
+            from .device_agent_chats import chat_store
+            try:
+                started_by = chat_store(BASE).principal(turn_id=turn_id)
+            except (OSError, sqlite3.Error):
+                return self._json(503, {'error': '设备助手会话记录暂不可用'})
+            if started_by != principal['id']:
+                return self._json(404, {'error': '本轮已结束，请查看原会话'})
         if not hmac.compare_digest(token, entry.token):
             return self._json(403, {'error': '此浏览器未启动该设备助手会话'})
         try:
@@ -1371,12 +1418,21 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
 
         delegated, reserved = scope != 'owner', scope == 'visual'
         grant = self._agent_grant() if delegated else None
+        principal = None if delegated else self._assistant_principal()
         if delegated and (not grant or grant['scope'] != 'device'):
             return self._json(403, {'error': '此调用需要该板卡的设备授权'})
-        if not delegated and not self._private_web_authorized():
-            return self._json(403, {'error': '只有主访问凭证可以使用设备助手'})
+        if not delegated and principal is None:
+            return self._json(403, {'error': '使用设备助手需要主访问凭证或板卡维护权限'})
+        maintainer = principal is not None and not principal['owner']
         if not write:
-            return self._json(200, {**configuration_status(configuration()), 'board_commands': True, 'terminal_observe': True})
+            status = configuration_status(configuration())
+            if maintainer:
+                # Maintainers learn readiness only; the model endpoint stays with the owner.
+                status = {key: status[key] for key in ('available', 'configured', 'runtime')}
+            return self._json(200, {**status, 'board_commands': True, 'terminal_observe': True,
+                                    **({'can_configure': False} if maintainer else {})})
+        if maintainer and (configure or retry):
+            return self._json(403, {'error': '只有主访问凭证可以修改设备助手的模型和运行配置'})
         if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
             return self._json(400, {'error': '需要 application/json 请求'})
         if retry:
@@ -1439,9 +1495,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     or type(allow_board_commands) is not bool
                     or type(share_terminal) is not bool
                     or (allow_board_commands or share_terminal) and (delegated or assertion or not (key and generation))
-                    or allow_visual_cases and (delegated or assertion
+                    or allow_visual_cases and (delegated or maintainer or assertion
                                                or not (key and generation and self.grant_store))
-                    or delegated and not (key and generation)
+                    or (delegated or maintainer) and not (key and generation)
                     or scope == 'diagnostics' and (desktop_mode != 'none' or assertion)
                     or desktop_mode != 'none' and not (key and generation and self.grant_store)
                     or not isinstance(assertion, str) or len(assertion) > 2000
@@ -1461,9 +1517,15 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 raise ValueError
         except (ValueError, UnicodeDecodeError):
             return self._json(400, {'error': '设备助手请求无效'})
-        tools = BoardTools(self._collector_connection, key, generation, share,
-                           serial=grant['serial'] if grant else '',
-                           authorized=self._agent_grant if grant else None)
+        if maintainer:
+            # Pin the turn to the maintainer's boards and re-check it before each tool.
+            tools = BoardTools(self._collector_connection, key, generation, share, serial=principal['serial'],
+                               authorized=partial(self._assistant_still_authorized, principal))
+            tools.owner = False
+        else:
+            tools = BoardTools(self._collector_connection, key, generation, share,
+                               serial=grant['serial'] if grant else '',
+                               authorized=self._agent_grant if grant else None)
         from .device_agent_chats import ChatError, chat_store
         import uuid
         try:
@@ -1495,8 +1557,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if browser_execution:
                     arguments += (browser_execution,)
                 fingerprint = hashlib.sha256(json.dumps(arguments).encode()).hexdigest()
+            # Delegated visual and diagnostic turns keep the archive's original
+            # board binding; only a browser assistant turn carries a principal.
+            started_by = principal or {'id': 'web', 'name': ''}
             existing, history = chats.begin(chat_id, turn_id, source, target, binding, message.strip(),
-                                            title=run_title, request_fingerprint=fingerprint)
+                                            title=run_title, request_fingerprint=fingerprint,
+                                            principal=started_by['id'], principal_name=started_by['name'])
             if existing is not None:
                 if reserved:
                     raise ChatError('图形测试已登记，请使用原会话和消息编号查看结果')
@@ -1523,7 +1589,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if desktop_mode != 'none' and not runtime_result:
             tools.desktop = DesktopTurn(tools, desktop_mode, self.grant_store, self._close_revoked_sessions,
                                         grant=grant, execution_lease=proof, include_screenshot=include_screenshot,
-                                        input_limits=input_limits)
+                                        input_limits=input_limits,
+                                        collaborator=principal['collaborator'] if maintainer else None)
         opened = False
         last_preview = 0
 
@@ -1971,9 +2038,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '只有网页操作者可以管理探测命令'})
             if grant and self.command == 'POST' and route in self.agent_denied_posts:
                 return self._json(403, {'error': 'Agent 分享令牌不能执行平台管理操作'})
+            # The collector re-checks this maintainer's board scope and the center exclusion.
+            recovery_maintainer = (None if self._owner_authorized()
+                                   else maintainer_recovery.edge_principal(grant, member))
             if agent_actor and self.command == 'POST' and route == '/api/flash-recovery' and not (
-                    grant and grant['scope'] == 'device' and grant.get('role') == 'maintainer'):
-                return self._json(403, {'error': '确认板卡刷机恢复需要单板维护权限'})
+                    grant and recovery_maintainer):
+                return self._json(403, {'error': '确认板卡刷机恢复需要板卡维护权限'})
             if grant and self.command == 'POST' and route in self.session_handoff_routes and not (
                     grant['scope'] == 'device' and grant.get('role') == 'maintainer'):
                 return self._json(403, {'error': '接管或交还共享终端需要单板维护授权'})
@@ -2054,8 +2124,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         return self._json(403, {'error': '板端命令需要主访问身份或 Agent 授权'})
                 except (ValueError, AttributeError):
                     return self._json(400, {'error': 'bad json'})
-            if self.command == 'POST' and route == '/api/task-recovery' and not self._owner_authorized():
-                return self._json(403, {'error': '只有主访问身份可以确认任务恢复'})
+            if (self.command == 'POST' and route == '/api/task-recovery' and not self._owner_authorized()
+                    and recovery_maintainer is None):
+                return self._json(403, {'error': '只有工位管理员或板卡维护者可以确认任务恢复'})
             if self.command == 'POST' and route == '/api/flash-calibrate' and not self._owner_authorized():
                 return self._json(403, {'error': 'USB calibration requires the web owner'})
             if self.command == 'POST' and route == '/api/input-release' and not self._owner_authorized():
@@ -2063,8 +2134,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     release = load_object(body or b'')
                 except (ValueError, AttributeError):
                     return self._json(400, {'error': 'bad json'})
-                if release.get('scope') == 'board' and release.get('execution_lease') is None:
-                    return self._json(403, {'error': '只有主访问身份可以确认板卡占用恢复'})
+                if (release.get('scope') == 'board' and release.get('execution_lease') is None
+                        and recovery_maintainer is None):
+                    return self._json(403, {'error': '只有工位管理员或板卡维护者可以确认板卡占用恢复'})
             if self.command == 'POST' and route in (
                     '/api/send', '/api/session-send', '/api/session-resize', '/api/session-close',
                     '/api/session-takeover', '/api/session-release'):
@@ -2111,7 +2183,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(403, {'error': 'USB 刷机需要设备或全部设备范围的授权'})
                 if grant and grant['scope'] == 'device':
                     if (not (sequence_preset or scoped_image_workspace or payload.get('key') or payload.get('target_id'))
-                            and route not in ('/api/task-cancel', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')):
+                            and route not in ('/api/task-cancel', '/api/task-recovery',
+                                              '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')):
                         return self._json(403, {'error': '此令牌需要指定设备 key 或已核实的 USB 目标'})
                     copying_example = sequence_preset and payload.get('action') == 'sequence-save' and 'example_id' in payload
                     if not sequence_preset or copying_example:
@@ -2217,6 +2290,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['X-DeckLab-Collaborator'] = json.dumps({'id':participant['id'], 'name':participant['name']}, ensure_ascii=True)
             if flash_browser_maintainer:
                 headers['X-DeckLab-Flash-Maintainer'] = '1'
+            if recovery_maintainer and (self.command == 'POST' and route in maintainer_recovery.RECOVERY_ROUTES
+                                        or self.command == 'GET' and route == '/api/task'):
+                headers[maintainer_recovery.RECOVERY_HEADER] = maintainer_recovery.header_value(recovery_maintainer)
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
                 headers['Range'] = self.headers['Range']
             if scoped_maintainer and route.startswith('/api/desktop/'):
@@ -2498,6 +2574,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'share_enabled': bool(self.auth_token and self._owner_authorized()),
                                     'collaboration_enabled': bool(self.auth_token and self._owner_authorized() and self.grant_store),
                                     'board_recovery_authorized': self._owner_authorized(),
+                                    'maintainer_recovery_authorized': bool(not self._owner_authorized()
+                                        and maintainer_recovery.edge_principal(grant, self._browser_collaborator())),
                                     'usb_topology_enabled': self._owner_authorized(),
                                     'desktop_preview_enabled': bool(self._private_web_authorized() or maintainer or self._browser_collaborator()),
                                     'desktop_quick_connect_enabled': bool(self._owner_authorized() or maintainer or self._browser_collaborator()
@@ -2771,6 +2849,20 @@ class AgentExecutionHandler(ControlHandler):
     def _agent_grant(self):
         return self._agent_execution_grant(*self._agent_execution_credential())
 
+    def _assistant_member(self):
+        # The runner has no browser cookie; the Web asserts the invited member.
+        return self._runner_member()
+
+    def _runner_member(self):
+        # The Web forwards a maintainer invitation as its token; verify it again
+        # here so the runner attributes the turn to that member, never the owner.
+        token = self.headers.get('X-DeckLab-Runner-Member', '')
+        if (not token or not self.grant_store or self.headers.get('Authorization')
+                or self.headers.get('X-DeckLab-Runner-Owner') or self.headers.get('X-DeckLab-Runner-Fleet-Web')):
+            return None
+        member = self.grant_store.collaborator(token)
+        return member if member and member['role'] == 'maintainer' else None
+
     def _execute_request(self, routes, write=False):
         route = urlparse(self.path).path
         token = getattr(self.server, 'backend_token', None)
@@ -2782,7 +2874,7 @@ class AgentExecutionHandler(ControlHandler):
                 return self._json(200, {'pid': os.getpid()})
         if route not in routes:
             return self._json(404, {'error': 'not found'})
-        if not self._private_web_authorized() and not self._agent_grant():
+        if not self._private_web_authorized() and not self._agent_grant() and not self._runner_member():
             return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
         return self._agent_route(route, write=write)
 

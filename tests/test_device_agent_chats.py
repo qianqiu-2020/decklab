@@ -180,6 +180,63 @@ class DeviceAgentChatTests(unittest.TestCase):
             self.assertEqual(chats.list(search='fixture')['chats'][0]['title'], 'What is online?')
             self.assertFalse(chats.list(search='missing')['chats'])
 
+    def test_each_principal_keeps_its_own_chats_and_cannot_append_to_another(self):
+        with tempfile.TemporaryDirectory() as directory:
+            chats = Chats(Path(directory) / 'chats.sqlite3')
+            owner_chat, owner_turn = identifier(1), identifier(2)
+            member_chat, member_turn = identifier(3), identifier(4)
+            other_chat, other_turn = identifier(5), identifier(6)
+            member = 'collaborator/' + 'a' * 16
+            other = 'collaborator/' + 'b' * 16
+            chats.begin(owner_chat, owner_turn, 'web', 'Fixture board', 'fixture', 'Owner question')
+            chats.finish(owner_turn, {'answer': 'Owner answer'}, 200)
+            chats.begin(member_chat, member_turn, 'web', 'Fixture board', 'fixture', 'Member question',
+                        principal=member, principal_name='Fixture member')
+            chats.finish(member_turn, {'answer': 'Member answer'}, 200)
+            chats.begin(other_chat, other_turn, 'web', 'Fixture board', 'fixture', 'Other question',
+                        principal=other)
+            chats.finish(other_turn, {'answer': 'Other answer'}, 200)
+            self.assertEqual([row['id'] for row in chats.list(principal=member)['chats']], [member_chat])
+            self.assertEqual(chats.list(principal=member)['chats'][0]['principal_name'], 'Fixture member')
+            self.assertEqual({row['id'] for row in chats.list()['chats']},
+                             {owner_chat, member_chat, other_chat},
+                             'without a principal the archive still lists every chat for the owner')
+            self.assertEqual(chats.detail(member_chat, principal=member)['turns'][0]['answer'], 'Member answer')
+            with self.assertRaises(ChatError) as hidden:
+                chats.detail(owner_chat, principal=member)
+            self.assertEqual(hidden.exception.status, 404)
+            with self.assertRaises(ChatError) as hidden:
+                chats.turn_with_source(owner_chat, owner_turn, member)
+            self.assertEqual(hidden.exception.status, 404)
+            with self.assertRaises(ChatError) as denied:
+                chats.begin(owner_chat, identifier(7), 'web', 'Fixture board', 'fixture', 'Continue',
+                            principal=member)
+            self.assertEqual(denied.exception.status, 403)
+            self.assertEqual(chats.principal(chat_id=member_chat), member)
+            self.assertEqual(chats.principal(turn_id=owner_turn), 'web')
+
+    def test_chat_principal_defaults_to_the_owner_for_saved_sessions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'chats.sqlite3'
+            chat, turn = identifier(11), identifier(12)
+            with closing(sqlite3.connect(path)) as legacy, legacy:
+                legacy.execute("""CREATE TABLE chats (
+                    id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL, board TEXT NOT NULL,
+                    title TEXT NOT NULL, updated INTEGER NOT NULL, last_turn TEXT NOT NULL)""")
+                legacy.execute("""CREATE TABLE turns (
+                    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), started INTEGER NOT NULL,
+                    state TEXT NOT NULL, message TEXT NOT NULL, answer TEXT, completed INTEGER,
+                    desktop_closed INTEGER, verdict TEXT, events TEXT NOT NULL DEFAULT '[]',
+                    request_fingerprint TEXT NOT NULL DEFAULT '')""")
+                legacy.execute('INSERT INTO chats VALUES (?,?,?,?,?,?,?)',
+                               (chat, 'web', 'Fixture', 'board', 'Saved session', 2, turn))
+                legacy.execute('INSERT INTO turns (id,chat_id,started,state,message,answer) VALUES (?,?,?,?,?,?)',
+                               (turn, chat, 1, 'completed', 'Earlier question', 'Earlier answer'))
+            chats = Chats(path)
+            self.assertEqual(chats.principal(chat_id=chat), 'web')
+            self.assertEqual([row['id'] for row in chats.list(principal='web')['chats']], [chat])
+            self.assertEqual(chats.detail(chat)['chat']['principal'], 'web')
+
     def test_includes_automation_and_paginates_every_session(self):
         with tempfile.TemporaryDirectory() as directory, patch('decklab_core.device_agent_chats.PAGE_SIZE', 2):
             chats = Chats(Path(directory) / 'chats.sqlite3')

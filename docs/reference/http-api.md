@@ -897,7 +897,12 @@ HTTP 409. A successful save uses the request ID as the new `config_revision`.
 If the reply is lost, GET the current status and check that revision before
 submitting anything again. The revision contains no key material.
 These endpoints require the main Web credential, or loopback access on an
-instance that has no access credential set.
+instance that has no access credential set. A maintainer — a named Web
+invitation with the maintainer role, a device-scope maintenance grant, or a
+center maintenance allocation — may read readiness (`available`, `configured`,
+`runtime`) but not `url`; the reply then reports `can_configure=false`.
+Model and runtime configuration (`POST /api/device-agent/config` and
+`/api/device-agent/runtime`) stay with the main Web credential.
 
 `POST /api/device-agent/runtime` refreshes the saved model readiness status for
 older clients. It requires primary Web access and an empty JSON object.
@@ -931,8 +936,10 @@ Set `stream_answer: true` on a Web chat to receive updates in the saved turn's
 `answer` while its `state` is `running`. The final answer replaces the preview.
 Providers that only return a complete reply can still be used.
 
-For an owner chat, set `allow_board_commands: true` with the selected board's
-`key` and current `connection_id`. The assistant can submit a shell command on
+For an owner or maintainer chat, set `allow_board_commands: true` with the
+selected board's `key` and current `connection_id`. A maintainer's turn is
+checked against the grant's board on every tool call and is recorded under the
+invited member, never the owner. The assistant can submit a shell command on
 that identified board through the collector and return its channel, exit code,
 output and session or task ID. Assistant ADB commands run in a shared terminal
 visible in the normal ADB tab and its session archive. Automatic selection tries SSH, ADB, then serial when
@@ -958,8 +965,9 @@ Pass the returned `next` as `before` for the next page.
 With `chat_id` the endpoint returns conversation turns and tool events, including
 while a turn runs. Pass `previous` as `before` for earlier messages in that
 conversation. Supply both `chat_id` and `turn_id` to read one turn independently
-of its position in the history. These records require the main Web credential. The records
-contain prompts, answers and redacted tool receipts, and exclude raw tool
+of its position in the history. These records require the main Web credential; a maintainer reads only the
+chats it started, and the archive still lists every chat for the owner. The
+records contain prompts, answers and redacted tool receipts, and exclude raw tool
 responses, image bytes and typed input. A step can include `decision`, a
 short description supplied by the executing model. A saved capture advertises
 `replay_frame` and the original dimensions. The `frame_id` on an input receipt

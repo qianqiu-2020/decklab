@@ -31,6 +31,19 @@ def api(url, route, body=None, token=OWNER, **headers):
         return reply.status, json.load(reply)
 
 
+def member_api(url, route, member, body=None, **headers):
+    """The same routes as a named invitation: a member cookie and no bearer token."""
+    headers = {'Cookie': 'decklab_share=' + member, 'Content-Type': 'application/json', **headers}
+    request = Request(url + '/api/' + route, headers=headers,
+                      data=None if body is None else json.dumps(body).encode())
+    try:
+        with urlopen(request, timeout=10) as reply:
+            return reply.status, json.load(reply)
+    except HTTPError as failure:
+        with failure:
+            return failure.code, json.load(failure)
+
+
 @contextmanager
 def web(root, socket_path):
     env = dict(os.environ, DECKLAB_BASE=str(root), DECKLAB_STATIC=str(ROOT),

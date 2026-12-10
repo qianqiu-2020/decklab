@@ -189,13 +189,15 @@ def _strong_serial(candidate):
         return ''
     if candidate.get('serial_source') == 'eeprom' and identity.get('eeprom-serial') != serial:
         return ''
-    compact = serial.lower().replace('-', '').replace(':', '')
-    if (compact in ('unknown', 'unknow', 'default', 'serial', 'serialno', '0123456789', '123456789',
-                    '12345678', '1234567890', 'abcdef', 'none', 'null') or len(set(compact)) <= 1):
-        return ''
-    if compact in ('dfudevice', 'spacemit', 'fastboot', 'device', '123456789abcdef', '0123456789abcdef'):
-        return ''
-    return serial
+    return '' if placeholder_serial(serial) else serial
+
+
+def placeholder_serial(serial):
+    """A default value firmware reports instead of a board serial, such as U-Boot's 0123456789ABCDEF."""
+    compact = str(serial or '').strip().lower().replace('-', '').replace(':', '')
+    return (compact in ('unknown', 'unknow', 'default', 'serial', 'serialno', '0123456789', '123456789',
+                        '12345678', '1234567890', 'abcdef', 'none', 'null', 'dfudevice', 'spacemit', 'fastboot',
+                        'device', '123456789abcdef', '0123456789abcdef') or len(set(compact)) <= 1)
 
 
 class FlashDiscovery:

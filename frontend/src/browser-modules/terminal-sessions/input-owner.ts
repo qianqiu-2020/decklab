@@ -167,7 +167,7 @@ function create(options: Options) {
       : !own ? '接管输入' : owner.return_controller ? '交还原操作者' : '释放输入';
     const title = board ? translate(own ? '在中心续租或释放板卡'
       : allowed ? '板级执行占用；核实原操作已停止后才能人工恢复'
-      : '需要主访问身份恢复执行占用；输出仍可查看')
+      : '需要工位管理员或板卡维护者恢复执行占用；输出仍可查看')
       : owner ? translate('串口输入由 ' + options.controllerName(owner) + ' 占用；输出仍可共享查看')
         : translate('可选占用串口输入，其他人仍可查看输出');
     const readonly = shown?.readonly ?? true;
@@ -213,7 +213,7 @@ function create(options: Options) {
     const receipt: Receipt = await reply.json();
     if (!current()) return;
     if (!reply.ok || !receipt.ok || receipt.input_owner !== null) {
-      const detail = reply.status === 403 ? '需要主访问身份恢复执行占用；当前占用仍保留'
+      const detail = reply.status === 403 ? '需要工位管理员或板卡维护者恢复执行占用；当前占用仍保留'
         : (receipt.error || '恢复尚未确认') + '；执行占用仍保留';
       throw new Error(detail);
     }

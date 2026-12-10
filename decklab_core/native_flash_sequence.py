@@ -7,12 +7,14 @@ from pathlib import Path
 import re
 import secrets
 import threading
+import time
 
 from .request_client import request_client_id
-from .flash_discovery import _diagnostic, _selector
+from .flash_discovery import _diagnostic, _encoded, _selector, placeholder_serial
 from .fastboot_examples import load_examples
 from .flash_runner import _COMMAND_PRIVATE, flash_features
 from .flash_store import encode_document, validate_request
+from .native_flash_probe import _evidence, _unverified
 from .board_ownership import ownership_for
 from .results import response
 from .tasks import TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
@@ -24,6 +26,9 @@ _SCRIPT_MAX = 32 * 1024
 _DIGEST = re.compile(r'[a-f0-9]{64}\Z')
 _COMMAND = re.compile(r'[ -~]{1,256}\Z')
 _WAIT = re.compile(r'wait-usb (?:0x)?([0-9a-fA-F]{1,4}) ([A-Za-z0-9,._-]{1,100})(?: ([0-9]{1,2}))?\Z')
+# wait-usb names the boot stage the next enumeration must reach, so a board
+# that fell back to BootROM never satisfies a loader wait.
+_WAIT_STAGES = ('bootrom', 'spl', 'uboot')
 _HOST_PATH = re.compile(r'(?:[A-Za-z]:\\|(?:^|\s)/)[^ ]+')
 # Verbs that write board storage. The remaining verbs this parser produces are
 # RAM-only (stage, continue, getvar, wait-usb, download) or do not touch the
@@ -79,9 +84,11 @@ def parse_script(script, files=None):
             step = {'artifact_id': files[name]}
         elif verb == 'wait-usb':
             wait = _WAIT.fullmatch(wire)
-            if not steps or not wait or not int(wait[1], 16) or not 1 <= int(wait[3] or 20) <= 60:
-                raise TaskError(f'第 {index} 行需要前序命令、USB 产品编号、芯片和 1–60 秒超时')
-            step = {'wait_usb': {'product_id': int(wait[1], 16), 'version_ic': wait[2], 'seconds': int(wait[3] or 20)}}
+            stages = wait and wait_stages(wait[2])
+            if not steps or not stages or not int(wait[1], 16) or not 1 <= int(wait[3] or 20) <= 60:
+                raise TaskError(f'第 {index} 行需要前序命令、USB 产品编号、启动阶段（bootrom、spl 或 uboot）和 1–60 秒超时')
+            step = {'wait_usb': {'product_id': int(wait[1], 16), 'version_ic': wait[2], 'seconds': int(wait[3] or 20),
+                                 'stages': list(stages)}}
         else:
             if match := re.fullmatch(r'getvar ([^ :]+)', wire):
                 wire = 'getvar:' + match[1]
@@ -93,6 +100,236 @@ def parse_script(script, files=None):
     if not 1 <= len(steps) <= 100:
         raise TaskError('Fastboot 命令序列需要 1–100 步')
     return steps, '\n'.join(commands)
+
+
+def wait_stages(value):
+    """The single boot stage a wait-usb argument names, or None for anything else."""
+    return (value.lower(),) if value.lower() in _WAIT_STAGES else None
+
+
+def board_stage(observation):
+    """Boot stage of a probed Fastboot attachment from the variables it answered.
+
+    BootROM answers version-brom. U-Boot proper and the RAM SPL both answer
+    ``version-bootloader`` with the same U_BOOT_VERSION string, and both put
+    the board serial into the USB descriptor, so neither tells them apart.
+    Only U-Boot proper has the board serial in its environment, so only it
+    answers ``getvar serialno`` with it (or the EEPROM serial); K3 SPL answers
+    nothing and K1 SPL answers U-Boot's default 0123456789ABCDEF. A loader
+    without a real board serial is SPL.
+    """
+    identity = observation.get('identity') if isinstance(observation.get('identity'), dict) else {}
+    if observation.get('mode') == 'bootrom' or identity.get('version-brom'):
+        return 'bootrom'
+    version = identity.get('version-bootloader')
+    if isinstance(version, str) and version.startswith('U-Boot '):
+        if 'SPL' in version:
+            return 'spl'
+        return 'uboot' if _reported_serial(identity) else 'spl'
+    return 'spl' if identity.get('version-IC') else 'unknown'
+
+
+def _usb_path(port_path):
+    return f'{port_path[0]}-' + '.'.join(map(str, port_path[1:]))
+
+
+def _segments(steps):
+    """Split a sequence at each wait-usb into executor segments and the waits between them."""
+    segments, current = [], []
+    for number, step in enumerate(steps, start=1):
+        if 'wait_usb' in step:
+            segments.append((current, (number, step['wait_usb'])))
+            current = []
+        else:
+            current.append((number, step))
+    segments.append((current, None))
+    return segments
+
+
+def _reported_serial(identity):
+    """The board serial a loader answered, ignoring defaults such as K1 SPL's 0123456789ABCDEF."""
+    for key in ('eeprom-serial', 'serialno'):
+        value = identity.get(key)
+        if isinstance(value, str) and value.strip() and not placeholder_serial(value):
+            return value.strip()
+    return ''
+
+
+def _same_serial(reported, serial):
+    """Hosts report a USB descriptor serial in either case; board serials match without it."""
+    return isinstance(reported, str) and isinstance(serial, str) and reported.strip().casefold() == serial.casefold()
+
+
+class _UsbWait:
+    """DeckLab's wait-usb: follow the board from one boot stage to the next.
+
+    A newer enumeration is the board's only when it appears on the same USB
+    port chain, which the task holds exclusively for the whole sequence and
+    which covers BootROM and SPL, or when it reports the board's serial, which
+    covers a SuperSpeed U-Boot on another path. The serial is read from the USB
+    descriptor or from the EEPROM the probe answers. Every accepted enumeration
+    is probed again, and its target generation is pinned to the task before the
+    next segment runs.
+    """
+
+    def __init__(self, discovery, scope, serial, check, pause):
+        self.discovery, self.scope, self.serial = discovery, scope, serial
+        self.check, self.pause = check, pause
+        self.owner = discovery.registry_owner
+
+    def _present(self):
+        result = self.discovery.refresh()
+        if not result['available']:
+            raise TaskError(result.get('reason') or 'USB discovery is unavailable', 503)
+        return [target for target in result['targets'] if target['present']]
+
+    def baseline(self):
+        """Enumerations already present before the segment that leads to the wait."""
+        return {(target['target_id'], target['target_generation']) for target in self._present()}
+
+    def _verified(self, target, device):
+        """Probe one new enumeration and prove it is this board at an allowed stage."""
+        candidate = self.discovery.get(target['target_id'], target['target_generation'])
+        selected = _selector(candidate['document']['device'])
+        same_port = selected.get('port_path') == device.get('port_path')
+        if same_port:
+            # The task holds this port chain for the whole sequence, and neither
+            # ROM nor SPL answers a serial, so the port itself is the proof.
+            # A serial read from this attachment that names another board still
+            # stops the wait; the host's descriptor can be a stale value left
+            # by the previous enumeration of the same port, so it is ignored.
+            observation = _evidence(self.discovery, candidate, selected, self.check, unbound=True)[0]
+            identity = observation.get('identity') or {}
+            reported = _reported_serial(identity)
+            if self.serial and reported and not _same_serial(reported, self.serial):
+                raise TaskError('USB re-enumeration on the same port reported another board serial', 409)
+        elif self.serial:
+            observation = _evidence(self.discovery, candidate, selected, self.check,
+                                    controlled_serial=self.serial, descriptor_serial=selected.get('usb_serial'))[0]
+        else:
+            observation = _evidence(self.discovery, candidate, selected, self.check, unbound=True)[0]
+        if not same_port:
+            # Another path is accepted only with the board serial itself; the
+            # port chain cannot vouch for it and neither can a console echo.
+            identity = observation.get('identity') or {}
+            proofs = (selected.get('usb_serial'), _reported_serial(identity))
+            if not self.serial or not any(_same_serial(proof, self.serial) for proof in proofs):
+                raise _unverified('USB re-enumeration on another path did not report the board serial')
+        return candidate, selected, board_stage(observation), observation
+
+    def run(self, row, seen, wait):
+        device = _selector(row['document']['device'])
+        deadline = time.monotonic() + wait['seconds']
+        rejected = None
+        while True:
+            self.check()
+            matches = []
+            for target in self._present():
+                key = (target['target_id'], target['target_generation'])
+                usb = target['usb'] or {}
+                if (key in seen or usb.get('vendor_id') != device.get('vendor_id')
+                        or usb.get('product_id') != wait['product_id']):
+                    continue
+                if (usb.get('port_path') == device.get('port_path')
+                        and usb.get('usb_address') == device.get('usb_address')):
+                    # A re-enumeration always gets a new address. The same port
+                    # and address is the loader that just received continue,
+                    # listed again under a new generation; probing it while it
+                    # hands over to the next stage is not a wait for that stage.
+                    seen.add(key)
+                    continue
+                seen.add(key)
+                if (usb.get('port_path') != device.get('port_path') and self.serial
+                        and usb.get('usb_serial') and not placeholder_serial(usb['usb_serial'])
+                        and not _same_serial(usb['usb_serial'], self.serial)):
+                    # Off the board's port chain only the serial can vouch for it.
+                    rejected = TaskError('USB re-enumeration reports another board serial', 409)
+                    continue
+                try:
+                    match = self._verified(target, device)
+                except TaskError as error:
+                    if getattr(error, 'unverified_attachment', False) is not True:
+                        if usb.get('port_path') == device.get('port_path'):
+                            raise
+                    elif usb.get('port_path') == device.get('port_path'):
+                        # A loader can enumerate before its Fastboot handler
+                        # answers; probe the same attachment again next round.
+                        seen.discard(key)
+                    rejected = error
+                    continue
+                if match[2] == 'unknown':
+                    # K1 SPL enumerates about 150 ms after continue but answers
+                    # no variable yet, so its stage is not known until later.
+                    seen.discard(key)
+                    rejected = TaskError('USB re-enumeration did not report its boot stage before the timeout', 409)
+                    rejected.observed = match[1], 'unknown'
+                    continue
+                matches.append(match)
+            if len(matches) > 1:
+                raise TaskError('multiple USB re-enumerations match the selected board', 409)
+            if matches:
+                candidate, selected, stage, observation = matches[0]
+                if stage not in wait['stages']:
+                    error = TaskError(f'USB re-enumerated in the {stage} stage, not {"/".join(wait["stages"])}', 409)
+                    error.observed = selected, stage
+                    raise error
+                self.check()
+                self.owner.flash_probe('sequence-retarget', **self.scope, next_target_id=candidate['id'],
+                                       next_generation=candidate['generation'],
+                                       document=json.loads(_encoded(observation)))
+                return self.discovery.get(candidate['id'], candidate['generation']), selected, stage
+            if time.monotonic() >= deadline:
+                if rejected is not None:
+                    raise rejected
+                raise TaskError('no matching USB re-enumeration for the selected board', 409)
+            self.pause(.25)
+
+
+def run_steps(discovery, steps, wire, row, selector, waiter, check, event):
+    """Run command segments on the executor and wait-usb steps in DeckLab, in script order.
+
+    Executor receipts keep their script step numbers; each wait adds its own
+    receipt with the observed stage and the USB path it matched.
+    """
+    def numbered(offset):
+        def record(value):
+            if value.get('event') == 'sequence-step' and type(value.get('step')) is int:
+                value = dict(value, step=value['step'] + offset)
+            event(value)
+        return record
+
+    for part, wait in _segments(steps):
+        if wait is not None:
+            seen = waiter.baseline()
+        if part:
+            result = discovery.executor.fastboot_sequence(discovery.argv, selector, [wire(step) for _, step in part],
+                                                          check, on_event=numbered(part[0][0] - 1))
+            if (not isinstance(result, dict) or type(result.get('steps_completed')) is not int
+                    or result['steps_completed'] != len(part)):
+                raise TaskError('刷机执行器未确认全部 Fastboot 步骤', 502)
+        if wait is None:
+            continue
+        number, expected = wait
+        receipt = {'event': 'sequence-step', 'step': number, 'step_kind': 'wait-usb',
+                   'selector': _public_selector(selector),
+                   'expected': {key: expected[key] for key in ('product_id', 'version_ic', 'seconds', 'stages')}}
+        event(dict(receipt, status='running'))
+        started = time.monotonic()
+        try:
+            row, observed, stage = waiter.run(row, seen, expected)
+            if not all(observed.get(key) for key in ('usb_address', 'vendor_id', 'product_id')):
+                raise TaskError('USB 连接已变化，请重新选择此设备', 409)
+        except TaskError as error:
+            failed = dict(receipt, status='failed', error=_visible_text(str(error)),
+                          step_elapsed_ms=int((time.monotonic() - started) * 1000))
+            if hasattr(error, 'observed'):
+                failed.update(observed_selector=_public_selector(error.observed[0]), observed_stage=error.observed[1],
+                              usb_path=_usb_path(error.observed[0]['port_path']))
+            event(failed)
+            raise
+        selector = observed
+        event(dict(receipt, status='completed', observed_selector=_public_selector(observed), observed_stage=stage,
+                   usb_path=_usb_path(observed['port_path']), step_elapsed_ms=int((time.monotonic() - started) * 1000)))
 
 
 def sequence_storage_writes(script):
@@ -324,7 +561,7 @@ def handle(manager, discovery, payload, actor, *, sequence_owner=''):
         preset = _presets(path).get(preset_id)
     if not preset or preset.get('owner', '') != sequence_owner or preset['revision'] != payload.get('revision'):
         raise TaskError('命令序列已被修改或删除，请重新读取', 409)
-    row = discovery.get(target, generation)
+    row = target_row = discovery.get(target, generation)
     device, serial = _selector(row['document']['device']), row.get('serial') or ''
     if sequence_owner and not serial:
         raise TaskError('维护者只能在已核实板载身份的 USB 目标上运行自定义 Fastboot', 403)
@@ -363,19 +600,20 @@ def handle(manager, discovery, payload, actor, *, sequence_owner=''):
         def event(value):
             owner.flash_probe('sequence-event', **scope, document=json.loads(encode_document(value, 8192)))
 
+        def wire(step):
+            return step if 'artifact_id' not in step else {'download': {
+                'path': str(artifacts._path(step['artifact_id'], '.bin')),
+                **{key: rows[step['artifact_id']][key] for key in ('name', 'size', 'sha256')},
+            }}
+
         try:
             with ExitStack() as readers:
                 for artifact_id in sorted(rows):
                     readers.enter_context(artifacts.open(artifact_id, actor, serial or None, task_id))
-                wire = [step if 'artifact_id' not in step else {'download': {
-                    'path': str(artifacts._path(step['artifact_id'], '.bin')),
-                    **{key: rows[step['artifact_id']][key] for key in ('name', 'size', 'sha256')},
-                }} for step in steps]
                 check()
                 owner.flash_probe('issue', **scope, proof=proof)
-                result = discovery.executor.fastboot_sequence(discovery.argv, device, wire, check, on_event=event)
-            if not isinstance(result, dict) or type(result.get('steps_completed')) is not int or result['steps_completed'] != len(steps):
-                raise TaskError('刷机执行器未确认全部 Fastboot 步骤', 502)
+                waiter = _UsbWait(discovery, scope, serial, check, context.cancelled.wait)
+                run_steps(discovery, steps, wire, target_row, device, waiter, check, event)
         except RegistryUnavailable:
             raise
         except (TaskError, TaskCancelled, OSError, TypeError, ValueError, KeyError) as error:
@@ -383,7 +621,7 @@ def handle(manager, discovery, payload, actor, *, sequence_owner=''):
             finish(error=message, cleanup=getattr(error, 'cleanup_confirmed', True) is True,
                    cancelled=isinstance(error, TaskCancelled) or message == 'task cancelled')
             return
-        finish(document={'steps_completed': result['steps_completed']}, cleanup=True)
+        finish(document={'steps_completed': len(steps)}, cleanup=True)
 
     try:
         task = manager.tasks.start_native_workflow(task_id, actor, accept, run,

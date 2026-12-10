@@ -49,6 +49,27 @@ class StationRegistrySelectionTests(unittest.TestCase):
                 self.assertEqual(following['identity'], {'last_seen':1})
                 abort.assert_not_called()
 
+    def test_a_board_lease_refusal_names_the_task_holding_the_board(self):
+        # reboot_to_bootrom returned 423 while a sequence task waited for USB,
+        # without saying which task held the board.
+        from decklab_core.native_board_tasks import NativeBoardOwnership
+        from decklab_core.native_registry_owner import NativeRegistryOwner
+        from decklab_core.transactions import TransactionError
+
+        with tempfile.TemporaryDirectory() as directory:
+            owner = NativeRegistryOwner('gateway', SimpleNamespace(path=Path(directory) / 'station.lock'), 17)
+            owner._proc = Mock()
+            blocker = 'b' * 24
+            with patch.object(owner, '_attachment_loss', return_value=None), \
+                    patch.object(owner, '_dispatch', return_value={
+                        'version': 1, 'status': 423, 'detail': 'board operation or recovery hold is active',
+                        'blocking_task_id': blocker}), patch.object(owner, '_fail_channel'), \
+                    patch.object(owner, '_require_board_runtime'):
+                ownership = NativeBoardOwnership(SimpleNamespace(agent_grants=None), owner)
+                with self.assertRaises(TransactionError) as refused:
+                    ownership._lease('check', 'BOARD-FIXTURE-1', 'web', '')
+        self.assertEqual((refused.exception.status, refused.exception.blocking_task_id), (423, blocker))
+
     def test_installation_default_can_be_overridden_and_demo_stays_python(self):
         from decklab_core.collector_runtime import station_lock
 

@@ -38,6 +38,8 @@ type flashProbeRequest struct {
 	RequestID    string           `json:"request_id,omitempty"`
 	InputDigest  string           `json:"input_digest,omitempty"`
 	Sequence     *flashSequence   `json:"fastboot_sequence,omitempty"`
+	NextTarget   string           `json:"next_target_id,omitempty"`
+	NextGen      string           `json:"next_generation,omitempty"`
 }
 
 type flashProbeDetails struct {
@@ -56,6 +58,9 @@ type flashProbeDetails struct {
 	Recovered  *flashProbeRecovery `json:"recovery_confirmation,omitempty"`
 	Operation  string              `json:"operation,omitempty"`
 	Sequence   *flashSequence      `json:"fastboot_sequence,omitempty"`
+	// A wait-usb step moves a running sequence to the board's next verified
+	// enumeration. TargetID and Generation remain the submitted attachment.
+	Current *flashSequenceTarget `json:"current_target,omitempty"`
 }
 
 type flashProbeRecovery struct {
@@ -84,18 +89,26 @@ var flashProbeStale = &QueueFailure{409, "flash USB target generation or identit
 var flashProbeHeld = &QueueFailure{423, "board or flash endpoint is reserved by another operation"}
 
 func flashProbeResources(d flashProbeDetails) []string {
-	resources := []string{"flash-target:" + d.TargetID, "flash-usb:local:" + d.Endpoint}
+	target, endpoint := d.TargetID, d.Endpoint
+	if d.Current != nil {
+		target, endpoint = d.Current.TargetID, d.Current.Endpoint
+	}
+	resources := []string{"flash-target:" + target, "flash-usb:local:" + endpoint}
 	if d.Serial != "" {
 		resources = append(resources, "board:"+d.Serial)
 	}
 	return resources
 }
 
+func validProbeEndpoint(endpoint string) bool {
+	return strings.Contains(endpoint, ".") && len(endpoint) <= 65 &&
+		!strings.ContainsFunc(endpoint, func(ch rune) bool { return ch != '.' && (ch < '0' || ch > '9') })
+}
+
 func (d flashProbeDetails) valid(taskID string) bool {
 	return d.Marker == flashProbeMarker && taskReceiptID.MatchString(d.TargetID) &&
 		taskReceiptID.MatchString(d.Generation) && d.Attempt == taskID && (d.Serial == "" || validRegistrySerial(d.Serial)) &&
-		strings.Contains(d.Endpoint, ".") && len(d.Endpoint) <= 65 &&
-		!strings.ContainsFunc(d.Endpoint, func(ch rune) bool { return ch != '.' && (ch < '0' || ch > '9') })
+		validProbeEndpoint(d.Endpoint) && (d.Current == nil || d.Sequence != nil && d.Current.valid())
 }
 
 func (d flashProbeDetails) matches(req flashProbeRequest) bool {
@@ -578,6 +591,8 @@ func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest)
 				return flashProbeReply{}, invalidFlashSequence
 			}
 			return reply, appendFlashPrepareEvent(ctx, tx, req.TaskID, req.Document, now)
+		case "sequence-retarget":
+			return reply, retargetFlashSequence(ctx, tx, req, d, now)
 		default:
 			return flashProbeReply{}, &QueueFailure{400, "invalid USB capability probe request"}
 		}

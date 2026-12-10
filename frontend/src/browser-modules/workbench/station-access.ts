@@ -5,6 +5,7 @@ export interface StationAccess extends UpdateAccess, SharingAccess {
   grant_actor?: string | null;
   fleet_allocation_id?: string | null;
   board_recovery_authorized?: boolean;
+  maintainer_recovery_authorized?: boolean;
   desktop_preview_enabled?: boolean;
   desktop_quick_connect_enabled?: boolean;
   usb_topology_enabled?: boolean;

@@ -31,6 +31,7 @@ type boardLeaseRequest struct {
 	Reason             string                   `json:"reason"`
 	ExpectedGeneration int64                    `json:"expected_generation"`
 	LocalBusy          bool                     `json:"local_busy"`
+	CenterHold         bool                     `json:"center_hold,omitempty"`
 }
 
 type boardLeasePublic struct {
@@ -48,6 +49,9 @@ type boardLeasePublic struct {
 type boardLeaseReply struct {
 	InputOwner     *boardLeasePublic `json:"input_owner"`
 	ExecutionLease *boardLeaseProof  `json:"execution_lease,omitempty"`
+	// CenterHold answers a status request: a center allocation holds the
+	// board, or the named task ran under one, so only the center recovers it.
+	CenterHold bool `json:"center_hold,omitempty"`
 }
 
 type boardLeaseRow struct {
@@ -101,6 +105,9 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 		utf8.RuneCountInString(req.ClientID) > 80 || utf8.RuneCountInString(req.ConnectionID) > 80 {
 		return &QueueFailure{400, "invalid execution lease target"}
 	}
+	if req.CenterHold && req.Action != "status" {
+		return &QueueFailure{400, "invalid execution lease action"}
+	}
 	switch req.Action {
 	case "claim", "renew":
 		if req.TTL < 30 || req.TTL > 3600 {
@@ -123,12 +130,16 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 		if req.Actor != "web" || !boundUART || req.UARTPath == "" {
 			return &QueueFailure{400, "invalid serial write access check"}
 		}
-	case "release", "check", "status":
+	case "status":
+		if req.TaskID != "" && (!req.CenterHold || !taskReceiptID.MatchString(req.TaskID)) {
+			return &QueueFailure{400, "invalid execution lease status task"}
+		}
+	case "release", "check":
 	default:
 		return &QueueFailure{400, "invalid execution lease action"}
 	}
 	allowsUARTPath := boundUART && (pendingUART || req.Action == "serial-write-access")
-	if req.TaskID != "" && req.Action != "serial-access" || req.UARTPath != "" &&
+	if req.TaskID != "" && req.Action != "serial-access" && !(req.Action == "status" && req.CenterHold) || req.UARTPath != "" &&
 		(!allowsUARTPath || !validIdentityPath(req.UARTPath) || strings.ContainsFunc(req.UARTPath, unicode.IsControl)) {
 		return &QueueFailure{400, "invalid serial maintenance check"}
 	}
@@ -291,7 +302,12 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 	now float64) (boardLeaseReply, error) {
 	reply := boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row)}
 	if req.Action == "status" {
-		return reply, nil
+		if !req.CenterHold {
+			return reply, nil
+		}
+		held, err := boardCenterHold(ctx, tx, req.Serial, req.TaskID)
+		reply.CenterHold = held
+		return reply, err
 	}
 	if req.ManagementID != "" {
 		if err := validateBoardLeaseClaimTarget(ctx, tx, req); err != nil {
@@ -549,4 +565,19 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 		return boardLeaseReply{}, err
 	}
 	return reply, denied
+}
+
+// boardCenterHold reports holds that stay with the center: an unreleased
+// fleet/ lease on the board, or a center claim that the task's flash lease or
+// reservation names. Maintainer recovery is refused for either.
+func boardCenterHold(ctx context.Context, tx *sql.Tx, serial, taskID string) (bool, error) {
+	var held bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM board_input_owners WHERE serial=? AND state!='released'
+			AND actor LIKE 'fleet/%')
+		OR EXISTS(SELECT 1 FROM board_input_owners o JOIN fleet_claims c ON c.id=o.id WHERE o.serial=? AND o.state!='released')
+		OR (?<>'' AND EXISTS(SELECT 1 FROM fleet_claims WHERE id IN (
+			SELECT json_extract(document,'$.board_lease_id') FROM flash_details WHERE task_id=? AND json_valid(document)
+			UNION SELECT json_extract(result,'$.reservation_id') FROM tasks WHERE id=? AND json_valid(result))))`,
+		serial, serial, taskID, taskID, taskID).Scan(&held)
+	return held, err
 }

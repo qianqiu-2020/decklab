@@ -315,7 +315,7 @@ func insertTerminalControlEvent(ctx context.Context, conn *sql.Conn, req termina
 		if !terminalSessionID.MatchString(req.Detail) {
 			return invalidTerminalJournal
 		}
-	case "input-claim", "input-release", "operation-cancel":
+	case "input-claim", "input-release", "operation-cancel", "maintainer-recovery":
 	default:
 		return invalidTerminalJournal
 	}

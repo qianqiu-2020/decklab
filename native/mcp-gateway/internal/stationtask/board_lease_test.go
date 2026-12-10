@@ -495,3 +495,61 @@ func TestRecoverBoardLeaseRechecksOriginalIdentityAfterFence(t *testing.T) {
 		t.Fatalf("stale recovery changed the replacement lease: %s, %v", state, err)
 	}
 }
+
+// Maintainer recovery asks the registry whether a center allocation owns a
+// hold, because only the registry has the center claims.
+func TestBoardLeaseStatusReportsCenterHolds(t *testing.T) {
+	conn, req := boardLeaseFixture(t)
+	ctx := t.Context()
+	for _, stmt := range []string{
+		`CREATE TABLE fleet_claims(id TEXT PRIMARY KEY, serial TEXT NOT NULL, connection_id TEXT NOT NULL,
+			actor TEXT NOT NULL, generation INTEGER NOT NULL)`,
+		"CREATE TABLE flash_details(task_id TEXT PRIMARY KEY, document TEXT)",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func(taskID string) bool {
+		t.Helper()
+		reply, err := mutateBoardLease(ctx, conn, boardLeaseRequest{Action: "status", Serial: req.Serial, Actor: "web",
+			TaskID: taskID, CenterHold: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply.CenterHold
+	}
+	centerTask, ownTask := strings.Repeat("d", 24), strings.Repeat("e", 24)
+	claim := strings.Repeat("b", 32)
+	for _, stmt := range []string{
+		"INSERT INTO tasks(id,kind,actor,state,result) VALUES('" + centerTask + "','flash-inspect','shared-agent/0000000000000001','failed','{}')",
+		"INSERT INTO tasks(id,kind,actor,state,result) VALUES('" + ownTask + "','flash-inspect','shared-agent/0000000000000001','failed','{}')",
+		"INSERT INTO flash_details VALUES('" + centerTask + "','{\"board_lease_id\":\"" + claim + "\"}')",
+		"INSERT INTO flash_details VALUES('" + ownTask + "','{\"board_lease_id\":\"" + strings.Repeat("9", 32) + "\"}')",
+		"INSERT INTO fleet_claims VALUES('" + claim + "','" + req.Serial + "','" + req.ConnectionID + "','fleet/fixture/allocation',1)",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status("") || status(ownTask) {
+		t.Fatal("a board and task without a center claim reported a center hold")
+	}
+	if !status(centerTask) {
+		t.Fatal("a task that ran under a center claim was not reported")
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO board_input_owners(serial,id,actor,client_id,generation,token_hash,state,expires,updated)
+		VALUES(?,?,'fleet/fixture/allocation','',1,'x','active',?,0)`, req.Serial, claim, desktopJournalTime()+60); err != nil {
+		t.Fatal(err)
+	}
+	if !status("") {
+		t.Fatal("an active center lease on the board was not reported")
+	}
+	for _, invalid := range []boardLeaseRequest{
+		{Action: "check", Serial: req.Serial, Actor: "web", CenterHold: true},
+		{Action: "status", Serial: req.Serial, Actor: "web", TaskID: centerTask},
+	} {
+		_, err := mutateBoardLease(ctx, conn, invalid)
+		checkDesktopFailure(t, err, 400)
+	}
+}
