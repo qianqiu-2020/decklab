@@ -47,8 +47,11 @@ function create(options: Options) {
   let lastDevices: Board[] = [], lastInfoIdentity = '';
   let ownershipRevision = 0, pollSeq = 0, requestedDevice = '';
   let visibleOrder: string[] = [], directoryOrder: string[] = [];
+  let visibleDevices = new Map<string, Board>();
   let rowViews = new Map<string, RowView>(), emptyMessage = '';
-  // Port aliases are owner-only. Other viewers sort by physical path alone.
+  // Port aliases are owner-only. Other viewers see only aliases carried by the
+  // device rows their grant already exposes.
+  let ownerAliases: PortAliases = {};
   let portAliases: PortAliases = {}, aliasesReadable = false, aliasesCheckedAt = -Infinity, aliasesLoading = false;
   let emptyPorts: EmptyPortRow[] = [], rowPorts = new Map<string, string>();
   const order = createDirectoryOrder(() => window.localStorage);
@@ -96,9 +99,9 @@ function create(options: Options) {
       if (changes.sort === 'port') loadPortAliases();
     }
     renderDevices(lastDevices);
-  });
+  }, () => numberPorts());
 
-  function updateOverview(list: Board[]) {
+  function updateOverview(list: Board[], numberable?: boolean) {
     const view: Overview = {query: searchText, filter: statusFilter, sort: order.mode,
       online: 0, offline: 0, pending: 0};
     for (const device of list) {
@@ -108,6 +111,10 @@ function create(options: Options) {
       }
       if (device.state === 'pending') view.pending++;
     }
+    // Numbering acts on the rows the filters leave visible, so the button must
+    // follow that same set instead of the whole inventory.
+    view.canNumber = aliasesReadable && order.mode === 'port'
+      && (numberable ?? list.some(device => !!portOf(device) && device.port_addressable !== false));
     renderOverview(view);
   }
 
@@ -131,6 +138,16 @@ function create(options: Options) {
     renderDirectory(rows, emptyMessage, selKey, reorder.dragging());
   }
 
+  function composePortAliases(list: Board[]): PortAliases {
+    if (aliasesReadable) return ownerAliases;
+    const found: Record<string, string> = {};
+    for (const device of list) {
+      const port = portOf(device);
+      if (port && device.port_alias) found[port] = device.port_alias;
+    }
+    return found;
+  }
+
   function loadPortAliases(force = false) {
     // A refused read (non-owner viewer) is retried at the same pace as a refresh.
     if (aliasesLoading || !force && Date.now() - aliasesCheckedAt < 30000) return;
@@ -142,13 +159,17 @@ function create(options: Options) {
       acceptPortAliases(reply.ports as Record<string, unknown>);
     }).catch(() => {
       aliasesReadable = false;
+      ownerAliases = {};
+      // A scoped viewer still gets row-level aliases from the device list.
+      renderDevices(lastDevices);
     }).finally(() => { aliasesLoading = false; });
   }
 
   function acceptPortAliases(ports: Record<string, unknown>) {
     const accepted: Record<string, string> = {};
     for (const [port, alias] of Object.entries(ports)) if (typeof alias === 'string' && alias) accepted[port] = alias;
-    portAliases = accepted;
+    ownerAliases = accepted;
+    portAliases = ownerAliases;
     aliasesReadable = true;
     aliasesCheckedAt = Date.now();
     renderDevices(lastDevices);
@@ -168,6 +189,28 @@ function create(options: Options) {
     const reply: {ports?: Record<string, unknown>; error?: string} = await response.json();
     if (!response.ok || !reply.ports) throw new Error(reply.error || '接口别名保存失败');
     acceptPortAliases(reply.ports);
+  }
+
+  function numberPorts() {
+    if (!aliasesReadable || order.mode !== 'port') return;
+    const ports: string[] = [];
+    for (const id of visibleOrder) {
+      const device = visibleDevices.get(id);
+      const port = device ? portOf(device) : '';
+      // COM-name keys drift with enumeration and can never be a port: target.
+      if (device && port && device.port_addressable !== false && !ports.includes(port)) ports.push(port);
+    }
+    if (!ports.length) return;
+    if (!window.confirm('将当前按接口顺序的 ' + ports.length + ' 个接口编号为 0–' + (ports.length - 1) + '？')) return;
+    void fetch('/api/port-aliases', {method: 'POST', cache: 'no-store',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'number', ports})})
+      .then(async response => {
+        const reply: {ports?: Record<string, unknown>; error?: string} = await response.json();
+        if (!response.ok || !reply.ports) throw new Error(reply.error || '接口编号失败');
+        acceptPortAliases(reply.ports);
+      }).catch((error: unknown) => {
+        window.alert(error instanceof Error ? error.message : String(error));
+      });
   }
 
   function focusOrder(id: string) { cardAt(id)?.focus(); }
@@ -274,6 +317,9 @@ function create(options: Options) {
     let title = (device.by_path || device.last_path || '') + (device.alive ? '\n采集检查：' + ago(device.last_health_check)
       + '\n串口收发验证：' + ago(health.last_success) + (health.reason ? '\n' + health.reason : '') : '');
     if (ambiguous) title += '\n' + translate('设备标识重复，请重新识别设备');
+    if (device.port_addressable === false && portOf(device)) {
+      title += '\n' + translate('Windows 仅以 COM 名定位，此接口不能按别名寻址');
+    }
     const flashAge = device.serial && !device.alive && !flashOnly && device.flash_last_seen ? ago(device.flash_last_seen) : '';
     const portAlias = portAliases[portOf(device)] || '';
     const identity = JSON.stringify([language, portAlias, device.key, device.label, device.attachment_label, device.hostname,
@@ -301,8 +347,11 @@ function create(options: Options) {
   }
 
   function renderDevices(list: Board[]) {
-    updateOverview(list);
-    if (reorder.deferRefresh()) return;
+    portAliases = composePortAliases(list);
+    if (reorder.deferRefresh()) {
+      updateOverview(list);
+      return;
+    }
     order.reconcileOrder(list);
     const query = searchText.trim().toLowerCase(), filter = statusFilter;
     function state(device: Board) { return device.management?.reachable ? 'online' : device.state; }
@@ -316,6 +365,7 @@ function create(options: Options) {
       return [device.attachment_label, device.label, device.key, device.serial, device.hostname, portAliases[portOf(device)],
         device.by_path, device.last_path, device.dev, device.last_dev, ...usbPaths].join(' ').toLowerCase().includes(query);
     });
+    updateOverview(list, visible.some(device => !!portOf(device) && device.port_addressable !== false));
     visibleOrder = visible.map(orderId);
     rowPorts = new Map(visible.map((device, index) => [visibleOrder[index], portOf(device)]));
     const occupied = new Set(list.map(portOf));
@@ -330,10 +380,12 @@ function create(options: Options) {
     const lightTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches;
     const previous = rowViews;
     rowViews = new Map();
+    visibleDevices = new Map();
     for (const [index, device] of visible.entries()) {
       const id = visibleOrder[index], view = previous.get(id) || createRow(id);
       updateRow(view, id, device, now, language, lightTheme);
       rowViews.set(id, view);
+      visibleDevices.set(id, device);
     }
     paintDirectory();
   }

@@ -2,12 +2,14 @@
 
 A hub may number its ports in an order unrelated to the labels on its case.
 Administrators give each serial attachment path a short alias, and the device
-directory can sort by those aliases. The aliases describe the machine room;
-they are not board identity, so they live in their own small file.
+directory can sort by those aliases or number them for addressing. The aliases
+describe the machine room; they are not board identity, so they live in their
+own small file.
 """
 import hashlib
 import json
 from pathlib import Path
+import re
 import threading
 
 from .web_settings import SettingsError, _atomic, _disk_lock
@@ -16,6 +18,23 @@ FILE_NAME = 'port-aliases.json'
 MAX_PORTS = 1024
 MAX_ALIAS = 32
 _LOCK = threading.Lock()
+# A Windows port without a USB location is keyed by its COM name. The number
+# changes with enumeration, so such a key can label a port but cannot address it.
+COM_NAME = re.compile(r'(?i)^COM[1-9][0-9]{0,7}$')
+
+
+def addressable_port(port):
+    """Whether a port key stays attached to the same physical socket."""
+    return bool(port) and not COM_NAME.match(port)
+
+
+def annotate_devices(devices, aliases):
+    """Add display alias and addressability to each visible device row."""
+    for row in devices:
+        path = row.get('by_path') or row.get('last_path') or ''
+        row['port_alias'] = aliases.get(path, '')
+        row['port_addressable'] = addressable_port(path)
+    return devices
 
 
 def _valid_port(port):
@@ -55,6 +74,11 @@ class PortAliases:
         with _LOCK:
             return _reply(_read(self.path))
 
+    def mapping(self):
+        """Current aliases without a revision, for annotating a device list."""
+        with _LOCK:
+            return _read(self.path)
+
     def set(self, port, alias):
         """Assign one alias, or remove it when alias is empty."""
         if not _valid_port(port):
@@ -79,3 +103,26 @@ class PortAliases:
             data = json.dumps({'version': 1, 'ports': ports}, ensure_ascii=False, sort_keys=True).encode('utf-8')
             _atomic(self.path, data)
             return _reply(ports)
+
+    def number(self, ports):
+        """Assign 0..N-1 to the listed ports in one all-or-nothing write."""
+        if (not isinstance(ports, list) or not ports or len(ports) > MAX_PORTS
+                or not all(_valid_port(port) for port in ports)):
+            raise SettingsError('接口编号列表无效')
+        if len(set(ports)) != len(ports):
+            raise SettingsError('接口编号列表包含重复接口')
+        with _LOCK, _disk_lock(self.path):
+            current = _read(self.path)
+            assigned = {port: str(index) for index, port in enumerate(ports)}
+            selected = set(assigned)
+            final = {port: alias for port, alias in current.items() if port not in selected}
+            final.update(assigned)
+            # The request list alone is bounded; numbering new ports on top of a
+            # full file must not produce a document _read() later rejects.
+            if len(final) > MAX_PORTS:
+                raise SettingsError('接口别名数量已达上限', 409)
+            if len({alias.casefold() for alias in final.values()}) != len(final):
+                raise SettingsError('编号与未选接口的别名冲突', 409)
+            data = json.dumps({'version': 1, 'ports': final}, ensure_ascii=False, sort_keys=True).encode('utf-8')
+            _atomic(self.path, data)
+            return _reply(final)

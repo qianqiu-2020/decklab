@@ -74,8 +74,8 @@ function Select<T extends string>({id, label, value, choices, onSelect}: SelectP
     choices.map(([key, text]) => h('option', {key, value: key}, text)));
 }
 
-function DeviceFilters({query, filter, sort, onChange, focusSearch}: Filters & {
-  onChange: ChangeFilters; focusSearch: () => void;
+function DeviceFilters({query, filter, sort, canNumber, onNumber, onChange, focusSearch}: Filters & {
+  canNumber?: boolean; onNumber: () => void; onChange: ChangeFilters; focusSearch: () => void;
 }) {
   return h(Fragment, null,
     h('input', {id: 'device-search', type: 'search', placeholder: '搜索设备或 USB 位置',
@@ -84,11 +84,13 @@ function DeviceFilters({query, filter, sort, onChange, focusSearch}: Filters & {
       choices: filterOptions, onSelect: value => onChange({filter: value})}),
     h(Select<Sort>, {id: 'device-sort', label: '设备排序', value: sort,
       choices: sortOptions, onSelect: value => onChange({sort: value})}),
+    h('button', {id: 'device-number-ports', type: 'button', disabled: !canNumber,
+      title: '按当前列表的接口顺序写入 0…N-1 别名', onClick: onNumber}, '按当前接口顺序编号'),
     h('button', {id: 'device-clear-filters', type: 'button', hidden: !query && filter === 'all',
       onClick: () => { onChange({query: '', filter: 'all'}); focusSearch(); }}, '清除筛选'));
 }
 
-export function mountOverview(byId: ById, onChange: ChangeFilters) {
+export function mountOverview(byId: ById, onChange: ChangeFilters, onNumber: () => void = () => {}) {
   const overview = byId('device-overview'), filters = byId('device-filters');
   const focusSearch = () => byId('device-search').focus();
   let previous: Partial<Overview> = {};
@@ -97,8 +99,10 @@ export function mountOverview(byId: ById, onChange: ChangeFilters) {
         previous.pending !== view.pending || previous.filter !== view.filter) {
       render(h(StatusCounts, {counts: view, filter: view.filter, onChange}), overview);
     }
-    if (previous.query !== view.query || previous.filter !== view.filter || previous.sort !== view.sort) {
-      render(h(DeviceFilters, {query: view.query, filter: view.filter, sort: view.sort, onChange, focusSearch}), filters);
+    if (previous.query !== view.query || previous.filter !== view.filter || previous.sort !== view.sort ||
+        previous.canNumber !== view.canNumber) {
+      render(h(DeviceFilters, {query: view.query, filter: view.filter, sort: view.sort,
+        canNumber: view.canNumber, onNumber, onChange, focusSearch}), filters);
     }
     previous = view;
   };

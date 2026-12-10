@@ -191,7 +191,13 @@ existing `{mode, command}` schema.
 alias of that physical hub port. `POST /api/port-aliases` takes
 `{port, alias}`; an alias is 1–32 characters without control characters and
 names at most one port, compared case-insensitively (409 on a clash). An empty
-`alias` removes it. Aliases are station-wide display metadata stored in
+`alias` removes it. `POST /api/port-aliases` also accepts
+`{action:"number", ports:[...]}` to assign `"0"`…`"N-1"` in list order in one
+atomic write: an empty list, a duplicate, an invalid port or more than
+`MAX_PORTS` entries returns 400; a clash with an unselected port's alias, or a
+new port that would grow the file past `MAX_PORTS` entries, returns 409 and
+changes nothing. The response is still `{ports, revision}`. Aliases are
+station-wide display metadata and stable port numbers stored in
 `port-aliases.json` under the runtime directory. They are not board identity and
 do not change any device record. Control denies Agent and web-share credentials
 before proxying this API.
@@ -297,7 +303,7 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 The Linux whole-package updater holds a short-lived installation lease over the private collector socket via `GET /api/local-update-lease`. Only a local root process can acquire it.
 | GET `/api/health` | Collector uptime, version, device counts, disk and logging status; unavailable to single-board grants |
 | GET `/api/capabilities` | Protocol version/features; no board commands |
-| GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection |
+| GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection. Each returned row carries `port_alias` and `port_addressable`, derived from its `by_path` or offline `last_path`; aliases are present only on rows the caller can already see. If the alias file is unreadable or damaged, rows get `port_alias: ""` and the list still returns 200. |
 | GET `/api/board-usage-history?key=…&serial=…&range=week` | Read retained resource samples for one known board, including offline boards. Range is `hour` (default), `day` or `week`. Returns Unix-second `start` and `end` bounds and `usage.trend` if data exists. Pass a previous response's `end` to keep the same upper bound for subsequent reads. Requires board-level access. |
 | GET `/api/sessions` | `key`, `serial`; serial, ADB and SSH sessions |
 | GET `/api/session` | `key`, `serial`, `sid` (default `serial`), `off` byte cursor; snapshot or long poll. Pass the device's current `connection_id` to restrict reads to that attachment. |

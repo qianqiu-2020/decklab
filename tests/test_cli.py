@@ -461,6 +461,86 @@ class ClientTests(unittest.TestCase):
             client.select('key1')
             self.assertEqual(client.key, 'key1')
 
+    def test_port_selector_is_case_insensitive_and_records_resolution(self):
+        client = ctl.Client(ctl.DEFAULT_URL)
+        row = {'key': 'board-a3', 'serial': 'SN-EXAMPLE-1', 'connection_id': 'connection-1',
+               'alive': True, 'by_path': 'usb-0:1.1', 'port_alias': 'A3', 'port_addressable': True}
+        with mock.patch.object(client, 'request', return_value={'devices': [row]}):
+            selected = client.select('port: a3 ')
+        self.assertIs(selected, row)
+        self.assertEqual((client.key, client.serial, client.connection_id),
+                         ('board-a3', 'SN-EXAMPLE-1', 'connection-1'))
+        self.assertEqual(client.port_selection, {'selector': 'port: a3 ', 'port_alias': 'A3',
+                                                 'key': 'board-a3', 'serial': 'SN-EXAMPLE-1',
+                                                 'connection_id': 'connection-1'})
+
+    def test_port_selector_never_uses_display_order(self):
+        rows = [{'key': 'first', 'alive': True, 'by_path': 'usb-0:1.1',
+                 'port_alias': 'A3', 'port_addressable': True},
+                {'key': 'second', 'alive': True, 'by_path': 'usb-0:1.2',
+                 'port_alias': 'B1', 'port_addressable': True}]
+        for selector in ('port:0', 'port:a'):
+            client = ctl.Client(ctl.DEFAULT_URL)
+            with self.subTest(selector=selector), \
+                    mock.patch.object(client, 'request', return_value={'devices': rows}), \
+                    self.assertRaises(ctl.ClientError) as raised:
+                client.select(selector)
+            self.assertEqual(raised.exception.code, 'port-not-found')
+
+    def test_port_selector_hides_empty_other_board_and_out_of_scope(self):
+        messages = set()
+        for devices in ([], [{'key': 'offline', 'alive': False, 'by_path': 'usb-0:1.1',
+                              'port_alias': 'A3', 'port_addressable': True}],
+                        [{'key': 'other', 'alive': True, 'by_path': 'usb-0:1.2',
+                          'port_alias': 'B1', 'port_addressable': True}]):
+            client = ctl.Client(ctl.DEFAULT_URL)
+            with mock.patch.object(client, 'request', return_value={'devices': devices}), \
+                    self.assertRaises(ctl.ClientError) as raised:
+                client.select('port:a3')
+            self.assertEqual(raised.exception.code, 'port-not-found')
+            messages.add(str(raised.exception))
+        self.assertEqual(messages, {'No board is currently attached to port a3 in this grant'})
+
+    def test_port_selector_refuses_com_name_keyed_port(self):
+        client = ctl.Client(ctl.DEFAULT_URL)
+        row = {'key': 'windows', 'alive': True, 'by_path': 'COM7',
+               'port_alias': 'A3', 'port_addressable': False}
+        with mock.patch.object(client, 'request', return_value={'devices': [row]}), \
+                self.assertRaises(ctl.ClientError) as raised:
+            client.select('port:a3')
+        self.assertEqual(raised.exception.code, 'port-not-addressable')
+
+    def test_port_selector_ignores_offline_last_path(self):
+        client = ctl.Client(ctl.DEFAULT_URL)
+        row = {'key': 'offline', 'alive': False, 'last_path': 'usb-0:1.1',
+               'port_alias': 'A3', 'port_addressable': True}
+        with mock.patch.object(client, 'request', return_value={'devices': [row]}), \
+                self.assertRaises(ctl.ClientError) as raised:
+            client.select('port:a3')
+        self.assertEqual(raised.exception.code, 'port-not-found')
+
+    def test_port_selector_rejects_an_empty_alias_and_keeps_exact_keys(self):
+        client = ctl.Client(ctl.DEFAULT_URL)
+        rows = [{'key': 'port:a3', 'alive': True, 'by_path': 'usb-0:1.1',
+                 'port_alias': 'other', 'port_addressable': True}]
+        with mock.patch.object(client, 'request', return_value={'devices': rows}):
+            self.assertEqual(client.select('port:a3')['key'], 'port:a3')
+            with self.assertRaises(ctl.ClientError) as raised:
+                client.select('port:')
+        self.assertEqual(raised.exception.code, 'invalid-selector')
+
+    def test_resolved_receipt_adds_one_and_two_selections(self):
+        one, two = mock.Mock(port_selection={'selector': 'port:a3'} ), mock.Mock(
+            port_selection={'selector': 'port:b1'})
+        self.assertEqual(ctl.with_resolved_devices([], [one]), [])
+        self.assertEqual(ctl.with_resolved_devices({'ok': True}, [mock.Mock(port_selection=None)]), {'ok': True})
+        self.assertEqual(ctl.with_resolved_devices({'ok': True}, [one]),
+                         {'ok': True, 'resolved_device': {'selector': 'port:a3'}})
+        self.assertEqual(ctl.with_resolved_devices({'ok': True}, [one, two]),
+                         {'ok': True, 'resolved_devices': [{'selector': 'port:a3'}, {'selector': 'port:b1'}]})
+        self.assertEqual(ctl.with_resolved_devices({'resolved_device': 'kept'}, [one]),
+                         {'resolved_device': 'kept'})
+
     def test_post_is_json_and_never_retried_after_network_failure(self):
         client = ctl.Client(ctl.DEFAULT_URL)
         client.key = 'board-key'

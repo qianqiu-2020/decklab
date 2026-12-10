@@ -7316,6 +7316,7 @@ bianbu login: """
         adapter = self.adapter()
         rows = [{'key': 'board-a', 'serial': 'SERIAL-A', 'label': 'slot 1', 'connection_id': 'conn-a',
                  'state': 'online', 'alive': True, 'recent_output': ['x' * 2000], 'capture_events': [{}] * 50,
+                 'by_path': 'usb-0:1.1', 'port_alias': 'A1', 'port_addressable': True,
                  'links': {'serial': {'state': 'ok', 'capabilities': ['read'], 'label': 'serial'}}},
                 {'key': 'board-b', 'serial': 'SERIAL-B', 'connection_id': 'conn-b', 'state': 'offline'}]
         listing = {'devices': rows, 'by_path': '/dev/serial/by-path', 'server_time': 5.0}
@@ -7323,12 +7324,14 @@ bianbu login: """
             factory.return_value.request.return_value = listing
             self.assertIs(adapter.devices(), listing)
             self.assertEqual(adapter.devices(device='SERIAL-B')['devices'], [rows[1]])
+            self.assertEqual(adapter.devices(device='port:a1')['devices'], [rows[0]])
             self.assertEqual(adapter.devices(device='conn-a')['by_path'], '/dev/serial/by-path')
             compact = adapter.devices(device='board-a', compact=True)
             self.assertEqual(adapter.devices(device='missing')['devices'], [])
         self.assertEqual(compact, {'server_time': 5.0, 'devices': [{
             'key': 'board-a', 'serial': 'SERIAL-A', 'label': 'slot 1', 'connection_id': 'conn-a',
-            'state': 'online', 'alive': True, 'links': {'serial': 'ok'}}]})
+            'state': 'online', 'alive': True, 'port_alias': 'A1', 'port_addressable': True,
+            'links': {'serial': 'ok'}}]})
 
     def test_new_tools_and_wait_arguments_are_registered(self):
         adapter = self.adapter()

@@ -538,6 +538,58 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn('usb_serial_warnings', data)
 
+    def test_scoped_device_list_exposes_only_visible_port_aliases(self):
+        store = AgentGrantStore(':memory:')
+        self.addCleanup(store.close)
+        token, _ = store.issue('device', serial='SN1')
+        handler = self.control_handler('/api/devices')
+        handler.command, handler.auth_token, handler.grant_store = 'GET', 'owner', store
+        handler.headers = {'Authorization': 'Bearer ' + token}
+        connection = mock.Mock()
+        reply = connection.getresponse.return_value
+        reply.status = 200
+        reply.read.return_value = json.dumps({'devices': [
+            {'key': 'a', 'serial': 'SN1', 'by_path': 'usb-0:1.1', 'port_alias': 'A1', 'port_addressable': True},
+            {'key': 'b', 'serial': 'SN2', 'by_path': 'usb-0:2.1', 'port_alias': 'A2', 'port_addressable': True}],
+            'server_time': 1, 'storage': {'available': True}}).encode()
+        with mock.patch.object(control, 'UnixHTTPConnection', return_value=connection):
+            handler.do_GET()
+        status, data = self.result(handler)
+        self.assertEqual(status, 200, data)
+        self.assertEqual([row['key'] for row in data['devices']], ['a'])
+        self.assertEqual(data['devices'][0]['port_alias'], 'A1')
+        serialized = json.dumps(data)
+        for hidden in ('A2', 'usb-0:2.1', 'SN2'):
+            self.assertNotIn(hidden, serialized)
+
+    def test_connection_scope_exposes_alias_only_for_live_attachment(self):
+        store = AgentGrantStore(':memory:')
+        self.addCleanup(store.close)
+        token, _ = store.issue('connection', key='live', connection_id='attachment-1')
+        handler = self.control_handler('/api/devices')
+        handler.command, handler.auth_token, handler.grant_store = 'GET', 'owner', store
+        handler.headers = {'Authorization': 'Bearer ' + token}
+        connection = mock.Mock()
+        reply = connection.getresponse.return_value
+        reply.status = 200
+        reply.read.return_value = json.dumps({'devices': [
+            {'key': 'live', 'connection_id': 'attachment-1', 'alive': True,
+             'by_path': 'usb-0:1.1', 'port_alias': 'A1', 'port_addressable': True},
+            {'key': 'offline', 'connection_id': 'attachment-1', 'alive': False,
+             'by_path': 'usb-0:1.2', 'port_alias': 'A2', 'port_addressable': True},
+            {'key': 'other', 'connection_id': 'attachment-2', 'alive': True,
+             'by_path': 'usb-0:1.3', 'port_alias': 'A3', 'port_addressable': True}],
+            'server_time': 2}).encode()
+        with mock.patch.object(control, 'UnixHTTPConnection', return_value=connection):
+            handler.do_GET()
+        status, data = self.result(handler)
+        self.assertEqual(status, 200, data)
+        self.assertEqual([row['key'] for row in data['devices']], ['live'])
+        self.assertEqual(data['devices'][0]['port_alias'], 'A1')
+        serialized = json.dumps(data)
+        for hidden in ('A2', 'A3', 'usb-0:1.2', 'usb-0:1.3'):
+            self.assertNotIn(hidden, serialized)
+
     def test_connection_grant_pins_reads_and_writes_against_forged_target_fields(self):
         store = AgentGrantStore(':memory:')
         self.addCleanup(store.close)

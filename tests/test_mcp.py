@@ -67,7 +67,10 @@ class FakeAPI(BaseHTTPRequestHandler):
         cid = self.server.connection_a if token == TOKEN_A else 'connection-B'
         if path.path == '/api/devices':
             return self.reply(200, {'devices': [{'key': key, 'label': key, 'serial': None if token == TOKEN_A else 'SNB',
-                                                'connection_id': cid, 'online': True}]})
+                                                'connection_id': cid, 'online': True, 'alive': True,
+                                                'by_path': 'PORT-A' if token == TOKEN_A else 'PORT-B',
+                                                'port_alias': 'A3' if token == TOKEN_A else 'B1',
+                                                'port_addressable': True}]})
         if path.path == '/api/visual-case-run' and payload.get('serial') == 'SNB':
             return self.reply(200, {'runs': [], 'next': ''})
         if path.path == '/api/flash-stream' and payload.get('target_id'):
@@ -307,6 +310,66 @@ class AdapterTests(APICase):
         self.assertNotIn(TOKEN_A, repr(self.adapter.settings))
         with self.assertRaises(ClientError):
             self.adapter.client(TOKEN_A, 'board-B')
+
+    def test_port_selector_adds_resolved_device_to_tool_result(self):
+        from decklab_core.native_mcp import ToolRegistry
+        registry = ToolRegistry(self.adapter)
+        before = sum(route == '/api/devices' for _, route, _ in self.api.calls)
+        result = registry.call('read_terminal', {'device': 'port:a3'}, 'Bearer ' + TOKEN_A, False)
+        self.assertEqual(sum(route == '/api/devices' for _, route, _ in self.api.calls), before + 1)
+        self.assertEqual(result['structuredContent']['resolved_device'],
+                         {'selector': 'port:a3', 'port_alias': 'A3', 'key': 'raw-A', 'serial': '',
+                          'connection_id': 'connection-A'})
+
+    def test_one_port_selector_reused_inside_a_tool_reports_one_resolution(self):
+        # get_board_stage selects the board, then selects it again to read the
+        # log preview; the receipt describes the caller's one selector.
+        from decklab_core.native_mcp import ToolRegistry
+        registry = ToolRegistry(self.adapter)
+        result = registry.call('get_board_stage', {'device': 'port:b1'}, 'Bearer ' + TOKEN_B, False)
+        structured = result['structuredContent']
+        self.assertEqual(structured['resolved_device']['port_alias'], 'B1')
+        self.assertEqual(structured['resolved_device']['key'], 'board-B')
+        self.assertNotIn('resolved_devices', structured)
+        self.assertGreaterEqual(sum(route == '/api/devices' for _, route, _ in self.api.calls), 2)
+
+    def test_unexpected_tool_failure_still_drops_port_receipts(self):
+        # Only ClientError becomes a tool error; any other failure must still
+        # clear the receipts collected for this call.
+        from decklab_core.native_mcp import ToolRegistry
+        registry = ToolRegistry(self.adapter)
+
+        def failing_devices(token=None, **_):
+            self.adapter.client(token, 'port:a3')
+            raise RuntimeError('tool failed after selecting a port')
+
+        with mock.patch.object(self.adapter, 'devices', side_effect=failing_devices):
+            with self.assertRaises(Exception):
+                registry.call('list_devices', {}, 'Bearer ' + TOKEN_A, False)
+        self.assertIsNone(decklab_mcp.PORT_SELECTIONS.get())
+
+    def test_port_selector_not_found_does_not_reveal_scope_layout(self):
+        from decklab_core.native_mcp import ToolRegistry
+        registry = ToolRegistry(self.adapter)
+        for alias in ('a9', 'z9'):
+            with self.subTest(alias=alias), self.assertRaises(ClientError) as raised:
+                registry.call('read_terminal', {'device': 'port:' + alias}, 'Bearer ' + TOKEN_A, False)
+            self.assertIn('port-not-found', str(raised.exception))
+            self.assertIn('No board is currently attached to port', str(raised.exception))
+            self.assertNotIn('B1', str(raised.exception))
+            self.assertNotIn('PORT-B', str(raised.exception))
+
+    def test_list_devices_filters_current_attachment_by_port_alias(self):
+        self.assertEqual([row['key'] for row in self.adapter.devices(device='port:a3')['devices']], ['raw-A'])
+        self.assertEqual(self.adapter.devices(device='port:A3')['devices'][0]['port_alias'], 'A3')
+        self.assertEqual(self.adapter.devices(device='port:missing')['devices'], [])
+
+    def test_compact_device_list_includes_port_alias(self):
+        row = self.adapter.devices(compact=True)['devices'][0]
+        self.assertEqual((row['port_alias'], row['port_addressable']), ('A3', True))
+        self.assertNotIn('by_path', row)
+        full = self.adapter.devices()['devices'][0]
+        self.assertEqual((full['by_path'], full['port_alias']), ('PORT-A', 'A3'))
 
     def test_command_preserves_uncertain_result_and_serializes_writes(self):
         client = self.adapter.client(TOKEN_B, 'board-B')

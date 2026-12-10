@@ -90,6 +90,48 @@ def validate_request_id(value):
     return value
 
 
+PORT_SELECTOR = re.compile(r'(?i)^port:(.*)$', re.S)
+# Windows COM names drift when the adapter enumerates again, so they are not
+# stable enough to address a physical port. Keep this check local so this
+# single-file client never imports the station's port-alias module.
+COM_NAME = re.compile(r'(?i)^COM[1-9][0-9]{0,7}$')
+
+
+def port_selector_alias(selector):
+    """Return the alias after a case-insensitive port: prefix, else None."""
+    if not isinstance(selector, str):
+        return None
+    match = PORT_SELECTOR.match(selector)
+    return match.group(1).strip() if match else None
+
+
+def port_alias_matches(row, alias):
+    """A live attachment can be addressed by the alias currently shown on it."""
+    return (isinstance(row, dict) and bool(alias) and row.get('alive') is True
+            and bool(row.get('by_path')) and isinstance(row.get('port_alias'), str)
+            and row['port_alias'].casefold() == alias.casefold())
+
+
+def port_addressable(row):
+    """Old collectors omit port_addressable; fall back to the COM-name rule."""
+    return (row.get('port_addressable') is not False
+            and not COM_NAME.match(row.get('by_path') or ''))
+
+
+def with_resolved_devices(result, clients):
+    """Add the port resolution receipts to a CLI reply without replacing fields."""
+    selections = [client.port_selection for client in clients
+                  if isinstance(getattr(client, 'port_selection', None), dict)]
+    if not isinstance(result, dict) or not selections:
+        return result
+    result = dict(result)
+    if len(selections) == 1:
+        result.setdefault('resolved_device', selections[0])
+    else:
+        result.setdefault('resolved_devices', selections)
+    return result
+
+
 class Client:
     def __init__(self, url, timeout=180, token=''):
         parsed = urlsplit(url)
@@ -108,6 +150,7 @@ class Client:
         self.execution_lease = None
         self.platform_device_id = None
         self.contract = None
+        self.port_selection = None
 
     def request(self, route, payload=None, query=None, timeout=None, *, exact_payload=False):
         board_scoped = route.startswith('/api/desktop/') or route in ('/api/input-owner', '/api/input-renew',
@@ -159,17 +202,46 @@ class Client:
             raise ClientError(result.get('error') or 'Service reported failure', code=result.get('code'))
         return result
 
+    def _adopt(self, device):
+        self.key = device['key']
+        self.serial = device.get('serial')
+        self.connection_id = device.get('connection_id')
+        return device
+
     def select(self, selector):
         devices = self.request('/api/devices')['devices']
         exact = [d for d in devices if d['key'] == selector]
-        matches = exact or [d for d in devices if selector in (d.get('label'), d.get('serial'))]
+        if exact:
+            matches = exact
+        else:
+            alias = port_selector_alias(selector)
+            if alias is not None:
+                if not alias:
+                    raise ClientError('port: requires a port alias', status=400, code='invalid-selector')
+                matches = [d for d in devices if port_alias_matches(d, alias)]
+                if not matches:
+                    # An empty port, an out-of-scope port and a port holding a
+                    # board outside the grant stay indistinguishable on purpose.
+                    raise ClientError('No board is currently attached to port %s in this grant' % alias,
+                                      status=404, code='port-not-found')
+                if len(matches) > 1:
+                    raise ClientError('More than one board is attached to port %s in this grant' % alias,
+                                      status=409, code='port-ambiguous')
+                if not port_addressable(matches[0]):
+                    raise ClientError('Port %s is only identified by a Windows COM name; '
+                                      'it cannot be addressed by alias' % alias,
+                                      status=400, code='port-not-addressable')
+                self._adopt(matches[0])
+                self.port_selection = {'selector': selector, 'port_alias': matches[0]['port_alias'],
+                                       'key': self.key, 'serial': self.serial or '',
+                                       'connection_id': self.connection_id}
+                return matches[0]
+            matches = [d for d in devices if selector in (d.get('label'), d.get('serial'))]
         if len(matches) != 1:
             raise ClientError('Device selector must match exactly one key/label or serial; '
                               'run devices and use the full key')
-        self.key = matches[0]['key']
-        self.serial = matches[0].get('serial')
-        self.connection_id = matches[0].get('connection_id')
-        return matches[0]
+        self.port_selection = None
+        return self._adopt(matches[0])
 
     def negotiate(self, kind=None):
         """Require the advertised durable HTTP contract before a platform submission."""
@@ -742,7 +814,7 @@ def parser():
     p.add_argument('--http-timeout', type=positive_timeout, default=180)
     p.add_argument('--token', default=environment_setting('DECKLAB_TOKEN', ''),
                    help='access token; defaults to DECKLAB_TOKEN')
-    p.add_argument('--device', help='device label (key) or immutable board serial')
+    p.add_argument('--device', help='device label (key), immutable board serial, or port:<alias>')
     p.add_argument('--actor', default=environment_setting('DECKLAB_ACTOR', 'agent'),
                    help='operator name shown in history, e.g. claude-code/session-name')
     p.add_argument('--ssh-user', default=environment_setting('DECKLAB_SSH_USER_OVERRIDE'),
@@ -895,6 +967,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         client = Client(args.url, args.http_timeout, args.token)
+        clients = [client]
         client.actor = args.actor
         client.ssh_user, client.ssh_password = args.ssh_user, args.ssh_password
         if args.action in ('devices', 'health', 'capabilities', 'diagnostics'):
@@ -999,6 +1072,7 @@ def main(argv=None):
                 destination = Client(args.url, args.http_timeout, args.token)
                 destination.actor = args.actor
                 destination.select(args.to_device)
+                clients.append(destination)
                 result = (start_copy_task if args.background else file_copy)(
                     client, destination, args.remote, args.to_path, args.overwrite,
                     source_channel=args.source_channel, destination_channel=args.destination_channel)
@@ -1007,6 +1081,7 @@ def main(argv=None):
                 if args.baseline_device:
                     baseline = Client(args.url, args.http_timeout, args.token)
                     baseline.select(args.baseline_device)
+                    clients.append(baseline)
                 result = client.request('/api/boot-compare', query={
                     'left_key': baseline.key, 'left_serial': baseline.serial,
                     'left_id': args.baseline_id, 'right_key': client.key,
@@ -1032,7 +1107,7 @@ def main(argv=None):
                 result = client.post(route, **payload)
             else:
                 result = client.get('/api/' + args.action)
-        print(json.dumps(result, ensure_ascii=False))
+        print(json.dumps(with_resolved_devices(result, clients), ensure_ascii=False))
         return 0 if result.get('ok', True) else 1
     except (ClientError, OSError, ValueError, KeyboardInterrupt) as error:
         result = {'ok': False, 'error': str(error) or 'Interrupted'}

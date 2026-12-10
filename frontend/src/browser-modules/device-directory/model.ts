@@ -16,7 +16,7 @@ export type Sort = 'status' | 'manual' | 'port';
 /** Station-wide aliases keyed by the serial attachment path (by-path). */
 export type PortAliases = Readonly<Record<string, string>>;
 export interface Filters {query: string; filter: Filter; sort: Sort}
-export interface Overview extends Filters {online: number; offline: number; pending: number}
+export interface Overview extends Filters {online: number; offline: number; pending: number; canNumber?: boolean}
 type InputOwner = TerminalInputLease;
 export interface Board {
   key: string;
@@ -28,6 +28,8 @@ export interface Board {
   connection_id?: string;
   by_path?: string;
   last_path?: string;
+  port_alias?: string;
+  port_addressable?: boolean;
   dev?: string;
   last_dev?: string;
   hostname?: string;

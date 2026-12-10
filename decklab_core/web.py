@@ -544,9 +544,15 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if route == '/api/devices':
             from .board_links import board_links_many
             from .flash_tasks import configured_flash_book
+            from .port_aliases import PortAliases, annotate_devices
             from .uart_native import UartDiscoveryError
             from .usb_topology import device_wiring
             devices = self.manager.all_devices()
+            # A damaged alias file must not take the device list down.
+            try:
+                aliases = PortAliases(BASE).mapping()
+            except (ValueError, OSError):
+                aliases = {}
             devs = []
             observations = []
             actor = self.headers.get('X-DeckLab-Actor') or 'web'
@@ -569,6 +575,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(503, {'error': str(error)})
             for snapshot, board in zip(devs, links):
                 snapshot['links'] = board
+            annotate_devices(devs, aliases)
             devs.sort(key=lambda x: x['key'])
             return self._json(200, {'devices': devs, 'by_path': BY_PATH,
                                     'storage': disk_status(LOG_ROOT, self.manager.maintenance.policy),
@@ -923,7 +930,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             from .port_aliases import PortAliases
             from .web_settings import SettingsError
             try:
-                return self._json(200, PortAliases(BASE).set(payload.get('port'), payload.get('alias')))
+                aliases = PortAliases(BASE)
+                if payload.get('action') == 'number':
+                    return self._json(200, aliases.number(payload.get('ports')))
+                return self._json(200, aliases.set(payload.get('port'), payload.get('alias')))
             except SettingsError as error:
                 return self._json(error.status, {'error': str(error)})
             except (ValueError, OSError):

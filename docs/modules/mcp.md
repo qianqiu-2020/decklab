@@ -251,7 +251,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_workbench_access` | 核对当前安装包版本、运行中的网页版本、授权范围和有效期，以及该凭据能否使用工位设置、USB 拓扑、全站分享等网页能力。用 `tools/list` 查看可调用工具，用 `list_devices` 查看可访问的板卡 |
 | `get_input_owner` | 只读查询公开占用、代次与恢复状态，不返回私密证明 |
 | `claim_board` / `renew_board` / `release_board` | 可选的控制机板级执行占用，证明只存在当前 MCP 进程内，不进入工具结果 |
-| `list_devices` | 获取授权范围内设备、当前连接 ID 和身份状态。可选 `device` 只保留键名、序列号或连接编号与之相同的那一行；`compact=true` 只返回选板需要的字段和各链路状态。两者都不传时返回完整列表 |
+| `list_devices` | 获取授权范围内设备、当前连接 ID、接口别名（`port_alias`）和该接口能否按别名寻址（`port_addressable`）。可选 `device` 只保留键名、序列号或连接编号与之相同的那一行，也可以传 `port:<别名>` 只保留此刻接在该接口上的板卡；`compact=true` 只返回选板需要的字段和各链路状态。两者都不传时返回完整列表，顺序不变 |
 | `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
 | `read_terminal` | 旁观串口、ADB 或 SSH 会话，返回字节游标和截断信息。已读到最新位置时，可等下一批输出 |
 | `read_terminal_screen` | 查看同一会话在网页上的当前终端画面与输入占用。携带连接编号，得到终端尺寸及 Base64 编码的终端重放字节。画面不可用时仍可用 `read_terminal` 读取设备输出 |
@@ -422,7 +422,12 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 任务完成不等于内容验证，`issued`／`unknown` 须先核对原执行。HTTP 客户端与平台例子见
 [平台接入](platform-integration.md)，不要求其他系统使用 MCP。
 
-先调用 `list_devices` 并使用完整 key 或序列号，先读取终端确认当前是 shell、登录界面还是固件。
+先调用 `list_devices` 并使用完整 key 或序列号，先读取终端确认当前是 shell、登录界面还是固件。拿到接口别名时，
+也可以用 `port:<别名>` 作为 `device` 或 `to_device`：前缀和别名不区分大小写，解析发生在调用当时，取那一刻接在该接口上的板卡。
+空接口、范围外接口和接有范围外板卡的接口都返回同一个 `port-not-found`，不会说明具体是哪种情况。解析成功后，
+结果是字典时会在原有字段旁带上 `resolved_device`（例如 `copy_file` 的源和目标则带 `resolved_devices`），
+记录解析到的 `key`、`serial` 和 `connection_id`；任务类工具原有的 `task.targets` 不变，可互相核对。
+Windows 只有 COM 名的接口以 `port_addressable=false` 返回，列表里仍能看到别名，但不能作为 `port:` 目标。
 未识别连接的写操作必须带上刚读取的 `connection_id`；连接变化后旧请求会失败，不能凭相同 USB 端口继续写入。
 设备范围授权按正式序列号固定；当前连接授权按连接代次固定，不会扩展到替换开发板。
 

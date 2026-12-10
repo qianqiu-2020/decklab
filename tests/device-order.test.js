@@ -89,6 +89,7 @@ function harness(storage = new Map(), clock = Date) {
   let seq = 0;
   const timers = new Map();
   const context = { document: doc, location: { hash: '' }, Date:clock, addEventListener() {}, innerWidth:400, innerHeight:600,
+    confirm: () => true, alert: () => {},
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     setTimeout: (run, delay) => { const id = ++seq; timers.set(id, {run,delay}); return id; },
     clearTimeout: id => timers.delete(id), AbortController, URLSearchParams };
@@ -98,8 +99,9 @@ function harness(storage = new Map(), clock = Date) {
     vm.runInNewContext(readAsset('static/' + name).toString(), context);
   }
   const controller = context.DeckLabDevices.create({ byId,
-    fetch: url => new Promise((resolve, reject) => requests.push(Object.assign(
-      payload => resolve({ok: true, json: () => Promise.resolve(payload)}), {url, reject}))),
+    fetch: (url, init) => new Promise((resolve, reject) => requests.push(Object.assign(
+      payload => resolve({ok: true, json: () => Promise.resolve(payload)}),
+      {url, method:init?.method, body:init?.body, reject}))),
     formatBytes: number => String(number || 0), age: ts => clock !== Date && ts ? Math.floor(clock.now()/1000 - ts) + ' s' : 'now',
     open: key => opened.push(key), showUsage: key => usageHistory.push(key),
     getView: () => null, isCurrent: () => false, loadSessions() {}, loadActivity() {}, renderInfo() {} });
@@ -569,18 +571,75 @@ test('the serial wiring row edits the port alias and removing it from an empty p
   assert.deepEqual(h.cards().map(card => card.dataset.port || card.dataset.key), ['X', 'Y']);
 });
 
-test('viewers without alias access sort by physical path and see no alias editor', async () => {
+test('viewers without alias access sort by row aliases and see no alias editor', async () => {
   const h = harness();
-  await h.poll([board('B', {by_path:'usb-0:1.10', usb_wiring:{serial:{state:'identified', device:'/dev/ttyUSB1', attachment:'usb-0:1.10'}}}),
-    board('A', {by_path:'usb-0:1.9'})]);
+  await h.poll([board('A', {by_path:'usb-0:1.9', port_alias:'B2', port_addressable:true}),
+    board('B', {by_path:'usb-0:1.10', port_alias:'A1', port_addressable:true,
+      usb_wiring:{serial:{state:'identified', device:'/dev/ttyUSB1', attachment:'usb-0:1.10'}}})]);
   const sort = h.byId('device-sort');
   sort.value = 'port'; sort.emit('change');
   await h.answer('/api/port-aliases', {}, false);
-  assert.deepEqual(h.order(), ['A', 'B']);
+  assert.deepEqual(h.order(), ['B', 'A']);
+  assert.match(h.card('A').textContent, /B2/);
+  assert.match(h.card('B').textContent, /A1/);
   assert.equal(find(h.renderWiring('B'), node => node.className === 'dev-port-alias'), undefined);
   // A refused read is not retried on every redraw.
-  await h.poll([board('B', {by_path:'usb-0:1.10'}), board('A', {by_path:'usb-0:1.9'})]);
+  await h.poll([board('A', {by_path:'usb-0:1.9', port_alias:'B2', port_addressable:true}),
+    board('B', {by_path:'usb-0:1.10', port_alias:'A1', port_addressable:true})]);
   assert.equal(h.requests.filter(request => request.url === '/api/port-aliases').length, 0);
+});
+
+test('owner numbering assigns the visible interface order', async () => {
+  const h = harness();
+  await h.poll([board('A', {by_path:'usb-0:1.2', port_addressable:true}),
+    board('B', {by_path:'usb-0:1.1', port_addressable:true})]);
+  const sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'1', 'usb-0:1.2':'2'}, revision:'r1'});
+  assert.deepEqual(h.order(), ['B', 'A']);
+  const button = h.byId('device-number-ports');
+  assert.equal(button.disabled, false);
+  button.click();
+  const post = h.requests.find(request => request.url === '/api/port-aliases');
+  assert.equal(post.method, 'POST');
+  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1', 'usb-0:1.2']});
+  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'0', 'usb-0:1.2':'1'}, revision:'r2'});
+  const alias = key => find(h.card(key), node => node.className === 'pill port-alias').textContent;
+  assert.equal(alias('B'), '0');
+  assert.equal(alias('A'), '1');
+});
+
+test('numbering is disabled when the visible rows have no addressable port', async () => {
+  const h = harness();
+  await h.poll([board('A', {by_path:'usb-0:1.1', port_addressable:true}),
+    board('B', {by_path:'COM7', port_alias:'A3', port_addressable:false})]);
+  const sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'A4', 'COM7':'A3'}, revision:'r1'});
+  assert.equal(h.byId('device-number-ports').disabled, false);
+  // Only the COM-keyed row survives the search, so there is nothing to number.
+  const search = h.byId('device-search');
+  search.value = 'COM7'; search.emit('input');
+  assert.equal(h.byId('device-number-ports').disabled, true);
+  h.byId('device-number-ports').click();
+  assert.equal(h.requests.some(request => request.method === 'POST'), false);
+  search.value = ''; search.emit('input');
+  assert.equal(h.byId('device-number-ports').disabled, false);
+});
+
+test('COM-keyed ports are display-only and excluded from numbering', async () => {
+  const h = harness();
+  await h.poll([board('A', {by_path:'COM7', port_alias:'A3', port_addressable:false}),
+    board('B', {by_path:'usb-0:1.1', port_addressable:true})]);
+  const sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {ports:{'COM7':'A3', 'usb-0:1.1':'A4'}, revision:'r1'});
+  assert.match(h.card('A').title, /Windows 仅以 COM 名定位，此接口不能按别名寻址/);
+  assert.equal(find(h.card('A'), node => node.className === 'pill port-alias').textContent, 'A3');
+  h.byId('device-number-ports').click();
+  const post = h.requests.find(request => request.url === '/api/port-aliases');
+  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1']});
+  await h.answer('/api/port-aliases', {ports:{'COM7':'A3', 'usb-0:1.1':'0'}, revision:'r2'});
 });
 
 test('a shared physical USB path stays in the same label when changing modes', async () => {
