@@ -77,6 +77,12 @@ def prepare_frontend(root=ROOT):
         if not node:
             raise RuntimeError('Install Node.js and npm to build the DeckLab browser assets.')
         if not installed_digest or state.get('dependencies') != dependencies:
+            # npm ci empties node_modules through the link, so it would
+            # delete the packages of the checkout the link points to.
+            modules = frontend / 'node_modules'
+            if modules.is_symlink() or getattr(modules, 'is_junction', lambda: False)():
+                raise RuntimeError(f'{modules} links to another directory, and npm ci would delete the packages '
+                                   'there. Remove the link and build again.')
             npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
             if not npm:
                 raise RuntimeError('Install npm to restore the locked DeckLab frontend dependencies.')
