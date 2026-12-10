@@ -1028,6 +1028,16 @@ class HandlerTests(unittest.TestCase):
             session = headers['Set-Cookie'].split(';', 1)[0]
             _, status, _ = request('/api/collaborators', cookie=session, **remote)
             self.assertEqual(status, 200)
+            # The onboarding step survives sign-in on the HTTPS entry.
+            _, status, headers = request('/?setup=wiring', **remote)
+            self.assertEqual((status, headers['Location']), (303, '/login?setup=wiring'))
+            handler, status, _ = request('/login?setup=wiring', **remote)
+            self.assertIn(b'action="/login?setup=wiring"', handler.wfile.write.call_args.args[0]
+                          if isinstance(handler.wfile, mock.Mock) else handler.wfile.getvalue())
+            _, status, headers = request('/login?setup=wiring', data={'password':password}, **remote)
+            self.assertEqual((status, headers['Location']), (303, '/?setup=wiring'))
+            _, status, headers = request('/?setup=//example.test', **remote)
+            self.assertEqual((status, headers['Location']), (303, '/login'))
             _, status, _ = request('/api/collaborators', **remote)
             self.assertEqual(status, 401)
             _, status, _ = request('/logout', cookie=session, data={}, **remote)

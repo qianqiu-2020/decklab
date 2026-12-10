@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM scratch AS center-runtime
 COPY --from=native-builder /artifact/decklab-center /usr/local/bin/decklab-center
 COPY --from=browser /source/native/fleet-center/ui/app.js /opt/decklab-center/ui/app.js
-COPY native/fleet-center/ui/index.html native/fleet-center/ui/style.css /opt/decklab-center/ui/
+COPY native/fleet-center/ui/*.html native/fleet-center/ui/style.css /opt/decklab-center/ui/
 COPY vendor/preact/preact.umd.js /opt/decklab-center/ui/preact.umd.js
 COPY vendor/preact/LICENSE /opt/decklab-center/ui/preact-license.txt
 COPY LICENSE NOTICE /opt/decklab-center/

@@ -3,6 +3,7 @@ import {allows, assignedResource, leaseMaintenanceAvailable, leaseOpen, operatio
   type Allocation, type Command, type DraftField, type NodeSummary,
   type Operation, type Resource} from './model';
 import {createTerminalWatch, outputBytes} from './terminal-watch';
+import {mountStations} from './stations';
 import {FleetDashboard} from './view';
 
 interface Pending {signature: string; id: string}
@@ -451,3 +452,8 @@ function mount(root: HTMLElement) {
 
 const root = document.getElementById('fleet-app');
 if (root) mount(root);
+const stationDirectory = document.getElementById('station-directory');
+if (stationDirectory) mountStations(stationDirectory);
+document.querySelectorAll<HTMLElement>('[data-center-path]').forEach(address => {
+  address.textContent = location.origin + address.dataset.centerPath;
+});

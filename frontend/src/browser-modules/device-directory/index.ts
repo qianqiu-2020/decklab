@@ -21,6 +21,7 @@ interface Options {
   renderInfo(info: DeviceInfo | undefined, board: Board | undefined): void;
   showUsage?(key: string): void;
   updateUsageHistory?(board: Board | undefined): void;
+  devicesChanged?(boards: Board[]): void;
   loadSessions(): void;
   loadActivity(): void;
 }
@@ -395,6 +396,7 @@ function create(options: Options) {
       const liveConnections = new Set(list.map(device => device.connection_id));
       for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
       renderDevices(list);
+      options.devicesChanged?.(list);
       openLinkedDevice();
       if (selKey) refreshSelection(ownerRevision);
       options.loadSessions();

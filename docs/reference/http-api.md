@@ -38,6 +38,12 @@ observed `revision` to correct its name. The workstation sends `POST /api/fleet/
 after checking that the name and its DNS name are free, renames the managed DNS name, and the
 workstation then requests a certificate for it. A taken name returns HTTP 409.
 
+The center's `GET /api/fleet/stations` lists live stations for a project credential. Each entry
+holds the station's name, connection state, assigned DNS names and IP addresses, and
+`certificate_expires`, which is `0` while no certificate covers all of its assigned names. `answered` marks the
+names that the center's own DNS zone resolves. A center started with `--public-stations` serves
+this list without credentials, limited to the stations and names in that zone.
+
 The separate center accepts `POST /api/fleet/enroll`, `POST /api/fleet/sync` and
 `POST /api/fleet/unenroll` from stations. To retire, send `{"node_id": "…"}` with
 that node's station credential. An unsettled allocation returns HTTP 409. On

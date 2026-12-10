@@ -2341,7 +2341,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         route = urlparse(self.path).path
         if route in ('/', '/index.html', '/login') and (destination := self._default_station_https()):
-            return browser_auth.redirect(self, destination + route)
+            return browser_auth.redirect(self, destination + route + browser_auth.setup_query(self.path))
         if route == '/mcp':
             return self._mcp_proxy()
         if route == '/fleet-maintenance':
@@ -2352,7 +2352,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._manage_sign_in()
         if route in ('/login', '/setup'):
             if self.auth_token and self._owner_authorized():
-                return browser_auth.redirect(self, '/')
+                return browser_auth.redirect(self, '/' + browser_auth.setup_query(self.path))
             return browser_auth.page(self, 'setup' if self.require_login and not self.auth_token else 'login')
         if route == '/DeckLab-Root-CA.cer':
             ca = getattr(self.server, 'https_ca', None)
@@ -2367,7 +2367,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/decklabctl.py':
             return super().do_GET()
         if route in ('/', '/index.html') and self.require_login and not self._authorized():
-            return browser_auth.redirect(self, '/login' if self.auth_token else '/setup')
+            return browser_auth.redirect(self, '/login' + browser_auth.setup_query(self.path) if self.auth_token else '/setup')
         if self._require_auth():
             return
         if route.startswith('/api/') and self._collaboration_denied('GET', route):

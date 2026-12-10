@@ -68,6 +68,13 @@ spec:
                   name: decklab-center
                   key: station-dns-nameservers
                   optional: true
+            # "1" lists the zone's workstations on the home page without a login.
+            - name: DECKLAB_PUBLIC_STATIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: decklab-center
+                  key: public-stations
+                  optional: true
             - name: DECKLAB_STATION_DNS_LISTEN
               value: 0.0.0.0:1053
           args:

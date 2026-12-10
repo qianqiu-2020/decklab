@@ -237,6 +237,15 @@
   .pill.pending{color:var(--idle);background:var(--idle-soft)}
   .pill.port-alias{color:var(--ink-2);background:var(--surface-2);border:1px solid var(--line)}
   .dev.empty-port{cursor:default;border-style:dashed}
+  .wiring-entry{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 14px;margin-bottom:12px}
+  .wiring-entry[data-attention]{justify-content:space-between;padding:10px 14px;border:1px solid var(--accent-line);
+    border-radius:8px;background:var(--accent-soft)}
+  .wiring-entry p{display:grid;gap:2px;flex:1 1 16rem;min-width:0;margin:0;color:var(--ink-2);font-size:13px;line-height:1.5}
+  .wiring-entry strong{color:var(--ink);font-weight:600}
+  .workspace:not(.selected) .wiring-entry{margin:4px 16px 14px}
+  .workspace.selected .wiring-entry[data-attention]{padding:7px 10px}
+  .workspace.selected .wiring-entry p{flex-basis:auto}
+  .workspace.selected .wiring-entry span{display:none}
   .empty-port-remove{justify-self:start;font-size:11px;padding:3px 7px}
   .dev .meta{font-family:var(--font-mono);font-size:11px;color:var(--ink-3);
     display:flex;flex-direction:column;gap:1px;overflow-wrap:anywhere}
@@ -1262,7 +1271,7 @@
   @media(max-width:1000px){
     .workspace.selected{display:flex;flex-direction:column}
     .workspace.selected>.device-pane{flex:0 0 auto;max-height:min(164px,20vh)}
-    .workspace.selected .pane-head{display:none}
+    .workspace.selected :is(.pane-head,.wiring-entry){display:none}
     .workspace.selected .device-pane>.toolbar{flex-direction:row;gap:6px;margin-bottom:6px}
     .workspace.selected .device-pane>.toolbar input{flex:1}
     .workspace.selected .device-pane>.toolbar select{width:125px;flex:none}
@@ -1905,6 +1914,10 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-onboarding .wiring-diagram > .wiring-guide-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .wiring-onboarding .wiring-diagram > .wiring-guide-picker label { min-inline-size: 0; }
 .wiring-guide-verified { font-weight: 600; }
+.wiring-console-list { display: grid; gap: .35rem; margin: 0 0 .75rem; padding: 0; list-style: none; }
+.wiring-console-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; }
+.wiring-console-list strong { font: 600 .88rem var(--font-mono); }
+.wiring-console-list span { color: var(--ink-2); font-size: .875rem; }
 @media (max-width: 620px) {
   .onboarding-access { grid-template-columns: minmax(0, 1fr); }
   .wiring-onboarding :is(.agent-share-head, .wiring-guide-nav, .wiring-body, .wiring-footer) { padding-inline: .9rem; }
@@ -1928,6 +1941,7 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-photo-port { position: absolute; width: 1.5rem; height: 2.1rem; transform: translate(-50%, -50%); border: 3px solid #1760b5; outline: 2px solid white; border-radius: .3rem; }
 .wiring-photo-port[data-controller-slot] { width: 22%; height: 9%; }
 .wiring-polarity { border-inline-start: 3px solid #b52337; padding-inline-start: .65rem; }
+@media (min-width: 681px) { .wiring-diagram > .wiring-board-illustrated:has(> .wiring-console-photo) { grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); gap: 1.5rem; } }
 @media (max-width: 680px) { .wiring-board-illustrated { grid-template-columns: minmax(0, 1fr); } }
 .wiring-local .wiring-source { margin-bottom: .5rem; }
 .wiring-local .log-note { margin: .4rem 0; }

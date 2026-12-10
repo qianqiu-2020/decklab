@@ -65,7 +65,7 @@ class FleetFrontendTests(unittest.TestCase):
         return result['result']
 
     def test_public_ui_and_authenticated_resources(self):
-        for route, content in [('/', '连接项目'), ('/ui/app.js', 'submit'), ('/ui/style.css', '.panel')]:
+        for route, content in [('/', '查看工位'), ('/resources', '连接项目'), ('/ui/app.js', 'submit'), ('/ui/style.css', '.panel')]:
             status, headers, data = self.request('GET', route)
             self.assertEqual(status, 200)
             self.assertIn(content, data.decode())
@@ -107,8 +107,12 @@ class FleetFrontendTests(unittest.TestCase):
         self.assertEqual(visible(), {'Legacy': None, 'Current': None})
 
     def test_dashboard_serves_local_preact_and_license(self):
-        page = self.request('GET', '/')[2]
-        self.assertLess(page.index(b'src="/ui/preact.umd.js"'), page.index(b'src="/ui/app.js"'))
+        for route, mount in (('/', b'id="station-directory"'), ('/resources', b'id="fleet-app"'), ('/connect', b'data-center-path="/mcp"')):
+            status, _, page = self.request('GET', route)
+            self.assertEqual(status, 200)
+            self.assertIn(mount, page)
+            self.assertIn(b'<a href="%s" aria-current="page">' % route.encode(), page)
+            self.assertLess(page.index(b'src="/ui/preact.umd.js"'), page.index(b'src="/ui/app.js"'))
         for route, name in (('/ui/preact.umd.js', 'preact.umd.js'), ('/ui/preact-license.txt', 'LICENSE')):
             status, headers, content = self.request('GET', route)
             self.assertEqual(status, 200)

@@ -1,5 +1,5 @@
 import {createClient} from '../tasks/client';
-import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots,
+import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
   type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions} from './model';
 import {requestWiring} from './client';
 import {WiringDialog} from './view';
@@ -13,7 +13,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     state: string;
     progress?: {phase?: string};
   }
-  const global = browser;
+  const global = browser, secureTryLimit = 15;
   const {h, render} = global.preact;
   const tr = (text: string) => global.DeckLabI18n?.translate(text) ?? text;
   const api = <T>(data: object) => requestWiring<T>(global.DeckLabUI.fetch.bind(global.DeckLabUI), data);
@@ -24,8 +24,9 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
   }
 
   async function open(serial?: string | null, unrecognized?: PendingDevice | null,
-    openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guided = false) {
+    openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guideStep?: 'access' | 'wiring', secureAutomatically = false) {
     if (active) return;
+    const guided = !!guideStep;
     const dialog = document.createElement('dialog');
     active = dialog;
     dialog.className = guided ? 'wiring-dialog wiring-onboarding' : 'wiring-dialog';
@@ -35,15 +36,41 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     const state: WiringState = {inventory:null, serial:serial || '', origin:'', token:'', scanId:'',
       groups:null, changes:new Map(), controller:'', controllers:[], query:'', handoff:null, busy:false, status:'',
       local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized};
-    if (guided) state.guide = {step:'access', accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
+    if (guideStep) state.guide = {autoSecure:secureAutomatically, step:guideStep, accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
     let sequence = 0;
     let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
     const present = () => active === dialog && dialog.open;
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
 
+    /* Any response, even an opaque one, shows that this browser resolves the
+       station's name and trusts its certificate. Navigating without knowing
+       would strand the user on a browser error page. */
+    async function reaches(origin: string) {
+      let timer = 0;
+      try {
+        await Promise.race([
+          global.fetch(origin + '/healthz', {mode:'no-cors', cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer'}),
+          new Promise((_, reject) => { timer = global.setTimeout(() => reject(new Error('timeout')), 5000); }),
+        ]);
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        global.clearTimeout(timer);
+      }
+    }
+
+    /* Leave only from the access step with nothing in progress to lose. */
+    function canLeave(origin: string) {
+      const guide = state.guide;
+      return !!guide?.autoSecure && !!origin && global.location.protocol === 'http:' && guide.step === 'access'
+        && origin !== guide.retiredOrigin && guide.renameDraft === undefined && !guide.renaming
+        && !state.busy && !state.changes.size && !guide.pendingKey && !guide.verified;
+    }
+
     async function refreshAccess() {
       const guide = state.guide;
-      if (!guide || !present() || checkingAccess || guide.enrolling) return;
+      if (!guide || !present() || checkingAccess || guide.enrolling || guide.leaving) return;
       global.clearTimeout(accessTimer);
       checkingAccess = true;
       const generation = accessGeneration;
@@ -71,6 +98,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           guide.fleetRevision = typeof fleet.revision === 'number' ? fleet.revision : undefined;
         }
         guide.httpsOrigin = address;
+        guide.secure = !!address && global.location.origin === address;
         const certificateState: Record<string, string> = {
           'address-not-assigned': '中心暂未授权签发当前 IP。请核对工位网络或联系中心管理员。',
           'registration-refused': '中心已拒绝此工位的证书申请。请联系中心管理员。',
@@ -87,6 +115,22 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         else if (guide.enrolled) guide.accessStatus = certificateNotice || '工位已登记，正在申请 HTTPS 证书。';
         else if (guide.selfEnrollment) guide.accessStatus = '填写工位名称后，DeckLab 会用当前 IP 自动登记。';
         else guide.accessStatus = '可在系统配置的资源共享页登记中心。';
+        if (canLeave(address)) {
+          const unreachable = '证书已签发，但这个浏览器暂时打不开工位 HTTPS。可能是域名还没生效，或这台电脑没有信任签发证书的根 CA。可以先在本机接线。';
+          guide.accessStatus = guide.secureTries ? unreachable : '证书已签发，正在确认这个浏览器能打开工位 HTTPS…';
+          draw();
+          const reachable = await reaches(address);
+          if (!present() || generation !== accessGeneration) return;
+          if (!canLeave(address)) guide.accessStatus = '中心签发的证书已加载。';
+          else if (reachable) {
+            guide.leaving = true;
+            guide.accessStatus = '正在转到工位 HTTPS，登录后继续接线。';
+            global.location.assign(address + '/?setup=wiring');
+          } else {
+            guide.secureTries = (guide.secureTries ?? 0) + 1;
+            guide.accessStatus = unreachable;
+          }
+        }
       } catch (_) {
         if (generation === accessGeneration) {
           guide.accessFailed = true;
@@ -96,7 +140,9 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         checkingAccess = false;
         if (present() && !guide.enrolling) {
           draw();
-          if (!guide.httpsOrigin || guide.accessFailed || Date.now() < (guide.refreshUntil ?? 0)) {
+          const retrySecure = !!guide.secureTries && guide.secureTries < secureTryLimit && canLeave(guide.httpsOrigin);
+          if (!guide.leaving && (!guide.httpsOrigin || guide.accessFailed || retrySecure
+              || Date.now() < (guide.refreshUntil ?? 0))) {
             accessTimer = global.setTimeout(refreshAccess, generation === accessGeneration ? 4000 : 0);
           }
         }
@@ -106,10 +152,17 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     function showGuideStep(step: 'access' | 'wiring') {
       if (!state.guide || state.busy || state.guide.step === step) return;
       state.guide.step = step;
+      // Wiring keeps its drafts on this page, so the guide no longer leaves it.
+      if (step === 'wiring') state.guide.autoSecure = false;
       draw();
       const body = dialog.querySelector?.('.wiring-body');
       if (body) body.scrollTop = 0;
       dialog.querySelector?.<HTMLElement>('#wiring-guide-step-title')?.focus({preventScroll:true});
+    }
+
+    /* The console-only view hides the slot editors that saved wiring opens. */
+    function showEditors() {
+      if (state.guide && wiringMode(state) === 'serial') state.guide.wiringMode = 'reset';
     }
 
     async function nextBoard(status: string) {
@@ -122,7 +175,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       unrecognized = null;
       targetPort = undefined;
       guide.pendingKey = '';
-      guide.diagramPower = undefined;
+      // Detecting again keeps the console-only view; the next board may use another slot.
+      if (guide.wiringMode !== 'serial') guide.wiringMode = undefined;
       guide.verified = undefined;
       state.serial = '';
       const inventory = await api<Inventory>({action:'list'});
@@ -421,6 +475,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       saveNumber,
       removeLocal: () => applyLocal(true),
       editSerial: serial => {
+        showEditors();
         state.local = localDraft(state.inventory, serial);
         state.status = '';
         draw();
@@ -428,6 +483,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       },
       editNetwork: async binding => {
         if (state.busy || state.changes.size || !state.inventory) return;
+        showEditors();
         state.origin = binding.origin;
         state.controller = binding.key.split('/')[0];
         state.controllers = state.inventory.controllers.filter(item => item.origin === state.origin);
@@ -487,6 +543,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         guide.renameDraft = name ?? undefined;
         guide.renameError = '';
         draw();
+        // A cancelled rename resumes the checks it paused.
+        if (name === null) void refreshAccess();
       },
       guideRename: async () => {
         const guide = state.guide;
@@ -511,7 +569,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           guide.registeredName = guide.stationName = name;
           guide.fleetRevision = result.revision;
           guide.renameDraft = undefined;
-          guide.refreshUntil = Date.now() + 30000;
+          // The center signs at most once a minute, so a rename right after enrollment waits for the next slot.
+          guide.refreshUntil = Date.now() + 90000;
+          guide.retiredOrigin = guide.httpsOrigin;
+          guide.secureTries = 0;
           guide.accessStatus = '工位名称已修改，正在按新名称换发 HTTPS 证书。';
         } catch (error) {
           guide.renameError = errorText(error);
@@ -523,10 +584,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           }
         }
       },
-      guideDiagram: (boardType, power) => {
+      guideDiagram: (boardType, mode) => {
         if (!state.guide) return;
         state.guide.boardType = boardType;
-        state.guide.diagramPower = power;
+        state.guide.wiringMode = mode;
         draw();
       },
       guideAccess: () => {
@@ -595,5 +656,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       }
     }
   }
-  return {open, openGuide: (details?: (id: string) => void) => open(null, null, details, undefined, true)};
+  const openGuide = (details?: (id: string) => void, step: 'access' | 'wiring' = 'access', secureAutomatically = false) =>
+    open(null, null, details, undefined, step, secureAutomatically);
+  return {open, openGuide};
 }

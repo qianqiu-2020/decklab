@@ -12,7 +12,7 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
     field.dispatchEvent(new Event('input', {bubbles:true}));
   })()`);
   const signIn = async key => { await fill('[name=token]', key); await click('#auth-form button'); };
-  await rpc('Page.navigate', {url:origin});
+  await rpc('Page.navigate', {url:origin + '/resources'});
   await wait('!!document.querySelector("#auth-form button") && document.readyState === "complete"', 'open the center');
   await signIn('invalid-project-key');
   await wait('document.querySelector("#status").textContent.includes("无法连接项目")', 'report an invalid project credential');
@@ -262,8 +262,9 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
       .find(button => button.textContent === '初始化向导').click()`);
     await wait('document.querySelector(".wiring-guide-nav")?.textContent.includes("工位访问")', 'open workstation setup');
     await click('.wiring-guide-nav button:nth-child(2)');
-    await wait('document.querySelector(".wiring-diagram #wiring-diagram-slot")?.options.length === 2 && !!document.querySelector("#wiring-guide-uart")',
-      'show the two wiring modes and the board serial selector');
+    // The demo has no wiring settings, so the guide keeps the control wiring view.
+    await wait('document.querySelector(".wiring-diagram #wiring-diagram-slot")?.options.length === 3 && !!document.querySelector("#wiring-guide-uart")',
+      'show the wiring modes and the board serial selector');
     await click('.wiring-dialog .agent-share-head button');
     await click('#settings-tab-fleet');
     await wait('document.querySelector("#settings-panel-fleet input[type=password]") !== null', 'show station registration');

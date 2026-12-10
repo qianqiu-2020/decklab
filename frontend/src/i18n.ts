@@ -2151,6 +2151,18 @@
     '使用支持数据传输的 USB-C 线，开发板另行供电。': 'Use a USB-C data cable and power the board separately.',
     '可在系统配置的资源共享页登记中心。': 'Register with a center under Settings → Resource sharing.',
     '暂时无法读取登记状态，仍可在本机继续接线。': 'Registration status is unavailable. You can continue wiring locally.',
+    '接线指引': 'Wiring guide', ' 个控制槽位空闲': ' control slots free', '还没有接入板卡': 'No board connected yet',
+    '可以再接板卡。只看日志时接日志串口即可，不占槽位。': 'You can connect more boards. Reading logs needs only the log UART and no slot.',
+    '先接日志串口，就能看日志和登录终端。': 'Connect the log UART first to read logs and use the terminal.',
+    '证书已签发，正在确认这个浏览器能打开工位 HTTPS…': 'Certificate issued. Checking that this browser can open the workstation over HTTPS…',
+    '证书已签发，但这个浏览器暂时打不开工位 HTTPS。可能是域名还没生效，或这台电脑没有信任签发证书的根 CA。可以先在本机接线。':
+      'The certificate is issued, but this browser cannot open the workstation over HTTPS yet. The domain may not resolve yet, or this computer may not trust the issuing root CA. You can start wiring here.',
+    '正在转到工位 HTTPS，登录后继续接线。': 'Opening the workstation over HTTPS. Sign in to continue wiring.',
+    '只接日志串口': 'Log UART only', '检查日志串口': 'Check the log UART', '完成接线': 'Done',
+    '接好日志串口就能看日志、登录终端。远程复位、开关机和刷机需要再接控制线与刷机 USB，可以以后补接。':
+      'The log UART is enough to read logs and use the terminal. Remote reset, power and flashing also need the control wires and the flash USB cable, which you can add later.',
+    '新串口，等待识别': 'New port, not identified yet',
+    '还没有检测到串口。接好转串口线后，点击重新检测连接。': 'No serial port detected yet. Connect the UART adapter, then detect connections again.',
     '打开工位 HTTPS': 'Open workstation HTTPS', '开始接线': 'Start wiring', '接好当前板卡': 'Connect the current board',
     '工位接线示意': 'Workstation wiring diagram', '工位 USB': 'Workstation USB', '→ 控制器 USB': '→ Controller USB',
     '控制器槽位': 'Controller slot', '→ 开发板复位和下载控制线': '→ Board reset and download control',

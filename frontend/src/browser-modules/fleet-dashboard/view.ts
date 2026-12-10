@@ -195,7 +195,8 @@ function Dashboard(props: DashboardProps) {
   const models = new Set(onlineResources.map(item => item.model).filter(Boolean));
   return h('div', {id: 'dashboard', hidden: !authenticated},
     h('div', {className: 'section-title'}, h('h1', null, '共享资源'),
-      h('button', {id: 'refresh', type: 'button', onClick: actions.refresh}, '刷新')),
+      h('button', {id: 'refresh', type: 'button', onClick: actions.refresh}, '刷新'),
+      h('button', {id: 'logout', type: 'button', onClick: actions.logout}, '退出项目')),
     h('section', {className: 'panel table-wrap', 'aria-label': '共享资源'},
       h('table', null, h('thead', null, h('tr', null, ['设备', '所属节点', '能力', '状态'].map(label => h('th', {key: label}, label)))),
         h('tbody', {id: 'resources'}, h(ResourceRows, {items: onlineResources})))),
@@ -222,14 +223,13 @@ function Dashboard(props: DashboardProps) {
 export function FleetDashboard(props: DashboardProps) {
   const {authenticated, authenticating, status, dashboardKey, actions} = props;
   return h(Fragment, null,
-    h('header', {className: 'top'}, h('span', {className: 'wordmark'}, 'DeckLab'), h('span', null, '资源调度'),
-      h('button', {id: 'logout', type: 'button', hidden: !authenticated, onClick: actions.logout}, '退出项目')),
     h('main', null,
       h('section', {id: 'login', 'aria-labelledby': 'login-title', hidden: authenticated},
-        h('h1', {id: 'login-title'}, '连接项目'),
+        h('h1', {id: 'login-title'}, '资源'),
+        h('p', null, '用项目令牌查看共享的板卡，申请使用。令牌由中心管理员发放。'),
         h('form', {method: 'post', id: 'auth-form', onSubmit: actions.submitLogin},
           h('label', null, '项目令牌', h('input', {type: 'password', name: 'token', autocomplete: 'off', required: true})),
-          h('button', {type: 'submit', disabled: authenticating}, '连接'))),
+          h('button', {type: 'submit', disabled: authenticating}, '连接项目'))),
       h('p', {id: 'status', role: 'status', 'aria-live': 'polite', className: status.error ? 'error' : undefined}, status.text),
       h(Dashboard, {...props, key: dashboardKey})));
 }

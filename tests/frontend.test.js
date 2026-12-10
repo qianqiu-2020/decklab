@@ -319,7 +319,7 @@ function harness(options = {}) {
     navigator: options.clipboard ? {clipboard: options.clipboard} : undefined,
     localStorage: options.storage ? {getItem:key=>options.storage.get(key) ?? null,
       setItem:(key,value)=>options.storage.set(key,String(value))} : undefined,
-    console, location: { origin:'http://example.test', hash: options.hash || '', reload: options.reload },
+    console, location: { origin:'http://example.test', hash: options.hash || '', reload: options.reload, ...options.location },
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     setTimeout: (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
@@ -5864,7 +5864,7 @@ test('the initialization guide registers by name and shows board-specific pin po
   await drain();
   assert.match(dialog.textContent, /FDL 右脚 · REC.*RST 左脚 · RESET/);
   assert.deepEqual(field('wiring-diagram-slot').children.map(option => [option.value, option.textContent, !!option.disabled]),
-    [['0', '槽位 0 · 电源键', false], ['1-3', '槽位 1–3 · 复位键（接法相同）', false]]);
+    [['serial', '只接日志串口', false], ['0', '槽位 0 · 电源键', false], ['1-3', '槽位 1–3 · 复位键（接法相同）', false]]);
   assert.ok(field('wiring-local-slot').children.slice(1).every(option => option.disabled));
   for (const [mode, positions] of [['0', ['0']], ['1-3', ['1', '2', '3']]]) {
     field('wiring-diagram-slot').value = mode;
@@ -5898,6 +5898,195 @@ test('the initialization guide registers by name and shows board-specific pin po
   await drain();
   assert.match(dialog.textContent, /test-station.*中心签发的证书已加载/);
   assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
+});
+
+const httpStation = assigned => ({origin:'http://127.0.0.1:8898', protocol:'http:', assign:url => assigned.push(url)});
+
+test('the initialization guide moves to HTTPS only after this browser reaches it', async () => {
+  const assigned = [];
+  const h = harness({wiring:true, location:httpStation(assigned)});
+  const origin = 'https://pico.stations.example.test:8443';
+  const inventory = {revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[], serial_bindings:[],
+    serial_controllers:[], pending_uarts:[]};
+  const certificate = () => {
+    h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({public_origin:origin, managed_https_origins:[origin]}));
+    h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:true, name:'pico', revision:3});
+  };
+  const probe = () => h.requests.filter(item => item.url === origin + '/healthz').at(-1);
+  void h.wiring.openGuide(undefined, 'access', true);
+  certificate();
+  h.take('/api/control-slots').resolve(inventory);
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  assert.match(dialog.textContent, /正在确认这个浏览器能打开工位 HTTPS/);
+  assert.deepEqual([probe().options.mode, probe().options.credentials], ['no-cors', 'omit']);
+  probe().reject(new TypeError('untrusted certificate'));
+  await drain();
+  assert.deepEqual(assigned, []);
+  assert.match(dialog.textContent, /暂时打不开工位 HTTPS.*可以先在本机接线/);
+  h.fire(h.timer(4000)[0]);
+  certificate();
+  await drain();
+  probe().resolve({ok:true});
+  await drain();
+  assert.deepEqual(assigned, [origin + '/?setup=wiring']);
+  assert.match(dialog.textContent, /正在转到工位 HTTPS/);
+  assert.equal(h.timer(4000), undefined);
+});
+
+test('a guide opened from settings stays on its page when HTTPS is ready', async () => {
+  const assigned = [], origin = 'https://pico.stations.example.test:8443';
+  const h = harness({wiring:true, location:httpStation(assigned)});
+  void h.wiring.openGuide();
+  h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({managed_https_origins:[origin]}));
+  h.take('/api/fleet-node').resolve({enrolled:true, name:'pico'});
+  h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+    serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+  await drain();
+  assert.equal(h.requests.some(item => item.url.startsWith(origin)), false);
+  assert.deepEqual(assigned, []);
+  assert.match(h.document.body.children.at(-1).textContent, /打开工位 HTTPS.*中心签发的证书已加载/);
+});
+
+test('the first-run guide stays once the user moves on to wiring', async () => {
+  const assigned = [], origin = 'https://pico.stations.example.test:8443';
+  const h = harness({wiring:true, location:httpStation(assigned)});
+  void h.wiring.openGuide(undefined, 'access', true);
+  h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+    serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  button('逐板接线').click();
+  button('工位访问').click();
+  for (const item of h.requests.filter(item => item.url === '/api/access' && !item.taken)) {
+    item.taken = true;
+    item.resolve({managed_https_origins:[origin]});
+  }
+  for (const item of h.requests.filter(item => item.url === '/api/fleet-node' && !item.taken)) {
+    item.taken = true;
+    item.resolve({enrolled:true, name:'pico'});
+  }
+  await drain();
+  assert.equal(h.requests.some(item => item.url.startsWith(origin)), false);
+  assert.deepEqual(assigned, []);
+});
+
+test('the initialization guide keeps a wiring session on its page', async () => {
+  const assigned = [], origin = 'https://pico.stations.example.test:8443';
+  const h = harness({wiring:true, location:httpStation(assigned)});
+  void h.wiring.openGuide(undefined, 'wiring');
+  h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({managed_https_origins:[origin]}));
+  h.take('/api/fleet-node').resolve({enrolled:true, name:'pico'});
+  h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+    serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+  await drain();
+  assert.equal(h.requests.some(item => item.url.startsWith(origin)), false);
+  assert.deepEqual(assigned, []);
+  assert.match(h.document.body.children.at(-1).textContent, /接好当前板卡/);
+});
+
+test('a renamed station does not move to the origin its rename retires', async () => {
+  const assigned = [], origin = name => `https://${name}.stations.example.test:8443`;
+  const h = harness({wiring:true, location:httpStation(assigned)});
+  const access = name => {
+    h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({managed_https_origins:[origin(name)]}));
+  };
+  const fleet = (name, revision) => h.take('/api/fleet-node', item => !item.body)
+    .resolve({enrolled:true, self_enrolled:true, name, revision});
+  void h.wiring.openGuide(undefined, 'access', true);
+  access('pico');
+  fleet('pico', 3);
+  h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+    serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+  await drain();
+  h.take(origin('pico') + '/healthz').reject(new TypeError('unresolved'));
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  children(dialog).find(node => node.tagName === 'button' && node.textContent === '修改名称').click();
+  const input = children(dialog).find(node => node.tagName === 'input');
+  input.value = 'bench';
+  input.emit('input');
+  children(dialog).find(node => node.tagName === 'form').emit('submit', {type:'submit', preventDefault() {}});
+  h.take('/api/fleet-node', item => item.body?.action === 'rename')
+    .resolve({enrolled:true, self_enrolled:true, name:'bench', revision:4});
+  await drain();
+  access('pico');
+  fleet('bench', 4);
+  await drain();
+  assert.equal(h.requests.some(item => item.url === origin('pico') + '/healthz' && !item.taken), false);
+  h.fire(h.timer(4000)[0]);
+  access('bench');
+  fleet('bench', 4);
+  await drain();
+  h.take(origin('bench') + '/healthz').resolve({ok:true});
+  await drain();
+  assert.deepEqual(assigned, [origin('bench') + '/?setup=wiring']);
+});
+
+test('the wiring guide covers a board connected by its console alone', async () => {
+  const h = harness({wiring:true});
+  void h.wiring.openGuide(undefined, 'wiring');
+  h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({managed_https_origins:[]}));
+  h.take('/api/fleet-node').resolve({enrolled:false});
+  const inventory = ports => ({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+    serial_bindings:[], serial_controllers:[], pending_uarts:ports.map(port => ({key:port, connection_id:'uart-' + port, port}))});
+  h.take('/api/control-slots').resolve(inventory([]));
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const field = id => children(dialog).find(node => node.getAttribute?.('id') === id);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  // A station without a controller starts with the console, and asks for no slot or flash cable.
+  assert.equal(field('wiring-diagram-slot').value, 'serial');
+  assert.match(dialog.textContent, /白线板端 TX → 转串口 RX.*还没有检测到串口/);
+  assert.doesNotMatch(dialog.textContent, /FDL 右脚|刷机 USB ·/);
+  assert.equal(field('wiring-local-slot'), undefined);
+  button('重新检测连接').click();
+  h.take('/api/control-slots').resolve(inventory(['COM8']));
+  await drain();
+  assert.match(dialog.textContent, /COM8新串口，等待识别/);
+  assert.equal(field('wiring-diagram-slot').value, 'serial');
+  field('wiring-diagram-slot').value = '1-3';
+  field('wiring-diagram-slot').emit('change');
+  assert.match(dialog.textContent, /FDL 右脚 · REC/);
+  field('wiring-diagram-slot').value = 'serial';
+  field('wiring-diagram-slot').emit('change');
+  assert.equal(field('wiring-local-board'), undefined);
+  button('完成接线').click();
+  assert.equal(dialog.open, false);
+});
+
+test('the device list leads to the wiring guide and counts free controller slots', async () => {
+  const h = harness();
+  const entry = () => h.get('wiring-entry');
+  const board = {key:'A', label:'A', dev:'/mock/A', alive:true, connection_id:'uart-a'};
+  const poll = devices => h.take('/api/devices').resolve({devices});
+  poll([board]);
+  await drain();
+  assert.equal(entry().textContent, '');
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  await drain();
+  const inventory = bound => ({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[], pending_uarts:[],
+    serial_controllers:[{key:'usb', connection_id:'controller', slots:[0, 1, 2, 3], power_slots:[0]}],
+    serial_bindings:bound.map(slot => ({serial:'BOARD-' + slot, controller_key:'usb', slot, allow_agent:true}))});
+  h.take('/api/control-slots').resolve(inventory([0]));
+  await drain();
+  assert.match(entry().textContent, /3 个控制槽位空闲.*只看日志时接日志串口即可.*接线指引/);
+  // A changed attachment reads the wiring again; an unchanged poll does not.
+  const refresh = h.intervals.find(item => item.delay === 3000).fn;
+  refresh();
+  poll([board]);
+  await drain();
+  assert.equal(h.requests.some(item => item.url === '/api/control-slots' && !item.taken), false);
+  refresh();
+  poll([board, {...board, key:'B', label:'B', connection_id:'uart-b'}]);
+  await drain();
+  h.take('/api/control-slots').resolve(inventory([0, 1, 2, 3]));
+  await drain();
+  assert.equal(entry().textContent, '接线指引');
 });
 
 test('a self-enrolled station corrects its name from the initialization guide', async () => {

@@ -18,7 +18,7 @@ SOURCE = ROOT / 'native/fleet-center'
 GO_TOOLCHAIN = 'go1.26.6'
 EXECUTABLE = 'decklab-center'
 ASSETS = {
-    **{'ui/' + name: 'native/fleet-center/ui/' + name for name in ('index.html', 'style.css', 'app.js')},
+    **{'ui/' + name: 'native/fleet-center/ui/' + name for name in ('index.html', 'resources.html', 'connect.html', 'style.css', 'app.js')},
     'ui/preact.umd.js': 'vendor/preact/preact.umd.js',
     'ui/preact-license.txt': 'vendor/preact/LICENSE',
     'licenses/preact-source.json': 'vendor/preact/source.json',

@@ -1,4 +1,4 @@
-import type {WiringActions, WiringBoard, WiringState} from './model';
+import {wiringMode, type WiringActions, type WiringBoard, type WiringMode, type WiringState} from './model';
 
 const {h, Fragment} = window.preact;
 
@@ -96,10 +96,12 @@ function controlLeads(board: WiringBoard, power: boolean): Lead[] {
   return wiring[board];
 }
 
-function WiringPhoto({photo, leads = [], ports = []}: {photo: Photo; leads?: Lead[]; ports?: Port[]}) {
+function WiringPhoto({photo, leads = [], ports = [], className = ''}: {
+  photo: Photo; leads?: Lead[]; ports?: Port[]; className?: string;
+}) {
   const [left, top, width, height] = photo.crop;
   const position = ([x, y]: Point) => ({left:`${100 * (x - left) / width}%`, top:`${100 * (y - top) / height}%`});
-  return h('figure', {className:'wiring-board-photo', style:{aspectRatio:`${width} / ${height}`}},
+  return h('figure', {className:('wiring-board-photo ' + className).trim(), style:{aspectRatio:`${width} / ${height}`}},
     h('img', {src:'/static/wiring/' + photo.file, alt:photo.alt, style:{
       width:`${100 * photo.width / width}%`, left:`${-100 * left / width}%`, top:`${-100 * top / height}%`,
     }}),
@@ -114,31 +116,48 @@ function LeadList({leads}: {leads: Lead[]}) {
     h('span', {className:'wiring-wire-key', style:{'--wire-color':wireColors[wire].color}}, wireColors[wire].name), pin)));
 }
 
+const slotValues: Record<WiringMode, string> = {serial:'serial', power:'0', reset:'1-3'};
+function modeOf(value: string): WiringMode { return value === 'serial' ? 'serial' : value === '0' ? 'power' : 'reset'; }
+
 export function WiringDiagram({state, actions}: {state: WiringState; actions: WiringActions}) {
   const guide = state.guide!;
   const board = guide.boardType ?? 'pico';
-  const power = guide.diagramPower ?? false;
+  const mode = wiringMode(state);
+  const power = mode === 'power';
   const leads = controlLeads(board, power);
   const serial = serialPhotos[board];
-  const serialLeads: Lead[] = board === 'com260' && !power
+  const serialLeads: Lead[] = board === 'com260' && mode === 'reset'
     ? [{wire:'black', at:[513, 242], pin:'第 2 针 GND → 转串口 GND'}, ...serial.leads.slice(1)]
     : serial.leads;
   const flash = flashPhotos[board];
   const physicalSlots = controllerPositions.filter(port => (port.slot === 0) === power);
 
+  const serialWiring = h(Fragment, null,
+    h('div', {className:'wiring-board-illustrated'},
+      h(WiringPhoto, {photo:serial, leads:serialLeads, className:'wiring-console-photo'}),
+      h(LeadList, {leads:serialLeads})),
+    board === 'muse-pi-pro' ? h('p', null, '使用 J24 靠板边的偶数排，从靠 USB-C 的一端依次为 2、4、6、8、10。') : null,
+    board === 'com260' ? h('p', null, '图示为当前接线参考板。请按板上 UART_TXD / UART_RXD 丝印核对不同版次。') : null,
+    board === 'com260' ? h('p', null, '串口黑线可接 J14 任一未占用的 GND。图中已避开当前槽位的控制线。') : null,
+    h('p', null, '线色沿用 CoM260 接线示例。不同转串口线请按转接器上的 TX、RX、GND 标识接线，VCC 留空。'));
+
   return h('section', {className:'wiring-diagram'},
     h('div', {className:'wiring-guide-picker'},
       h('label', {className:'ft-field'}, '接线图板型',
         h('select', {id:'wiring-diagram-board', value:board, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
-          actions.guideDiagram(event.currentTarget.value as WiringBoard, power)},
+          actions.guideDiagram(event.currentTarget.value as WiringBoard, mode)},
         Object.entries(boards).map(([value, name]) => h('option', {key:value, value}, name)))),
       h('label', {className:'ft-field'}, '接线方式',
-        h('select', {id:'wiring-diagram-slot', value:power ? '0' : '1-3', 'aria-describedby':'wiring-diagram-slot-help',
+        h('select', {id:'wiring-diagram-slot', value:slotValues[mode], 'aria-describedby':'wiring-diagram-slot-help',
           onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
-          actions.guideDiagram(board, event.currentTarget.value === '0')},
+          actions.guideDiagram(board, modeOf(event.currentTarget.value))},
+        h('option', {value:'serial'}, '只接日志串口'),
         h('option', {value:'0'}, '槽位 0 · 电源键'),
         h('option', {value:'1-3'}, '槽位 1–3 · 复位键（接法相同）')))),
-    h('p', {id:'wiring-diagram-slot-help', className:'log-note'}, '要识别或绑定板卡，请在下方「USB 串口接线」选择实际槽位。'),
+    h('p', {id:'wiring-diagram-slot-help', className:'log-note'}, mode === 'serial'
+      ? '接好日志串口就能看日志、登录终端。远程复位、开关机和刷机需要再接控制线与刷机 USB，可以以后补接。'
+      : '要识别或绑定板卡，请在下方「USB 串口接线」选择实际槽位。'),
+    mode === 'serial' ? h(Fragment, null, h('h3', null, '日志串口接线'), serialWiring) : h(Fragment, null,
     h('details', {className:'wiring-controller-photo'},
       h('summary', null, '控制器实物槽位'),
       h(WiringPhoto, {photo:controllerPhoto, ports:physicalSlots}),
@@ -159,17 +178,10 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
       h('p', null, 'Pico-ITX V1.1：俯视板卡，USB 接口朝下，左上三个按键从左到右为 PWR、FDL、RST。使用每个按钮靠板内的两脚。'),
       h('p', {className:'wiring-polarity'},
         'Pico-ITX 的绿黑线不能反接。断电后用万用表通断档复核黑线所接焊脚与板上 GND 导通。反接可能导致串口无输出，纠正后要重新插拔电源。')) : null,
-    h('details', {key:board + '-serial'}, h('summary', null, '日志串口接线'),
-      h('div', {className:'wiring-board-illustrated'},
-        h(WiringPhoto, {photo:serial, leads:serialLeads}),
-        h(LeadList, {leads:serialLeads})),
-      board === 'muse-pi-pro' ? h('p', null, '使用 J24 靠板边的偶数排，从靠 USB-C 的一端依次为 2、4、6、8、10。') : null,
-      board === 'com260' ? h('p', null, '图示为当前接线参考板。请按板上 UART_TXD / UART_RXD 丝印核对不同版次。') : null,
-      board === 'com260' ? h('p', null, '串口黑线可接 J14 任一未占用的 GND。图中已避开当前槽位的控制线。') : null,
-      h('p', null, '线色沿用 CoM260 接线示例。不同转串口线请按转接器上的 TX、RX、GND 标识接线，VCC 留空。')),
+    h('details', {key:board + '-serial'}, h('summary', null, '日志串口接线'), serialWiring),
     h('details', {key:board + '-flash'}, h('summary', null, flash.pin),
       h(WiringPhoto, {photo:flash, ports:[flash]}),
       h('p', null, board === 'muse-pi-pro'
         ? '使用支持数据传输的 USB-C 线。刷机口同时承担板卡供电。'
-        : '使用支持数据传输的 USB-C 线，开发板另行供电。')));
+        : '使用支持数据传输的 USB-C 线，开发板另行供电。'))));
 }

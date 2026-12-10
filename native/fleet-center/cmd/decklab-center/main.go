@@ -173,6 +173,7 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 	enrollProxyIPs := flags.String("station-self-enroll-proxies", os.Getenv("DECKLAB_STATION_SELF_ENROLL_PROXIES"), "space-separated trusted proxy IPs that replace X-Real-IP")
 	dnsZone := flags.String("station-dns-zone", os.Getenv("DECKLAB_STATION_DNS_ZONE"), "DNS zone that holds self-enrolled workstation names")
 	dnsListen := flags.String("station-dns-listen", os.Getenv("DECKLAB_STATION_DNS_LISTEN"), "UDP and TCP address answering the workstation DNS zone")
+	publicStations := flags.Bool("public-stations", os.Getenv("DECKLAB_PUBLIC_STATIONS") == "1", "list the workstation DNS zone on the home page without a project login")
 	dnsServers := strings.Fields(os.Getenv("DECKLAB_STATION_DNS_NAMESERVERS"))
 	flags.Func("station-dns-nameserver", "name server published for the workstation DNS zone (repeatable)", func(value string) error {
 		dnsServers = append(dnsServers, value)
@@ -267,7 +268,7 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 	h, err := server.New(storage, server.Options{Port: listenPort, NativeTLS: tls, PublicOrigin: *origin, Version: version,
 		Assets: browserAssets, Issuer: issuer, Maintenance: maintenanceSigner,
 		SelfEnrollProject: *enrollProject, SelfEnrollRanges: enrollRanges, EnrollmentProxies: enrollProxies,
-		StationDNSZone: *dnsZone})
+		StationDNSZone: *dnsZone, PublicStations: *publicStations})
 	if err != nil {
 		return err
 	}

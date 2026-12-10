@@ -13,6 +13,8 @@ func registerBrowser(mux *http.ServeMux, assets fs.FS) error {
 	}
 	for _, item := range []struct{ path, name, media string }{
 		{"/{$}", "index.html", "text/html"},
+		{"/resources", "resources.html", "text/html"},
+		{"/connect", "connect.html", "text/html"},
 		{"/ui/app.js", "app.js", "text/javascript"},
 		{"/ui/style.css", "style.css", "text/css"},
 		{"/ui/preact.umd.js", "preact.umd.js", "text/javascript"},

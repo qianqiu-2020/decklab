@@ -4,6 +4,7 @@ import {mountDeviceAgent} from '../device-agent';
 import {desktop as desktopModule} from '../desktop';
 import {boardControl as boardControlModule} from '../board-control';
 import {createControlSlots} from '../control-slots';
+import {mountWiringEntry} from '../control-slots/entry';
 import {boardActions, diagnostics as diagnosticsModule, identityAssociation, probeSettings as deviceProbeSettings} from '../diagnostics';
 import {imageStore as imageStoreModule} from '../image-store';
 import {createFileTransfer} from '../file-transfer';
@@ -81,10 +82,12 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
   let fastbootSequenceAuthorized = false;
+  const wiringEntry = mountWiringEntry(window, $('wiring-entry'), () => { void openWiringGuide('wiring'); });
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
     webUpdate.observeAccess(result);
     const recovery = result.board_recovery_authorized === true;
+    wiringEntry.authorize(recovery);
     const preview = result.desktop_preview_enabled === true;
     fastbootSequenceAuthorized = recovery || result.collaborator?.role === 'maintainer';
     desktopQuickConnect = result.desktop_quick_connect_enabled ?? recovery;
@@ -107,11 +110,13 @@ import {mountWorkbenchToolbar} from './toolbar';
       desktop.refresh(terminalView.current);
       if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
     }
-    if (recovery && new URLSearchParams(window.location.search).get('setup') === 'workstation') {
+    const setup = recovery ? new URLSearchParams(window.location.search).get('setup') : '';
+    if (setup === 'workstation' || setup === 'wiring') {
       const entryURL = new URL(window.location.href);
       entryURL.searchParams.delete('setup');
       window.history.replaceState(window.history.state, '', entryURL);
-      void openWiringGuide();
+      // Only the guide right after first-run setup moves itself to HTTPS. Elsewhere other drafts may be open.
+      void openWiringGuide(setup === 'wiring' ? 'wiring' : 'access', setup === 'workstation');
     }
   });
   const webUpdate = webUpdateModule.create(access.refresh, id => diagnostics.task(null, id));
@@ -191,7 +196,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     openArchive: function (ctx, file, label) { if (isCurrent(ctx)) archiveTabs.open(ctx, file, label); }
   });
   const deviceDirectory: Directory = deviceDirectoryModule.create({
-    byId: $, fetch: fetch, age: ago,
+    byId: $, fetch: fetch, age: ago, devicesChanged: wiringEntry.devices,
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     open: select, followArchive: function (view, board) {
@@ -372,6 +377,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const controlSlots = createControlSlots(window, () => {
     boardControl.invalidate();
     flashing.refreshWiring();
+    wiringEntry.reload();
   });
   const boardControl = boardControlModule.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },
@@ -503,8 +509,9 @@ import {mountWorkbenchToolbar} from './toolbar';
   const openShortcuts = deviceDirectoryModule.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
-  const openWiringGuide = () => controlSlots.openGuide(id => diagnostics.task(null, id));
-  const openSettings = () => openWorkbenchSettings({openWiring: controlSlots.open, openWiringGuide, openTitanX: titanx?.open,
+  const openWiringGuide = (step?: 'access' | 'wiring', secureAutomatically = false) =>
+    controlSlots.openGuide(id => diagnostics.task(null, id), step, secureAutomatically);
+  const openSettings = () => openWorkbenchSettings({openWiring: controlSlots.open, openWiringGuide: () => openWiringGuide(), openTitanX: titanx?.open,
     showActivation: diagnostics.activation});
   mountWorkbenchToolbar({
     openImages: () => imageStore.open(),

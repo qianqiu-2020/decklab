@@ -3,10 +3,19 @@
 import hmac
 import html
 import sqlite3
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from .agent_grants import ADMIN_SESSION_SECONDS
 from .fleet_maintenance import COOKIE
+
+
+SETUP_STEPS = ('workstation', 'wiring')
+
+
+def setup_query(path):
+    """Carry the onboarding step through sign-in and the HTTPS redirect."""
+    step = parse_qs(urlsplit(path).query).get('setup', [''])[0]
+    return f'?setup={step}' if step in SETUP_STEPS else ''
 
 
 def page(handler, mode, *, message='', status=200):
@@ -20,7 +29,7 @@ def page(handler, mode, *, message='', status=200):
                   'required minlength="12" maxlength="256"></label>') if setup else ''
         autocomplete = 'new-password' if setup else 'current-password'
         minimum = ' minlength="12"' if setup else ''
-        field = (f'<form method="post" action="/{mode}"><label>管理员密码'
+        field = (f'<form method="post" action="/{mode}{setup_query(handler.path)}"><label>管理员密码'
                  f'<input name="password" type="password" autocomplete="{autocomplete}" required{minimum} '
                  f'maxlength="256" autofocus></label>{verify}<button>{label}</button></form>')
     hint = ('至少 12 个字符。设置后可以在局域网使用此密码登录。' if local else
@@ -104,7 +113,7 @@ def post(handler, mode):
         elif (not handler.auth_token or not password or len(password) > 256
               or not hmac.compare_digest(password.encode(), handler.auth_token.encode())):
             return page(handler, 'login', status=401, message='管理员密码不正确。')
-        return redirect(handler, '/?setup=workstation' if setup else '/', token=store.open_admin_session(password))
+        return redirect(handler, '/?setup=workstation' if setup else '/' + setup_query(handler.path), token=store.open_admin_session(password))
     except (ValueError, UnicodeError) as error:
         return page(handler, mode, status=getattr(error, 'status', 400), message=str(error))
     except (OSError, sqlite3.Error):

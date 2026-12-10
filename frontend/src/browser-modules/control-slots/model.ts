@@ -88,12 +88,23 @@ export interface WiringGuide {
   refreshUntil?: number;
   certificateAttention?: boolean;
   enrollmentError?: string;
+  /** Move to the HTTPS origin once this browser reaches it: only the first-run guide, until wiring starts. */
+  autoSecure?: boolean;
+  /** The page already runs on the station's HTTPS origin. */
+  secure?: boolean;
+  /** Failed attempts to open the HTTPS origin from this browser. */
+  secureTries?: number;
+  /** The page is navigating to the HTTPS origin. */
+  leaving?: boolean;
+  /** The origin a rename retired; its name stops resolving. */
+  retiredOrigin?: string;
   boardType?: WiringBoard;
-  diagramPower?: boolean;
+  wiringMode?: WiringMode;
   pendingKey: string;
   verified?: {serial: string; uart?: string; usb?: string};
 }
 export type WiringBoard = 'pico' | 'com260' | 'muse-pi-pro';
+export type WiringMode = 'serial' | 'power' | 'reset';
 
 export interface WiringState {
   inventory: Inventory | null;
@@ -142,7 +153,7 @@ export interface WiringActions {
   guideEnroll: () => void;
   guideRenameDraft: (name: string | null) => void;
   guideRename: () => void;
-  guideDiagram: (boardType: WiringBoard, power: boolean) => void;
+  guideDiagram: (boardType: WiringBoard, mode: WiringMode) => void;
   guideAccess: () => void;
   guideRefresh: () => void;
   guideChoose: (key: string) => void;
@@ -184,6 +195,20 @@ export function canUseLocalSlot(inventory: Inventory, draft: SerialDraft) {
 export function canSaveLocal(inventory: Inventory, draft: SerialDraft) {
   const board = inventory.boards.find(item => item.serial === draft.serial);
   return !!(board && (board.uart || board.flash_usb) && canUseLocalSlot(inventory, draft));
+}
+
+/** Slots on attached USB controllers that no board is bound to. */
+export function freeSlots(inventory: Inventory) {
+  return (inventory.serial_controllers ?? []).reduce((total, controller) => total + controller.slots.filter(slot =>
+    !inventory.serial_bindings?.some(binding => binding.controller_key === controller.key && binding.slot === slot)).length, 0);
+}
+
+export function wiringMode({guide, inventory}: WiringState): WiringMode {
+  if (guide?.wiringMode) return guide.wiringMode;
+  // Without any controller there is only the board's console to wire.
+  const controlled = !inventory?.serial_controllers || inventory.serial_controllers.length > 0
+    || inventory.connections.length > 0;
+  return controlled ? 'reset' : 'serial';
 }
 
 export function confirmingHandoff(state: WiringState): boolean {

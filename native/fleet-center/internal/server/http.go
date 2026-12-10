@@ -37,7 +37,9 @@ type Options struct {
 	SelfEnrollProject string
 	SelfEnrollRanges  []netip.Prefix
 	// StationDNSZone names self-enrolled stations <name>.<zone>; empty disables it.
-	StationDNSZone    string
+	StationDNSZone string
+	// PublicStations lists the zone's stations without a project login.
+	PublicStations    bool
 	EnrollmentProxies []netip.Addr
 	Maintenance       *maintenance.Signer
 	Logger            *slog.Logger
@@ -101,6 +103,14 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 		mux.HandleFunc("GET /api/fleet/maintenance-key", s.maintenanceKey)
 		mux.HandleFunc("GET /api/fleet/maintenance-allocations/{allocation}", s.maintenanceAllocation)
 		mux.HandleFunc("POST /api/fleet/maintenance-tickets", s.projectRequest(s.maintenanceTicket))
+	}
+	if options.PublicStations && options.StationDNSZone == "" {
+		return nil, errors.New("a public station list needs a station DNS zone")
+	}
+	if options.PublicStations {
+		mux.HandleFunc("GET /api/fleet/stations", s.zoneStations)
+	} else {
+		mux.HandleFunc("GET /api/fleet/stations", s.projectRequest(s.stations))
 	}
 	mux.HandleFunc("GET /api/fleet/nodes", s.projectRequest(s.nodes))
 	mux.HandleFunc("GET /api/fleet/events", s.projectRequest(s.projectEvents))
@@ -287,6 +297,20 @@ func (s *Server) selfEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.respond(w, nil, &store.Error{Status: 403, Code: "station-source-address-not-allowed"})
+}
+
+func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
+	withToken(s, w, r, func(token string) (envelope, error) {
+		listed, err := s.store.Stations(r.Context(), token, s.options.StationDNSZone)
+		return envelope{"zone": s.options.StationDNSZone, "stations": listed}, err
+	})
+}
+
+// zoneStations reports what the center's DNS zone answers, plus each station's
+// connection and certificate state.
+func (s *Server) zoneStations(w http.ResponseWriter, r *http.Request) {
+	listed, err := s.store.ZoneStations(r.Context(), s.options.StationDNSZone)
+	s.respond(w, envelope{"zone": s.options.StationDNSZone, "stations": listed}, err)
 }
 
 func (s *Server) selfRename(w http.ResponseWriter, r *http.Request) {
