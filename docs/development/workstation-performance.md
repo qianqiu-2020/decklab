@@ -194,3 +194,26 @@ python3 tools/benchmark_fleet.py candidate/decklab-center-linux-amd64.tar.gz \
 每次测量都会在临时目录运行输入包的副本，创建独立 SQLite 数据库，由模拟工位向随机回环端口登记和发送心跳。客户端通过 MCP 申请、查询和释放资源。工具核对每块板只被分配一次、重复请求返回原租约、工位回执与连接匹配、租约从生效到释放、最后所有板卡重新可用。额外的四个并发请求会用两个幂等编号争抢同一块板，核对其中一个排队。按 Ctrl+C 可中止并回收本次中心。
 
 JSON 记录输入包的 SHA-256、各阶段请求数、吞吐量和 p50/p95 延迟。工位领取和释放阶段的一次计数是一台工位完成本轮全部回执。Linux 上另记录可读的中心 CPU 秒数及按共享页分摊的内存 KiB，可用 `--no-process-metrics` 关闭采样。省略 `--output` 时 JSON 写到标准输出。比较多个版本时轮换顺序，每轮另存文件。
+
+### 测量工位常驻开销
+
+`tools/benchmark_station_resident.py` 按 systemd 单元的 cgroup 采样，所以网关、终端解析器、桌面 worker 等子进程都算在内。默认采样 `decklab-collector.service`、`decklab.service` 和 `decklab-agent-runner.service`。只支持 Linux，需要 cgroup v2。
+
+```sh
+python3 tools/benchmark_station_resident.py --duration 1800 --interval 10 \
+  --label "4 块板空闲" --output resident-baseline.json
+```
+
+回执记录已安装的版本、运行时长内的平均 CPU 占用、内存的最小值、中位数和最大值，以及内存趋势（MB/小时）。内存趋势用来发现长时间运行中的缓慢泄漏。对比两个版本时，接同样的板、跑同样的时长，并记下当时板子的负载情况。
+
+## 不退化门槛
+
+替换实现或调整架构之后，功能、稳定性、体积和性能都不能比上一个正式版差。
+
+- **功能**：`tests/contracts/station-contract.json` 记录了 API 路由、每个 MCP 工具的参数 schema 和注解、主访问工具表，以及每种授权范围和角色看不到的工具。`tests/test_contract_snapshot.py` 把当前代码和快照逐项比较：
+  - 新增路由或工具时，用 `python3 tools/contract_snapshot.py --write` 记录。
+  - 删除或改名、修改已有工具的参数，或者让某个授权范围看到原来看不到的工具，会被拒绝。确有必要时，先记录决定，再加 `--allow-breaking`。
+- **稳定性**：全部测试和实板循环的通过情况不能比上一个正式版差。已知失败的用例单独列出，不能新增。
+- **体积**：社区版 deb 和 Windows 安装器都不能比上一个正式版大，每次改动都要说明体积变化来自哪个文件。
+- **性能**：用本页的基准工具，在同一台工位、同样的板子上，新旧版本交替各测 5 次，取中位数。任何一项都不能差出噪声范围。超出范围时，先修；修不了的，要逐项列出，并得到维护者的明确同意。
+- **切换运行主体**：采集器、Web、桌面 worker 这类改动，先做成新旧两种实现可以切换，并发布一个版本。新实现在实板上达到上面的门槛之后，才改成默认。旧实现保留一个正式版，用作回滚。

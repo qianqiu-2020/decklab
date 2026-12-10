@@ -80,6 +80,10 @@ jobs:
             native/fleet-center/go.sum
       - name: Check the native resource center
         run: go -C native/fleet-center test -race ./...
+      - name: Check the native gateway and the station registry slice
+        run: |
+          go -C native/mcp-gateway test ./...
+          go -C native/mcp-gateway test -tags decklab_registry_slice -modfile=registry-slice.mod ./internal/stationtask/ ./cmd/...
       - name: Check out the pinned terminal dependency
         uses: actions/checkout@v4
         with:

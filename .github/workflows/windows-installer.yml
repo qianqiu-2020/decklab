@@ -151,6 +151,10 @@ jobs:
         with:
           go-version-file: native/mcp-gateway/go.mod
           cache-dependency-path: native/mcp-gateway/registry-slice.sum
+      - name: Check the native gateway and the station registry slice on Windows
+        run: |
+          go -C native/mcp-gateway test ./...
+          go -C native/mcp-gateway test -tags decklab_registry_slice -modfile=registry-slice.mod ./internal/stationtask/ ./cmd/...
       - name: Check out the pinned terminal dependency
         uses: actions/checkout@v4
         with:
