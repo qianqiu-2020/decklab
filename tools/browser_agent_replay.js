@@ -64,7 +64,9 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     window.fetch = (resource, init) => {
       const url = new URL(resource,location.href), query = Object.fromEntries(url.searchParams);
       fixture.requests.push({route:url.pathname, method:init?.method || 'GET', query});
-      if (init?.method === 'POST') fixture.started.push(url.pathname);
+      // Only Device Assistant calls start work; other pages also read with POST,
+      // such as the wiring entry listing control slots.
+      if (init?.method === 'POST' && url.pathname.startsWith('/api/device-agent')) fixture.started.push(url.pathname);
       if (url.pathname === '/api/device-agent') return Promise.resolve(Response.json({available:true,configured:true}));
       if (url.pathname === '/api/visual-case-catalog') return Promise.resolve(Response.json({revision:'fixture',cases}));
       if (url.pathname === '/api/visual-case-run' && query.serial === board.serial) {
