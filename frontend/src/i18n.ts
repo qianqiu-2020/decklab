@@ -1438,6 +1438,9 @@
     '重新识别': 'Re-identify', '板号待定': 'Board serial pending',
     '板号待定。USB 和串口已配对，串口登录识别后会补上板号。':
       'Board serial pending. USB and serial are paired; serial-login identification adds the serial later.',
+    'USB 已出现，正在核对串口回显…': 'USB has appeared; checking the serial echo…',
+    'USB 和串口已配对，板号待定。串口登录识别后会补上板号。':
+      'USB and serial are paired; the board serial is pending. Serial-login identification adds it later.',
     '社区版执行器不读取板载序列号，板号由串口登录识别补上。':
       'The community executor does not read the board EEPROM; serial-login identification adds the board serial later.',
     '回显来自另一根已识别串口：': 'The echo came from another identified serial port: ',

@@ -4703,6 +4703,21 @@ test('a directory promotion before its task receipt keeps only the matching arch
   }
 });
 
+test('pair-only status sentences are translated in English', async () => {
+  const root = {nodeType: 1, childNodes: [], getAttribute: () => null};
+  const translated = {navigator: {language: 'en-US'},
+    document: {documentElement: root, querySelectorAll: () => []},
+    MutationObserver: class {observe() {}}, CustomEvent: class {}, dispatchEvent() {}};
+  translated.window = translated;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static/i18n.js'), 'utf8'), translated);
+  for (const sentence of ['USB 已出现，正在核对串口回显…',
+    'USB 和串口已配对，板号待定。串口登录识别后会补上板号。']) {
+    const english = translated.DeckLabI18n.translate(sentence);
+    assert.notEqual(english, sentence, sentence);
+    assert.doesNotMatch(english, /[一-鿿]/, sentence + ' kept Chinese text');
+  }
+});
+
 test('archive confirmation copy is translated while board metadata remains literal', async () => {
   const root = {nodeType: 1, childNodes: [], getAttribute: () => null};
   const translated = {navigator: {language: 'en-US'},
