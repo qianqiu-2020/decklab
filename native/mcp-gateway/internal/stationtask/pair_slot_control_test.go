@@ -220,3 +220,51 @@ func TestPairOnlyClassificationNeedsNoLoader(t *testing.T) {
 		t.Fatalf("pair-only must not require a loader: %+v", diagnosis.Checks[4])
 	}
 }
+
+func pairedTargetDocument(connection, path, generation string, seen float64) string {
+	return fmt.Sprintf(`{"device":{"port_path":[2,3,4],"usb_address":8},"endpoint":"2.3.4","uart_link":
+		{"state":"paired","connection_id":%q,"by_path":%q,"seen":%v,"target_generation":%q,
+		 "slot_digest":%q,"controller":"Fixture","slot_number":2}}`,
+		connection, path, seen, generation, strings.Repeat("6", 64))
+}
+
+func TestPairSlotControlSupersedesTheOlderPairingOfOneConsole(t *testing.T) {
+	f := newPairSlotFixture(t, true)
+	oldID, oldGeneration := strings.Repeat("e", 24), strings.Repeat("f", 24)
+	f.exec(`INSERT INTO flash_targets(id,serial,generation,document,seen,present) VALUES(?,NULL,?,?,?,1)`,
+		oldID, oldGeneration, pairedTargetDocument(f.echo, "/fixture/by-path/u0", oldGeneration, 1), 1)
+	if _, err := mutateBoardIdentity(t.Context(), f.conn, f.pairRequest(t)); err != nil {
+		t.Fatalf("pairing was refused with an older paired target present: %v", err)
+	}
+	if f.scalar("SELECT coalesce(json_extract(document,'$.uart_link.state'),'') FROM flash_targets WHERE id=?", oldID) != "" {
+		t.Fatalf("the older pairing of the same console was not cleared: %s",
+			f.scalar("SELECT document FROM flash_targets WHERE id=?", oldID))
+	}
+	if f.scalar(`SELECT count(*) FROM flash_targets WHERE present=1
+		AND json_extract(document,'$.uart_link.state')='paired'`) != "1" {
+		t.Fatal("one console kept more than one current pairing")
+	}
+}
+
+func TestReadPendingSlotPairingPicksTheNewestRecord(t *testing.T) {
+	f := newPairSlotFixture(t, true)
+	older, newer := strings.Repeat("e", 24), strings.Repeat("f", 24)
+	f.exec(`INSERT INTO flash_targets(id,serial,generation,document,seen,present) VALUES(?,NULL,?,?,?,1)`,
+		older, strings.Repeat("1", 24), pairedTargetDocument(f.echo, "/fixture/by-path/u0", strings.Repeat("1", 24), 1), 1)
+	f.exec(`INSERT INTO flash_targets(id,serial,generation,document,seen,present) VALUES(?,NULL,?,?,?,1)`,
+		newer, strings.Repeat("2", 24), pairedTargetDocument(f.echo, "/fixture/by-path/u0", strings.Repeat("2", 24), 2), 2)
+	tx, err := f.conn.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	pair, err := readPendingSlotPairing(t.Context(), tx, f.echo, "/fixture/by-path/u0")
+	if err != nil || pair == nil || pair.targetID != newer {
+		t.Fatalf("the newest pairing was not chosen: %+v %v", pair, err)
+	}
+	// Two records written at the same instant are genuinely ambiguous.
+	f.exec(`UPDATE flash_targets SET document=json_set(document,'$.uart_link.seen',json('1'))`)
+	if _, err := readPendingSlotPairing(t.Context(), tx, f.echo, "/fixture/by-path/u0"); err != controlDownloadStale {
+		t.Fatalf("an ambiguous pairing was accepted: %v", err)
+	}
+}

@@ -156,6 +156,17 @@ func pairSlotControl(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, 
 		return nil, controlDownloadStale
 	}
 
+	// One console carries one current pairing. Moving the cable to another
+	// board leaves the old target present, so its paired record must be
+	// cleared; otherwise a later serial-login identification sees two records
+	// for the same console and refuses to bind.
+	if _, err := tx.ExecContext(ctx, `UPDATE flash_targets SET document=json_remove(document,'$.uart_link')
+		WHERE id<>? AND present=1 AND json_extract(document,'$.uart_link.state')='paired'
+		AND (json_extract(document,'$.uart_link.connection_id')=?
+			OR (?<>'' AND json_extract(document,'$.uart_link.by_path')=?))`,
+		row.ID, echo, req.Path, req.Path); err != nil {
+		return nil, err
+	}
 	link := map[string]any{"state": "paired", "connection_id": echo, "by_path": req.Path, "seen": now,
 		"target_generation": row.Generation,
 		"slot_digest":       slot.SlotDigest, "controller": slot.Controller, "slot_number": slot.SlotNumber}

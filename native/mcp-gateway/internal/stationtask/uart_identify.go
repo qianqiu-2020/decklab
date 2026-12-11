@@ -345,6 +345,7 @@ type pendingSlotPair struct {
 	reply      slotPairingReply
 	targetID   string
 	generation string
+	seen       float64
 }
 
 // slotPairingLink is the uart_link shape a pair-only identification writes.
@@ -353,6 +354,7 @@ type slotPairingLink struct {
 	Connection       string            `json:"connection_id"`
 	ByPath           string            `json:"by_path"`
 	TargetGeneration string            `json:"target_generation"`
+	Seen             float64           `json:"seen"`
 	SlotDigest       string            `json:"slot_digest"`
 	Controller       string            `json:"controller"`
 	SlotNumber       int               `json:"slot_number"`
@@ -423,7 +425,7 @@ func readPendingSlotPairing(ctx context.Context, tx *sql.Tx, connection, path st
 			!desktopDigest.MatchString(link.SlotDigest) {
 			continue
 		}
-		found = append(found, pendingSlotPair{targetID: id, generation: generation,
+		found = append(found, pendingSlotPair{targetID: id, generation: generation, seen: link.Seen,
 			reply: slotPairingReply{SlotDigest: link.SlotDigest, Origin: link.Origin, SlotKey: link.SlotKey,
 				Controller: link.Controller, SlotNumber: link.SlotNumber, ByPath: link.ByPath,
 				Name: link.Name, Area: link.Area, Entities: link.Entities}})
@@ -431,13 +433,19 @@ func readPendingSlotPairing(ctx context.Context, tx *sql.Tx, connection, path st
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(found) > 1 {
-		return nil, controlDownloadStale
+	// The same console can hold a pairing for the board it was moved to. A
+	// new pairing clears the old record, but a record written before that
+	// cleanup must not make the binding ambiguous: the newest one wins. Only
+	// two records with the same timestamp are truly indistinguishable.
+	var chosen *pendingSlotPair
+	for index := range found {
+		if chosen == nil || found[index].seen > chosen.seen {
+			chosen = &found[index]
+		} else if found[index].seen == chosen.seen {
+			return nil, controlDownloadStale
+		}
 	}
-	if len(found) == 0 {
-		return nil, nil
-	}
-	return &found[0], nil
+	return chosen, nil
 }
 
 // closeSlotPairing turns the pair-only record into a linked one now that the
