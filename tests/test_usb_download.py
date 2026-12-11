@@ -330,6 +330,23 @@ class USBOnlyResolveTests(unittest.TestCase):
         self.assertEqual((started['kind'], started['connection_id'], started['offline']), ('hardware-enter-download', '', False))
         self.assertTrue(started['resolve_flash_target'] and started['download_usb_only'] and started['tracks_outcome'])
 
+    def test_a_resolved_download_prepares_the_known_port_as_one_selector(self):
+        """resolve() must hand the worker Go's [][]int port shape, not a flat list."""
+        from decklab_core import native_usb_download as usb
+        owner = FakeOwner(rows=[_presence('c' * 24, SERIAL)], candidates=[_row('2' * 24, 'loader')])
+        world = manager(owner)
+        result = usb.resolve(world, {'serial': SERIAL, 'request_id': REQUEST,
+                                     'client_id': 'client-1', 'actor': 'web'})
+        self.assertEqual(result['payload']['mode'], 'usb-only')
+        run = world.tasks.store.started[0]['run']
+        context = Context()
+        with patch('decklab_core.flash_tasks._discovery', return_value=FakeDiscovery()), \
+                patch.object(usb, '_evidence', return_value=({'mode': 'loader', 'identity': {}}, True)):
+            run(context)
+        prepare = owner.calls[0]
+        self.assertEqual((prepare[0], prepare[1]['ports'], prepare[1]['usb_only']),
+                         ('prepare', [[1, 2, 3]], True))
+
     def test_replay_returns_the_original_task_without_starting_another(self):
         from decklab_core import native_usb_download as usb
         owner = FakeOwner(rows=[_presence('c' * 24, SERIAL)], replay=TASK)

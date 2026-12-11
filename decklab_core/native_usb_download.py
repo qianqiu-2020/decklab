@@ -104,7 +104,9 @@ def resolve(manager, payload):
     if original:
         return {'status': 202, 'payload': {'ok': True, 'available': True, 'mode': 'usb-only',
                                            'task': tasks.store.get(original)}}
-    download = USBOnlyDownload(manager, serial, port, endpoint, client)
+    # The Go owner decodes ``ports`` as one port path per selector ([][]int),
+    # the same shape the console-backed controlled download prepares.
+    download = USBOnlyDownload(manager, serial, [port], endpoint, client)
     task = tasks.start_board(TASK_KIND, 'web', client, serial, download.run, request_id=request_id,
                              input_digest=digest, connection_id='', offline=False, tracks_outcome=True,
                              resolve_flash_target=True, download_usb_only=True)
