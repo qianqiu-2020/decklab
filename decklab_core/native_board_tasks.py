@@ -177,7 +177,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
                      request_id, input_digest, active, limit, closing, *, offline=False, remote=None,
                      resolve_flash_target=False, case_run=None, slot_control=None, identify_attachment=None,
-                     identity_association=None, serial_rescue=None, download_maintainer=False):
+                     identity_association=None, serial_rescue=None, download_maintainer=False,
+                     download_usb_only=False):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
@@ -195,6 +196,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             attachment['resolve_flash_target'] = True
         if download_maintainer:
             attachment['download_maintainer'] = True
+        if download_usb_only:
+            attachment['download_usb_only'] = True
         if remote is not None:
             attachment['remote'] = remote
         if case_run is not None:

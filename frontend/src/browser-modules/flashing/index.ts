@@ -4,6 +4,7 @@ import type {imageStore as imageStoreModule} from '../image-store';
 import type {imageWorkspaces} from '../image-workspaces';
 import {mountFlashTaskRecord} from './evidence/task-record';
 import {mountCatalogue, mountInspectedCatalogue} from './evidence/catalogue';
+import {mountBoundBoards} from './evidence/bound-boards';
 import {createControlledDownload, createDownloadPreparation} from './evidence/controlled-download';
 import {createDeviceLaunch} from './evidence/device-launch';
 import {mountEEPROM} from './evidence/eeprom';
@@ -33,6 +34,7 @@ import {createWriteConfirmation} from './evidence/write-confirmation';
 import {mountReview} from './evidence/write-review';
 import type {FlashImageArtifact, FlashImageVerification} from './evidence/image-inputs';
 import {scope, query, taskQuery} from './target-scope';
+import type {USBOnlyTask, USBOnlyTaskResult} from './evidence/usb-only-download';
 
 
 type OptionsOf<Factory> = Factory extends (options: infer Options) => unknown ? Options : never;
@@ -84,6 +86,39 @@ function create(options: FlashingOptions) {
   const resultClient = {request:client.request, watch:client.watchResult};
   var progressView = mountProgress($, format, function () { return imageTransfer.cancelUpload(); });
   var notices = mountFlashNotices($), status = notices.status;
+  var boundBoards = mountBoundBoards({
+    byId:$, request:client.request, requestId:id,
+    clientId:function () { return options.clientId || window.DeckLabUI?.clientId || ''; },
+    isOwner:function () { return !!options.isOwner?.(); },
+    dialogOpen:function () { return $('flash-dialog').open; },
+    // The bound-board list belongs to the free home entry. Once a page board,
+    // a download target, a discovered USB device or any task owns the
+    // workspace it steps aside.
+    entryOpen:function () {
+      return $('flash-dialog').open && !pageBoard && !(board && board.target_id) && !task && !busy && !preparingBoard
+        && !submissionUnknown && !(imageTransfer && imageTransfer.active)
+        && !(downloadTargets && downloadTargets.targets.length);
+    },
+    status:status,
+    openBoard:function (selected) { return open(selected); },
+    select:function (target, capabilities) {
+      return selectTarget(target, true, {target:target, capabilities:capabilities}).then(function (result) {
+        // targetEntry.select reports its own failures through status() and
+        // never rethrows, and a changed connection or a history flow makes it
+        // return without adopting the target. Do not let the USB-only success
+        // notice overwrite that: only an adopted published target is success.
+        if (!capabilities || board?.target_id !== target.target_id
+            || target.target_generation && board?.target_generation !== target.target_generation
+            || !hasVerifiedDownloadTarget())
+          throw new Error('USB 刷机目标没有被网页采用，请重新检测设备。');
+        return result;
+      });
+    },
+    watch:function (task, serial, update, current) {
+      return client.watchResult<USBOnlyTask, USBOnlyTaskResult>(task, {key:'', serial}, update, current);
+    },
+    translate:translate
+  });
   var imageTransfer = createImageTransfer({
     request:client.request, current:same, scope:scope,
     view:function () {
@@ -804,7 +839,7 @@ function create(options: FlashingOptions) {
     return current.result?.stream_preparation
       || (details.operation !== 'nor-workspace' && (details.prepared_plan || details.plan)) || writeOptions;
   }
-  function updateControls() { workspaceControls.update(); sequences?.draw(); }
+  function updateControls() { workspaceControls.update(); sequences?.draw(); boundBoards?.sync(); }
   function awaitingSelection(current: Task | null) { return workspaceControls.awaitingSelection(current); }
   function fastPreparationBlocks(current: Task | null) { return workspaceControls.fastPreparationBlocks(flow, current); }
   function norContext() { return workspaceControls.norContext(task, capabilities); }

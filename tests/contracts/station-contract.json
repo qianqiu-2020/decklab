@@ -134,6 +134,7 @@
   "/api/update-install",
   "/api/update-status",
   "/api/update-web-rollback",
+  "/api/usb-download-resolve",
   "/api/usb-throughput",
   "/api/usb-topology",
   "/api/v1/login",

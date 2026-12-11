@@ -295,6 +295,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
             if sys.platform.startswith('linux') and getattr(registry, 'supports_board', False) is True:
                 result.payload['features']['serial_reconnect_task'] = True
+            # A USB-only download is only usable when the Go owner advertises
+            # its ready flag; an older owner rejects the request field after
+            # the collector already admitted it. The page hides the entry.
+            if getattr(registry, 'supports_board', False) is True:
+                from .native_usb_download import available as usb_only_download
+                result.payload['features']['usb_only_download'] = usb_only_download(self.manager.tasks)
             return self._json(result.status, result.payload)
 
         if self.manager is None:
@@ -867,7 +873,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label', '/api/board-test-cases',
                     '/api/device-preferences', '/api/probe-settings', '/api/control-slots', '/api/port-aliases',
-                    '/api/identify-batch', '/api/switch-mode', '/api/rescue'):
+                    '/api/identify-batch', '/api/switch-mode', '/api/rescue', '/api/usb-download-resolve'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -944,6 +950,35 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(getattr(error, 'status', 400), failure)
         except OSError:
             return self._json(503, {'error': '无法读取工位接线，请重新打开核对'})
+
+    def _usb_download_resolve(self, payload):
+        """Resolve one-click download for a bound board, and start USB-only.
+
+        A live serial console keeps the existing controlled download, so this
+        route only answers "console" and starts nothing. Otherwise the Go
+        owner's USB-only download is started with the board's verified USB
+        port and its slot controller.
+        """
+        # This route is new. A control plane that knows it sends both headers;
+        # a share-link or collaborator request does not, and is never owner.
+        if (self.headers.get('X-DeckLab-Owner') != '1' or self.headers.get('X-DeckLab-Actor') != 'web'
+                or self.headers.get('X-DeckLab-Connection') or payload.get('actor', 'web') != 'web'):
+            return self._json(403, {'error': '只有主访问身份可以一键进入下载模式'})
+        from .native_usb_download import USB_ONLY_UNAVAILABLE, available, resolve
+        if not available(self.manager.tasks):
+            return self._json(409, {'ok': False, 'available': False, 'mode': 'unavailable',
+                                    'error': USB_ONLY_UNAVAILABLE, 'reason': USB_ONLY_UNAVAILABLE})
+        try:
+            result = resolve(self.manager, dict(payload))
+        except RegistryUnavailable:
+            raise
+        except TaskError as error:
+            failure = {'ok': False, 'available': False, 'mode': 'unavailable',
+                       'error': str(error), 'reason': str(error)}
+            if getattr(error, 'blocking_task_id', None):
+                failure['blocking_task_id'] = error.blocking_task_id
+            return self._json(getattr(error, 'status', 400), failure)
+        return self._json(result['status'], result['payload'])
 
     def _flash_actions(self, actor):
         # This header comes from the authenticated Web-to-collector transport,
@@ -1027,6 +1062,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(503, {'error': '接口别名保存失败'})
         if route == '/api/identify-batch':
             return self._identify_batch(payload)
+        if route == '/api/usb-download-resolve':
+            return self._usb_download_resolve(payload)
         if route == '/api/control-slots':
             if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                     or payload.get('actor', 'web') != 'web'):

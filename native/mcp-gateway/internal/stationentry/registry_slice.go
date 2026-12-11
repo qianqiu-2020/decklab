@@ -94,6 +94,14 @@ func pairSlotControlReady(runtime string, production bool) bool {
 	return runtime == boardRuntime || runtime == stationRuntime || production
 }
 
+// usbOnlyDownloadReady says whether this owner admits a controlled download
+// with usb_only/known_port and the EEPROM child of that parent. An older owner
+// rejects the usb_only field, so the collector refuses the request before any
+// controller command instead of forwarding it.
+func usbOnlyDownloadReady(runtime string, production bool) bool {
+	return runtime == boardRuntime || runtime == stationRuntime || production
+}
+
 func readRegistryAttach(input *bufio.Reader) (registryAttach, error) {
 	var attach registryAttach
 	line, err := input.ReadSlice('\n')
@@ -357,6 +365,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		SlotAnyUART           bool   `json:"slot_any_uart,omitempty"`
 		IdentifyBatch         bool   `json:"identify_batch,omitempty"`
 		PairSlotControl       bool   `json:"pair_slot_control,omitempty"`
+		USBOnlyDownload       bool   `json:"usb_only_download,omitempty"`
 	}
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
@@ -396,6 +405,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	ready.SlotAnyUART = slotAnyUARTReady(attach.Runtime, production)
 	ready.IdentifyBatch = identifyBatchReady(attach.Runtime, production)
 	ready.PairSlotControl = pairSlotControlReady(attach.Runtime, production)
+	ready.USBOnlyDownload = usbOnlyDownloadReady(attach.Runtime, production)
 	if recoverTasks != nil {
 		count, err := recoverTasks(ctx, conn)
 		if err != nil {

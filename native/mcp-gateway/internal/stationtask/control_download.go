@@ -71,6 +71,10 @@ type controlDownloadBinding struct {
 	Stopped   bool                      `json:"inspection_stopped,omitempty"`
 	USBOnly   bool                      `json:"usb_only,omitempty"`
 	KnownPort string                    `json:"known_port,omitempty"`
+	// Reader is the EEPROM child that boots the RAM loader from a discarded
+	// BootROM candidate. It is admitted by this parent, which keeps the board
+	// hold while the child reads the serial.
+	Reader string `json:"usb_download_reader,omitempty"`
 }
 
 func stoppedControlDownloadOutcome(download controlDownloadBinding) string {
@@ -90,8 +94,9 @@ func (d controlDownloadBinding) valid() bool {
 	// enumerations, and a candidate there is reserved like an alternate
 	// endpoint (require_uart), so releases before USB-only accept the binding
 	// and expect the same holds.
-	if d.USBOnly != (d.KnownPort != "") || d.USBOnly && (len(d.Ports) != 0 || !validFlashPrepareEndpoint(d.KnownPort) ||
-		d.Candidate != nil && d.Candidate.Endpoint != d.KnownPort) {
+	if d.USBOnly != (d.KnownPort != "") || d.Reader != "" && (!d.USBOnly || !taskReceiptID.MatchString(d.Reader)) ||
+		d.USBOnly && (len(d.Ports) != 0 || !validFlashPrepareEndpoint(d.KnownPort) ||
+			d.Candidate != nil && d.Candidate.Endpoint != d.KnownPort) {
 		return false
 	}
 	for _, attachment := range d.Baseline {
