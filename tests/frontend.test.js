@@ -5899,7 +5899,7 @@ test('a bound slot ignores the pair-only diagnosis of its UART history', async (
   assert.doesNotMatch(dialog.textContent, /板号待定/);
 });
 
-test('a pair-only identification marks its slot row 板号待定 and suppresses the row action', async () => {
+test('a pair-only identification marks its slot row 板号待定 and offers re-identification', async () => {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
   const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
@@ -5929,9 +5929,15 @@ test('a pair-only identification marks its slot row 板号待定 and suppresses 
     result:{serial:'', printed:false, paired, diagnosis}}});
   await drain();
   assert.match(dialog.textContent, /板号待定/);
-  assert.equal(button('进入下载模式并识别'), undefined, 'a paired row offers no second identification action');
+  assert.equal(button('进入下载模式并识别'), undefined, 'a paired row does not pretend to identify for the first time');
+  assert.ok(button('重新识别'), 'a wrong or stale pairing must stay repairable');
   assert.equal(button('保存串口接线'), undefined);
   assert.ok(!h.requests.some(req => req.body?.action === 'save' || req.body?.action === 'save-serial'));
+  const identifications = () => h.requests.filter(req => req.body?.action === 'identify-slot').length;
+  const before = identifications();
+  button('重新识别').click();
+  await drain();
+  assert.equal(identifications(), before + 1, 'a paired slot can be identified again');
 });
 
 test('a stored pair-only task keeps 板号待定 in the serial form without a save button', async () => {

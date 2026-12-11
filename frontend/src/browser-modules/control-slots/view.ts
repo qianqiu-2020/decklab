@@ -137,8 +137,11 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
   let action = null;
   if (pairing) {
     // A pair-only record has no board serial, so this row offers no save;
-    // serial login fills the board number later.
-    action = null;
+    // serial login fills the board number later. A wrong pairing or a
+    // re-enumerated target must stay repairable, so identification stays.
+    action = identifying && !row.occupied_online && row.present && row.entities['enter-download']
+      ? h('button', {type:'button', disabled:state.busy, onClick:() => actions.identify(row)}, '重新识别')
+      : null;
   } else if (identifying && !row.occupied_online && row.present && row.entities['enter-download']) {
     action = h('button', {type:'button', disabled:state.busy, onClick:() => actions.identify(row)}, '进入下载模式并识别');
   } else if (!identifying && state.serial) {
@@ -300,7 +303,7 @@ function ConsoleDetection({state, actions}: {state: WiringState; actions: Wiring
       h('strong', {'data-i18n-ignore':''}, item.port),
       item.name ? h('span', {'data-i18n-ignore':''}, item.name) : h('span', null, '新串口，等待识别')))) :
       h('p', {className:'log-note'}, '还没有检测到串口。接好转串口线后，点击重新检测连接。'),
-    h('button', {type:'button', disabled:!!state.guide?.verified || !!state.guide?.paired || !!state.changes.size,
+    h('button', {type:'button', disabled:!!state.guide?.verified || !!state.changes.size,
       onClick:actions.guideRefresh}, '重新检测连接'));
 }
 
@@ -334,11 +337,11 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort}: 
           h('div', {className:'wiring-guide-picker'},
             h('label', {className:'ft-field'}, '待识别板卡的日志串口',
               h('select', {id:'wiring-guide-uart', value:guide.pendingKey,
-                disabled:!!guide.verified || !!guide.paired || !!state.changes.size || !pendingSerials.length,
+                disabled:!!guide.verified || !!state.changes.size || !pendingSerials.length,
                 onChange:(event: SelectChange) => actions.guideChoose(event.currentTarget.value)},
                 h('option', {value:''}, pendingSerials.length ? '请选择串口' : '尚未检测到待识别串口'),
                 pendingSerials.map(item => h('option', {key:item.key, value:item.key}, item.port)))),
-            h('button', {type:'button', disabled:!!guide.verified || !!guide.paired || !!state.changes.size,
+            h('button', {type:'button', disabled:!!guide.verified || !!state.changes.size,
               onClick:actions.guideRefresh}, '重新检测连接')),
           guide.paired ? h('p', {className:'wiring-guide-verified wiring-pairing'}, '板号待定 · ',
             [guide.paired.by_path, guide.paired.usb_endpoint && 'USB ' + guide.paired.usb_endpoint].filter(Boolean).join(' · ')) :

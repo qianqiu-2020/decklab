@@ -782,7 +782,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         void refreshAccess();
       },
       guideRefresh: async () => {
-        if (state.busy || state.changes.size || state.guide?.verified || state.guide?.paired) return;
+        if (state.busy || state.changes.size || state.guide?.verified) return;
         state.busy = true;
         draw();
         try { await nextBoard('已刷新串口和控制器。'); }
@@ -791,7 +791,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       },
       guideChoose: key => {
         const guide = state.guide;
-        if (!guide || state.busy || guide.verified || guide.paired || state.changes.size) return;
+        if (!guide || state.busy || guide.verified || state.changes.size) return;
+        // Choosing a console starts a new attempt; the old pairing stays in
+        // the history until the new task either pairs or binds again.
+        guide.paired = undefined;
         const uart = state.inventory?.pending_uarts?.find(item => item.key === key);
         guide.pendingKey = uart?.key || '';
         unrecognized = uart ? {key:uart.key, connection_id:uart.connection_id} : null;
