@@ -1132,7 +1132,8 @@ class TaskManager:
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False, offline=False, remote=None,
                     resolve_flash_target=False, case_run=None, slot_control=None, identify_attachment=None,
-                    identity_association=None, serial_rescue=None, download_maintainer=False):
+                    identity_association=None, serial_rescue=None, download_maintainer=False,
+                    download_usb_only=False):
         native = self.registry_owner is not None
         control = kind in BOARD_CONTROL_TASK_KINDS
         shell_case = kind == 'board-test' and case_run is not None
@@ -1169,6 +1170,8 @@ class TaskManager:
                 native_fields = {'case_run': case_run} if shell_case else {}
                 if download_maintainer:
                     native_fields['download_maintainer'] = True
+                if download_usb_only:
+                    native_fields['download_usb_only'] = True
                 if rescue:
                     native_fields['serial_rescue'] = serial_rescue
                 if slot_control is not None:

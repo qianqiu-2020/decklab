@@ -336,6 +336,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/operation` | Active console lease and optional input owner |
 | POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. |
 | POST `/api/identify-batch` | Owner-only. Resets the listed Home Assistant slots of one controller one at a time, identifies each board and saves each bound slot. Takes `scan`, `slots`, `revision`, `request_id` and optional `allow_agent` and `restore_os`; returns `{task}`. Poll `/api/task`, cancel with `/api/task-cancel`. Requires the Go station backend; see below. |
+| POST `/api/usb-download-resolve` | Owner-only. Given a bound board serial, reports how one-click download is available. A live serial console answers `{available: true, mode: "console"}` and starts nothing; a board with only USB answers `{task}` and runs the Go USB-only controlled download. Missing a verified flashing port, a slot controller or the Go capability answers 409 with a Chinese reason before any controller command. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
 | GET `/api/diagnostics` | Sanitized platform diagnostic summary. `management` lists verification states for configured management targets, including unregistered targets; unavailable to single-board grants. |
 
@@ -367,6 +368,19 @@ per-slot receipts in `result.slots` through `/api/task`; cancel with
 `/api/task-cancel`. A slot receipt over 2 KiB, a diagnosis over 4 KiB or a
 result over 48 KiB is refused with 413 and never stored truncated. See
 [batch slot identification](../modules/hardware-control.md#批量识别槽位).
+
+`POST /api/usb-download-resolve` takes `{serial, request_id, client_id}` from
+the primary browser. A live serial console keeps the existing controlled
+download and answers 200 with `{available: true, mode: "console"}`; nothing is
+reset. Without a console the board must have a verified USB flashing port in
+`flash_targets` and a bound slot controller. The route then starts the Go
+USB-only controlled download and answers 202 with `{task}`. Only a new
+enumeration on that port is a candidate. A BootROM candidate is read through
+its EEPROM child to load the RAM loader, and only a loader whose strong serial
+equals the board is published. Missing a verified port, a controller or the Go
+`usb_only_download` capability answers 409 with a Chinese reason before any
+controller command. A board swap or rotation removes the port's last verified
+serial, so the route refuses instead of guessing.
 
 `/api/control-slots` lists saved controller IDs with their `origin`, `name`,
 `area` and `credential_saved`. A `discover` request with `origin` and a
