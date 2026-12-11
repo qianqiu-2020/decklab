@@ -1,12 +1,18 @@
 """Run a selected Fastboot capability probe under the native registry owner."""
 import json
+import logging
 import secrets
 
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _link_speed, _profile, _selector, _strong_serial
 from .models import Board
+from .storage import IdentityError
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
+
+# The Go registry refuses a longer list; more consoles for one serial is already a conflict.
+MAX_LIVE_CONSOLES = 16
+CONSOLE_CHANGED = '串口连接已变化，请重新检测 USB 设备'
 
 
 def _unverified(message):
@@ -118,6 +124,7 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
     proof = ownership_for(manager).proof()
     request = dict(task_id=task_id, actor=actor, client_id=client_id, target_id=target_id,
                    generation=generation, serial=bound_serial)
+    echo = {}  # the console the registry bound during this probe, if any
 
     def accept(capacity):
         if bound_serial:
@@ -156,7 +163,11 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
             if cancelled:
                 raise TaskError('USB capability inspection cancelled', 409) from None
             raise
-        owner.flash_probe('finish', **request, document=document, cleanup=True, verified_serial=verified)
+        link = document.get('uart_link') if verified else None
+        if not (isinstance(link, dict) and link.get('state') == 'pending-bind' and link.get('serial') == verified):
+            owner.flash_probe('finish', **request, document=document, cleanup=True, verified_serial=verified)
+            return
+        _finish_with_echo(manager, owner, request, document, verified, link, echo)
 
     def worker_not_started():
         owner.flash_probe('finish', **request, error='USB capability probe worker could not start', cleanup=True)
@@ -175,8 +186,56 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
                 record = manager.board_registry.get(resolved['serial'])
                 if record:
                     manager.boards[resolved['serial']] = Board(record)
+    _attach_bound_echo(manager, resolved, echo)
     manager.refresh_flash_presence()
     return discovery.public(resolved)
+
+
+def _finish_with_echo(manager, owner, request, document, verified, link, echo):
+    """Finish an unbound probe whose unique console echo still needs a board.
+
+    The Go registry binds the console in the finish transaction. Only the
+    collector knows which consoles are live, so it reports them, and it holds
+    its device lock until the registry answers. No console can attach or
+    reconnect between that report and the binding.
+    """
+    from .devices import port_history_alias
+    alias = port_history_alias(link.get('by_path') or '')
+    with manager.lock:
+        facts = manager.usb_link_facts(verified, link.get('connection_id'))
+        if facts is None:
+            # Same refusal as Manager.bind_linked_console for a console that
+            # disconnected, reconnected or was identified after it echoed.
+            document['uart_link'] = dict(link, state='bind-failed', reason=CONSOLE_CHANGED)
+            owner.flash_probe('finish', **request, document=document, cleanup=True, verified_serial=verified)
+            return
+        device, live = facts
+        extra = {'port_alias': alias}
+        if len(live) <= MAX_LIVE_CONSOLES:
+            # A longer list stays unknown, and the registry then refuses to bind.
+            extra['live_console_ids'] = live
+        owner.flash_probe('finish', **request, document=document, cleanup=True, verified_serial=verified, **extra)
+        echo.update(device=device, serial=verified, connection_id=link['connection_id'])
+
+
+def _attach_bound_echo(manager, resolved, echo):
+    """Attach the live console that the registry bound during the probe.
+
+    The registry already holds the binding, the identification event and the
+    port interval. A failure here leaves the console listed as unidentified
+    until it is identified again; the completed probe stands.
+    """
+    if not echo:
+        return
+    link = resolved['document'].get('uart_link') or {}
+    if (resolved['serial'] != echo['serial'] or link.get('state') != 'linked'
+            or link.get('connection_id') != echo['connection_id']):
+        return
+    try:
+        manager.bind_linked_console(echo['device'], echo['serial'], echo['connection_id'], registry_bound=True)
+    except (IdentityError, OSError, TaskError) as error:
+        logging.getLogger(__name__).warning('USB link bound %s in the registry but the live console was not attached: %s',
+                                            echo['serial'], error)
 
 
 def inspection_capabilities(discovery, target_id, generation, serial, actor='web', *, maintainer=False, sequence_owner=''):

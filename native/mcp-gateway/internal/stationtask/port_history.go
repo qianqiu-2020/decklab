@@ -19,7 +19,7 @@ CREATE INDEX IF NOT EXISTS port_intervals_port_time ON port_intervals(port, from
 
 var portIntervalSources = map[string]bool{
 	"bind": true, "slot-control": true, "uart-identify": true,
-	"promote": true, "batch-identify": true,
+	"promote": true, "batch-identify": true, "usb-link": true,
 }
 
 func ensurePortIntervals(ctx context.Context, tx *sql.Tx) error {

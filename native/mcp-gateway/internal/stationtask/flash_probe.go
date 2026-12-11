@@ -17,6 +17,12 @@ const flashProbeMarker = "native-usb-capability-v1"
 type flashProbeRequest struct {
 	WorkerCapacity *workerCapacity `json:"worker_capacity,omitempty"`
 	VerifiedSerial string          `json:"verified_serial,omitempty"`
+	// The collector's present consoles for the verified serial, used before an
+	// unbound probe binds its echoing console. Absent means unknown, and an
+	// unknown list never binds; empty means no console is live for that serial.
+	LiveConsoleIDs *[]string `json:"live_console_ids,omitempty"`
+	// Alias snapshot of the echoing console's port for its history row.
+	PortAlias string `json:"port_alias,omitempty"`
 
 	Action       string           `json:"action"`
 	TaskID       string           `json:"task_id"`
@@ -423,6 +429,9 @@ func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d 
 		if err != nil {
 			return err
 		}
+		if err := bindProbeEcho(ctx, tx, req, serial, observation, now); err != nil {
+			return err
+		}
 	}
 	encoded, err := json.Marshal(observation)
 	if err != nil {
@@ -432,6 +441,123 @@ func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d 
 		return err
 	}
 	return terminalFlashProbe(ctx, tx, req.TaskID, d, "completed", "observed", "", true, now)
+}
+
+// maxLiveConsoleIDs bounds the collector's list of present consoles for one
+// serial. One board normally has one console; more is already a conflict.
+const maxLiveConsoleIDs = 16
+
+func validLiveConsoleIDs(ids []string) bool {
+	if len(ids) > maxLiveConsoleIDs {
+		return false
+	}
+	for index, id := range ids {
+		if !taskReceiptID.MatchString(id) || slices.Contains(ids[:index], id) {
+			return false
+		}
+	}
+	return true
+}
+
+// bindProbeEcho binds the unidentified console that echoed this unbound
+// probe's link nonce to the serial the same probe verified over USB. It runs in
+// the transaction that records that serial and mirrors the guards of
+// Manager.bind_linked_console. The collector checks, under its device lock,
+// that the echoing console is still the same present attachment; when it is
+// not, it marks the link bind-failed before finishing. A refused guard leaves
+// connection_identities and port_intervals unchanged and stores bind-failed
+// with a reason. Only uart_link in observation changes.
+func bindProbeEcho(ctx context.Context, tx *sql.Tx, req flashProbeRequest, serial string,
+	observation map[string]json.RawMessage, now float64) error {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(observation["uart_link"], &fields) != nil || fields == nil {
+		return nil
+	}
+	var link struct {
+		State        string `json:"state"`
+		Serial       string `json:"serial"`
+		ConnectionID string `json:"connection_id"`
+		ByPath       string `json:"by_path"`
+	}
+	// ambiguous and mismatch were classified by the collector and never rebind here.
+	if json.Unmarshal(observation["uart_link"], &link) != nil || link.State != "pending-bind" ||
+		link.Serial != serial || !taskReceiptID.MatchString(link.ConnectionID) || !validIdentityPath(link.ByPath) {
+		return nil
+	}
+	store := func(state, reason string) error {
+		var err error
+		if fields["state"], err = json.Marshal(state); err != nil {
+			return err
+		}
+		delete(fields, "reason")
+		if reason != "" {
+			if fields["reason"], err = json.Marshal(reason); err != nil {
+				return err
+			}
+		}
+		observation["uart_link"], err = json.Marshal(fields)
+		return err
+	}
+	var conflict bool
+	var owner sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?),
+		(SELECT serial FROM connection_identities WHERE connection_id=?)`,
+		serial, link.ConnectionID).Scan(&conflict, &owner); err != nil {
+		return err
+	}
+	if conflict {
+		return store("bind-failed", "该序列号存在身份冲突，未自动绑定串口")
+	}
+	if owner.Valid && owner.String != serial {
+		return store("bind-failed", "该串口已属于另一块板卡，未自动绑定")
+	}
+	// Only the collector knows which consoles are live. An older collector
+	// does not say, and an unknown answer must not bind.
+	if req.LiveConsoleIDs == nil {
+		return store("bind-failed", "采集器未报告该板的在线串口，未自动绑定")
+	}
+	for _, id := range *req.LiveConsoleIDs {
+		if id == link.ConnectionID {
+			continue
+		}
+		var other bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connection_identities
+			WHERE connection_id=? AND serial=?)`, id, serial).Scan(&other); err != nil {
+			return err
+		}
+		if other {
+			return store("bind-failed", "该板已有另一个在线串口，未自动绑定")
+		}
+	}
+	connection := link.ConnectionID
+	if err := bindBoardConnection(ctx, tx, serial, &connection, now); err != nil {
+		// A retired attachment is refused before any write; other errors abort.
+		var refused *QueueFailure
+		if errors.As(err, &refused) {
+			return store("bind-failed", "串口连接已变化，未自动绑定")
+		}
+		return err
+	}
+	// A repeated finish for a connection this serial already owns records
+	// nothing new: the event is written once and the open interval is kept.
+	if !owner.Valid {
+		detail := []rune(link.ByPath)
+		if len(detail) > 2048 {
+			detail = detail[:2048]
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+			VALUES(?,?,'service','identified-usb-link',?)`, serial, now, string(detail)); err != nil {
+			return err
+		}
+	}
+	if err := ensurePortIntervals(ctx, tx); err != nil {
+		return err
+	}
+	if err := recordPortInterval(ctx, tx, serial, link.ByPath, req.PortAlias, link.ConnectionID,
+		"usb-link", now); err != nil {
+		return err
+	}
+	return store("linked", "")
 }
 
 // Record an identity read from the pinned USB attachment without claiming a UART.
@@ -541,6 +667,13 @@ func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest)
 	if !taskReceiptID.MatchString(req.TaskID) || req.Actor == "" || len(req.Actor) > 80 ||
 		len(req.ClientID) > 80 || len(req.Error) > 2048 || len(req.Document) > 768<<10 ||
 		(req.Action != "recover" && req.Serial != "" && !validRegistrySerial(req.Serial)) {
+		return flashProbeReply{}, &QueueFailure{400, "invalid USB capability probe request"}
+	}
+	// The collector reports console facts only when finishing an unbound probe
+	// that verified a serial; absent live_console_ids means unknown.
+	if (req.LiveConsoleIDs != nil || req.PortAlias != "") &&
+		(req.Action != "finish" || req.Serial != "" || req.VerifiedSerial == "") ||
+		req.LiveConsoleIDs != nil && !validLiveConsoleIDs(*req.LiveConsoleIDs) || !validPortAlias(req.PortAlias) {
 		return flashProbeReply{}, &QueueFailure{400, "invalid USB capability probe request"}
 	}
 	if req.Serial == "" && req.Actor != "web" {

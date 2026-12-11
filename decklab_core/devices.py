@@ -61,6 +61,21 @@ def _source_archive_choice(evidence):
     return 'unidentified'
 
 
+def port_history_alias(port):
+    """Return the current alias of a port as a snapshot for its history row.
+
+    The alias only annotates the history. A damaged or unreadable alias file
+    must never block an identity binding or a USB probe, so a failure gives ''.
+    """
+    try:
+        alias = PortAliases(BASE).mapping().get(port, '')
+    except (OSError, ValueError):
+        return ''
+    # The Go request limit is 32 bytes; the alias file limits 32
+    # characters. Never let a wide alias fail the identity binding.
+    return alias if len(alias.encode('utf-8')) <= 32 else ''
+
+
 class Manager:
     """设备发现 + 每个实际 tty 一个采集线程;旧线程退出后才转移所有权。"""
 
@@ -459,17 +474,7 @@ class Manager:
         native_registry = getattr(getattr(self, 'tasks', None), 'registry_owner', None) is not None
         alias_option = {}
         if native_registry:
-            # The alias is only a snapshot for the history row. A damaged or
-            # unreadable alias file must never block an identity binding.
-            try:
-                port_alias = PortAliases(BASE).mapping().get(device.by_path, '')
-            except (OSError, ValueError):
-                port_alias = ''
-            # The Go request limit is 32 bytes; the alias file limits 32
-            # characters. Never let a wide alias fail the identity binding.
-            if len(port_alias.encode('utf-8')) > 32:
-                port_alias = ''
-            alias_option['port_alias'] = port_alias
+            alias_option['port_alias'] = port_history_alias(device.by_path)
         previous_record = self.board_registry.get(serial)
         promoted_board = self.boards.get(promotion_record['serial']) if promotion_record else None
         registries = {device._sessions}
@@ -540,16 +545,24 @@ class Manager:
                     finish_staged(staged, sources)
                 return board
 
-    def bind_linked_console(self, device, serial, connection_id, *, slot_task=None):
+    def bind_linked_console(self, device, serial, connection_id, *, slot_task=None, registry_bound=False):
         """Bind an unidentified console that echoed this USB board's link nonce.
 
         The serial itself comes from the USB side (EEPROM or Fastboot); the
         echo only proves both cables reach the same board. An identified
         console is never re-bound here: a different board needs "准备换板".
+
+        registry_bound means the Go registry already bound this connection,
+        recorded the identification event and opened the port interval in the
+        USB probe transaction, so only the event is skipped here. The board
+        record is still written: it moves serial_source from the USB read
+        ('fastboot' or 'eeprom') to 'usb-link' unless the source is already
+        confirmed, which keeps the record's archive directory equal to the one
+        the logs move to, and it stores the console's path and device for the
+        port ordering. The connection and the open interval are unchanged.
         """
         with self.lock:
-            if (device.serial or device.connection_id != connection_id or not device.present
-                    or device.stop.is_set() or self.devices.get(device.by_path) is not device):
+            if not self._echo_console_current(device, connection_id):
                 raise IdentityError('串口连接已变化，请重新检测 USB 设备')
             if self.board_registry.has_conflict(serial):
                 raise IdentityError('该序列号存在身份冲突，未自动绑定串口')
@@ -569,9 +582,34 @@ class Manager:
             device.identity_association = None
             device.identity_candidate_serial = ''
             device.identity_error = ''
-            if slot_task is None:
+            if slot_task is None and not registry_bound:
                 self.board_registry.record_identification(serial, 'identified-usb-link', device.by_path)
             return board
+
+    def _echo_console_current(self, device, connection_id):
+        """Whether the echoing console is still the same present, unidentified attachment."""
+        return not (device.serial or device.connection_id != connection_id or not device.present
+                    or device.stop.is_set() or self.devices.get(device.by_path) is not device)
+
+    def usb_link_facts(self, serial, connection_id):
+        """Collector facts the Go registry needs before it binds a USB echo.
+
+        Only the collector knows which consoles are live. Returns None when the
+        echoing console is no longer the same present, unidentified attachment.
+        Otherwise returns that console and the sorted connection IDs of present
+        consoles already attached to the serial, read from the same state as
+        bind_linked_console. Hold self.lock until the registry has answered.
+        """
+        with self.lock:
+            device = next((item for item in self.devices.values() if item.connection_id == connection_id), None)
+            if device is None or not self._echo_console_current(device, connection_id):
+                return None
+            live = {item.connection_id for item in self.devices.values() if item.present and item.serial == serial}
+            board = self.boards.get(serial)
+            previous = board.connection if board else None
+            if previous is not None and previous is not device and previous.present:
+                live.add(previous.connection_id)
+            return device, sorted(live)
 
     def rename(self, device, label, connection_id=None, expected_serial=None, *, actor='web'):
         with self.lock:

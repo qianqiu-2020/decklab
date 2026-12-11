@@ -1371,7 +1371,9 @@ Automatic flash targets also return `console_link` (or `null`). A probe sends
 one read-only `getvar:decklab-link-<nonce>`; the console that echoes the nonce
 is paired with that USB attachment. `state` is `linked`, `paired`, `mismatch`,
 `ambiguous` or `bind-failed`, with `serial`/`serial_label` for the console's
-board and `usb_serial`/`usb_label` for a differing USB identity. Pairing never
+board and `usb_serial`/`usb_label` for a differing USB identity. `bind-failed`
+means the console echoed but was not bound; `reason` gives the cause in one
+short sentence. Pairing never
 changes the target's flashing `serial`; see
 [hardware identity](../modules/device-identity.md#usb-刷机线配对串口).
 
