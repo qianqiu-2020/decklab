@@ -39,6 +39,19 @@ func TestIdentifyBatchIsAdvertisedOnlyByBoardOwners(t *testing.T) {
 	}
 }
 
+func TestPairSlotControlIsAdvertisedOnlyByBoardOwners(t *testing.T) {
+	// The collector refuses the pair-only mode unless the owner advertises
+	// it, so an older owner is never reset against before the action fails.
+	for runtime, want := range map[string]bool{"": false, desktopRuntime: false, boardRuntime: true, stationRuntime: true} {
+		if got := pairSlotControlReady(runtime, false); got != want {
+			t.Fatalf("pairSlotControlReady(%q) = %t, want %t", runtime, got, want)
+		}
+	}
+	if !pairSlotControlReady(productionRuntime, true) {
+		t.Fatal("the production owner must advertise pair_slot_control")
+	}
+}
+
 func TestRegistryAttachmentAcceptsOnlyItsPrivateProtocol(t *testing.T) {
 	for _, example := range []struct {
 		name     string

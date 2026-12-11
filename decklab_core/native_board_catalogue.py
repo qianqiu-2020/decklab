@@ -173,6 +173,19 @@ class NativeBoardCatalogue:
         return self._bind('bind-slot-control', info, path, dev, connection_id=connection_id, slot_task_id=task_id,
                           port_alias=port_alias)
 
+    def pair_slot_control(self, pair, *, path, dev, connection_id, task_id):
+        """Record one pair-only slot identification; no board identity exists.
+
+        The Go owner validates the slot task, the new USB target and the
+        echoing UART, then completes the task. ``changed`` is the whole reply
+        this action returns.
+        """
+        reply = self.owner.board_identity('pair-slot-control', slot_task_id=task_id, path=path, device=dev,
+                                          connection_id=connection_id, pair=pair)
+        if not isinstance(reply, dict) or reply.get('changed') is not True:
+            raise RegistryOutcomeUnknown(None, 'board-identity')
+        return reply
+
     def bind_uart_identify(self, info, path, dev, connection_id, task_id, *, conflict_resolution=None, port_alias=''):
         resolution = {'conflict_resolution': conflict_resolution} if conflict_resolution is not None else {}
         return self._bind('bind-uart-identify', info, path, dev, connection_id=connection_id, identify_task_id=task_id,

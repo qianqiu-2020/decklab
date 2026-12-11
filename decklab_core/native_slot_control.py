@@ -189,6 +189,9 @@ class AnyLinkProbe:
     console: EchoConsole
     owner: object
     task_id: str
+    # Pair-only identification records the echoing UART with its own Go
+    # action; it never calls bind-uart, which expects a reader.
+    bind_uart: bool = True
 
     def __post_init__(self):
         # Where the link nonce echoed and which USB modes the probe saw;
@@ -262,7 +265,8 @@ class AnyLinkProbe:
                     # failure, not an EEPROM fault. start_download re-raises
                     # it with its own status and never reads it as identity.
                     self.console.select(consoles[0])
-                    self.announce()
+                    if self.bind_uart:
+                        self.announce()
                 self.console.check()
             except TaskError as error:
                 self.failure = error
@@ -287,6 +291,20 @@ def any_uart_available(tasks):
     ready = getattr(owner, 'ready', None)
     return (getattr(owner, 'supports_board', False) is True and callable(getattr(owner, 'control_download', None))
             and isinstance(ready, dict) and ready.get('slot_any_uart') is True)
+
+
+def pair_slot_control_available(tasks):
+    """Whether the Go owner can record a pair-only slot identification.
+
+    An executor without ``eeprom_identity`` can still prove that one USB
+    target and one UART belong together. Only this private Go action can keep
+    the pairing on the flash target; an older owner answers it with 400, so
+    the collector refuses pair-only mode before any reset.
+    """
+    owner = getattr(tasks, 'registry_owner', None)
+    ready = getattr(owner, 'ready', None)
+    return (getattr(owner, 'supports_board', False) is True and callable(getattr(owner, 'board_identity', None))
+            and isinstance(ready, dict) and ready.get('pair_slot_control') is True)
 
 
 def start(slots, payload, *, verify=False):
@@ -411,8 +429,17 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             raise TaskError('待识别串口正在使用，请结束后重试', 423)
     discovery = _discovery(manager)
     capabilities = executor_capabilities(discovery.argv) if discovery.argv else None
-    if not discovery.argv or 'eeprom_identity' not in (capabilities or ()):
+    if not discovery.argv or capabilities is None:
         raise TaskError('请安装支持板载身份读取的刷机执行器', 409)
+    # A community executor cannot read the board EEPROM. It still proves the
+    # USB/UART pairing; the serial is learned later through serial login.
+    pair_only = 'eeprom_identity' not in capabilities
+    if verify and pair_only:
+        # A reset verification compares the bound board's own serial read
+        # over USB; it cannot run without the EEPROM capability.
+        raise TaskError('复位核对需要能读取板载序列号的刷机执行器', 409)
+    if pair_only and not pair_slot_control_available(tasks):
+        raise TaskError('当前工位组件不支持只配对识别，请升级工位组件', 409)
     provider = controller.get('provider', 'home-assistant')
     prior = controller.get('prior_serial', '')
 
@@ -423,7 +450,8 @@ def start_download(console, controller, client, request_id, digest, check_wiring
                    'slot': controller['slot_number'], 'observation': 'not-checked'}
         context.store.update(context.id, result={'control': receipt})
         context.stage('checking-board-control-target')
-        evidence = WiringEvidence('verify' if verify else 'identity', any_uart=any_uart)
+        mode = 'verify' if verify else 'pair-only' if pair_only else 'identity'
+        evidence = WiringEvidence(mode, any_uart=any_uart)
         evidence.controller(present=True, provider=provider, identity=controller['controller'])
         evidence.executor(available=True, capabilities=capabilities)
         if not any_uart:
@@ -489,6 +517,9 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             binding = FlashBinding('', 1, '', {}, BoardControl(), SerialEndpoint('none'), 'auto-' + target['id'],
                                    discovery.argv, _selector(target['document']['device']), target_id=target['id'],
                                    target_generation=target['generation'])
+            if pair_only:
+                return _finish_pairing(context, manager, console, discovery, target, binding,
+                                       evidence, receipt, saving, any_uart=any_uart)
             probe = AnyLinkProbe(discovery, console, owner, context.id) if any_uart else LinkProbe(discovery, console)
             read = EEPROMTask(discovery, binding, 'web', link_probe=probe)
             console.check()
@@ -580,6 +611,65 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             return task
         raise
     return {'task': task}
+
+
+def _finish_pairing(context, manager, console, discovery, target, binding, evidence, receipt, saving, *,
+                    any_uart):
+    """Prove one USB/UART pair without reading the board EEPROM.
+
+    The community executor cannot read the board serial. The reset, the single
+    new USB target and the one UART that echoed the link nonce still prove that
+    both cables reach the same board. The Go owner records that pairing on the
+    current flash target generation; it creates no board identity.
+    """
+    def check():
+        context.check()
+        console.check()
+
+    context.stage('pairing-usb-uart')
+    probe = (AnyLinkProbe(discovery, console, None, '', bind_uart=False) if any_uart
+             else LinkProbe(discovery, console))
+    try:
+        probe(binding, check)
+    finally:
+        probe.record(evidence)
+        # Pair-only has no loader step, so record the echo itself: the same
+        # probe may report a BootROM/loader mode and skip it.
+        evidence.echo(sent=probe.evidence['status'] != 'not-sent',
+                      status=probe.evidence['status'], consoles=probe.evidence['consoles'])
+    echo = console.device
+    connection = console.connection_id
+    if echo is None or not connection:
+        raise TaskError('未收到此 USB 设备的唯一串口回显，请核对接线', 409)
+    # No serial was read: the diagnosis ends with a pending identity.
+    evidence.identity('pending')
+    evidence.binding('requested')
+    document = evidence.encoded()
+    if document is None:
+        raise TaskError('接线证据过大，无法记录配对，请重新检测', 409)
+    endpoint = (target.get('document') or {}).get('endpoint', '')
+    pair = {'target_id': target['id'], 'target_generation': target['generation'],
+            'selector': _encoded(binding.device), 'endpoint': endpoint, 'evidence': document}
+    if saving is not None:
+        live = (saving.get('inventory') or {}).get(saving.get('key'))
+        if live:
+            pair.update(origin=saving['origin'], slot_key=saving['key'],
+                        name=live.get('name', ''), area=live.get('area', ''),
+                        entities={action: entity for action, entity in (live.get('entities') or {}).items()
+                                  if action in ('reset', 'enter-download')})
+    context.stage('classifying-wiring')
+    try:
+        manager.board_registry.pair_slot_control(
+            pair, path=getattr(echo, 'by_path', ''), dev=getattr(echo, 'dev', ''),
+            connection_id=connection, task_id=context.id)
+    except IdentityError as error:
+        raise TaskError('未能保存 USB 与串口的配对：' + str(error), 409) from error
+    context.stage('wiring-paired-pending-serial')
+    paired = {'connection_id': connection, 'by_path': getattr(echo, 'by_path', ''),
+              'usb_endpoint': endpoint, 'target_id': target['id'],
+              'target_generation': target['generation']}
+    return {'ok': True, 'action': 'enter-download', 'control': receipt, 'control_result': 'acknowledged',
+            'serial': '', 'paired': paired}
 
 
 def _finish_verification(context, owner, manager, console, target, serial, evidence, receipt):
