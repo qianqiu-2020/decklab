@@ -49,6 +49,37 @@ class StationRegistrySelectionTests(unittest.TestCase):
                 self.assertEqual(following['identity'], {'last_seen':1})
                 abort.assert_not_called()
 
+    def test_a_failed_port_history_update_fails_only_the_bind(self):
+        # Go rolls the bind back and replies 500 when history bookkeeping
+        # fails. The channel stays open and identification reports an error.
+        from decklab_core.native_board_catalogue import NativeBoardCatalogue
+        from decklab_core.native_registry_owner import NativeRegistryOwner, PORT_HISTORY_UPDATE_FAILED
+        from decklab_core.storage import IdentityError
+        from decklab_core.tasks import RegistryUnavailable, TaskError
+
+        with tempfile.TemporaryDirectory() as directory:
+            owner = NativeRegistryOwner('gateway', SimpleNamespace(path=Path(directory) / 'station.lock'), 17)
+            owner._proc = Mock()
+            failure = {'version': 1, 'status': 500, 'detail': PORT_HISTORY_UPDATE_FAILED}
+            with patch.object(owner, '_attachment_loss', return_value=None), \
+                    patch.object(owner, '_dispatch', side_effect=[
+                        failure, failure, {'version': 1, 'status': 500, 'detail': 'other'},
+                    ]), patch.object(owner, '_fail_channel') as abort, \
+                    patch.object(owner, '_require_board_runtime'):
+                with self.assertRaises(TaskError) as raised:
+                    owner._call('board-identity', {'action': 'bind'}, mutates=True)
+                self.assertEqual((raised.exception.status, str(raised.exception)), (500, PORT_HISTORY_UPDATE_FAILED))
+                self.assertNotIsInstance(raised.exception, RegistryUnavailable)
+                abort.assert_not_called()
+                with self.assertRaises(IdentityError) as identity:
+                    NativeBoardCatalogue(owner).bind({'serial': 'SN-EXAMPLE-1'}, 'PORT_A', '/dev/fixture')
+                self.assertEqual(str(identity.exception), PORT_HISTORY_UPDATE_FAILED)
+                abort.assert_not_called()
+                # Any other 500 is still an unexpected reply and closes the channel.
+                with self.assertRaises(RegistryUnavailable):
+                    owner._call('board-identity', {'action': 'bind'}, mutates=True)
+                abort.assert_called_once()
+
     def test_a_board_lease_refusal_names_the_task_holding_the_board(self):
         # reboot_to_bootrom returned 423 while a sequence task waited for USB,
         # without saying which task held the board.
