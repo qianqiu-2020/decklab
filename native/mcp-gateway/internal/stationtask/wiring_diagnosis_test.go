@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 // baseEvidence builds minimal valid evidence with controller, executor, and UART
@@ -578,4 +580,40 @@ func TestWiringDiagnosisRegistryOperation(t *testing.T) {
 	if !errors.Is(err, errRegistryFrame) || output.Len() != 0 {
 		t.Fatalf("oversized wiring request was not rejected: %v %s", err, &output)
 	}
+}
+
+// The classifier never touches the database, so a request deadline must be
+// answered like the other reads: a 503 reply and the session keeps serving.
+func TestWiringDiagnosisDeadlineKeepsRegistrySession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		evidence := string(mustJSON(t, identityEvidence()))
+		input := `{"version":1,"sequence":1,"operation":"wiring-diagnosis","action":"classify","evidence":` + evidence + "}\n" +
+			`{"version":1,"sequence":2,"operation":"wiring-diagnosis","action":"classify","evidence":` + evidence + "}\n"
+		calls := 0
+		board := &boardRegistryHandlers{diagnoseWiring: func(ctx context.Context, req wiringDiagnosisRequest) (wiringDiagnosis, error) {
+			calls++
+			if calls == 1 {
+				<-ctx.Done()
+				return wiringDiagnosis{}, ctx.Err()
+			}
+			return diagnoseWiringRequest(ctx, req)
+		}}
+		var output bytes.Buffer
+		err := serveRegistryWithRuntime(t.Context(), strings.NewReader(input), &output, nil, nil, nil, board, nil)
+		if err != nil || calls != 2 {
+			t.Fatalf("diagnosis deadline ended the registry session: calls=%d, err=%v", calls, err)
+		}
+		decoder := json.NewDecoder(&output)
+		var timedOut, next registryReply
+		if err := decoder.Decode(&timedOut); err != nil || timedOut.Sequence != 1 || timedOut.Status != 503 ||
+			timedOut.Detail != "wiring diagnosis timed out" || timedOut.Diagnosis != nil {
+			t.Fatalf("unexpected diagnosis timeout reply: %+v, %v", timedOut, err)
+		}
+		if err := decoder.Decode(&next); err != nil || next.Sequence != 2 || next.Status != 200 || next.Diagnosis == nil {
+			t.Fatalf("unexpected reply after the timeout: %+v, %v", next, err)
+		}
+		if decoder.Decode(new(registryReply)) != io.EOF {
+			t.Fatal("unexpected trailing reply")
+		}
+	})
 }

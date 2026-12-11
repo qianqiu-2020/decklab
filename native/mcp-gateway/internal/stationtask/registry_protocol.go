@@ -1090,7 +1090,7 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.Diagnosis = &result
 		}
-		return mutationReply(ctx, reply, err)
+		return registryReadReply(ctx, reply, err, "wiring diagnosis timed out")
 	case "check-control-wiring":
 		var req struct {
 			registryHeader
