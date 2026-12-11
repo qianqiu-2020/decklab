@@ -171,6 +171,49 @@ Linux 建议填写控制器的 `/dev/serial/by-id/` 或 `by-path` 链接；Windo
 
 写入会让线圈保持指定状态。需要短按复位键时，使用带硬件定时自动回弹的继电器槽位。使用关闭本地回显的串口适配器。完整的设备回显仅证明继电器接受了动作。超时、掉线或回显不符时，任务保存结果未知，须查原任务和板卡现场再决定后续操作。
 
+## 槽位识别的接线诊断
+
+「进入下载模式并识别」由 Go 工位组件登记任务时，任务结果会多一个 `diagnosis` 字段，说明这次识别停在哪一步。没有 Go 工位组件，或组件无法给出诊断时，任务照常完成或失败，只是没有这个字段。诊断只解释结果，不改变识别是否成功。
+
+控制器确认后，采集器在一次 30 秒的等待里每 0.25 秒做两件事。第一件是扫描刷机 USB，看有没有新的下载设备。第二件是读取每根正在采集的板卡串口新收到的字节，判断有没有启动输出。控制器自己的串口和模拟设备不参与判断。读取只经过已有的设备缓冲，不新开读者、不改串口参数，也不往串口写字节。采集器自己写进日志的状态行不算启动输出。识别启动输出用的标记与 `get_board_stage` 相同：BootROM、SPL、U-Boot 和 Linux 的启动横幅，命令回显不算。
+
+控制器确认时已经枚举的下载设备，可能来自复位前还在运行的固件。这类设备要保持同一次枚举 1.5 秒才会被读取。它若在此之前消失，就记为 `vanished-before-reset` 并忽略，等待继续。同一轮出现两个以上新下载设备时，识别停止并报告 `ambiguous-new-usb`，不会替人选一个。30 秒内没有新设备时报告 `no-new-usb`。
+
+找到唯一的新下载设备后，执行器发出链路暗号。只有回显出现在原串口，并且板载 EEPROM 读到有效、不冲突的序列号时，采集器才绑定串口。序列号为空、为占位值、与其他板卡冲突或与板卡身份不一致时，任务失败且不绑定。回显来自另一根已识别的串口时，任务同样失败且不绑定，诊断给出 `echo-from-other-uart` 和那根串口的板号。
+
+`diagnosis` 的主要字段：
+
+| 字段 | 含义 |
+|---|---|
+| `code` | 稳定代码，见下表 |
+| `severity` | `ok`、`warning` 或 `error` |
+| `step` | 第一个失败的步骤；全部通过时为空 |
+| `checks` | 按固定顺序列出 8 个步骤：`controller`、`control`、`boot-output`、`usb`、`loader`、`echo`、`identity`、`binding`。每步状态为 `ok`、`warn`、`fail`、`skip` 或 `pending` |
+| `identity_status` | `confirmed`、`pending`、`empty`、`placeholder`、`unreadable`、`conflict`、`mismatch` 或 `not-read` |
+| `serial` | 只在 `identity_status` 为 `confirmed` 时填写 |
+| `uart_port`、`usb_path`、`target_id`、`target_generation` | 本次核对的串口和唯一被接受的 USB 目标 |
+| `actions` | 建议的处理动作编号，例如 `check-usb-cable`、`check-reset-wire` |
+| `rotation` | 回显来自另一根已识别串口时为 `{"from_serial": ...}`，否则为 `null` |
+
+| 代码 | 级别 | 说明 |
+|---|---|---|
+| `ok` | ok | 全部步骤通过，已请求绑定 |
+| `boot-output-unmarked` | warning | 串口有新输出但没有可识别的启动横幅 |
+| `echo-from-other-uart` | warning | 链路暗号回显在另一根已识别的串口，未绑定 |
+| `controller-offline`、`controller-not-acknowledged` | error | 控制器不在线，或没有确认下载模式请求 |
+| `no-boot-output` | error | 没有新的启动输出，也没有被接受的新 USB 设备 |
+| `no-new-usb`、`ambiguous-new-usb` | error | 没有新下载设备，或同时出现多个 |
+| `loader-unavailable`、`loader-prepare-failed` | error | 临时加载器不可用或未能启动 |
+| `uart-not-wired`、`uart-not-collected`、`uart-ambiguous` | error | 原串口没有回显、未在采集，或多根串口同时回显 |
+| `eeprom-empty`、`eeprom-placeholder`、`eeprom-conflict`、`eeprom-i2c-failure`、`serial-mismatch` | error | 板载序列号不能用于绑定 |
+| `executor-unavailable`、`uart-already-identified`、`cancelled`、`unknown` | error | 执行器缺少板载身份能力、串口已识别、任务被取消或无法归类 |
+
+有启动输出但没有可识别的横幅时，报 `boot-output-unmarked` 警告。没有任何启动输出、也没有已接受的 USB 设备时，报 `no-boot-output` 错误。没有启动输出、但已接受唯一的新 USB 设备（BootROM 通常不打印横幅）时，这一步只记警告，识别继续进行。
+
+`eeprom-i2c-failure` 等 EEPROM 代码是根据执行器报错文本中的固定字符串推断出来的。这一映射尚未在真实板卡上逐一核实。诊断不含串口原文、链路暗号或凭据。
+
+不使用 Go 工位组件的工位（Python 注册库模式）没有诊断字段。这类工位的等待时间同样延长到 30 秒。
+
 ## 本机刷机流程
 
 手动进入下载模式后连接 USB 数据线，打开刷机工作区即可自动检测。若当前板已绑定槽位，可确认由 DeckLab 进入下载模式并继续原操作。多块下载设备同时存在时，页面保留原目标，并要求为无法唯一确定的设备选择正确连接。
