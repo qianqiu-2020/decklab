@@ -216,7 +216,10 @@ by port, serial or alias. A device or connection grant may query only `serial`
 equal to its own board; a port or alias query, another serial, an all-board
 grant, a share link, or a named collaborator returns 403 with the same message
 (`接口历史查询未授权`), which does not distinguish a missing serial or port from
-a forbidden one. The Python registry owner returns 409
+a forbidden one. The collector answers this route only when the Web service
+forwards `X-DeckLab-Owner`: `1` for primary access, `0` for a grant. A request
+without the header, such as one forwarded by an older Web service during a
+split upgrade, gets the same 403. The Python registry owner returns 409
 (`接口历史需要 Go 工位后端`). History starts when a Go owner first records an
 interval and is not recorded while an older DeckLab build runs after a rollback;
 the additive table stays in the registry and recording resumes after upgrading

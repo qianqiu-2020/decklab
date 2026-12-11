@@ -61,6 +61,9 @@ _BOARD_IDENTITY_ERRORS = frozenset((
     'invalid board attachment path', 'invalid connection identity', '无效的日志别名', '无效的日志别名请求',
     'board identity is missing or conflicts with another attachment',
 ))
+# The Go worker replies with this 500 when the port-history bookkeeping of a
+# bind fails. The bind is rolled back and the worker keeps serving.
+PORT_HISTORY_UPDATE_FAILED = 'port history update failed'
 _ARTIFACT_ERRORS = {
     400: ('invalid artifact registry request', 'invalid artifact filename', 'invalid artifact task',
           'download artifact requires a task'),
@@ -642,6 +645,9 @@ class NativeRegistryOwner:
                         elif detail == 'board execution is owned by another client':
                             error.lease_block = 'input-owned'
                     raise error
+                if (operation == 'board-identity' and status == 500
+                        and reply.get('detail') == PORT_HISTORY_UPDATE_FAILED):
+                    raise TaskError(PORT_HISTORY_UPDATE_FAILED, 500)
                 if status in _ERRORS:
                     detail = reply.get('detail')
                     known_input = status == 400 and isinstance(detail, str) and detail in _INPUT_ERRORS

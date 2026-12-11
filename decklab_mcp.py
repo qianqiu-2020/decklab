@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 from decklabctl import (
     Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, TaskReceipt, execute, environment_setting,
-    port_alias_matches, port_selector_alias, validate_request_id,
+    validate_request_id,
 )
 from decklab_core.api_contract import BOARD_POWER_ACTIONS, TERMINAL_WAIT_MAX_SECONDS
 from decklab_core.desktop_actions import DesktopInputUnconfirmed, clipboard_text, submit_desktop_input
@@ -131,6 +131,28 @@ SEQUENCE_EVENT_PAGES = 20
 DEVICE_COMPACT_FIELDS = ('key', 'serial', 'label', 'connection_id', 'state', 'alive', 'busy', 'operation',
                          'input_owner', 'hostname', 'attachment_label', 'flash_connected', 'flash_mode',
                          'identity_error', 'needs_provisioning', 'port_alias', 'port_addressable')
+# A Web component update ships this module onto an older station whose
+# decklabctl.py stays at the installed release, so these helpers cannot be
+# imported from it. decklabctl keeps its own copy for its single-file client;
+# tests/test_cli.py checks that both copies give the same answers.
+PORT_SELECTOR = re.compile(r'(?i)^port:(.*)$', re.S)
+
+
+def port_selector_alias(selector):
+    """Return the alias after a case-insensitive port: prefix, else None."""
+    if not isinstance(selector, str):
+        return None
+    match = PORT_SELECTOR.match(selector)
+    return match.group(1).strip() if match else None
+
+
+def port_alias_matches(row, alias):
+    """A live attachment can be addressed by the alias currently shown on it."""
+    return (isinstance(row, dict) and bool(alias) and row.get('alive') is True
+            and bool(row.get('by_path')) and isinstance(row.get('port_alias'), str)
+            and row['port_alias'].casefold() == alias.casefold())
+
+
 # Boot stage banners, matched at the start of a console line after the
 # collector timestamp. Fastboot command echoes and BootROM "unknown variable"
 # warnings repeat names such as version-bootloader and never mark a stage.

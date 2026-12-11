@@ -3,8 +3,11 @@
 package stationtask
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -307,4 +310,184 @@ func TestVerifyRegistryAcceptsBothCurrentSchemas(t *testing.T) {
 			t.Fatalf("schema %d rejected: %v", version, err)
 		}
 	}
+}
+
+// futurePortInterval moves serial's open interval to start an hour from now,
+// as if it was written before the wall clock stepped back.
+func futurePortInterval(t *testing.T, conn *sql.Conn, serial string) float64 {
+	t.Helper()
+	future := desktopJournalTime() + 3600
+	if _, err := conn.ExecContext(t.Context(), `UPDATE port_intervals SET from_ts=?
+		WHERE serial=? AND to_ts IS NULL`, future, serial); err != nil {
+		t.Fatal(err)
+	}
+	return future
+}
+
+func checkPortIntervalsOrdered(t *testing.T, rows []portIntervalFixtureRow) {
+	t.Helper()
+	open := map[string]bool{}
+	for _, row := range rows {
+		if row.To.Valid && row.To.Float64 < row.From {
+			t.Fatalf("interval ends before it starts: %+v", rows)
+		}
+		if !row.To.Valid {
+			if open["port:"+row.Port] || open["serial:"+row.Serial] {
+				t.Fatalf("more than one open interval: %+v", rows)
+			}
+			open["port:"+row.Port], open["serial:"+row.Serial] = true, true
+		}
+	}
+	// Within one port or one board, a later row never starts before an
+	// earlier row ended.
+	for i, earlier := range rows {
+		for _, later := range rows[i+1:] {
+			if (earlier.Port == later.Port || earlier.Serial == later.Serial) && earlier.To.Valid &&
+				later.From < earlier.To.Float64 {
+				t.Fatalf("interval starts before the previous one ended: %+v", rows)
+			}
+		}
+	}
+}
+
+func TestPortIntervalsSurviveAWallClockStepBack(t *testing.T) {
+	t.Run("another board on the same port", func(t *testing.T) {
+		conn := boardIdentityFixture(t)
+		bindPortInterval(t, conn, "SN-EXAMPLE-A", "PORT_A", "A3", "fixture-connection-a")
+		future := futurePortInterval(t, conn, "SN-EXAMPLE-A")
+		bindPortInterval(t, conn, "SN-EXAMPLE-B", "PORT_A", "A3", "fixture-connection-b")
+		rows := portIntervalRows(t, conn)
+		if len(rows) != 2 || !rows[0].To.Valid || rows[0].To.Float64 != future ||
+			rows[1].Serial != "SN-EXAMPLE-B" || rows[1].To.Valid || rows[1].From < future {
+			t.Fatalf("clock step back on a port change = %+v", rows)
+		}
+		checkPortIntervalsOrdered(t, rows)
+	})
+	t.Run("the same board on another port", func(t *testing.T) {
+		conn := boardIdentityFixture(t)
+		bindPortInterval(t, conn, "SN-EXAMPLE-A", "PORT_A", "A3", "fixture-connection-a")
+		future := futurePortInterval(t, conn, "SN-EXAMPLE-A")
+		bindPortInterval(t, conn, "SN-EXAMPLE-A", "PORT_B", "B1", "fixture-connection-b")
+		rows := portIntervalRows(t, conn)
+		if len(rows) != 2 || !rows[0].To.Valid || rows[0].To.Float64 != future ||
+			rows[1].Port != "PORT_B" || rows[1].To.Valid || rows[1].From < future {
+			t.Fatalf("clock step back on a board move = %+v", rows)
+		}
+		checkPortIntervalsOrdered(t, rows)
+	})
+	t.Run("a new board after the port's history ended in the future", func(t *testing.T) {
+		conn := boardIdentityFixture(t)
+		bindPortInterval(t, conn, "SN-EXAMPLE-A", "PORT_A", "A3", "fixture-connection-a")
+		future := futurePortInterval(t, conn, "SN-EXAMPLE-A")
+		// Board A moves away; PORT_A's last interval now ends in the future.
+		bindPortInterval(t, conn, "SN-EXAMPLE-A", "PORT_B", "B1", "fixture-connection-b")
+		bindPortInterval(t, conn, "SN-EXAMPLE-C", "PORT_A", "A3", "fixture-connection-c")
+		rows := portIntervalRows(t, conn)
+		if len(rows) != 3 || rows[2].Serial != "SN-EXAMPLE-C" || rows[2].From < future {
+			t.Fatalf("new interval started before the port's last one ended: %+v", rows)
+		}
+		checkPortIntervalsOrdered(t, rows)
+	})
+	t.Run("board switch", func(t *testing.T) {
+		conn, target := flashProbeFixture(t)
+		ctx := t.Context()
+		if _, err := conn.ExecContext(ctx, "ALTER TABLE boards ADD COLUMN last_seen REAL DEFAULT 1"); err != nil {
+			t.Fatal(err)
+		}
+		connection, pending := strings.Repeat("d", 24), strings.Repeat("f", 24)
+		future := desktopJournalTime() + 3600
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ensurePortIntervals(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO connection_identities VALUES (?,?)", connection, target.Serial); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO port_intervals(port,serial,from_ts,source)
+			VALUES('PORT_A',?,?,'bind')`, target.Serial, future); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range []string{
+			"UPDATE board_input_owners SET state='released'",
+			"DELETE FROM flash_resource_holds",
+		} {
+			if _, err := conn.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		req := boardSwitchRequest{Action: "apply", Serial: target.Serial, Connection: connection,
+			Pending: pending, Path: "PORT_A"}
+		if _, err := boardSwitch(ctx, conn, req); err != nil {
+			t.Fatalf("board switch after a clock step back: %v", err)
+		}
+		rows := portIntervalRows(t, conn)
+		if len(rows) != 1 || !rows[0].To.Valid || rows[0].To.Float64 != future {
+			t.Fatalf("board switch interval = %+v", rows)
+		}
+	})
+}
+
+// History bookkeeping must never end the registry worker. A statement error
+// fails only the bind, which is rolled back, and the next request is served.
+func TestPortHistoryFailureFailsOnlyTheBind(t *testing.T) {
+	conn := boardIdentityFixture(t)
+	ctx := t.Context()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePortIntervals(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TRIGGER port_intervals_fixture_failure BEFORE INSERT ON port_intervals
+		BEGIN SELECT RAISE(ABORT,'fixture statement failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	connection := "fixture-connection"
+	_, err = mutateBoardIdentity(ctx, conn, boardIdentityRequest{Action: "bind", Serial: "SN-EXAMPLE-A",
+		Path: "PORT_A", ConnectionID: &connection, Info: json.RawMessage(`{"serial":"SN-EXAMPLE-A"}`)})
+	checkDesktopFailure(t, err, 500)
+	if err.Error() != portHistoryUnavailable {
+		t.Fatalf("unexpected history failure detail: %v", err)
+	}
+	var boards int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM boards").Scan(&boards); err != nil || boards != 0 {
+		t.Fatalf("failed bind was not rolled back: %d %v", boards, err)
+	}
+
+	frames := `{"version":1,"sequence":1,"operation":"board-identity","action":"bind","serial":"SN-EXAMPLE-A","path":"PORT_A","connection_id":"fixture-connection","info":{"serial":"SN-EXAMPLE-A"}}` + "\n" +
+		`{"version":1,"sequence":2,"operation":"board-identity","action":"bind","serial":"SN-EXAMPLE-B","connection_id":"fixture-usb-only","info":{"serial":"SN-EXAMPLE-B"}}` + "\n"
+	var output bytes.Buffer
+	if err := ServeBoardRegistry(ctx, strings.NewReader(frames), &output, conn); err != nil {
+		t.Fatalf("history failure ended the registry worker: %v", err)
+	}
+	replies := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(replies) != 2 || !strings.Contains(replies[0], `"status":500`) ||
+		!strings.Contains(replies[0], `"detail":"`+portHistoryUnavailable+`"`) ||
+		!strings.Contains(replies[1], `"status":200`) {
+		t.Fatalf("unexpected replies after a history failure: %q", output.String())
+	}
+}
+
+func TestPortHistoryFailureKeepsContextAndQueueFailures(t *testing.T) {
+	queued := &QueueFailure{409, "fixture conflict"}
+	if got := portHistoryFailure(queued); got != queued {
+		t.Fatalf("queue failure replaced: %v", got)
+	}
+	if got := portHistoryFailure(context.Canceled); !errors.Is(got, context.Canceled) {
+		t.Fatalf("cancellation replaced: %v", got)
+	}
+	if got := portHistoryFailure(nil); got != nil {
+		t.Fatalf("success replaced: %v", got)
+	}
+	checkDesktopFailure(t, portHistoryFailure(errors.New("fixture statement failure")), 500)
 }

@@ -113,7 +113,7 @@ func checkSlotEEPROMProof(t *testing.T, serialController bool) {
 	err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial='SERIAL-DUPLICATED'),
 		EXISTS(SELECT 1 FROM flash_targets WHERE serial='SERIAL-DUPLICATED'),
 		(SELECT state FROM tasks WHERE id=?),
-		(SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND resource NOT LIKE 'usb-enum:%')`, parent, parent).
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=?)`, parent, parent).
 		Scan(&boardCreated, &usbAssigned, &state, &holds)
 	if err != nil || boardCreated || usbAssigned || state != "running" || holds != 4 {
 		t.Fatalf("partial binding survived a failed journal write: %t %t %s %d %v", boardCreated, usbAssigned, state, holds, err)
@@ -123,7 +123,7 @@ func checkSlotEEPROMProof(t *testing.T, serialController bool) {
 	if err != nil || committed.Board == nil || committed.Board.Serial != binding.Serial {
 		t.Fatalf("could not publish verified slot and UART: %+v %v", committed, err)
 	}
-	err = conn.QueryRowContext(ctx, `SELECT state,(SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND resource NOT LIKE 'usb-enum:%')
+	err = conn.QueryRowContext(ctx, `SELECT state,(SELECT count(*) FROM flash_resource_holds WHERE task_id=?)
 		FROM tasks WHERE id=? AND json_extract(result,'$.identity_task_id')=?`, parent, parent, reader.TaskID).Scan(&state, &holds)
 	if err != nil || state != "completed" || holds != 0 {
 		t.Fatalf("verified setup did not complete and release its exact reservations: %s %d %v", state, holds, err)

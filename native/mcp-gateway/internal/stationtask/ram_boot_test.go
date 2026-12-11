@@ -56,7 +56,7 @@ func TestReadyRAMBootReservesOriginalGenerationAndIssuesOnlyRAMOnce(t *testing.T
 	checkDesktopFailure(t, err, 423)
 	var holds int
 	var state, task string
-	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND resource NOT LIKE 'usb-enum:%'),
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM flash_resource_holds WHERE task_id=?),
         state,task_id FROM transfer_artifacts WHERE id=?`, req.TaskID, req.ArtifactID).Scan(&holds, &state, &task); err != nil || holds != 4 || state != "claimed" || task != req.TaskID {
 		t.Fatalf("unreserved %d %s %s %v", holds, state, task, err)
 	}
@@ -177,7 +177,7 @@ func TestRAMBootROMRequiresDedicatedLoaderOnVerifiedNewGeneration(t *testing.T) 
 	req.Observation = observation(req.Serial, k3ReadyRamProtocol)
 	runRamBootRequest(t, db, req, "loader-observation")
 	var holds int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND state='active' AND resource NOT LIKE 'usb-enum:%'`, req.TaskID).
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND state='active'`, req.TaskID).
 		Scan(&holds); err != nil || holds != 5 {
 		t.Fatalf("missing original or prepared USB reservation %d %v", holds, err)
 	}

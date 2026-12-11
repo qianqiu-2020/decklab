@@ -310,7 +310,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 `run_fastboot_sequence` 超时返回时，如果任务正停在某个 `wait-usb` 步骤，回执另带 `waiting`：`step` 是步骤编号，`stages` 是等待的启动阶段，`timeout_s` 是这一步的超时。这期间任务一直占着板卡，`reboot_to_bootrom` 等操作会得到 423，这是正常的；等它自己匹配或超时，或者用 `cancel_task` 停掉。板卡被其他任务占用时，423 回复会带 `blocking_task_id`，指出占用它的任务。
 
-工位级 USB 枚举占用也会返回 423，消息是 `station USB enumeration is in use by another identification or flash task`，同样带 `blocking_task_id`。多个刷机任务共享这把锁，可以同时进行；只有单槽识别持有独占锁时，新的下载、刷机、内存启动、复位或 Fastboot 序列才会被拒绝，反过来识别也会被正在刷机的任务拒绝。普通 `adb`、SSH 和串口命令不受影响。并发提交前先读取或取消 `blocking_task_id` 指向的任务，再用原 `request_id` 重试。
+工位级 USB 枚举占用也会返回 423，消息是 `station USB enumeration is in use by another identification or flash task`，同样带 `blocking_task_id`。会让 USB 重新枚举的任务各持一把共享锁，共享锁之间不冲突。持共享锁的有：板控任务（包括 `reboot_to_bootrom`）、`run_fastboot_sequence`、RAM 启动、带 `reset_after` 的刷机，以及需要在 BootROM 上加载临时 RAM 环境的预览、工作区、EEPROM、磁盘盘点和校准。不带 `reset_after` 且不需要临时加载器的刷机不参与这把锁。单槽识别持独占锁。单槽识别进行时，上面这些任务的提交会被拒绝；反过来，有任务持共享锁时，单槽识别会被拒绝。普通 `adb`、SSH 和串口命令不受影响。完整的参与者列表见[工位级 USB 枚举占用](flashing.md#工位级-usb-枚举占用)。遇到冲突时，先读取或取消 `blocking_task_id` 指向的任务，再用原 `request_id` 重试。
 
 从 `reboot_to_bootrom` 原样复制的 `flash_target` 带着 `serial`，工具只在提交新操作时核对它；读取已提交任务的事件、跳过回读和确认恢复时不再核对，因为 `wait-usb` 会把任务移到新的 `target_generation`。
 

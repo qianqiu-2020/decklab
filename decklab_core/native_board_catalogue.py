@@ -1,5 +1,6 @@
 """Board identity and archive metadata on the station's existing registry owner."""
 
+from .native_registry_owner import PORT_HISTORY_UPDATE_FAILED
 from .storage import IdentityError, validate_label
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
@@ -143,7 +144,9 @@ class NativeBoardCatalogue:
         try:
             return self.owner.board_identity(action, **fields)
         except TaskError as error:
-            if error.status in (400, 404, 409):
+            # A failed port-history update rolled the bind back; report it as
+            # a failed identification instead of an unavailable registry.
+            if error.status in (400, 404, 409) or (error.status, str(error)) == (500, PORT_HISTORY_UPDATE_FAILED):
                 raise IdentityError(str(error)) from error
             raise
 

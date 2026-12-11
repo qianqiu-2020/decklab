@@ -52,6 +52,11 @@ func identityPortSource(action string) string {
 
 // recordPortInterval keeps one open interval per port and per board. The same
 // board identified again on the same port keeps the original alias and from_ts.
+//
+// now comes from the wall clock, which can step back (a fast RTC at boot or an
+// NTP correction) and leave an open interval whose from_ts is after now. Every
+// close therefore uses MAX(now, from_ts), so the table's CHECK (to_ts >=
+// from_ts) holds and identification never fails because of the clock.
 func recordPortInterval(ctx context.Context, tx *sql.Tx, serial, port, alias, connectionID, source string,
 	now float64) error {
 	if port == "" {
@@ -69,13 +74,20 @@ func recordPortInterval(ctx context.Context, tx *sql.Tx, serial, port, alias, co
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE port_intervals SET to_ts=?
+	if _, err := tx.ExecContext(ctx, `UPDATE port_intervals SET to_ts=MAX(?,from_ts)
 		WHERE to_ts IS NULL AND (port=? OR serial=?)`, now, port, serial); err != nil {
+		return err
+	}
+	// The new interval starts no earlier than any interval of this port or
+	// this board ended, so each history stays ordered after a clock step.
+	start := now
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(?,COALESCE(MAX(to_ts),?)) FROM port_intervals
+		WHERE port=? OR serial=?`, now, now, port, serial).Scan(&start); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO port_intervals
 		(port,alias,serial,connection_id,from_ts,to_ts,source) VALUES(?,?,?,?,?,NULL,?)`,
-		port, alias, serial, connectionID, now, source)
+		port, alias, serial, connectionID, start, source)
 	return err
 }
 
@@ -98,9 +110,27 @@ func promotePortInterval(ctx context.Context, tx *sql.Tx, serial, port, alias, c
 }
 
 func closePortInterval(ctx context.Context, tx *sql.Tx, serial string, now float64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE port_intervals SET to_ts=?
+	_, err := tx.ExecContext(ctx, `UPDATE port_intervals SET to_ts=MAX(?,from_ts)
 		WHERE serial=? AND to_ts IS NULL`, now, serial)
 	return err
+}
+
+// portHistoryUnavailable is the reply for a bind whose history bookkeeping
+// failed. The registry worker treats any error that is not a QueueFailure as
+// fatal, so a statement error here would otherwise stop the collector.
+const portHistoryUnavailable = "port history update failed"
+
+// portHistoryFailure keeps context and QueueFailure errors and turns any other
+// bookkeeping error into a 500 that fails only this request. The transaction
+// is still rolled back; a failed rollback still ends the worker through
+// ErrJournalConnection.
+func portHistoryFailure(err error) error {
+	var failure *QueueFailure
+	if err == nil || errors.As(err, &failure) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return &QueueFailure{500, portHistoryUnavailable}
 }
 
 type portHistoryRequest struct {

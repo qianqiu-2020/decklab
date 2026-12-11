@@ -226,20 +226,29 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(400, {'error': '接口历史查询参数无效'})
         if bool(port) + bool(serial) + bool(alias) != 1:
             return self._json(400, {'error': '请指定接口别名、接口或序列号之一'})
+        # Other owner-only collector routes treat a missing X-DeckLab-Owner as
+        # primary access, because every control plane that knows them sends
+        # the header. This route is new: an older control plane forwards a
+        # share-link request here without X-DeckLab-Owner or X-DeckLab-Actor.
+        # Only the control plane that knows this route sends the header, so a
+        # request without it is never primary access.
+        owner = self.headers.get('X-DeckLab-Owner')
         connection = self.headers.get('X-DeckLab-Connection') or ''
+        if owner not in ('0', '1'):
+            return self._json(403, {'error': HISTORY_DENIED})
         if connection:
             # Connection-scope grants may name only the serial of their live
             # attachment; the port and alias forms reveal station layout.
-            if port or alias or not serial:
+            if owner != '0' or port or alias or not serial:
                 return self._json(403, {'error': HISTORY_DENIED})
             own = next((device.serial for device in self.manager.all_devices()
                         if device.connection_id == connection and device.serial), '')
             if own != serial:
                 return self._json(403, {'error': HISTORY_DENIED})
         elif self.headers.get('X-DeckLab-Actor', 'web') != 'web':
-            if port or alias or not serial:
+            if owner != '0' or port or alias or not serial:
                 return self._json(403, {'error': HISTORY_DENIED})
-        elif self.headers.get('X-DeckLab-Owner', '1') != '1':
+        elif owner != '1':
             return self._json(403, {'error': HISTORY_DENIED})
         registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
         if registry is None or getattr(registry, 'supports_board', False) is not True:

@@ -573,10 +573,12 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 					err = recordPortInterval(ctx, tx, req.Serial, req.Path, req.PortAlias, connectionID,
 						identityPortSource(req.Action), now)
 				}
+				err = portHistoryFailure(err)
 			case "promote":
 				if err = ensurePortIntervals(ctx, tx); err == nil {
 					err = promotePortInterval(ctx, tx, req.Serial, req.Path, req.PortAlias, connectionID, now)
 				}
+				err = portHistoryFailure(err)
 			}
 		}
 		if err == nil && (req.Action == "bind" || req.Action == "promote" ||
