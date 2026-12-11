@@ -5,6 +5,7 @@ package stationtask
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -380,6 +381,34 @@ func TestSlotVerificationAdmissionKeepsOccupiedAndReceiptRules(t *testing.T) {
 	again.RequestID, again.ConnectionID = "second-verification", strings.Repeat("4", 24)
 	_, err = acceptBoard(ctx, conn, again)
 	checkDesktopFailure(t, err, 423)
+}
+
+func TestSecondSlotIdentificationWithoutPreselectedUARTIsBlockedWithTheFirstTask(t *testing.T) {
+	for _, stage := range []string{"acknowledged", "bound-uart"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newSlotAnyUARTFixture(t, "")
+			if stage == "bound-uart" {
+				if _, err := controlDownloadJournal(t.Context(), f.conn, f.control); err != nil {
+					t.Fatal(err)
+				}
+			}
+			again := f.req
+			again.RequestID, again.ConnectionID = "fixture-anyuart-second", strings.Repeat("4", 24)
+			_, err := acceptBoard(t.Context(), f.conn, again)
+			checkDesktopFailure(t, err, 423)
+			var conflict *resourceTaskConflict
+			if !errors.As(err, &conflict) || conflict.TaskID != f.parent {
+				t.Fatalf("second identification must name the first task: %#v", err)
+			}
+			// The control-slot hold of the first task refuses the second one.
+			if conflict.Detail != "board or USB endpoint is reserved by another task" {
+				t.Fatalf("second identification detail: %q", conflict.Detail)
+			}
+			if f.scalar("SELECT count(*) FROM tasks WHERE kind=?", controlDownloadKind) != "1" {
+				t.Fatal("the refused identification left a task")
+			}
+		})
+	}
 }
 
 // v1184View removes what v1.19.184 does not decode, so the current recovery
