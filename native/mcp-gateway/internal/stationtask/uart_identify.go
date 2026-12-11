@@ -323,9 +323,11 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 	}
 	result["serial"] = json.RawMessage(strconv.Quote(req.Serial))
 	result["device_key"] = json.RawMessage(strconv.Quote(record.Label))
-	if pairing != nil && row.Kind == uartIdentifyKind {
-		// The collector saves the slot right after this transaction. Until
-		// it reports, the receipt must not imply that the slot is saved.
+	if pairing != nil {
+		// Any identification that closes a pairing needs the slot saved by the
+		// collector right after this transaction. A pending serial-login task
+		// (ssh-connect) has no uartIdentifyKind receipt, so this marker is the
+		// only place its slot save outcome can be recorded.
 		result["slot_binding"], _ = json.Marshal(map[string]string{"state": slotBindingPending})
 	}
 	if row.Kind == uartIdentifyKind {
@@ -485,7 +487,7 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 		if err != nil {
 			return false, err
 		}
-		if row.Kind != uartIdentifyKind {
+		if row.Kind != uartIdentifyKind && !(row.Kind == sshOpenTask && req.Event == "slot-binding") {
 			return false, invalidUARTIdentify
 		}
 		if row.State != "running" && (row.State != "queued" || req.Event != "fail") {
@@ -626,11 +628,21 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			outcome = "observed"
 		case "slot-binding":
 			// The collector saves the Home Assistant slot right after this
-			// identification and records the result once.
+			// identification and records the result once. A serial-login
+			// (ssh-connect) task keeps _task_outcome=issued until its session
+			// opens, so the binding itself (IdentifiedSerial) proves the save.
 			var receipt slotBindingRecord
-			if binding.IdentifiedSerial == "" || outcome != "observed" || row.Cancelled ||
-				progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) ||
+			if binding.IdentifiedSerial == "" || outcome != "observed" && outcome != "issued" || row.Cancelled ||
 				json.Unmarshal(req.Result, &receipt) != nil || !receipt.valid() {
+				return false, staleUARTIdentify
+			}
+			bound, valid := progress, true
+			if row.Kind == sshOpenTask {
+				bound, valid = readTerminalOpenProgress(json.RawMessage(row.Progress), row.Kind, binding.IdentifiedSerial)
+			} else {
+				bound, valid = readUARTIdentifyProgress(json.RawMessage(row.Progress))
+			}
+			if !valid || bound.Phase != "applying-probe-result" || !completeUARTFrame(bound) {
 				return false, staleUARTIdentify
 			}
 			var pending struct {

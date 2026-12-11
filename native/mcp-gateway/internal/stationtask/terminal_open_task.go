@@ -338,8 +338,15 @@ func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransiti
 			if err := checkOpenedSession(ctx, tx, req.Result, row.Kind, serial, actor, binding.Attempt, created, progress); err != nil {
 				return false, err
 			}
+			// A pending serial-login task may have closed a pair-only slot
+			// before the session opened. Its save outcome is part of the
+			// archived task record, so it survives the session receipt.
+			slotBinding := value["slot_binding"]
 			if err := json.Unmarshal(req.Result, &value); err != nil {
 				return false, invalidTerminalOpenTask
+			}
+			if slotBinding != nil {
+				value["slot_binding"] = slotBinding
 			}
 			value["cleanup_confirmed"] = json.RawMessage("true")
 			state, outcome, terminal, release = "completed", "observed", true, true
