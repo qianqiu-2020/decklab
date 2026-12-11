@@ -102,6 +102,7 @@ export interface Pairing {
 export interface LocalPairing extends Pairing {
   slot?: number;
   provider?: string;
+  controller?: string;
 }
 
 export interface WiringGuide {

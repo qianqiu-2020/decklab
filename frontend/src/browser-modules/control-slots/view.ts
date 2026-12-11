@@ -57,7 +57,8 @@ function SerialSource({state, actions, unrecognized}: {
   const slotKey = localSlotKey(draft.controller, draft.slot);
   const diagnosis = slotKey ? state.diagnoses?.get(slotKey) : undefined;
   const pairing = slotKey ? state.pairings?.get(slotKey) : undefined;
-  const localPairing = state.localPairing?.provider === 'esphome-board' && state.localPairing.slot === draft.slot
+  const localPairing = state.localPairing?.provider === 'esphome-board' && !!draft.controller
+    && state.localPairing.controller === draft.controller && state.localPairing.slot === draft.slot
     ? state.localPairing : undefined;
   const paired = pairing || localPairing;
   return h('section', {className:'wiring-local', 'aria-labelledby':'wiring-local-title'},

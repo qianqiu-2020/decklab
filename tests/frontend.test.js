@@ -5966,12 +5966,18 @@ test('a stored pair-only task keeps 板号待定 in the serial form without a sa
   const dialog = h.document.body.children.at(-1);
   const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
   const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
-  const select = () => children(dialog).find(node => node.getAttribute?.('id') === 'wiring-local-slot');
-  select().value = '0'; select().emit('change');
+  const byId = id => children(dialog).find(node => node.getAttribute?.('id') === id);
+  byId('wiring-local-slot').value = '0'; byId('wiring-local-slot').emit('change');
   await drain();
   assert.match(dialog.textContent, /板号待定/);
   assert.equal(button('保存串口接线'), undefined, 'a paired slot has no save button');
   assert.ok(button('重新识别'));
+  // Switching to another controller must drop the pairing display.
+  byId('wiring-local-controller').value = 'other-controller';
+  byId('wiring-local-controller').emit('change');
+  await drain();
+  assert.doesNotMatch(dialog.textContent, /板号待定/,
+    'a pairing from another controller must not follow the selection');
 });
 
 test('the wiring diagnosis page only calls routes in the contract snapshot', async () => {

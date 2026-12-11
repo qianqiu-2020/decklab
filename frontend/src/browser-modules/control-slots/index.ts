@@ -115,12 +115,13 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
        finds it. The row comes from the slot admission the task stored. */
     async function loadPendingPairing(connectionId: string) {
       if (!connectionId) return;
+      const generation = sequence;
       const tasks = await storedTasks('connection_id=' + encodeURIComponent(connectionId) + '&limit=10');
-      if (!present()) return;
+      if (!present() || generation !== sequence || unrecognized?.connection_id !== connectionId) return;
       const task = tasks.find(item => item.kind === 'hardware-enter-download' && item.state === 'completed'
         && item.result?.paired && item.result.serial === '');
       const pairing = task?.result?.paired;
-      if (!task || !pairing) return;
+      if (!task || !pairing || pairing.connection_id !== connectionId) return;
       const control = task.flash?.slot_control;
       if (control && !control.provider) {
         const row = allRows().find(item => isRowTask(task, item));
@@ -129,7 +130,13 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           rememberDiagnosis(row.key, task.result?.diagnosis);
         }
       }
-      state.localPairing = {...pairing, slot:control?.slot_number, provider:control?.provider};
+      if (control?.provider === 'esphome-board') {
+        // The stored task names the controller by identity, which the serial
+        // form does not expose; the selected controller and slot are matched
+        // again when the form renders.
+        state.localPairing = {...pairing, slot:control.slot_number, provider:control.provider,
+          controller:state.local.controller};
+      }
       draw();
     }
 
@@ -402,7 +409,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           // Pair-only: the two cables reach one board, but no serial exists yet.
           if (diagnosisKey) state.pairings?.set(diagnosisKey, result.paired);
           if (!row && draft.controller) {
-            state.localPairing = {...result.paired, slot:draft.slot ?? undefined, provider:'esphome-board'};
+            state.localPairing = {...result.paired, slot:draft.slot ?? undefined, provider:'esphome-board',
+              controller:draft.controller};
           }
           if (state.guide) state.guide.paired = result.paired;
           state.status = 'USB 和串口已配对，板号待定。串口登录识别后会补上板号。';
@@ -648,12 +656,22 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       verify,
       save,
       local: patch => {
+        const previous = state.local;
         if (patch.serial === undefined) state.local = {...state.local, ...patch};
         else {
           const draft = localDraft(state.inventory, patch.serial);
           const {controller, controllerNumber} = state.local;
           state.local = controller ? {...draft, controller, controllerNumber,
             slot:draft.controller === controller ? draft.slot : null} : draft;
+        }
+        // A pairing belongs to the controller it was made on. The slot is
+        // compared when the form renders, so switching slots keeps a record
+        // that still matches.
+        if (state.local.controller !== previous.controller) {
+          state.localPairing = undefined;
+        }
+        if (state.local.controller !== previous.controller && unrecognized?.connection_id) {
+          void loadPendingPairing(unrecognized.connection_id);
         }
         state.status = '';
         draw();
