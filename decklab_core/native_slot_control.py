@@ -651,7 +651,9 @@ def _finish_pairing(context, manager, console, discovery, target, binding, evide
     pair = {'target_id': target['id'], 'target_generation': target['generation'],
             'selector': _encoded(binding.device), 'endpoint': endpoint, 'evidence': document}
     if saving is not None:
-        live = (saving.get('inventory') or {}).get(saving.get('key'))
+        # ``saving['inventory']`` is the scanned slot entry itself, the same
+        # shape save_identified_slot reads later. It is not a slot-keyed map.
+        live = saving.get('inventory') or {}
         if live:
             pair.update(origin=saving['origin'], slot_key=saving['key'],
                         name=live.get('name', ''), area=live.get('area', ''),

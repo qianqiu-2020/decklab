@@ -142,8 +142,10 @@ class PairOnlyStartDownloadTests(unittest.TestCase):
         slots = Mock()
         saving_doc = None
         if saving:
+            # The shape start_slot() hands to start_download: inventory is the
+            # scanned slot entry, not a slot-keyed mapping.
             saving_doc = {'origin': URL, 'key': ORIGIN_KEY,
-                          'inventory': {ORIGIN_KEY: slot_inventory()}, 'slots': slots}
+                          'inventory': slot_inventory(), 'slots': slots}
         with patch('decklab_core.flash_tasks._discovery', return_value=discovery), \
                 patch('decklab_core.native_slot_control.transactions_for', return_value=transaction), \
                 patch('decklab_core.native_slot_control.executor_capabilities', return_value={'ram_boot'}), \
