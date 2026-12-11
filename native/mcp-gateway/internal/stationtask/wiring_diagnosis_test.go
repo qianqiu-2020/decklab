@@ -3,12 +3,16 @@
 package stationtask
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-// evidenceFor builds minimal valid evidence with controller, executor, and UART
+// baseEvidence builds minimal valid evidence with controller, executor, and UART
 // all present so a specific step can be exercised from a known passing baseline.
 func baseEvidence(mode string) wiringDiagnosisEvidence {
 	return wiringDiagnosisEvidence{
@@ -435,5 +439,143 @@ func TestValidControlPhaseAcceptsNewStages(t *testing.T) {
 func TestValidControlPhaseRejectsUnknown(t *testing.T) {
 	if validControlPhase("not-a-real-phase") {
 		t.Error("validControlPhase(unknown) = true, want false")
+	}
+}
+
+func TestWiringCodesCoverCancelledUnknownAndSeverity(t *testing.T) {
+	cancelled := identityEvidence()
+	cancelled.Loader, cancelled.Echo, cancelled.Identity, cancelled.Binding = nil, nil, nil, nil
+	cancelled.Error = "cancelled"
+	unknown := cancelled
+	unknown.Error = "registry rejected the reader"
+	for evidence, want := range map[*wiringDiagnosisEvidence]string{&cancelled: "cancelled", &unknown: "unknown"} {
+		d, err := classifyWiringDiagnosis(*evidence)
+		if err != nil || d.Code != want || d.Severity != "error" || d.Step != "" {
+			t.Fatalf("unfinished chain: %+v %v, want %s", d, err, want)
+		}
+	}
+	for code, severity := range wiringDiagnosisCodes {
+		if severity != "ok" && severity != "warning" && severity != "error" {
+			t.Fatalf("code %s has severity %q", code, severity)
+		}
+		if len(wiringDiagnosisActions[code]) > maxWiringActions {
+			t.Fatalf("code %s has too many actions", code)
+		}
+	}
+	for _, code := range []string{"ok", "ready", "ready-pair-only"} {
+		if wiringDiagnosisCodes[code] != "ok" {
+			t.Fatalf("%s is not an ok code", code)
+		}
+	}
+	for _, code := range []string{"pair-only-pending-serial", "boot-output-unmarked", "echo-from-other-uart"} {
+		if wiringDiagnosisCodes[code] != "warning" {
+			t.Fatalf("%s is not a warning code", code)
+		}
+	}
+}
+
+func TestWiringSilentBootROMAndRejectedCandidates(t *testing.T) {
+	// A silent BootROM is still proven by the single accepted enumeration.
+	e := identityEvidence()
+	e.BootOutput = []wiringBootOutput{}
+	e.NewUSB = append([]wiringNewUSB{{TargetID: "aabbccddeeff001122334400", TargetGeneration: "aabbccddeeff001122334401",
+		Endpoint: "2-3.1", Mode: "loader", AppearedBeforeAck: true, Rejected: "vanished-before-reset"}}, e.NewUSB...)
+	d, err := classifyWiringDiagnosis(e)
+	if err != nil || d.Code != "ok" || d.Checks[2].Status != "warn" || d.Checks[2].Code != "no-boot-output" ||
+		d.TargetID != "aabbccddeeff001122334455" || d.USBPath != "2-3.1" {
+		t.Fatalf("silent BootROM with one accepted target: %+v %v", d, err)
+	}
+	// Only rejected candidates mean no usable enumeration.
+	e.NewUSB = e.NewUSB[:1]
+	e.BootOutput = []wiringBootOutput{{wiringPort: wiringPort{Dev: "/dev/ttyUSB0"}, Marker: "spl", ElapsedMS: 900}}
+	if d, err = classifyWiringDiagnosis(e); err != nil || d.Code != "no-new-usb" || d.Step != "usb" {
+		t.Fatalf("rejected candidate counted as new USB: %+v %v", d, err)
+	}
+}
+
+func TestWiringEvidenceBoundaries(t *testing.T) {
+	cases := map[string]func(e *wiringDiagnosisEvidence){
+		"five new USB targets": func(e *wiringDiagnosisEvidence) {
+			for len(e.NewUSB) <= maxWiringNewUSB {
+				e.NewUSB = append(e.NewUSB, e.NewUSB[0])
+			}
+		},
+		"control character": func(e *wiringDiagnosisEvidence) { e.UART.Dev = "/dev/tty\nUSB0" },
+		"long reason":       func(e *wiringDiagnosisEvidence) { e.Identity.Reason = strings.Repeat("r", maxWiringReasonBytes+1) },
+		"long serial":       func(e *wiringDiagnosisEvidence) { e.Identity.Serial = strings.Repeat("s", maxWiringSerialBytes+1) },
+		"unknown state":     func(e *wiringDiagnosisEvidence) { e.Echo.Status = "maybe" },
+		"unknown marker":    func(e *wiringDiagnosisEvidence) { e.BootOutput[0].Marker = "kernel" },
+		"wrong version":     func(e *wiringDiagnosisEvidence) { e.Version = 2 },
+		"negative elapsed":  func(e *wiringDiagnosisEvidence) { e.BootOutput[0].ElapsedMS = -1 },
+		"prepared reason":   func(e *wiringDiagnosisEvidence) { e.Loader.Reason = "prepare-failed" },
+	}
+	for name, patch := range cases {
+		e := identityEvidence()
+		patch(&e)
+		if _, err := classifyWiringDiagnosis(e); err == nil {
+			t.Errorf("%s: invalid evidence was classified", name)
+		}
+		raw, _ := json.Marshal(e)
+		if _, err := decodeWiringEvidence(raw); err == nil {
+			t.Errorf("%s: invalid evidence was decoded", name)
+		}
+	}
+	raw := mustJSON(t, identityEvidence())
+	padded := append([]byte(nil), raw[:len(raw)-1]...)
+	padded = append(padded, []byte(`,"error":"`+strings.Repeat("e", maxWiringEvidenceBytes)+`"}`)...)
+	if _, err := decodeWiringEvidence(padded); err == nil {
+		t.Error("evidence over 16 KiB was decoded")
+	}
+	duplicate := strings.Replace(string(raw), `"version":1`, `"version":1,"version":1`, 1)
+	if _, err := decodeWiringEvidence([]byte(duplicate)); err == nil {
+		t.Error("evidence with a duplicate key was decoded")
+	}
+	if _, err := decodeWiringEvidence(append(append([]byte(nil), raw...), raw...)); err == nil {
+		t.Error("two evidence documents were decoded as one")
+	}
+}
+
+func TestWiringDiagnosisRegistryOperation(t *testing.T) {
+	evidence := mustJSON(t, identityEvidence())
+	frame := `{"version":1,"sequence":1,"operation":"wiring-diagnosis","action":"classify","evidence":` + string(evidence) + "}\n"
+	direct := identityDiagnosis(t)
+	for _, board := range []*boardRegistryHandlers{{diagnoseWiring: diagnoseWiringRequest}, nil} {
+		var output bytes.Buffer
+		err := serveRegistryWithRuntime(t.Context(), strings.NewReader(frame), &output,
+			func(context.Context, ReceiptQuery) ReceiptReply {
+				t.Fatal("wiring diagnosis reached the receipt query handler")
+				return ReceiptReply{}
+			}, nil, nil, board, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply struct {
+			Status    int              `json:"status"`
+			Diagnosis *wiringDiagnosis `json:"diagnosis"`
+		}
+		if err := json.Unmarshal(output.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if board == nil {
+			if reply.Status != 400 || reply.Diagnosis != nil {
+				t.Fatalf("registry without board handlers answered a diagnosis: %s", &output)
+			}
+			continue
+		}
+		if reply.Status != 200 || reply.Diagnosis == nil || !reflect.DeepEqual(*reply.Diagnosis, direct) {
+			t.Fatalf("registry diagnosis differs from the classifier: %s", &output)
+		}
+	}
+	// Frames over the operation limit end the session before classification.
+	large := `{"version":1,"sequence":1,"operation":"wiring-diagnosis","action":"classify","evidence":{"error":"` +
+		strings.Repeat("e", maxWiringRequestBytes) + `"}}` + "\n"
+	var output bytes.Buffer
+	err := serveRegistryWithRuntime(t.Context(), strings.NewReader(large), &output, nil, nil, nil,
+		&boardRegistryHandlers{diagnoseWiring: func(context.Context, wiringDiagnosisRequest) (wiringDiagnosis, error) {
+			t.Fatal("oversized frame reached the classifier")
+			return wiringDiagnosis{}, nil
+		}}, nil)
+	if !errors.Is(err, errRegistryFrame) || output.Len() != 0 {
+		t.Fatalf("oversized wiring request was not rejected: %v %s", err, &output)
 	}
 }
