@@ -5719,6 +5719,27 @@ test('a console reply with no opened serial after the reload names the next step
   assert.doesNotMatch(boundPanel(h).textContent, /正在读取已绑定的板卡/);
 });
 
+test('a USB-only target the page did not adopt is reported as a failure', async () => {
+  const h = harness(undefined, panelControls);
+  await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});
+  boundButton(h, 'SN-EXAMPLE-2').click();
+  const resolve = h.take('/api/usb-download-resolve');
+  const task = {id:'usb-task-5', kind:'hardware-enter-download', state:'running', actor:'web',
+    request_id:resolve.payload.request_id, progress:{phase:'preparing-board-controller'}};
+  resolve.resolve({ok:true, available:true, mode:'usb-only', task}); await drain();
+  h.take('/api/task?id=usb-task-5').resolve({task:{...task, state:'completed',
+    result:{flash_target:{serial:'SN-EXAMPLE-2', target_id:'usb-target-5', target_generation:'usb-generation-5'}}}});
+  await drain();
+  h.take('/api/flash-capabilities?target_id=usb-target-5').resolve({...capabilities,
+    target_id:'usb-target-5', target_generation:'usb-generation-5', board_serial:'SN-EXAMPLE-2',
+    serial:'SN-EXAMPLE-2', present:true}); await drain();
+  // A running flash task takes over the workspace; targetEntry.select returns
+  // without adopting the published target and without rethrowing.
+  h.take('/api/tasks').resolve({tasks:[{id:'owned-task', kind:'flash', state:'running'}]}); await drain();
+  assert.match(h.get('fl-status').textContent, /没有被网页采用/);
+  assert.doesNotMatch(h.get('fl-status').textContent, /已进入下载模式/);
+});
+
 test('a published USB target whose board serial differs is refused', async () => {
   const h = harness(undefined, panelControls);
   await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});

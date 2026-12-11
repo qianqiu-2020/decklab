@@ -101,7 +101,19 @@ function create(options: FlashingOptions) {
     },
     status:status,
     openBoard:function (selected) { return open(selected); },
-    select:function (target, capabilities) { return selectTarget(target, true, {target:target, capabilities:capabilities}); },
+    select:function (target, capabilities) {
+      return selectTarget(target, true, {target:target, capabilities:capabilities}).then(function (result) {
+        // targetEntry.select reports its own failures through status() and
+        // never rethrows, and a changed connection or a history flow makes it
+        // return without adopting the target. Do not let the USB-only success
+        // notice overwrite that: only an adopted published target is success.
+        if (!capabilities || board?.target_id !== target.target_id
+            || target.target_generation && board?.target_generation !== target.target_generation
+            || !hasVerifiedDownloadTarget())
+          throw new Error('USB 刷机目标没有被网页采用，请重新检测设备。');
+        return result;
+      });
+    },
     watch:function (task, serial, update, current) {
       return client.watchResult<USBOnlyTask, USBOnlyTaskResult>(task, {key:'', serial}, update, current);
     },
