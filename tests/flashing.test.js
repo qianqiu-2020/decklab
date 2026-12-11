@@ -5675,9 +5675,9 @@ test('a USB-only board submits the resolve route and adopts the published flashi
       target_id:'usb-target-1', target_generation:'usb-generation-1'}}}}); await drain();
   const probe = h.take('/api/flash-capabilities?target_id=usb-target-1');
   assert.equal(new URL(probe.url, 'http://test').searchParams.get('serial'), 'SN-EXAMPLE-2');
-  probe.resolve({target:{target_id:'usb-target-1', target_generation:'usb-generation-1'},
-    capabilities:{...capabilities, target_id:'usb-target-1', target_generation:'usb-generation-1',
-      board_serial:'SN-EXAMPLE-2', serial:'SN-EXAMPLE-2', present:true}}); await drain();
+  // /api/flash-capabilities returns the capabilities object at the top level.
+  probe.resolve({...capabilities, target_id:'usb-target-1', target_generation:'usb-generation-1',
+    board_serial:'SN-EXAMPLE-2', serial:'SN-EXAMPLE-2', present:true}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   assert.equal(boundPanel(h).hidden, true);
   assert.match(h.get('fl-status').textContent, /已进入下载模式，已核对板卡序列号/);
@@ -5751,9 +5751,9 @@ test('a published USB target whose board serial differs is refused', async () =>
   h.take('/api/task?id=usb-task-2').resolve({task:{...task, state:'completed',
     result:{flash_target:{serial:'SN-EXAMPLE-2', target_id:'usb-target-2', target_generation:'usb-generation-2'}}}});
   await drain();
-  h.take('/api/flash-capabilities?target_id=usb-target-2').resolve({capabilities:{...capabilities,
+  h.take('/api/flash-capabilities?target_id=usb-target-2').resolve({...capabilities,
     target_id:'usb-target-2', target_generation:'usb-generation-2', board_serial:'SN-OTHER',
-    serial:'SN-EXAMPLE-2', present:true}}); await drain();
+    serial:'SN-EXAMPLE-2', present:true}); await drain();
   assert.equal(boundPanel(h).hidden, false);
   assert.match(boundPanel(h).textContent, /USB 刷机连接与目标板卡不一致/);
   assert.equal(h.requests.some(entry => entry.url.startsWith('/api/tasks')), false);
@@ -5799,9 +5799,9 @@ test('every route the bound-board panel calls exists in the contract snapshot', 
   h.take('/api/task?id=usb-task-4').resolve({task:{...task, state:'completed',
     result:{flash_target:{serial:'SN-EXAMPLE-2', target_id:'usb-target-4', target_generation:'usb-generation-4'}}}});
   await drain();
-  h.take('/api/flash-capabilities?target_id=usb-target-4').resolve({capabilities:{...capabilities,
+  h.take('/api/flash-capabilities?target_id=usb-target-4').resolve({...capabilities,
     target_id:'usb-target-4', target_generation:'usb-generation-4', board_serial:'SN-EXAMPLE-2',
-    serial:'SN-EXAMPLE-2', present:true}}); await drain();
+    serial:'SN-EXAMPLE-2', present:true}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   const called = h.paths.slice(first);
   assert.deepEqual(called.filter(route => route.startsWith('/api/')).filter(route => !known.has(route)), []);
