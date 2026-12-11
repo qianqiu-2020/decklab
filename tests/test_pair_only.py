@@ -122,7 +122,7 @@ class PairOnlyStartDownloadTests(unittest.TestCase):
             {'target_id': 'target-new', 'target_generation': 'generation-new', 'present': True,
              'mode': 'bootrom', 'usb': {'port_path': [2, 3]}}] if attached else []}
         discovery.get.return_value = {'id': 'target-new', 'generation': 'generation-new',
-                                      'document': {'device': USB, 'endpoint': '2-3'}}
+                                      'document': {'device': USB, 'endpoint': '2.3'}}
         discovery.executor.discover.return_value = {'devices': [dict(device=USB, mode='bootrom', link_sent=True)]}
         manager.console_links = Mock()
         manager.console_links.finish.return_value = [devices[name] for name in echo]
@@ -162,7 +162,7 @@ class PairOnlyStartDownloadTests(unittest.TestCase):
         result = run.outcome['result']
         self.assertEqual(result['serial'], '')
         self.assertEqual(result['paired']['connection_id'], 'uart-a')
-        self.assertEqual(result['paired']['usb_endpoint'], '2-3')
+        self.assertEqual(result['paired']['usb_endpoint'], '2.3')
         self.assertEqual(result['paired']['target_generation'], 'generation-new')
         run.reader.assert_not_called()
         run.manager.bind_linked_console.assert_not_called()
@@ -170,13 +170,16 @@ class PairOnlyStartDownloadTests(unittest.TestCase):
         pair = run.manager.board_registry.pair_slot_control.call_args.args[0]
         self.assertEqual(pair['target_id'], 'target-new')
         self.assertEqual(pair['target_generation'], 'generation-new')
-        self.assertEqual(pair['endpoint'], '2-3')
+        self.assertEqual(pair['endpoint'], '2.3')
         self.assertEqual(pair['origin'], URL)
         self.assertEqual(pair['slot_key'], ORIGIN_KEY)
         self.assertEqual(pair['entities']['enter-download'], 'button.ctrl_board_1_fastboot_mode')
         evidence = pair['evidence']
         self.assertEqual(evidence['mode'], 'pair-only')
         self.assertTrue(evidence['any_uart'])
+        self.assertEqual(evidence['new_usb'][0]['endpoint'], '2.3')
+        self.assertEqual(evidence['new_usb'][0]['endpoint'], pair['endpoint'],
+                         'the Go owner compares the evidence path with the target document')
         self.assertEqual(evidence['echo']['status'], 'unique')
         self.assertEqual(evidence['identity']['status'], 'pending')
         self.assertEqual(evidence['binding'], {'status': 'requested'})
@@ -221,6 +224,12 @@ class PairOnlyStartDownloadTests(unittest.TestCase):
 
 
 class PairEvidenceTests(unittest.TestCase):
+    def test_evidence_endpoint_uses_the_flash_document_dot_format(self):
+        from decklab_core.native_slot_control import _endpoint
+        self.assertEqual(_endpoint({'usb': {'port_path': [1, 2, 3]}}), '1.2.3')
+        self.assertEqual(_endpoint({'usb': {'port_path': [2, 3]}}), '2.3')
+        self.assertEqual(_endpoint({}), '')
+
     def test_pair_only_evidence_keeps_a_pending_identity(self):
         from decklab_core.wiring_diagnosis import WiringEvidence
         evidence = WiringEvidence('pair-only', any_uart=True)

@@ -718,10 +718,16 @@ def _targets(discovery):
 
 
 def _endpoint(row):
+    """Name the USB port the same way a flash target document does.
+
+    The Go owner accepts an evidence endpoint only when it equals the target
+    document endpoint, which is the dot-joined ``port_path`` (bus 1 port 2.3
+    is ``1.2.3``, not the sysfs ``1-2.3``).
+    """
     usb = row.get('usb') if isinstance(row.get('usb'), dict) else {}
     ports = usb.get('port_path')
     if isinstance(ports, (list, tuple)) and len(ports) >= 2:
-        return f'{ports[0]}-' + '.'.join(map(str, ports[1:]))
+        return '.'.join(map(str, ports))
     return ''
 
 
