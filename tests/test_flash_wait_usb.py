@@ -231,6 +231,16 @@ class UsbWaitTests(unittest.TestCase):
         row, selected, stage = waiter.run(original, seen, expected)
         self.assertEqual((selected['port_path'], stage), (MOVED, 'uboot'))
 
+    def test_a_lower_case_descriptor_serial_proves_a_loader_that_answers_no_serial(self):
+        # _same_serial ignores case; when the probe answers no serial, the
+        # lower-case descriptor is the only proof on another path.
+        waiter, original, seen, expected = self.wait('spl')
+        self.station.later.append(lambda: self.station.attach(MOVED, 9, 'spl', 'e' * 24,
+                                                             usb_serial=SERIAL.lower(), eeprom=False,
+                                                             strong=False))
+        row, selected, stage = waiter.run(original, seen, expected)
+        self.assertEqual((selected['port_path'], stage), (MOVED, 'spl'))
+
     def test_a_move_to_another_path_is_matched_by_the_probed_eeprom_serial(self):
         waiter, original, seen, expected = self.wait('uboot')
         self.station.later.append(lambda: self.station.attach(MOVED, 9, 'uboot', 'e' * 24))

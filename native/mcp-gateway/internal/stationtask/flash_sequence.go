@@ -59,13 +59,15 @@ func (d flashProbeDetails) currentTarget() flashSequenceTarget {
 	return flashSequenceTarget{TargetID: d.TargetID, Generation: d.Generation, Endpoint: d.Endpoint}
 }
 
-// sequenceIdentityProven mirrors controlled download: a new enumeration of a
-// registered board needs its EEPROM or strong serial, a matching USB
-// iSerialNumber, an echo on its console, or a BootROM that DeckLab reset
-// itself. An enumeration on the port chain the task already holds is the
-// board's by that exclusive hold, because neither ROM nor SPL answers a
-// serial. Another board's serial is a mismatch either way. Hosts report the
-// descriptor serial in either case, so it is compared without case.
+// sequenceIdentityProven mirrors controlled download: an enumeration on the
+// port chain the task already holds is the board's by that exclusive hold,
+// because neither ROM nor SPL answers a serial. Another port chain only
+// recognizes the board serial itself, matching Python's _verified: the EEPROM
+// or reported serial from the probe, or the USB iSerialNumber the host read.
+// A BootROM or a console echo cannot stand in for the serial there, because
+// neither tells which board is on the new path. Another board's serial is a
+// mismatch either way. Serial comparisons ignore case, as Python's _same_serial
+// does; hosts may report the descriptor serial in either case.
 func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort bool) bool {
 	var device struct {
 		USBSerial *string `json:"usb_serial"`
@@ -73,18 +75,14 @@ func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort
 	described := json.Unmarshal(observed.Device, &device) == nil && device.USBSerial != nil && *device.USBSerial != ""
 	descriptor := described && strings.EqualFold(*device.USBSerial, serial)
 	reported, eeprom := sequenceBoardSerial(observed.Identity.Serial), sequenceBoardSerial(observed.Identity.EEPROM)
-	if reported != "" && reported != serial || eeprom != "" && eeprom != serial {
+	if reported != "" && !strings.EqualFold(reported, serial) ||
+		eeprom != "" && !strings.EqualFold(eeprom, serial) {
 		return false
 	}
 	if samePort {
 		return true
 	}
-	var link struct {
-		State  string `json:"state"`
-		Serial string `json:"serial"`
-	}
-	linked := json.Unmarshal(observed.UARTLink, &link) == nil && link.State == "linked" && link.Serial == serial
-	return observed.bootROM() || eeprom == serial || reported == serial || descriptor || linked
+	return serial != "" && (strings.EqualFold(eeprom, serial) || strings.EqualFold(reported, serial) || descriptor)
 }
 
 // sequenceBoardSerial drops the defaults firmware reports instead of a board

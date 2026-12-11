@@ -169,3 +169,60 @@ func TestSequenceIdentityOnTheHeldPortChain(t *testing.T) {
 		t.Fatal("a default serial proved a board on another path")
 	}
 }
+
+// Another port chain is proved only by the board serial itself: a BootROM or a
+// console echo does not stand in for it, as in Python's _verified. Serial
+// comparisons ignore case, as Python's _same_serial does.
+func TestSequenceIdentityOnAnotherPathRequiresTheBoardSerial(t *testing.T) {
+	serial := "FIXTURE-BOARD-01"
+	loader := func() flashPreviewTarget {
+		return flashPreviewTarget{Mode: "loader", Supported: true,
+			Device: json.RawMessage(`{"port_path":[2,3,1],"usb_address":9}`)}
+	}
+	bootROM := func() flashPreviewTarget {
+		observed := loader()
+		observed.Mode, observed.Preparable = "bootrom", true
+		observed.Profile.ID, observed.Profile.Chip = "auto-spacemit-gpt-v1", "k3"
+		observed.Profile.BootROM = json.RawMessage(`{"IC":"k3"}`)
+		return observed
+	}
+	withReported := func(value string) flashPreviewTarget {
+		observed := loader()
+		observed.Identity.Serial = value
+		return observed
+	}
+	withEEPROM := func(value string) flashPreviewTarget {
+		observed := loader()
+		observed.Identity.EEPROM = value
+		return observed
+	}
+	echoed := func() flashPreviewTarget {
+		observed := loader()
+		observed.UARTLink = json.RawMessage(`{"state":"linked","serial":"` + serial + `"}`)
+		return observed
+	}
+	if !bootROM().bootROM() {
+		t.Fatal("the fixture is not a BootROM observation")
+	}
+	for _, test := range []struct {
+		name     string
+		observed flashPreviewTarget
+		samePort bool
+		want     bool
+	}{
+		{"BootROM on the held port chain", bootROM(), true, true},
+		{"BootROM on another path", bootROM(), false, false},
+		{"console echo on the held port chain", echoed(), true, true},
+		{"console echo on another path", echoed(), false, false},
+		{"reported serial on another path", withReported(serial), false, true},
+		{"EEPROM serial on another path", withEEPROM(serial), false, true},
+		{"lower-case reported serial on another path", withReported(strings.ToLower(serial)), false, true},
+		{"lower-case EEPROM serial on another path", withEEPROM(strings.ToLower(serial)), false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sequenceIdentityProven(test.observed, serial, test.samePort); got != test.want {
+				t.Fatalf("sequenceIdentityProven = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
