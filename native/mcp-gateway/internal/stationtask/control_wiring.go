@@ -14,6 +14,29 @@ import (
 // ignoreTask is empty except when a running identification batch saves a
 // slot it identified: its own control-slot and board holds and targets then
 // do not block the save, while every other task's still do.
+// ignoredWiringTask accepts the tasks that may save their own slot while
+// still running: an identification batch, or one serial-login identification
+// whose bind transaction already recorded the identified serial. Every other
+// task's holds keep blocking the save.
+func ignoredWiringTask(ctx context.Context, tx *sql.Tx, id string) error {
+	var ok bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks t
+		LEFT JOIN flash_details d ON d.task_id=t.id
+		WHERE t.id=? AND t.state='running' AND (
+			t.kind=? AND json_type(d.document,'$.identify_batch')='object' OR
+			t.kind IN (?,?) AND json_type(d.document,'$.identify_attachment')='object'
+				AND json_type(d.document,'$.identified_serial')='text'
+				AND json_extract(d.document,'$.identified_serial')<>''))`,
+		id, controlDownloadKind, uartIdentifyKind, sshOpenTask).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &QueueFailure{409, "ignored task is not a running identification batch or bound UART identification"}
+	}
+	return nil
+}
+
 func checkControlWiring(ctx context.Context, conn *sql.Conn, targets map[string]bool, slots []string, ignoreTask string) error {
 	if ignoreTask != "" && !taskReceiptID.MatchString(ignoreTask) {
 		return &QueueFailure{400, "槽位变更无效"}
@@ -31,7 +54,7 @@ func checkControlWiring(ctx context.Context, conn *sql.Conn, targets map[string]
 	}
 	_, err := desktopTransaction(ctx, conn, func(tx *sql.Tx) (bool, error) {
 		if ignoreTask != "" {
-			if err := runningIdentifyBatch(ctx, tx, ignoreTask); err != nil {
+			if err := ignoredWiringTask(ctx, tx, ignoreTask); err != nil {
 				return false, err
 			}
 		}

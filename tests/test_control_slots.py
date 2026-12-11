@@ -481,6 +481,48 @@ class ControlSlotsTests(unittest.TestCase):
                                  'message': '身份已绑定、槽位未保存'})
         self.assertEqual(self.slot_row(ONE)['serial'], 'B', 'a failed save leaves the saved slot unchanged')
 
+    def pair_record(self, **changes):
+        row = {'slot_digest': _slot_digest(URL, ONE), 'origin': URL, 'key': ONE,
+               'controller': 'controllerA', 'slot_number': 1, 'by_path': 'fixture-uart',
+               'name': 'controllerA', 'area': 'desk', 'entities': slot('controllerA')['entities']}
+        row.update(changes)
+        return row
+
+    def save_hardware(self, document):
+        revision = self.settings.snapshot()['revision']
+        self.settings.save({'version': 1, 'documents': {'hardware': document}}, revision)
+        self.manager.hardware = HardwareBook(document)
+
+    def test_pair_only_record_saves_an_empty_or_offline_slot_after_serial_login(self):
+        self.save_hardware({'home_assistant': {URL: {'controller_tokens': {'controllerA': TOKEN}, 'slots': {}}}})
+        saved = self.slots.close_paired_slot(self.pair_record(), 'A')
+        self.assertEqual(saved['state'], 'saved')
+        self.assertEqual(self.slot_row(ONE)['serial'], 'A')
+        self.assertTrue(self.slot_row(ONE)['allow_agent'], 'a newly identified board enables AI access')
+
+        # A previous board that is offline may be replaced; one still online may not.
+        previous = slot('controllerA')
+        self.save_hardware({'home_assistant': {URL: {'controller_tokens': {'controllerA': TOKEN}, 'slots': {
+            ONE: dict(previous, serial='B', allow_agent=True)}}}})
+        self.connect_board('B')
+        unsaved = self.slots.close_paired_slot(self.pair_record(), 'A')
+        self.assertEqual((unsaved['state'], unsaved['reason']), ('identity-bound-slot-unsaved', 'board-busy'))
+        self.assertEqual(self.slot_row(ONE)['serial'], 'B')
+        del self.manager.boards['B'].connection
+        self.assertEqual(self.slots.close_paired_slot(self.pair_record(), 'A')['state'], 'saved')
+        self.assertEqual(self.slot_row(ONE)['serial'], 'A')
+
+    def test_pair_only_record_with_another_digest_or_no_entities_stays_manual(self):
+        self.save_hardware({'home_assistant': {URL: {'controller_tokens': {'controllerA': TOKEN}, 'slots': {}}}})
+        mismatched = self.pair_record(key=TWO)
+        self.assertIsNone(self.slots.close_paired_slot(mismatched, 'A'))
+        self.assertEqual(self.slots.execute({})['bindings'], [])
+        missing = self.pair_record(entities={})
+        self.assertEqual(self.slots.close_paired_slot(missing, 'A'),
+                         {'state': 'identity-bound-slot-unsaved', 'reason': 'wiring-changed',
+                          'message': '身份已绑定、槽位未保存'})
+        self.assertEqual(self.slots.execute({})['bindings'], [])
+
     def test_auto_save_never_moves_a_board_or_stores_an_unsaved_token(self):
         self.save(self.scan(), {ONE: 'A'})
         self.assertEqual(self.slots.save_identified_slot(URL, TWO, 'A', inventory=slot('controllerB')),

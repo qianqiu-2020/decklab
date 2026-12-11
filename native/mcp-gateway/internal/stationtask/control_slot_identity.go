@@ -489,12 +489,16 @@ type slotBindingRecord struct {
 	State    string `json:"state"`
 	Reason   string `json:"reason,omitempty"`
 	Revision string `json:"revision,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 var slotBindingReasons = []string{"revision-conflict", "wiring-changed", "board-busy", "bound-elsewhere",
 	"token-not-saved", "legacy-slot", "rejected", "unavailable"}
 
 func (r slotBindingRecord) valid() bool {
+	if !wiringText(r.Message, 200) {
+		return false
+	}
 	switch r.State {
 	case "saved":
 		return r.Reason == "" && (r.Revision == "" || desktopDigest.MatchString(r.Revision))

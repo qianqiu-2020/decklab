@@ -191,6 +191,38 @@ class ControlSlots:
                 return _unsaved('unavailable')
         return _unsaved(last)
 
+    def close_paired_slot(self, pairing, serial, *, task_id=''):
+        """Save the slot of a pair-only record after serial login.
+
+        The pairing names the origin, key and scanned entities, so an empty
+        slot can still be created. The digest is recomputed before the save:
+        if the wiring changed since the pairing, nothing is saved and the
+        receipt offers the manual save. A slot whose previous board is still
+        online is refused by ``save_identified_slot`` the same way.
+        """
+        if not isinstance(pairing, dict) or not isinstance(serial, str) or not serial:
+            return None
+        digest, origin, key = (pairing.get(name) for name in ('slot_digest', 'origin', 'key'))
+        if (not isinstance(digest, str) or not isinstance(origin, str) or not origin
+                or not isinstance(key, str) or not key or _slot_digest(origin, key) != digest):
+            return None
+        entities = pairing.get('entities')
+        entities = ({name: value for name, value in entities.items()
+                     if name in ('reset', 'enter-download') and isinstance(value, str) and value}
+                    if isinstance(entities, dict) else {})
+        if not entities:
+            # The empty slot cannot be created without its control entities;
+            # the manual save with a fresh scan stays available.
+            return _unsaved('wiring-changed')
+        inventory = {'name': pairing.get('name', ''), 'area': pairing.get('area', ''),
+                     'entities': entities}
+        try:
+            return self.save_identified_slot(origin, key, serial, task_id=task_id, inventory=inventory)
+        except Exception:
+            # The identity binding is already committed. A save that fails in
+            # an unexpected way still offers the manual save.
+            return _unsaved('unavailable')
+
     def _save_identified_slot(self, origin, key, serial, allow_agent, task_id, inventory, expected_revision):
         if self.settings is None:
             raise _SlotSaveSkipped('unavailable')

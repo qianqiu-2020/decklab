@@ -151,6 +151,9 @@ class NativeBoardCatalogue:
             raise
 
     def _bind(self, action, info, path, dev, *, port_alias='', **fields):
+        return self._bind_with_reply(action, info, path, dev, port_alias=port_alias, **fields)[0]
+
+    def _bind_with_reply(self, action, info, path, dev, *, port_alias='', **fields):
         serial = info['serial']
         reply = self._write(action, serial=serial, info=info, path=path, device=dev,
                             port_alias=port_alias, **fields)
@@ -160,7 +163,8 @@ class NativeBoardCatalogue:
             raise RegistryOutcomeUnknown(None, 'board-identity') from None
         if record['serial'] != serial:
             raise RegistryOutcomeUnknown(None, 'board-identity')
-        return record
+        pairing = reply.get('pairing')
+        return record, pairing if isinstance(pairing, dict) else None
 
     def bind(self, info, path, dev, label=None, connection_id=None, conflict_resolution=None, *, port_alias=''):
         return self._bind('bind', info, path, dev, label=label, connection_id=connection_id,
@@ -188,8 +192,8 @@ class NativeBoardCatalogue:
 
     def bind_uart_identify(self, info, path, dev, connection_id, task_id, *, conflict_resolution=None, port_alias=''):
         resolution = {'conflict_resolution': conflict_resolution} if conflict_resolution is not None else {}
-        return self._bind('bind-uart-identify', info, path, dev, connection_id=connection_id, identify_task_id=task_id,
-                          port_alias=port_alias, **resolution)
+        return self._bind_with_reply('bind-uart-identify', info, path, dev, connection_id=connection_id,
+                                     identify_task_id=task_id, port_alias=port_alias, **resolution)
 
     def promote_eeprom_identity(self, old_serial, info, path, dev, connection_id=None, *, port_alias=''):
         return self._bind('promote', info, path, dev, old_serial=old_serial, connection_id=connection_id,

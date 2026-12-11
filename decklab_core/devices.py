@@ -452,8 +452,8 @@ class Manager:
                 raise IdentityError('当前连接的序列号改变，请重新连接后识别')
             if identify_task is not None and promotion_record is not None:
                 raise IdentityError('当前探测涉及旧身份合并，请先核实历史档案')
-            board = self._bind_identity_archive(device, selected, previous_board, promotion_record, resolution,
-                                                identify_task=identify_task)
+            board, pairing = self._bind_identity_archive(device, selected, previous_board, promotion_record, resolution,
+                                                         identify_task=identify_task)
             if promotion_record:
                 self.boards.pop(promotion_record['serial'], None)
             self.boards[serial] = board
@@ -462,8 +462,24 @@ class Manager:
             device.identity_association = None
             device.identity_candidate_serial = ''
             info.update(selected)
+            if identify_task is not None and pairing is not None:
+                saved = self.control_slots.close_paired_slot(pairing, serial, task_id=identify_task)
+                if saved is not None:
+                    self._record_slot_binding(identify_task, saved)
             if identify_task is None:
                 self.board_registry.record_identification(serial, 'identified', device.by_path)
+
+    def _record_slot_binding(self, task_id, receipt):
+        """Keep the slot-save outcome in the running identification receipt."""
+        owner = getattr(getattr(self, 'tasks', None), 'registry_owner', None)
+        if owner is None:
+            return
+        try:
+            owner.board_state(task_id, 'slot-binding', identify=True, result={'slot_binding': receipt})
+        except (TaskError, RegistryUnavailable) as error:
+            # The identity binding is already committed; only the receipt hint
+            # is lost, so the identification itself still succeeds.
+            logging.getLogger(__name__).warning('Task %s could not record its slot save (%s)', task_id, error)
 
     def _bind_identity_archive(self, device, selected, previous_board, promotion_record, resolution=None, *,
                                slot_task=None, identify_task=None):
@@ -477,6 +493,7 @@ class Manager:
             alias_option['port_alias'] = port_history_alias(device.by_path)
         previous_record = self.board_registry.get(serial)
         promoted_board = self.boards.get(promotion_record['serial']) if promotion_record else None
+        pairing = None
         registries = {device._sessions}
         for board in (previous_board, promoted_board):
             if board:
@@ -527,7 +544,7 @@ class Manager:
                             **alias_option)
                     elif identify_task is not None:
                         bind_options = {'conflict_resolution': resolution} if resolution is not None else {}
-                        record = self.board_registry.bind_uart_identify(
+                        record, pairing = self.board_registry.bind_uart_identify(
                             selected, device.by_path, device.dev, device.connection_id, identify_task,
                             **alias_option, **bind_options)
                     else:
@@ -543,7 +560,7 @@ class Manager:
                     if promoted_board is not None and promoted_board is not board:
                         promoted_board.sessions.transfer_to(board.sessions)
                     finish_staged(staged, sources)
-                return board
+                return board, pairing
 
     def bind_linked_console(self, device, serial, connection_id, *, slot_task=None, registry_bound=False):
         """Bind an unidentified console that echoed this USB board's link nonce.
@@ -575,7 +592,7 @@ class Manager:
             selected['serial'] = serial
             if not (record and record['info'].get('serial_source') in CONFIRMED_IDENTITY_SOURCES):
                 selected.update(serial_source='usb-link', identity_status='confirmed')
-            board = self._bind_identity_archive(device, selected, previous_board, None, slot_task=slot_task)
+            board, _ = self._bind_identity_archive(device, selected, previous_board, None, slot_task=slot_task)
             self.boards[serial] = board
             self.armed_paths.pop(device.by_path, None)
             device.auto_identify = False

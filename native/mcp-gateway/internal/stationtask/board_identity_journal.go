@@ -536,7 +536,9 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 				reply.Changed = &changed
 			}
 		case "bind-uart-identify":
-			reply.Board, err = bindUARTIdentify(ctx, tx, req, now)
+			var pairing *slotPairingReply
+			reply.Board, pairing, err = bindUARTIdentify(ctx, tx, req, now)
+			reply.Pairing = pairing
 		case "rename":
 			reply.Board, err = renameBoardRegistry(ctx, tx, req, now)
 		case "rename-attachment":
