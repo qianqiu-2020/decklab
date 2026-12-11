@@ -218,7 +218,16 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 		if req.EEPROMOperation != flashEEPROMRead {
 			return flashPrepareReply{}, flashEEPROMInvalid
 		}
-		if err := prepareSlotEEPROM(ctx, tx, req); err != nil {
+		batch, err := identifyBatchParent(ctx, tx, req.ParentTaskID)
+		if err != nil {
+			return flashPrepareReply{}, err
+		}
+		if batch {
+			err = prepareBatchEEPROM(ctx, tx, req)
+		} else {
+			err = prepareSlotEEPROM(ctx, tx, req)
+		}
+		if err != nil {
 			return flashPrepareReply{}, err
 		}
 	}
@@ -629,7 +638,16 @@ func finishFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, re
 		result["ok"], result["serial"], result["mac"], result["digest"] = true, *data.Serial, *data.MAC, data.Digest
 		result["_task_outcome"], phase = "observed", "eeprom-read-completed"
 		if d.Parent != "" {
-			if err := finishSlotEEPROM(ctx, tx, d, req.Observation, *data.Serial); err != nil {
+			batch, err := identifyBatchParent(ctx, tx, d.Parent)
+			if err != nil {
+				return err
+			}
+			if batch {
+				err = finishBatchEEPROM(ctx, tx, d, req.Observation, *data.Serial)
+			} else {
+				err = finishSlotEEPROM(ctx, tx, d, req.Observation, *data.Serial)
+			}
+			if err != nil {
 				return err
 			}
 		}

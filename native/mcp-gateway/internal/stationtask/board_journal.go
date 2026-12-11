@@ -109,6 +109,9 @@ type boardTaskBinding struct {
 	Association          *uartAssociationBinding `json:"identity_association,omitempty"`
 	AssociationSnapshot  string                  `json:"identity_association_snapshot,omitempty"`
 	SerialRescue         *serialRescueAttachment `json:"serial_rescue,omitempty"`
+	// Batch marks a batch identification. Older releases ignore the field
+	// and see a pending slot identification; see identify_batch.go.
+	Batch *identifyBatchState `json:"identify_batch,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -131,6 +134,10 @@ func validBoardCommandPort(kind, port, serial string) bool {
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
+	if binding.Batch != nil && (binding.SlotControl == nil || kind != controlDownloadKind || serial != "" ||
+		binding.Issued || binding.SlotEvidence != nil || !binding.Batch.valid()) {
+		return false
+	}
 	if binding.SerialRescue != nil || kind == serialRescueKind {
 		return binding.validSerialRescue(serial, kind)
 	}
@@ -1176,9 +1183,15 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
+			// For a batch task, cleanup_confirmed=false is set at prepare-slot
+			// (before any command) so v1.19.184 recovery can offer manual
+			// release. This build's recovery looks directly at whether the
+			// current slot's controller result is empty to decide release,
+			// rather than relying on the batch-level outcome.
+			batchUnissued := binding.Batch != nil && binding.Batch.Current != nil && binding.Batch.Current.Controller == ""
 			release := remoteBoardCommand(row.Kind) && plan.Hold == "release" && (!binding.Issued || confirmed) ||
 				(row.Kind == serialBoardTask || row.Kind == sshEnableKind) && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued") ||
-				controlTaskKind(row.Kind) && !binding.Issued && row.CleanupConfirmed == nil && row.Outcome == "not-issued" ||
+				controlTaskKind(row.Kind) && !binding.Issued && ((row.CleanupConfirmed == nil && row.Outcome == "not-issued") || batchUnissued) ||
 				downloadStopped || caseStopped || row.Kind == serialRescueKind && !binding.Issued || (terminalOpenTaskKind(row.Kind) || row.Kind == uartIdentifyKind) && (!binding.Issued || confirmed)
 			pending = append(pending, recovery{id, string(encoded), release})
 		}

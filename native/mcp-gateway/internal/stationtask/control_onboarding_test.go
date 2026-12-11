@@ -67,9 +67,9 @@ func TestPendingSlotSubmissionIsScopedToOneControllerAndAttachment(t *testing.T)
 	if err != nil || pretendBoard != 0 {
 		t.Fatalf("unidentified UART must not create a board binding: %d %v", pretendBoard, err)
 	}
-	err = checkControlWiring(ctx, conn, map[string]bool{}, []string{req.SlotControl.SlotDigest})
+	err = checkControlWiring(ctx, conn, map[string]bool{}, []string{req.SlotControl.SlotDigest}, "")
 	checkDesktopFailure(t, err, 423)
-	if err := checkControlWiring(ctx, conn, map[string]bool{}, []string{strings.Repeat("2", 64)}); err != nil {
+	if err := checkControlWiring(ctx, conn, map[string]bool{}, []string{strings.Repeat("2", 64)}, ""); err != nil {
 		t.Fatalf("unrelated slot must remain editable: %v", err)
 	}
 	other := req

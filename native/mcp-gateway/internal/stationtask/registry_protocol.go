@@ -106,6 +106,7 @@ type registryReply struct {
 	ImagePrepare     *imagePrepareReply       `json:"image_prepare,omitempty"`
 	PortHistory      *portHistoryReply        `json:"port_history,omitempty"`
 	Diagnosis        *wiringDiagnosis         `json:"diagnosis,omitempty"`
+	IdentifyBatch    *identifyBatchReply      `json:"identify_batch,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -132,7 +133,8 @@ type boardRegistryHandlers struct {
 	portHistory     func(context.Context, portHistoryRequest) (portHistoryReply, error)
 	caseLibrary     func(context.Context, boardCaseLibraryRequest) (boardCaseLibraryReply, error)
 	teamRun         func(context.Context, teamRunRequest) (teamRunReply, error)
-	checkWiring     func(context.Context, map[string]bool, []string) error
+	checkWiring     func(context.Context, map[string]bool, []string, string) error
+	identifyBatch   func(context.Context, identifyBatchRequest) (identifyBatchReply, error)
 	preferences     func(context.Context, devicePreferencesRequest) (devicePreferencesReply, error)
 	identity        func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
 	activity        func(context.Context) (stationActivity, error)
@@ -268,8 +270,11 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			teamRun: func(ctx context.Context, request teamRunRequest) (teamRunReply, error) {
 				return teamRunJournal(ctx, conn, request)
 			},
-			checkWiring: func(ctx context.Context, targets map[string]bool, slots []string) error {
-				return checkControlWiring(ctx, conn, targets, slots)
+			checkWiring: func(ctx context.Context, targets map[string]bool, slots []string, ignoreTask string) error {
+				return checkControlWiring(ctx, conn, targets, slots, ignoreTask)
+			},
+			identifyBatch: func(ctx context.Context, request identifyBatchRequest) (identifyBatchReply, error) {
+				return identifyBatchJournal(ctx, conn, request)
 			},
 			preferences: func(ctx context.Context, request devicePreferencesRequest) (devicePreferencesReply, error) {
 				return devicePreferences(ctx, conn, request)
@@ -483,7 +488,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = maxImageTaskRequestBytes
 			case "flash-preview", "flash-prepare":
 				requestLimit = maxFlashPreviewRequestBytes
-			case "board-identity", "transfer-state", "flash-eeprom", "board-case-library", "team-run":
+			case "board-identity", "transfer-state", "flash-eeprom", "board-case-library", "team-run", "identify-batch":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
@@ -1091,16 +1096,35 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			reply.Diagnosis = &result
 		}
 		return registryReadReply(ctx, reply, err, "wiring diagnosis timed out")
+	case "identify-batch":
+		var req struct {
+			registryHeader
+			identifyBatchRequest
+		}
+		if board == nil || board.identifyBatch == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		if req.Action == "accept" {
+			if err := req.Capacity.check(); err != nil {
+				return mutationReply(ctx, reply, err)
+			}
+		}
+		result, err := board.identifyBatch(ctx, req.identifyBatchRequest)
+		if err == nil {
+			reply.IdentifyBatch = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "check-control-wiring":
 		var req struct {
 			registryHeader
-			Targets map[string]bool `json:"targets"`
-			Slots   []string        `json:"slots"`
+			Targets    map[string]bool `json:"targets"`
+			Slots      []string        `json:"slots"`
+			IgnoreTask string          `json:"ignore_task_id"`
 		}
 		if board == nil || board.checkWiring == nil || decoder.Decode(&req) != nil {
 			return reply, nil
 		}
-		err := board.checkWiring(ctx, req.Targets, req.Slots)
+		err := board.checkWiring(ctx, req.Targets, req.Slots, req.IgnoreTask)
 		reply.WiringChecked = err == nil
 		return mutationReply(ctx, reply, err)
 	case "board-case-library":

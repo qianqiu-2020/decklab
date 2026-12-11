@@ -253,6 +253,12 @@ func checkBoardHolds(ctx context.Context, tx *sql.Tx, serial string) error {
 }
 
 func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID, connection string) error {
+	return checkBoardHoldsIgnoring(ctx, tx, serial, serialTaskID, connection, "")
+}
+
+// checkBoardHoldsIgnoring also skips every hold of ignoredTask. Only an
+// identification batch passes one, for its own slot and board holds.
+func checkBoardHoldsIgnoring(ctx context.Context, tx *sql.Tx, serial, serialTaskID, connection, ignoredTask string) error {
 	var holder string
 	// An unbound download target with a hold cannot prove it belongs to a
 	// different board. Keep that uncertainty fenced until it is reconciled.
@@ -265,8 +271,8 @@ func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID
 			AND (t.kind IN ('serial-command','hardware-reset','hardware-power-on','hardware-power-off',
 				'hardware-wake','hardware-enter-download','hardware-flash','ssh-connect','adb-connect',?,?)
 				OR t.kind=? AND EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=? AND x.serial=?))
-		)) ORDER BY h.state='recovery' DESC,h.task_id LIMIT 1`, "board:"+serial, serial, serialTaskID, "board:"+serial, sshEnableKind, uartIdentifyKind,
-		serialRescueKind, connection, serial).Scan(&holder)
+		)) AND h.task_id<>? ORDER BY h.state='recovery' DESC,h.task_id LIMIT 1`, "board:"+serial, serial, serialTaskID, "board:"+serial, sshEnableKind, uartIdentifyKind,
+		serialRescueKind, connection, serial, ignoredTask).Scan(&holder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -277,18 +283,24 @@ func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID
 }
 
 func boardLeaseIdle(ctx context.Context, tx *sql.Tx, serial string) error {
-	if err := checkBoardHolds(ctx, tx, serial); err != nil {
+	return boardLeaseIdleExcept(ctx, tx, serial, "")
+}
+
+// boardLeaseIdleExcept ignores the holds and targets of ignoredTask. An empty
+// ignoredTask matches no task, so the check equals boardLeaseIdle.
+func boardLeaseIdleExcept(ctx context.Context, tx *sql.Tx, serial, ignoredTask string) error {
+	if err := checkBoardHoldsIgnoring(ctx, tx, serial, "", "", ignoredTask); err != nil {
 		return err
 	}
 	var pending string
 	err := tx.QueryRowContext(ctx, `SELECT t.id FROM tasks t
-		WHERE t.state IN ('queued','running') AND t.kind!='team-plan' AND (
+		WHERE t.state IN ('queued','running') AND t.kind!='team-plan' AND t.id<>? AND (
 			EXISTS (SELECT 1 FROM task_targets x LEFT JOIN connection_identities c
 				ON x.connection_id=c.connection_id WHERE x.task_id=t.id AND (x.serial=? OR c.serial=?)) OR
 			EXISTS (SELECT 1 FROM task_board_targets x WHERE x.task_id=t.id AND x.serial=?) OR
 			EXISTS (SELECT 1 FROM task_flash_targets x JOIN flash_targets f ON f.id=x.target_id
 				WHERE x.task_id=t.id AND (f.serial=? OR f.serial IS NULL OR f.serial=''))
-		) ORDER BY t.id LIMIT 1`, serial, serial, serial, serial).Scan(&pending)
+		) ORDER BY t.id LIMIT 1`, ignoredTask, serial, serial, serial, serial).Scan(&pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
