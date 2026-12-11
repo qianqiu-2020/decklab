@@ -49,7 +49,7 @@ interface StoredBatch {
 
 interface BatchRequestSlot {slot: number; key: string; name: string; priorSerial?: string}
 interface BatchPlan {
-  controller: string; scan: string; revision: string; slots: BatchRequestSlot[];
+  controller: string; origin: string; scan: string; revision: string; slots: BatchRequestSlot[];
   allowAgent: boolean; restoreOS: boolean;
 }
 
@@ -252,9 +252,16 @@ export function batchSummaryText(summary?: BatchSummary): string {
     + ' · 未运行 ' + value(summary.not_run);
 }
 
-function controllerOrigin(wiring: WiringState, controller: string): string {
-  const match = wiring.inventory?.controllers.find(item => item.id === controller);
-  return match?.origin || wiring.origin;
+/* The batch keeps the Home Assistant origin it scanned. The same controller
+   ID can be configured under an old and a new URL, so a repair must not pick
+   the first matching row from another origin. A resumed batch has no stored
+   origin; then only the dialog's own origin or a unique match is used. */
+function controllerOrigin(wiring: WiringState, controller: string, preferred: string): string {
+  if (preferred) return preferred;
+  const matches = (wiring.inventory?.controllers || []).filter(item => item.id === controller);
+  const current = matches.find(item => item.origin === wiring.origin);
+  if (current?.origin) return current.origin;
+  return matches.length === 1 ? matches[0].origin || '' : '';
 }
 
 /* Rebuild the panel's plan from a running task. The Go task document keeps
@@ -277,7 +284,7 @@ function planFromTask(task: BatchTask): BatchPlan | null {
   if (!slots.length) for (const item of result.slots || []) add(item.slot, item.prior_serial);
   if (!slots.length) for (const item of task.progress?.slots || []) add(item.slot, '');
   slots.sort((left, right) => left.slot - right.slot);
-  return {controller, scan: '', revision: '', slots,
+  return {controller, origin: '', scan: '', revision: '', slots,
     allowAgent: (stored?.allow_agent ?? result.allow_agent) !== false,
     restoreOS: (stored?.restore_os ?? result.restore_os) === true};
 }
@@ -355,7 +362,7 @@ class Panel implements BatchController {
     if (!this.browser.confirm('确认按槽位顺序逐个复位这些槽位？每块板卡会进入下载模式，识别后立即保存。\n'
         + labels)) return;
     const plan: BatchPlan = {
-      controller, scan, revision,
+      controller, origin: wiring.origin, scan, revision,
       slots: picked.map(slot => ({slot, key: controller + '/' + slot,
         name: text(byNumber.get(slot)?.name), priorSerial: text(byNumber.get(slot)?.serial)})),
       allowAgent: this.state.allowAgent, restoreOS: this.state.restoreOS,
@@ -445,7 +452,7 @@ class Panel implements BatchController {
     const decision = repairState(receipt);
     if (slot === undefined || !plan || !planned || !serial || !decision || decision.disabled
         || this.state.repairing !== null || this.state.busy || active(this.state.task?.state)) return;
-    const origin = controllerOrigin(wiring, plan.controller);
+    const origin = controllerOrigin(wiring, plan.controller, plan.origin);
     if (!origin) {
       this.state.repairError = '没有可用的 Home Assistant 地址，不能补存。';
       this.redraw();

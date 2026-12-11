@@ -6233,6 +6233,56 @@ test('batch panel retries an unsaved slot save and explains disabled slots', asy
   assert.equal(byId('wiring-batch-repair-0').disabled, true, 'other slots stay unchanged');
 });
 
+test('batch repair writes the Home Assistant origin the batch scanned', async () => {
+  const h = harness({wiring:true, confirm:true});
+  const oldOrigin = 'http://ha.example.test', origin = 'https://ha.example.test';
+  const revision = 'fixture-revision';
+  const controllers = [
+    {id:'A', origin:oldOrigin, name:'Controller A old', area:'Desk', credential_saved:true},
+    {id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  const slot = (number, serial = '') => ({key:'A/' + number, name:'Controller A', area:'Desk',
+    entities:{'enter-download':'button.board_' + number + '_fastboot'}, present:true, serial, allow_agent:false});
+  void h.wiring.open();
+  h.take('/api/control-slots', request => request.body.action === 'list').resolve(
+    {revision, connections:[oldOrigin, origin], controllers, boards:[], bindings:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const all = node => (node.children || []).flatMap(child => [child, ...all(child)]);
+  const byId = id => all(dialog).find(node => node.getAttribute?.('id') === id);
+  const source = () => all(dialog).find(node => node.tagName === 'input'
+    && node.getAttribute('type') === 'url');
+  source().value = origin;
+  source().emit('change');
+  await drain();
+  const choose = byId('wiring-batch-controller');
+  choose.value = 'A';
+  choose.emit('change');
+  h.take('/api/control-slots', request => request.body.action === 'discover').resolve(
+    {origin, scan:'scan-batch', controllers, slots:[slot(0, 'SN-OLD-1'), slot(1)]});
+  await drain();
+  const tick = number => {
+    const box = byId('wiring-batch-slot-' + number);
+    box.checked = true;
+    box.emit('change');
+  };
+  tick(0);
+  byId('wiring-batch-start').click();
+  const taskId = 'c'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'binding-batch-slot', done:1, total:1, slot:0}}});
+  await drain();
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', controller:'A', cleanup_confirmed:true,
+      slots:[{slot:0, controller:'A', status:'bound', serial:'SN-NEW-1',
+        slot_binding:{state:'identity-bound-slot-unsaved', reason:'revision-conflict'}}],
+      summary:{planned:1, probed:1, bound:1, rotated:0, mismatch:0, skipped:0, failed:0, conflict:0, not_run:0}}}});
+  await drain();
+  byId('wiring-batch-repair-0').click();
+  const repair = h.take('/api/control-slots', request => request.body.action === 'retry-slot-save');
+  assert.equal(repair.body.origin, origin, 'the retry stays on the origin the batch scanned');
+  assert.equal(repair.body.key, 'A/0');
+});
+
 test('batch panel keeps repair unavailable while the batch runs', async () => {
   const {h, byId, tick} = await openBatchPanel();
   tick(0);
