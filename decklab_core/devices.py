@@ -586,6 +586,43 @@ class Manager:
                 self.board_registry.record_identification(serial, 'identified-usb-link', device.by_path)
             return board
 
+    def apply_batch_rotation(self, device, previous_serial, serial, pending):
+        """Attach board B where a batch identification rotated board A out.
+
+        The Go registry already retired A's connection generation and bound
+        B to ``pending`` in the bind-slot transaction. Locally the console
+        closes A's log and sessions and starts the pending generation before
+        B attaches, so A's grants stop resolving through this console even
+        when the adapter never re-enumerates. Same steps as a board switch.
+        """
+        sessions = []
+        try:
+            with self.lock:
+                board = self.boards.get(previous_serial)
+                if (board is None or board.connection is not device or device.serial != previous_serial
+                        or not device.present or device.stop.is_set() or self.devices.get(device.by_path) is not device):
+                    raise IdentityError('串口连接已变化，请重新检测 USB 设备')
+                if not device.operation_lock.acquire(blocking=False):
+                    raise IdentityError('串口正在使用，换板未在本机生效')
+                try:
+                    line_ending = self.profiles.resolve('', device.by_path).line_ending
+                    with board.sessions.lock, device.log_lock:
+                        device.close_log()
+                        sessions.extend(board.sessions.sessions.values())
+                        board.sessions.sessions.clear()
+                        board.detach(device)
+                        board.history = None
+                        device.detach_identity(pending, line_ending)
+                        self.adb_usb_paths.pop(previous_serial, None)
+                        self._flash_presence.pop(previous_serial, None)
+                        self.handoff.pop(device.by_path, None)
+                finally:
+                    device.operation_lock.release()
+                return self.bind_linked_console(device, serial, pending, registry_bound=True)
+        finally:
+            for session in sessions:
+                session.close()
+
     def _echo_console_current(self, device, connection_id):
         """Whether the echoing console is still the same present, unidentified attachment."""
         return not (device.serial or device.connection_id != connection_id or not device.present

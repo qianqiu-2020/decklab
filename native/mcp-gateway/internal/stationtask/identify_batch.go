@@ -168,8 +168,12 @@ type identifyBatchIdentity struct {
 	ConnectionID string `json:"connection_id"`
 }
 
+// identifyBatchSlotBinding is pending-save after bind-slot and the
+// collector's save outcome afterwards (slotBindingRecord).
 type identifyBatchSlotBinding struct {
-	State string `json:"state"`
+	State    string `json:"state"`
+	Reason   string `json:"reason,omitempty"`
+	Revision string `json:"revision,omitempty"`
 }
 
 // identifyBatchReceipt is one slot's archived result. Its JSON, apart from the
@@ -281,6 +285,7 @@ type identifyBatchRequest struct {
 	Status        string          `json:"status"`
 	Code          string          `json:"code"`
 	Diagnosis     json.RawMessage `json:"diagnosis"`
+	SlotSave      json.RawMessage `json:"slot_binding"`
 	LiveConsoles  []string        `json:"live_console_ids"`
 	Path          string          `json:"path"`
 	Device        string          `json:"device"`
@@ -764,6 +769,11 @@ func identifyBatchFinishSlot(ctx context.Context, tx *sql.Tx, req identifyBatchR
 	}
 	batch := task.Batch
 	current := batch.Current
+	// An oversized diagnosis is refused whole, like an oversized receipt,
+	// so the worker never stores a truncated one.
+	if len(req.Diagnosis) > maxBatchDiagnosisBytes {
+		return identifyBatchReply{}, &QueueFailure{413, "identification batch diagnosis is too large"}
+	}
 	if current == nil || current.Slot != req.Slot || !validBatchCode(req.Code) || !validBatchDiagnosis(req.Diagnosis) ||
 		req.Status != "probed" && req.Status != "failed" {
 		return identifyBatchReply{}, identifyBatchInvalid
@@ -1156,6 +1166,31 @@ func identifyBatchBind(ctx context.Context, tx *sql.Tx, req identifyBatchRequest
 	return finish(status, "")
 }
 
+// identifyBatchSlotSave records the collector's automatic slot save after a
+// bound or rotated slot, exactly once per slot, as the single-slot
+// slot-binding action does. It never changes the identity binding. A
+// cancelled batch may still record a save that already happened.
+func identifyBatchSlotSave(ctx context.Context, tx *sql.Tx, req identifyBatchRequest, now float64) (identifyBatchReply, error) {
+	var record slotBindingRecord
+	decoder := json.NewDecoder(bytes.NewReader(req.SlotSave))
+	decoder.DisallowUnknownFields()
+	if len(req.SlotSave) > 1024 || decoder.Decode(&record) != nil || decoder.More() || !record.valid() {
+		return identifyBatchReply{}, identifyBatchInvalid
+	}
+	task, err := readRunningIdentifyBatch(ctx, tx, req.TaskID, true)
+	if err != nil {
+		return identifyBatchReply{}, err
+	}
+	receipt := task.Result.receipt(req.Slot)
+	if task.Batch.Phase != "bind" || receipt == nil || receipt.Status != "bound" && receipt.Status != "rotated" ||
+		receipt.SlotBinding == nil || receipt.SlotBinding.State != slotBindingPending {
+		return identifyBatchReply{}, identifyBatchStale
+	}
+	receipt.SlotBinding = &identifyBatchSlotBinding{State: record.State, Reason: record.Reason, Revision: record.Revision}
+	copy := *receipt
+	return identifyBatchReply{Receipt: &copy}, saveIdentifyBatch(ctx, tx, &task, now)
+}
+
 func batchProgressPhase(phase string) bool {
 	switch phase {
 	case "preparing-batch-slot", "sending-board-control", "board-controller-acknowledged", "checking-usb-identity",
@@ -1364,6 +1399,8 @@ func identifyBatchJournal(ctx context.Context, db *sql.Conn, req identifyBatchRe
 				return identifyBatchReply{}, identifyBatchInvalid
 			}
 			return identifyBatchBind(ctx, tx, req, now)
+		case "slot-binding":
+			return identifyBatchSlotSave(ctx, tx, req, now)
 		case "update":
 			return identifyBatchReply{Changed: &changed}, identifyBatchUpdate(ctx, tx, req, now)
 		case "complete", "fail":

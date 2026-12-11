@@ -335,6 +335,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/session-events` | Same session and attachment selection. SSE resumes from `Last-Event-ID` or `off`. Keep the original `connection_id` to prevent a resumed read from switching to a new attachment. Active terminal streams have a separate limit from short requests. At the stream limit, the server returns HTTP 503 with `terminal-stream-limit`. The Web client polls the same session and retries the stream. |
 | GET `/api/operation` | Active console lease and optional input owner |
 | POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. |
+| POST `/api/identify-batch` | Owner-only. Resets the listed Home Assistant slots of one controller one at a time, identifies each board and saves each bound slot. Takes `scan`, `slots`, `revision`, `request_id` and optional `allow_agent` and `restore_os`; returns `{task}`. Poll `/api/task`, cancel with `/api/task-cancel`. Requires the Go station backend; see below. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
 | GET `/api/diagnostics` | Sanitized platform diagnostic summary. `management` lists verification states for configured management targets, including unregistered targets; unavailable to single-board grants. |
 
@@ -351,6 +352,20 @@ that the requested nonzero cursor fell behind the retained buffer. Decode
 `data_b64` for exact bytes, including across UTF-8 boundaries. Window reads use
 the raw stream and cannot be combined with `screen=1`. A serial read with
 `include_owner=1` also returns the current `input_owner`.
+
+`POST /api/identify-batch` starts one batch identification of a Home Assistant
+controller. Send `scan` from a live `discover` of that controller, `slots` as
+one to four distinct slot keys of that scan, the current `revision` and a
+stable `request_id`. Optional `allow_agent` applies only to boards new to
+their slot; optional `restore_os` resets bound slots back to their OS after
+the batch. Both default to `false`. The response is `{task}`. The same
+`request_id` with the same input returns the original task. Only primary
+access may call it: Agent grants, share links and collaborators get 403.
+Without the Go station backend the route returns 409. Read progress and the
+per-slot receipts in `result.slots` through `/api/task`; cancel with
+`/api/task-cancel`. A slot receipt over 2 KiB, a diagnosis over 4 KiB or a
+result over 48 KiB is refused with 413 and never stored truncated. See
+[batch slot identification](../modules/hardware-control.md#批量识别槽位).
 
 `/api/control-slots` lists saved controller IDs with their `origin`, `name`,
 `area` and `credential_saved`. A `discover` request with `origin` and a

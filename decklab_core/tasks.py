@@ -1211,6 +1211,32 @@ class TaskManager:
                 raise
         return self.store.get(task_id)
 
+    def start_owned(self, actor, client_id, accept, store, run, *, worker_name='registry task'):
+        """Start a drain-tracked worker for a task the Go owner admits.
+
+        ``accept(active, limit, closing)`` returns (task_id, replayed) with
+        the measured worker count, as start_board does. ``store`` gives the
+        worker's context its task-specific receipts.
+        """
+        if self.registry_owner is None or not callable(run):
+            raise TaskError('task kind is not supported by the native registry runtime', 503)
+        with self._lock:
+            self._check_actor(actor)
+            run = self._execution_runner(run, actor, client_id)
+            task_id, replayed = accept(len(self._active), self.max_active, self._closing)
+            if replayed:
+                return store.get(task_id)
+            context = TaskContext(task_id, store, lambda: self._check_actor(actor), True)
+            worker = threading.Thread(target=self._run, args=(context, run), daemon=True, name=worker_name)
+            self._active[task_id] = (context, worker)
+            try:
+                worker.start()
+            except Exception:
+                self._active.pop(task_id)
+                self._record_failure(task_id, 'worker could not start', False, False, store=store)
+                raise
+        return store.get(task_id)
+
     def _run_board(self, context, run, maintenance):
         entered = False
         context.defer_active_release = True

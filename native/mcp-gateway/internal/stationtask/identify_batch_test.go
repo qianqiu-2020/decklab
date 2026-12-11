@@ -799,6 +799,42 @@ func TestIdentifyBatchSameBoardReidentifyKeepsRecord(t *testing.T) {
 	}
 }
 
+func TestIdentifyBatchRecordsSlotSaveOncePerSlot(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	releaseFixtureLease(t, conn)
+	probe := twoSlotProbes()[0]
+	id := probeOneSlotForBind(t, conn, req, probe)
+	save := func(slot int, record string) (identifyBatchReply, error) {
+		return identifyBatchJournal(t.Context(), conn, identifyBatchRequest{Action: "slot-binding", Actor: "web",
+			TaskID: id, Slot: slot, SlotSave: json.RawMessage(record)})
+	}
+	// Before bind-slot the slot has nothing pending.
+	_, err := save(probe.slot, `{"state":"saved"}`)
+	checkDesktopFailure(t, err, 409)
+	batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
+	for _, invalid := range []string{`{"state":"saved","reason":"rejected"}`, `{"state":"identity-bound-slot-unsaved"}`,
+		`{"state":"identity-bound-slot-unsaved","reason":"other"}`, `{"state":"saved","extra":1}`, `[]`} {
+		_, err := save(probe.slot, invalid)
+		checkDesktopFailure(t, err, 400)
+	}
+	reply, err := save(probe.slot, `{"state":"identity-bound-slot-unsaved","reason":"bound-elsewhere"}`)
+	if err != nil || reply.Receipt == nil || reply.Receipt.SlotBinding == nil ||
+		*reply.Receipt.SlotBinding != (identifyBatchSlotBinding{State: "identity-bound-slot-unsaved", Reason: "bound-elsewhere"}) {
+		t.Fatalf("slot save outcome: %+v %v", reply.Receipt, err)
+	}
+	// Recorded once: a second report is stale.
+	_, err = save(probe.slot, `{"state":"saved"}`)
+	checkDesktopFailure(t, err, 409)
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "complete", Actor: "web", TaskID: id})
+	_, result := readBatchResult(t, conn, id)
+	if receipt := result.receipt(probe.slot); receipt == nil || receipt.Status != "bound" || receipt.SlotBinding == nil ||
+		receipt.SlotBinding.Reason != "bound-elsewhere" {
+		t.Fatalf("archived slot save: %+v", result.Slots)
+	}
+	_, err = save(probe.slot, `{"state":"saved"}`)
+	checkDesktopFailure(t, err, 409)
+}
+
 func TestIdentifyBatchBindRefusesRetiredConsoleAndBusyBoard(t *testing.T) {
 	t.Run("retired console", func(t *testing.T) {
 		conn, req := identifyBatchFixture(t)
@@ -1157,10 +1193,15 @@ func TestIdentifyBatchLimitsReturn413(t *testing.T) {
 			Status: "failed", Code: "no-echo", Diagnosis: json.RawMessage(bad)})
 		checkDesktopFailure(t, err, 400)
 	}
+	// An oversized diagnosis is refused with 413, not stored truncated, and
+	// the slot can still finish with a diagnosis within the limit.
 	big := json.RawMessage(fmt.Sprintf(`{"lines":%q}`, strings.Repeat("x", maxBatchDiagnosisBytes)))
 	_, err = identifyBatchJournal(ctx, conn, identifyBatchRequest{Action: "finish-slot", Actor: "web", TaskID: id, Slot: 0,
 		Status: "failed", Code: "no-echo", Diagnosis: big})
-	checkDesktopFailure(t, err, 400)
+	checkDesktopFailure(t, err, 413)
+	if _, stored := readBatchResult(t, conn, id); len(stored.Slots) != 0 {
+		t.Fatalf("a refused diagnosis must not store a receipt: %+v", stored.Slots)
+	}
 
 	// validBatchResultSize enforces 413 on the receipt, diagnosis and whole result.
 	receipt := identifyBatchReceipt{Slot: 0, Controller: "FixtureController", Status: "failed",
