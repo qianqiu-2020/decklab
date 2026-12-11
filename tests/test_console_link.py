@@ -174,5 +174,78 @@ class ConsoleLinkDiscoveryTests(unittest.TestCase):
         self.assertNotIn('SN-REPLUG-001', self.manager._flash_presence)
 
 
+class AnyLinkProbeTests(unittest.TestCase):
+    """Slot identification without a preselected UART: the unique echo decides."""
+    setUp = ConsoleLinkDiscoveryTests.setUp
+    console = ConsoleLinkDiscoveryTests.console
+
+    def any_probe(self, verify_serial=''):
+        from decklab_core.flash_discovery import _selector
+        from decklab_core.native_slot_control import AnyLinkProbe, EchoConsole
+        owner = mock.Mock()
+        console = EchoConsole(self.manager, verify_serial, parent=mock.Mock())
+        probe = AnyLinkProbe(self.discovery, console, owner, 'slot-task')
+        candidate = usb_candidate()
+        self.executor.candidates = [candidate]
+        return probe, console, owner, mock.Mock(device=_selector(candidate['device']))
+
+    def test_unique_echo_among_several_consoles_selects_and_records_it(self):
+        silent = self.console('COM5')
+        target = self.console('COM6')
+        self.console('COM7', 'SN-EXAMPLE-2')
+        controller = self.console('COM8')
+        controller.controller_role = {'provider': 'esphome-board', 'controller_identity': 'unit'}
+        self.executor.echo_to = [target]
+        probe, console, owner, binding = self.any_probe()
+        probe(binding, lambda: None)
+        self.assertIs(console.device, target)
+        self.assertEqual(probe.connection_id, target.connection_id)
+        self.assertEqual(probe.evidence['status'], 'unique')
+        owner.control_download.assert_called_once_with('bind-uart', task_id='slot-task', actor='web',
+                                                       connection_id=target.connection_id)
+        self.assertIsNot(console.device, silent)
+        self.assertEqual(self.manager.console_links._pending, {})
+
+    def test_zero_or_several_echoes_never_guess(self):
+        first, second = self.console('COM5'), self.console('COM6')
+        for echoes, status, message in (([], 'none', '没有任何串口回显'), ([first, second], 'ambiguous', '多根串口')):
+            with self.subTest(status=status):
+                self.executor.echo_to = echoes
+                probe, console, owner, binding = self.any_probe()
+                with self.assertRaisesRegex(Exception, message):
+                    probe(binding, lambda: None)
+                self.assertEqual(probe.evidence['status'], status)
+                self.assertIsNone(console.device)
+                owner.control_download.assert_not_called()
+
+    def test_echo_from_controller_or_identified_uart_is_not_bound(self):
+        identified = self.console('COM7', 'SN-EXAMPLE-2')
+        controller = self.console('COM8')
+        controller.controller_role = {'provider': 'esphome-board', 'controller_identity': 'unit'}
+        for echo in (identified, controller):
+            with self.subTest(port=echo.dev):
+                self.executor.echo_to = [echo]
+                probe, console, owner, binding = self.any_probe()
+                with self.assertRaisesRegex(Exception, '另一根已识别的串口'):
+                    probe(binding, lambda: None)
+                self.assertEqual(probe.evidence['status'], 'other')
+                owner.control_download.assert_not_called()
+
+    def test_verification_accepts_only_the_bound_board_uart_or_no_echo(self):
+        bound = self.console('COM5', 'SN-EXAMPLE-1')
+        self.console('COM6', 'SN-EXAMPLE-2')
+        self.executor.echo_to = [bound]
+        probe, console, owner, binding = self.any_probe('SN-EXAMPLE-1')
+        probe(binding, lambda: None)
+        self.assertIs(console.device, bound)
+        owner.control_download.assert_called_once()
+        # No echo: the bound board's USB serial may still verify it.
+        self.executor.echo_to = []
+        probe, console, owner, binding = self.any_probe('SN-EXAMPLE-1')
+        probe(binding, lambda: None)
+        self.assertEqual((probe.evidence['status'], probe.connection_id), ('none', ''))
+        owner.control_download.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
