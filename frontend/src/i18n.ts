@@ -981,6 +981,9 @@
     "正在让": "Asking ",
     "这块板没有当前串口连接，请刷新列表后重试。": "This board has no current serial connection. Refresh the list and try again.",
     "这块板的串口已上线，已切换为现有受控下载。": "This board's serial console came online; switched to the existing controlled download.",
+    "服务端报告这块板的串口已上线，但列表里仍没有打开的串口。请刷新列表后再试。":
+      "The server reports that this board's serial console is online, but the list still shows no open serial connection. Refresh the list and try again.",
+    "USB 刷机目标没有被网页采用，请重新检测设备。": "The page did not adopt the USB flashing target. Detect the device again.",
     "当前工位后端不支持只有 USB 的下载": "This workstation backend does not support USB-only download",
     "下载任务失败": "Download task failed",
     "已进入下载模式，已核对板卡序列号，可以选择镜像继续刷机。":
