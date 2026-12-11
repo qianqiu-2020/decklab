@@ -27,8 +27,9 @@ def _presence(target_id, serial, endpoint='1.2.3', mode='loader'):
 class FakeCommand:
     provider = 'home-assistant'
 
-    def __init__(self, behavior='ack', needs_console=False):
+    def __init__(self, behavior='ack', needs_console=False, cleanup_failure=False):
         self.behavior, self.needs_console = behavior, needs_console
+        self.cleanup_failure = cleanup_failure
 
     def bind(self, target):
         if self.needs_console and not (target.dev and target.by_path):
@@ -43,6 +44,24 @@ class FakeCommand:
             outcome('unknown')
             raise TaskError('控制器回执无效，操作结果未知', 502)
         outcome('acknowledged')
+        if self.cleanup_failure and cleanup_failed is not None:
+            cleanup_failed()
+        return {}
+
+
+class ExternalCommand(FakeCommand):
+    """An external driver acknowledges with its own receipt and exit status."""
+    provider = 'external'
+
+    def __init__(self):
+        super().__init__()
+        self.driver = SimpleNamespace(id='driver-1')
+        self.slot = 0
+
+    def run(self, check, cleanup_failed=None, outcome=None, **params):
+        outcome('issued')
+        outcome('acknowledged')
+        return {'exit_code': 0, 'duration_ms': 12, 'driver_receipt_id': 'r' * 24}
 
 
 class FakeOwner:
@@ -135,6 +154,7 @@ class Context:
         if cancelled:
             self.cancelled.set()
         self.stages, self.updates, self.issued_count, self.progress_calls = [], [], 0, []
+        self.cleanup_failures = []
         self.store = SimpleNamespace(update=self.update)
 
     def check(self):
@@ -149,6 +169,9 @@ class Context:
 
     def mark_outcome(self, value):
         self.updates.append(('outcome', value))
+
+    def retain_cleanup_failure(self, serial):
+        self.cleanup_failures.append(serial)
 
     def update(self, task_id, **document):
         self.updates.append(document)
@@ -196,9 +219,9 @@ class FakeReader:
 
 
 class USBWorkerWorld:
-    def __init__(self, candidates, *, serial=SERIAL, serial_failure=None):
+    def __init__(self, candidates, *, serial=SERIAL, serial_failure=None, command=None):
         self.owner = FakeOwner(candidates=candidates)
-        self.manager = manager(self.owner)
+        self.manager = manager(self.owner, **({} if command is None else {'command': command}))
         self.manager.boards = {}
         self.discovery = FakeDiscovery()
         self.context = Context()
@@ -395,6 +418,24 @@ class USBOnlyWorkerTests(unittest.TestCase):
         self.assertEqual(reader['state'], 'completed')
         self.assertEqual(world.owner.published['strong_serial'], True)
         self.assertIn('board-usb-identity-verified', world.context.stages)
+
+    def test_a_controller_cleanup_failure_keeps_the_board_hold(self):
+        from decklab_core import native_usb_download as usb
+        world = USBWorkerWorld([_row('2' * 24, 'loader')], command=FakeCommand(cleanup_failure=True))
+        with patch('decklab_core.flash_tasks._discovery', return_value=world.discovery), \
+                patch.object(usb, '_evidence', return_value=({'mode': 'loader', 'identity': {}}, True)):
+            usb.USBOnlyDownload(world.manager, SERIAL, [[1, 2, 3]], '1.2.3', 'client-1').run(world.context)
+        self.assertEqual(world.context.cleanup_failures, [SERIAL],
+                         'an unconfirmed controller cleanup must retain the board hold')
+
+    def test_an_external_driver_receipt_and_timing_reach_the_task_result(self):
+        from decklab_core import native_usb_download as usb
+        world = USBWorkerWorld([_row('2' * 24, 'loader')], command=ExternalCommand())
+        with patch('decklab_core.flash_tasks._discovery', return_value=world.discovery), \
+                patch.object(usb, '_evidence', return_value=({'mode': 'loader', 'identity': {}}, True)):
+            result = usb.USBOnlyDownload(world.manager, SERIAL, [[1, 2, 3]], '1.2.3', 'client-1').run(world.context)
+        self.assertEqual((result['exit_code'], result['duration_ms'], result['control']['driver_receipt_id']),
+                         (0, 12, 'r' * 24))
 
     def test_reader_accept_is_a_child_with_a_deterministic_request_id(self):
         from decklab_core import native_usb_download as usb

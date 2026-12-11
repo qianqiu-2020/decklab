@@ -277,8 +277,18 @@ class USBOnlyDownload:
                 progress['progress'] = lambda done, total: context.progress(done, total, 'sending-board-control')
             elif command.provider == 'esphome-board':
                 progress.update(actor='web', transport=transport)
+
+            def cleanup_failed():
+                # There is no console lease to release here, but a controller
+                # that did not confirm its own cleanup must keep the board
+                # hold: the ordinary controlled download retains it too.
+                context.retain_cleanup_failure(self.serial)
+
             context.stage('sending-board-control')
-            bound.run(context.check, None, outcome, **progress)
+            result = bound.run(context.check, cleanup_failed, outcome, **progress)
+            if command.provider == 'external' and result.get('driver_receipt_id'):
+                receipt['driver_receipt_id'] = result['driver_receipt_id']
+                context.store.update(context.id, result={'control': receipt, 'control_result': 'acknowledged'})
             if not receipt.get('acknowledged'):
                 raise TaskError('未收到控制器的下载模式确认，请核对控制器和板卡状态', 502)
             context.stage('checking-usb-identity')
@@ -286,8 +296,8 @@ class USBOnlyDownload:
             # The receipt must keep the ordinary controlled-download shape: Go
             # decodes it strictly, and Go itself records usb_only and
             # known_port on the task result during prepare.
-            return {'ok': True, 'action': 'enter-download', 'control': receipt,
-                    'control_result': 'acknowledged'}
+            return dict(result, ok=True, action='enter-download', control=receipt,
+                        control_result='acknowledged')
         except RegistryUnavailable:
             raise
         except (TaskError, TaskCancelled, RegistryOutcomeUnknown) as error:
