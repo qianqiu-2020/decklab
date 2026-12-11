@@ -287,7 +287,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
             .catch(() => { throw new Error('控制回执未收到，请查看原任务和板卡状态。'); });
         }
         id = started.task?.id;
-        const result = await client.watchResult<Task, {serial?: string; flash_usb?: string}>(started.task, {key:''}, task => {
+        const result = await client.watchResult<Task, {serial?: string; flash_usb?: string;
+          slot_binding?: {state?: string; message?: string}}>(started.task, {key:''}, task => {
           if (task.progress?.phase === 'reading-board-serial') {
             state.status = 'USB 和串口已核对，正在读取板载序列号…';
             draw();
@@ -305,8 +306,18 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (state.guide) state.guide.verified = {serial:state.serial, uart:targetPort, usb:result.flash_usb};
         if (row) {
           state.local = localDraft(inventory, state.serial);
-          bind(row);
-          state.status = '已识别 ' + state.serial + '。核对槽位后点击保存接线。';
+          if (result.slot_binding?.state === 'saved') {
+            // The collector already saved this slot. Nothing is left to save
+            // here; reopen the wiring to see the new revision.
+            onSaved();
+            state.changes.clear();
+            state.status = '已识别 ' + state.serial + '，槽位接线已自动保存。';
+          } else {
+            bind(row);
+            state.status = result.slot_binding?.state === 'identity-bound-slot-unsaved'
+              ? '已识别 ' + state.serial + '。' + (result.slot_binding.message || '身份已绑定、槽位未保存') + '，核对后点击保存接线。'
+              : '已识别 ' + state.serial + '。核对槽位后点击保存接线。';
+          }
         } else {
           state.local = {...draft, serial:state.serial};
           state.status = '已识别 ' + state.serial + '。核对槽位后点击保存串口接线。';

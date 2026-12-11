@@ -1,10 +1,20 @@
-"""Identify an original pending UART through one verified controller and USB reader."""
+"""Identify an original pending UART through one verified controller and USB reader.
+
+Three modes share one worker. With a preselected UART (``key`` and
+``connection_id``) only that UART may echo. Without one, the Go owner admits
+the task under the exclusive station USB enumeration lock and the UART that
+uniquely echoes the loader's link nonce becomes the target (``bind-uart``).
+``verify`` resets a saved slot and accepts the bound board's own UART echo
+or, with no echo, the bound board's own serial read over USB; it never binds.
+"""
 from dataclasses import dataclass, field
+import hashlib
+import logging
 import time
 
 from .request_client import request_client_id, valid_client_id
 from .control_slots import _slot_digest
-from .esphome_control import PROVIDER
+from .esphome_control import PROVIDER, controller_role
 from .flash_discovery import _encoded, _selector
 from .flash_runner import BoardControl, FlashBinding, SerialEndpoint, executor_capabilities
 from .flash_store import validate_request
@@ -14,7 +24,7 @@ from .native_flash_identity import EEPROMTask
 from .native_flash_probe import _unverified
 from .storage import IdentityError
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
-from .transactions import transactions_for
+from .transactions import TransactionError, transactions_for
 from .wiring_diagnosis import BootOutputObserver, WiringEvidence, echo_status, identity_status, record_diagnosis
 
 TASK_KIND = 'hardware-enter-download'
@@ -121,17 +131,165 @@ class LinkProbe:
             links.cancel(token)
 
 
-def start(slots, payload):
+@dataclass
+class EchoConsole:
+    """The console that echoed without a preselection, or none yet.
+
+    It only reads the existing Device attributes; no reader is opened.
+    ``check`` keeps the parent task and, once found, the echoing console's
+    attachment current. ``connection_id`` is '' until the echo.
+    """
+    manager: object
+    verify_serial: str = ''
+    parent: object = field(default=None, repr=False)
+    device: object = None
+    stop: object = None
+    connection_id: str = ''
+
+    def eligible(self, device):
+        """A collected, present, physical, non-controller console that may echo."""
+        return (device.present and device.fd is not None and getattr(device, 'simulated', False) is not True
+                and not controller_role(device) and not device.stop.is_set()
+                and self.manager.devices.get(device.by_path) is device
+                and (device.serial == self.verify_serial if self.verify_serial else not device.serial))
+
+    def select(self, device):
+        with self.manager.lock:
+            if not self.eligible(device):
+                raise TaskError('回显串口已变化，无法核对接线', 409)
+            # Same local guard as a preselected UART: no running console
+            # operation or file transfer on the echoing console.
+            if device.operation_lock.locked() or device.file_transfer.active:
+                raise TaskError('回显串口正在使用，请结束后重试', 423)
+            self.device, self.stop, self.connection_id = device, device.stop, device.connection_id
+
+    def check(self):
+        if self.parent is not None:
+            self.parent.check()
+        device = self.device
+        if device is None:
+            return
+        with self.manager.lock:
+            if not self.eligible(device) or device.stop is not self.stop or device.connection_id != self.connection_id:
+                raise TaskError('回显串口已变化，无法核对接线', 409)
+
+
+@dataclass
+class AnyLinkProbe:
+    """Link probe without a preselected UART.
+
+    The loader's link nonce must echo on exactly one eligible console. That
+    console is recorded with the Go owner (bind-uart) before the EEPROM read
+    finishes, so the reader's evidence and the later binding name it. Zero
+    and several echoes fail with uart-not-wired and uart-ambiguous; a
+    verification may instead pass with no echo when the USB side reads the
+    bound board's own serial.
+    """
+    discovery: object
+    console: EchoConsole
+    owner: object
+    task_id: str
+
+    def __post_init__(self):
+        # Where the link nonce echoed and which USB modes the probe saw;
+        # devices only, never console text.
+        self.evidence = {'status': 'not-sent', 'consoles': [], 'modes': []}
+
+    @property
+    def connection_id(self):
+        # The reader's link evidence; '' when a verification had no echo.
+        return self.console.connection_id
+
+    record_verified = LinkProbe.record_verified
+    record = LinkProbe.record
+
+    def __call__(self, binding, check, *, allow_bootrom=False):
+        links = self.discovery.manager.console_links
+        token = links.start()
+        try:
+            self.console.check()
+            probe = self.discovery.executor.discover(self.discovery.argv, probe=True, device=binding.device,
+                                                      check=check, link_token=token)
+            items = probe.get('devices') if isinstance(probe, dict) else None
+            if (not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict)
+                    or _selector(items[0].get('device')) != binding.device):
+                raise TaskError('无法核实当前 USB 下载设备的串口回显', 409)
+            item = items[0]
+            self.evidence['modes'].append(item.get('mode') if item.get('mode') in ('bootrom', 'loader') else 'unknown')
+            if allow_bootrom and item.get('mode') == 'bootrom':
+                return item
+            if item.get('link_sent') is not True:
+                self.evidence.update(status='not-sent', consoles=[])
+                raise TaskError('无法核实当前 USB 下载设备的串口回显', 409)
+            echoed = links.finish(token, settle=1.0)
+            with self.console.manager.lock:
+                consoles = [device for device in echoed if self.console.eligible(device)]
+                other = [device for device in echoed if device not in consoles]
+            verify = bool(self.console.verify_serial)
+            if len(echoed) > 1:
+                self.evidence.update(status='ambiguous', consoles=list(echoed))
+                raise TaskError('有多根串口回显识别暗号，无法唯一绑定，请核对接线', 409)
+            if other:
+                # One echo, but on a console that is identified (as another
+                # board), a controller or not collected: never bound.
+                self.evidence.update(status='other', consoles=list(echoed))
+                raise TaskError('识别暗号回显在另一根已识别的串口上，未绑定，请核对接线', 409)
+            if not consoles:
+                self.evidence.update(status='none', consoles=[])
+                if verify:
+                    # Verification may still pass on the bound board's own
+                    # USB serial; the Go owner checks it at slot-verified.
+                    self.console.check()
+                    check()
+                    return item
+                raise TaskError('加载器已启动，但没有任何串口回显识别暗号，请核对串口线是否接在采集器上', 409)
+            self.evidence.update(status='unique', consoles=list(consoles))
+            if self.console.device is None:
+                self.console.select(consoles[0])
+                # The task must still hold the exclusive USB enumeration lock;
+                # the Go owner moves the UART reservation to this console.
+                self.owner.control_download('bind-uart', task_id=self.task_id, actor='web',
+                                            connection_id=self.console.connection_id)
+            elif consoles[0] is not self.console.device:
+                raise TaskError('识别暗号回显在另一根串口上，请核对接线', 409)
+            self.console.check()
+            check()
+            return item
+        finally:
+            links.cancel(token)
+
+
+def any_uart_available(tasks):
+    """Whether a slot task may skip the preselected UART.
+
+    Only the Go registry owner admits a slot identification under the
+    exclusive station USB enumeration lock, which proves no other reset on
+    this station can produce the echo. The Python registry and older
+    collectors keep requiring a preselected UART.
+    """
+    owner = getattr(tasks, 'registry_owner', None)
+    return getattr(owner, 'supports_board', False) is True and callable(getattr(owner, 'control_download', None))
+
+
+def start(slots, payload, *, verify=False):
     if set(payload) - {'action', 'actor', 'key', 'scan', 'slot', 'revision', 'request_id', 'connection_id', 'client_id'}:
         raise TaskError('槽位识别请求无效')
     slot, scan_id, connection = (payload.get(name) for name in ('slot', 'scan', 'connection_id'))
     request_id, client = payload.get('request_id'), request_client_id(payload)
-    if (not all(isinstance(value, str) and value for value in (slot, scan_id, connection))
-            or not valid_client_id(client)):
+    if not all(isinstance(value, str) and value for value in (slot, scan_id)) or not valid_client_id(client):
         raise TaskError('请选择槽位和当前串口连接')
     manager = slots.manager
     tasks = manager.tasks
     owner = tasks.registry_owner
+    any_uart = connection is None and payload.get('key') is None
+    if verify and not any_uart:
+        raise TaskError('槽位识别请求无效')
+    if not any_uart and not (isinstance(connection, str) and connection and isinstance(payload.get('key'), str)):
+        raise TaskError('请选择槽位和当前串口连接')
+    if any_uart and not any_uart_available(tasks):
+        # Without the exclusive lock, keep requiring the preselected UART.
+        raise TaskError('当前工位无法独占 USB 枚举，无法复位核对槽位' if verify
+                        else '当前工位无法独占 USB 枚举，请先选择待识别串口', 409)
     digest = tasks.store.request_digest({key: payload.get(key) for key in ('action', 'slot', 'scan', 'connection_id')})
     validate_request(request_id, digest)
 
@@ -162,50 +320,83 @@ def start(slots, payload):
         live = scan.inventory.get(slot, {})
         entity = live.get('entities', {}).get('enter-download')
         if not entity:
+            # A reset-only slot cannot be identified or verified.
             raise TaskError('请选择支持下载模式的槽位', 409)
         saved = document.get('home_assistant', {}).get(origin, {}).get('slots', {}).get(slot) or old.get(slot, {})
         prior = saved.get('serial', '')
-        if prior and (slots._online(prior) or prior in slots.in_use):
+        if verify:
+            if not prior:
+                raise TaskError('该槽位尚未绑定板卡，无法复位核对', 409)
+            # The bound board may be online; the Go admission refuses running
+            # tasks, leases, holds and center allocations with 423.
+            if prior in slots.in_use:
+                raise TaskError('该槽位的板卡仍被控制任务占用', 423)
+        elif prior and (slots._online(prior) or prior in slots.in_use):
             raise TaskError('该槽位的原板卡在线或仍被任务占用', 423)
-        device = manager.resolve(payload.get('key') or '')
-        if device is None:
-            raise TaskError('待识别串口已变化，请重新打开', 409)
-        console = SlotConsole(manager, device, connection, device.stop)
-        console.check()
+        if any_uart:
+            console = EchoConsole(manager, prior if verify else '')
+            # The admission key stands in for the unknown UART. It derives
+            # from the request so a retry replays the original task.
+            connection = hashlib.sha256(('slot-any-uart\0' + request_id + '\0' + digest).encode()).hexdigest()[:24]
+        else:
+            device = manager.resolve(payload.get('key') or '')
+            if device is None:
+                raise TaskError('待识别串口已变化，请重新打开', 409)
+            console = SlotConsole(manager, device, connection, device.stop)
+            console.check()
         command = SlotAction(origin, token, slot, 'enter-download', entity, False)
         controller = {'slot_digest': _slot_digest(origin, slot), 'prior_serial': prior,
                       'controller': live['name'], 'slot_number': live['number']}
+        if any_uart:
+            controller['any_uart'] = True
+        if verify:
+            controller['verify'] = True
+        saving = {'origin': origin, 'key': slot, 'inventory': live, 'slots': slots}
 
     def check_wiring():
         with manager.lock, slots.lock:
             if (manager.hardware.document != document
                     or slots.settings.snapshot()['revision'] != snapshot['revision']):
                 raise TaskError('接线清单已变化，未发送控制请求', 409)
-            if prior and (slots._online(prior) or prior in slots.in_use):
+            if prior and not verify and (slots._online(prior) or prior in slots.in_use):
                 raise TaskError('该槽位的原板卡已上线或被占用，未发送控制请求', 423)
+            if verify and prior in slots.in_use:
+                raise TaskError('该槽位的板卡仍被控制任务占用，未发送控制请求', 423)
 
     def send(check, outcome, transport):
         command.run(check, outcome=outcome)
 
-    return start_download(console, controller, client, request_id, digest, check_wiring, send, replay)
+    return start_download(console, controller, client, request_id, digest, check_wiring, send, replay,
+                          connection=connection, saving=saving)
 
 
 
 
-def start_download(console, controller, client, request_id, digest, check_wiring, send, replay, *, endpoint=None):
+def start_download(console, controller, client, request_id, digest, check_wiring, send, replay, *, endpoint=None,
+                   connection=None, saving=None):
+    """Run one slot task: control, new USB target, link echo, EEPROM read, bind.
+
+    ``console`` is a SlotConsole for a preselected UART or an EchoConsole
+    when the UART is decided by the unique echo (``controller['any_uart']``).
+    ``saving`` names the Home Assistant slot to save after the binding.
+    """
     from .flash_tasks import _discovery
 
-    manager, device, connection = console.manager, console.device, console.connection_id
+    manager, device = console.manager, console.device
+    any_uart, verify = controller.get('any_uart') is True, controller.get('verify') is True
+    connection = connection if any_uart else console.connection_id
     tasks = manager.tasks
-    transactions = transactions_for(device)
-    transactions.check_owner('web', client)
-    if device.operation_lock.locked() or device.file_transfer.active:
-        raise TaskError('待识别串口正在使用，请结束后重试', 423)
+    transactions = transactions_for(device) if device is not None else None
+    if transactions is not None:
+        transactions.check_owner('web', client)
+        if device.operation_lock.locked() or device.file_transfer.active:
+            raise TaskError('待识别串口正在使用，请结束后重试', 423)
     discovery = _discovery(manager)
     capabilities = executor_capabilities(discovery.argv) if discovery.argv else None
     if not discovery.argv or 'eeprom_identity' not in (capabilities or ()):
         raise TaskError('请安装支持板载身份读取的刷机执行器', 409)
     provider = controller.get('provider', 'home-assistant')
+    prior = controller.get('prior_serial', '')
 
     def run(context):
         console.parent = context
@@ -214,10 +405,11 @@ def start_download(console, controller, client, request_id, digest, check_wiring
                    'slot': controller['slot_number'], 'observation': 'not-checked'}
         context.store.update(context.id, result={'control': receipt})
         context.stage('checking-board-control-target')
-        evidence = WiringEvidence('identity')
+        evidence = WiringEvidence('verify' if verify else 'identity', any_uart=any_uart)
         evidence.controller(present=True, provider=provider, identity=controller['controller'])
         evidence.executor(available=True, capabilities=capabilities)
-        evidence.uart(device, connection)
+        if not any_uart:
+            evidence.uart(device, connection)
         observer = BootOutputObserver()
         issued = []
 
@@ -245,31 +437,41 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             else:
                 context.mark_outcome(value)
 
-        try:
-            with transactions.actor_scope('web', client), \
-                    transactions.task_scope(context.cancelled, connection, console.stop, task_id=context.id), \
-                    transactions.begin(TASK_KIND, 31, expected_connection=connection) as lease:
-                def check_dispatch():
-                    lease.check()
-                    check_before_control()
+        def control(check_dispatch):
+            check_dispatch()
+            context.stage('recording-existing-usb-targets')
+            before = {(row['target_id'], row['target_generation']) for row in _targets(discovery)}
+            # Only bytes received from here on count as boot output.
+            observer.begin(manager)
+            send(check_dispatch, outcome, transport)
+            evidence.controller(present=True, provider=provider, identity=controller['controller'],
+                                transport=receipt.get('transport', ''))
+            evidence.control(receipt, issued=bool(issued))
+            if not receipt.get('acknowledged'):
+                raise TaskError('未收到控制器的下载模式确认，请核对原任务和板卡状态', 502)
+            return before
 
-                check_dispatch()
-                context.stage('recording-existing-usb-targets')
-                before = {(row['target_id'], row['target_generation']) for row in _targets(discovery)}
-                # Only bytes received from here on count as boot output.
-                observer.begin(manager)
-                send(check_dispatch, outcome, transport)
-                evidence.controller(present=True, provider=provider, identity=controller['controller'],
-                                    transport=receipt.get('transport', ''))
-                evidence.control(receipt, issued=bool(issued))
-                if not receipt.get('acknowledged'):
-                    raise TaskError('未收到控制器的下载模式确认，请核对原任务和板卡状态', 502)
+        try:
+            if transactions is None:
+                # No UART is known before the echo, so no console lease is
+                # taken yet. The controller is reached over the network and
+                # nothing is written to any UART.
+                before = control(check_before_control)
+            else:
+                with transactions.actor_scope('web', client), \
+                        transactions.task_scope(context.cancelled, connection, console.stop, task_id=context.id), \
+                        transactions.begin(TASK_KIND, 31, expected_connection=connection) as lease:
+                    def check_dispatch():
+                        lease.check()
+                        check_before_control()
+
+                    before = control(check_dispatch)
             context.stage('checking-usb-identity')
             target = _wait_for_new_target(discovery, console, before, observer, evidence)
             binding = FlashBinding('', 1, '', {}, BoardControl(), SerialEndpoint('none'), 'auto-' + target['id'],
                                    discovery.argv, _selector(target['document']['device']), target_id=target['id'],
                                    target_generation=target['generation'])
-            probe = LinkProbe(discovery, console)
+            probe = AnyLinkProbe(discovery, console, owner, context.id) if any_uart else LinkProbe(discovery, console)
             read = EEPROMTask(discovery, binding, 'web', link_probe=probe)
             console.check()
             read.call('accept', client_id=client, target_id=target['id'], generation=target['generation'],
@@ -285,9 +487,10 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             reader = tasks.store.get(read.task_id)
             result = reader.get('result') or {}
             serial = result.get('serial') if isinstance(result.get('serial'), str) else ''
+            linked = probe.evidence['status'] == 'unique' or verify and probe.evidence['status'] == 'none'
             status, reason = identity_status(
                 reader, registry=getattr(manager, 'board_registry', None), target_id=target['id'],
-                targets=_targets(discovery), link_verified=probe.evidence['status'] == 'unique')
+                targets=_targets(discovery), link_verified=linked, expected_serial=prior if verify else '')
             evidence.identity(status, serial, reason)
             if reader['state'] != 'completed' or result.get('target_generation') != read.generation:
                 raise TaskError(reader.get('error') or '未能核实下载设备的板载序列号', 409)
@@ -296,8 +499,23 @@ def start_download(console, controller, client, request_id, digest, check_wiring
                 # serial; the diagnosis says which one it was.
                 raise TaskError(_IDENTITY_MESSAGES.get(status, '未能核实下载设备的板载序列号'), 409)
             console.check()
+            if verify:
+                return _finish_verification(context, owner, manager, console, target, serial, evidence, receipt)
+            echo, echo_connection = console.device, console.connection_id
             try:
-                manager.bind_linked_console(device, serial, connection, slot_task=context.id)
+                if any_uart:
+                    # The echoing UART gets the same local lease as a
+                    # preselected one before its identity changes.
+                    leased = transactions_for(echo)
+                    with leased.actor_scope('web', client), \
+                            leased.task_scope(context.cancelled, echo_connection, console.stop, task_id=context.id), \
+                            leased.begin(TASK_KIND, 31, expected_connection=echo_connection):
+                        manager.bind_linked_console(echo, serial, echo_connection, slot_task=context.id)
+                else:
+                    manager.bind_linked_console(echo, serial, echo_connection, slot_task=context.id)
+            except TransactionError as error:
+                evidence.binding('failed')
+                raise TaskError(str(error), getattr(error, 'status', 409)) from error
             except IdentityError:
                 # Another board took this serial or the connection changed
                 # after the identity check; the receipt must not say bound.
@@ -306,8 +524,12 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             evidence.binding('requested')
             diagnosis = record_diagnosis(context, owner, evidence, receipt)
             reply = {'ok': True, 'action': 'enter-download', 'control': receipt, 'control_result': 'acknowledged'}
+            if any_uart:
+                reply['uart'] = {'connection_id': echo_connection, 'port': getattr(echo, 'dev', '')}
             if diagnosis is not None:
                 reply['diagnosis'] = diagnosis
+            if saving is not None:
+                reply['slot_binding'] = _save_slot(context, owner, saving, serial)
             return reply
         except RegistryUnavailable:
             # The registry owner is unavailable; do not add another call.
@@ -330,6 +552,42 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             return task
         raise
     return {'task': task}
+
+
+def _finish_verification(context, owner, manager, console, target, serial, evidence, receipt):
+    """Record slot-verified; the Go owner completes the task. Nothing is bound."""
+    echo = console.device
+    path = getattr(echo, 'by_path', '') if echo is not None else str(target.get('document', {}).get('endpoint', ''))
+    try:
+        manager.board_registry.record_slot_verified(serial, path, context.id, console.connection_id or None)
+    except IdentityError:
+        evidence.binding('failed')
+        raise
+    evidence.binding('not-requested')
+    diagnosis = record_diagnosis(context, owner, evidence, receipt)
+    reply = {'ok': True, 'action': 'enter-download', 'control': receipt, 'control_result': 'acknowledged',
+             'verified_by': 'uart-echo' if echo is not None else 'usb-serial'}
+    if diagnosis is not None:
+        reply['diagnosis'] = diagnosis
+    return reply
+
+
+def _save_slot(context, owner, saving, serial):
+    """Save the slot after the Go binding and record the outcome on the task.
+
+    A failure never undoes the identity binding; the receipt then reports
+    身份已绑定、槽位未保存 and the existing manual save stays available.
+    """
+    saved = saving['slots'].save_identified_slot(saving['origin'], saving['key'], serial,
+                                                 inventory=saving['inventory'])
+    record = {key: saved[key] for key in ('state', 'reason', 'revision') if saved.get(key)}
+    try:
+        owner.control_download('slot-binding', task_id=context.id, actor='web', serial=serial, observation=record)
+    except TaskError as error:
+        # The Go transaction already completed the task. Its receipt keeps
+        # pending-save, which still offers the manual save.
+        logging.getLogger(__name__).warning('Task %s could not record its slot save (%s)', context.id, error.status)
+    return saved
 
 
 def _targets(discovery):

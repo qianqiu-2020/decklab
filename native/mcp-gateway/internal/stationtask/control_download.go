@@ -116,6 +116,9 @@ func (binding boardTaskBinding) controlResources(serial, connection string) []st
 		return binding.uartIdentifyResources(serial, connection)
 	}
 	if binding.SlotControl != nil {
+		if binding.SlotEvidence != nil && binding.SlotEvidence.UART != "" {
+			connection = binding.SlotEvidence.UART
+		}
 		resources := binding.SlotControl.resources(connection)
 		if binding.SlotEvidence != nil && binding.SlotEvidence.USB != nil {
 			usb := binding.SlotEvidence.USB
@@ -546,6 +549,17 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 		len(req.Observation) > 768<<10 || req.USBObservation != "" && (req.Action != "stopped" ||
 		(req.USBObservation != downloadNoMatch && req.USBObservation != downloadOriginalADB)) {
 		return controlDownloadReply{}, controlDownloadInvalid
+	}
+	switch req.Action {
+	case "bind-uart", "slot-binding":
+		// Steps of a slot identification, which is not a resolved download.
+		return boardTransaction(ctx, db, func(tx *sql.Tx) (controlDownloadReply, error) {
+			changed := true
+			if req.Action == "bind-uart" {
+				return controlDownloadReply{Changed: &changed}, bindSlotUART(ctx, tx, req)
+			}
+			return controlDownloadReply{Changed: &changed}, recordSlotBinding(ctx, tx, req)
+		})
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (controlDownloadReply, error) {
 		var state, actor, client, serial, connection, metadata string

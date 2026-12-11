@@ -196,6 +196,16 @@ class NativeBoardCatalogue:
     def record_identification(self, serial, action, path):
         self._record('record-identification', serial=serial, source_event=action, path=path)
 
+    def record_slot_verified(self, serial, path, task_id, connection_id=None):
+        """Complete a slot verification with its slot-verified event.
+
+        The Go owner checks the verification task's USB and UART proof and
+        ends the task in the same transaction; no identity changes.
+        """
+        link = {'connection_id': connection_id} if connection_id else {}
+        self._record('record-identification', serial=serial, source_event='slot-verified', path=path,
+                     slot_task_id=task_id, **link)
+
     def record_adb_path(self, serial, path):
         self._record('record-adb-path', serial=serial, path=path)
 

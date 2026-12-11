@@ -161,19 +161,30 @@ class BootOutputObserver:
 
 
 def echo_status(consoles, selected):
-    """Normalise the consoles that echoed one link nonce."""
+    """Normalise the consoles that echoed one link nonce.
+
+    ``selected`` None means no UART was preselected: one echo is unique.
+    """
     if not consoles:
         return 'none'
     if len(consoles) > 1:
         return 'ambiguous'
-    return 'unique' if consoles[0] is selected else 'other'
+    return 'unique' if selected is None or consoles[0] is selected else 'other'
 
 
 class WiringEvidence:
-    """Evidence for the Go wiring classifier (see wiring_diagnosis.go)."""
+    """Evidence for the Go wiring classifier (see wiring_diagnosis.go).
 
-    def __init__(self, mode='identity'):
+    ``mode`` is identity, pair-only or verify. ``any_uart`` means no UART was
+    preselected: the UART that uniquely echoes the link nonce is the target,
+    so the evidence has no ``uart`` until that echo; a verification always
+    starts this way.
+    """
+
+    def __init__(self, mode='identity', *, any_uart=False):
         self.document = {'version': VERSION, 'mode': mode}
+        if any_uart or mode == 'verify':
+            self.document['any_uart'] = True
 
     def controller(self, *, present, provider='', key='', connection_id='', identity='', transport=''):
         self.document['controller'] = {

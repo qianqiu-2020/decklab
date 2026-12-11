@@ -15,6 +15,20 @@ from .board_maintenance import maintenance_for
 from .hardware import HardwareBook
 from .tasks import TaskError
 from .transactions import TransactionError, transactions_for
+from .web_settings import SettingsError
+
+SLOT_UNSAVED_MESSAGE = '身份已绑定、槽位未保存'
+
+
+class _SlotSaveSkipped(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _unsaved(reason):
+    """The receipt of an identity that is bound while its slot is not saved."""
+    return {'state': 'identity-bound-slot-unsaved', 'reason': reason, 'message': SLOT_UNSAVED_MESSAGE}
 
 
 def _slot_digest(origin, key):
@@ -108,7 +122,7 @@ class ControlSlots:
         owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
         return owner if getattr(owner, 'supports_board', False) else None
 
-    def _apply(self, edited, revision, *, native_targets=None, native_slots=()):
+    def _apply(self, edited, revision, *, native_targets=None, native_slots=(), ignore_task_id=''):
         active = HardwareBook(edited)
         document = {'version': 1, 'documents': {'hardware': edited}}
 
@@ -119,17 +133,108 @@ class ControlSlots:
 
         if native_targets is not None:
             owner = self._registry()
+            options = {'ignore_task_id': ignore_task_id} if ignore_task_id else {}
 
             def commit(persist):
                 # Keep the file CAS and the live provider update in the same
                 # owner admission window. The callback cannot call the owner.
-                owner.commit_control_wiring(native_targets, native_slots, lambda: activate(persist()))
+                owner.commit_control_wiring(native_targets, native_slots, lambda: activate(persist()), **options)
 
             saved = self.settings.save(document, revision, commit=commit)
         else:
             saved = self.settings.save(document, revision)
             activate(saved['revision'])
         return saved['revision']
+
+    def save_identified_slot(self, origin, key, serial, *, allow_agent=None, task_id='', inventory=None):
+        """Save the Home Assistant slot binding of an identified board.
+
+        Shared by the single-slot identification and the batch. The identity
+        is already bound, so a failure here never undoes it: the caller puts
+        the returned receipt in its task result and the user can save the
+        slot manually. Each attempt re-reads the settings snapshot; a revision
+        conflict is retried once.
+
+        ``allow_agent`` None keeps the value of the same board already bound
+        to this slot. A board new to the slot never inherits the previous
+        board's AI permission and starts with False. Label and port interval
+        live in the registry and are untouched here. ``task_id`` names a
+        running batch whose own holds the Go wiring check may ignore; a
+        finished single-slot task has none.
+
+        Returns {'state': 'saved', 'revision': ...} or
+        {'state': 'identity-bound-slot-unsaved', 'reason': ..., 'message': ...}.
+        """
+        last = 'rejected'
+        for _ in range(2):
+            try:
+                return self._save_identified_slot(origin, key, serial, allow_agent, task_id, inventory)
+            except _SlotSaveSkipped as skipped:
+                return _unsaved(skipped.reason)
+            except SettingsError as error:
+                # The settings file revision moved between the snapshot and
+                # the compare-and-swap: re-read and try once more.
+                if error.status != 409:
+                    return _unsaved('rejected')
+                last = 'revision-conflict'
+            except (TaskError, TransactionError) as error:
+                status = getattr(error, 'status', 409)
+                return _unsaved('board-busy' if status == 423 else 'unavailable' if status >= 500 else 'rejected')
+            except (ValueError, OSError):
+                return _unsaved('unavailable')
+        return _unsaved(last)
+
+    def _save_identified_slot(self, origin, key, serial, allow_agent, task_id, inventory):
+        if self.settings is None:
+            raise _SlotSaveSkipped('unavailable')
+        owner = self._registry()
+        with (self.manager.lock if owner is not None else nullcontext()), self.lock:
+            snapshot = self.settings.snapshot(secrets=True)
+            document = snapshot['configuration']['documents'].get('hardware', {})
+            if self.manager.hardware.document != document:
+                raise _SlotSaveSkipped('wiring-changed')
+            config = document.get('home_assistant', {}).get(origin)
+            if config is None or not ha_slots.controller_token(config, ha_slots.controller_id(key)):
+                # The slot's controller credential was never saved: only the
+                # manual save with a fresh scan can store it.
+                raise _SlotSaveSkipped('token-not-saved')
+            if legacy_slots(document, origin, {key: inventory} if inventory else {}).get(key):
+                raise _SlotSaveSkipped('legacy-slot')
+            current = config.get('slots', {}).get(key)
+            for url, other in document.get('home_assistant', {}).items():
+                for other_key, row in other.get('slots', {}).items():
+                    if row.get('serial') == serial and (url, other_key) != (origin, key):
+                        raise _SlotSaveSkipped('bound-elsewhere')
+            same = current is not None and current.get('serial') == serial
+            keep = current.get('allow_agent', False) if same else False
+            permission = keep if allow_agent is None else allow_agent is True
+            if same and current.get('allow_agent', False) == permission and not current.get('suspended_on'):
+                return {'state': 'saved', 'revision': snapshot['revision']}
+            source = inventory or current
+            entities = {action: entity for action, entity in (source or {}).get('entities', {}).items()
+                        if action in ('reset', 'enter-download')}
+            if not entities:
+                raise _SlotSaveSkipped('wiring-changed')
+            affected = {serial}
+            if current and current.get('serial') and current['serial'] != serial:
+                if self._online(current['serial']):
+                    raise _SlotSaveSkipped('board-busy')
+                affected.add(current['serial'])
+            maintenance = maintenance_for(self.manager)
+            if affected & self.in_use or maintenance and any(maintenance.holds(sn) for sn in affected):
+                raise _SlotSaveSkipped('board-busy')
+            edited = deepcopy(document)
+            slots = edited['home_assistant'][origin].setdefault('slots', {})
+            row = dict(current) if same else {}
+            row.pop('suspended_on', None)
+            row.update(serial=serial, allow_agent=permission, name=source.get('name', row.get('name', '')),
+                       area=source.get('area', row.get('area', '')), entities=entities)
+            slots[key] = row
+            native_targets = ({sn: sn == serial for sn in sorted(affected)} if owner is not None else None)
+            native_slots = [_slot_digest(origin, key)] if owner is not None else ()
+            revision = self._apply(edited, snapshot['revision'], native_targets=native_targets,
+                                   native_slots=native_slots, ignore_task_id=task_id if owner is not None else '')
+            return {'state': 'saved', 'revision': revision}
 
     def unbind(self, serial, *, restore_on_rejection=False):
         """An explicit board change empties the old board's control slot."""
@@ -280,6 +385,13 @@ class ControlSlots:
         if owner is not None and op == 'identify-slot':
             from .native_slot_control import start
             return start(self, payload)
+        if op == 'verify-slot':
+            # Reset verification needs the Go owner's exclusive USB
+            # enumeration lock and its slot-verified transaction.
+            if owner is None:
+                raise TaskError('当前工位无法独占 USB 枚举，无法复位核对槽位', 409)
+            from .native_slot_control import start
+            return start(self, payload, verify=True)
         snapshot = self.settings.snapshot(secrets=True)
         document = snapshot['configuration']['documents'].get('hardware', {})
         connections = document.get('home_assistant', {})
@@ -477,6 +589,10 @@ class ControlSlots:
 
         slot, request_id = payload.get('slot'), payload.get('request_id')
         connection_id = payload.get('connection_id')
+        if connection_id is None and payload.get('key') is None and isinstance(slot, str) and slot:
+            # Only the Go owner's exclusive USB enumeration lock allows an
+            # identification without a preselected UART.
+            raise TaskError('当前工位无法独占 USB 枚举，请先选择待识别串口', 409)
         if not all(isinstance(value, str) and value for value in (slot, request_id, connection_id)):
             raise TaskError('请选择槽位和当前串口连接')
         tasks = self.manager.tasks

@@ -332,6 +332,11 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				if err := binding.SlotControl.validateTarget(ctx, tx, connection, req.TaskID); err != nil {
 					return false, err
 				}
+				if binding.SlotControl.AnyUART {
+					if err := requireExclusiveSlotEnumeration(ctx, tx, req.TaskID); err != nil {
+						return false, err
+					}
+				}
 				if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, connection, binding); err != nil {
 					return false, err
 				}

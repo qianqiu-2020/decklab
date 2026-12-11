@@ -435,6 +435,153 @@ class StartDownloadTests(unittest.TestCase):
         self.assertFalse(any('diagnosis' in update.get('result', {}) for update in run.updates))
 
 
+class AnyUARTStartDownloadTests(unittest.TestCase):
+    """No preselected UART and reset verification, end to end with mocks."""
+
+    def run_slot(self, *, echo=('target',), serial='SN-EXAMPLE-1', verify=False, save=None, prior='',
+                 owner_reply=None):
+        from decklab_core.native_slot_control import EchoConsole
+        clock = FakeTime()
+        target = FakeDevice('a', 'uart-a', serial=prior if verify else '')
+        other = FakeDevice('b', 'uart-b')
+        devices = {'target': target, 'other': other}
+        manager = manager_with(target, other)
+        manager.bind_linked_console = Mock()
+        manager.board_registry = Mock(has_conflict=Mock(return_value=False))
+        owner = SimpleNamespace(supports_board=True, control_download=Mock(return_value={'changed': True}),
+                                wiring_diagnosis=Mock(return_value=owner_reply or diagnosis()))
+        updates = []
+        store = SimpleNamespace(readers={}, request_digest=lambda value: 'digest',
+                                update=lambda task_id, **fields: updates.append(fields))
+        store.get = lambda task_id: store.readers[task_id]
+        context = SimpleNamespace(id='slot-task', store=store, stage=Mock(), check=lambda: None, issued=Mock(),
+                                  mark_outcome=Mock(), cancelled=SimpleNamespace(wait=clock.wait))
+        outcome = {}
+
+        def start_board(kind, actor, client, serial_, run, **options):
+            outcome['options'] = options
+            try:
+                outcome['result'] = run(context)
+            except (TaskError, IdentityError) as error:
+                outcome['error'] = error
+            return {'id': context.id}
+        manager.tasks = SimpleNamespace(registry_owner=owner, store=store, start_board=start_board)
+        attached = []
+        discovery = Mock(argv=('fixture-executor',))
+        discovery.manager = manager
+        discovery.refresh.side_effect = lambda: {'available': True, 'targets': [
+            {'target_id': 'target-new', 'target_generation': 'generation-new', 'present': True, 'mode': 'bootrom',
+             'usb': {'port_path': [2, 3]}}] if attached else []}
+        discovery.get.return_value = {'id': 'target-new', 'generation': 'generation-new', 'document': {'device': USB}}
+        discovery.executor.discover.return_value = {'devices': [dict(device=USB, mode='loader', link_sent=True)]}
+        manager.console_links = Mock()
+        manager.console_links.finish.return_value = [devices[name] for name in echo]
+
+        def send(check, report, transport):
+            check()
+            report('issued')
+            attached.append(True)
+            report('acknowledged')
+
+        transaction = Mock()
+        transaction.actor_scope.return_value = transaction.task_scope.return_value = nullcontext()
+        transaction.begin.return_value = nullcontext(Mock())
+        reader = FakeReader(store)
+        reader.serial = serial
+        console = EchoConsole(manager, prior if verify else '')
+        controller = {'controller': 'controllerA', 'slot_number': 1, 'slot_digest': 'digest', 'prior_serial': prior,
+                      'any_uart': True}
+        if verify:
+            controller['verify'] = True
+        slots = Mock()
+        slots.save_identified_slot.side_effect = save or (lambda *args, **kwargs: {'state': 'saved', 'revision': 'r' * 64})
+        saving = None if verify else {'origin': 'origin', 'key': 'controllerA/1', 'inventory': {}, 'slots': slots}
+        with patch('decklab_core.flash_tasks._discovery', return_value=discovery), \
+                patch('decklab_core.native_slot_control.transactions_for', return_value=transaction) as leases, \
+                patch('decklab_core.native_slot_control.executor_capabilities', return_value={'eeprom_identity'}), \
+                patch('decklab_core.native_slot_control.EEPROMTask', reader), \
+                patch('decklab_core.native_slot_control.time', clock), \
+                patch('decklab_core.native_control_download.time', clock):
+            start_download(console, controller, 'client-1', 'request-1', 'digest', lambda: None, send, lambda: None,
+                           connection='k' * 24, saving=saving)
+        evidence = owner.wiring_diagnosis.call_args.kwargs['evidence'] if owner.wiring_diagnosis.called else None
+        return SimpleNamespace(outcome=outcome, manager=manager, target=target, other=other, owner=owner,
+                               evidence=evidence, slots=slots, leases=leases, updates=updates)
+
+    def test_unique_echo_binds_that_uart_and_saves_the_slot(self):
+        run = self.run_slot()
+        result = run.outcome['result']
+        run.owner.control_download.assert_any_call('bind-uart', task_id='slot-task', actor='web', connection_id='uart-a')
+        run.manager.bind_linked_console.assert_called_once_with(run.target, 'SN-EXAMPLE-1', 'uart-a', slot_task='slot-task')
+        self.assertEqual(result['uart'], {'connection_id': 'uart-a', 'port': '/dev/PORT_a'})
+        self.assertEqual(result['slot_binding'], {'state': 'saved', 'revision': 'r' * 64})
+        run.slots.save_identified_slot.assert_called_once_with('origin', 'controllerA/1', 'SN-EXAMPLE-1', inventory={})
+        run.owner.control_download.assert_called_with('slot-binding', task_id='slot-task', actor='web',
+                                                      serial='SN-EXAMPLE-1',
+                                                      observation={'state': 'saved', 'revision': 'r' * 64})
+        # The echoing UART got the same local lease as a preselected one.
+        run.leases.assert_called_once_with(run.target)
+        self.assertEqual(run.outcome['options']['connection_id'], 'k' * 24)
+        self.assertTrue(run.evidence['any_uart'])
+        self.assertNotIn('uart', run.evidence)
+        self.assertEqual(run.evidence['echo']['status'], 'unique')
+        self.assertNotIn('link', json.dumps(run.evidence).replace('link_', ''))
+
+    def test_zero_or_multiple_echoes_fail_with_diagnosis_and_never_bind(self):
+        for echo, status, code in (((), 'none', 'uart-not-wired'), (('target', 'other'), 'ambiguous', 'uart-ambiguous')):
+            with self.subTest(status=status):
+                run = self.run_slot(echo=echo, owner_reply=diagnosis(code))
+                self.assertIn('error', run.outcome)
+                run.manager.bind_linked_console.assert_not_called()
+                run.slots.save_identified_slot.assert_not_called()
+                self.assertFalse(any(call.args[0] == 'bind-uart' for call in run.owner.control_download.call_args_list))
+                self.assertEqual(run.evidence['echo']['status'], status)
+                self.assertEqual(run.updates[-1]['result']['diagnosis']['code'], code)
+
+    def test_identity_gate_holds_without_a_preselected_uart(self):
+        for serial, status in (('', 'empty'), ('0123456789ABCDEF', 'placeholder')):
+            with self.subTest(status=status):
+                run = self.run_slot(serial=serial)
+                self.assertIn('error', run.outcome)
+                run.manager.bind_linked_console.assert_not_called()
+                run.slots.save_identified_slot.assert_not_called()
+                self.assertEqual(run.evidence['identity']['status'], status)
+        with self.subTest(status='conflict'), \
+                patch('decklab_core.native_slot_control.identity_status', return_value=('conflict', '')):
+            run = self.run_slot()
+            run.manager.bind_linked_console.assert_not_called()
+
+    def test_failed_slot_save_keeps_the_identity_and_reports_pending_save(self):
+        unsaved = {'state': 'identity-bound-slot-unsaved', 'reason': 'revision-conflict', 'message': '身份已绑定、槽位未保存'}
+        run = self.run_slot(save=lambda *args, **kwargs: unsaved)
+        self.assertEqual(run.outcome['result']['slot_binding'], unsaved)
+        run.manager.bind_linked_console.assert_called_once()
+        run.owner.control_download.assert_called_with('slot-binding', task_id='slot-task', actor='web',
+                                                      serial='SN-EXAMPLE-1',
+                                                      observation={'state': 'identity-bound-slot-unsaved',
+                                                                   'reason': 'revision-conflict'})
+
+    def test_verification_uses_the_bound_uart_or_usb_serial_and_never_binds(self):
+        for echo, by in ((('target',), 'uart-echo'), ((), 'usb-serial')):
+            with self.subTest(by=by):
+                run = self.run_slot(echo=echo, verify=True, prior='SN-EXAMPLE-1')
+                self.assertEqual(run.outcome['result']['verified_by'], by)
+                run.manager.bind_linked_console.assert_not_called()
+                run.manager.board_registry.record_slot_verified.assert_called_once_with(
+                    'SN-EXAMPLE-1', 'a' if echo else '', 'slot-task', 'uart-a' if echo else None)
+                run.slots.save_identified_slot.assert_not_called()
+                self.assertEqual(run.evidence['mode'], 'verify')
+                self.assertEqual(run.evidence['binding'], {'status': 'not-requested'})
+
+    def test_verification_rejects_another_serial_without_touching_the_binding(self):
+        run = self.run_slot(echo=(), verify=True, prior='SN-EXAMPLE-1', serial='SN-EXAMPLE-2',
+                            owner_reply=diagnosis('serial-mismatch'))
+        self.assertRegex(str(run.outcome['error']), '不一致')
+        run.manager.board_registry.record_slot_verified.assert_not_called()
+        run.manager.bind_linked_console.assert_not_called()
+        self.assertEqual(run.evidence['identity']['status'], 'mismatch')
+
+
 class NativeOwnerTests(unittest.TestCase):
     def test_wrapper_is_read_only_and_checks_the_reply_shape(self):
         from decklab_core.native_registry_owner import NativeRegistryOwner

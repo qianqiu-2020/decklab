@@ -420,6 +420,144 @@ class ControlSlotsTests(unittest.TestCase):
                 self.assertEqual([call.args[0] for call in discovery.probe.call_args_list], ['other', 'attached'])
                 self.assertEqual(self.slots.execute({})['bindings'], before)
 
+    # Item 11: identification without a preselected UART and its auto-save.
+
+    def slot_row(self, key):
+        return next(row for row in self.slots.execute({'action': 'list'})['bindings'] if row['key'] == key)
+
+    def test_auto_save_binds_the_slot_and_keeps_permission_only_for_the_same_board(self):
+        self.save(self.scan(), {ONE: 'A'})        # saves controllerA's token, allow_agent True
+        live = slot('controllerA')
+        saved = self.slots.save_identified_slot(URL, ONE, 'A', inventory=live)
+        self.assertEqual(saved['state'], 'saved')
+        self.assertTrue(self.slot_row(ONE)['allow_agent'], 'same board keeps its AI permission')
+        self.assertEqual(self.slots.save_identified_slot(URL, ONE, 'A', inventory=live)['revision'],
+                         self.settings.snapshot()['revision'], 'an unchanged slot is not written again')
+        saved = self.slots.save_identified_slot(URL, ONE, 'B', inventory=live)
+        self.assertEqual(saved['state'], 'saved')
+        row = self.slot_row(ONE)
+        self.assertEqual((row['serial'], row['allow_agent']), ('B', False), 'a new board never inherits permission')
+        self.assertEqual(self.manager.hardware.command('B', 'reset', 'web').key, ONE)
+
+    def test_auto_save_retries_one_revision_conflict_then_reports_pending_save(self):
+        self.save(self.scan(), {ONE: 'A'})
+        live = slot('controllerA')
+        real = self.settings.save
+        calls = []
+
+        def conflicting(document, revision, **options):
+            calls.append(revision)
+            if len(calls) <= conflicts:
+                from decklab_core.web_settings import SettingsError
+                raise SettingsError('配置已被修改，请重新加载后再保存', 409)
+            return real(document, revision, **options)
+
+        for conflicts, state, serial in ((1, 'saved', 'B'), (2, 'identity-bound-slot-unsaved', 'A')):
+            with self.subTest(conflicts=conflicts), patch.object(self.settings, 'save', side_effect=conflicting):
+                calls.clear()
+                saved = self.slots.save_identified_slot(URL, ONE, serial, inventory=live)
+                self.assertEqual(saved['state'], state)
+                self.assertEqual(len(calls), 2, 'one retry after re-reading the snapshot')
+        self.assertEqual(saved, {'state': 'identity-bound-slot-unsaved', 'reason': 'revision-conflict',
+                                 'message': '身份已绑定、槽位未保存'})
+        self.assertEqual(self.slot_row(ONE)['serial'], 'B', 'a failed save leaves the saved slot unchanged')
+
+    def test_auto_save_never_moves_a_board_or_stores_an_unsaved_token(self):
+        self.save(self.scan(), {ONE: 'A'})
+        self.assertEqual(self.slots.save_identified_slot(URL, TWO, 'A', inventory=slot('controllerB')),
+                         {'state': 'identity-bound-slot-unsaved', 'reason': 'token-not-saved',
+                          'message': '身份已绑定、槽位未保存'})
+        self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'B'})
+        self.assertEqual(self.slots.save_identified_slot(URL, TWO, 'A', inventory=slot('controllerB'))['reason'],
+                         'bound-elsewhere')
+        self.manager.boards['A'].connection = SimpleNamespace(present=True, dev='COM8')
+        self.assertEqual(self.slots.save_identified_slot(URL, ONE, 'C', inventory=slot('controllerA'))['reason'],
+                         'board-busy', 'the previous board is still online')
+        self.assertEqual(self.slot_row(ONE)['serial'], 'A')
+
+    def test_without_the_exclusive_lock_identification_still_requires_a_preselected_uart(self):
+        scan = self.scan(TOKEN_B, controller='controllerB')
+        request = dict(action='identify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
+                       request_id='fixture-onboarding-2')
+        # Python registry mode: no Go owner, so no exclusive USB enumeration lock.
+        with self.assertRaisesRegex(TaskError, '无法独占 USB 枚举，请先选择待识别串口') as raised:
+            self.slots.execute(request)
+        self.assertEqual(raised.exception.status, 409)
+        with self.assertRaisesRegex(TaskError, '无法独占 USB 枚举，无法复位核对槽位'):
+            self.slots.execute(dict(request, action='verify-slot'))
+        # A Go owner without the control-download operation (older component).
+        from decklab_core import native_slot_control
+        owner = SimpleNamespace(supports_board=True)
+        self.manager.tasks = SimpleNamespace(registry_owner=owner)
+        with self.assertRaisesRegex(TaskError, '请先选择待识别串口'):
+            native_slot_control.start(self.slots, request)
+
+    def test_missing_slot_or_scan_is_an_invalid_request_not_a_changed_wiring(self):
+        from decklab_core import native_slot_control
+        self.manager.tasks = SimpleNamespace(registry_owner=Mock(supports_board=True))
+        for missing in ('slot', 'scan'):
+            request = dict(action='identify-slot', revision='r', scan='s', slot=TWO, request_id='fixture-request-3')
+            del request[missing]
+            with self.subTest(missing=missing), self.assertRaisesRegex(TaskError, '请选择槽位') as raised:
+                native_slot_control.start(self.slots, request)
+            self.assertEqual(raised.exception.status, 400)
+
+    def test_verification_refuses_reset_only_unbound_and_busy_slots(self):
+        from decklab_core import native_slot_control
+        reset_only = {ONE: dict(slot('controllerA'), entities={'reset': 'switch.controllera_board_1_reset'}),
+                      TWO: slot('controllerB')}
+        self.inventory.return_value = reset_only
+        self.save(self.scan(), {ONE: 'A'})
+        self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'B'})
+        tasks = self.manager.tasks = SimpleNamespace(registry_owner=Mock(supports_board=True),
+                                                     store=Mock(request_digest=Mock(return_value='d' * 64)))
+        tasks.registry_owner.match_board_request.return_value = None
+
+        def verify(key, controller):
+            scan = self.scan(TOKEN if controller == 'controllerA' else TOKEN_B, controller=controller)
+            return native_slot_control.start(self.slots, dict(
+                action='verify-slot', revision=scan['revision'], scan=scan['scan'], slot=key,
+                request_id='fixture-verify-1'), verify=True)
+
+        with self.assertRaisesRegex(TaskError, '支持下载模式的槽位') as raised:
+            verify(ONE, 'controllerA')
+        self.assertEqual(raised.exception.status, 409)
+        self.slots.in_use.add('B')
+        with self.assertRaisesRegex(TaskError, '仍被控制任务占用') as raised:
+            verify(TWO, 'controllerB')
+        self.assertEqual(raised.exception.status, 423)
+        self.slots.in_use.discard('B')
+        # A slot without a bound board has nothing to verify.
+        self.inventory.return_value = {**reset_only, 'controllerB/2': slot('controllerB', 2)}
+        with self.assertRaisesRegex(TaskError, '尚未绑定板卡'):
+            verify('controllerB/2', 'controllerB')
+        # A preselected UART is not part of a verification.
+        scan = self.scan(TOKEN_B, controller='controllerB')
+        with self.assertRaisesRegex(TaskError, '请求无效'):
+            native_slot_control.start(self.slots, dict(action='verify-slot', revision=scan['revision'],
+                                                       scan=scan['scan'], slot=TWO, request_id='fixture-verify-2',
+                                                       key='k', connection_id='c'), verify=True)
+
+    def test_verification_of_an_occupied_board_reports_the_blocking_task(self):
+        from decklab_core import native_slot_control
+        self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'B'})
+        self.manager.boards['B'].connection = SimpleNamespace(present=True, dev='COM9')   # online is allowed
+        blocked = TaskError('board task is still active', 423)
+        blocked.blocking_task_id = 'b' * 24
+        tasks = self.manager.tasks = SimpleNamespace(registry_owner=Mock(supports_board=True),
+                                                     store=Mock(request_digest=Mock(return_value='d' * 64)))
+        tasks.registry_owner.match_board_request.return_value = None
+        tasks.start_board = Mock(side_effect=blocked)
+        scan = self.scan(TOKEN_B, controller='controllerB')
+        with patch('decklab_core.flash_tasks._discovery', return_value=Mock(argv=('fixture',))), \
+                patch('decklab_core.native_slot_control.executor_capabilities', return_value={'eeprom_identity'}), \
+                self.assertRaises(TaskError) as raised:
+            self.slots.execute(dict(action='verify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
+                                    request_id='fixture-verify-3'))
+        self.assertEqual((raised.exception.status, raised.exception.blocking_task_id), (423, 'b' * 24))
+        controller = tasks.start_board.call_args.kwargs['slot_control']
+        self.assertEqual((controller['prior_serial'], controller['verify'], controller['any_uart']), ('B', True, True))
+
     def test_legacy_shared_token_still_allows_existing_bindings_and_restart(self):
         rows = {key: dict(slot(key.split('/')[0]), serial=serial, allow_agent=True)
                 for key, serial in ((ONE, 'A'), (TWO, 'B'))}

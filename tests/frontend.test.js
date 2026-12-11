@@ -5710,6 +5710,43 @@ test('wiring scopes tokens to the chosen controller and opens the task blocking 
   assert.equal(h.requests.filter(req => req.body?.action === 'identify-slot').length, 1);
 });
 
+test('slot identification reports the automatic slot save and keeps manual save when it failed', async () => {
+  for (const [binding, expected, pendingChange] of [
+    [{state:'saved', revision:'r'.repeat(64)}, /槽位接线已自动保存/, false],
+    [{state:'identity-bound-slot-unsaved', reason:'revision-conflict', message:'身份已绑定、槽位未保存'},
+      /身份已绑定、槽位未保存/, true],
+  ]) {
+    const h = harness({wiring:true, confirm:true});
+    const origin = 'https://ha.example.test', revision = 'fixture-revision';
+    const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+    const row = {key:'A/1', name:'Controller A', area:'Desk', entities:{'enter-download':'button.fixture'},
+      present:true, serial:'', allow_agent:false};
+    let saved = 0;
+    void h.wiring.open(null, {key:'fixture-key', connection_id:'fixture-uart'}, () => {}, 'COM13');
+    const request = action => h.take('/api/control-slots', req => req.body.action === action);
+    request('list').resolve({revision, connections:[origin], controllers, boards:[], bindings:[]});
+    await drain();
+    const dialog = h.document.body.children.at(-1);
+    const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+    const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+    const select = () => children(dialog).find(node => node.tagName === 'select');
+    select().value = 'A'; select().emit('change');
+    request('discover').resolve({origin, scan:'scope-a', controllers, slots:[row]});
+    await drain();
+    button('进入下载模式并识别').click();
+    const start = request('identify-slot');
+    start.resolve({task:{id:'a'.repeat(24), state:'completed', kind:'hardware-enter-download',
+      result:{serial:'SN-EXAMPLE-1', slot_binding:binding}}});
+    await drain();
+    assert.match(dialog.textContent, expected);
+    // A failed automatic save leaves this slot as a pending change, so the
+    // existing manual save stores it; a saved slot has nothing pending.
+    assert.equal(!!button('撤销变更'), pendingChange, JSON.stringify(binding));
+    saved += h.requests.filter(req => req.body?.action === 'save').length;
+    assert.equal(saved, 0, 'the browser never saves on its own');
+  }
+});
+
 test('moving between Home Assistant controllers confirms the old and new wiring together', async () => {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', serial = 'FIXTURE-BOARD';

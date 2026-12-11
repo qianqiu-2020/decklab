@@ -893,7 +893,7 @@ class NativeRegistryOwner:
 
         return self._call('board-switch', dict(fields, action='check'), consume=commit)
 
-    def commit_control_wiring(self, targets, slots, commit):
+    def commit_control_wiring(self, targets, slots, commit, *, ignore_task_id=''):
         self._require_board_runtime()
 
         def consume(reply):
@@ -903,8 +903,12 @@ class NativeRegistryOwner:
 
         # The inherited owner has no other client. Consume the approval
         # before releasing its request lock, so later task/lease admissions
-        # see the activated hardware configuration.
-        return self._call('check-control-wiring', {'targets': targets, 'slots': slots}, consume=consume)
+        # see the activated hardware configuration. A running batch passes
+        # its own task ID so its own slot and board holds do not block it.
+        request = {'targets': targets, 'slots': slots}
+        if ignore_task_id:
+            request['ignore_task_id'] = ignore_task_id
+        return self._call('check-control-wiring', request, consume=consume)
 
     def board_case_library(self, action, **params):
         self._require_board_runtime()

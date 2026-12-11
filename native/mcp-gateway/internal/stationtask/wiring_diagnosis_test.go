@@ -167,6 +167,37 @@ func TestWiringClassifierTableCoverage(t *testing.T) {
 		{"serial-mismatch", func(e *wiringDiagnosisEvidence) {
 			e.Identity = &wiringIdentity{Status: "mismatch"}
 		}, "serial-mismatch"},
+		// Without a preselected UART the unique echo decides; zero and
+		// several echoes keep their codes.
+		{"any-uart-unique", func(e *wiringDiagnosisEvidence) { e.AnyUART, e.UART = true, nil }, "ok"},
+		{"any-uart-none", func(e *wiringDiagnosisEvidence) {
+			e.AnyUART, e.UART = true, nil
+			e.Echo = &wiringEcho{Sent: true, Status: "none", Consoles: []wiringPort{}}
+		}, "uart-not-wired"},
+		{"any-uart-ambiguous", func(e *wiringDiagnosisEvidence) {
+			e.AnyUART, e.UART = true, nil
+			e.Echo = &wiringEcho{Sent: true, Status: "ambiguous", Consoles: []wiringPort{}}
+		}, "uart-ambiguous"},
+		{"any-uart-eeprom-empty", func(e *wiringDiagnosisEvidence) {
+			e.AnyUART, e.UART = true, nil
+			e.Identity = &wiringIdentity{Status: "empty"}
+		}, "eeprom-empty"},
+		// A verification may pass on the USB serial alone; another serial fails.
+		{"verify-usb-serial", func(e *wiringDiagnosisEvidence) {
+			e.Mode, e.AnyUART, e.UART = wiringDiagnosisModeVerify, true, nil
+			e.Echo = &wiringEcho{Sent: true, Status: "none", Consoles: []wiringPort{}}
+			e.Binding = &wiringBinding{Status: "not-requested"}
+		}, "ok"},
+		{"verify-mismatch", func(e *wiringDiagnosisEvidence) {
+			e.Mode, e.AnyUART, e.UART = wiringDiagnosisModeVerify, true, nil
+			e.Echo = &wiringEcho{Sent: true, Status: "none", Consoles: []wiringPort{}}
+			e.Identity = &wiringIdentity{Status: "mismatch"}
+		}, "serial-mismatch"},
+		{"verify-other-uart", func(e *wiringDiagnosisEvidence) {
+			e.Mode, e.AnyUART, e.UART = wiringDiagnosisModeVerify, true, nil
+			e.Echo = &wiringEcho{Sent: true, Status: "other",
+				Consoles: []wiringPort{{ConnectionID: "conn-uart2", Dev: "/dev/ttyUSB1", Serial: "OTHER-001"}}}
+		}, "echo-from-other-uart"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -182,6 +213,20 @@ func TestWiringClassifierTableCoverage(t *testing.T) {
 				t.Errorf("code = %q, want %q", d.Code, row.wantCode)
 			}
 		})
+	}
+}
+
+func TestWiringVerifyAndAnyUARTEvidenceShape(t *testing.T) {
+	for name, patch := range map[string]func(e *wiringDiagnosisEvidence){
+		"verify needs any_uart":            func(e *wiringDiagnosisEvidence) { e.Mode = wiringDiagnosisModeVerify },
+		"any_uart has no preselected UART": func(e *wiringDiagnosisEvidence) { e.AnyUART = true },
+		"unknown mode":                     func(e *wiringDiagnosisEvidence) { e.Mode = "rebind" },
+	} {
+		e := identityEvidence()
+		patch(&e)
+		if _, err := classifyWiringDiagnosis(e); err == nil {
+			t.Errorf("%s: invalid evidence was classified", name)
+		}
 	}
 }
 
