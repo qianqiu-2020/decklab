@@ -172,6 +172,75 @@ class PortHistoryRouteTests(unittest.TestCase):
                     self.assertEqual(result['error'], HISTORY_DENIED)
             self.assertEqual(len(registry.calls), calls)
 
+    def collector_request(self, fixture, query, headers):
+        """Call the collector directly, as a control plane would forward it."""
+        host, port = fixture.control.RequestHandlerClass.collector_socket[:2]
+        request = Request('http://%s:%d/api/port-history?%s' % (host, port, urlencode(query)), headers=headers)
+        try:
+            with urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except HTTPError as response:
+            with response:
+                return response.code, json.load(response)
+
+    def test_collector_denies_a_request_without_the_owner_header(self):
+        # An older control plane does not know this route. It forwards a
+        # share-link or collaborator request without X-DeckLab-Owner and
+        # X-DeckLab-Actor, and the collector must not treat that as primary.
+        with protected_connection() as fixture:
+            registry = self.enable(fixture)
+            self.bind_console_board(fixture)
+            for headers in ({}, {'X-DeckLab-Actor': 'web'}, {'X-DeckLab-Owner': ''},
+                            {'X-DeckLab-Owner': 'yes'},
+                            {'X-DeckLab-Actor': 'agent/fixture', 'X-DeckLab-Grant-Generation': '0'},
+                            {'X-DeckLab-Connection': fixture.device.connection_id},
+                            {'X-DeckLab-Owner': '0'},
+                            {'X-DeckLab-Owner': '1', 'X-DeckLab-Actor': 'agent/fixture'},
+                            {'X-DeckLab-Owner': '1', 'X-DeckLab-Connection': fixture.device.connection_id}):
+                for query in ({'serial': 'SN-EXAMPLE-A'}, {'port': 'PORT_A'}):
+                    with self.subTest(headers=headers, query=query):
+                        status, result = self.collector_request(fixture, query, headers)
+                        self.assertEqual((status, result['error']), (403, HISTORY_DENIED))
+            self.assertEqual(registry.calls, [])
+
+    def test_collector_accepts_the_headers_the_current_control_plane_sends(self):
+        with protected_connection() as fixture:
+            registry = self.enable(fixture)
+            self.bind_console_board(fixture)
+            cases = (
+                ({'X-DeckLab-Owner': '1', 'X-DeckLab-Actor': 'web'}, {'port': 'PORT_A'}),
+                ({'X-DeckLab-Owner': '0', 'X-DeckLab-Actor': 'agent/fixture'}, {'serial': 'SN-EXAMPLE-A'}),
+                ({'X-DeckLab-Owner': '0', 'X-DeckLab-Actor': 'agent/fixture',
+                  'X-DeckLab-Connection': fixture.device.connection_id}, {'serial': 'SN-EXAMPLE-A'}),
+            )
+            for headers, query in cases:
+                with self.subTest(headers=headers):
+                    status, _ = self.collector_request(fixture, query, headers)
+                    self.assertEqual(status, 200)
+            self.assertEqual(len(registry.calls), len(cases))
+
+    def test_control_plane_always_forwards_the_owner_header(self):
+        # The collector now requires the header; record what the control
+        # plane forwards for the owner and for each kind of grant.
+        seen = []
+        original = web.Handler._port_history
+
+        def record(handler, query):
+            seen.append((handler.headers.get('X-DeckLab-Owner'), handler.headers.get('X-DeckLab-Actor')))
+            return original(handler, query)
+
+        with protected_connection() as fixture, mock.patch.object(web.Handler, '_port_history', record):
+            self.enable(fixture)
+            self.bind_console_board(fixture)
+            device_token, _ = fixture.grant_store.issue('device', 'SN-EXAMPLE-A')
+            for token, query in ((None, {'port': 'PORT_A'}), (device_token, {'serial': 'SN-EXAMPLE-A'}),
+                                 (fixture.token, {'serial': 'SN-EXAMPLE-A'})):
+                status, _ = self.request(fixture, query, token)
+                self.assertEqual(status, 200)
+        self.assertEqual([owner for owner, _ in seen], ['1', '0', '0'])
+        self.assertEqual(seen[0][1], 'web')
+        self.assertTrue(all(actor and actor != 'web' for _, actor in seen[1:]))
+
     def test_all_scope_grant_share_link_and_collaborator_are_denied(self):
         with protected_connection() as fixture:
             registry = self.enable(fixture)
