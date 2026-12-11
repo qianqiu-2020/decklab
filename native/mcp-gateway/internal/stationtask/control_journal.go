@@ -331,7 +331,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 					return false, err
 				}
 			} else {
-				if err := validateControlAttachment(ctx, tx, serial, connection, binding.Offline); err != nil {
+				if err := validateControlAttachment(ctx, tx, serial, connection, binding.Offline || binding.USBOnly); err != nil {
 					return false, err
 				}
 				if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {

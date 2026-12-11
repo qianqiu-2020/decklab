@@ -38,6 +38,7 @@ type controlDownloadRequest struct {
 	Observation    json.RawMessage  `json:"observation"`
 	StrongSerial   bool             `json:"strong_serial"`
 	USBObservation string           `json:"usb_observation"`
+	USBOnly        bool             `json:"usb_only,omitempty"`
 }
 
 type controlDownloadReply struct {
@@ -68,6 +69,8 @@ type controlDownloadBinding struct {
 	Candidate *controlDownloadCandidate `json:"candidate,omitempty"`
 	Published bool                      `json:"published,omitempty"`
 	Stopped   bool                      `json:"inspection_stopped,omitempty"`
+	USBOnly   bool                      `json:"usb_only,omitempty"`
+	KnownPort string                    `json:"known_port,omitempty"`
 }
 
 func stoppedControlDownloadOutcome(download controlDownloadBinding) string {
@@ -81,6 +84,14 @@ func (d controlDownloadBinding) valid() bool {
 	if d.Ports == nil || len(d.Ports) > 2 || len(d.Ports) == 2 && d.Ports[0] == d.Ports[1] ||
 		slices.ContainsFunc(d.Ports, func(port string) bool { return !validFlashPrepareEndpoint(port) }) ||
 		len(d.Baseline) > maxFlashObservations || d.IssuedAt < 0 || d.Published && !d.Stopped {
+		return false
+	}
+	// A USB-only download prepares no port. Its known port only filters new
+	// enumerations, and a candidate there is reserved like an alternate
+	// endpoint (require_uart), so releases before USB-only accept the binding
+	// and expect the same holds.
+	if d.USBOnly != (d.KnownPort != "") || d.USBOnly && (len(d.Ports) != 0 || !validFlashPrepareEndpoint(d.KnownPort) ||
+		d.Candidate != nil && d.Candidate.Endpoint != d.KnownPort) {
 		return false
 	}
 	for _, attachment := range d.Baseline {
@@ -116,6 +127,8 @@ func (binding boardTaskBinding) controlResources(serial, connection string) []st
 	if binding.Download == nil {
 		return resources
 	}
+	// A USB-only download prepares no port. Its candidate is reserved with
+	// its endpoint, like an alternate one, and discard releases both.
 	for _, endpoint := range binding.Download.Ports {
 		resources = append(resources, "flash-usb:local:"+endpoint)
 	}
@@ -223,6 +236,9 @@ func prepareControlDownload(ctx context.Context, tx *sql.Tx, req controlDownload
 	if binding.Issued || binding.Download != nil || req.Serial != serial || req.Connection != connection || req.Ports == nil || len(req.Ports) > 2 {
 		return controlDownloadStale
 	}
+	if binding.USBOnly {
+		return prepareUSBOnlyDownload(ctx, tx, req, serial)
+	}
 	if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 		return err
 	}
@@ -316,7 +332,13 @@ func matchingDownloadTarget(ctx context.Context, tx *sql.Tx, d controlDownloadBi
 		if json.Unmarshal(row.Document, &document) != nil || !validFlashPrepareEndpoint(document.Endpoint) {
 			return nil, false, controlDownloadStale
 		}
-		if slices.Contains(d.Ports, document.Endpoint) {
+		if d.USBOnly {
+			// The known port only narrows candidates; enumerations on
+			// other ports belong to other boards and are ignored.
+			if document.Endpoint == d.KnownPort {
+				alternate = append(alternate, row)
+			}
+		} else if slices.Contains(d.Ports, document.Endpoint) {
 			peers = append(peers, row)
 		} else if allowUART {
 			alternate = append(alternate, row)
@@ -324,7 +346,7 @@ func matchingDownloadTarget(ctx context.Context, tx *sql.Tx, d controlDownloadBi
 	}
 	requireUART := false
 	candidates := peers
-	if len(peers) == 0 && allowUART {
+	if len(peers) == 0 && (allowUART || d.USBOnly) {
 		requireUART = true
 		candidates = alternate
 	}
@@ -408,17 +430,28 @@ func publishControlDownload(ctx context.Context, tx *sql.Tx, req controlDownload
 		return nil, controlDownloadStale
 	}
 	var observed flashPreviewTarget
-	if !safeFlashExecuteValue(req.Observation) || json.Unmarshal(req.Observation, &observed) != nil ||
-		!observed.bootROM() && (!observed.ready() || observed.Mode != "loader" || observed.Identity.EEPROM != serial || observed.Identity.Serial != serial) {
+	if !safeFlashExecuteValue(req.Observation) || json.Unmarshal(req.Observation, &observed) != nil {
 		return nil, controlDownloadIdentity
 	}
-	if req.StrongSerial && observed.Identity.Serial != serial || observed.Identity.EEPROM != "" && observed.Identity.EEPROM != serial {
-		return nil, controlDownloadIdentity
+	if d.USBOnly {
+		// USB-only: reject BootROM, require loader mode with strong serial
+		// equal to target serial in both EEPROM and serialno fields.
+		if observed.bootROM() || !observed.ready() || observed.Mode != "loader" ||
+			observed.Identity.EEPROM != serial || observed.Identity.Serial != serial || !req.StrongSerial {
+			return nil, controlDownloadIdentity
+		}
+	} else {
+		if !observed.bootROM() && (!observed.ready() || observed.Mode != "loader" || observed.Identity.EEPROM != serial || observed.Identity.Serial != serial) {
+			return nil, controlDownloadIdentity
+		}
+		if req.StrongSerial && observed.Identity.Serial != serial || observed.Identity.EEPROM != "" && observed.Identity.EEPROM != serial {
+			return nil, controlDownloadIdentity
+		}
 	}
 	if fingerprint, err = flashExecuteFingerprint(string(observed.Device)); err != nil || fingerprint != d.Candidate.Fingerprint {
 		return nil, controlDownloadStale
 	}
-	if d.Candidate.RequireUART {
+	if d.Candidate.RequireUART && !d.USBOnly {
 		var link struct {
 			State      string `json:"state"`
 			Serial     string `json:"serial"`
@@ -546,6 +579,14 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 				return controlDownloadReply{}, err
 			}
 		}
+		if req.USBOnly != binding.USBOnly && (req.USBOnly || req.Action == "prepare") {
+			return controlDownloadReply{}, controlDownloadStale
+		}
+		if binding.USBOnly && req.Action != "stopped" {
+			if err := validateUSBOnlyBoard(ctx, tx, serial); err != nil {
+				return controlDownloadReply{}, err
+			}
+		}
 		if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, connection, binding); err != nil {
 			return controlDownloadReply{}, err
 		}
@@ -573,8 +614,10 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 		case "discard-candidate":
 			return controlDownloadReply{Changed: &changed}, discardControlDownloadCandidate(ctx, tx, req, download)
 		case "publish":
-			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
-				return controlDownloadReply{}, err
+			if !binding.USBOnly {
+				if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
+					return controlDownloadReply{}, err
+				}
 			}
 			target, err := publishControlDownload(ctx, tx, req, serial, connection, download, value, now)
 			return controlDownloadReply{FlashTarget: target}, err
