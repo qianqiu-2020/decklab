@@ -980,7 +980,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(getattr(error, 'status', 400), failure)
         return self._json(result['status'], result['payload'])
 
-    def _flash_actions(self, actor):        # This header comes from the authenticated Web-to-collector transport,
+    def _flash_actions(self, actor):
+        # This header comes from the authenticated Web-to-collector transport,
         # never from browser input or a tool argument.
         maintainer = (re.fullmatch(r'shared-agent/[a-f0-9]{16}', actor)
                       and self.headers.get('X-DeckLab-Grant-Generation') == '0'
