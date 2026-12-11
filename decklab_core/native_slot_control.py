@@ -203,6 +203,13 @@ class AnyLinkProbe:
     record_verified = LinkProbe.record_verified
     record = LinkProbe.record
 
+    def announce(self):
+        """Report the console that uniquely echoed to the Go owner."""
+        # The task must still hold the exclusive USB enumeration lock;
+        # the Go owner moves the UART reservation to this console.
+        self.owner.control_download('bind-uart', task_id=self.task_id, actor='web',
+                                    connection_id=self.console.connection_id)
+
     def __call__(self, binding, check, *, allow_bootrom=False):
         links = self.discovery.manager.console_links
         token = links.start()
@@ -246,10 +253,7 @@ class AnyLinkProbe:
             self.evidence.update(status='unique', consoles=list(consoles))
             if self.console.device is None:
                 self.console.select(consoles[0])
-                # The task must still hold the exclusive USB enumeration lock;
-                # the Go owner moves the UART reservation to this console.
-                self.owner.control_download('bind-uart', task_id=self.task_id, actor='web',
-                                            connection_id=self.console.connection_id)
+                self.announce()
             elif consoles[0] is not self.console.device:
                 raise TaskError('识别暗号回显在另一根串口上，请核对接线', 409)
             self.console.check()
@@ -611,7 +615,7 @@ def _usb_row(row, *, early=False, rejected=''):
             'appeared_before_ack': early, 'rejected': rejected}
 
 
-def _wait_for_new_target(discovery, console, before, observer=None, evidence=None):
+def _wait_for_new_target(discovery, console, before, observer=None, evidence=None, discard=None):
     """Wait up to WAIT_SECONDS for the board's own new USB download target.
 
     Every POLL_SECONDS this scans the USB targets and, with an observer, the
@@ -622,7 +626,8 @@ def _wait_for_new_target(discovery, console, before, observer=None, evidence=Non
     verification: it is recorded as rejected and released under the same rule
     as a controlled download (``discardable``), and the wait continues. Two
     new targets in one scan stop the wait as ambiguous; the identification
-    never guesses.
+    never guesses. ``discard`` receives each rejected (target_id,
+    generation) before it joins ``before``, so a batch can tell the Go owner.
     """
     manager, parent = console.manager, console.parent
     # Read the clock once before the loop and once per iteration so a mocked
@@ -649,6 +654,8 @@ def _wait_for_new_target(discovery, console, before, observer=None, evidence=Non
                 break
             rejected.append(_usb_row(seen.get(key, {'target_id': key[0], 'target_generation': key[1]}),
                                      early=True, rejected='vanished-before-reset'))
+            if discard is not None:
+                discard(key)
             before.add(key)
             del early[key]
         seen.update(new)

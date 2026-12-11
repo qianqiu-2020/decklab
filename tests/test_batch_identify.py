@@ -85,5 +85,331 @@ class IdentifyBatchChannelTests(unittest.TestCase):
                 owner.identify_batch('match', actor='web')
 
 
+SERIAL_A, SERIAL_B, SERIAL_C = 'SN-EXAMPLE-1', 'SN-EXAMPLE-2', 'SN-EXAMPLE-3'
+DIAGNOSIS_FIELDS = ('version', 'code', 'severity', 'step', 'mode', 'identity_status', 'serial', 'uart_port',
+                    'usb_path', 'target_id', 'target_generation', 'checks', 'actions', 'rotation')
+
+
+def _diagnosis(code):
+    document = {field: '' for field in DIAGNOSIS_FIELDS}
+    document.update(version=1, code=code, checks=[{}] * 8, actions=[], rotation=None)
+    return document
+
+
+def _console(port, serial=''):
+    import threading
+    return SimpleNamespace(present=True, fd=3, stop=threading.Event(), by_path=port, dev='/dev/tty' + port,
+                           serial=serial, connection_id=(port.lower() * 24)[:24], simulated=False,
+                           controller_role=None, operation_lock=threading.Lock(),
+                           file_transfer=SimpleNamespace(active=False))
+
+
+class FakeGo:
+    """The Go identify-batch steps, reduced to what the worker observes."""
+
+    def __init__(self, world):
+        self.world = world
+        self.calls = []
+        self.supports_board = True
+        self.receipts = {}
+
+    def identify_batch(self, action, **params):
+        self.calls.append((action, params))
+        world = self.world
+        if action in world.refuse:
+            raise world.refuse[action]
+        if action == 'match':
+            return {}
+        if action == 'accept':
+            return {'task_id': TASK, 'replayed': False}
+        slot = params.get('slot')
+        if action == 'prepare-slot':
+            if slot in world.skip:
+                receipt = {'slot': slot, 'status': 'skipped', 'code': 'prior-board-busy',
+                           'blocked_by': ['task'], 'blocking_task_id': 'c' * 24}
+                self.receipts[slot] = receipt
+                return {'proceed': False, 'receipt': receipt}
+            return {'proceed': True}
+        if action == 'finish-slot':
+            receipt = {'slot': slot, 'status': params['status'], 'code': params['code']}
+            if params['status'] == 'probed':
+                receipt['serial'] = world.serials[slot]
+                receipt['uart_connection_id'] = world.echo[slot][0].connection_id
+            self.receipts[slot] = receipt
+            return {'receipt': receipt}
+        if action == 'commit':
+            probed = [r['serial'] for r in self.receipts.values() if r['status'] == 'probed']
+            conflicts = sorted({serial for serial in probed if probed.count(serial) > 1})
+            for receipt in self.receipts.values():
+                if receipt.get('serial') in conflicts:
+                    receipt.update(status='conflict', code='duplicate-serial-in-batch')
+            return {'identity_conflicts': conflicts} if conflicts else {}
+        if action == 'bind-slot':
+            receipt = self.receipts[slot]
+            if receipt['uart_connection_id'] not in params['live_console_ids']:
+                receipt.update(status='failed', code='console-changed')
+                return {'receipt': dict(receipt)}
+            receipt.update(world.bind.get(slot, {'status': 'bound'}))
+            receipt.update(identity={'serial': receipt['serial'], 'connection_id': receipt['uart_connection_id']},
+                           slot_binding={'state': 'pending-save'})
+            return {'receipt': dict(receipt)}
+        if action == 'slot-binding':
+            receipt = self.receipts[slot]
+            receipt['slot_binding'] = params['slot_binding']
+            return {'receipt': dict(receipt)}
+        return {'changed': True}
+
+    def wiring_diagnosis(self, action, evidence):
+        echo = (evidence.get('echo') or {}).get('status')
+        return _diagnosis({'none': 'uart-not-wired', 'ambiguous': 'uart-ambiguous'}.get(echo, 'ok'))
+
+    def params(self, name):
+        return [params for action, params in self.calls if action == name]
+
+
+class BatchWorld:
+    def __init__(self, slots=(0, 1), *, prior=None, allow_agent=False, restore_os=False):
+        import threading
+        from decklab_core import native_batch_identify as batch
+        self.refuse, self.skip, self.bind, self.readers, self.control = {}, set(), {}, {}, {}
+        self.serials = {slot: f'SN-EXAMPLE-{slot + 1}' for slot in slots}
+        self.consoles = {slot: _console(f'PORT_{chr(65 + slot)}') for slot in slots}
+        self.echo = {slot: [self.consoles[slot]] for slot in slots}
+        self.go = FakeGo(self)
+        self.document = {'home_assistant': {}}
+        self.revision = 'r' * 64
+        self.reader_request = ''
+        world = self
+        self.settings = SimpleNamespace(snapshot=lambda **_: {'revision': world.revision})
+        self.manager = SimpleNamespace(
+            lock=threading.RLock(), devices={c.by_path: c for c in self.consoles.values()},
+            hardware=SimpleNamespace(document=self.document), board_registry=None,
+            console_links=SimpleNamespace(start=lambda *args, **kwargs: 'nonce-example', finish=self.finish_links,
+                                          cancel=lambda token: None),
+            bind_linked_console=Mock(), apply_batch_rotation=Mock(),
+            tasks=SimpleNamespace(registry_owner=self.go, store=SimpleNamespace(
+                get=lambda task_id: world.readers[task_id], request_digest=lambda document: 'd' * 64)))
+        self.service = SimpleNamespace(manager=self.manager, lock=threading.RLock(), in_use=set(),
+                                       settings=self.settings, save_identified_slot=Mock(side_effect=self.save))
+        self.saved = []
+        self.discovery = SimpleNamespace(manager=self.manager, argv=('executor',), executor=SimpleNamespace(
+            discover=lambda argv, **params: {'devices': [{'device': params['device'], 'mode': 'loader',
+                                                          'link_sent': True}]}))
+        prior = prior or {}
+        plans = [batch.SlotPlan(slot, f'ctl/{slot}', str(slot) * 64, prior.get(slot, ''),
+                                f'button.board_{slot}_fastboot', f'button.board_{slot}_reset', {'number': slot})
+                 for slot in slots]
+        self.batch = batch.Batch(self.service, self.go, origin='http://ha.example.test', token='t', controller='ctl',
+                                 plans=plans, allow_agent=allow_agent, restore_os=restore_os, client='client-1',
+                                 document=self.document, revision=self.revision, discovery=self.discovery,
+                                 capabilities=('eeprom_identity',))
+        self.current = None
+        self.context = SimpleNamespace(id=TASK, cancelled=threading.Event())
+        self.context.check = self.check
+
+    def save(self, origin, key, serial, **options):
+        self.saved.append((key, serial, options))
+        return {'state': 'saved', 'revision': self.revision}
+
+    def check(self):
+        from decklab_core.tasks import TaskCancelled
+        if self.context.cancelled.is_set():
+            raise TaskCancelled('task cancelled')
+
+    def finish_links(self, token, settle):
+        return list(self.echo[self.current])
+
+    def send(self, plan, check, outcome):
+        from decklab_core.tasks import TaskError
+        self.current = plan.slot
+        behaviour = self.control.get(plan.slot, 'ack')
+        if behaviour == 'offline':
+            raise TaskError('槽位实体不可用，请检查控制器连接', 409)
+        outcome('issued')
+        if behaviour == 'lost':
+            outcome('unknown')
+            raise TaskError('Home Assistant 回执无效；操作结果未知', 502)
+        outcome('acknowledged')
+
+    def run(self):
+        from decklab_core import native_batch_identify as batch
+        world = self
+
+        def wait(discovery, console, before, observer=None, evidence=None, discard=None):
+            return {'id': 't' * 24, 'generation': f'{world.current}' * 24, 'document': {'device': 'USB-EXAMPLE'}}
+
+        class Reader:
+            def __init__(self, discovery, binding, actor, link_probe=None):
+                self.binding, self.link_probe = binding, link_probe
+                self.generation = binding.target_generation
+                self.task_id = ('r' + str(world.current)) * 12
+
+            def call(self, action, **params):
+                world.reader_request = params['request_id']
+
+            def run(self, context):
+                from decklab_core.tasks import TaskError
+                try:
+                    self.link_probe(self.binding, context.check)
+                    self.link_probe.record_verified()
+                    world.readers[self.task_id] = {'state': 'completed', 'result': {
+                        'serial': world.serials[world.current], 'target_generation': self.generation,
+                        'cleanup_confirmed': True}}
+                except TaskError as error:
+                    world.readers[self.task_id] = {'state': 'failed', 'error': str(error),
+                                                   'result': {'cleanup_confirmed': True}}
+
+        with patch.object(batch, 'BootOutputObserver', lambda: Mock(poll=Mock(return_value=[]))), \
+                patch.object(batch, '_targets', return_value=[]), \
+                patch.object(batch, '_wait_for_new_target', side_effect=wait), \
+                patch.object(batch, 'EEPROMTask', Reader), \
+                patch.object(batch, '_selector', side_effect=lambda value: value), \
+                patch.object(batch, '_encoded', side_effect=lambda value: value), \
+                patch('decklab_core.native_slot_control._selector', side_effect=lambda value: value), \
+                patch('decklab_core.devices.port_history_alias', return_value=''), \
+                patch.object(batch.Batch, 'send', lambda _, plan, check, outcome: world.send(plan, check, outcome)):
+            return self.batch.run(self.context)
+
+    def wrap(self, after):
+        """Run ``after(action)`` once each Go step has answered."""
+        original = self.go.identify_batch
+
+        def step(action, **params):
+            reply = original(action, **params)
+            after(action)
+            return reply
+
+        self.go.identify_batch = step
+
+
+class BatchWorkerTests(unittest.TestCase):
+    def test_busy_original_board_is_skipped_without_a_command(self):
+        world = BatchWorld(prior={0: SERIAL_C})
+        world.skip.add(0)
+        world.run()
+        self.assertEqual({params['slot'] for params in world.go.params('controller')}, {1})
+        self.assertEqual(world.go.receipts[0]['status'], 'skipped')
+        self.assertEqual(world.go.receipts[0]['blocking_task_id'], 'c' * 24)
+        self.assertEqual(world.go.receipts[1]['status'], 'bound')
+
+    def test_zero_and_several_echoes_fail_only_their_slot_with_a_diagnosis(self):
+        world = BatchWorld(slots=(0, 1, 2))
+        world.echo[0] = []
+        world.echo[1] = [world.consoles[1], world.consoles[2]]
+        world.run()
+        finished = {params['slot']: params for params in world.go.params('finish-slot')}
+        self.assertEqual((finished[0]['status'], finished[0]['code']), ('failed', 'uart-not-wired'))
+        self.assertEqual((finished[1]['status'], finished[1]['code']), ('failed', 'uart-ambiguous'))
+        self.assertEqual(finished[0]['diagnosis']['code'], 'uart-not-wired')
+        self.assertEqual(finished[2]['status'], 'probed')
+        self.assertEqual(world.reader_request, f'identify-usb-{TASK}-slot2')
+        self.assertEqual([params['slot'] for params in world.go.params('bind-slot')], [2])
+        self.assertTrue(world.batch.cleanup_confirmed)
+
+    def test_pass_one_writes_no_identity(self):
+        world = BatchWorld()
+        order = []
+        world.manager.bind_linked_console.side_effect = lambda *args, **kwargs: order.append('attach')
+        world.service.save_identified_slot.side_effect = lambda *args, **kwargs: (
+            order.append('save'), {'state': 'saved', 'revision': world.revision})[1]
+        world.wrap(order.append)
+        world.run()
+        steps = [step for step in order if step not in ('update', 'controller')]
+        commit = steps.index('commit')
+        self.assertEqual(steps[:commit + 1], ['prepare-slot', 'finish-slot', 'prepare-slot', 'finish-slot', 'commit'])
+        self.assertEqual(world.manager.bind_linked_console.call_count, 2)
+        for call in world.manager.bind_linked_console.call_args_list:
+            self.assertTrue(call.kwargs['registry_bound'])
+
+    def test_duplicate_serials_are_neither_bound_nor_attached(self):
+        world = BatchWorld(slots=(0, 1, 2))
+        world.serials[1] = world.serials[0]
+        world.run()
+        self.assertEqual([params['slot'] for params in world.go.params('bind-slot')], [2])
+        self.assertEqual(world.go.receipts[0]['status'], 'conflict')
+        self.assertEqual(world.manager.bind_linked_console.call_count, 1)
+
+    def test_pass_two_refuses_a_console_that_changed(self):
+        world = BatchWorld()
+        world.wrap(lambda action: action == 'commit' and world.consoles[0].stop.set())
+        world.run()
+        bind = world.go.params('bind-slot')
+        self.assertNotIn(world.consoles[0].connection_id, bind[0]['live_console_ids'])
+        self.assertIn(world.consoles[1].connection_id, bind[1]['live_console_ids'])
+        self.assertEqual(world.go.receipts[0]['code'], 'console-changed')
+        world.manager.bind_linked_console.assert_called_once()
+
+    def test_rotation_receipt_is_relayed_and_applied_locally(self):
+        world = BatchWorld(slots=(0,), prior={0: SERIAL_C})
+        world.consoles[0].serial = SERIAL_C
+        rotation = {'checked': True, 'applied': True, 'previous_serial': SERIAL_C, 'connection_retired': True}
+        world.bind[0] = {'status': 'rotated', 'rotation': rotation}
+        world.run()
+        bind = world.go.params('bind-slot')[0]
+        self.assertEqual(len(bind['pending_connection_id']), 24)
+        # Python never asserts the serial; Go takes it from the verified reader.
+        self.assertNotIn('serial', bind)
+        world.manager.apply_batch_rotation.assert_called_once_with(
+            world.consoles[0], SERIAL_C, SERIAL_A, bind['pending_connection_id'])
+        self.assertEqual(world.go.receipts[0]['rotation'], rotation)
+
+    def test_an_identified_console_of_another_board_never_echoes_for_the_slot(self):
+        world = BatchWorld(slots=(0,))
+        world.consoles[0].serial = SERIAL_C
+        world.run()
+        self.assertEqual(world.go.params('finish-slot')[0]['code'], 'echo-from-other-uart')
+
+    def test_wiring_change_stops_the_batch(self):
+        from decklab_core.native_batch_identify import BatchStopped
+        world = BatchWorld()
+        world.wrap(lambda action: action == 'finish-slot' and setattr(world, 'revision', 'x' * 64))
+        with self.assertRaises(BatchStopped):
+            world.run()
+        self.assertEqual([params['slot'] for params in world.go.params('prepare-slot')], [0])
+        self.assertTrue(world.batch.cleanup_confirmed)
+
+    def test_unknown_controller_result_stops_the_batch_unconfirmed(self):
+        from decklab_core.native_batch_identify import BatchStopped
+        world = BatchWorld()
+        world.control[0] = 'lost'
+        with self.assertRaises(BatchStopped):
+            world.run()
+        self.assertFalse(world.batch.cleanup_confirmed)
+        self.assertEqual(world.go.params('finish-slot'), [])
+        self.assertEqual(len(world.go.params('prepare-slot')), 1)
+
+    def test_offline_controller_fails_only_its_slot(self):
+        world = BatchWorld()
+        world.control[0] = 'offline'
+        world.run()
+        finished = world.go.params('finish-slot')
+        self.assertEqual((finished[0]['status'], finished[0]['code']), ('failed', 'controller-offline'))
+        self.assertEqual(finished[1]['status'], 'probed')
+
+    def test_cancel_stops_new_resets_and_reports_cleanup(self):
+        from decklab_core.native_batch_identify import BatchTaskStore
+        from decklab_core.tasks import TaskCancelled
+        world = BatchWorld()
+        world.wrap(lambda action: action == 'finish-slot' and world.context.cancelled.set())
+        with self.assertRaises(TaskCancelled):
+            world.run()
+        self.assertEqual(len(world.go.params('prepare-slot')), 1)
+        store = BatchTaskStore(world.go, world.batch)
+        store.advance(TASK, 'fail', error='task cancelled\n', cancelled=True)
+        self.assertEqual(world.go.params('fail')[-1],
+                         {'task_id': TASK, 'actor': 'web', 'error': 'task cancelled ', 'cleanup_confirmed': True})
+
+    def test_progress_uses_only_go_stage_names(self):
+        from decklab_core.native_batch_identify import PHASES
+        world = BatchWorld()
+        world.run()
+        documents = [params['progress'] for params in world.go.params('update')]
+        self.assertTrue(documents)
+        for document in documents:
+            self.assertLessEqual(set(document), {'phase', 'done', 'total', 'slot', 'stages', 'slots'})
+            self.assertTrue(all(step['phase'] in PHASES for step in document['stages']))
+        self.assertEqual(documents[-1]['slots'][0]['status'], 'bound')
+
+
 if __name__ == '__main__':
     unittest.main()
