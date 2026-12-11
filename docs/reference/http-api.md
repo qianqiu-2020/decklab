@@ -334,7 +334,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/serial` | Serial-only cursor read, same byte semantics |
 | GET `/api/session-events` | Same session and attachment selection. SSE resumes from `Last-Event-ID` or `off`. Keep the original `connection_id` to prevent a resumed read from switching to a new attachment. Active terminal streams have a separate limit from short requests. At the stream limit, the server returns HTTP 503 with `terminal-stream-limit`. The Web client polls the same session and retries the stream. |
 | GET `/api/operation` | Active console lease and optional input owner |
-| POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. |
+| POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. `retry-slot-save` rewrites one already identified slot after its automatic save failed. |
 | POST `/api/identify-batch` | Owner-only. Resets the listed Home Assistant slots of one controller one at a time, identifies each board and saves each bound slot. Takes `scan`, `slots`, `revision`, `request_id` and optional `allow_agent` and `restore_os`; returns `{task}`. Poll `/api/task`, cancel with `/api/task-cancel`. Requires the Go station backend; see below. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
 | GET `/api/diagnostics` | Sanitized platform diagnostic summary. `management` lists verification states for configured management targets, including unregistered targets; unavailable to single-board grants. |
@@ -380,6 +380,13 @@ Assistant checks control permission when the selected action is sent. The
 destination change can include `move_from: {origin, key}` when the user
 confirms a move from an already saved slot. The station checks that the
 source still belongs to the same board and commits both slot changes together.
+`retry-slot-save` rewrites one Home Assistant slot whose identity is already
+bound while its automatic save failed. Send `origin`, the slot `key` from the
+scan and the identified `serial`; optional `allow_agent` keeps the same
+board's value when omitted and starts a board new to that slot with AI access.
+The action does not bind an identity or reset a board. It returns `{ok, state,
+reason, revision}` with the same meanings as the automatic save. Only the
+primary access identity may call it.
 The registry lists controller and entity metadata visible to the credentials used
 for discovery. Slot rows report `timed_power` when the slot has both a power
 button and its duration control. For this Home Assistant fallback, the station
