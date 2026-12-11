@@ -383,6 +383,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，设置本地控制器编号 |
 | `scan_home_assistant_slots` / `save_home_assistant_slots` | 查询 Home Assistant 控制器、读取槽位并保存已核对的接线。首次接入时用 `controller=""` 和 `access_token` 列出控制器，选定控制器后再带令牌读取槽位。确认保存时才将新令牌写入工位。后续调用可沿用该控制器的令牌，也可按同一流程轮换。结果中不含令牌 |
 | `identify_board_at_control_slot` | 使用已核对的槽位让待识别板卡进入下载模式，按原任务查询 USB 和串口核对结果 |
+| `identify_boards_at_control_slots` | 对一个已保存的 Home Assistant 控制器的多个槽位逐个复位并识别，每个槽位绑定后立即保存。用 `get_task` 按原请求号轮询 |
 | `list_local_test_cases` | 查询内置和自定义 Shell 用例及可用的测试连接。单板维护者须指定授权设备，可读取用例名称和版本。工位管理员也可读取命令定义 |
 | `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
 | `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。单板维护者可通过原凭证读取任务轮次和该轮串口输出 |
@@ -478,6 +479,12 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 网络接线先用 `scan_home_assistant_slots` 读取选定控制器。保存时带上原 `scan`、`revision` 和逐槽位的改动。每项改动包含 `serial` 和 `allow_agent`，空序列号表示解除绑定。跨控制器移交时还需要原接线的 `move_from`，其中包含 `origin` 和 `key`。首次配置或更换 Home Assistant 凭据在网页「工位接线」中完成。
 
 从槽位识别板卡会触发复位。取得用户确认后，使用 `list_devices` 中待识别串口的原 `key` 和 `connection_id` 提交 `identify_board_at_control_slot`。串口控制器还需要它自己的连接编号及槽位号。Home Assistant 使用实时扫描得到的 `scan` 和槽位键。用 `get_task(request_id=…)` 跟踪原任务，识别成功后再单独保存接线。接线已变化或保存回执丢失时，先重新读回当前状态。
+
+批量识别同样会复位板卡，只在取得用户确认后调用 `identify_boards_at_control_slots`。参数只有四个：`controller` 是 `list_control_slots` 返回的 Home Assistant 控制器 ID，`slots` 是 1 到 4 个不重复的槽位号（0 到 3），`request_id` 是稳定的请求编号，`allow_agent` 可选，默认关闭。工具先按 `request_id` 查找原任务，找到就直接返回原任务。找不到时，工具读取当前配置版本，用已保存的控制器凭据实时扫描这个控制器，再提交批次。控制器没有保存凭据，或者所选槽位不在实时清单里时，返回 409，不复位任何板卡。
+
+工具会按槽位顺序逐个复位。原板卡正被任务、输入占用或中心分配占用的槽位会被跳过，不发控制器命令。每个槽位绑定后立即保存接线；保存失败时身份保持绑定，回执的 `slot_binding` 为 `identity-bound-slot-unsaved` 并给出原因。`allow_agent` 只用于新板卡或换板后的板卡，同一块板保留原有权限。
+
+返回结果包含批次任务和 `slots`。`slots` 每项给出槽位号 `slot`、状态 `status`、诊断码 `code`、序列号 `serial`、接口别名 `port_alias`、串口路径 `port`、USB 目标 `usb`、`slot_binding` 和 `diagnosis`；槽位跳过时还有 `blocking_task_id`。刚提交时 `slots` 为空。之后用 `get_task(request_id=…)` 轮询，从 `result.slots` 读取同样的字段，不要重复调用这个工具。规则详见[批量识别槽位](hardware-control.md#批量识别槽位)。
 
 ## 文件传输
 

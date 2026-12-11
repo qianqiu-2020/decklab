@@ -353,6 +353,20 @@ that the requested nonzero cursor fell behind the retained buffer. Decode
 the raw stream and cannot be combined with `screen=1`. A serial read with
 `include_owner=1` also returns the current `input_owner`.
 
+`POST /api/identify-batch` starts one batch identification of a Home Assistant
+controller. Send `scan` from a live `discover` of that controller, `slots` as
+one to four distinct slot keys of that scan, the current `revision` and a
+stable `request_id`. Optional `allow_agent` applies only to boards new to
+their slot; optional `restore_os` resets bound slots back to their OS after
+the batch. Both default to `false`. The response is `{task}`. The same
+`request_id` with the same input returns the original task. Only primary
+access may call it: Agent grants, share links and collaborators get 403.
+Without the Go station backend the route returns 409. Read progress and the
+per-slot receipts in `result.slots` through `/api/task`; cancel with
+`/api/task-cancel`. A slot receipt over 2 KiB, a diagnosis over 4 KiB or a
+result over 48 KiB is refused with 413 and never stored truncated. See
+[batch slot identification](../modules/hardware-control.md#批量识别槽位).
+
 `/api/control-slots` lists saved controller IDs with their `origin`, `name`,
 `area` and `credential_saved`. A `discover` request with `origin` and a
 new `token` can preview controller IDs without returning a writable `scan`.
