@@ -10,6 +10,7 @@ import decklab_mcp
 from decklab_core import boot_stage
 from decklab_core.esphome_control import PROVIDER
 from decklab_core.native_slot_control import SlotConsole, _wait_for_new_target, start_download
+from decklab_core.storage import IdentityError
 from decklab_core.tasks import TaskError
 from decklab_core.wiring_diagnosis import (
     BootOutputObserver, WiringEvidence, boot_marker, classify, echo_status, identity_status, record_diagnosis,
@@ -311,13 +312,14 @@ class FakeReader:
 
 
 class StartDownloadTests(unittest.TestCase):
-    def run_identification(self, *, serial='SN-EXAMPLE-1', echo=None, owner_reply=None):
+    def run_identification(self, *, serial='SN-EXAMPLE-1', echo=None, owner_reply=None, link_sent=True,
+                           bind_error=None):
         clock = FakeTime()
         device = FakeDevice('a', 'uart-a')
         other = FakeDevice('b', 'uart-b', serial='SN-EXAMPLE-2')
         manager = manager_with(device, other)
         manager.board_registry = None
-        manager.bind_linked_console = Mock()
+        manager.bind_linked_console = Mock(side_effect=bind_error)
         owner = SimpleNamespace(supports_board=True, wiring_diagnosis=Mock(return_value=owner_reply or diagnosis()))
         updates = []
         store = SimpleNamespace(readers={}, request_digest=lambda value: 'digest',
@@ -330,7 +332,7 @@ class StartDownloadTests(unittest.TestCase):
         def start_board(kind, actor, client, serial_, run, **options):
             try:
                 outcome['result'] = run(context)
-            except TaskError as error:
+            except (TaskError, IdentityError) as error:
                 outcome['error'] = error
             return {'id': context.id}
         manager.tasks = SimpleNamespace(registry_owner=owner, store=store, start_board=start_board)
@@ -340,7 +342,7 @@ class StartDownloadTests(unittest.TestCase):
             {'target_id': 'target-new', 'target_generation': 'generation-new', 'present': True, 'mode': 'bootrom',
              'usb': {'port_path': [2, 3]}}] if attached else []}
         discovery.get.return_value = {'id': 'target-new', 'generation': 'generation-new', 'document': {'device': USB}}
-        discovery.executor.discover.return_value = {'devices': [dict(device=USB, mode='loader', link_sent=True)]}
+        discovery.executor.discover.return_value = {'devices': [dict(device=USB, mode='loader', link_sent=link_sent)]}
         discovery.manager.console_links.finish.return_value = [other] if echo == 'other' else [device]
 
         def send(check, report, transport):
@@ -405,6 +407,26 @@ class StartDownloadTests(unittest.TestCase):
             run = self.run_identification()
             self.assertRegex(str(run.outcome['error']), '冲突')
             run.manager.bind_linked_console.assert_not_called()
+
+    def test_link_nonce_not_sent_never_reports_a_ready_loader(self):
+        run = self.run_identification(link_sent=False, owner_reply=diagnosis('loader-unavailable'))
+        self.assertIn('error', run.outcome)
+        run.manager.bind_linked_console.assert_not_called()
+        self.assertEqual(run.evidence['loader']['prepared'], False)
+        self.assertEqual(run.evidence['loader']['reason'], 'prepare-failed')
+        self.assertEqual(run.evidence['echo']['sent'], False)
+        self.assertEqual(run.evidence['echo']['status'], 'not-sent')
+
+    def test_bind_identity_error_is_recorded_as_a_failed_binding(self):
+        # A concurrent identification can claim the serial after the
+        # identity check; the receipt must not keep binding=requested.
+        run = self.run_identification(bind_error=IdentityError('该板已有另一个在线串口，未自动绑定'),
+                                      owner_reply=diagnosis('unknown'))
+        self.assertIsInstance(run.outcome['error'], IdentityError)
+        run.manager.bind_linked_console.assert_called_once()
+        self.assertEqual(run.evidence['binding'], {'status': 'failed'})
+        self.assertIn('另一个在线串口', run.evidence['error'])
+        self.assertEqual(run.updates[-1]['result']['diagnosis']['code'], 'unknown')
 
     def test_missing_go_owner_keeps_the_identification_without_diagnosis(self):
         run = self.run_identification(owner_reply={'unexpected': True})

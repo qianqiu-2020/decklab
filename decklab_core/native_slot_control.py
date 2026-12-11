@@ -12,6 +12,7 @@ from .ha_slots import SlotAction
 from .native_control_download import VERIFY_SECONDS, discardable
 from .native_flash_identity import EEPROMTask
 from .native_flash_probe import _unverified
+from .storage import IdentityError
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 from .transactions import transactions_for
 from .wiring_diagnosis import BootOutputObserver, WiringEvidence, echo_status, identity_status, record_diagnosis
@@ -75,8 +76,12 @@ class LinkProbe:
         """Copy loader and echo evidence into a WiringEvidence."""
         modes, status = self.evidence['modes'], self.evidence['status']
         if 'loader' in modes:
-            evidence.loader(prepared=True, mode='loader')
-            evidence.echo(sent=status != 'not-sent', status=status, consoles=self.evidence['consoles'])
+            if status == 'not-sent':
+                evidence.loader(prepared=False, mode='loader', reason='prepare-failed')
+                evidence.echo(sent=False, status='not-sent', consoles=[])
+            else:
+                evidence.loader(prepared=True, mode='loader')
+                evidence.echo(sent=True, status=status, consoles=self.evidence['consoles'])
         elif 'bootrom' in modes:
             evidence.loader(prepared=False, mode='bootrom', reason='prepare-failed')
         elif modes:
@@ -291,9 +296,15 @@ def start_download(console, controller, client, request_id, digest, check_wiring
                 # serial; the diagnosis says which one it was.
                 raise TaskError(_IDENTITY_MESSAGES.get(status, '未能核实下载设备的板载序列号'), 409)
             console.check()
+            try:
+                manager.bind_linked_console(device, serial, connection, slot_task=context.id)
+            except IdentityError:
+                # Another board took this serial or the connection changed
+                # after the identity check; the receipt must not say bound.
+                evidence.binding('failed')
+                raise
             evidence.binding('requested')
             diagnosis = record_diagnosis(context, owner, evidence, receipt)
-            manager.bind_linked_console(device, serial, connection, slot_task=context.id)
             reply = {'ok': True, 'action': 'enter-download', 'control': receipt, 'control_result': 'acknowledged'}
             if diagnosis is not None:
                 reply['diagnosis'] = diagnosis
@@ -301,7 +312,7 @@ def start_download(console, controller, client, request_id, digest, check_wiring
         except RegistryUnavailable:
             # The registry owner is unavailable; do not add another call.
             raise
-        except (TaskError, TaskCancelled) as error:
+        except (TaskError, TaskCancelled, IdentityError) as error:
             if (evidence.document.get('binding') or {}).get('status') == 'requested':
                 evidence.binding('failed')
             evidence.error('cancelled' if isinstance(error, TaskCancelled) else str(error))
