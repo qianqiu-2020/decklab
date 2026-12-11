@@ -516,7 +516,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   const openWiringGuide = (step?: 'access' | 'wiring', secureAutomatically = false) =>
     controlSlots.openGuide(id => diagnostics.task(null, id), step, secureAutomatically);
-  const openSettings = () => openWorkbenchSettings({openWiring: controlSlots.open, openWiringGuide: () => openWiringGuide(), openTitanX: titanx?.open,
+  const openWiring = () => controlSlots.open(null, null, id => diagnostics.task(null, id));
+  const openSettings = () => openWorkbenchSettings({openWiring, openWiringGuide: () => openWiringGuide(), openTitanX: titanx?.open,
     showActivation: diagnostics.activation});
   mountWorkbenchToolbar({
     openImages: () => imageStore.open(),

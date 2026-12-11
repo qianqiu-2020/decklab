@@ -2,6 +2,8 @@ import {flashPhaseLabels} from '../flashing/evidence/phase-labels';
 import {active, errorMessage, lookup, stateLabel} from '../tasks/client';
 import {taskName, phaseLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
 import type {TaskContext} from '../tasks/model';
+import {batchReceiptLine, batchStatusLabel, batchSummaryText,
+  type BatchReceipt, type BatchSummary} from '../control-slots/batch';
 import {time, translate, known, addTo, type Field, type Report, type Section} from './report-model';
 
 
@@ -16,12 +18,13 @@ export interface Task {
   error?: string;
   created?: number;
   updated?: number;
-  progress?: {phase?: string; done?: number; total?: number; stages?: {phase: string; at_ms: number; endpoint?: string}[];
+  progress?: {phase?: string; done?: number; total?: number; slot?: number; stages?: {phase: string; at_ms: number; endpoint?: string}[];
+    slots?: {slot?: number; status?: string; serial?: string; port_alias?: string}[];
     channel?: string; source_channel?: string; destination_channel?: string;
     transfer?: {source?: {channel?: string; started_at?: number}; destination?: {channel?: string; started_at?: number}}};
   targets?: {resolved_serial?: string; serial?: string; connection_id?: string}[];
   flash_targets?: {target_id?: string; generation?: string}[];
-  flash?: {slot_control?: object; identify_attachment?: object;
+  flash?: {slot_control?: object; identify_attachment?: object; identify_batch?: object;
     write_result?: FlashOperationOutcome; verify_result?: FlashOperationOutcome};
   result?: {
     code?: string;
@@ -29,6 +32,13 @@ export interface Task {
     write_result?: FlashOperationOutcome;
     verify_result?: FlashOperationOutcome;
     action?: string;
+    operation?: string;
+    controller?: string;
+    allow_agent?: boolean;
+    restore_os?: boolean;
+    slots?: BatchReceipt[];
+    summary?: BatchSummary;
+    identity_conflicts?: string[];
     sid?: string;
     channel?: string;
     source_channel?: string;
@@ -86,6 +96,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, result.control?.observation);
   const facts: Field[] = [
     ['执行结果', outcome], ['板卡序列号', boards.join(' → ')], ['任务通路', route],
+    ['批量识别', result.operation === 'identify-batch' ? batchSummaryText(result.summary) : ''],
     ['发起者', result.collaborator?.name || (t.actor === 'web' ? '网页' : t.actor)],
     ['提交时间', time(t.created)], ['板卡响应', observation],
     ['取消请求', t.cancel_requested ? '已请求取消' : ''],
@@ -148,6 +159,19 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
         ? [translate('已确认'), control.driver_receipt_id || result.driver_receipt_id].filter(Boolean).join(' · ') : ''],
       ['核对序列号的任务', result.identity_task_id],
       ['控制耗时', Number.isFinite(result.duration_ms) ? result.duration_ms + ' ms' : '']]);
+  }
+  if (result.operation === 'identify-batch') {
+    /* The archived per-slot receipts are the record of a finished batch; the
+       panel may already be closed. Each slot line keeps its serial, port,
+       save outcome, reason, diagnosis and restore result. */
+    const receipts = Array.isArray(result.slots) ? result.slots : [];
+    section('批量识别回执', [
+      ['结果统计', batchSummaryText(result.summary)],
+      ['批内冲突序列号', (result.identity_conflicts || []).join('、')],
+      ...receipts.map(receipt => [
+        '槽位 ' + (receipt.slot ?? '?') + ' · ' + (batchStatusLabel(receipt.status) || '状态未知'),
+        batchReceiptLine(receipt)] as Field),
+    ]);
   }
   const steps = (Array.isArray(p.stages) ? p.stages : []).map(stage => ({
     label: stageLabel(stage.phase) || stage.phase,

@@ -39,6 +39,10 @@ const stages = {'checking-probe-settings':'检查探测设置', 'acquiring-conso
   'checking-usb-identity':'等待新 USB 连接并核对串口关联', 'reading-board-serial':'读取板载序列号',
   'slot-usb-observation-stopped':'已结束 USB 匹配',
   'board-usb-identity-verified':'已核对板卡的 USB 和串口',
+  'preparing-batch-slot':'准备批量识别的槽位', 'finishing-batch-slot':'结束这个槽位',
+  'committing-batch':'检查批内重复序列号', 'binding-batch-slot':'绑定板卡身份',
+  'saving-batch-slot':'保存槽位接线', 'restoring-board-os':'把已绑定的板卡复位回系统',
+  'batch-finished':'批量识别结束',
   'board-test-round':'正在执行用例轮次', 'board-test-completed':'用例轮次已结束'};
 export function phaseLabel(phase?: string) { return lookup(stages, phase); }
 const transferNames = {'file-upload':'上传文件', 'file-download':'下载文件', 'file-copy':'板间复制'};
@@ -126,6 +130,7 @@ const taskNames = {
   'hardware-reset':'硬件复位', 'hardware-enter-download':'进入下载模式', 'hardware-flash':'外部刷机',
   flash:'刷机', 'flash-inspect':'刷机预检', 'flash-preview':'预览刷写范围', 'ram-boot':'内存启动',
 };
-export function taskName(task: {kind: string; result?: {action?: string}}) {
+export function taskName(task: {kind: string; result?: {action?: string; operation?: string}}) {
+  if (task.result?.operation === 'identify-batch') return '批量识别';
   return lookup(transferNames, task.kind) || desktopActionLabel(task) || lookup(taskNames, task.kind) || task.kind;
 }

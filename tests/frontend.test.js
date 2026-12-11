@@ -5434,6 +5434,42 @@ test('task diagnostics show original scope, uncertain outcome and recorded execu
   assert.match(body.children.find(child => child.className === 'task-report-timeline').textContent, /执行经过.*发送探测命令/);
 });
 
+test('task diagnostics render a finished batch identification per slot', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices: [{key: 'A', serial: 'SN-A', connection_id: 'current', alive: true}]});
+  await drain(); h.select('A');
+  const task = {id: '4'.repeat(24), kind: 'hardware-enter-download', actor: 'web', state: 'completed',
+    outcome: 'observed', created: 1700000000,
+    result: {operation: 'identify-batch', controller: 'controller-example', allow_agent: true, restore_os: false,
+      cleanup_confirmed: true,
+      slots: [
+        {slot: 0, controller: 'controller-example', status: 'bound', serial: 'SN-EXAMPLE-1',
+          identity: {serial: 'SN-EXAMPLE-1', connection_id: 'connection-a'},
+          uart_connection_id: 'connection-a', port: '/dev/serial/by-path/platform-example-port0',
+          port_alias: 'PORT_A', identity_task_id: '5'.repeat(24),
+          usb: {target_id: 'target-a', target_generation: 'generation-a', endpoint: '2.3', linked: true},
+          slot_binding: {state: 'saved', revision: 'r'.repeat(64)},
+          restore: {requested: true, result: 'reset', started_at: 1700000000, finished_at: 1700000003},
+          diagnosis: {code: 'ok'}},
+        {slot: 2, controller: 'controller-example', status: 'failed', code: 'uart-not-wired',
+          diagnosis: {code: 'uart-not-wired'}},
+      ],
+      summary: {planned: 2, probed: 2, bound: 1, rotated: 0, mismatch: 0, skipped: 0, failed: 1, conflict: 0, not_run: 0}}};
+  h.take('/api/tasks').resolve({tasks: [task]});
+  await drain();
+  h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+  h.take('/api/task').resolve({task});
+  await drain();
+  const overview = h.get('diagnostics-body').children[0].textContent;
+  assert.match(overview, /批量识别.*计划 2 个槽位 · 绑定 1/);
+  const technical = h.get('diagnostics-task-technical').textContent;
+  assert.match(technical, /批量识别回执/);
+  assert.match(technical, /槽位 0 · 已绑定/);
+  assert.match(technical, /SN-EXAMPLE-1.*接口别名 PORT_A.*USB 2\.3.*已保存.*复位：已复位.*读序列号任务 5555/);
+  assert.match(technical, /槽位 2 · 失败/);
+  assert.match(technical, /原串口没有回显（uart-not-wired）/);
+});
+
 test('task diagnostic serial readbacks stay with their report after refreshing', async () => {
   let copied;
   const h = harness({execCommand() { copied = h.document.body.children.at(-1).value; return true; }});
@@ -5985,14 +6021,14 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
 });
 
-async function openBatchPanel() {
+async function openBatchPanel(details) {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
   const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
   const slot = (slotNumber, serial = '') => ({key:'A/' + slotNumber, name:'Controller A', area:'Desk',
     entities:{'enter-download':'button.board_' + slotNumber + '_fastboot',
       reset:'button.board_' + slotNumber + '_reset'}, present:true, serial, allow_agent:false});
-  void h.wiring.open();
+  void h.wiring.open(null, null, details);
   h.take('/api/control-slots', request => request.body.action === 'list').resolve(
     {revision, connections:[origin], controllers, boards:[], bindings:[]});
   await drain();
@@ -6179,6 +6215,24 @@ test('batch panel keeps the repair button when the retry is refused', async () =
   await drain();
   assert.match(dialog.textContent, /槽位接线仍未保存：这块板已绑定在另一个槽位/);
   assert.equal(byId('wiring-batch-repair-0').disabled, false, 'the user can correct the wiring and retry');
+});
+
+test('batch panel opens the archived task after the batch ends', async () => {
+  const opened = [];
+  const {h, byId, tick} = await openBatchPanel(id => opened.push(id));
+  tick(0);
+  byId('wiring-batch-start').click();
+  const taskId = 'c'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'saving-batch-slot', done:1, total:1, slot:0}}});
+  await drain();
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', controller:'controller-example', cleanup_confirmed:true,
+      slots:[{slot:0, status:'bound', serial:'SN-EXAMPLE-1', slot_binding:{state:'saved', revision:'r'.repeat(64)}}],
+      summary:{planned:1, probed:1, bound:1, rotated:0, mismatch:0, skipped:0, failed:0, conflict:0, not_run:0}}}});
+  await drain();
+  byId('wiring-batch-details').click();
+  assert.deepEqual(opened, [taskId]);
 });
 
 test('batch panel cancels through the task cancel route and shows the ending', async () => {
