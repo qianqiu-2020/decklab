@@ -332,6 +332,16 @@ class Batch:
                     raise TaskError('控制器没有发送下载模式请求', 502)
                 state['code'] = 'no-new-usb'
                 progress.stage('checking-usb-identity')
+                # An enumeration that appeared between the pre-command
+                # snapshot and the acknowledgement may be a late straggler
+                # from the previous slot's reset. Only a target that appears
+                # after this slot's command was acknowledged is this board;
+                # the rest join the baseline through discard-candidate, which
+                # also keeps Go's matching reader from taking them.
+                acknowledged = {(row['target_id'], row['target_generation']) for row in _targets(discovery)}
+                for key in sorted(acknowledged - before):
+                    self.step('discard-candidate', slot=plan.slot, target_id=key[0], target_generation=key[1])
+                    before.add(key)
 
                 def discard(key):
                     self.step('discard-candidate', slot=plan.slot, target_id=key[0], target_generation=key[1])

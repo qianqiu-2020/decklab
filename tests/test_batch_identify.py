@@ -206,6 +206,7 @@ class BatchWorld:
                                  document=self.document, revision=self.revision, discovery=self.discovery,
                                  capabilities=('eeprom_identity',))
         self.current = None
+        self.target_scans, self.wait_before = [], []
         self.context = SimpleNamespace(id=TASK, cancelled=threading.Event())
         self.context.check = self.check
 
@@ -242,6 +243,7 @@ class BatchWorld:
         world = self
 
         def wait(discovery, console, before, observer=None, evidence=None, discard=None):
+            world.wait_before.append(set(before))
             return {'id': 't' * 24, 'generation': f'{world.current}' * 24, 'document': {'device': 'USB-EXAMPLE'}}
 
         class Reader:
@@ -265,8 +267,11 @@ class BatchWorld:
                     world.readers[self.task_id] = {'state': 'failed', 'error': str(error),
                                                    'result': {'cleanup_confirmed': True}}
 
+        def targets(discovery):
+            return world.target_scans.pop(0) if world.target_scans else []
+
         with patch.object(batch, 'BootOutputObserver', lambda: Mock(poll=Mock(return_value=[]))), \
-                patch.object(batch, '_targets', return_value=[]), \
+                patch.object(batch, '_targets', side_effect=targets), \
                 patch.object(batch, '_wait_for_new_target', side_effect=wait), \
                 patch.object(batch, 'EEPROMTask', Reader), \
                 patch.object(batch, '_selector', side_effect=lambda value: value), \
@@ -311,6 +316,19 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(world.reader_request, f'identify-usb-{TASK}-slot2')
         self.assertEqual([params['slot'] for params in world.go.params('bind-slot')], [2])
         self.assertTrue(world.batch.cleanup_confirmed)
+
+    def test_a_target_enumerated_before_the_acknowledgement_is_discarded(self):
+        # A late enumeration from the previous slot's reset must not become
+        # this slot's board; only post-acknowledgement targets count.
+        world = BatchWorld(slots=(0,))
+        straggler = {'target_id': 's' * 24, 'target_generation': 'g' * 24}
+        world.target_scans = [[], [straggler]]
+        world.run()
+        self.assertEqual(world.go.params('discard-candidate'), [
+            {'task_id': TASK, 'actor': 'web', 'slot': 0,
+             'target_id': straggler['target_id'], 'target_generation': straggler['target_generation']}])
+        self.assertIn((straggler['target_id'], straggler['target_generation']), world.wait_before[0])
+        self.assertEqual(world.go.receipts[0]['status'], 'bound')
 
     def test_pass_one_writes_no_identity(self):
         world = BatchWorld()
