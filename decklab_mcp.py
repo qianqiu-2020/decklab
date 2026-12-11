@@ -52,7 +52,7 @@ MCP_GRANT_SCOPE = ContextVar('decklab_mcp_grant_scope', default=None)
 PORT_SELECTIONS = ContextVar('decklab_port_selections', default=None)
 OWNER_TOOLS = frozenset({'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
-                         'identify_board_at_control_slot',
+                         'identify_board_at_control_slot', 'identify_boards_at_control_slots',
                          'save_local_test_case', 'delete_local_test_case',
                          'get_fleet_station', 'enroll_fleet_station',
                          'configure_fleet_sharing', 'unenroll_fleet_station',
@@ -136,6 +136,19 @@ DEVICE_COMPACT_FIELDS = ('key', 'serial', 'label', 'connection_id', 'state', 'al
 # imported from it. decklabctl keeps its own copy for its single-file client;
 # tests/test_cli.py checks that both copies give the same answers.
 PORT_SELECTOR = re.compile(r'(?i)^port:(.*)$', re.S)
+# A Home Assistant controller ID as ha_slots.CONTROLLER_ID accepts it.
+BATCH_CONTROLLER = re.compile(r'[a-zA-Z0-9_-]{1,100}')
+# The fields of a batch slot receipt an Agent needs; the task keeps the rest.
+BATCH_SLOT_FIELDS = ('slot', 'status', 'code', 'serial', 'port_alias', 'port', 'usb', 'slot_binding', 'diagnosis',
+                     'blocking_task_id')
+
+
+def batch_slot_rows(task):
+    """Per-slot rows of a batch result; empty until the first slot finishes."""
+    result = task.get('result') if isinstance(task, dict) else None
+    slots = result.get('slots') if isinstance(result, dict) else None
+    return [{field: row[field] for field in BATCH_SLOT_FIELDS if field in row}
+            for row in slots or () if isinstance(row, dict)] if isinstance(slots, list) else []
 
 
 def port_selector_alias(selector):
@@ -993,6 +1006,67 @@ class Adapter:
 
         try:
             result = client.request('/api/control-slots', payload=payload)
+        except ClientError as error:
+            if error.status is not None and error.status < 500 and error.status != 408:
+                raise
+        else:
+            try:
+                return verified(result)
+            except ClientError:
+                pass
+        try:
+            return verified(client.task_by_request(request_id))
+        except ClientError as error:
+            raise SubmissionUnconfirmed(request_id, error) from error
+
+    def identify_control_batch(self, controller, slots, request_id, *, allow_agent=False, token=None):
+        """Start one batch identification of a saved Home Assistant controller.
+
+        The adapter reads the wiring revision, scans the controller with its
+        saved credential and submits the slot keys of that scan. A request ID
+        that already has a task returns that task without a new scan: the
+        scan ID is part of the request digest, so a retry with a new scan
+        would be refused as a different request.
+        """
+        request_id = validate_request_id(request_id)
+        if (not isinstance(controller, str) or not BATCH_CONTROLLER.fullmatch(controller)
+                or not isinstance(slots, list) or not 1 <= len(slots) <= 4
+                or any(type(slot) is not int or not 0 <= slot <= 3 for slot in slots) or len(set(slots)) != len(slots)):
+            raise ClientError('Choose one saved controller ID and 1 to 4 distinct slot numbers from 0 to 3')
+        if type(allow_agent) is not bool:
+            raise ClientError('allow_agent must be a boolean')
+        client = self.client(token)
+
+        def verified(result):
+            TaskReceipt.from_response(result, request_id)
+            task = result['task']
+            targets = task.get('targets')
+            if (task.get('kind') != 'hardware-enter-download' or not isinstance(targets, list) or len(targets) != 1
+                    or not isinstance(targets[0], dict) or targets[0].get('connection_id') != task['id']):
+                raise ClientError('The receipt does not match a slot batch identification')
+            return dict(result, slots=batch_slot_rows(task))
+
+        try:
+            return verified(client.task_by_request(request_id))
+        except ClientError as error:
+            if error.status != 404:
+                raise
+        listed = client.request('/api/control-slots', payload={'action': 'list'})
+        rows = [row for row in listed.get('controllers') or () if isinstance(row, dict) and row.get('id') == controller]
+        if len(rows) != 1 or not rows[0].get('credential_saved'):
+            raise ClientError('Save this Home Assistant controller and its credential before a batch identification',
+                              status=409)
+        scanned = client.request('/api/control-slots', payload={
+            'action': 'discover', 'origin': rows[0].get('origin'), 'controller': controller,
+            'revision': listed.get('revision')})
+        present = {row.get('key') for row in scanned.get('slots') or () if isinstance(row, dict) and row.get('present')}
+        keys = [controller + '/' + str(slot) for slot in sorted(slots)]
+        if not scanned.get('scan') or any(key not in present for key in keys):
+            raise ClientError('A selected slot is not in the live controller inventory', status=409)
+        payload = {'scan': scanned['scan'], 'slots': keys, 'revision': scanned.get('revision', listed.get('revision')),
+                   'allow_agent': allow_agent, 'request_id': request_id}
+        try:
+            result = client.request('/api/identify-batch', payload=payload)
         except ClientError as error:
             if error.status is not None and error.status < 500 and error.status != 408:
                 raise
@@ -2861,6 +2935,13 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return owner_call(ctx, adapter.identify_control_slot, key=key, connection_id=connection_id,
                           revision=revision, slot=slot, request_id=request_id, scan=scan,
                           controller_key=controller_key, controller_connection_id=controller_connection_id)
+
+    @server.tool(annotations=write, structured_output=True)
+    def identify_boards_at_control_slots(controller: str, slots: list[int], request_id: str, ctx: Context,
+                                         allow_agent: bool = False) -> dict[str, Any]:
+        """Owner only. With explicit user approval reset the listed slots (0-3) of one saved Home Assistant controller into USB download mode, one at a time, and identify each board by its USB serial and the UART that echoed. A slot whose previous board is busy is skipped without a reset. Each bound slot is saved right after binding; a slot that could not be saved stays bound and unsaved with the reason. allow_agent applies only to boards new to their slot. Returns the batch task; poll get_task(request_id=...) instead of calling again. Each slot reports serial, port_alias, the USB port, its slot number, slot_binding and diagnosis."""
+        return owner_call(ctx, adapter.identify_control_batch, controller=controller, slots=slots,
+                          request_id=request_id, allow_agent=allow_agent)
 
     return server
 

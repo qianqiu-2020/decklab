@@ -301,6 +301,137 @@ class RegistryTests(unittest.TestCase):
                 adapter.identify_control_slot(**args)
             client.task_by_request.assert_not_called()
 
+    BATCH_TASK = {'id': 'batch-task', 'request_id': 'batch-fixture-1', 'kind': 'hardware-enter-download',
+                  'state': 'running', 'targets': [{'serial': '', 'connection_id': 'batch-task'}]}
+    BATCH_LIST = {'revision': 'wire-rev', 'controllers': [
+        {'origin': 'http://ha.example.test:8123', 'id': 'ctrl-example', 'credential_saved': True},
+        {'origin': 'http://ha.example.test:8123', 'id': 'ctrl-other', 'credential_saved': True}]}
+    BATCH_SCAN = {'revision': 'wire-rev', 'scan': 'scan-example', 'slots': [
+        {'key': 'ctrl-example/0', 'present': True}, {'key': 'ctrl-example/2', 'present': True},
+        {'key': 'ctrl-example/3', 'present': False}]}
+
+    def test_batch_identification_scans_the_saved_controller_and_submits_its_slot_keys(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        receipt = {'task': self.BATCH_TASK}
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.task_by_request.side_effect = mcp.ClientError('no such task', status=404)
+            client.request.side_effect = [self.BATCH_LIST, self.BATCH_SCAN, receipt]
+            result = adapter.identify_control_batch('ctrl-example', [2, 0], 'batch-fixture-1', allow_agent=True)
+            self.assertEqual(result, {'task': self.BATCH_TASK, 'slots': []})
+            self.assertEqual([call.args[0] for call in client.request.call_args_list],
+                             ['/api/control-slots', '/api/control-slots', '/api/identify-batch'])
+            listed, scanned, started = (call.kwargs['payload'] for call in client.request.call_args_list)
+            self.assertEqual(listed, {'action': 'list'})
+            self.assertEqual(scanned, {'action': 'discover', 'origin': 'http://ha.example.test:8123',
+                                       'controller': 'ctrl-example', 'revision': 'wire-rev'})
+            self.assertEqual(started, {'scan': 'scan-example', 'slots': ['ctrl-example/0', 'ctrl-example/2'],
+                                       'revision': 'wire-rev', 'allow_agent': True, 'request_id': 'batch-fixture-1'})
+
+    def test_batch_identification_returns_an_existing_task_without_a_new_scan(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        receipt = {'slot': 0, 'controller': 'ctrl-example', 'status': 'bound', 'serial': 'SN-EXAMPLE-1',
+                   'port_alias': 'A3', 'port': 'PORT_A', 'usb': {'target_id': 'a' * 24, 'endpoint': '1-2'},
+                   'slot_binding': {'state': 'saved', 'revision': 'wire-rev-2'},
+                   'diagnosis': {'code': 'ok'}, 'identity': {'serial': 'SN-EXAMPLE-1'},
+                   'timing': {'started_at_ms': 1}}
+        task = dict(self.BATCH_TASK, state='completed', result={'slots': [receipt]})
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.task_by_request.return_value = {'task': task}
+            result = adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1')
+            client.request.assert_not_called()
+        self.assertEqual(result['slots'], [{key: receipt[key] for key in (
+            'slot', 'status', 'serial', 'port_alias', 'port', 'usb', 'slot_binding', 'diagnosis')}])
+        self.assertEqual(mcp.batch_slot_rows({'result': {'slots': 'invalid'}}), [])
+        self.assertEqual(mcp.batch_slot_rows({}), [])
+
+    def test_batch_identification_rejects_invalid_arguments_before_any_request(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        with mock.patch.object(adapter, 'client') as factory:
+            for controller, slots in (('ctrl-example', []), ('ctrl-example', [0, 0]), ('ctrl-example', [4]),
+                                      ('ctrl-example', [0, 1, 2, 3, 0]), ('ctrl-example', ['0']),
+                                      ('ctrl-example', [True]), ('ctrl/0', [0]), ('', [0])):
+                with self.subTest(controller=controller, slots=slots):
+                    with self.assertRaises(mcp.ClientError):
+                        adapter.identify_control_batch(controller, slots, 'batch-fixture-1')
+            with self.assertRaises(mcp.ClientError):
+                adapter.identify_control_batch('ctrl-example', [0], 'short')
+            with self.assertRaises(mcp.ClientError):
+                adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1', allow_agent='yes')
+            factory.assert_not_called()
+
+    def test_batch_identification_requires_a_saved_controller_and_live_slots(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        unsaved = {'revision': 'wire-rev', 'controllers': [
+            {'origin': 'http://ha.example.test:8123', 'id': 'ctrl-example', 'credential_saved': False}]}
+        for responses, slots in (([unsaved], [0]), ([{'revision': 'wire-rev', 'controllers': []}], [0]),
+                                 ([self.BATCH_LIST, self.BATCH_SCAN], [3]),
+                                 ([self.BATCH_LIST, self.BATCH_SCAN], [1]),
+                                 ([self.BATCH_LIST, dict(self.BATCH_SCAN, scan='')], [0])):
+            with self.subTest(slots=slots, responses=len(responses)), mock.patch.object(adapter, 'client') as factory:
+                client = factory.return_value
+                client.task_by_request.side_effect = mcp.ClientError('no such task', status=404)
+                client.request.side_effect = responses
+                with self.assertRaises(mcp.ClientError) as refused:
+                    adapter.identify_control_batch('ctrl-example', slots, 'batch-fixture-1')
+                self.assertEqual(refused.exception.status, 409)
+                self.assertNotIn('/api/identify-batch', [call.args[0] for call in client.request.call_args_list])
+
+    def test_batch_identification_recovers_only_the_original_batch_task(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        receipt = {'task': self.BATCH_TASK}
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.task_by_request.side_effect = [mcp.ClientError('no such task', status=404), receipt]
+            client.request.side_effect = [self.BATCH_LIST, self.BATCH_SCAN, mcp.ClientError('disconnected')]
+            self.assertEqual(adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1'),
+                             {'task': self.BATCH_TASK, 'slots': []})
+
+            other = {'task': dict(self.BATCH_TASK, targets=[{'serial': '', 'connection_id': 'pending-link'}])}
+            client.task_by_request.side_effect = [mcp.ClientError('no such task', status=404), other]
+            client.request.side_effect = [self.BATCH_LIST, self.BATCH_SCAN, mcp.ClientError('disconnected')]
+            with self.assertRaises(mcp.SubmissionUnconfirmed):
+                adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1')
+
+            # A request ID used by another operation is never taken as this batch.
+            client.task_by_request.side_effect = None
+            client.task_by_request.return_value = {'task': dict(self.BATCH_TASK, kind='hardware-reset')}
+            client.request.reset_mock()
+            with self.assertRaisesRegex(mcp.ClientError, 'does not match'):
+                adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1')
+            client.request.assert_not_called()
+
+            client.task_by_request.side_effect = mcp.ClientError('no such task', status=404)
+            client.request.side_effect = [self.BATCH_LIST, self.BATCH_SCAN,
+                                          mcp.ClientError('result is too large', status=413)]
+            with self.assertRaises(mcp.ClientError) as refused:
+                adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1')
+            self.assertEqual(refused.exception.status, 413)
+
+    def test_batch_identification_tool_is_owner_only(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        registry = ToolRegistry(adapter)
+        name = 'identify_boards_at_control_slots'
+        self.assertIn(name, mcp.OWNER_TOOLS)
+        catalog = registry.catalog()
+        self.assertIn(name, catalog['ownerTools'])
+        schema = next(tool for tool in catalog['tools'] if tool['name'] == name)['inputSchema']
+        self.assertEqual(set(schema['properties']), {'controller', 'slots', 'request_id', 'allow_agent'})
+        self.assertEqual(set(schema['required']), {'controller', 'slots', 'request_id'})
+        for scope, excluded in catalog['toolExclusions'].items():
+            if ':' in scope:
+                with self.subTest(scope=scope):
+                    self.assertIn(name, excluded)
+        arguments = {'controller': 'ctrl-example', 'slots': [0], 'request_id': 'batch-fixture-1'}
+        with mock.patch.object(adapter, 'identify_control_batch', return_value={'task': {}}) as start:
+            with self.assertRaisesRegex(mcp.ClientError, 'unavailable'):
+                registry.call(name, arguments, 'Bearer fixture-grant', owner=False)
+            start.assert_not_called()
+            registry.call(name, arguments, 'Bearer fixture-owner', owner=True)
+            start.assert_called_once_with(controller='ctrl-example', slots=[0], request_id='batch-fixture-1',
+                                          allow_agent=False, token=mock.ANY)
+
     def test_power_task_requires_matching_board_and_attachment_in_recovered_receipt(self):
         adapter = mcp.Adapter(mcp.Settings())
         request_id = 'reset-fixture-1'
