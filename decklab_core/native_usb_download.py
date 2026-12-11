@@ -114,10 +114,17 @@ def resolve(manager, payload):
 
 
 def console_online(manager, serial):
-    """A live serial console means the stronger controlled download applies."""
+    """A live serial console means the stronger controlled download applies.
+
+    The page marks a row as live from ``/api/devices`` ``alive``, which is
+    ``fd is not None and present``. A device that is present while its reader
+    is still being reopened has no console to prove the attachment, so the
+    reply must not send the page into the controlled download it cannot open.
+    """
     board = getattr(manager, 'boards', {}).get(serial)
     device = board.connection if board is not None else None
-    return bool(device is not None and device.present and not device.stop.is_set())
+    return bool(device is not None and device.present and device.fd is not None
+                and not device.stop.is_set())
 
 
 def known_port(manager, serial):

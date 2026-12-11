@@ -251,13 +251,22 @@ class USBOnlyResolveTests(unittest.TestCase):
 
     def test_online_console_keeps_the_existing_controlled_download(self):
         from decklab_core import native_usb_download as usb
-        console = SimpleNamespace(present=True, stop=threading.Event())
+        console = SimpleNamespace(present=True, fd=object(), stop=threading.Event())
         world = manager(FakeOwner(), console=console)
         result = usb.resolve(world, {'serial': SERIAL, 'request_id': REQUEST,
                                      'client_id': 'client-1', 'actor': 'web'})
         self.assertEqual(result, {'status': 200, 'payload': {'ok': True, 'available': True,
                                                              'mode': 'console', 'serial': SERIAL}})
         self.assertEqual(world.tasks.store.started, [])
+
+    def test_a_present_device_without_an_open_reader_is_not_an_online_console(self):
+        from decklab_core import native_usb_download as usb
+        console = SimpleNamespace(present=True, fd=None, stop=threading.Event())
+        world = manager(FakeOwner(rows=[_presence('c' * 24, SERIAL)]), console=console)
+        result = usb.resolve(world, {'serial': SERIAL, 'request_id': REQUEST,
+                                     'client_id': 'client-1', 'actor': 'web'})
+        self.assertEqual(result['payload']['mode'], 'usb-only')
+        self.assertEqual(len(world.tasks.store.started), 1)
 
     def test_missing_known_port_names_the_next_step(self):
         from decklab_core import native_usb_download as usb
@@ -555,7 +564,7 @@ class USBOnlyRouteTests(unittest.TestCase):
     def test_a_console_board_answers_200_without_a_task(self):
         handler, response = self._handler(FakeOwner())
         handler.manager.boards = {SERIAL: SimpleNamespace(connection=SimpleNamespace(
-            present=True, stop=threading.Event()))}
+            present=True, fd=object(), stop=threading.Event()))}
         self._resolve(handler, {'serial': SERIAL, 'request_id': REQUEST, 'client_id': 'client-1'})
         self.assertEqual((response['code'], response['payload']['mode']), (200, 'console'))
 
