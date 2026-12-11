@@ -23,6 +23,8 @@ MAX_REQUEST = 8192
 MAX_BOARD_STATE = 72 << 10
 MAX_FLASH_OBSERVATION = 128 << 10
 MAX_FLASH_PROBE = 1 << 20
+# Same request limit as the Go wiring-diagnosis operation.
+MAX_WIRING_REQUEST = 16 << 10
 MAX_FLASH_PLAN = 3 << 20
 MAX_IMAGE_TASK = 9 << 20
 MAX_REPLY = (20 << 20) + 1
@@ -459,6 +461,7 @@ class NativeRegistryOwner:
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_FLASH_PLAN,
                  'check-control-wiring': MAX_FLASH_PROBE,
                  'control-download': MAX_FLASH_PROBE,
+                 'wiring-diagnosis': MAX_WIRING_REQUEST,
                  'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK,
                  'flash-preview': MAX_FLASH_PLAN, 'device-preferences': MAX_IMAGE_TASK
                  }.get(request['operation'], MAX_REQUEST)
@@ -816,6 +819,14 @@ class NativeRegistryOwner:
     def board_directory(self, action, **params):
         self._require_board_runtime()
         reply = self._call('board-directory', dict(params, action=action)).get('directory')
+        if not isinstance(reply, dict):
+            raise _unavailable()
+        return reply
+
+    def wiring_diagnosis(self, action, **params):
+        """Classify wiring evidence; read-only, never changes the registry."""
+        self._require_board_runtime()
+        reply = self._call('wiring-diagnosis', dict(params, action=action)).get('diagnosis')
         if not isinstance(reply, dict):
             raise _unavailable()
         return reply

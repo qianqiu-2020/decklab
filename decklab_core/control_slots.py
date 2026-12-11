@@ -548,7 +548,8 @@ class ControlSlots:
                             raise TaskError('该槽位的原板卡已上线，未触发下载模式', 423)
                     command.run(check_before_control, outcome=lambda value: record_control_outcome(context, value, receipt))
                 context.stage('checking-usb-identity')
-                seen, deadline = set(), time.monotonic() + 15
+                from .native_control_download import VERIFY_SECONDS
+                seen, deadline = set(), time.monotonic() + VERIFY_SECONDS
                 while time.monotonic() < deadline:
                     check()
                     for target in discovery.refresh()['targets']:

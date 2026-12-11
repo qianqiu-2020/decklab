@@ -320,9 +320,9 @@ class ControlSlotsTests(unittest.TestCase):
         discovery, console = Mock(), Mock()
         rows = [{'target_id': name, 'target_generation': 'generation', 'present': True} for name in ('one', 'two')]
         for name, scan, times in (
-                ('ambiguous', {'available': True, 'targets': rows}, [1]),
-                ('missing', {'available': True, 'targets': []}, [1, 17]),
-                ('scan unavailable', {'available': False, 'reason': 'scan unavailable'}, [1])):
+                ('ambiguous', {'available': True, 'targets': rows}, [1, 1]),
+                ('missing', {'available': True, 'targets': []}, [1, 31]),
+                ('scan unavailable', {'available': False, 'reason': 'scan unavailable'}, [1, 1])):
             with self.subTest(name=name), patch('decklab_core.native_slot_control.time.monotonic', side_effect=times):
                 discovery.refresh.return_value = scan
                 console.reset_mock()

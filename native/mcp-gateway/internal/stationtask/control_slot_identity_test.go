@@ -78,9 +78,24 @@ func checkSlotEEPROMProof(t *testing.T, serialController bool) {
 			t.Fatalf("pending control stage %s: %t %v", transition[0], changed, err)
 		}
 	}
+	// The collector records the wiring diagnosis on the running task with an
+	// ordinary update; bind-slot-control must keep it in the final receipt.
+	acknowledged := pendingSlotAcknowledged
+	if serialController {
+		acknowledged = transitions[len(transitions)-1][1]
+	}
+	diagnosis := string(mustJSON(t, identityDiagnosis(t)))
+	withDiagnosis := acknowledged[:len(acknowledged)-1] + `,"diagnosis":` + diagnosis + "}"
+	tooLarge := acknowledged[:len(acknowledged)-1] + `,"diagnosis":` +
+		strings.Replace(diagnosis, `"uart_port":"/dev/ttyUSB0"`, `"uart_port":"`+strings.Repeat("u", 4096)+`"`, 1) + "}"
+	_, err := pendingSlotTransition(t, conn, parent, "update", tooLarge, "")
+	checkDesktopFailure(t, err, 400)
+	if changed, err := pendingSlotTransition(t, conn, parent, "update", withDiagnosis, ""); err != nil || !changed {
+		t.Fatalf("running slot task rejected its diagnosis: %t %v", changed, err)
+	}
 	reader.ParentTaskID, reader.RequestID = parent, "identify-usb-"+parent
 	reader.Action = "accept"
-	_, err := flashEEPROMJournal(ctx, conn, reader)
+	_, err = flashEEPROMJournal(ctx, conn, reader)
 	checkDesktopFailure(t, err, 409) // A target missing at admission is not evidence.
 	exec("UPDATE flash_targets SET seen=?,present=1", desktopJournalTime())
 	flashEEPROMCall(t, conn, reader, "accept")
@@ -127,6 +142,11 @@ func checkSlotEEPROMProof(t *testing.T, serialController bool) {
 		FROM tasks WHERE id=? AND json_extract(result,'$.identity_task_id')=?`, parent, parent, reader.TaskID).Scan(&state, &holds)
 	if err != nil || state != "completed" || holds != 0 {
 		t.Fatalf("verified setup did not complete and release its exact reservations: %s %d %v", state, holds, err)
+	}
+	var kept string
+	if err := conn.QueryRowContext(ctx, "SELECT json_extract(result,'$.diagnosis.code') FROM tasks WHERE id=?", parent).
+		Scan(&kept); err != nil || kept != "ok" {
+		t.Fatalf("final slot receipt lost the wiring diagnosis: %q %v", kept, err)
 	}
 	replayed, err := acceptBoard(ctx, conn, req)
 	if err != nil || !replayed.Replayed || replayed.TaskID != parent {

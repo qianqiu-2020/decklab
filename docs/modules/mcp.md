@@ -316,6 +316,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 `get_task(compact=true)` 只返回 `id`、`kind`、`state`、`outcome`、`error`、`phase`、`request_id`、`updated`，以及从结果中挑出的 `flash_target`、`steps_completed`、`control.observation` 和 `download_error`；Fastboot 序列还会带 `storage_writes`。需要完整进度阶段列表时不要传 `compact`。`reboot_to_bootrom` 和带 `wait_seconds` 的 `run_fastboot_sequence` 默认就是紧凑回执，并且都等到任务结束或 45 秒的调用时限才返回。
 
+网页上「进入下载模式并识别」创建的 `hardware-enter-download` 任务，在 Go 工位组件上会在 `result.diagnosis` 里写接线诊断。用不带 `compact` 的 `get_task` 读取完整结果。先看 `diagnosis.code` 和 `diagnosis.step`，再按 `checks` 逐步核对。这个字段可能不存在，例如旧版工位或 Python 注册库模式，这时按 `error` 和 `phase` 判断。本次没有新增 MCP 工具。代码和字段见 [槽位识别的接线诊断](hardware-control.md#槽位识别的接线诊断)。
+
 已结束的图形用例由工位直接读取原执行记录，执行服务离线时也可查看步骤与回执。
 用 `get_visual_case_replay` 传 `recorded=true` 读取最终截图。读取输入前截图时传入
 `before_input`，序号从 1 开始。也可以把 `result.screenshot.id` 或

@@ -15,6 +15,17 @@ from .usb_topology import usb_device
 VERIFY_SECONDS = 30
 
 
+def discardable(error, deadline):
+    """Whether a candidate that failed verification may be released to wait on.
+
+    Firmware still running when the controller acted can enumerate before the
+    reset takes effect. Only such an unverified attachment is released, and
+    only while the wait has time left; any other failure stops the wait.
+    Slot identification uses the same rule.
+    """
+    return getattr(error, 'unverified_attachment', False) is True and time.monotonic() < deadline
+
+
 class ControlledDownload:
     def __init__(self, operation, context):
         from .flash_tasks import _discovery
@@ -132,7 +143,7 @@ class ControlledDownload:
                         console_connection=self.connection if choice['require_uart'] else None)
                     break
                 except TaskError as error:
-                    if getattr(error, 'unverified_attachment', False) is not True or time.monotonic() >= deadline:
+                    if not discardable(error, deadline):
                         raise
                     rejected = error
                 # Firmware still running when the controller acted can enumerate

@@ -105,6 +105,7 @@ type registryReply struct {
 	ImageDownload    *imageDownloadReply      `json:"image_download,omitempty"`
 	ImagePrepare     *imagePrepareReply       `json:"image_prepare,omitempty"`
 	PortHistory      *portHistoryReply        `json:"port_history,omitempty"`
+	Diagnosis        *wiringDiagnosis         `json:"diagnosis,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -154,6 +155,7 @@ type boardRegistryHandlers struct {
 	downloadControl func(context.Context, controlDownloadRequest) (controlDownloadReply, error)
 	imageDownload   func(context.Context, imageDownloadRequest) (imageDownloadReply, error)
 	imagePrepare    func(context.Context, imagePrepareRequest) (imagePrepareReply, error)
+	diagnoseWiring  func(context.Context, wiringDiagnosisRequest) (wiringDiagnosis, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -258,6 +260,8 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			portHistory: func(ctx context.Context, request portHistoryRequest) (portHistoryReply, error) {
 				return readPortHistory(ctx, conn, request)
 			},
+			// Classification is pure; it never uses the registry connection.
+			diagnoseWiring: diagnoseWiringRequest,
 			caseLibrary: func(ctx context.Context, request boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
 				return handleBoardCaseLibrary(ctx, conn, request)
 			},
@@ -489,6 +493,8 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = maxControlWiringRequestBytes
 			case "flash-probe", "control-download":
 				requestLimit = maxFlashProbeRequestBytes
+			case "wiring-diagnosis":
+				requestLimit = maxWiringRequestBytes
 			}
 		}
 		if err != nil || header.Sequence <= previous || len(line) > requestLimit {
@@ -1072,6 +1078,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			reply.PortHistory = &result
 		}
 		return registryReadReply(ctx, reply, err, "port history read timed out")
+	case "wiring-diagnosis":
+		var req struct {
+			registryHeader
+			wiringDiagnosisRequest
+		}
+		if board == nil || board.diagnoseWiring == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.diagnoseWiring(ctx, req.wiringDiagnosisRequest)
+		if err == nil {
+			reply.Diagnosis = &result
+		}
+		return registryReadReply(ctx, reply, err, "wiring diagnosis timed out")
 	case "check-control-wiring":
 		var req struct {
 			registryHeader

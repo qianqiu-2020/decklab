@@ -80,6 +80,9 @@ type controlResult struct {
 	Provider      string         `json:"provider"`
 	Slot          *int           `json:"slot"`
 	Unit          *int           `json:"unit"`
+	// Diagnosis is the slot identification's wiring evidence chain; it may
+	// appear on any update and stays in the final result.
+	Diagnosis json.RawMessage `json:"diagnosis,omitempty"`
 }
 
 var controlIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,100}$`)
@@ -90,6 +93,11 @@ func readControlResult(raw json.RawMessage) (controlResult, bool) {
 	dec.DisallowUnknownFields()
 	if len(raw) > 8192 || !canonicalRegistryFields(raw, "control") || dec.Decode(&result) != nil {
 		return result, false
+	}
+	if result.Diagnosis != nil {
+		if _, ok := decodeWiringDiagnosis(result.Diagnosis); !ok {
+			return result, false
+		}
 	}
 	r := result.Control
 	expectedResult := ""
@@ -202,7 +210,9 @@ func validControlPhase(phase string) bool {
 	switch phase {
 	case "checking-board-control-target", "preparing-board-controller", "sending-board-control",
 		"board-controller-acknowledged", "board-control-finished", "recording-existing-usb-targets", "checking-usb-identity",
-		"board-usb-identity-verified", "reading-board-serial", slotUSBObservationStopped:
+		"board-usb-identity-verified", "reading-board-serial", slotUSBObservationStopped,
+		"observing-boot-output", "checking-new-usb", "checking-uart-echo", "pairing-usb-uart",
+		"classifying-wiring", "wiring-paired-pending-serial", "wiring-identified":
 		return true
 	default:
 		return false
