@@ -95,6 +95,22 @@ recording. No extra backup is created for this additive change beyond the normal
 pre-upgrade snapshot for an actual version migration, and no downgrade step is
 required.
 
+## USB enumeration lock at the current schema version
+
+The Go registry keeps the station-wide USB enumeration lock in
+`station_usb_enumeration` (`task_id`, `mode`, `created`). `mode` is `shared` or
+`exclusive`. Like `port_intervals`, the table is additive. It does not change
+`PRAGMA user_version`. The Python owner creates it in `initialize()`. A Go-owned
+station creates the same statement at recovery.
+
+The lock is deliberately not stored in `flash_resource_holds`. DeckLab 1.19.184
+and earlier count every `flash_resource_holds` row of a task during recovery,
+and they do not know lock rows. A separate table lets those releases recover a
+registry written by a newer build. They ignore the table. When the newer build
+starts again, its recovery deletes lock rows whose task is no longer queued or
+running. It also deletes `flash_resource_holds` rows whose resource starts with
+`usb-enum:`, which earlier development builds wrote.
+
 ## Recovery
 
 A failed migration normally leaves the original database usable by its previous

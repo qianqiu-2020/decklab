@@ -91,10 +91,7 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 			serialRescue := row.Kind == serialRescueKind && operation.SerialRescue &&
 				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:") ||
 					strings.HasPrefix(hold.Resource, "flash-usb:local:"))
-			// The station enumeration lock is bookkeeping; a crash may leave it
-			// behind even though terminal handling normally deletes it.
-			usbEnum := enumerationHold(hold.Resource)
-			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || slotReset || serialRescue || usbEnum) {
+			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || slotReset || serialRescue) {
 				return recoveryPlan{Action: "unready"}
 			}
 			if board {

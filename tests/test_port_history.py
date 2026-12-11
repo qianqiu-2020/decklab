@@ -292,6 +292,50 @@ class PortIntervalSchemaTests(unittest.TestCase):
                       (stationentry / 'registry_slice.go').read_text(encoding='utf-8'))
 
 
+class StationUSBEnumerationSchemaTests(unittest.TestCase):
+    """The enumeration lock lives in its own additive table, not in flash_resource_holds."""
+    GO_LOCK = ROOT / 'native' / 'mcp-gateway' / 'internal' / 'stationtask' / 'enumeration_lock.go'
+
+    def test_python_and_go_ddl_are_identical(self):
+        match = re.search(r'const stationUSBEnumerationSchema = `(.*?)`',
+                          self.GO_LOCK.read_text(encoding='utf-8'), re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(schema.STATION_USB_ENUMERATION_STATEMENT, match.group(1))
+
+    def test_additive_table_does_not_change_user_version(self):
+        for kind, version in (('registry', 16), ('registry-terminal-audit', 17)):
+            with self.subTest(kind=kind):
+                db = sqlite3.connect(':memory:')
+                self.addCleanup(db.close)
+                schema.initialize(db, ':memory:', kind)
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], version)
+                db.execute("INSERT INTO station_usb_enumeration VALUES('fixture-task','exclusive',1)")
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute("INSERT INTO station_usb_enumeration VALUES('other-task','both',1)")
+                db.commit()
+                schema.initialize(db, ':memory:', kind)
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], version)
+                self.assertEqual(db.execute('SELECT task_id,mode FROM station_usb_enumeration').fetchall(),
+                                 [('fixture-task', 'exclusive')])
+                db.execute('DROP TABLE station_usb_enumeration')
+                db.commit()
+                schema.initialize(db, ':memory:', kind)
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], version)
+
+    def test_lock_never_writes_flash_resource_holds(self):
+        # v1.19.184 counts every flash_resource_holds row of a task during
+        # recovery. The lock must not write there, and the only remaining
+        # mention is the startup sweep of rows that earlier builds left.
+        source = self.GO_LOCK.read_text(encoding='utf-8')
+        self.assertNotIn('INSERT INTO flash_resource_holds', source)
+        stationtask = self.GO_LOCK.parent
+        mentions = [path.name for path in stationtask.glob('*.go')
+                    if not path.name.endswith('_test.go') and 'usb-enum:' in path.read_text(encoding='utf-8')]
+        self.assertEqual(mentions, ['enumeration_lock.go'])
+        self.assertEqual(source.count("usb-enum:"), 1)
+        self.assertIn("DELETE FROM flash_resource_holds WHERE resource LIKE 'usb-enum:%'", source)
+
+
 
 class WebComponentCompatibilityTests(unittest.TestCase):
     def test_control_plane_keeps_its_own_denial_text(self):

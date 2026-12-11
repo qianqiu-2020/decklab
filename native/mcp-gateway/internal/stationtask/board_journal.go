@@ -995,9 +995,8 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 
 func finishBoardHolds(ctx context.Context, tx *sql.Tx, taskID string, now float64, release bool) error {
 	// The station-wide enumeration lock never survives the task. Its physical
-	// hold may still need manual recovery, which is tracked separately.
-	if _, err := tx.ExecContext(ctx,
-		"DELETE FROM flash_resource_holds WHERE task_id=? AND resource LIKE 'usb-enum:%'", taskID); err != nil {
+	// holds may still need manual recovery, which is tracked separately.
+	if err := releaseUSBEnumeration(ctx, tx, taskID); err != nil {
 		return err
 	}
 	if release {
@@ -1028,6 +1027,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			return 0, err
 		}
 		if err := ensurePortIntervals(ctx, tx); err != nil {
+			return 0, err
+		}
+		// Remove lock rows that earlier development builds kept in
+		// flash_resource_holds before the restart paths count a task's holds.
+		if err := sweepUSBEnumeration(ctx, tx); err != nil {
 			return 0, err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.kind,t.state,t.result,d.document,x.serial
@@ -1276,6 +1280,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE board_input_owners SET state='recovery',updated=? WHERE state='active'", now); err != nil {
+			return 0, err
+		}
+		// Every interrupted task released its participation above. The sweep
+		// also drops rows of tasks that an older release finished.
+		if err := sweepUSBEnumeration(ctx, tx); err != nil {
 			return 0, err
 		}
 		if desktopEnabled {

@@ -8,6 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -32,26 +35,50 @@ func claimEnumeration(t *testing.T, conn *sql.Conn, taskID, parent string, exclu
 	return err
 }
 
+// enumerationHoldsOf returns the task's participation modes. It also fails
+// the test if any lock row reached flash_resource_holds, which v1.19.184
+// recovery would count as one of the task's resources.
 func enumerationHoldsOf(t *testing.T, conn *sql.Conn, taskID string) []string {
 	t.Helper()
+	assertNoLegacyEnumerationHolds(t, conn)
+	var exists bool
+	if err := conn.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM sqlite_master
+		WHERE type='table' AND name='station_usb_enumeration')`).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		return nil
+	}
 	rows, err := conn.QueryContext(t.Context(),
-		"SELECT resource FROM flash_resource_holds WHERE task_id=? AND resource LIKE 'usb-enum:%' ORDER BY resource", taskID)
+		"SELECT mode FROM station_usb_enumeration WHERE task_id=? ORDER BY mode", taskID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	var resources []string
+	var modes []string
 	for rows.Next() {
-		var resource string
-		if err := rows.Scan(&resource); err != nil {
+		var mode string
+		if err := rows.Scan(&mode); err != nil {
 			t.Fatal(err)
 		}
-		resources = append(resources, resource)
+		modes = append(modes, mode)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	return resources
+	return modes
+}
+
+func assertNoLegacyEnumerationHolds(t *testing.T, conn *sql.Conn) {
+	t.Helper()
+	var legacy int
+	if err := conn.QueryRowContext(t.Context(),
+		"SELECT count(*) FROM flash_resource_holds WHERE resource LIKE 'usb-enum:%'").Scan(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy != 0 {
+		t.Fatalf("an enumeration lock row reached flash_resource_holds (%d rows)", legacy)
+	}
 }
 
 func checkEnumerationConflict(t *testing.T, err error, blocker string) {
@@ -74,10 +101,10 @@ func TestUSBEnumerationAllowsConcurrentSharedParticipants(t *testing.T) {
 	if err := claimEnumeration(t, conn, second, "", false); err != nil {
 		t.Fatalf("a second enumeration participant was blocked: %v", err)
 	}
-	if got := enumerationHoldsOf(t, conn, first); len(got) != 1 || got[0] != usbEnumerationShared(first) {
+	if got := enumerationHoldsOf(t, conn, first); len(got) != 1 || got[0] != usbEnumerationShared {
 		t.Fatalf("unexpected first hold: %v", got)
 	}
-	if got := enumerationHoldsOf(t, conn, second); len(got) != 1 || got[0] != usbEnumerationShared(second) {
+	if got := enumerationHoldsOf(t, conn, second); len(got) != 1 || got[0] != usbEnumerationShared {
 		t.Fatalf("unexpected second hold: %v", got)
 	}
 }
@@ -199,7 +226,7 @@ func TestUSBEnumerationCancelledBeforeStartReleasesItsHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := enumerationHoldsOf(t, conn, accepted.TaskID); len(got) != 1 ||
-		got[0] != usbEnumerationShared(accepted.TaskID) {
+		got[0] != usbEnumerationShared {
 		t.Fatalf("board control task did not take the shared hold: %v", got)
 	}
 	if changed, err := Schedule(t.Context(), conn, QueueRequest{TaskID: accepted.TaskID,
@@ -281,7 +308,7 @@ func TestUSBEnumerationRecoveryDeletesEnumerationHoldsAndKeepsPhysicalOnes(t *te
 		var state string
 		var physicalHolds int
 		if err := db.QueryRowContext(t.Context(), `SELECT state,
-			(SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND resource NOT LIKE 'usb-enum:%')
+			(SELECT count(*) FROM flash_resource_holds WHERE task_id=?)
 			FROM tasks WHERE id=?`, req.TaskID, req.TaskID).Scan(&state, &physicalHolds); err != nil ||
 			state != "interrupted" || physicalHolds == 0 {
 			t.Fatalf("restart did not keep the physical recovery holds: %q %d %v", state, physicalHolds, err)
@@ -308,7 +335,7 @@ func TestUSBEnumerationFlashParticipantsTakeASharedHold(t *testing.T) {
 	t.Run("ram boot", func(t *testing.T) {
 		db, req := ramBootFixture(t)
 		runRamBootRequest(t, db, req, "accept")
-		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared(req.TaskID) {
+		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared {
 			t.Fatalf("ram boot hold: %v", got)
 		}
 	})
@@ -317,7 +344,7 @@ func TestUSBEnumerationFlashParticipantsTakeASharedHold(t *testing.T) {
 		if _, err := flashPrepareJournal(t.Context(), db, req); err != nil {
 			t.Fatal(err)
 		}
-		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared(req.TaskID) {
+		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared {
 			t.Fatalf("stream reset hold: %v", got)
 		}
 	})
@@ -327,7 +354,7 @@ func TestUSBEnumerationFlashParticipantsTakeASharedHold(t *testing.T) {
 		if _, err := flashPrepareJournal(t.Context(), db, req); err != nil {
 			t.Fatal(err)
 		}
-		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared(req.TaskID) {
+		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared {
 			t.Fatalf("workspace loader hold: %v", got)
 		}
 	})
@@ -343,7 +370,7 @@ func TestUSBEnumerationFlashParticipantsTakeASharedHold(t *testing.T) {
 		if _, err := flashPreviewJournal(t.Context(), db, req); err != nil {
 			t.Fatal(err)
 		}
-		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared(req.TaskID) {
+		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared {
 			t.Fatalf("preview loader hold: %v", got)
 		}
 	})
@@ -357,7 +384,7 @@ func TestUSBEnumerationFlashParticipantsTakeASharedHold(t *testing.T) {
 		if _, err := flashEEPROMJournal(t.Context(), db, req); err != nil {
 			t.Fatal(err)
 		}
-		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared(req.TaskID) {
+		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared {
 			t.Fatalf("eeprom loader hold: %v", got)
 		}
 	})
@@ -382,7 +409,7 @@ func TestUSBEnumerationBootromInventoryAndCalibrationTakeTheSharedHold(t *testin
 		if _, err := flashPrepareJournal(t.Context(), db, req); err != nil {
 			t.Fatal(err)
 		}
-		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared(req.TaskID) {
+		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared {
 			t.Fatalf("inventory loader hold: %v", got)
 		}
 	})
@@ -407,7 +434,7 @@ func TestUSBEnumerationBootromInventoryAndCalibrationTakeTheSharedHold(t *testin
 		if _, err := flashPrepareJournal(t.Context(), db, req); err != nil {
 			t.Fatal(err)
 		}
-		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared(req.TaskID) {
+		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 || got[0] != usbEnumerationShared {
 			t.Fatalf("calibration loader hold: %v", got)
 		}
 	})
@@ -546,7 +573,7 @@ func TestUSBEnumerationFlashExecuteClaimsOnlyWhenThePlanResets(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := enumerationHoldsOf(t, db, req.TaskID)
-			if reset && (len(got) != 1 || got[0] != usbEnumerationShared(req.TaskID)) {
+			if reset && (len(got) != 1 || got[0] != usbEnumerationShared) {
 				t.Fatalf("reset plan did not take the shared hold: %v", got)
 			}
 			if !reset && len(got) != 0 {
@@ -556,37 +583,12 @@ func TestUSBEnumerationFlashExecuteClaimsOnlyWhenThePlanResets(t *testing.T) {
 	}
 }
 
-func TestRecoveryPlanAcceptsTheEnumerationHold(t *testing.T) {
-	updated := 5.0
-	snapshot := recoverySnapshot{
-		Kind: "hardware-reset", State: "interrupted",
-		Holds: []recoveryHold{
-			{Resource: "board:fixture-board", State: "recovery"},
-			{Resource: usbEnumerationExclusive, State: "recovery"},
-		},
-		Operation: &operationRecovery{Updated: updated, ExpectedUpdated: &updated, NeedsCleanup: true},
-	}
-	plan := planRecovery(snapshot)
-	if plan.Action != "release" {
-		t.Fatalf("enumeration hold made recovery unready: %+v", plan)
-	}
-	var found bool
-	for _, resource := range plan.Resources {
-		if resource == usbEnumerationExclusive {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("recovery plan dropped the enumeration hold: %+v", plan)
-	}
-}
-
 // A UART identification that resets its slot reads its own serial boot output,
 // so it shares the lock with flashing instead of excluding every other board.
 func TestUSBEnumerationUARTIdentificationWithResetSlotSharesTheLock(t *testing.T) {
 	conn, _, change := pendingUARTIdentifyFixture(t, strings.Repeat("d", 64))
 	if got := enumerationHoldsOf(t, conn, change.TaskID); len(got) != 1 ||
-		got[0] != usbEnumerationShared(change.TaskID) {
+		got[0] != usbEnumerationShared {
 		t.Fatalf("UART identification with a reset slot did not take the shared hold: %v", got)
 	}
 	// A slot identification still waits for it to finish.
@@ -598,4 +600,183 @@ func TestUSBEnumerationUARTIdentificationWithResetSlotSharesTheLock(t *testing.T
 	if err := claimEnumeration(t, conn, other, "", false); err != nil {
 		t.Fatalf("a flash task on another board was blocked by UART identification: %v", err)
 	}
+}
+
+// The lock table is additive at the current schema version. The Python schema
+// owner and the Go recovery create the same statement, so either may run first.
+func TestUSBEnumerationTableMatchesThePythonSchemaAndIsIdempotent(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "decklab_core", "schema.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile(`(?s)STATION_USB_ENUMERATION_STATEMENT = \((.*?)\n\)`).FindSubmatch(source)
+	if match == nil {
+		t.Fatal("STATION_USB_ENUMERATION_STATEMENT is missing from schema.py")
+	}
+	var python strings.Builder
+	for _, part := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(match[1], -1) {
+		python.Write(part[1])
+	}
+	if python.String() != stationUSBEnumerationSchema {
+		t.Fatalf("Python and Go DDL differ:\n%s\n%s", python.String(), stationUSBEnumerationSchema)
+	}
+	conn, _ := desktopFixture(t)
+	for range 2 {
+		if _, err := desktopTransaction(t.Context(), conn, func(tx *sql.Tx) (bool, error) {
+			return true, ensureUSBEnumeration(t.Context(), tx)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.ExecContext(t.Context(),
+		"INSERT INTO station_usb_enumeration(task_id,mode,created) VALUES('fixture','both',1)"); err == nil {
+		t.Fatal("accepted an unknown participation mode")
+	}
+}
+
+// Startup recovery removes participation of every task that is no longer
+// queued or running, and the rows earlier builds left in flash_resource_holds.
+func TestUSBEnumerationStartupSweepRemovesFinishedAndLegacyRows(t *testing.T) {
+	conn, _ := boardJournalFixture(t)
+	// Rows of tasks that an older release finished after a rollback: that
+	// release never knew this table, so the rows outlived their tasks.
+	finished, failed := strings.Repeat("1", 24), strings.Repeat("2", 24)
+	enumerationFixtureTask(t, conn, finished, "flash", "completed")
+	enumerationFixtureTask(t, conn, failed, "flash", "failed")
+	if _, err := desktopTransaction(t.Context(), conn, func(tx *sql.Tx) (bool, error) {
+		return true, ensureUSBEnumeration(t.Context(), tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(t.Context(), `INSERT INTO station_usb_enumeration(task_id,mode,created)
+		VALUES(?,'exclusive',1),(?,'shared',1)`, finished, failed); err != nil {
+		t.Fatal(err)
+	}
+	legacyOwner := strings.Repeat("3", 24)
+	enumerationFixtureTask(t, conn, legacyOwner, "flash", "interrupted")
+	for _, row := range [][2]string{
+		{"usb-enum:exclusive", "recovery"},
+		{"usb-enum:shared:" + legacyOwner, "active"},
+	} {
+		if _, err := conn.ExecContext(t.Context(), "INSERT INTO flash_resource_holds VALUES(?,?,?,1)",
+			row[0], legacyOwner, row[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := RecoverBoard(t.Context(), conn); err != nil {
+		t.Fatal(err)
+	}
+	if got := enumerationHoldsOf(t, conn, finished); len(got) != 0 {
+		t.Fatalf("finished task kept its participation: %v", got)
+	}
+	if got := enumerationHoldsOf(t, conn, failed); len(got) != 0 {
+		t.Fatalf("failed task kept its participation: %v", got)
+	}
+	if got := enumerationHoldsOf(t, conn, legacyOwner); len(got) != 0 {
+		t.Fatalf("legacy owner gained participation: %v", got)
+	}
+	// Nothing is left that blocks even an exclusive identification.
+	identify := strings.Repeat("4", 24)
+	enumerationFixtureTask(t, conn, identify, "hardware-enter-download", "running")
+	if err := claimEnumeration(t, conn, identify, "", true); err != nil {
+		t.Fatalf("the station is still locked after the sweep: %v", err)
+	}
+}
+
+// F4: v1.19.184 moved a leftover usb-enum row to 'recovery' with the board
+// hold. The new build must remove it at startup, so it neither blocks the
+// station nor makes the board's own manual recovery count it.
+func TestUSBEnumerationLegacyRecoveryRowNoLongerBlocksOrBreaksRecovery(t *testing.T) {
+	conn, req := boardJournalFixture(t)
+	req.Kind, req.USBPort = "hardware-reset", ""
+	id, change := prepareControlTask(t, conn, req)
+	if changed, err := change("issue", "", ""); err != nil || !changed {
+		t.Fatalf("issue: %v", err)
+	}
+	if changed, err := change("fail", "", ""); err != nil || !changed {
+		t.Fatalf("fail: %v", err)
+	}
+	assertControlRecord(t, conn, id, "failed", "unknown", "recovery")
+	// What an earlier build plus a v1.19.184 restart leave behind: the
+	// exclusive lock row next to the board hold, both in 'recovery'.
+	if _, err := conn.ExecContext(t.Context(),
+		"INSERT INTO flash_resource_holds VALUES('usb-enum:exclusive',?,'recovery',1)", id); err != nil {
+		t.Fatal(err)
+	}
+	var updated float64
+	if err := conn.QueryRowContext(t.Context(), "SELECT updated FROM tasks WHERE id=?", id).Scan(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecoverBoard(t.Context(), conn); err != nil {
+		t.Fatalf("startup recovery with a legacy lock row: %v", err)
+	}
+	assertNoLegacyEnumerationHolds(t, conn)
+	assertControlRecord(t, conn, id, "failed", "unknown", "recovery")
+
+	other := strings.Repeat("e", 24)
+	enumerationFixtureTask(t, conn, other, "hardware-enter-download", "running")
+	if err := claimEnumeration(t, conn, other, "", true); err != nil {
+		t.Fatalf("legacy exclusive row still blocks identification: %v", err)
+	}
+	request := manualRecoveryRequest{TaskID: id, Actor: "web", ExpectedUpdated: &updated, Stopped: true,
+		Reason: "confirmed stopped"}
+	if changed, err := recoverSupportedOperation(t.Context(), conn, request, false, true); err != nil || !changed {
+		t.Fatalf("board hold did not recover after the legacy row was removed: %t %v", changed, err)
+	}
+	assertControlRecord(t, conn, id, "failed", "unknown", "")
+}
+
+// Rollback: a registry the new build wrote while a USB-enumerating task was
+// in flight must look to v1.19.184 like one without the lock. That release
+// counts every flash_resource_holds row of a task during recovery
+// (requireFlashTaskHolds) and its planRecovery does not know usb-enum rows.
+func TestUSBEnumerationLeavesNothingAnOlderRecoveryWouldMiscount(t *testing.T) {
+	t.Run("ram boot in flight", func(t *testing.T) {
+		db, req := ramBootFixture(t)
+		runRamBootRequest(t, db, req, "accept")
+		runRamBootRequest(t, db, req, "issue")
+		if got := enumerationHoldsOf(t, db, req.TaskID); len(got) != 1 {
+			t.Fatalf("ram boot did not take the shared hold: %v", got)
+		}
+		tx := mustBegin(t, db)
+		b, _, _, _, _, err := readRamBoot(t.Context(), tx, req.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The exact check v1.19.184 runs before interrupting the task.
+		if err := requireFlashTaskHolds(t.Context(), tx, req.TaskID, "active", b.resources(), ramBootBusy); err != nil {
+			t.Fatalf("an older recovery would refuse this registry: %v", err)
+		}
+	})
+	t.Run("board control in flight", func(t *testing.T) {
+		conn, req := boardJournalFixture(t)
+		req.Kind, req.USBPort = "hardware-reset", ""
+		id, change := prepareControlTask(t, conn, req)
+		if changed, err := change("issue", "", ""); err != nil || !changed {
+			t.Fatalf("issue: %v", err)
+		}
+		if got := enumerationHoldsOf(t, conn, id); len(got) != 1 {
+			t.Fatalf("board control did not take the shared hold: %v", got)
+		}
+		tx := mustBegin(t, conn)
+		holds, err := manualRecoveryHolds(t.Context(), tx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hold := range holds {
+			if !strings.HasPrefix(hold.Resource, "board:") {
+				t.Fatalf("an older planRecovery would not know hold %q", hold.Resource)
+			}
+		}
+	})
+}
+
+func mustBegin(t *testing.T, conn *sql.Conn) *sql.Tx {
+	t.Helper()
+	tx, err := conn.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	return tx
 }

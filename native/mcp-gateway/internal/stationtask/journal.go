@@ -157,14 +157,13 @@ func Schedule(ctx context.Context, db *sql.Conn, request QueueRequest) (changedT
 		if err != nil {
 			return false, fmt.Errorf("release unstarted task holds: %w", err)
 		}
-	} else if plan.Action == "cancel" {
+	}
+	if plan.Action == "cancel" {
 		// The task becomes terminal even when cleanup is uncertain, so the
 		// station enumeration hold must not outlive it. No worker remains to
 		// release it, and a leaked shared hold would block identification
 		// forever. Physical holds stay in 'active' for manual recovery.
-		_, err = tx.ExecContext(ctx,
-			"DELETE FROM flash_resource_holds WHERE task_id=? AND resource LIKE 'usb-enum:%'", request.TaskID)
-		if err != nil {
+		if err = releaseUSBEnumeration(ctx, tx, request.TaskID); err != nil {
 			return false, fmt.Errorf("release cancelled task enumeration hold: %w", err)
 		}
 	}

@@ -152,7 +152,6 @@ func requireFlashTaskHolds(ctx context.Context, tx *sql.Tx, id, state string, ke
 	if err != nil {
 		return err
 	}
-	holds = withoutEnumerationHolds(holds)
 	if len(holds) != len(keys) {
 		return failure
 	}

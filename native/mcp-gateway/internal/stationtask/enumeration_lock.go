@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 )
 
 // Station-wide USB enumeration lock.
@@ -12,33 +11,53 @@ import (
 // Tasks that make USB devices re-enumerate share the station's enumeration
 // domain and take a shared hold. Identification tasks that rely on "the only
 // new enumeration after the controller acknowledged" take the exclusive hold.
-// The lock reuses flash_resource_holds, so a task's terminal path releases it
-// together with its other holds and crash recovery sees the same resources.
+//
+// The lock has its own table instead of flash_resource_holds. Releases before
+// this table existed count every flash_resource_holds row of a task during
+// recovery, so a lock row there would make an older release refuse to recover
+// after a rollback. Older releases never read this table.
+//
+// The Python schema owner creates the same statement at the current registry
+// user_version, and a Go-owned station creates it at recovery, so either side
+// may run first and a rollback can still open the registry.
+const stationUSBEnumerationSchema = `CREATE TABLE IF NOT EXISTS station_usb_enumeration(task_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('shared','exclusive')), created REAL NOT NULL)`
+
 const (
-	usbEnumerationPrefix    = "usb-enum:"
-	usbEnumerationExclusive = usbEnumerationPrefix + "exclusive"
+	usbEnumerationShared    = "shared"
+	usbEnumerationExclusive = "exclusive"
 	usbEnumerationConflict  = "station USB enumeration is in use by another identification or flash task"
 )
 
-func usbEnumerationShared(taskID string) string {
-	return usbEnumerationPrefix + "shared:" + taskID
+func ensureUSBEnumeration(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, stationUSBEnumerationSchema)
+	return err
 }
 
-func enumerationHold(resource string) bool {
-	return strings.HasPrefix(resource, usbEnumerationPrefix)
-}
-
-// withoutEnumerationHolds returns the task's other holds. The enumeration hold
-// is bookkeeping for admission only, so terminal/resume checks that count a
-// task's own physical holds must ignore it.
-func withoutEnumerationHolds(holds []recoveryHold) []recoveryHold {
-	kept := holds[:0]
-	for _, hold := range holds {
-		if !enumerationHold(hold.Resource) {
-			kept = append(kept, hold)
-		}
+// releaseUSBEnumeration ends a task's participation. It runs in the same
+// transaction that makes the task terminal or releases its other holds.
+func releaseUSBEnumeration(ctx context.Context, tx *sql.Tx, taskID string) error {
+	if err := ensureUSBEnumeration(ctx, tx); err != nil {
+		return err
 	}
-	return kept
+	_, err := tx.ExecContext(ctx, "DELETE FROM station_usb_enumeration WHERE task_id=?", taskID)
+	return err
+}
+
+// sweepUSBEnumeration runs at startup recovery. It removes participation of
+// any task that is no longer queued or running, including rows whose task an
+// older release finished after a rollback. It also removes the lock rows that
+// earlier development builds kept in flash_resource_holds, in any state, so
+// they neither block admission nor change the hold counts recovery checks.
+func sweepUSBEnumeration(ctx context.Context, tx *sql.Tx) error {
+	if err := ensureUSBEnumeration(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM station_usb_enumeration
+		WHERE task_id NOT IN (SELECT id FROM tasks WHERE state IN ('queued','running'))`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM flash_resource_holds WHERE resource LIKE 'usb-enum:%'")
+	return err
 }
 
 func usbEnumerationFailure(blockingTask string) error {
@@ -53,12 +72,13 @@ func usbEnumerationFailure(blockingTask string) error {
 // an exclusive participant conflicts with any enumeration hold. A child task
 // ignores its own parent's hold because the parent admitted it.
 func usbEnumerationBlocker(ctx context.Context, tx *sql.Tx, taskID, parentTaskID string, exclusive bool) (string, error) {
-	query := "SELECT task_id FROM flash_resource_holds WHERE task_id<>?"
+	if err := ensureUSBEnumeration(ctx, tx); err != nil {
+		return "", err
+	}
+	query := "SELECT task_id FROM station_usb_enumeration WHERE task_id<>?"
 	args := []any{taskID}
-	if exclusive {
-		query += " AND resource LIKE 'usb-enum:%'"
-	} else {
-		query += " AND resource=?"
+	if !exclusive {
+		query += " AND mode=?"
 		args = append(args, usbEnumerationExclusive)
 	}
 	if parentTaskID != "" {
@@ -97,10 +117,11 @@ func claimUSBEnumeration(ctx context.Context, tx *sql.Tx, taskID, parentTaskID s
 	if parentTaskID != "" {
 		return nil
 	}
-	resource := usbEnumerationShared(taskID)
+	mode := usbEnumerationShared
 	if exclusive {
-		resource = usbEnumerationExclusive
+		mode = usbEnumerationExclusive
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)", resource, taskID, now)
+	_, err := tx.ExecContext(ctx, "INSERT INTO station_usb_enumeration(task_id,mode,created) VALUES(?,?,?)",
+		taskID, mode, now)
 	return err
 }

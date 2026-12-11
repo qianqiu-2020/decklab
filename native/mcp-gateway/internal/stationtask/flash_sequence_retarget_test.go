@@ -73,7 +73,7 @@ func TestFastbootSequenceRetargetsHoldsToTheVerifiedEnumeration(t *testing.T) {
 	if _, err := flashProbeJournal(ctx, db, retarget); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := db.QueryContext(ctx, "SELECT resource FROM flash_resource_holds WHERE task_id=? AND state='active' AND resource NOT LIKE 'usb-enum:%' ORDER BY resource", req.TaskID)
+	rows, err := db.QueryContext(ctx, "SELECT resource FROM flash_resource_holds WHERE task_id=? AND state='active' ORDER BY resource", req.TaskID)
 	if err != nil {
 		t.Fatal(err)
 	}

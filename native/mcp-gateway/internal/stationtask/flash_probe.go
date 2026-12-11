@@ -254,7 +254,6 @@ func validateProbeHolds(ctx context.Context, tx *sql.Tx, id string, details flas
 	if err != nil {
 		return err
 	}
-	holds = withoutEnumerationHolds(holds)
 	expected := flashProbeResources(details)
 	if len(holds) != len(expected) {
 		return flashProbeHeld

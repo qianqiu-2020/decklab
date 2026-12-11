@@ -235,6 +235,20 @@ def _registry_port_intervals(db):
         db.execute(statement)
 
 
+# The Go registry keeps the station-wide USB enumeration lock here, additive at
+# the current schema version. Older releases never read this table, so a
+# rollback does not count these rows as task resource holds.
+STATION_USB_ENUMERATION_STATEMENT = (
+    "CREATE TABLE IF NOT EXISTS station_usb_enumeration("
+    "task_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('shared','exclusive')), "
+    "created REAL NOT NULL)"
+)
+
+
+def _registry_station_usb_enumeration(db):
+    db.execute(STATION_USB_ENUMERATION_STATEMENT)
+
+
 def _registry_terminal_audit_routes(db):
     db.execute('CREATE TABLE IF NOT EXISTS terminal_audit_routes ('
                'serial TEXT PRIMARY KEY REFERENCES boards(serial) ON UPDATE CASCADE, '
@@ -291,6 +305,7 @@ _SCHEMAS = {
         'log_aliases': 'serial kind name alias',
         'board_usage_history': 'serial sampled_at document',
         'port_intervals': 'id port alias serial connection_id from_ts to_ts source',
+        'station_usb_enumeration': 'task_id mode created',
     }),
     'grants': (0x444C4147, GRANT_MIGRATIONS, {
         'grants': 'id token_hash actor scope serial created expires revoked key connection_id '
@@ -386,6 +401,7 @@ def initialize(db, path, kind, *, fresh_board_audit=False):
             _grants_fleet_redemptions(db)
         elif kind in ('registry', 'registry-terminal-audit'):
             _registry_port_intervals(db)
+            _registry_station_usb_enumeration(db)
         for table, required in expected.items():
             columns = {row[1] for row in db.execute('PRAGMA table_info(' + table + ')')}
             if not set(required.split()).issubset(columns):

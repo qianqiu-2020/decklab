@@ -49,7 +49,7 @@ func TestPendingSlotSubmissionIsScopedToOneControllerAndAttachment(t *testing.T)
 	assertHold := func(want int) {
 		t.Helper()
 		var holds int
-		err := conn.QueryRowContext(ctx, "SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND resource NOT LIKE 'usb-enum:%'", id).Scan(&holds)
+		err := conn.QueryRowContext(ctx, "SELECT count(*) FROM flash_resource_holds WHERE task_id=?", id).Scan(&holds)
 		if err != nil || holds != want {
 			t.Fatalf("expected %d pending slot holds, found %d: %v", want, holds, err)
 		}

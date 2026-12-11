@@ -191,7 +191,7 @@ func TestFlashWorkspaceBootROMSealsReviewAgainstTheObservedLoader(t *testing.T) 
 	var anchor, outcome string
 	var held int
 	err = db.QueryRowContext(ctx, `SELECT r.generation,json_extract(t.result,'$._task_outcome'),
-		(SELECT count(*) FROM flash_resource_holds WHERE task_id=t.id AND resource NOT LIKE 'usb-enum:%') FROM tasks t
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=t.id) FROM tasks t
 		JOIN task_flash_targets r ON r.task_id=t.id WHERE t.id=?`, req.TaskID).Scan(&anchor, &outcome, &held)
 	if err != nil || anchor != original || outcome != "issued" || held != 4 {
 		t.Fatalf("original history or endpoint holds lost: %s %s %d %v", anchor, outcome, held, err)
