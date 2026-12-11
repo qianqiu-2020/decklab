@@ -466,9 +466,11 @@ class Batch:
         """Save this slot right after its binding and record the outcome with Go.
 
         Same save as the single-slot identification. The batch task ID lets
-        the Go wiring check ignore only this batch's own holds. A failure
+        the Go wiring check ignore only this batch's own holds. A save failure
         never stops the batch: the receipt then says identity-bound-slot-unsaved
-        with the reason, and the manual save stays available.
+        with the reason, and the manual save stays available. The one exception
+        is a foreign wiring change: the save refuses to build on it and the
+        batch stops with the remaining slots not-run.
         """
         slots = self.slots_service
         progress.stage('saving-batch-slot')
@@ -514,9 +516,10 @@ class Batch:
     def restore(self, receipts, progress):
         """Reset bound slots back to their OS; a failure never changes the identification.
 
-        Each attempted slot gets a restore receipt (requested, result, error,
-        timing) in progress and in the archived result, so the real resets
-        are reviewable instead of only a log line.
+        Each eligible slot (bound or rotated, with a reset entity and serial)
+        gets a restore receipt (requested, result, error, timing) in progress
+        and in the archived result, so the real resets are reviewable instead
+        of only a log line.
         """
         progress.slot = None
         progress.stage('restoring-board-os')
