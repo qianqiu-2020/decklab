@@ -194,6 +194,8 @@ class AnyLinkProbe:
         # Where the link nonce echoed and which USB modes the probe saw;
         # devices only, never console text.
         self.evidence = {'status': 'not-sent', 'consoles': [], 'modes': []}
+        # The TaskError that kept the unique echo from being claimed.
+        self.failure = None
 
     @property
     def connection_id(self):
@@ -243,16 +245,24 @@ class AnyLinkProbe:
                     check()
                     return item
                 raise TaskError('加载器已启动，但没有任何串口回显识别暗号，请核对串口线是否接在采集器上', 409)
-            self.evidence.update(status='unique', consoles=list(consoles))
-            if self.console.device is None:
-                self.console.select(consoles[0])
-                # The task must still hold the exclusive USB enumeration lock;
-                # the Go owner moves the UART reservation to this console.
-                self.owner.control_download('bind-uart', task_id=self.task_id, actor='web',
-                                            connection_id=self.console.connection_id)
-            elif consoles[0] is not self.console.device:
+            if self.console.device is not None and consoles[0] is not self.console.device:
+                self.evidence.update(status='other', consoles=list(consoles))
                 raise TaskError('识别暗号回显在另一根串口上，请核对接线', 409)
-            self.console.check()
+            self.evidence.update(status='unique', consoles=list(consoles))
+            try:
+                if self.console.device is None:
+                    # A busy console (423) or a refused bind-uart is a claim
+                    # failure, not an EEPROM fault. start_download re-raises
+                    # it with its own status and never reads it as identity.
+                    self.console.select(consoles[0])
+                    # The task must still hold the exclusive USB enumeration
+                    # lock; the Go owner moves the UART reservation here.
+                    self.owner.control_download('bind-uart', task_id=self.task_id, actor='web',
+                                                connection_id=self.console.connection_id)
+                self.console.check()
+            except TaskError as error:
+                self.failure = error
+                raise
             check()
             return item
         finally:
@@ -488,6 +498,13 @@ def start_download(console, controller, client, request_id, digest, check_wiring
                 read.run(context)
             finally:
                 probe.record(evidence)
+            failure = getattr(probe, 'failure', None)
+            if failure is not None:
+                # The unique echo's console was busy or the Go owner refused
+                # bind-uart. No identity was read; keep the original status
+                # (423 with its blocking task, where one is known).
+                evidence.binding('failed')
+                raise failure
             reader = tasks.store.get(read.task_id)
             result = reader.get('result') or {}
             serial = result.get('serial') if isinstance(result.get('serial'), str) else ''

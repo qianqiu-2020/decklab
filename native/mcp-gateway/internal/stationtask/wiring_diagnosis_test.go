@@ -182,6 +182,12 @@ func TestWiringClassifierTableCoverage(t *testing.T) {
 			e.AnyUART, e.UART = true, nil
 			e.Identity = &wiringIdentity{Status: "empty"}
 		}, "eeprom-empty"},
+		// The unique echo's console was busy or bind-uart was refused: no
+		// identity was read, so this is never an EEPROM bus fault.
+		{"any-uart-claim-failed", func(e *wiringDiagnosisEvidence) {
+			e.AnyUART, e.UART, e.Identity = true, nil, nil
+			e.Binding, e.Error = &wiringBinding{Status: "failed"}, "回显串口正在使用，请结束后重试"
+		}, "unknown"},
 		// A verification may pass on the USB serial alone; another serial fails.
 		{"verify-usb-serial", func(e *wiringDiagnosisEvidence) {
 			e.Mode, e.AnyUART, e.UART = wiringDiagnosisModeVerify, true, nil

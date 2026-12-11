@@ -10,6 +10,7 @@ from unittest import mock
 from decklab_core import device as device_module
 from decklab_core import devices
 from decklab_core.console_link import LINK_PREFIX, ConsoleLinks
+from decklab_core.tasks import TaskError
 from decklab_core.flash_discovery import FlashDiscovery
 from decklab_core.storage import Store
 from test_flash_discovery_integration import FakeDiscoveryExecutor, usb_candidate
@@ -245,6 +246,35 @@ class AnyLinkProbeTests(unittest.TestCase):
         probe(binding, lambda: None)
         self.assertEqual((probe.evidence['status'], probe.connection_id), ('none', ''))
         owner.control_download.assert_not_called()
+
+    def test_busy_echo_console_is_refused_with_423_before_bind_uart(self):
+        for busy in ('operation', 'transfer'):
+            with self.subTest(busy=busy):
+                target = self.console('COM5' if busy == 'operation' else 'COM6')
+                self.executor.echo_to = [target]
+                probe, console, owner, binding = self.any_probe()
+                if busy == 'operation':
+                    hold = target.operation_lock
+                else:
+                    hold = mock.patch.object(target, 'file_transfer', mock.Mock(active=True))
+                with hold, self.assertRaisesRegex(TaskError, '回显串口正在使用') as raised:
+                    probe(binding, lambda: None)
+                self.assertEqual(raised.exception.status, 423)
+                self.assertIs(probe.failure, raised.exception)
+                self.assertIsNone(console.device)
+                owner.control_download.assert_not_called()
+                self.assertEqual(self.manager.console_links._pending, {})
+
+    def test_refused_bind_uart_is_kept_as_the_probe_failure(self):
+        target = self.console('COM5')
+        self.executor.echo_to = [target]
+        probe, console, owner, binding = self.any_probe()
+        owner.control_download.side_effect = TaskError('pending UART is reserved for slot identification', 423)
+        with self.assertRaises(TaskError) as raised:
+            probe(binding, lambda: None)
+        self.assertEqual(raised.exception.status, 423)
+        self.assertIs(probe.failure, raised.exception)
+        self.assertEqual(probe.evidence['status'], 'unique')
 
 
 if __name__ == '__main__':

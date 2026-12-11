@@ -287,6 +287,10 @@ class WaitTests(unittest.TestCase):
         self.console.parent.stage.assert_called_once_with('slot-usb-observation-stopped')
 
 
+def _raise(error):
+    raise error
+
+
 class FakeReader:
     """EEPROMTask stand-in: runs the link probe, then stores one reader receipt."""
     serial = 'SN-EXAMPLE-1'
@@ -439,7 +443,7 @@ class AnyUARTStartDownloadTests(unittest.TestCase):
     """No preselected UART and reset verification, end to end with mocks."""
 
     def run_slot(self, *, echo=('target',), serial='SN-EXAMPLE-1', verify=False, save=None, prior='',
-                 owner_reply=None):
+                 owner_reply=None, busy=None, bind_uart_error=None):
         from decklab_core.native_slot_control import EchoConsole
         clock = FakeTime()
         target = FakeDevice('a', 'uart-a', serial=prior if verify else '')
@@ -450,6 +454,13 @@ class AnyUARTStartDownloadTests(unittest.TestCase):
         manager.board_registry = Mock(has_conflict=Mock(return_value=False))
         owner = SimpleNamespace(supports_board=True, control_download=Mock(return_value={'changed': True}),
                                 wiring_diagnosis=Mock(return_value=owner_reply or diagnosis()))
+        if bind_uart_error is not None:
+            owner.control_download.side_effect = lambda action, **fields: (
+                _raise(bind_uart_error) if action == 'bind-uart' else {'changed': True})
+        if busy == 'operation':
+            target.operation_lock.acquire()
+        elif busy == 'transfer':
+            target.file_transfer.active = True
         updates = []
         store = SimpleNamespace(readers={}, request_digest=lambda value: 'digest',
                                 update=lambda task_id, **fields: updates.append(fields))
@@ -580,6 +591,36 @@ class AnyUARTStartDownloadTests(unittest.TestCase):
         run.manager.board_registry.record_slot_verified.assert_not_called()
         run.manager.bind_linked_console.assert_not_called()
         self.assertEqual(run.evidence['identity']['status'], 'mismatch')
+
+    def test_busy_echo_console_or_refused_bind_keeps_its_status_and_is_not_an_eeprom_fault(self):
+        blocked = TaskError('pending UART is reserved for slot identification', 423)
+        blocked.blocking_task_id = 'b' * 24
+        cases = (
+            ('operation', None, 423, '回显串口正在使用', None),
+            ('transfer', None, 423, '回显串口正在使用', None),
+            (None, blocked, 423, 'reserved for slot identification', 'b' * 24),
+            (None, TaskError('slot identification without a preselected UART requires the exclusive USB '
+                             'enumeration lock', 409), 409, 'exclusive USB enumeration lock', None),
+        )
+        for busy, error, status, message, blocking in cases:
+            with self.subTest(busy=busy, error=error and error.status):
+                run = self.run_slot(busy=busy, bind_uart_error=error, owner_reply=diagnosis('unknown'))
+                raised = run.outcome['error']
+                self.assertEqual(raised.status, status)
+                self.assertIn(message, str(raised))
+                self.assertEqual(getattr(raised, 'blocking_task_id', None), blocking)
+                if busy:
+                    # The busy console is never handed to the Go owner.
+                    self.assertFalse(any(call.args[0] == 'bind-uart'
+                                         for call in run.owner.control_download.call_args_list))
+                run.manager.bind_linked_console.assert_not_called()
+                run.slots.save_identified_slot.assert_not_called()
+                # The echo did match; no identity was read, so the diagnosis
+                # cannot say eeprom-i2c-failure (identity unreadable).
+                self.assertEqual(run.evidence['echo']['status'], 'unique')
+                self.assertNotIn('identity', run.evidence)
+                self.assertEqual(run.evidence['binding'], {'status': 'failed'})
+                self.assertIn(message, run.evidence['error'])
 
 
 class NativeOwnerTests(unittest.TestCase):
