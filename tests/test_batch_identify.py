@@ -383,6 +383,35 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(world.go.params('finish-slot'), [])
         self.assertEqual(len(world.go.params('prepare-slot')), 1)
 
+    def test_oversized_diagnosis_fails_the_batch_with_413_not_truncated(self):
+        # Go refuses a diagnosis over 4 KiB with 413; the worker never
+        # retries with a shorter or missing diagnosis.
+        from decklab_core.tasks import TaskError
+        world = BatchWorld()
+        world.refuse['finish-slot'] = TaskError('identification batch diagnosis is too large', 413)
+        with self.assertRaises(TaskError) as stopped:
+            world.run()
+        self.assertEqual(stopped.exception.status, 413)
+        finished = world.go.params('finish-slot')
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0]['diagnosis'], _diagnosis('ok'))
+        self.assertEqual(len(world.go.params('prepare-slot')), 1)
+        self.assertEqual(world.go.params('commit'), [])
+        self.assertTrue(world.batch.cleanup_confirmed)
+
+    def test_oversized_slot_receipt_or_result_fails_the_batch_with_413(self):
+        # Go refuses a slot receipt over 2 KiB or a result over 48 KiB with
+        # 413 before storing it; the console is then not attached.
+        from decklab_core.tasks import TaskError
+        world = BatchWorld()
+        world.refuse['bind-slot'] = TaskError('identification batch result is too large', 413)
+        with self.assertRaises(TaskError) as stopped:
+            world.run()
+        self.assertEqual(stopped.exception.status, 413)
+        self.assertEqual(len(world.go.params('bind-slot')), 1)
+        world.manager.bind_linked_console.assert_not_called()
+        world.service.save_identified_slot.assert_not_called()
+
     def test_offline_controller_fails_only_its_slot(self):
         world = BatchWorld()
         world.control[0] = 'offline'

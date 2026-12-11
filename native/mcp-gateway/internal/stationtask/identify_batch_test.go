@@ -1193,10 +1193,15 @@ func TestIdentifyBatchLimitsReturn413(t *testing.T) {
 			Status: "failed", Code: "no-echo", Diagnosis: json.RawMessage(bad)})
 		checkDesktopFailure(t, err, 400)
 	}
+	// An oversized diagnosis is refused with 413, not stored truncated, and
+	// the slot can still finish with a diagnosis within the limit.
 	big := json.RawMessage(fmt.Sprintf(`{"lines":%q}`, strings.Repeat("x", maxBatchDiagnosisBytes)))
 	_, err = identifyBatchJournal(ctx, conn, identifyBatchRequest{Action: "finish-slot", Actor: "web", TaskID: id, Slot: 0,
 		Status: "failed", Code: "no-echo", Diagnosis: big})
-	checkDesktopFailure(t, err, 400)
+	checkDesktopFailure(t, err, 413)
+	if _, stored := readBatchResult(t, conn, id); len(stored.Slots) != 0 {
+		t.Fatalf("a refused diagnosis must not store a receipt: %+v", stored.Slots)
+	}
 
 	// validBatchResultSize enforces 413 on the receipt, diagnosis and whole result.
 	receipt := identifyBatchReceipt{Slot: 0, Controller: "FixtureController", Status: "failed",

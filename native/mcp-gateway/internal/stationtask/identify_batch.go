@@ -769,6 +769,11 @@ func identifyBatchFinishSlot(ctx context.Context, tx *sql.Tx, req identifyBatchR
 	}
 	batch := task.Batch
 	current := batch.Current
+	// An oversized diagnosis is refused whole, like an oversized receipt,
+	// so the worker never stores a truncated one.
+	if len(req.Diagnosis) > maxBatchDiagnosisBytes {
+		return identifyBatchReply{}, &QueueFailure{413, "identification batch diagnosis is too large"}
+	}
 	if current == nil || current.Slot != req.Slot || !validBatchCode(req.Code) || !validBatchDiagnosis(req.Diagnosis) ||
 		req.Status != "probed" && req.Status != "failed" {
 		return identifyBatchReply{}, identifyBatchInvalid
