@@ -199,11 +199,21 @@ func bindSlotControl(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, 
 		return nil, controlDownloadStale
 	}
 	receipt.Observation = "usb-identity-verified"
-	result, err := json.Marshal(map[string]any{"_task_outcome": "observed", "cleanup_confirmed": true,
+	finalResult := map[string]any{
+		"_task_outcome": "observed", "cleanup_confirmed": true,
 		"serial": serial, "key": board.Label, "control_result": "acknowledged", "control": receipt,
 		"flash_usb":        endpoint,
 		"identity_task_id": proof.Reader,
-		"flash_target":     controlDownloadTarget{Serial: serial, TargetID: target.ID, Generation: target.Generation}})
+		"flash_target":     controlDownloadTarget{Serial: serial, TargetID: target.ID, Generation: target.Generation},
+	}
+	// Carry diagnosis from the running task result into the final receipt so
+	// it survives bindSlotControl overwriting the result row.
+	if diag := parent.Result["diagnosis"]; diag != nil {
+		if _, ok := decodeWiringDiagnosis(diag); ok {
+			finalResult["diagnosis"] = json.RawMessage(diag)
+		}
+	}
+	result, err := json.Marshal(finalResult)
 	if err != nil {
 		return nil, err
 	}
