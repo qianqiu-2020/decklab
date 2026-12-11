@@ -316,9 +316,11 @@ function planFromTask(task: BatchTask): BatchPlan | null {
 }
 
 function duration(seconds: number): string {
-  if (seconds < 60) return seconds + ' 秒';
+  const english = window.DeckLabI18n?.locale === 'en';
+  if (seconds < 60) return seconds + (english ? ' s' : ' 秒');
   const minutes = Math.floor(seconds / 60), rest = seconds % 60;
-  return minutes + ' 分' + (rest ? ' ' + rest + ' 秒' : '');
+  return english ? minutes + ' min' + (rest ? ' ' + rest + ' s' : '')
+    : minutes + ' 分' + (rest ? ' ' + rest + ' 秒' : '');
 }
 
 function elapsed(state: BatchPanelState): string {

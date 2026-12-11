@@ -99,5 +99,6 @@ for (const [message, expected] of [
   ['已保存。执行器启动后会逐板登记，可刷新查看结果。',
     'Saved. The executor registers each board after it starts; refresh to see the result.'],
   ['已保存暂停设置，档案和历史已保留。', 'Pause setting saved. Profiles and history were kept.'],
+  ['用时 12 秒。', 'Elapsed 12 s。'],
 ]) assert.equal(h.api.translate(message), expected);
 console.log('ok - UI language defaults, live switching, persistence and raw-content isolation');

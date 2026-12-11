@@ -2109,6 +2109,7 @@
     '确认按槽位顺序逐个复位这些槽位？每块板卡会进入下载模式，识别后立即保存。':
       'Reset these slots one at a time in slot order? Each board enters download mode and is saved right after it is identified.',
     '正在批量识别。': 'Identifying slots…', '批量识别已停止。': 'Batch identification stopped.',
+    '用时 ': 'Elapsed ',
     '已完成 ': 'Completed ', '个槽位。': ' slots.',
     '计划 ': 'Planned ', ' 个槽位 · 绑定 ': ' slots · Bound ', ' · 换板 ': ' · Replacements ',
     ' · 跳过 ': ' · Skipped ', ' · 失败 ': ' · Failed ', ' · 冲突 ': ' · Conflicts ',
