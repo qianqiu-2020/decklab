@@ -665,5 +665,23 @@ class NativeOwnerTests(unittest.TestCase):
                 owner.wiring_diagnosis('classify', evidence={})
 
 
+class PairOnlyEvidenceTests(unittest.TestCase):
+    def test_pair_only_evidence_has_no_uart_and_a_pending_identity(self):
+        evidence = WiringEvidence('pair-only', any_uart=True)
+        evidence.controller(present=True, provider='home-assistant', identity='controllerA')
+        evidence.executor(available=True, capabilities=['ram_boot'])
+        evidence.echo(sent=True, status='unique', consoles=[FakeDevice('a')])
+        evidence.identity('pending')
+        evidence.binding('requested')
+        owner = SimpleNamespace(supports_board=True, wiring_diagnosis=Mock(
+            return_value=diagnosis('pair-only-pending-serial', mode='pair-only')))
+        self.assertEqual(classify(owner, evidence)['code'], 'pair-only-pending-serial')
+        document = owner.wiring_diagnosis.call_args.kwargs['evidence']
+        self.assertEqual(document['mode'], 'pair-only')
+        self.assertTrue(document['any_uart'])
+        self.assertNotIn('uart', document)
+        self.assertEqual(document['identity'], {'status': 'pending', 'serial': '', 'source': '', 'reason': ''})
+
+
 if __name__ == '__main__':
     unittest.main()

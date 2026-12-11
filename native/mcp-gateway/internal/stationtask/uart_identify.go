@@ -197,11 +197,11 @@ func updateUARTIdentifyResult(ctx context.Context, tx *sql.Tx, id, state, messag
 	return err
 }
 
-func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) (*boardRegistryRecord, error) {
+func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) (*boardRegistryRecord, *slotPairingReply, error) {
 	id := req.IdentifyTaskID
 	row, err := readUARTIdentify(ctx, tx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	binding := row.Binding
 	progress, valid := readUARTIdentifyProgress(json.RawMessage(row.Progress))
@@ -209,95 +209,111 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 		progress, valid = readTerminalOpenProgress(json.RawMessage(row.Progress), row.Kind, "")
 	}
 	if row.State != "running" || row.Cancelled || !binding.Issued || binding.IdentifiedSerial != "" ||
-		journalOutcome(row.Result) != "issued" || row.Connection != *req.ConnectionID ||
+		journalOutcome(row.Result) != "issued" || req.ConnectionID == nil || row.Connection != *req.ConnectionID ||
 		binding.Identify.Path != req.Path || binding.Identify.Device != req.Device ||
 		!valid || progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) {
-		return nil, staleUARTIdentify
+		return nil, nil, staleUARTIdentify
 	}
 	if binding.provisionsBootMarker() && !bootMarkerMatchesIdentity(row, req.Info) {
-		return nil, staleUARTIdentify
+		return nil, nil, staleUARTIdentify
 	}
 	if (binding.Association == nil) != (req.ConflictResolution == nil) {
-		return nil, staleUARTAssociation
+		return nil, nil, staleUARTAssociation
 	}
 	if err := requireFlashTaskHolds(ctx, tx, id, "active", binding.uartIdentifyResources(row.Serial, row.Connection), staleUARTIdentify); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	// A console that was paired without a board serial closes that pairing
+	// only on its first identification, and only while the paired target is
+	// still the current generation on the same interface.
+	var pair *pendingSlotPair
+	if row.Serial == "" {
+		if pair, err = readPendingSlotPairing(ctx, tx, row.Connection, req.Path); err != nil {
+			return nil, nil, err
+		}
 	}
 	if row.Serial == "" {
 		if err := validateUnboundUART(ctx, tx, row.Connection, id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if binding.Association != nil {
 			offer, err := verifyUARTAssociation(ctx, tx, binding.Association, *binding.Identify, row.Connection, row.Client, now)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if offer.Serial != req.Serial || offer.Conflict != req.ConflictResolution.DetectedAt ||
 				binding.Association.Reason != req.ConflictResolution.Reason {
-				return nil, staleUARTAssociation
+				return nil, nil, staleUARTAssociation
 			}
 			if err := checkBoardHoldsExcept(ctx, tx, req.Serial, id, row.Connection); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		} else {
 			var conflict bool
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)", req.Serial).
 				Scan(&conflict); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if conflict {
-				return nil, staleUARTIdentify
+				return nil, nil, staleUARTIdentify
 			}
 			if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if err := checkControlLease(ctx, tx, req.Serial, "web", "", nil, now); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else {
 		if row.Serial != req.Serial {
-			return nil, staleUARTIdentify
+			return nil, nil, staleUARTIdentify
 		}
 		if err := boardValidateTarget(ctx, tx, row.Serial, row.Connection); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := validateUARTReprobeLease(ctx, tx, row, now); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// The existing connection already owns its history and artifacts.
 		req.ConnectionID = nil
 	}
 	record, err := upsertBoardIdentity(ctx, tx, req, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	binding.IdentifiedSerial = req.Serial
 	if err := saveUARTIdentifyBinding(ctx, tx, id, binding); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if row.Serial == "" {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO task_board_targets(task_id,serial) VALUES(?,?)", id, req.Serial); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if binding.Association == nil {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)", "board:"+req.Serial, id, now); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,'web','identified',?)",
 		req.Serial, now, req.Path); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var pairing *slotPairingReply
+	if pair != nil {
+		if err := closeSlotPairing(ctx, tx, *pair, req.Serial, row.Connection, req.Path, now); err != nil {
+			return nil, nil, err
+		}
+		pairing = &pair.reply
 	}
 	if binding.provisionsBootMarker() {
 		if err := writeBootMarkerAudit(ctx, tx, req.Serial, now); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	var facts map[string]json.RawMessage
 	if err := json.Unmarshal(req.Info, &facts); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	result := row.Result
 	for _, key := range []string{"hostname", "ips", "sshd", "identity_status", "serial_source"} {
@@ -307,21 +323,170 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 	}
 	result["serial"] = json.RawMessage(strconv.Quote(req.Serial))
 	result["device_key"] = json.RawMessage(strconv.Quote(record.Label))
+	if pairing != nil {
+		// Any identification that closes a pairing needs the slot saved by the
+		// collector right after this transaction. A pending serial-login task
+		// (ssh-connect) has no uartIdentifyKind receipt, so this marker is the
+		// only place its slot save outcome can be recorded.
+		result["slot_binding"], _ = json.Marshal(map[string]string{"state": slotBindingPending})
+	}
 	if row.Kind == uartIdentifyKind {
 		result["ok"], result["cleanup_confirmed"] = json.RawMessage("true"), json.RawMessage("true")
 		result["_task_outcome"] = json.RawMessage(`"observed"`)
 	}
 	if err := updateUARTIdentifyResult(ctx, tx, id, row.State, "", result, now); err != nil {
+		return nil, nil, err
+	}
+	return record, pairing, nil
+}
+
+// pendingSlotPair is one current pair-only record for a console.
+type pendingSlotPair struct {
+	reply      slotPairingReply
+	targetID   string
+	generation string
+	seen       float64
+}
+
+// slotPairingLink is the uart_link shape a pair-only identification writes.
+type slotPairingLink struct {
+	State            string            `json:"state"`
+	Connection       string            `json:"connection_id"`
+	ByPath           string            `json:"by_path"`
+	TargetGeneration string            `json:"target_generation"`
+	Seen             float64           `json:"seen"`
+	SlotDigest       string            `json:"slot_digest"`
+	Controller       string            `json:"controller"`
+	SlotNumber       int               `json:"slot_number"`
+	Origin           string            `json:"origin"`
+	SlotKey          string            `json:"slot_key"`
+	Name             string            `json:"name"`
+	Area             string            `json:"area"`
+	Entities         *slotPairEntities `json:"entities"`
+}
+
+// readPendingSlotPairing returns the pair-only record on the current flash
+// target generation of this console, if any. A target that re-enumerated has
+// a new generation and a fresh document, so its old pairing is not returned.
+func readPendingSlotPairing(ctx context.Context, tx *sql.Tx, connection, path string) (*pendingSlotPair, error) {
+	// A registry that has never stored a flash target still has the reduced
+	// fixture table; production always has generation and document.
+	columns, err := tx.QueryContext(ctx, "PRAGMA table_info(flash_targets)")
+	if err != nil {
 		return nil, err
 	}
-	return record, nil
+	hasDocument, hasGeneration, hasPresent := false, false, false
+	for columns.Next() {
+		var index int
+		var name, kind string
+		var notNull int
+		var defaultValue sql.NullString
+		var primaryKey int
+		if err := columns.Scan(&index, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
+			columns.Close()
+			return nil, err
+		}
+		switch name {
+		case "document":
+			hasDocument = true
+		case "generation":
+			hasGeneration = true
+		case "present":
+			hasPresent = true
+		}
+	}
+	if err := columns.Close(); err != nil {
+		return nil, err
+	}
+	if !hasDocument || !hasGeneration || !hasPresent {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT f.id,f.generation,f.document FROM flash_targets f
+		WHERE f.present=1 AND (f.serial IS NULL OR f.serial='')
+		AND json_extract(f.document,'$.uart_link.state')='paired'
+		AND json_extract(f.document,'$.uart_link.connection_id')=?`, connection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []pendingSlotPair
+	for rows.Next() {
+		var id, generation, document string
+		if err := rows.Scan(&id, &generation, &document); err != nil {
+			return nil, err
+		}
+		var link slotPairingLink
+		var documentFields struct {
+			UARTLink json.RawMessage `json:"uart_link"`
+		}
+		if json.Unmarshal([]byte(document), &documentFields) != nil ||
+			json.Unmarshal(documentFields.UARTLink, &link) != nil || link.State != "paired" ||
+			link.TargetGeneration != generation || link.Connection != connection || link.ByPath != path ||
+			!desktopDigest.MatchString(link.SlotDigest) {
+			continue
+		}
+		found = append(found, pendingSlotPair{targetID: id, generation: generation, seen: link.Seen,
+			reply: slotPairingReply{SlotDigest: link.SlotDigest, Origin: link.Origin, SlotKey: link.SlotKey,
+				Controller: link.Controller, SlotNumber: link.SlotNumber, ByPath: link.ByPath,
+				Name: link.Name, Area: link.Area, Entities: link.Entities}})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The same console can hold a pairing for the board it was moved to. A
+	// new pairing clears the old record, but a record written before that
+	// cleanup must not make the binding ambiguous: the newest one wins. Only
+	// two records with the same timestamp are truly indistinguishable.
+	var chosen *pendingSlotPair
+	for index := range found {
+		if chosen == nil || found[index].seen > chosen.seen {
+			chosen = &found[index]
+		} else if found[index].seen == chosen.seen {
+			return nil, controlDownloadStale
+		}
+	}
+	return chosen, nil
+}
+
+// closeSlotPairing turns the pair-only record into a linked one now that the
+// console's board serial is known. The slot is saved by the collector after
+// this transaction; the pairing reply names it.
+func closeSlotPairing(ctx context.Context, tx *sql.Tx, pair pendingSlotPair, serial, connection, path string, now float64) error {
+	link := map[string]any{"state": "linked", "serial": serial, "connection_id": connection,
+		"by_path": path, "seen": now, "slot_digest": pair.reply.SlotDigest,
+		"controller": pair.reply.Controller, "slot_number": pair.reply.SlotNumber}
+	if pair.reply.Origin != "" || pair.reply.SlotKey != "" {
+		link["origin"], link["slot_key"] = pair.reply.Origin, pair.reply.SlotKey
+		link["name"], link["area"] = pair.reply.Name, pair.reply.Area
+	}
+	if pair.reply.Entities != nil {
+		link["entities"] = pair.reply.Entities
+	}
+	encoded, err := json.Marshal(link)
+	if err != nil {
+		return err
+	}
+	updated, err := tx.ExecContext(ctx, `UPDATE flash_targets SET document=json_set(document,'$.uart_link',json(?)),seen=?
+		WHERE id=? AND generation=? AND present=1`, string(encoded), now, pair.targetID, pair.generation)
+	if err != nil {
+		return err
+	}
+	if count, err := updated.RowsAffected(); err != nil || count != 1 {
+		if err != nil {
+			return err
+		}
+		return controlDownloadStale
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,'web','identified-usb-link',?)",
+		serial, now, path)
+	return err
 }
 
 func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) (bool, error) {
 	if !taskReceiptID.MatchString(req.TaskID) || req.Control || req.ShellCase || req.TerminalOpen || req.SerialRescue || req.ArtifactID != "" ||
 		req.Proof != nil && req.Event != "issue" || req.Outcome != "" ||
 		req.Result != nil && req.Event != "complete" && req.Event != "association-offer" && req.Event != "identity-blocked" &&
-			req.Event != "boot-marker-observed" && req.Event != "boot-marker-refused" || req.Error != "" ||
+			req.Event != "boot-marker-observed" && req.Event != "boot-marker-refused" && req.Event != "slot-binding" || req.Error != "" ||
 		req.Event != "fail" && (req.Cancelled || req.Entered) || (req.Event == "update") != (req.Progress != nil) {
 		return false, invalidUARTIdentify
 	}
@@ -330,7 +495,7 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 		if err != nil {
 			return false, err
 		}
-		if row.Kind != uartIdentifyKind {
+		if row.Kind != uartIdentifyKind && !(row.Kind == sshOpenTask && req.Event == "slot-binding") {
 			return false, invalidUARTIdentify
 		}
 		if row.State != "running" && (row.State != "queued" || req.Event != "fail") {
@@ -469,6 +634,45 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			row.Result["code"] = json.RawMessage(`"identity-confirmation-required"`)
 			row.Result["cleanup_confirmed"] = json.RawMessage("true")
 			outcome = "observed"
+		case "slot-binding":
+			// The collector saves the Home Assistant slot right after this
+			// identification and records the result once. A serial-login
+			// (ssh-connect) task keeps _task_outcome=issued until its session
+			// opens, so the binding itself (IdentifiedSerial) proves the save.
+			// The collector sends the receipt under "slot_binding" because the
+			// same document becomes the task result; older tests sent it bare.
+			payload := req.Result
+			var nested struct {
+				SlotBinding json.RawMessage `json:"slot_binding"`
+			}
+			if json.Unmarshal(req.Result, &nested) == nil && len(nested.SlotBinding) != 0 {
+				payload = nested.SlotBinding
+			}
+			var receipt slotBindingRecord
+			if binding.IdentifiedSerial == "" || outcome != "observed" && outcome != "issued" || row.Cancelled ||
+				json.Unmarshal(payload, &receipt) != nil || !receipt.valid() {
+				return false, staleUARTIdentify
+			}
+			bound, valid := progress, true
+			if row.Kind == sshOpenTask {
+				bound, valid = readTerminalOpenProgress(json.RawMessage(row.Progress), row.Kind, binding.IdentifiedSerial)
+			} else {
+				bound, valid = readUARTIdentifyProgress(json.RawMessage(row.Progress))
+			}
+			if !valid || bound.Phase != "applying-probe-result" || !completeUARTFrame(bound) {
+				return false, staleUARTIdentify
+			}
+			var pending struct {
+				State string `json:"state"`
+			}
+			if json.Unmarshal(row.Result["slot_binding"], &pending) != nil || pending.State != slotBindingPending {
+				return false, staleUARTIdentify
+			}
+			encoded, err := json.Marshal(receipt)
+			if err != nil {
+				return false, err
+			}
+			row.Result["slot_binding"] = json.RawMessage(encoded)
 		case "complete":
 			if progress.Phase != "probe-finished" || !binding.Issued || !completeUARTFrame(progress) {
 				return false, staleUARTIdentify

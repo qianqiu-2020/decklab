@@ -72,6 +72,7 @@ var wiringCheckCodes = map[string]bool{
 	"": true, "controller-online": true, "controller-acknowledged": true, "boot-output-observed": true,
 	"usb-enumerated": true, "loader-ready": true, "uart-echo-matched": true, "identity-confirmed": true,
 	"identity-pending": true, "binding-requested": true, "binding-done": true, "binding-not-requested": true,
+	"loader-not-required": true,
 }
 
 var wiringDiagnosisActions = map[string][]string{
@@ -399,6 +400,11 @@ func (e wiringDiagnosisEvidence) usbStep() wiringStep {
 }
 
 func (e wiringDiagnosisEvidence) loaderStep() wiringStep {
+	if e.Mode == wiringDiagnosisModePairOnly {
+		// Pair-only identification never loads a RAM loader: the download
+		// protocol echoes the nonce directly and no EEPROM is read.
+		return wiringOK("loader-not-required")
+	}
 	switch {
 	case e.Loader == nil:
 		return wiringPending()

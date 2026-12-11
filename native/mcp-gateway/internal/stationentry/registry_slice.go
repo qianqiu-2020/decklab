@@ -86,6 +86,14 @@ func identifyBatchReady(runtime string, production bool) bool {
 	return runtime == boardRuntime || runtime == stationRuntime || production
 }
 
+// pairSlotControlReady says whether this owner records a pair-only slot
+// identification (the board-identity pair-slot-control action). An older
+// owner answers the unknown action with 400, so the collector refuses the
+// pair-only mode with 409 before any reset instead of resetting first.
+func pairSlotControlReady(runtime string, production bool) bool {
+	return runtime == boardRuntime || runtime == stationRuntime || production
+}
+
 func readRegistryAttach(input *bufio.Reader) (registryAttach, error) {
 	var attach registryAttach
 	line, err := input.ReadSlice('\n')
@@ -348,6 +356,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		ProbeLinkBinding      bool   `json:"probe_link_binding,omitempty"`
 		SlotAnyUART           bool   `json:"slot_any_uart,omitempty"`
 		IdentifyBatch         bool   `json:"identify_batch,omitempty"`
+		PairSlotControl       bool   `json:"pair_slot_control,omitempty"`
 	}
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
@@ -386,6 +395,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	ready.ProbeLinkBinding = attach.Runtime == boardRuntime || attach.Runtime == stationRuntime || production
 	ready.SlotAnyUART = slotAnyUARTReady(attach.Runtime, production)
 	ready.IdentifyBatch = identifyBatchReady(attach.Runtime, production)
+	ready.PairSlotControl = pairSlotControlReady(attach.Runtime, production)
 	if recoverTasks != nil {
 		count, err := recoverTasks(ctx, conn)
 		if err != nil {

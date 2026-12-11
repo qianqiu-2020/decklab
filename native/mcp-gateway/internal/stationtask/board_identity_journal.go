@@ -28,6 +28,7 @@ type boardIdentityRequest struct {
 	SlotTaskID         string                   `json:"slot_task_id"`
 	IdentifyTaskID     string                   `json:"identify_task_id"`
 	PortAlias          string                   `json:"port_alias,omitempty"`
+	Pair               *slotPairEvidence        `json:"pair,omitempty"`
 }
 
 type boardConflictResolution struct {
@@ -43,6 +44,10 @@ type boardIdentityReply struct {
 	LastSeen   *float64             `json:"last_seen,omitempty"`
 	DetectedAt *float64             `json:"detected_at,omitempty"`
 	Changed    *bool                `json:"changed,omitempty"`
+	// Pairing is the pending pair-only slot record that this binding closed.
+	// It is present only when a serial-login identification bound the console
+	// of a current pair-only record.
+	Pairing *slotPairingReply `json:"pairing,omitempty"`
 }
 
 var boardRegistryLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -80,6 +85,18 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 	}
 	if req.Action == "rename" || req.Action == "rename-attachment" {
 		return validateBoardRename(req)
+	}
+	if req.Action == "pair-slot-control" {
+		// Pair-only identification has no board serial yet. The request names
+		// the slot task, the echoing UART and the USB target instead.
+		if req.Serial != "" || req.Info != nil || req.Label != nil || req.OldSerial != "" ||
+			req.ConflictResolution != nil || req.SourceEvent != "" || req.ArchiveAlias != nil ||
+			req.IdentifyTaskID != "" || !taskReceiptID.MatchString(req.SlotTaskID) ||
+			req.ConnectionID == nil || *req.ConnectionID == "" || !validIdentityPath(req.Path) ||
+			req.Path == "" || !validIdentityPath(req.Device) || req.Pair == nil || !req.Pair.valid() {
+			return &QueueFailure{400, "invalid slot pair request"}
+		}
+		return nil
 	}
 	if !validRegistrySerial(req.Serial) {
 		if strings.ContainsFunc(req.Serial, func(ch rune) bool { return ch < 32 }) {
@@ -512,8 +529,16 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 			reply.Board, err = registerObservedBMC(ctx, tx, req, now)
 		case "bind-slot-control":
 			reply.Board, err = bindSlotControl(ctx, tx, req, now)
+		case "pair-slot-control":
+			reply.Pairing, err = pairSlotControl(ctx, tx, req, now)
+			if err == nil {
+				changed := true
+				reply.Changed = &changed
+			}
 		case "bind-uart-identify":
-			reply.Board, err = bindUARTIdentify(ctx, tx, req, now)
+			var pairing *slotPairingReply
+			reply.Board, pairing, err = bindUARTIdentify(ctx, tx, req, now)
+			reply.Pairing = pairing
 		case "rename":
 			reply.Board, err = renameBoardRegistry(ctx, tx, req, now)
 		case "rename-attachment":

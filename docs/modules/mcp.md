@@ -478,7 +478,7 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 
 网络接线先用 `scan_home_assistant_slots` 读取选定控制器。保存时带上原 `scan`、`revision` 和逐槽位的改动。每项改动包含 `serial` 和 `allow_agent`，空序列号表示解除绑定。跨控制器移交时还需要原接线的 `move_from`，其中包含 `origin` 和 `key`。首次配置或更换 Home Assistant 凭据在网页「工位接线」中完成。
 
-从槽位识别板卡会触发复位。取得用户确认后，使用 `list_devices` 中待识别串口的原 `key` 和 `connection_id` 提交 `identify_board_at_control_slot`。串口控制器还需要它自己的连接编号及槽位号。Home Assistant 使用实时扫描得到的 `scan` 和槽位键。用 `get_task(request_id=…)` 跟踪原任务，识别成功后再单独保存接线。接线已变化或保存回执丢失时，先重新读回当前状态。
+从槽位识别板卡会触发复位。取得用户确认后，使用 `list_devices` 中待识别串口的原 `key` 和 `connection_id` 提交 `identify_board_at_control_slot`。串口控制器还需要它自己的连接编号及槽位号。Home Assistant 使用实时扫描得到的 `scan` 和槽位键。用 `get_task(request_id=…)` 跟踪原任务，识别成功后再单独保存接线。执行器没有 `eeprom_identity` 能力时，任务仍以 `serial: ''`、`paired` 对象和诊断码 `pair-only-pending-serial` 完成：USB 和串口已配对，板号待定。这时不要重试识别，也不要用空序列号保存接线；之后通过串口登录识别补上板号。接线已变化或保存回执丢失时，先重新读回当前状态。
 
 批量识别同样会复位板卡，只在取得用户确认后调用 `identify_boards_at_control_slots`。参数只有四个：`controller` 是 `list_control_slots` 返回的 Home Assistant 控制器 ID，`slots` 是 1 到 4 个不重复的槽位号（0 到 3），`request_id` 是稳定的请求编号，`allow_agent` 可选，未提供时默认开启。工具先按 `request_id` 查找原任务，找到就直接返回原任务。找不到时，工具读取当前配置版本，用已保存的控制器凭据实时扫描这个控制器，再提交批次。控制器没有保存凭据，或者所选槽位不在实时清单里时，返回 409，不复位任何板卡。
 

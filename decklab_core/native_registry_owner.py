@@ -62,6 +62,10 @@ _BOARD_IDENTITY_ERRORS = frozenset((
     '开发板刷机维护占用尚未释放，不能修改身份', 'invalid board identity document',
     'invalid board attachment path', 'invalid connection identity', '无效的日志别名', '无效的日志别名请求',
     'board identity is missing or conflicts with another attachment',
+    'invalid slot pair request',
+    'controlled download task or USB attachment changed',
+    'download target identity does not match the original board',
+    'controlled download USB endpoint is reserved',
 ))
 # The Go worker replies with this 500 when the port-history bookkeeping of a
 # bind fails. The bind is rolled back and the worker keeps serving.
