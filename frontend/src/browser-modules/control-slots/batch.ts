@@ -444,7 +444,7 @@ class Panel implements BatchController {
     const serial = text(receipt.serial) || text(receipt.identity?.serial);
     const decision = repairState(receipt);
     if (slot === undefined || !plan || !planned || !serial || !decision || decision.disabled
-        || this.state.repairing !== null) return;
+        || this.state.repairing !== null || this.state.busy || active(this.state.task?.state)) return;
     const origin = controllerOrigin(wiring, plan.controller);
     if (!origin) {
       this.state.repairError = '没有可用的 Home Assistant 地址，不能补存。';
@@ -617,6 +617,9 @@ function RepairLine({state}: {state: BatchPanelState}) {
 function SlotTable({state, wiring, batch}: {state: BatchPanelState; wiring: WiringState; batch: BatchController}) {
   const data = rows(wiring, state);
   if (!data.length) return null;
+  /* A repair writes the settings and moves the revision the batch compares
+     against, so it stays unavailable until the batch has stopped. */
+  const running = state.busy || active(state.task?.state);
   return h('div', {className:'wiring-batch-table-wrap'},
     h('table', {className:'wiring-batch-table'},
       h('thead', null, h('tr', null,
@@ -634,8 +637,8 @@ function SlotTable({state, wiring, batch}: {state: BatchPanelState; wiring: Wiri
         h('td', null, row.restore || '—'),
         h('td', null, row.repair ? h('div', {className:'wiring-batch-repair'},
           h('button', {type:'button', id:'wiring-batch-repair-' + row.slot,
-            disabled:row.repair.disabled || state.repairing !== null,
-            title:row.repair.why || '重新保存这个槽位的接线',
+            disabled:row.repair.disabled || state.repairing !== null || running,
+            title:running ? '批量识别运行中不能补存' : row.repair.why || '重新保存这个槽位的接线',
             onClick:() => { void batch.repair(wiring, row.receipt); }}, '补存槽位'),
           row.repair.why ? h('span', {className:'log-note'}, row.repair.why) : null) : '—'))))));
 }

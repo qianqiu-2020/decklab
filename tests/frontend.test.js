@@ -6233,6 +6233,31 @@ test('batch panel retries an unsaved slot save and explains disabled slots', asy
   assert.equal(byId('wiring-batch-repair-0').disabled, true, 'other slots stay unchanged');
 });
 
+test('batch panel keeps repair unavailable while the batch runs', async () => {
+  const {h, byId, tick} = await openBatchPanel();
+  tick(0);
+  tick(1);
+  byId('wiring-batch-start').click();
+  const taskId = 'a'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'saving-batch-slot', done:0, total:2, slot:1},
+    result:{operation:'identify-batch', controller:'controller-example',
+      slots:[{slot:0, controller:'controller-example', status:'bound', serial:'SN-EXAMPLE-1',
+        slot_binding:{state:'identity-bound-slot-unsaved', reason:'revision-conflict'}}]}}});
+  await drain();
+  assert.equal(byId('wiring-batch-repair-0').disabled, true,
+    'a repair writes the settings revision the running batch compares against');
+  byId('wiring-batch-repair-0').click();
+  assert.equal(h.requests.filter(request => request.body?.action === 'retry-slot-save').length, 0);
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', controller:'controller-example', cleanup_confirmed:true,
+      slots:[{slot:0, controller:'controller-example', status:'bound', serial:'SN-EXAMPLE-1',
+        slot_binding:{state:'identity-bound-slot-unsaved', reason:'revision-conflict'}}],
+      summary:{planned:2, probed:1, bound:1, rotated:0, mismatch:0, skipped:0, failed:1, conflict:0, not_run:0}}}});
+  await drain();
+  assert.equal(byId('wiring-batch-repair-0').disabled, false, 'the repair returns once the batch stopped');
+});
+
 test('batch panel keeps the repair button when the retry is refused', async () => {
   const {h, dialog, byId, tick} = await openBatchPanel();
   tick(0);
