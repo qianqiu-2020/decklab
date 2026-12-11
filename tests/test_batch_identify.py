@@ -255,8 +255,8 @@ class BatchWorld:
             if evidence is not None:
                 evidence.boot_output([{'connection_id': device.connection_id, 'dev': device.dev,
                                        'by_path': device.by_path, 'serial': device.serial,
-                                       'marker': '', 'elapsed_ms': 100}
-                                      for device in world.wait_boot_output.get(slot, ())])
+                                       'marker': marker, 'elapsed_ms': 100}
+                                      for device, marker in world.wait_boot_output.get(slot, ())])
             if slot in world.wait_failure:
                 from decklab_core.tasks import TaskError
                 raise TaskError(world.wait_failure[slot], 409)
@@ -353,7 +353,7 @@ class BatchWorkerTests(unittest.TestCase):
         # binding the earlier slot's board under slot 1.
         world = BatchWorld(slots=(0, 1))
         world.wait_failure[0] = '控制器已确认，但未发现新的下载设备，请核对 USB 接线'
-        world.wait_boot_output[0] = [world.consoles[0]]
+        world.wait_boot_output[0] = [(world.consoles[0], 'spl')]
         world.echo[1] = [world.consoles[0]]
         world.run()
         finished = {params['slot']: params for params in world.go.params('finish-slot')}
@@ -361,6 +361,17 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual((finished[1]['status'], finished[1]['code']), ('failed', 'echo-from-other-uart'))
         self.assertEqual(world.go.params('bind-slot'), [])
         world.service.save_identified_slot.assert_not_called()
+
+    def test_output_without_a_boot_banner_does_not_take_a_console_away(self):
+        # A board that is not being reset may still print, for example kernel
+        # messages on a running Linux. Only a boot banner attributes a console
+        # to the slot that was reset, so the later slot still binds its board.
+        world = BatchWorld(slots=(0, 1))
+        world.wait_failure[0] = '控制器已确认，但未发现新的下载设备，请核对 USB 接线'
+        world.wait_boot_output[0] = [(world.consoles[1], '')]
+        world.run()
+        finished = {params['slot']: params for params in world.go.params('finish-slot')}
+        self.assertEqual(finished[1]['status'], 'probed')
 
     def test_targets_seen_by_an_earlier_slot_are_excluded_from_the_next_wait(self):
         # A target that appeared while an earlier slot was waiting can never

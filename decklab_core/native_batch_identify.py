@@ -447,7 +447,7 @@ class Batch:
     def remember(self, evidence):
         """Keep this slot's consoles away from later slots of the batch.
 
-        Consoles that showed boot output after this slot's reset, or the one
+        Consoles that showed a boot banner after this slot's reset, or the one
         console that uniquely echoed the link nonce (even when the slot then
         failed), belong to this slot's board. Recording them means a late
         enumeration of that board is reported as ``echo-from-other-uart``
@@ -462,8 +462,11 @@ class Batch:
                 if isinstance(connection, str) and connection:
                     self.consoles.add(connection)
         for row in evidence.document.get('boot_output') or ():
+            # Only a boot banner is attributed. A board that is not being
+            # reset can still print (kernel messages, a login prompt); taking
+            # its console away would fail that board's own slot later.
             connection = row.get('connection_id')
-            if isinstance(connection, str) and connection:
+            if row.get('marker') and isinstance(connection, str) and connection:
                 self.consoles.add(connection)
 
     def send(self, plan, check, outcome):
