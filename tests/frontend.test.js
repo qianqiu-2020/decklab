@@ -6227,10 +6227,44 @@ test('batch panel retries an unsaved slot save and explains disabled slots', asy
     key:'A/2', serial:'SN-EXAMPLE-2', allow_agent:true});
   repair.resolve({ok:true, state:'saved', revision:'r'.repeat(64)});
   await drain();
+  h.take('/api/control-slots', request => request.body.action === 'list');
   assert.match(dialog.textContent, /槽位接线已保存/);
   assert.match(dialog.textContent, /已保存/);
   assert.equal(byId('wiring-batch-repair-2'), undefined, 'a saved slot no longer offers the repair');
   assert.equal(byId('wiring-batch-repair-0').disabled, true, 'other slots stay unchanged');
+});
+
+test('batch panel reloads the wiring revision after a save and can scan again', async () => {
+  const {h, byId, tick} = await openBatchPanel();
+  tick(0);
+  byId('wiring-batch-start').click();
+  const taskId = 'd'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'saving-batch-slot', done:0, total:1, slot:0}}});
+  await drain();
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', controller:'A', cleanup_confirmed:true,
+      slots:[{slot:0, controller:'A', status:'bound', serial:'SN-EXAMPLE-1',
+        slot_binding:{state:'saved', revision:'revision-after'}}],
+      summary:{planned:1, probed:1, bound:1, rotated:0, mismatch:0, skipped:0, failed:0, conflict:0, not_run:0}}}});
+  await drain();
+  const origin = 'https://ha.example.test';
+  const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  const slot = {key:'A/0', name:'Controller A', area:'Desk',
+    entities:{'enter-download':'button.board_0_fastboot', reset:'button.board_0_reset'},
+    present:true, serial:'SN-EXAMPLE-1', allow_agent:false};
+  h.take('/api/control-slots', request => request.body.action === 'list').resolve(
+    {revision:'revision-after', connections:[origin], controllers,
+      boards:[], bindings:[{origin, key:'A/0', serial:'SN-EXAMPLE-1', allow_agent:false}]});
+  await drain();
+  assert.equal(byId('wiring-batch-scan').disabled, false, 'the dialog reloaded its wiring revision');
+  byId('wiring-batch-scan').click();
+  const discover = h.take('/api/control-slots', request => request.body.action === 'discover');
+  assert.equal(discover.body.revision, 'revision-after', 'the next scan sends the saved revision');
+  discover.resolve({origin, scan:'scan-after', controllers, slots:[slot]});
+  await drain();
+  tick(0);
+  assert.equal(byId('wiring-batch-start').disabled, false, 'the same dialog can start the next batch');
 });
 
 test('batch repair writes the Home Assistant origin the batch scanned', async () => {

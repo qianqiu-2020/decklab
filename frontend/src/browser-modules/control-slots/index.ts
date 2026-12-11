@@ -41,7 +41,22 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     let sequence = 0;
     let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
     const present = () => active === dialog && dialog.open;
-    const batch = createBatchPanel(global, () => draw(), present);
+    const batch = createBatchPanel(global, () => draw(), present, async () => {
+      /* A batch or repair save moves the wiring revision. Reload it so this
+         dialog can scan or start again without being reopened. */
+      try {
+        const inventory = await api<Inventory>({action:'list'});
+        if (!state.inventory || inventory.revision === state.inventory.revision) return;
+        onSaved();
+        if (!present()) return;
+        state.inventory = inventory;
+        state.controllers = inventory.controllers.filter(item => item.origin === state.origin);
+        clearScan();
+        draw();
+      } catch (_) {
+        // Best effort: the next scan reports a stale revision with 409.
+      }
+    });
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
 
     /* Any response, even an opaque one, shows that this browser resolves the

@@ -329,8 +329,10 @@ class Panel implements BatchController {
   };
   private client: ReturnType<typeof createClient>;
   private disposed = false;
+  private ended = false;
 
-  constructor(private browser: Window, private redraw: () => void, private present: () => boolean) {
+  constructor(private browser: Window, private redraw: () => void, private present: () => boolean,
+              private wiringChanged: () => void | Promise<void>) {
     this.client = createClient(browser.DeckLabUI.fetch.bind(browser.DeckLabUI));
   }
 
@@ -377,6 +379,7 @@ class Panel implements BatchController {
     this.state.endedAt = 0;
     this.state.cancelRequested = false;
     this.state.busy = true;
+    this.ended = false;
     this.redraw();
     let task: BatchTask;
     try {
@@ -418,10 +421,21 @@ class Panel implements BatchController {
       }
     } finally {
       const current = this.state.task;
-      if (current?.state && !active(current.state)) this.state.endedAt ||= Date.now();
+      if (current?.state && !active(current.state)) {
+        this.state.endedAt ||= Date.now();
+        this.finish();
+      }
       this.state.busy = false;
       if (this.present()) this.redraw();
     }
+  }
+
+  /* A batch save moves the wiring revision. Refresh what the dialog and the
+     other wiring views read before offering the next scan or batch. */
+  private finish() {
+    if (this.ended) return;
+    this.ended = true;
+    void this.wiringChanged();
   }
 
   async cancel() {
@@ -474,6 +488,7 @@ class Panel implements BatchController {
         this.state.repairStatus = record.state === 'saved' ? '槽位接线已保存。'
           : '槽位接线仍未保存：' + (saveReasonText(record.reason) || saved?.message || '原因未知');
       }
+      if (record.state === 'saved') void this.wiringChanged();
     } catch (error) {
       if (this.present()) this.state.repairError = failureText(error);
     } finally {
@@ -532,8 +547,9 @@ class Panel implements BatchController {
   dispose() { this.disposed = true; }
 }
 
-export function createBatchPanel(browser: Window, redraw: () => void, present: () => boolean): BatchController {
-  return new Panel(browser, redraw, present);
+export function createBatchPanel(browser: Window, redraw: () => void, present: () => boolean,
+                                 wiringChanged: () => void | Promise<void>): BatchController {
+  return new Panel(browser, redraw, present, wiringChanged);
 }
 
 interface RowView {
