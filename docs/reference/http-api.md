@@ -209,7 +209,7 @@ against the current `port-aliases.json`, and an unknown alias returns
 `{"intervals":[]}`. `limit` defaults to 200 and accepts 1–500. The reply is
 `{"intervals":[{port, alias, serial, connection_id, from, to, source}]}` ordered
 by `from` descending; `source` is `bind`, `slot-control`, `uart-identify`,
-`promote`, or `batch-identify`. `to: null` means no other board has been
+`promote`, `batch-identify`, or `usb-link`. `to: null` means no other board has been
 identified on that port and this board has not been identified on another port
 since; it does not mean the board is attached now. Primary Web access may query
 by port, serial or alias. A device or connection grant may query only `serial`
@@ -1372,11 +1372,14 @@ Absent layout/readback information during a failed connection remains unknown.
 
 Automatic flash targets also return `console_link` (or `null`). A probe sends
 one read-only `getvar:decklab-link-<nonce>`; the console that echoes the nonce
-is paired with that USB attachment. `state` is `linked`, `paired`, `mismatch`,
+is paired with that USB attachment. `state` is `linked`, `paired`, `pending-bind`, `mismatch`,
 `ambiguous` or `bind-failed`, with `serial`/`serial_label` for the console's
-board and `usb_serial`/`usb_label` for a differing USB identity. `bind-failed`
-means the console echoed but was not bound; `reason` gives the cause in one
-short sentence. Pairing never
+board and `usb_serial`/`usb_label` for a differing USB identity. `pending-bind`
+means the USB serial was verified and one unidentified console echoed, but the
+console is not bound yet; it stays so when the Go station component predates
+USB-link binding. `bind-failed` means the console echoed but was not bound;
+`reason` gives the cause in one short sentence.
+Pairing never
 changes the target's flashing `serial`; see
 [hardware identity](../modules/device-identity.md#usb-刷机线配对串口).
 

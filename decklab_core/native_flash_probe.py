@@ -164,7 +164,8 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
                 raise TaskError('USB capability inspection cancelled', 409) from None
             raise
         link = document.get('uart_link') if verified else None
-        if not (isinstance(link, dict) and link.get('state') == 'pending-bind' and link.get('serial') == verified):
+        if not (_binds_probe_echo(owner) and isinstance(link, dict) and link.get('state') == 'pending-bind'
+                and link.get('serial') == verified):
             owner.flash_probe('finish', **request, document=document, cleanup=True, verified_serial=verified)
             return
         _finish_with_echo(manager, owner, request, document, verified, link, echo)
@@ -176,6 +177,7 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
         manager.tasks.run_native_flash_probe(task_id, actor, accept, run, worker_not_started)
         task = owner.query(task_id=task_id, actor=actor)['task']
     except RegistryUnavailable as error:
+        _attach_after_unknown_finish(manager, discovery, target_id, generation, echo)
         raise RegistryOutcomeUnknown(task_id, 'flash-probe') from error
     if task['state'] != 'completed':
         raise TaskError(task['error'] or 'USB capability inspection did not complete', 409)
@@ -191,6 +193,16 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
     return discovery.public(resolved)
 
 
+def _binds_probe_echo(owner):
+    """Whether the registry owner binds a USB echo in the probe finish.
+
+    An older Go owner decodes the finish strictly and refuses the console
+    facts, so it receives the original finish and leaves the echo unbound.
+    """
+    ready = getattr(owner, 'ready', None)
+    return isinstance(ready, dict) and ready.get('probe_link_binding') is True
+
+
 def _finish_with_echo(manager, owner, request, document, verified, link, echo):
     """Finish an unbound probe whose unique console echo still needs a board.
 
@@ -198,6 +210,9 @@ def _finish_with_echo(manager, owner, request, document, verified, link, echo):
     collector knows which consoles are live, so it reports them, and it holds
     its device lock until the registry answers. No console can attach or
     reconnect between that report and the binding.
+
+    echo is filled before the finish is sent, so a finish whose answer is lost
+    can still attach the console once the stored target shows the binding.
     """
     from .devices import port_history_alias
     alias = port_history_alias(link.get('by_path') or '')
@@ -214,8 +229,8 @@ def _finish_with_echo(manager, owner, request, document, verified, link, echo):
         if len(live) <= MAX_LIVE_CONSOLES:
             # A longer list stays unknown, and the registry then refuses to bind.
             extra['live_console_ids'] = live
-        owner.flash_probe('finish', **request, document=document, cleanup=True, verified_serial=verified, **extra)
         echo.update(device=device, serial=verified, connection_id=link['connection_id'])
+        owner.flash_probe('finish', **request, document=document, cleanup=True, verified_serial=verified, **extra)
 
 
 def _attach_bound_echo(manager, resolved, echo):
@@ -236,6 +251,23 @@ def _attach_bound_echo(manager, resolved, echo):
     except (IdentityError, OSError, TaskError) as error:
         logging.getLogger(__name__).warning('USB link bound %s in the registry but the live console was not attached: %s',
                                             echo['serial'], error)
+
+
+def _attach_after_unknown_finish(manager, discovery, target_id, generation, echo):
+    """Attach the echoing console when the binding finish lost its answer.
+
+    The registry may have committed the binding before the answer was lost.
+    When the owner still answers, the stored target decides, exactly as for a
+    completed probe. Otherwise nothing is attached and the console stays
+    unidentified until it is identified again.
+    """
+    if not echo:
+        return
+    try:
+        resolved = discovery.get(target_id, generation)
+    except (TaskError, ValueError, OSError):  # RegistryUnavailable is a TaskError
+        return
+    _attach_bound_echo(manager, resolved, echo)
 
 
 def inspection_capabilities(discovery, target_id, generation, serial, actor='web', *, maintainer=False, sequence_owner=''):

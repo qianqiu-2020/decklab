@@ -344,6 +344,18 @@ class NativeRegistryOwnerTests(unittest.TestCase):
                 self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (worker exit 65, invalid-request-frame)')
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_production_owner_advertises_usb_link_binding(self):
+        # The collector sends live_console_ids and port_alias in the probe
+        # finish only to an owner whose strict decoder accepts them.
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.native_flash_probe import _binds_probe_echo
+
+        with patch.dict(os.environ, dict(self.env, DECKLAB_REGISTRY_OWNER='go'), clear=True):
+            with station_lock(self.base) as guard, station_registry(guard, gateway=self.native) as (_, owner):
+                self.assertIs(owner.ready.get('probe_link_binding'), True)
+                self.assertTrue(_binds_probe_echo(owner))
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_production_indexes_existing_retirements_during_startup(self):
         from contextlib import closing
         from decklab_core.collector_runtime import station_lock, station_registry

@@ -42,6 +42,7 @@ class ProbeFinishConsoleFactsTests(unittest.TestCase):
         # What the Go registry stores for the echo after this finish.
         self.registry_state = 'linked'
         self.owner = mock.Mock()
+        self.owner.ready = {'probe_link_binding': True}
         self.owner.flash_probe.side_effect = self.flash_probe
         self.owner.query.return_value = {'task': {'state': 'completed', 'error': ''}}
         self.reset_target()
@@ -191,6 +192,63 @@ class ProbeFinishConsoleFactsTests(unittest.TestCase):
                 self.assertLogs(native_flash_probe.__name__, logging.WARNING):
             result = self.probe()
         self.assertEqual(result['serial'], SERIAL)
+
+    def test_older_gateway_receives_the_original_finish(self):
+        # An older Go owner decodes the finish strictly and would refuse the
+        # console facts with 400, stranding the probe task and its holds.
+        for ready in ({}, {'probe_link_binding': False}, None):
+            self.reset_target()
+            self.finishes.clear()
+            self.owner.ready = ready
+            with self.subTest(ready=ready), self.evidence(self.link()), \
+                    mock.patch.object(self.manager, 'bind_linked_console') as bind:
+                result = self.probe()
+                (params, _), = self.finishes
+                self.assertEqual(set(params), OLD_FINISH_FIELDS)
+                self.assertEqual(params['document']['uart_link']['state'], 'pending-bind')
+                self.assertEqual(result['serial'], SERIAL)
+                bind.assert_not_called()
+                self.assertEqual(self.echo.serial, '')
+
+    def lose_finish_answer(self, *, committed):
+        """The transport drops while the binding finish is in flight."""
+        def flash_probe(action, **params):
+            if action == 'finish' and 'live_console_ids' in params:
+                if committed:
+                    self.flash_probe(action, **params)
+                raise native_flash_probe.RegistryUnavailable()
+            return self.flash_probe(action, **params)
+        self.owner.flash_probe.side_effect = flash_probe
+
+    def test_lost_finish_answer_attaches_the_console_the_registry_bound(self):
+        self.lose_finish_answer(committed=True)
+        with self.evidence(self.link()), \
+                mock.patch.object(self.manager, 'bind_linked_console', wraps=self.manager.bind_linked_console) as bind, \
+                self.assertRaises(native_flash_probe.RegistryOutcomeUnknown):
+            self.probe()
+        bind.assert_called_once_with(self.echo, SERIAL, self.echo.connection_id, registry_bound=True)
+        self.assertEqual(self.echo.serial, SERIAL)
+        self.assertFalse(self.manager.lock._is_owned())
+
+    def test_lost_finish_answer_without_binding_leaves_console_unidentified(self):
+        self.lose_finish_answer(committed=False)
+        with self.evidence(self.link()), mock.patch.object(self.manager, 'bind_linked_console') as bind, \
+                self.assertRaises(native_flash_probe.RegistryOutcomeUnknown):
+            self.probe()
+        bind.assert_not_called()
+        self.assertEqual(self.echo.serial, '')
+
+    def test_lost_finish_answer_with_unreadable_target_leaves_console_unidentified(self):
+        self.lose_finish_answer(committed=True)
+
+        def unavailable(*_):
+            raise native_flash_probe.RegistryUnavailable()
+        self.discovery.get = lambda *_: (unavailable() if self.finishes else json.loads(json.dumps(self.stored)))
+        with self.evidence(self.link()), mock.patch.object(self.manager, 'bind_linked_console') as bind, \
+                self.assertRaises(native_flash_probe.RegistryOutcomeUnknown):
+            self.probe()
+        bind.assert_not_called()
+        self.assertEqual(self.echo.serial, '')
 
 
 class BindLinkedConsoleTests(unittest.TestCase):

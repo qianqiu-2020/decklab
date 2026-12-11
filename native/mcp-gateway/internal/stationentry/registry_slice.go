@@ -328,6 +328,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		AtomicTransferResults bool   `json:"atomic_transfer_results,omitempty"`
 		AtomicTransferLeases  bool   `json:"atomic_transfer_leases,omitempty"`
 		DesktopClipboard      bool   `json:"desktop_clipboard,omitempty"`
+		ProbeLinkBinding      bool   `json:"probe_link_binding,omitempty"`
 	}
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
@@ -360,6 +361,10 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		recoverTasks = stationtask.RecoverStation
 		ready.DesktopClipboard = true
 	}
+	// The flash-probe finish decodes live_console_ids and port_alias, so a
+	// newer collector may ask this owner to bind a USB echo. An older owner
+	// rejects those fields; the collector then sends the original finish.
+	ready.ProbeLinkBinding = attach.Runtime == boardRuntime || attach.Runtime == stationRuntime || production
 	if recoverTasks != nil {
 		count, err := recoverTasks(ctx, conn)
 		if err != nil {
