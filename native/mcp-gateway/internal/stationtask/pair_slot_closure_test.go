@@ -97,7 +97,7 @@ func TestPendingSSHSlotBindingIsRecordedAndSurvivesCompletion(t *testing.T) {
 		t.Fatal("a serial-login identification must offer the pending slot save")
 	}
 	saved := boardTransition{Identify: true, desktopTransition: desktopTransition{TaskID: f.task,
-		Event: "slot-binding", Result: json.RawMessage(fmt.Sprintf(`{"state":"saved","revision":%q}`,
+		Event: "slot-binding", Result: json.RawMessage(fmt.Sprintf(`{"slot_binding":{"state":"saved","revision":%q}}`,
 			strings.Repeat("d", 64)))}}
 	if changed, err := changeBoard(ctx, f.conn, saved); err != nil || !changed {
 		t.Fatalf("the serial-login slot save was not recorded: %t %v", changed, err)

@@ -639,9 +639,18 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			// identification and records the result once. A serial-login
 			// (ssh-connect) task keeps _task_outcome=issued until its session
 			// opens, so the binding itself (IdentifiedSerial) proves the save.
+			// The collector sends the receipt under "slot_binding" because the
+			// same document becomes the task result; older tests sent it bare.
+			payload := req.Result
+			var nested struct {
+				SlotBinding json.RawMessage `json:"slot_binding"`
+			}
+			if json.Unmarshal(req.Result, &nested) == nil && len(nested.SlotBinding) != 0 {
+				payload = nested.SlotBinding
+			}
 			var receipt slotBindingRecord
 			if binding.IdentifiedSerial == "" || outcome != "observed" && outcome != "issued" || row.Cancelled ||
-				json.Unmarshal(req.Result, &receipt) != nil || !receipt.valid() {
+				json.Unmarshal(payload, &receipt) != nil || !receipt.valid() {
 				return false, staleUARTIdentify
 			}
 			bound, valid := progress, true
