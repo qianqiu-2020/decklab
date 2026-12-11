@@ -395,7 +395,9 @@ class StartDownloadTests(unittest.TestCase):
         self.assertEqual(evidence['identity']['status'], 'confirmed')
         self.assertEqual(evidence['echo']['status'], 'unique')
         self.assertEqual([(row['connection_id'], row['marker']) for row in evidence['boot_output']], [('uart-a', 'spl')])
-        self.assertEqual(evidence['new_usb'][0]['endpoint'], '2-3')
+        # The flash target document names port_path [2, 3] as 2.3; the Go owner
+        # compares the evidence endpoint with that document, not with sysfs 2-3.
+        self.assertEqual(evidence['new_usb'][0]['endpoint'], '2.3')
         self.assertNotIn('U-Boot', json.dumps(evidence))
         self.assertNotIn('link_token', json.dumps(evidence))
 
