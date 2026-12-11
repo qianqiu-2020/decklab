@@ -6406,6 +6406,28 @@ test('batch panel cancels through the task cancel route and shows the ending', a
   assert.equal(byId('wiring-batch-cancel'), undefined);
 });
 
+test('batch panel keeps the summary and cleanup warning visible after a failure', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0);
+  tick(1);
+  byId('wiring-batch-start').click();
+  const taskId = 'f'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'sending-board-control', done:0, total:2, slot:0}}});
+  await drain();
+  h.take('/api/task').resolve({task:{id:taskId, state:'failed', kind:'hardware-enter-download',
+    error:'board control outcome unknown; inspect the original task and board before another action',
+    result:{operation:'identify-batch', controller:'controller-example', cleanup_confirmed:false,
+      slots:[{slot:0, controller:'controller-example', status:'failed', code:'controller-offline'}],
+      summary:{planned:2, probed:0, bound:0, rotated:0, mismatch:0, skipped:0, failed:1, conflict:0, not_run:1}}}});
+  await drain();
+  assert.match(dialog.textContent, /控制结果未确认/);
+  assert.match(dialog.textContent, /批量识别已停止/);
+  assert.match(dialog.textContent, /计划 2 个槽位/);
+  assert.match(dialog.textContent, /未运行 1/);
+  assert.match(dialog.textContent, /占用还没有确认释放/);
+});
+
 test('batch panel only calls routes that exist in the station contract snapshot', async () => {
   const contract = JSON.parse(fs.readFileSync(path.join(__dirname, 'contracts', 'station-contract.json'), 'utf8'));
   const source = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'src', 'browser-modules',

@@ -604,22 +604,26 @@ function endingText(task?: BatchTask | null): string {
 
 function ProgressLine({state, wiring, batch}: {state: BatchPanelState; wiring: WiringState; batch: BatchController}) {
   const task = state.task;
-  if (state.error) return h('p', {className:'wiring-batch-error', role:'alert'}, state.error);
-  if (!task) return state.plan ? h('p', {className:'log-note', role:'status'}, '正在提交批量识别…') : null;
+  /* A failure keeps its summary and cleanup warning visible: the alert is one
+     line above them, not a replacement for them. */
+  const error = state.error ? h('p', {className:'wiring-batch-error', role:'alert'}, state.error) : null;
+  if (!task) return error || (state.plan ? h('p', {className:'log-note', role:'status'}, '正在提交批量识别…') : null);
   if (active(task.state)) {
     const current = task.progress?.slot;
     const phase = phases[task.progress?.phase || ''] || '';
     const done = task.progress?.done, total = task.progress?.total;
     return h('div', {className:'wiring-batch-progress', role:'status'},
+      error,
       h('span', null, current === undefined ? '正在批量识别。' : '当前槽位 ' + current + '。'),
       phase ? h('span', null, '阶段：' + phase + '。') : null,
       done !== undefined && total !== undefined ? h('span', null, '已完成 ' + done + '/' + total + ' 个槽位。') : null,
       state.startedAt ? h('span', null, '用时 ' + elapsed(state) + '。') : null,
       state.cancelRequested || task.cancel_requested ? h('span', null, '已请求取消，正在等待当前槽位停止。') : null);
   }
-  const ending = endingText(task);
+  const ending = state.error && task.state !== 'cancelled' ? '批量识别已停止。' : endingText(task);
   const summary = summaryLine(task);
   return h('div', {className:'wiring-batch-progress', role:'status'},
+    error,
     h('span', null, ending),
     summary ? h('span', null, summary + '。') : null,
     state.startedAt ? h('span', null, '用时 ' + elapsed(state) + '。') : null,
