@@ -2,6 +2,7 @@ import {createClient} from '../tasks/client';
 import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
   type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions} from './model';
 import {requestWiring} from './client';
+import {createBatchPanel} from './batch';
 import {WiringDialog} from './view';
 
 
@@ -40,6 +41,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     let sequence = 0;
     let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
     const present = () => active === dialog && dialog.open;
+    const batch = createBatchPanel(global, () => draw(), present);
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
 
     /* Any response, even an opaque one, shows that this browser resolves the
@@ -509,6 +511,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       scan,
       controller: value => {
         if (state.controller === value) return;
+        batch.reset();
         // The token entered for the first discovery must be explicitly assigned.
         // Switching from an already selected controller never carries its token.
         if (state.controller) state.token = '';
@@ -683,10 +686,11 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       },
     };
     function draw() {
-      render(h(WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort}), dialog);
+      render(h(WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort, batch}), dialog);
     }
 
     dialog.addEventListener('close', () => {
+      batch.dispose();
       state.token = '';
       if (guided) global.clearTimeout(accessTimer);
       if (active === dialog) active = null;

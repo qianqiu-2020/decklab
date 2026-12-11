@@ -5985,6 +5985,185 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
 });
 
+async function openBatchPanel() {
+  const h = harness({wiring:true, confirm:true});
+  const origin = 'https://ha.example.test', revision = 'fixture-revision';
+  const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  const slot = (slotNumber, serial = '') => ({key:'A/' + slotNumber, name:'Controller A', area:'Desk',
+    entities:{'enter-download':'button.board_' + slotNumber + '_fastboot',
+      reset:'button.board_' + slotNumber + '_reset'}, present:true, serial, allow_agent:false});
+  void h.wiring.open();
+  h.take('/api/control-slots', request => request.body.action === 'list').resolve(
+    {revision, connections:[origin], controllers, boards:[], bindings:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const all = node => (node.children || []).flatMap(child => [child, ...all(child)]);
+  const byId = id => all(dialog).find(node => node.getAttribute?.('id') === id);
+  const choose = byId('wiring-batch-controller');
+  choose.value = 'A';
+  choose.emit('change');
+  h.take('/api/control-slots', request => request.body.action === 'discover').resolve(
+    {origin, scan:'scan-batch', controllers, slots:[slot(0), slot(1), slot(2), slot(3)]});
+  await drain();
+  const tick = slotNumber => {
+    const box = byId('wiring-batch-slot-' + slotNumber);
+    box.checked = true;
+    box.emit('change');
+  };
+  return {h, dialog, byId, tick, revision};
+}
+
+test('batch panel starts one controller batch and shows live progress', async () => {
+  const {h, dialog, byId, tick, revision} = await openBatchPanel();
+  assert.equal(byId('wiring-batch-allow-agent').checked, true, 'AI access is on by default');
+  assert.equal(byId('wiring-batch-restore-os').checked, false, 'restoring the system is off by default');
+  tick(0);
+  tick(2);
+  assert.equal(byId('wiring-batch-start').disabled, false);
+  byId('wiring-batch-start').click();
+  assert.match(h.dialogs.at(-1).text, /逐个复位/);
+  assert.match(h.dialogs.at(-1).text, /槽位 0、槽位 2/);
+  const start = h.take('/api/identify-batch');
+  assert.deepEqual(Object.keys(start.body).sort(),
+    ['allow_agent', 'request_id', 'restore_os', 'revision', 'scan', 'slots']);
+  assert.deepEqual([start.body.scan, start.body.slots, start.body.revision, start.body.allow_agent, start.body.restore_os],
+    ['scan-batch', ['A/0', 'A/2'], revision, true, false]);
+  assert.match(start.body.request_id, /^[0-9a-f]{32}$/);
+  const taskId = 'b'.repeat(24);
+  start.resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'preparing-batch-slot', done:0, total:2, slot:0}}});
+  await drain();
+  assert.match(dialog.textContent, /当前槽位 0/);
+  assert.match(dialog.textContent, /阶段：准备槽位/);
+  assert.match(dialog.textContent, /已完成 0\/2 个槽位/);
+  assert.match(dialog.textContent, /用时 [0-9]+ 秒/);
+
+  h.take('/api/task', request => request.url.includes('id=' + taskId)).resolve(
+    {task:{id:taskId, state:'running', kind:'hardware-enter-download',
+      progress:{phase:'checking-usb-identity', done:1, total:2, slot:2,
+        slots:[{slot:0, status:'probed', serial:'SN-EXAMPLE-1', port_alias:'PORT_A'}]}}});
+  await drain();
+  assert.match(dialog.textContent, /当前槽位 2/);
+  assert.match(dialog.textContent, /阶段：等待新 USB 并核对串口/);
+  assert.match(dialog.textContent, /已完成 1\/2 个槽位/);
+  assert.match(dialog.textContent, /SN-EXAMPLE-1/);
+
+  const result = {
+    operation:'identify-batch', controller:'controller-example', allow_agent:true, restore_os:false,
+    cleanup_confirmed:true,
+    slots:[
+      {slot:0, controller:'controller-example', status:'bound', serial:'SN-EXAMPLE-1',
+        identity:{serial:'SN-EXAMPLE-1', connection_id:'connection-a'},
+        uart_connection_id:'connection-a', port:'/dev/serial/by-path/platform-example-port0', port_alias:'PORT_A',
+        usb:{target_id:'target-a', target_generation:'generation-a', endpoint:'2.3', linked:true},
+        slot_binding:{state:'saved', revision:'r'.repeat(64)},
+        restore:{requested:true, result:'reset', started_at:1700000000, finished_at:1700000003},
+        diagnosis:{version:1, code:'ok', severity:'ok', step:'', checks:[], actions:[], rotation:null}},
+      {slot:2, controller:'controller-example', status:'failed', code:'uart-not-wired',
+        diagnosis:{version:1, code:'uart-not-wired', severity:'error', step:'echo', identity_status:'not-read',
+          checks:[], actions:['check-uart-cable'], rotation:null}},
+    ],
+    summary:{planned:2, probed:2, bound:1, rotated:0, mismatch:0, skipped:0, failed:1, conflict:0, not_run:0},
+  };
+  h.fire(h.timer(1000)[0]);
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download', result}});
+  await drain();
+  assert.match(dialog.textContent, /批量识别已结束/);
+  assert.match(dialog.textContent, /计划 2 个槽位 · 绑定 1 · 换板 0 · 跳过 0 · 失败 1 · 冲突 0 · 未运行 0/);
+  assert.match(dialog.textContent, /SN-EXAMPLE-1/);
+  assert.match(dialog.textContent, /PORT_A/);
+  assert.match(dialog.textContent, /2\.3/);
+  assert.match(dialog.textContent, /已保存/);
+  assert.match(dialog.textContent, /原串口没有回显（uart-not-wired）/);
+  assert.match(dialog.textContent, /已复位/);
+  assert.equal(byId('wiring-batch-cancel'), undefined);
+});
+
+test('batch panel reports conflict, skip reasons and an unsaved slot', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0);
+  tick(1);
+  tick(3);
+  byId('wiring-batch-start').click();
+  const taskId = 'd'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'committing-batch', done:3, total:3, slot:3}}});
+  await drain();
+  const result = {
+    operation:'identify-batch', controller:'controller-example', cleanup_confirmed:true,
+    identity_conflicts:['SN-EXAMPLE-3'],
+    slots:[
+      {slot:0, controller:'controller-example', status:'skipped', code:'prior-board-busy',
+        blocked_by:['center-allocation', 'pending-switch'], blocking_task_id:'c'.repeat(24)},
+      {slot:1, controller:'controller-example', status:'conflict', code:'duplicate-serial-in-batch',
+        serial:'SN-EXAMPLE-3'},
+      {slot:3, controller:'controller-example', status:'bound', serial:'SN-EXAMPLE-4',
+        port_alias:'PORT_D', usb:{target_id:'target-d', target_generation:'generation-d', endpoint:'2.4', linked:true},
+        slot_binding:{state:'identity-bound-slot-unsaved', reason:'bound-elsewhere'}},
+    ],
+    summary:{planned:3, probed:2, bound:1, rotated:0, mismatch:0, skipped:1, failed:0, conflict:1, not_run:0},
+  };
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download', result}});
+  await drain();
+  assert.match(dialog.textContent, /原板卡仍被占用/);
+  assert.match(dialog.textContent, /中心已把这台工位分给其他任务/);
+  assert.match(dialog.textContent, /这个槽位有待处理的换板/);
+  assert.match(dialog.textContent, /阻塞任务 c{24}/);
+  assert.match(dialog.textContent, /序列号冲突/);
+  assert.match(dialog.textContent, /冲突，未保存/);
+  assert.match(dialog.textContent, /同一批里有两个槽位读到相同序列号/);
+  assert.match(dialog.textContent, /身份已绑定、槽位未保存（这块板已绑定在另一个槽位）/);
+});
+
+test('batch panel cancels through the task cancel route and shows the ending', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0);
+  byId('wiring-batch-start').click();
+  const taskId = 'e'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'sending-board-control', done:0, total:1, slot:0}}});
+  await drain();
+  byId('wiring-batch-cancel').click();
+  const cancel = h.take('/api/task-cancel');
+  assert.deepEqual(cancel.body, {id:taskId, actor:'web'});
+  cancel.resolve({ok:true, task:{id:taskId, state:'running', cancel_requested:true}});
+  await drain();
+  assert.match(dialog.textContent, /已请求取消/);
+  h.take('/api/task').resolve({task:{id:taskId, state:'cancelled', kind:'hardware-enter-download',
+    cancel_requested:true, result:{operation:'identify-batch', cleanup_confirmed:true,
+      slots:[{slot:0, status:'not-run', code:'bind-not-run'}],
+      summary:{planned:1, probed:0, bound:0, rotated:0, mismatch:0, skipped:0, failed:0, conflict:0, not_run:1}}}});
+  await drain();
+  assert.match(dialog.textContent, /批量识别已取消/);
+  assert.match(dialog.textContent, /未运行 1/);
+  assert.equal(byId('wiring-batch-cancel'), undefined);
+});
+
+test('batch panel only calls routes that exist in the station contract snapshot', async () => {
+  const contract = JSON.parse(fs.readFileSync(path.join(__dirname, 'contracts', 'station-contract.json'), 'utf8'));
+  const source = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'src', 'browser-modules',
+    'control-slots', 'batch.ts'), 'utf8');
+  const literal = [...source.matchAll(/['"](\/api\/[A-Za-z0-9_\/-]+)['"]/g)].map(match => match[1]);
+  assert.ok(literal.includes('/api/identify-batch'));
+  assert.ok(literal.includes('/api/task-cancel'));
+  for (const route of new Set([...literal, '/api/task'])) {
+    assert.ok(contract.api_routes.includes(route), 'batch panel route missing from contract: ' + route);
+  }
+  const {h, byId, tick} = await openBatchPanel();
+  tick(0);
+  byId('wiring-batch-start').click();
+  h.take('/api/identify-batch').resolve({task:{id:'f'.repeat(24), state:'completed', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', cleanup_confirmed:true, slots:[],
+      summary:{planned:1, probed:0, bound:0, rotated:0, mismatch:0, skipped:0, failed:0, conflict:0, not_run:1}}}});
+  await drain();
+  for (const request of h.requests) {
+    const route = request.url.split('?')[0];
+    if (route.startsWith('/api/')) {
+      assert.ok(contract.api_routes.includes(route), 'batch panel called a route missing from the contract: ' + route);
+    }
+  }
+});
+
 const httpStation = assigned => ({origin:'http://127.0.0.1:8898', protocol:'http:', assign:url => assigned.push(url)});
 
 test('the initialization guide moves to HTTPS only after this browser reaches it', async () => {

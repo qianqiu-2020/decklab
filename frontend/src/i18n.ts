@@ -2067,6 +2067,29 @@
     '服务端设置由管理员共享。设备标签、探测覆盖和已验证 SSH 密码仍在各设备页面管理。左侧排序与语言只影响当前浏览器。': 'Server settings are shared by administrators. Manage labels, probe overrides and verified SSH credentials on each device page. Order and language belong to this browser.',
     '内嵌 JSON 文档优先于文件路径；修改不会执行硬件命令。数据目录切换不会搬迁已有档案。': 'Embedded JSON overrides file paths. Editing does not run hardware commands. Changing the data directory does not migrate archives.',
     '工位接线': 'Workstation wiring', '此串口已换板，待确认': 'Confirm the replacement board on this serial port',
+    '批量识别': 'Batch identification',
+    '按槽位顺序逐个复位同一个控制器的板卡。识别成功的槽位会立即保存。':
+      'Reset one slot at a time on the same controller. Each identified slot is saved immediately.',
+    '选择控制器并读取槽位后，可以勾选要批量识别的槽位。':
+      'Select a controller and read its slots, then tick the slots to identify.',
+    '识别后允许 AI 访问新识别的板卡': 'Allow AI access to boards identified as new',
+    '结束后把已绑定的板卡复位回系统': 'Reset bound boards back to their system afterwards',
+    '同一块板在同一槽位重新识别时，保留它原来的 AI 访问设置。复位回系统默认关闭；复位失败只记录，不改变识别结果。':
+      'The same board re-identified in its slot keeps its AI access setting. Resetting back to the system is off by default; a failed reset is recorded and does not change the identification.',
+    '开始批量识别': 'Start batch identification', '批量识别进行中…': 'Batch identification running…',
+    '取消批量识别': 'Cancel batch identification', '正在取消…': 'Cancelling…',
+    '正在提交批量识别…': 'Submitting the batch identification…',
+    '批量识别已结束。': 'Batch identification finished.',
+    '批量识别已取消。还没有运行的槽位没有复位，保持原状。':
+      'Batch identification cancelled. Slots that had not run were not reset and keep their state.',
+    '批量识别已停止：': 'Batch identification stopped: ',
+    '已请求取消，正在等待当前槽位停止。': 'Cancellation requested. Waiting for the current slot to stop.',
+    '有槽位的占用还没有确认释放，请在任务详情里核实。':
+      'Some slot holds are not confirmed released. Check the task details.',
+    '状态': 'Status', '序列号': 'Serial number', '原因': 'Reason', '诊断': 'Diagnosis',
+    '未运行': 'Not run', '冲突，未保存': 'Conflict, not saved',
+    '身份已绑定、槽位未保存': 'Identity bound, slot not saved',
+    '当前槽位': 'Current slot', '阶段：': 'Stage: ',
     '工位初始化向导': 'Workstation setup', '初始化向导': 'Setup wizard', '初始化步骤': 'Setup steps',
     '工位访问': 'Workstation access', '逐板接线': 'Connect boards', '中心登记与 HTTPS': 'Registration and HTTPS',
     '中心登记': 'Center registration', '未登记': 'Not registered', '登记中': 'Registering',
