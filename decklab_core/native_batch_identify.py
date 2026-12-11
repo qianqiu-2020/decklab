@@ -20,6 +20,7 @@ that has not stopped, a lost registry answer, or a wiring change.
 """
 from copy import deepcopy
 from dataclasses import dataclass
+import hashlib
 import logging
 import re
 import secrets
@@ -528,6 +529,11 @@ def start(slots, payload):
     digest = tasks.store.request_digest({'action': 'identify-batch', 'scan': scan_id, 'slots': keys,
                                          'allow_agent': allow_agent, 'restore_os': restore_os})
     validate_request(request_id, digest)
+    if not client:
+        # The owner MCP tool and plain HTTP clients have no browser tab header.
+        # Go's accept refuses an empty client_id, so derive a stable one from
+        # the request instead of leaving the batch unstartable.
+        client = 'batch-' + hashlib.sha256(request_id.encode('ascii')).hexdigest()[:24]
 
     def replay():
         original = owner.identify_batch('match', actor='web', request_id=request_id, input_digest=digest).get('task_id')

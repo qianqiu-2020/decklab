@@ -4,7 +4,10 @@ The route only admits the request; native_batch_identify drives the slots
 (tests/test_batch_identify.py). Polling and cancellation reuse /api/task and
 /api/task-cancel.
 """
+import hashlib
 import json
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -12,8 +15,11 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from decklab_core import web
+from decklab_core.control_slots import SlotScan
 from decklab_core.native_batch_identify import BATCH_UNAVAILABLE
+from decklab_core.native_mcp import ToolRegistry
 from decklab_core.tasks import RegistryUnavailable, TaskError
+import decklab_mcp as mcp
 from test_connection_access import api_request, protected_connection
 
 ROUTE = '/api/identify-batch'
@@ -195,6 +201,102 @@ class IdentifyBatchRouteTests(unittest.TestCase):
             status, result = api_request(fixture.url, ROUTE, fixture.owner_token, PAYLOAD)
             self.assertEqual(status, 503)
             self.assertEqual(result['code'], 'registry-unavailable')
+
+
+class BatchOwner:
+    """The Go batch steps, with the accept refusal that matters here."""
+
+    def __init__(self):
+        self.supports_board = True
+        self.supports_desktop = False
+        self.ready = {'identify_batch': True}
+        self.calls = []
+
+    def identify_batch(self, action, **params):
+        self.calls.append((action, params))
+        if action == 'match':
+            return {}
+        if action == 'accept':
+            if not params.get('client_id'):
+                # Go's accept refuses an empty client id before storing anything.
+                raise TaskError('invalid identification batch request', 400)
+            return {'task_id': TASK['id'], 'replayed': False}
+        raise AssertionError(action)
+
+    def query(self, **fields):
+        # Before the batch exists the MCP adapter looks up the request ID.
+        raise TaskError('task not found', 404)
+
+    def params(self, name):
+        return [params for action, params in self.calls if action == name]
+
+
+class FakeSlotService:
+    """Only the wiring reads the MCP tool and native_batch_identify.start need."""
+
+    def __init__(self, manager, revision):
+        self.manager = manager
+        self.lock = threading.RLock()
+        self.in_use = set()
+        self.revision = revision
+        inventory = {'ctrl-example/0': {
+            'number': 0, 'name': 'Fixture controller',
+            'entities': {'enter-download': 'button.board_0_fastboot', 'reset': 'button.board_0_reset'}}}
+        self.scans = {'scan-example': SlotScan(time.monotonic() + 60, revision, 'http://ha.example.test',
+                                               'ctrl-example', 'token-example', False, inventory, {})}
+        self.settings = SimpleNamespace(
+            snapshot=lambda **_: {'revision': revision, 'configuration': {
+                'documents': {'hardware': {'home_assistant': {}}}}},
+            serial_controller_numbers=lambda: {})
+
+    def execute(self, payload):
+        action = payload.get('action')
+        if action == 'list':
+            return {'revision': self.revision, 'connections': ['http://ha.example.test'],
+                    'controllers': [{'id': 'ctrl-example', 'origin': 'http://ha.example.test',
+                                     'credential_saved': True}]}
+        if action == 'discover':
+            return {'revision': self.revision, 'scan': 'scan-example',
+                    'slots': [{'key': 'ctrl-example/0', 'present': True}]}
+        raise AssertionError('unexpected control-slots action ' + str(action))
+
+
+class BatchToolRouteTests(unittest.TestCase):
+    def test_mcp_tool_reaches_accept_with_a_client_id(self):
+        # The owner MCP tool and plain HTTP callers send no browser tab header;
+        # an empty client_id used to make Go refuse every batch.
+        from decklab_core import native_batch_identify as batch
+        with protected_connection() as fixture:
+            owner = BatchOwner()
+            fixture.manager.tasks.registry_owner = owner
+            service = FakeSlotService(fixture.manager, 'r' * 64)
+            fixture.manager.control_slots = service
+            fixture.manager.hardware = SimpleNamespace(document={'home_assistant': {}})
+            ownership = mock.patch('decklab_core.board_ownership.ownership_for', return_value=None)
+            ownership.start()
+            self.addCleanup(ownership.stop)
+            started = []
+
+            def start_owned(actor, client, accept, store, run, worker_name=''):
+                started.append((actor, client))
+                task_id, _ = accept(0, 4, False)
+                return {'id': task_id, 'request_id': 'batch-request-0001',
+                        'kind': 'hardware-enter-download', 'state': 'queued', 'cancel_requested': False,
+                        'targets': [{'serial': '', 'connection_id': task_id}]}
+
+            with mock.patch.object(fixture.manager.tasks, 'start_owned', side_effect=start_owned), \
+                    mock.patch('decklab_core.flash_tasks._discovery',
+                               return_value=SimpleNamespace(argv=('executor',))), \
+                    mock.patch.object(batch, 'executor_capabilities', return_value=('eeprom_identity',)):
+                adapter = mcp.Adapter(mcp.Settings(url=fixture.url))
+                result = ToolRegistry(adapter).call(
+                    'identify_boards_at_control_slots',
+                    {'controller': 'ctrl-example', 'slots': [0], 'request_id': 'batch-request-0001'},
+                    'Bearer ' + fixture.owner_token, owner=True)
+            self.assertEqual(result['structuredContent']['task']['request_id'], 'batch-request-0001')
+            expected = 'batch-' + hashlib.sha256(b'batch-request-0001').hexdigest()[:24]
+            self.assertEqual(owner.params('accept')[0]['client_id'], expected)
+            self.assertEqual(started, [('web', expected)])
 
 
 if __name__ == '__main__':
