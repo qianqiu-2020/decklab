@@ -273,7 +273,26 @@ class ControlSlots:
             url = ha_slots.origin(origin)
         except ValueError:
             raise TaskError('请输入 Home Assistant 根地址') from None
-        return dict(self.save_identified_slot(url, key, serial, allow_agent=allow_agent), ok=True)
+        # A slot that was never saved has no entity metadata of its own. Read
+        # it from the controller once, as the automatic save did from its scan,
+        # so the retry writes the same reset and download entities.
+        snapshot = self.settings.snapshot(secrets=True)
+        document = snapshot['configuration']['documents'].get('hardware', {})
+        config = document.get('home_assistant', {}).get(url) or {}
+        current = (config.get('slots') or {}).get(key)
+        inventory = None
+        if current is None:
+            token = ha_slots.controller_token(config, controller)
+            if isinstance(token, str) and token:
+                try:
+                    rows = ha_slots.inventory(url, token)
+                except ValueError as error:
+                    raise TaskError(str(error) or '请核对控制器的访问令牌', 409) from None
+                inventory = rows.get(key) if isinstance(rows, dict) else None
+                if not isinstance(inventory, dict) or not inventory.get('entities'):
+                    raise TaskError('没有读到这个槽位的控制实体，请重新检测槽位', 409)
+        return dict(self.save_identified_slot(url, key, serial, allow_agent=allow_agent,
+                                              inventory=inventory), ok=True)
 
     def unbind(self, serial, *, restore_on_rejection=False):
         """An explicit board change empties the old board's control slot."""

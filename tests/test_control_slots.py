@@ -511,6 +511,35 @@ class ControlSlotsTests(unittest.TestCase):
                          ('identity-bound-slot-unsaved', 'bound-elsewhere'))
         self.assertEqual(self.slot_row(ONE)['serial'], 'B', 'a refused retry leaves the saved slot unchanged')
 
+    def test_retry_slot_save_reads_the_entities_of_an_empty_slot(self):
+        self.save(self.scan(), {})        # saves controllerA's token, binds nothing
+        self.inventory.return_value = {ONE: slot('controllerA'), TWO: slot('controllerB'),
+                                       'controllerA/2': slot('controllerA', 2)}
+        retried = self.slots.execute({'action': 'retry-slot-save', 'origin': URL,
+                                      'key': 'controllerA/2', 'serial': 'B'})
+        self.assertEqual(retried['state'], 'saved')
+        row = self.slot_row('controllerA/2')
+        self.assertEqual((row['serial'], row['allow_agent']), ('B', True))
+        self.assertEqual(row['entities'], slot('controllerA', 2)['entities'],
+                         'the repair writes the controller entities a scan would have supplied')
+        # A controller that no longer lists the slot cannot supply its
+        # entities; the repair says so instead of writing a half configuration.
+        self.inventory.reset_mock()
+        self.inventory.return_value = {ONE: slot('controllerA'), TWO: slot('controllerB')}
+        with self.assertRaisesRegex(TaskError, '没有读到这个槽位的控制实体'):
+            self.slots.execute({'action': 'retry-slot-save', 'origin': URL,
+                                'key': 'controllerA/3', 'serial': 'B'})
+        # Without a saved controller token there is nothing to read the slot
+        # from, so the existing token-not-saved answer stays.
+        self.inventory.reset_mock()
+        self.inventory.return_value = {ONE: slot('controllerA'), TWO: slot('controllerB'),
+                                       'controllerB/2': slot('controllerB', 2)}
+        unsaved = self.slots.execute({'action': 'retry-slot-save', 'origin': URL,
+                                      'key': 'controllerB/2', 'serial': 'B'})
+        self.assertEqual((unsaved['state'], unsaved['reason']),
+                         ('identity-bound-slot-unsaved', 'token-not-saved'))
+        self.inventory.assert_not_called()
+
     def test_retry_slot_save_rejects_an_invalid_slot_or_request(self):
         for request in (
                 {'action': 'retry-slot-save', 'origin': URL, 'key': 'controllerA/9', 'serial': 'A'},
@@ -524,7 +553,7 @@ class ControlSlotsTests(unittest.TestCase):
         with self.assertRaisesRegex(TaskError, 'Home Assistant 根地址'):
             self.slots.execute({'action': 'retry-slot-save', 'origin': 'not a url', 'key': ONE, 'serial': 'A'})
 
-
+    def test_without_the_exclusive_lock_identification_still_requires_a_preselected_uart(self):
         scan = self.scan(TOKEN_B, controller='controllerB')
         request = dict(action='identify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
                        request_id='fixture-onboarding-2')
