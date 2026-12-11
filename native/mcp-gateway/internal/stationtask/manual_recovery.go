@@ -125,8 +125,14 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 			if len(plan.Resources) != len(expected) {
 				return false, unready
 			}
-			if operation.SlotControl && binding.SlotEvidence != nil && binding.SlotEvidence.Reader != "" {
-				reader := binding.SlotEvidence.Reader
+			reader := ""
+			if operation.SlotControl && binding.SlotEvidence != nil {
+				reader = binding.SlotEvidence.Reader
+			}
+			if binding.Batch != nil && binding.Batch.Current != nil {
+				reader = binding.Batch.Current.Reader
+			}
+			if reader != "" {
 				var incomplete bool
 				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND state IN ('queued','running'))
 					OR EXISTS(SELECT 1 FROM flash_resource_holds WHERE task_id=?)`, reader, reader).Scan(&incomplete)

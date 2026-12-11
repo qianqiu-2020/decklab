@@ -16,7 +16,7 @@ func TestControlWiringChecksKnownAssignmentsAndDurableOccupancy(t *testing.T) {
 	target := map[string]bool{board.Serial: true}
 	check := func(status int, targets map[string]bool) {
 		t.Helper()
-		err := checkControlWiring(ctx, conn, targets, nil)
+		err := checkControlWiring(ctx, conn, targets, nil, "")
 		if status == 200 {
 			if err != nil {
 				t.Fatal(err)

@@ -109,6 +109,9 @@ type boardTaskBinding struct {
 	Association          *uartAssociationBinding `json:"identity_association,omitempty"`
 	AssociationSnapshot  string                  `json:"identity_association_snapshot,omitempty"`
 	SerialRescue         *serialRescueAttachment `json:"serial_rescue,omitempty"`
+	// Batch marks a batch identification. Older releases ignore the field
+	// and see a pending slot identification; see identify_batch.go.
+	Batch *identifyBatchState `json:"identify_batch,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -131,6 +134,10 @@ func validBoardCommandPort(kind, port, serial string) bool {
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
+	if binding.Batch != nil && (binding.SlotControl == nil || kind != controlDownloadKind || serial != "" ||
+		binding.Issued || binding.SlotEvidence != nil || !binding.Batch.valid()) {
+		return false
+	}
 	if binding.SerialRescue != nil || kind == serialRescueKind {
 		return binding.validSerialRescue(serial, kind)
 	}

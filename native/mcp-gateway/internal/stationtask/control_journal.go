@@ -272,6 +272,9 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 		if json.Unmarshal([]byte(bindingJSON), &binding) != nil || !binding.valid(serial, row.Kind) {
 			return false, &QueueFailure{409, "hardware task requires original registry owner"}
 		}
+		if binding.Batch != nil {
+			return false, &QueueFailure{409, "identification batch uses its own registry operation"}
+		}
 		value, err := readJournalResult(saved)
 		if err != nil {
 			return false, err
