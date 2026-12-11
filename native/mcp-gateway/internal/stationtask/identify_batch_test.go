@@ -873,6 +873,37 @@ func TestIdentifyBatchRecordsSlotSaveOncePerSlot(t *testing.T) {
 	checkDesktopFailure(t, err, 409)
 }
 
+func TestIdentifyBatchRestoreReceiptIsArchivedAndValidatedInProgress(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	ctx := t.Context()
+	releaseFixtureLease(t, conn)
+	probe := twoSlotProbes()[0]
+	id := probeOneSlotForBind(t, conn, req, probe)
+	batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "slot-binding", Actor: "web", TaskID: id, Slot: 0,
+		SlotSave: json.RawMessage(`{"state":"saved","revision":"` + strings.Repeat("a", 64) + `"}`)})
+	restore := `{"requested":true,"result":"reset","started_at":10,"finished_at":12}`
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id, Slot: 0,
+		Restore: json.RawMessage(restore)})
+	// One restore record per slot.
+	_, err := identifyBatchJournal(ctx, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id,
+		Slot: 0, Restore: json.RawMessage(restore)})
+	checkDesktopFailure(t, err, 409)
+
+	progress := json.RawMessage(`{"phase":"restoring-board-os","done":0,"total":1,"slots":[{"slot":0,"status":"bound","restore":` + restore + `}]}`)
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "update", Actor: "web", TaskID: id, Progress: progress})
+	bad := json.RawMessage(`{"phase":"restoring-board-os","done":0,"total":1,"slots":[{"slot":0,"status":"bound","restore":{"requested":true,"result":"","started_at":2,"finished_at":1}}]}`)
+	_, err = identifyBatchJournal(ctx, conn, identifyBatchRequest{Action: "update", Actor: "web", TaskID: id, Progress: bad})
+	checkDesktopFailure(t, err, 400)
+
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "complete", Actor: "web", TaskID: id})
+	_, result := readBatchResult(t, conn, id)
+	if receipt := result.receipt(0); receipt == nil || receipt.Restore == nil || !receipt.Restore.Requested ||
+		receipt.Restore.Result != "reset" || receipt.Restore.StartedAt != 10 || receipt.Restore.FinishedAt != 12 {
+		t.Fatalf("archived receipt lost the restore outcome: %+v", receipt)
+	}
+}
+
 func TestIdentifyBatchBindRefusesRetiredConsoleAndBusyBoard(t *testing.T) {
 	t.Run("retired console", func(t *testing.T) {
 		conn, req := identifyBatchFixture(t)

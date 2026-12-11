@@ -176,6 +176,22 @@ type identifyBatchSlotBinding struct {
 	Revision string `json:"revision,omitempty"`
 }
 
+// identifyBatchRestore is one bound slot's reset back to its OS after the
+// batch (restore_os). It never changes the identification.
+type identifyBatchRestore struct {
+	Requested  bool    `json:"requested"`
+	Result     string  `json:"result"`
+	Error      string  `json:"error,omitempty"`
+	StartedAt  float64 `json:"started_at,omitempty"`
+	FinishedAt float64 `json:"finished_at,omitempty"`
+}
+
+func (r identifyBatchRestore) valid() bool {
+	return validBatchCode(r.Result) && r.Result != "" && len(r.Error) <= 512 &&
+		!strings.ContainsFunc(r.Error, func(ch rune) bool { return ch < 32 }) &&
+		r.StartedAt >= 0 && r.FinishedAt >= r.StartedAt
+}
+
 // identifyBatchReceipt is one slot's archived result. Its JSON, apart from the
 // diagnosis object, stays within maxBatchReceiptBytes.
 type identifyBatchReceipt struct {
@@ -195,6 +211,7 @@ type identifyBatchReceipt struct {
 	BlockingTaskID string                    `json:"blocking_task_id,omitempty"`
 	Rotation       *identifyBatchRotation    `json:"rotation,omitempty"`
 	SlotBinding    *identifyBatchSlotBinding `json:"slot_binding,omitempty"`
+	Restore        *identifyBatchRestore     `json:"restore,omitempty"`
 	Timing         identifyBatchTiming       `json:"timing"`
 	Diagnosis      json.RawMessage           `json:"diagnosis,omitempty"`
 }
@@ -293,6 +310,7 @@ type identifyBatchRequest struct {
 	Info          json.RawMessage `json:"info"`
 	Pending       string          `json:"pending_connection_id"`
 	Progress      json.RawMessage `json:"progress"`
+	Restore       json.RawMessage `json:"restore"`
 	Error         string          `json:"error"`
 	CleanupStated *bool           `json:"cleanup_confirmed"`
 }
@@ -1210,6 +1228,29 @@ func identifyBatchSlotSave(ctx context.Context, tx *sql.Tx, req identifyBatchReq
 	return identifyBatchReply{Receipt: &copy}, saveIdentifyBatch(ctx, tx, &task, now)
 }
 
+// identifyBatchRestoreSlot records a bound slot's optional reset back to its
+// OS. It changes no identity, connection, interval or hold; a cancelled batch
+// may still record a restore that already ran.
+func identifyBatchRestoreSlot(ctx context.Context, tx *sql.Tx, req identifyBatchRequest, now float64) error {
+	var record identifyBatchRestore
+	decoder := json.NewDecoder(bytes.NewReader(req.Restore))
+	decoder.DisallowUnknownFields()
+	if len(req.Restore) > 512 || decoder.Decode(&record) != nil || decoder.More() || !record.valid() {
+		return identifyBatchInvalid
+	}
+	task, err := readRunningIdentifyBatch(ctx, tx, req.TaskID, true)
+	if err != nil {
+		return err
+	}
+	receipt := task.Result.receipt(req.Slot)
+	if task.Batch.Phase != "bind" || receipt == nil || receipt.Status != "bound" && receipt.Status != "rotated" ||
+		receipt.Restore != nil {
+		return identifyBatchStale
+	}
+	receipt.Restore = &record
+	return saveIdentifyBatch(ctx, tx, &task, now)
+}
+
 func batchProgressPhase(phase string) bool {
 	switch phase {
 	case "preparing-batch-slot", "sending-board-control", "board-controller-acknowledged", "checking-usb-identity",
@@ -1222,10 +1263,11 @@ func batchProgressPhase(phase string) bool {
 }
 
 type identifyBatchProgressSlot struct {
-	Slot      int    `json:"slot"`
-	Status    string `json:"status"`
-	Serial    string `json:"serial,omitempty"`
-	PortAlias string `json:"port_alias,omitempty"`
+	Slot      int                   `json:"slot"`
+	Status    string                `json:"status"`
+	Serial    string                `json:"serial,omitempty"`
+	PortAlias string                `json:"port_alias,omitempty"`
+	Restore   *identifyBatchRestore `json:"restore,omitempty"`
 }
 
 type identifyBatchProgress struct {
@@ -1254,7 +1296,7 @@ func validBatchProgress(raw json.RawMessage, slots int) bool {
 	}
 	for _, slot := range progress.Slots {
 		if slot.Slot < 0 || slot.Slot > 3 || !validBatchCode(slot.Status) || slot.Serial != "" && !validRegistrySerial(slot.Serial) ||
-			!validPortAlias(slot.PortAlias) {
+			!validPortAlias(slot.PortAlias) || slot.Restore != nil && !slot.Restore.valid() {
 			return false
 		}
 	}
@@ -1420,6 +1462,8 @@ func identifyBatchJournal(ctx context.Context, db *sql.Conn, req identifyBatchRe
 			return identifyBatchBind(ctx, tx, req, now)
 		case "slot-binding":
 			return identifyBatchSlotSave(ctx, tx, req, now)
+		case "restore-slot":
+			return identifyBatchReply{Changed: &changed}, identifyBatchRestoreSlot(ctx, tx, req, now)
 		case "update":
 			return identifyBatchReply{Changed: &changed}, identifyBatchUpdate(ctx, tx, req, now)
 		case "complete", "fail":

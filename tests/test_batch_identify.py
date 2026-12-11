@@ -537,6 +537,27 @@ class BatchWorkerTests(unittest.TestCase):
             world.run()
         self.assertEqual(actions, ['reset', 'reset'])
 
+    def test_restore_os_records_each_bound_slot_in_progress_and_the_result(self):
+        from decklab_core.tasks import TaskError
+        world = BatchWorld(restore_os=True)
+
+        def slot_action(origin, token, key, kind, entity, allow):
+            run = Mock()
+            if key == 'ctl/1':
+                run.run.side_effect = TaskError('槽位实体不可用', 409)
+            return run
+
+        with patch('decklab_core.native_batch_identify.SlotAction', side_effect=slot_action):
+            world.run()
+        records = [params['restore'] for params in world.go.params('restore-slot')]
+        self.assertEqual([record['result'] for record in records], ['reset', 'failed'])
+        self.assertTrue(records[0]['requested'])
+        self.assertIn('槽位实体不可用', records[1]['error'])
+        self.assertLessEqual(records[0]['finished_at'], records[1]['started_at'])
+        progress = world.go.params('update')[-1]['progress']
+        self.assertEqual([row['restore']['result'] for row in progress['slots']], ['reset', 'failed'])
+        self.assertEqual(progress['phase'], 'restoring-board-os')
+
     def test_progress_uses_only_go_stage_names(self):
         from decklab_core.native_batch_identify import PHASES
         world = BatchWorld()

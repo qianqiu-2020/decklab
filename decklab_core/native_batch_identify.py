@@ -160,6 +160,12 @@ class Progress:
         self.slots[slot] = row
         self.write()
 
+    def restore(self, slot, status, record):
+        """Attach one slot's restore outcome to the live progress."""
+        row = self.slots.setdefault(slot, {'slot': slot, 'status': status})
+        row['restore'] = dict(record)
+        self.write()
+
     def write(self):
         document = {'phase': self.phase, 'done': self.done, 'total': self.total, 'stages': list(self.stages),
                     'slots': [self.slots[slot] for slot in sorted(self.slots)]}
@@ -506,7 +512,12 @@ class Batch:
                         self.task_id, receipt.get('slot'), type(error).__name__)
 
     def restore(self, receipts, progress):
-        """Reset bound slots back to their OS; a failure never changes the identification."""
+        """Reset bound slots back to their OS; a failure never changes the identification.
+
+        Each attempted slot gets a restore receipt (requested, result, error,
+        timing) in progress and in the archived result, so the real resets
+        are reviewable instead of only a log line.
+        """
         progress.slot = None
         progress.stage('restoring-board-os')
         for plan in self.plans:
@@ -514,15 +525,40 @@ class Batch:
             serial = (receipt.get('identity') or {}).get('serial', '')
             if receipt.get('status') not in ('bound', 'rotated') or not plan.reset or not serial:
                 continue
+            status = receipt.get('status')
+            record = {'requested': False, 'result': 'skipped', 'started_at': time.time(),
+                      'finished_at': time.time()}
             if serial in self.slots_service.in_use:
+                record['error'] = 'board-busy'
+                self.record_restore(plan, status, record, progress)
                 continue
             try:
                 progress.check()
+                record['requested'] = True
+                record['started_at'] = time.time()
                 SlotAction(self.origin, self._token, plan.key, 'reset', plan.reset, False).run(progress.check)
+                record['result'] = 'reset'
             except TaskCancelled:
+                record.update(result='cancelled', error='task cancelled')
+                record['finished_at'] = time.time()
+                self.record_restore(plan, status, record, progress)
                 raise
             except TaskError as error:
+                record.update(result='failed', error=str(error)[:512])
                 log.warning('Batch %s could not restore slot %s (%s)', self.task_id, plan.slot, error.status)
+            record['finished_at'] = time.time()
+            self.record_restore(plan, status, record, progress)
+
+    def record_restore(self, plan, status, record, progress):
+        """Show the restore in progress and archive it on the slot receipt."""
+        progress.restore(plan.slot, status, record)
+        try:
+            self.step('restore-slot', slot=plan.slot, restore=dict(record))
+        except TaskError as error:
+            if isinstance(error, RegistryUnavailable):
+                raise
+            log.warning('Batch %s could not record the restore of slot %s (%s)',
+                        self.task_id, plan.slot, error.status)
 
 
 def start(slots, payload):
