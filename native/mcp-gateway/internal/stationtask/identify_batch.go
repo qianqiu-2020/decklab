@@ -592,6 +592,9 @@ func identifyBatchPrepare(ctx context.Context, tx *sql.Tx, req identifyBatchRequ
 	// Before the first command of the batch, cleanup_confirmed stays absent:
 	// startup recovery of this and older releases then releases the slot
 	// holds. After any command it is false, so the holds wait for recovery.
+	// For slots after the first, outcome has advanced past "not-issued", so
+	// set false here too: v1.19.184 recovery uses outcome=="not-issued" to
+	// decide to release, but this code's recovery looks at Controller=="".
 	task.Result.Cleanup = nil
 	if task.Result.Outcome != "not-issued" {
 		cleanup := false
@@ -1257,8 +1260,15 @@ func identifyBatchFinish(ctx context.Context, tx *sql.Tx, req identifyBatchReque
 				return err
 			}
 			batch.Current = nil
-		} else if current.Controller == "issued" || current.Controller == "written" {
-			task.Result.Outcome = "unknown"
+		} else {
+			// Every fenced slot must be recoverable: without an explicit
+			// false cleanup_confirmed, planRecovery reports the task as
+			// having nothing to recover and the holds stay unreleasable.
+			cleanup := false
+			task.Result.Cleanup = &cleanup
+			if current.Controller == "issued" || current.Controller == "written" {
+				task.Result.Outcome = "unknown"
+			}
 		}
 	}
 	for _, plan := range batch.Slots {

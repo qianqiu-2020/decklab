@@ -1183,9 +1183,15 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
+			// For a batch task, cleanup_confirmed=false is set at prepare-slot
+			// (before any command) so v1.19.184 recovery can offer manual
+			// release. This build's recovery looks directly at whether the
+			// current slot's controller result is empty to decide release,
+			// rather than relying on the batch-level outcome.
+			batchUnissued := binding.Batch != nil && binding.Batch.Current != nil && binding.Batch.Current.Controller == ""
 			release := remoteBoardCommand(row.Kind) && plan.Hold == "release" && (!binding.Issued || confirmed) ||
 				(row.Kind == serialBoardTask || row.Kind == sshEnableKind) && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued") ||
-				controlTaskKind(row.Kind) && !binding.Issued && row.CleanupConfirmed == nil && row.Outcome == "not-issued" ||
+				controlTaskKind(row.Kind) && !binding.Issued && ((row.CleanupConfirmed == nil && row.Outcome == "not-issued") || batchUnissued) ||
 				downloadStopped || caseStopped || row.Kind == serialRescueKind && !binding.Issued || (terminalOpenTaskKind(row.Kind) || row.Kind == uartIdentifyKind) && (!binding.Issued || confirmed)
 			pending = append(pending, recovery{id, string(encoded), release})
 		}

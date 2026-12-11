@@ -1195,6 +1195,69 @@ func TestIdentifyBatchLimitsReturn413(t *testing.T) {
 	}
 }
 
+// TestIdentifyBatchPrepareAfterFirstSlotDoesNotSetCleanup is a regression
+// test for the bug where identifyBatchPrepare set cleanup_confirmed=false for
+// any slot prepared after the batch outcome left "not-issued", causing startup
+// recovery to move the slot's holds to recovery state even though no command
+// was ever sent for that slot.
+//
+// The fix is in startup recovery (board_journal.go): when the batch binding
+// shows the current slot's controller result is empty, the slot was not issued
+// a command and its holds must be released, regardless of the batch-level
+// outcome and the value of cleanup_confirmed.
+func TestIdentifyBatchPrepareAfterFirstSlotDoesNotSetCleanup(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	// release the fixture lease so the slot-1 prior board passes its idle check
+	releaseFixtureLease(t, conn)
+	id := acceptAndClaimBatch(t, conn, req)
+	// Fully probe slot 0: outcome advances to "acknowledged" then the slot is
+	// released, setting cleanup_confirmed=true temporarily.
+	probeBatchSlot(t, conn, id, req.ClientID, twoSlotProbes()[0])
+	// Prepare slot 1 without sending a controller command.
+	reply := batchJournalOK(t, conn, identifyBatchRequest{Action: "prepare-slot", Actor: "web", TaskID: id, Slot: 1})
+	if reply.Proceed == nil || !*reply.Proceed {
+		t.Fatalf("slot 1 was not prepared: %+v", reply)
+	}
+	// A crash at this point must release the slot-1 holds at startup, not
+	// move them to recovery state. The batch outcome is "acknowledged" from
+	// slot 0, but no command has been sent for slot 1.
+	if count, err := RecoverBoard(t.Context(), conn); err != nil || count != 1 {
+		t.Fatalf("startup recovery: %d %v", count, err)
+	}
+	if batchHolds(t, conn, id, "recovery") != 0 || batchHolds(t, conn, id, "active") != 0 {
+		t.Fatal("an unissued second slot must be released at startup, not held for recovery")
+	}
+}
+
+// TestIdentifyBatchFinishWithNoCommandSetsCleanupForRecovery is a regression
+// test for the bug where identifyBatchFinish did not record cleanup_confirmed
+// when the current slot had no controller result and release was false. Without
+// that field, planRecovery returned "missing" and the slot's holds could never
+// be released through manual recovery.
+func TestIdentifyBatchFinishWithNoCommandSetsCleanupForRecovery(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	req.Slots = req.Slots[:1] // single slot, no prior serial
+	id := acceptAndClaimBatch(t, conn, req)
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "prepare-slot", Actor: "web", TaskID: id, Slot: 0})
+	// Fail without stating cleanup and with no controller result at all.
+	// release is false because CleanupStated is nil.
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "fail", Actor: "web", TaskID: id, Error: "worker restarted"})
+	state, result := readBatchResult(t, conn, id)
+	if state != "failed" {
+		t.Fatalf("expected failed state, got %s", state)
+	}
+	// cleanup_confirmed must be false so planRecovery can release the holds.
+	if result.Cleanup == nil || *result.Cleanup {
+		t.Fatalf("finish with no command and release=false must set cleanup_confirmed=false; got %v", result.Cleanup)
+	}
+	if batchHolds(t, conn, id, "recovery") == 0 {
+		t.Fatal("slot holds must be in recovery state")
+	}
+	// Manual recovery must succeed: planRecovery sees cleanup_confirmed=false
+	// and returns "release", so the holds can be dropped.
+	confirmBatchRecovery(t, conn, id)
+}
+
 func TestIdentifyBatchRegistryProtocolRoute(t *testing.T) {
 	conn, req := identifyBatchFixture(t)
 	ctx := t.Context()
