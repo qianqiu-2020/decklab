@@ -337,6 +337,62 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       }
     }
 
+    /* Reset a saved slot and check that its bound board answers, by its own
+       console echo or its own USB serial. Nothing is bound or saved. */
+    async function verify(row: Slot) {
+      const {inventory} = state;
+      if (!present() || state.busy || !inventory || unrecognized || state.serial || state.changes.size
+        || !state.scanId || !row.serial || !row.present || row.suspended || row.legacy
+        || !row.entities['enter-download']) return;
+      const confirmation = tr('确认让 ') + row.name + ' · ' + tr('槽位 ') + number(row)
+        + tr(' 复位并核对已绑定的板卡？板卡会复位。') + '\n' + tr('已绑定板卡：') + row.serial;
+      if (!global.confirm(confirmation)) return;
+      const client = createClient(global.DeckLabUI.fetch);
+      const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0')).join('');
+      state.busy = true;
+      state.details = undefined;
+      state.status = '正在复位板卡并核对…';
+      draw();
+      let id: string | undefined;
+      try {
+        let started: {task: Task};
+        try {
+          started = await api({action:'verify-slot', scan:state.scanId, slot:row.key, revision:inventory.revision,
+            request_id:requestId});
+        } catch (error) {
+          const status = (error as {status?: number} | null)?.status;
+          if (status && status < 500) throw error;
+          started = await client.request<{task: Task}>('/api/task?request_id=' + encodeURIComponent(requestId))
+            .catch(() => { throw new Error('控制回执未收到，请查看原任务和板卡状态。'); });
+        }
+        id = started.task?.id;
+        const result = await client.watchResult<Task, {serial?: string; verified_by?: string}>(started.task, {key:''},
+          task => {
+            if (task.progress?.phase === 'reading-board-serial') {
+              state.status = 'USB 已核对，正在读取板载序列号…';
+              draw();
+            }
+          }, present);
+        if (!present()) return;
+        if (result?.serial !== row.serial) throw new Error('未取得已核验的板卡序列号');
+        state.status = tr('复位核对通过：') + row.serial
+          + tr(result.verified_by === 'uart-echo' ? '（串口回显一致）' : '（USB 序列号一致，串口无回显）');
+      } catch (error) {
+        if (present()) {
+          const blocker = (error as {blockingTask?: string} | null)?.blockingTask;
+          if (blocker && /^[a-f0-9]{24}$/.test(blocker)) id = blocker;
+          state.status = errorText(error);
+        }
+      } finally {
+        state.busy = false;
+        if (present()) {
+          state.details = id;
+          draw();
+        }
+      }
+    }
+
     async function save() {
       if (!present() || state.busy || !state.inventory || !state.scanId || (unrecognized && !state.serial)) return;
       const rows = allRows();
@@ -470,6 +526,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       undo: () => { state.changes.clear(); updateDraft(); draw(); },
       identify,
       identifyLocal: () => identify(),
+      verify,
       save,
       local: patch => {
         if (patch.serial === undefined) state.local = {...state.local, ...patch};

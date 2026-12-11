@@ -5747,6 +5747,54 @@ test('slot identification reports the automatic slot save and keeps manual save 
   }
 });
 
+test('station wiring offers reset verification only for a bound slot with download control', async () => {
+  let accept = false;
+  const h = harness({wiring:true, confirm:() => accept});
+  const origin = 'https://ha.example.test', revision = 'fixture-revision', blocking = 'b'.repeat(24), details = [];
+  const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  const slot = (number, serial, entities) => ({key:'A/' + number, name:'Controller A', area:'Desk', entities,
+    present:true, serial, allow_agent:false});
+  const download = {'enter-download':'button.fixture'};
+  const rows = [slot(1, 'SN-EXAMPLE-1', download), slot(2, '', download), slot(3, 'SN-EXAMPLE-2', {reset:'switch.fixture'})];
+  void h.wiring.open(null, null, id => details.push(id));
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  request('list').resolve({revision, connections:[origin], controllers, boards:[], bindings:[
+    {origin, key:'A/1', serial:'SN-EXAMPLE-1'}, {origin, key:'A/3', serial:'SN-EXAMPLE-2'}]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const buttons = label => children(dialog).filter(node => node.tagName === 'button' && node.textContent === label);
+  const select = () => children(dialog).find(node => node.tagName === 'select');
+  select().value = 'A'; select().emit('change');
+  request('discover').resolve({origin, scan:'scope-a', controllers, slots:rows});
+  await drain();
+  // Only the bound slot with an enter-download entity can be verified; an
+  // unbound slot and a reset-only slot have nothing to verify.
+  assert.equal(buttons('复位核对').length, 1);
+  assert.equal(buttons('进入下载模式并识别').length, 0, 'no pending UART was chosen');
+  buttons('复位核对')[0].click();
+  await drain();
+  assert.match(h.dialogs.at(-1).text, /槽位 1 复位并核对已绑定的板卡？板卡会复位。\n已绑定板卡：SN-EXAMPLE-1/);
+  assert.ok(!h.requests.some(req => req.body?.action === 'verify-slot'), 'a declined confirmation sends nothing');
+  accept = true;
+  buttons('复位核对')[0].click();
+  const start = request('verify-slot');
+  assert.deepEqual([start.body.scan, start.body.slot, start.body.revision], ['scope-a', 'A/1', revision]);
+  assert.ok(!('key' in start.body) && !('connection_id' in start.body), 'verification never preselects a UART');
+  start.resolve({task:{id:'a'.repeat(24), state:'completed', kind:'hardware-enter-download',
+    result:{serial:'SN-EXAMPLE-1', verified_by:'usb-serial'}}});
+  await drain();
+  assert.match(dialog.textContent, /复位核对通过：SN-EXAMPLE-1（USB 序列号一致，串口无回显）/);
+  assert.ok(!h.requests.some(req => req.body?.action === 'save'), 'a verification never saves wiring');
+  // A busy board reports the blocking task and offers its details.
+  buttons('复位核对')[0].click();
+  request('verify-slot').resolve({error:'该槽位的板卡仍被控制任务占用', blocking_task_id:blocking}, 423);
+  await drain();
+  assert.match(dialog.textContent, /该槽位的板卡仍被控制任务占用/);
+  buttons('任务详情')[0].click();
+  assert.deepEqual(details, [blocking]);
+});
+
 test('moving between Home Assistant controllers confirms the old and new wiring together', async () => {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', serial = 'FIXTURE-BOARD';

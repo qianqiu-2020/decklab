@@ -139,6 +139,7 @@ export interface WiringActions {
   undo: () => void;
   identify: (row: Slot) => void;
   identifyLocal: () => void;
+  verify: (row: Slot) => void;
   save: () => void;
   local: (patch: Partial<SerialDraft>) => void;
   saveLocal: () => void;

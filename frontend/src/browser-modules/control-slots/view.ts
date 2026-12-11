@@ -136,6 +136,10 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
   } else if (!identifying && (row.suspended || row.legacy)) {
     action = h('button', {type:'button', onClick:() => actions.pending(row, selected, allowed)},
       row.suspended ? '确认当前板' : '接管旧接线');
+  } else if (!unrecognized && !state.serial && !delta && row.serial && row.present && row.entities['enter-download']) {
+    // A saved slot of the station wiring: reset it and check its bound board.
+    action = h('button', {type:'button', disabled:state.busy || state.changes.size > 0, onClick:() => actions.verify(row)},
+      '复位核对');
   }
 
   const choices = inventory.boards.map(board => ({serial:board.serial,
