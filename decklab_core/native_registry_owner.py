@@ -636,7 +636,8 @@ class NativeRegistryOwner:
                     if detail in ('用例已更新，重新选择后再运行', '已保存的用例内容无效', 'invalid shell case result',
                                   'invalid shell case transition', 'board task result too large'):
                         raise TaskError(detail, status)
-                if (operation in ('image-download', 'image-prepare', 'flash-preview', 'flash-eeprom', 'control-download', 'team-run')
+                if (operation in ('image-download', 'image-prepare', 'flash-preview', 'flash-eeprom', 'control-download', 'team-run',
+                                  'identify-batch')
                         or operation == 'flash-prepare'
                         and params['action'].startswith(('ram-', 'priority-', 'execute-workspace-', 'calibrate-'))):
                     detail = reply.get('detail')
@@ -730,6 +731,8 @@ class NativeRegistryOwner:
                 elif operation == 'flash-eeprom' and not self._flash_eeprom_ack(reply, params):
                     self._abort()
                 elif operation == 'control-download' and not self._control_download_ack(reply, params['action']):
+                    self._abort()
+                elif operation == 'identify-batch' and not self._identify_batch_ack(reply, params['action']):
                     self._abort()
                 return reply if consume is None else consume(reply)
             except TaskError as error:
@@ -1140,6 +1143,40 @@ class NativeRegistryOwner:
     def control_download(self, action, **params):
         self._require_board_runtime()
         return self._call('control-download', dict(params, action=action), mutates=True)['control_download']
+
+    def identify_batch(self, action, **params):
+        """One step of a batch identification; the Go owner keeps its state.
+
+        Only ``match`` reads. Every other action changes the batch task, so a
+        lost answer is an unknown outcome, never a silent retry.
+        """
+        self._require_board_runtime()
+        return self._call('identify-batch', dict(params, action=action),
+                          mutates=action != 'match')['identify_batch']
+
+    @staticmethod
+    def _identify_batch_ack(reply, action):
+        result = reply.get('identify_batch')
+        if not isinstance(result, dict):
+            return False
+        task_id = result.get('task_id')
+        if action == 'match':
+            return set(result) <= {'task_id'} and (task_id is None or isinstance(task_id, str)
+                                                   and TASK_ID.fullmatch(task_id) is not None)
+        if action == 'accept':
+            return (set(result) == {'task_id', 'replayed'} and isinstance(task_id, str)
+                    and TASK_ID.fullmatch(task_id) is not None and type(result['replayed']) is bool)
+        if action == 'prepare-slot':
+            receipt = result.get('receipt')
+            return (type(result.get('proceed')) is bool and set(result) <= {'proceed', 'receipt'}
+                    and (receipt is None or isinstance(receipt, dict)) and (result['proceed'] or receipt is not None))
+        if action in ('finish-slot', 'bind-slot', 'slot-binding'):
+            return set(result) == {'receipt'} and isinstance(result['receipt'], dict)
+        if action == 'commit':
+            conflicts = result.get('identity_conflicts', [])
+            return (set(result) <= {'identity_conflicts'} and isinstance(conflicts, list)
+                    and all(isinstance(serial, str) for serial in conflicts))
+        return set(result) == {'changed'} and result['changed'] is True
 
     @staticmethod
     def _control_download_ack(reply, action):
