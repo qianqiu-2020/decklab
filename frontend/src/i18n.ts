@@ -2090,6 +2090,23 @@
     '未运行': 'Not run', '冲突，未保存': 'Conflict, not saved',
     '身份已绑定、槽位未保存': 'Identity bound, slot not saved',
     '当前槽位': 'Current slot', '阶段：': 'Stage: ',
+    '补存槽位': 'Save slot', '补存': 'Save',
+    '正在补存这个槽位的接线…': 'Saving this slot…',
+    '槽位接线已保存。': 'Slot wiring saved.',
+    '槽位接线仍未保存：': 'Slot wiring is still unsaved: ',
+    '补存失败：': 'Save failed: ',
+    '序列号冲突，这个槽位没有绑定身份，不能补存。':
+      'The serial number conflicts. This slot has no bound identity, so it cannot be saved.',
+    '识别失败，这个槽位没有绑定身份，不能补存。':
+      'Identification failed. This slot has no bound identity, so it cannot be saved.',
+    '回执没有序列号，不能补存。': 'The receipt has no serial number, so the slot cannot be saved.',
+    '没有可用的 Home Assistant 地址，不能补存。':
+      'No Home Assistant address is available, so the slot cannot be saved.',
+    '重新保存这个槽位的接线': 'Save this slot again',
+    '批量识别回执': 'Batch identification receipts',
+    '计划槽位': 'Planned slots', '批内冲突序列号': 'Serials conflicting within the batch',
+    '接口别名 ': 'Port alias ', '串口 ': 'Serial port ', '读序列号任务 ': 'Serial reader task ',
+    '诊断：': 'Diagnosis: ', '复位：': 'Reset: ', '原因：': 'Reason: ',
     '工位初始化向导': 'Workstation setup', '初始化向导': 'Setup wizard', '初始化步骤': 'Setup steps',
     '工位访问': 'Workstation access', '逐板接线': 'Connect boards', '中心登记与 HTTPS': 'Registration and HTTPS',
     '中心登记': 'Center registration', '未登记': 'Not registered', '登记中': 'Registering',

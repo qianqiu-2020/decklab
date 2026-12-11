@@ -494,7 +494,37 @@ class ControlSlotsTests(unittest.TestCase):
                          'board-busy', 'the previous board is still online')
         self.assertEqual(self.slot_row(ONE)['serial'], 'A')
 
-    def test_without_the_exclusive_lock_identification_still_requires_a_preselected_uart(self):
+    def test_retry_slot_save_writes_the_failed_slot_through_the_same_save(self):
+        self.save(self.scan(), {ONE: 'A'})
+        retried = self.slots.execute({'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': 'B'})
+        self.assertEqual(retried['state'], 'saved')
+        self.assertTrue(retried['ok'])
+        row = self.slot_row(ONE)
+        self.assertEqual((row['serial'], row['allow_agent']), ('B', True),
+                         'a board new to the slot starts with AI permission')
+        # A receipt that failed because the save was denied keeps reporting
+        # the same reason instead of pretending the slot is saved.
+        self.manager.boards['C'] = SimpleNamespace(serial='C', label='C')
+        self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'C'})
+        unsaved = self.slots.execute({'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': 'C'})
+        self.assertEqual((unsaved['state'], unsaved['reason']),
+                         ('identity-bound-slot-unsaved', 'bound-elsewhere'))
+        self.assertEqual(self.slot_row(ONE)['serial'], 'B', 'a refused retry leaves the saved slot unchanged')
+
+    def test_retry_slot_save_rejects_an_invalid_slot_or_request(self):
+        for request in (
+                {'action': 'retry-slot-save', 'origin': URL, 'key': 'controllerA/9', 'serial': 'A'},
+                {'action': 'retry-slot-save', 'origin': URL, 'key': 'controllerA', 'serial': 'A'},
+                {'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': ''},
+                {'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': 'A', 'allow_agent': 1},
+                {'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': 'A', 'extra': True}):
+            with self.subTest(request=request), self.assertRaises(TaskError) as raised:
+                self.slots.execute(request)
+            self.assertIn(raised.exception.status, (400,))
+        with self.assertRaisesRegex(TaskError, 'Home Assistant 根地址'):
+            self.slots.execute({'action': 'retry-slot-save', 'origin': 'not a url', 'key': ONE, 'serial': 'A'})
+
+
         scan = self.scan(TOKEN_B, controller='controllerB')
         request = dict(action='identify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
                        request_id='fixture-onboarding-2')

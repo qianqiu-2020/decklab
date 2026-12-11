@@ -6115,6 +6115,72 @@ test('batch panel reports conflict, skip reasons and an unsaved slot', async () 
   assert.match(dialog.textContent, /身份已绑定、槽位未保存（这块板已绑定在另一个槽位）/);
 });
 
+test('batch panel retries an unsaved slot save and explains disabled slots', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0);
+  tick(1);
+  tick(2);
+  byId('wiring-batch-start').click();
+  const taskId = 'a'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'committing-batch', done:3, total:3, slot:2}}});
+  await drain();
+  const result = {
+    operation:'identify-batch', controller:'controller-example', allow_agent:true, restore_os:false,
+    cleanup_confirmed:true,
+    slots:[
+      {slot:0, controller:'controller-example', status:'conflict', code:'duplicate-serial-in-batch',
+        serial:'SN-EXAMPLE-9'},
+      {slot:1, controller:'controller-example', status:'failed', code:'uart-not-wired'},
+      {slot:2, controller:'controller-example', status:'bound', serial:'SN-EXAMPLE-2',
+        identity:{serial:'SN-EXAMPLE-2', connection_id:'connection-b'},
+        port_alias:'PORT_C', usb:{target_id:'target-c', target_generation:'generation-c', endpoint:'2.3', linked:true},
+        slot_binding:{state:'identity-bound-slot-unsaved', reason:'revision-conflict'}},
+    ],
+    summary:{planned:3, probed:2, bound:1, rotated:0, mismatch:0, skipped:0, failed:1, conflict:1, not_run:0},
+  };
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download', result}});
+  await drain();
+  assert.match(dialog.textContent, /序列号冲突，这个槽位没有绑定身份，不能补存/);
+  assert.match(dialog.textContent, /识别失败，这个槽位没有绑定身份，不能补存/);
+  assert.equal(byId('wiring-batch-repair-0').disabled, true);
+  assert.equal(byId('wiring-batch-repair-1').disabled, true);
+  assert.equal(byId('wiring-batch-repair-2').disabled, false);
+
+  byId('wiring-batch-repair-2').click();
+  const repair = h.take('/api/control-slots', request => request.body.action === 'retry-slot-save');
+  assert.deepEqual(repair.body, {action:'retry-slot-save', origin:'https://ha.example.test',
+    key:'A/2', serial:'SN-EXAMPLE-2', allow_agent:true});
+  repair.resolve({ok:true, state:'saved', revision:'r'.repeat(64)});
+  await drain();
+  assert.match(dialog.textContent, /槽位接线已保存/);
+  assert.match(dialog.textContent, /已保存/);
+  assert.equal(byId('wiring-batch-repair-2'), undefined, 'a saved slot no longer offers the repair');
+  assert.equal(byId('wiring-batch-repair-0').disabled, true, 'other slots stay unchanged');
+});
+
+test('batch panel keeps the repair button when the retry is refused', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0);
+  byId('wiring-batch-start').click();
+  const taskId = 'b'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'binding-batch-slot', done:1, total:1, slot:0}}});
+  await drain();
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', controller:'controller-example', cleanup_confirmed:true,
+      slots:[{slot:0, controller:'controller-example', status:'bound', serial:'SN-EXAMPLE-1',
+        port_alias:'PORT_A', slot_binding:{state:'identity-bound-slot-unsaved', reason:'revision-conflict'}}],
+      summary:{planned:1, probed:1, bound:1, rotated:0, mismatch:0, skipped:0, failed:0, conflict:0, not_run:0}}}});
+  await drain();
+  byId('wiring-batch-repair-0').click();
+  const repair = h.take('/api/control-slots', request => request.body.action === 'retry-slot-save');
+  repair.resolve({ok:true, state:'identity-bound-slot-unsaved', reason:'bound-elsewhere'});
+  await drain();
+  assert.match(dialog.textContent, /槽位接线仍未保存：这块板已绑定在另一个槽位/);
+  assert.equal(byId('wiring-batch-repair-0').disabled, false, 'the user can correct the wiring and retry');
+});
+
 test('batch panel cancels through the task cancel route and shows the ending', async () => {
   const {h, dialog, byId, tick} = await openBatchPanel();
   tick(0);

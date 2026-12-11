@@ -1979,6 +1979,8 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-batch-table-wrap { overflow-x: auto; }
 .wiring-batch-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
 .wiring-batch-table th, .wiring-batch-table td { text-align: left; padding: .35rem .4rem; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.wiring-batch-repair { display: flex; flex-direction: column; gap: .2rem; }
+.wiring-batch-repair .log-note { max-width: 14rem; }
 @media (max-width: 600px) { .wiring-batch-picker { align-items: stretch; } }
 .adb-command-dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
 .adb-command-dialog textarea { display: block; width: 100%; margin-top: .4rem; font-family: var(--font-mono); }
