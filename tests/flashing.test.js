@@ -68,7 +68,7 @@ function dataKey(name) {
 }
 
 function harness(storage, controls = {}, now = Date.now) {
-  const elements = new Map(), requests = [], timers = new Map(); let timer = 0, imageChoice, imagePicker;
+  const elements = new Map(), requests = [], timers = new Map(), paths = []; let timer = 0, imageChoice, imagePicker;
   const make = tag => new Element(tag, (id, node) => elements.set(id, node));
   const get = id => {
     if (!elements.has(id)) elements.set(id, make(id.endsWith('-dialog') ? 'dialog' : 'div'));
@@ -88,12 +88,12 @@ function harness(storage, controls = {}, now = Date.now) {
   vm.runInNewContext(source, sandbox);
   const api = sandbox.module.exports.flashing.create({byId: get, formatBytes: value => value + ' B', ...controls,
     openImageStore: (choose,picker) => {imageChoice=choose;imagePicker=picker;},
-    fetch: (url, options = {}) => new Promise((resolve, reject) => requests.push({url, options,
+    fetch: (url, options = {}) => new Promise((resolve, reject) => { paths.push(String(url).split('?')[0]); requests.push({url, options,
       payload: options.body && JSON.parse(options.body), reject,
-      resolve: (data, status = 200) => resolve({ok: status < 400, status, json: async () => data})}))});
+      resolve: (data, status = 200) => resolve({ok: status < 400, status, json: async () => data})}); }) });
   function take(prefix) { const index = requests.findIndex(entry => entry.url.startsWith(prefix));
     assert.notEqual(index, -1, 'missing request ' + prefix); return requests.splice(index, 1)[0]; }
-  return {api, get, requests, timers, take, chooseImage:item=>imageChoice(item), imagePicker:()=>imagePicker};
+  return {api, get, requests, timers, paths, take, chooseImage:item=>imageChoice(item), imagePicker:()=>imagePicker};
 }
 async function drain() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 const board = {key: 'board-1', serial: 'SN-1', label: 'Pico'};
@@ -4079,7 +4079,9 @@ test('an uncertain RAM boot reads only the original request and validates the re
 
 test('entering download leaves the port free until the operator asks to read storage', async () => {
   const h = harness(); await openWithoutUSB(h,'normal');
-  assert.equal(h.get('fl-setup').children[1], h.get('fl-connect'));
+  const setupChildren = h.get('fl-setup').children;
+  // The bound-board entry is the first setup section; the board section still sits directly before the image section.
+  assert.equal(setupChildren.indexOf(h.get('fl-connect')), setupChildren.indexOf(h.get('fl-image-section')) - 1);
   assert.equal(h.get('fl-board-name').textContent, board.label || board.key);
   assert.match(h.get('fl-board-identity').textContent, new RegExp(board.serial));
   assert.equal(h.get('fl-prepare-board').hidden, false);
@@ -5589,6 +5591,166 @@ test('only the latest history click may reopen a built-in flash review', async (
   assert.match(h.get('fl-task-id').textContent,new RegExp(secondRecord.id));
   assert.equal(h.get('fl-stream-use-builtin').hidden,false);
   assert.equal(h.requests.some(entry => entry.payload),false);
+});
+
+/* Bound-board entry: reply shapes below are copied from
+   decklab_core/web.py, the ControlSlots list reply and the Go USB-only task. */
+function boundPanel(h) { return h.get('fl-bound-boards'); }
+function boundRows(h) {
+  const wrapper = boundPanel(h).children[0];
+  const table = wrapper && wrapper.children.find(child => child.tagName === 'table');
+  return table ? table.children.slice(1) : [];
+}
+function boundRow(h, serial) { return boundRows(h).find(row => row.dataset.serial === serial); }
+function boundButton(h, serial) {
+  const row = boundRow(h, serial);
+  const cell = row && row.children[4];
+  return cell && cell.children.find(child => child.tagName === 'button');
+}
+async function openBoundHome(h, devices, bindings, features) {
+  h.api.open(null);
+  await drain();
+  h.take('/api/devices').resolve({devices});
+  h.take('/api/control-slots').resolve({serial_bindings:bindings});
+  h.take('/api/capabilities').resolve({features});
+  await drain();
+}
+const panelControls = {isOwner: () => true, clientId: 'client-1'};
+const liveDevice = {key:'dev-live', serial:'SN-EXAMPLE-1', label:'Pico', by_path:'1.1',
+  port_alias:'PORT_A', port_addressable:true, alive:true, present:true, connection_id:'connection-1'};
+const usbDevice = {key:'dev-usb', serial:'SN-EXAMPLE-2', label:'Muse', by_path:'1.2',
+  port_alias:'PORT_B', port_addressable:true, alive:false, present:true, connection_id:''};
+
+test('bound boards list port aliases, slots and serials in port order; a live board opens the existing flow', async () => {
+  const h = harness(undefined, panelControls);
+  await openBoundHome(h, [liveDevice, usbDevice],
+    [{serial:'SN-EXAMPLE-2', slot:1}, {serial:'SN-EXAMPLE-1', slot:0}], {usb_only_download:true});
+  assert.equal(boundPanel(h).hidden, false);
+  const rows = boundRows(h);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map(row => row.dataset.serial), ['SN-EXAMPLE-1', 'SN-EXAMPLE-2']);
+  assert.match(rows[0].textContent, /PORT_A/);
+  assert.match(rows[0].textContent, /槽位 0/);
+  assert.match(rows[0].textContent, /串口在线/);
+  assert.match(rows[1].textContent, /PORT_B/);
+  assert.match(rows[1].textContent, /槽位 1/);
+  assert.match(rows[1].textContent, /只有 USB/);
+
+  // A live console keeps the existing page-board controlled download unchanged.
+  boundButton(h, 'SN-EXAMPLE-1').click();
+  const capabilitiesRequest = h.take('/api/flash-capabilities?key=dev-live');
+  capabilitiesRequest.resolve({...capabilities, target_id:'live-usb', target_generation:'live-generation',
+    board_serial:'SN-EXAMPLE-1', serial:'SN-EXAMPLE-1', present:true}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/hardware').resolve({actions:['enter-download'], wiring:{revision:'revision-1'}}); await drain();
+  assert.equal(boundPanel(h).hidden, true);
+  assert.equal(h.get('flash-dialog').dataset.entry, 'device');
+});
+
+test('a USB-only board submits the resolve route and adopts the published flashing target', async () => {
+  const h = harness(undefined, panelControls);
+  await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});
+  const request = boundButton(h, 'SN-EXAMPLE-2');
+  assert.ok(request && !request.disabled);
+  request.click();
+  const resolve = h.take('/api/usb-download-resolve');
+  assert.deepEqual(Object.keys(resolve.payload).sort(), ['actor', 'client_id', 'request_id', 'serial']);
+  assert.equal(resolve.payload.serial, 'SN-EXAMPLE-2');
+  assert.equal(resolve.payload.client_id, 'client-1');
+  assert.equal(resolve.payload.actor, 'web');
+  assert.match(resolve.payload.request_id, /^[0-9a-f]{32}$/);
+  const running = {id:'usb-task-1', kind:'hardware-enter-download', state:'running', actor:'web',
+    request_id:resolve.payload.request_id, progress:{phase:'preparing-board-controller'}};
+  resolve.resolve({ok:true, available:true, mode:'usb-only', task:running}); await drain();
+  assert.match(boundPanel(h).textContent, /准备控制器/);
+
+  const poll = h.take('/api/task?id=usb-task-1');
+  assert.equal(new URL(poll.url, 'http://test').searchParams.get('serial'), 'SN-EXAMPLE-2');
+  poll.resolve({task:{...running, progress:{phase:'checking-usb-identity'}}}); await drain();
+  assert.match(boundPanel(h).textContent, /等待新 USB 连接并核对串口关联/);
+
+  const nextPoll = [...h.timers.values()][0]; h.timers.clear(); nextPoll(); await drain();
+  h.take('/api/task?id=usb-task-1').resolve({task:{...running, state:'completed',
+    result:{usb_only:true, known_port:'1.2', flash_target:{serial:'SN-EXAMPLE-2',
+      target_id:'usb-target-1', target_generation:'usb-generation-1'}}}}); await drain();
+  const probe = h.take('/api/flash-capabilities?target_id=usb-target-1');
+  assert.equal(new URL(probe.url, 'http://test').searchParams.get('serial'), 'SN-EXAMPLE-2');
+  probe.resolve({target:{target_id:'usb-target-1', target_generation:'usb-generation-1'},
+    capabilities:{...capabilities, target_id:'usb-target-1', target_generation:'usb-generation-1',
+      board_serial:'SN-EXAMPLE-2', serial:'SN-EXAMPLE-2', present:true}}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(boundPanel(h).hidden, true);
+  assert.match(h.get('fl-status').textContent, /已进入下载模式，已核对板卡序列号/);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
+});
+
+test('a published USB target whose board serial differs is refused', async () => {
+  const h = harness(undefined, panelControls);
+  await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});
+  boundButton(h, 'SN-EXAMPLE-2').click();
+  const resolve = h.take('/api/usb-download-resolve');
+  const task = {id:'usb-task-2', kind:'hardware-enter-download', state:'running', actor:'web',
+    request_id:resolve.payload.request_id, progress:{phase:'checking-usb-identity'}};
+  resolve.resolve({ok:true, available:true, mode:'usb-only', task}); await drain();
+  h.take('/api/task?id=usb-task-2').resolve({task:{...task, state:'completed',
+    result:{flash_target:{serial:'SN-EXAMPLE-2', target_id:'usb-target-2', target_generation:'usb-generation-2'}}}});
+  await drain();
+  h.take('/api/flash-capabilities?target_id=usb-target-2').resolve({capabilities:{...capabilities,
+    target_id:'usb-target-2', target_generation:'usb-generation-2', board_serial:'SN-OTHER',
+    serial:'SN-EXAMPLE-2', present:true}}); await drain();
+  assert.equal(boundPanel(h).hidden, false);
+  assert.match(boundPanel(h).textContent, /USB 刷机连接与目标板卡不一致/);
+  assert.equal(h.requests.some(entry => entry.url.startsWith('/api/tasks')), false);
+});
+
+test('an unknown controller outcome asks for a wiring check and is never retried automatically', async () => {
+  const h = harness(undefined, panelControls);
+  await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});
+  boundButton(h, 'SN-EXAMPLE-2').click();
+  const resolve = h.take('/api/usb-download-resolve');
+  const task = {id:'usb-task-3', kind:'hardware-enter-download', state:'running', actor:'web',
+    request_id:resolve.payload.request_id, progress:{phase:'sending-board-control'}};
+  resolve.resolve({ok:true, available:true, mode:'usb-only', task}); await drain();
+  h.take('/api/task?id=usb-task-3').resolve({task:{...task, state:'failed', outcome:'unknown',
+    error:'board control outcome unknown; inspect the original task and board before another action',
+    result:{control_result:'unknown'}}}); await drain();
+  assert.match(boundPanel(h).textContent, /控制器结果未确认/);
+  assert.match(boundPanel(h).textContent, /不会自动重试/);
+  assert.match(boundPanel(h).textContent, /usb-task-3/, 'the failed task stays visible for the record');
+  assert.equal(h.requests.some(entry => entry.url === '/api/usb-download-resolve'), false, 'no automatic retry');
+  assert.equal(h.timers.size, 0, 'a failed outcome is not polled again');
+});
+
+test('an older backend without the USB-only capability hides that entry and keeps the reason', async () => {
+  const h = harness(undefined, panelControls);
+  await openBoundHome(h, [liveDevice, usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {});
+  assert.equal(boundButton(h, 'SN-EXAMPLE-1') !== undefined, true, 'live boards still use the existing flow');
+  assert.equal(boundButton(h, 'SN-EXAMPLE-2'), undefined);
+  assert.match(boundRow(h, 'SN-EXAMPLE-2').textContent, /当前工位后端不支持只有 USB 的下载/);
+});
+
+test('every route the bound-board panel calls exists in the contract snapshot', async () => {
+  const contract = JSON.parse(fs.readFileSync(path.join(__dirname, 'contracts/station-contract.json'), 'utf8'));
+  const known = new Set(contract.api_routes);
+  const h = harness(undefined, panelControls);
+  const first = h.paths.length;
+  await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});
+  boundButton(h, 'SN-EXAMPLE-2').click();
+  const resolve = h.take('/api/usb-download-resolve');
+  const task = {id:'usb-task-4', kind:'hardware-enter-download', state:'running', actor:'web',
+    request_id:resolve.payload.request_id, progress:{phase:'preparing-board-controller'}};
+  resolve.resolve({ok:true, available:true, mode:'usb-only', task}); await drain();
+  h.take('/api/task?id=usb-task-4').resolve({task:{...task, state:'completed',
+    result:{flash_target:{serial:'SN-EXAMPLE-2', target_id:'usb-target-4', target_generation:'usb-generation-4'}}}});
+  await drain();
+  h.take('/api/flash-capabilities?target_id=usb-target-4').resolve({capabilities:{...capabilities,
+    target_id:'usb-target-4', target_generation:'usb-generation-4', board_serial:'SN-EXAMPLE-2',
+    serial:'SN-EXAMPLE-2', present:true}}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const called = h.paths.slice(first);
+  assert.deepEqual(called.filter(route => route.startsWith('/api/')).filter(route => !known.has(route)), []);
+  for (const route of ['/api/usb-download-resolve', '/api/devices', '/api/control-slots', '/api/capabilities'])
+    assert.ok(known.has(route), 'contract snapshot lists ' + route);
 });
 
 (async () => {

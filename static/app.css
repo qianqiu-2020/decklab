@@ -1547,6 +1547,10 @@
 .fl-image-table th { color:var(--ink-3); font-weight:500 }
 .fl-image-table th:nth-child(2) { width:19% }
 .fl-image-table summary,#fl-backup-files summary { cursor:pointer; color:var(--ink-3) }
+.fl-bound-table th:nth-child(1) { width:24% }
+.fl-bound-table th:nth-child(2) { width:14% }
+.fl-bound-table th:nth-child(3) { width:24% }
+.fl-bound-table td small { display:block; color:var(--ink-3); overflow-wrap:anywhere }
 #fl-image-information h4,.fl-projection h4 { margin:12px 0 4px }
 .fl-changes { list-style:none; padding:0; margin:8px 0 }
 .fl-changes li { display:flex; gap:1em; margin:4px 0 }

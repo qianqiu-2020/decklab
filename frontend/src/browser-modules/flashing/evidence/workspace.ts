@@ -240,6 +240,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
       h('ol', {id:'fl-stage-navigation', class:'fl-stage-list', 'aria-label':'刷机阶段'}),
       h('div', {id:'fl-stage-body', tabIndex:-1},
         h('div', {id:'fl-setup'},
+          h('section', {id:'fl-bound-boards', class:'fl-section', 'aria-labelledby':'fl-bound-boards-title', hidden:true}),
           h('section', {id:'fl-preview-overall', class:'fl-section', hidden:true, 'aria-label':'正在预览写入范围'}),
           h(ImageSection, null), h(BoardSection, null),
           h('section', {id:'fl-fast', class:'fl-section', 'aria-label':'镜像包 URL', hidden:true}),
