@@ -295,6 +295,11 @@ func acceptFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if err := reserveFlashAttempt(ctx, tx, req, d.resources(), "checking-source", encoded, now); err != nil {
 		return flashPrepareReply{}, err
 	}
+	if d.Reset {
+		if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+			return flashPrepareReply{}, err
+		}
+	}
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }
 

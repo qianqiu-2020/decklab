@@ -318,6 +318,31 @@ class CollectorTests(unittest.TestCase):
             image.request.assert_not_called()
         self.assertEqual([row[1] for row in self.events()], [agent['actor']] * 3 + [other['actor']])
 
+    def test_a_refused_board_lease_reply_names_the_blocking_task(self):
+        from decklab_core.transactions import TransactionError
+
+        blocker = 'c' * 24
+        ownership = mock.Mock()
+
+        def refuse(*args, **kwargs):
+            error = TransactionError('busy', 'board operation or recovery hold is active', 423)
+            error.blocking_task_id = blocker
+            raise error
+
+        ownership.release.side_effect = refuse
+        device = SimpleNamespace(serial=BOARD)
+        handler = collector.Handler.__new__(collector.Handler)
+        handler.wfile = io.BytesIO()
+        handler.headers = {}
+        handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
+        lease = {'scope': 'board',
+                 'execution_lease': {'id': 'f' * 32, 'generation': 1, 'token': 't' * 32}}
+        with mock.patch('decklab_core.board_ownership.ownership_for', return_value=ownership):
+            handler._input_lease_post('/api/input-release', lease, device, 'web')
+        self.assertEqual(handler.send_response.call_args.args[0], 423)
+        body = json.loads(handler.wfile.getvalue())
+        self.assertEqual((body['ok'], body['code'], body['blocking_task_id']), (False, 'busy', blocker))
+
 
 class ToolExposureTests(unittest.TestCase):
     def test_recovery_tools_follow_the_maintainer_role(self):

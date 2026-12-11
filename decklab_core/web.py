@@ -1257,7 +1257,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     result = dict(result, recovered_by=principal['actor'])
             return self._json(200, result)
         except TransactionError as error:
-            return self._json(error.status, {'ok': False, 'error': str(error), 'code': error.code})
+            failure = {'ok': False, 'error': str(error), 'code': error.code}
+            # A refused release names the task whose hold still blocks it, so
+            # the caller can read or cancel that task instead of retrying blind.
+            if getattr(error, 'blocking_task_id', None):
+                failure['blocking_task_id'] = error.blocking_task_id
+            return self._json(error.status, failure)
 
     def _device_post(self, route, payload, d, actor):
         creator = self.headers.get('X-DeckLab-ADB-Share-Creator')

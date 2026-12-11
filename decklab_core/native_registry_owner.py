@@ -51,6 +51,7 @@ _BOARD_DENIALS = frozenset((
     'current execution lease is required', 'board operation or recovery hold is active', 'board task is still active',
     'board execution lease no longer matches the accepted task', 'board task no longer owns both resources',
     'board or USB endpoint is reserved by another task', 'pending UART is reserved for slot identification',
+    'station USB enumeration is in use by another identification or flash task',
 ))
 _BOARD_IDENTITY_ERRORS = frozenset((
     'connection already belongs to another board; prepare a board switch first',
@@ -113,6 +114,15 @@ _FLASH_PREPARE_ERRORS = {
 
 def _unavailable():
     return RegistryUnavailable()
+
+
+def _task_error(reply, status, detail=None):
+    """Build a TaskError and keep the blocking task Go named with the 423."""
+    error = TaskError(reply.get('detail') if detail is None else detail, status)
+    blocking = reply.get('blocking_task_id')
+    if isinstance(blocking, str) and TASK_ID.fullmatch(blocking):
+        error.blocking_task_id = blocking
+    return error
 
 
 def production_registry_identity(path):
@@ -568,7 +578,7 @@ class NativeRegistryOwner:
                         and reply.get('detail') == 'flash cache reference read timed out'):
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-probe' and reply.get('detail') in _FLASH_PROBE_ERRORS.get(status, ()):
-                    raise TaskError(reply['detail'], status)
+                    raise _task_error(reply, status)
                 if operation == 'board-switch':
                     detail = reply.get('detail')
                     if status in (400, 409, 423) and isinstance(detail, str) and detail:
@@ -585,7 +595,7 @@ class NativeRegistryOwner:
                     if status in (400, 409, 413, 423, 503) and isinstance(detail, str) and detail:
                         raise TaskError(detail, status)
                 if operation == 'flash-prepare' and reply.get('detail') in _FLASH_PREPARE_ERRORS.get(status, ()):
-                    raise TaskError(reply['detail'], status)
+                    raise _task_error(reply, status)
                 if operation == 'flash-prepare' and status == 409 and reply.get('detail') in (
                         'flash partition selection is no longer available', 'flash selection already submitted with different input',
                         'flash target layout changed; refresh selection'):
@@ -615,7 +625,7 @@ class NativeRegistryOwner:
                     if status == 429 or (status == 503 and detail == 'collector is stopping'):
                         raise TaskError(detail, status)
                     if status in (400, 403, 404, 409, 413, 423) and isinstance(detail, str) and detail:
-                        raise TaskError(detail, status)
+                        raise _task_error(reply, status)
                 if status == 423 and operation in ('accept-board', 'board-state', 'board-lease', 'board-identity',
                                                     'accept-desktop', 'desktop-state', 'accept-transfer', 'transfer-state'):
                     detail = reply.get('detail')

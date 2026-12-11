@@ -92,6 +92,15 @@ def _services(manager):
     return book, manager.flash_executor
 
 
+def _failure(error):
+    """Serialize a task error, keeping the task that blocked admission."""
+    result = {'ok': False, 'error': str(error)}
+    blocking = getattr(error, 'blocking_task_id', None)
+    if blocking:
+        result['blocking_task_id'] = blocking
+    return response(getattr(error, 'status', 503), result)
+
+
 def _public(document):
     from .flash_runner import public_plan
     return public_plan(document)
@@ -277,7 +286,7 @@ class FlashActions:
         except RegistryOutcomeUnknown:
             return response(503, {'ok': False, 'error': 'USB discovery snapshot could not be confirmed'})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def probe(self, payload, actor='web'):
         try:
@@ -318,6 +327,8 @@ class FlashActions:
                                   'error': 'USB capability probe outcome unknown; read the original task'})
         except (TaskError, TransactionError, ValueError, OSError) as error:
             result = {'ok': False, 'error': str(error)}
+            if getattr(error, 'blocking_task_id', None):
+                result['blocking_task_id'] = error.blocking_task_id
             if (actor != 'web' and getattr(error, 'status', None) in (403, 409)
                     and str(error) in ('USB flash target board identity changed',
                                        'unidentified USB targets require the web owner')):
@@ -400,7 +411,7 @@ class FlashActions:
                                                      actor, device.serial)
             return response(200, {'ok': True, 'artifact': artifact})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def _target(self, device, actor, payload=None):
         if payload and payload.get('target_id'):
@@ -527,7 +538,7 @@ class FlashActions:
                                      else maintenance_for(self.manager).holds(device.serial))
             return response(200, result)
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     @staticmethod
     def _intent(payload):
@@ -871,7 +882,7 @@ class FlashActions:
                                   'inspection': _public(record.get('inspection') or {}),
                                   'pending_checks': record['pending_checks']})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def _retain_sources(self, error, task_id, actor, serial, claimed=None):
         claimed = [] if claimed is None else claimed
@@ -989,7 +1000,7 @@ class FlashActions:
                     target_generation=binding.target_generation)
             return response(202, {'ok': True, 'task': task})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def stream(self, payload, device, actor='web'):
         """Stream selected K1/K3 package media from HTTP(S).
@@ -1234,7 +1245,7 @@ class FlashActions:
                     target_id=binding.target_id, target_generation=binding.target_generation)
             return response(202, {'ok': True, 'task': task})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def calibrate(self, payload, device, actor='web'):
         """Measure a K3 board connection and keep its flashing configuration.
@@ -1316,7 +1327,7 @@ class FlashActions:
                     target_id=binding.target_id, target_generation=binding.target_generation)
             return response(202, {'ok': True, 'task': task})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def start(self, payload, device, actor='web'):
         try:
@@ -1324,7 +1335,7 @@ class FlashActions:
             with self.manager._flash_plans_lock:
                 return self._start(payload, device, actor)
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def _start(self, payload, device, actor='web'):
         try:
@@ -1402,7 +1413,7 @@ class FlashActions:
                 target_generation=binding.target_generation or None)
             return response(202, {'ok': True, 'task': task})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def events(self, task_id, after=0, actor='web', serial=None, connection_id=None, target_id=None):
         try:
@@ -1537,7 +1548,7 @@ class FlashActions:
                     return response(200, {'ok': True, 'task': result, 'cache_cleanup_pending': True})
             return response(200, {'ok': True, 'task': result})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def expire(self, image_sha256=None, *, reclaim_bytes=0):
         """Follow the collector's existing maintenance tick; keep active/recovery data."""
@@ -1721,7 +1732,7 @@ class FlashActions:
                 self.store.update_details(task_id, {'boot_priority_change': change, 'boot_priority_requests': history, 'storage_inventory': inventory})
                 return response(200, {'ok': True, 'change': change, 'task': self.manager.tasks.store.get(task_id)})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def skip_verification(self, payload, actor='web'):
         try:
@@ -1754,7 +1765,7 @@ class FlashActions:
                         'verify_skip_requested_by': actor, 'verify_skip_requested_at': time.time()})
                 return response(200, {'ok': True, 'task': self.manager.tasks.store.get(task['id'])})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
     def selection(self, payload, device, actor='web'):
         if isinstance(payload, dict) and payload.get('action') == 'skip-verification':
@@ -1962,7 +1973,7 @@ class FlashActions:
                 waiter['event'].set()
             return response(200, {'ok': True, 'task': self.manager.tasks.store.get(task_id)})
         except (TaskError, TransactionError, ValueError, OSError) as error:
-            return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+            return _failure(error)
 
 
 class FlashOperation:

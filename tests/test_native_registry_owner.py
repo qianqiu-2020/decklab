@@ -70,6 +70,36 @@ class StationRegistrySelectionTests(unittest.TestCase):
                     ownership._lease('check', 'BOARD-FIXTURE-1', 'web', '')
         self.assertEqual((refused.exception.status, refused.exception.blocking_task_id), (423, blocker))
 
+    def test_enumeration_conflicts_name_the_blocker_for_every_admission_operation(self):
+        from decklab_core.native_registry_owner import NativeRegistryOwner
+        from decklab_core.tasks import TaskError
+
+        blocker = 'c' * 24
+        detail = 'station USB enumeration is in use by another identification or flash task'
+        cases = (
+            ('accept-board', {'actor': 'web'}),
+            ('flash-probe', {'action': 'accept', 'target_id': 'a' * 24}),
+            ('flash-prepare', {'action': 'ram-accept', 'task_id': 'b' * 24}),
+            ('control-download', {'action': 'prepare', 'task_id': 'b' * 24}),
+            ('flash-preview', {'action': 'accept', 'task_id': 'b' * 24}),
+            ('flash-eeprom', {'action': 'accept', 'task_id': 'b' * 24, 'eeprom_operation': 'eeprom-read'}),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            owner = NativeRegistryOwner('gateway', SimpleNamespace(path=Path(directory) / 'station.lock'), 17)
+            owner._proc = Mock()
+            with patch.object(owner, '_attachment_loss', return_value=None), \
+                    patch.object(owner, '_dispatch', return_value={'version': 1, 'status': 423,
+                                                                  'detail': detail, 'blocking_task_id': blocker}), \
+                    patch.object(owner, '_fail_channel') as abort:
+                for operation, params in cases:
+                    with self.subTest(operation=operation):
+                        with self.assertRaises(TaskError) as refused:
+                            owner._call(operation, params, mutates=True)
+                        self.assertEqual((refused.exception.status, str(refused.exception)),
+                                         (423, detail))
+                        self.assertEqual(refused.exception.blocking_task_id, blocker)
+                abort.assert_not_called()
+
     def test_installation_default_can_be_overridden_and_demo_stays_python(self):
         from decklab_core.collector_runtime import station_lock
 

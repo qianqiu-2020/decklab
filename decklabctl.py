@@ -32,10 +32,11 @@ def environment_setting(name, default=None):
 
 
 class ClientError(Exception):
-    def __init__(self, message, status=None, code=None):
+    def __init__(self, message, status=None, code=None, blocking_task_id=None):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.blocking_task_id = blocking_task_id
 
 
 class SubmissionUnconfirmed(ClientError):
@@ -191,9 +192,14 @@ class Client:
             try:
                 failure = json.loads(detail)
                 code = failure.get('code') if isinstance(failure, dict) else None
+                blocking = failure.get('blocking_task_id') if isinstance(failure, dict) else None
             except ValueError:
-                code = None
-            raise ClientError('HTTP %s: %s' % (error.code, detail), status=error.code, code=code) from error
+                code = blocking = None
+            message = 'HTTP %s: %s' % (error.code, detail)
+            if isinstance(blocking, str) and blocking:
+                message += ' (blocking task %s)' % blocking
+            raise ClientError(message, status=error.code, code=code,
+                              blocking_task_id=blocking if isinstance(blocking, str) else None) from error
         except (URLError, OSError, ValueError, http.client.HTTPException) as error:
             raise ClientError(str(error)) from error
         if not isinstance(result, dict):

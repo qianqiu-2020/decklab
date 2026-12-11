@@ -512,6 +512,19 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 				return reply, err
 			}
 		}
+		// Enumeration participants take the station lock in the same
+		// transaction as their board holds. Only slot identification uses
+		// "the one new enumeration after the controller acknowledged" as
+		// evidence, so only it is exclusive. A UART identification that
+		// resets its slot reads the boot output of its own serial port; the
+		// reset still re-enumerates USB, so it shares the lock.
+		exclusive := req.SlotControl != nil
+		resetsSlot := req.Identify != nil && req.Identify.ResetSlot != ""
+		if exclusive || resetsSlot || controlTaskKind(req.Kind) {
+			if err := claimUSBEnumeration(ctx, tx, plan.TaskID, "", exclusive, now); err != nil {
+				return reply, err
+			}
+		}
 		return desktopAdmissionResult{TaskID: plan.TaskID}, nil
 	})
 }
@@ -981,6 +994,12 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 }
 
 func finishBoardHolds(ctx context.Context, tx *sql.Tx, taskID string, now float64, release bool) error {
+	// The station-wide enumeration lock never survives the task. Its physical
+	// hold may still need manual recovery, which is tracked separately.
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM flash_resource_holds WHERE task_id=? AND resource LIKE 'usb-enum:%'", taskID); err != nil {
+		return err
+	}
 	if release {
 		_, err := tx.ExecContext(ctx, "DELETE FROM flash_resource_holds WHERE task_id=? AND state='active'", taskID)
 		return err

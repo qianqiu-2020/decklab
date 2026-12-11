@@ -105,6 +105,11 @@ func acceptExecuteWorkspace(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 	if err := reserveFlashAttempt(ctx, tx, req, d.resources(), phase, encoded, now); err != nil {
 		return flashPrepareReply{}, err
 	}
+	if d.WorkspaceBootROM {
+		if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+			return flashPrepareReply{}, err
+		}
+	}
 	return flashPrepareReply{TaskID: &d.Attempt, Replayed: &replayed}, nil
 }
 

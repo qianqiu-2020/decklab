@@ -281,6 +281,9 @@ func acceptRamBoot(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, now
 			return flashPrepareReply{}, err
 		}
 	}
+	if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+		return flashPrepareReply{}, err
+	}
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }
 

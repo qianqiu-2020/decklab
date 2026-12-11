@@ -142,6 +142,14 @@ func acceptFlashCalibration(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 	if err := reserveFlashAttempt(ctx, tx, req, resources, "calibrating", string(raw), now); err != nil {
 		return flashPrepareReply{}, err
 	}
+	// A BootROM target needs a temporary RAM loader, which re-enumerates USB
+	// exactly like the preview and workspace loaders do. A loader target does
+	// not re-enumerate, so it takes no hold.
+	if target.bootROM() {
+		if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+			return flashPrepareReply{}, err
+		}
+	}
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }
 

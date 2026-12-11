@@ -260,6 +260,23 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 			return flashPrepareReply{}, err
 		}
 	}
+	// A standalone EEPROM task that boots a loader from BootROM changes USB
+	// enumeration. A child read was admitted by its identification parent, so
+	// it takes no hold and ignores its parent's exclusive hold.
+	if req.ParentTaskID != "" {
+		if err := requireUSBEnumerationIdle(ctx, tx, req.TaskID, req.ParentTaskID, false); err != nil {
+			return flashPrepareReply{}, err
+		}
+	} else {
+		var target struct {
+			Mode string `json:"mode"`
+		}
+		if json.Unmarshal(row.Document, &target) == nil && target.Mode == "bootrom" {
+			if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+				return flashPrepareReply{}, err
+			}
+		}
+	}
 	replayed := false
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }

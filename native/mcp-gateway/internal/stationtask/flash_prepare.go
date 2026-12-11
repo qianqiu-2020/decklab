@@ -152,6 +152,7 @@ func requireFlashTaskHolds(ctx context.Context, tx *sql.Tx, id, state string, ke
 	if err != nil {
 		return err
 	}
+	holds = withoutEnumerationHolds(holds)
 	if len(holds) != len(keys) {
 		return failure
 	}
@@ -263,13 +264,7 @@ func acceptFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	if err != nil {
 		return flashPrepareReply{}, err
 	}
-	var document struct {
-		Supported bool `json:"supported"`
-		Profile   struct {
-			ID   string `json:"id"`
-			Chip string `json:"chip_family"`
-		} `json:"profile"`
-	}
+	var document flashPreviewTarget
 	if json.Unmarshal(selected.Document, &document) != nil || !document.Supported ||
 		document.Profile.ID != "auto-spacemit-gpt-v1" || document.Profile.Chip != "k3" {
 		return flashPrepareReply{}, &QueueFailure{409, "USB storage inventory requires a verified K3 flashing profile"}
@@ -290,6 +285,17 @@ func acceptFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	}
 	if err := reserveFlashAttempt(ctx, tx, req, d.resources(), "preparing-loader", string(encoded), now); err != nil {
 		return flashPrepareReply{}, err
+	}
+	// Disk inventory on a target that is already in a loader does not change
+	// enumeration. The worker boots a temporary RAM loader and hands off a new
+	// generation when the profile carries a BootROM identity
+	// (native_flash_prepare._read_inventory), so such a target joins the
+	// shared participants. ready() is false for a BootROM mode or a BootROM
+	// identity; taking the hold in either case errs towards waiting.
+	if !document.ready() {
+		if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+			return flashPrepareReply{}, err
+		}
 	}
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }

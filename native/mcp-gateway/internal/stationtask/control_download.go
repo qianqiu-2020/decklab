@@ -133,6 +133,7 @@ func validateControlDownloadHolds(ctx context.Context, tx *sql.Tx, id, serial, c
 	if err != nil {
 		return err
 	}
+	holds = withoutEnumerationHolds(holds)
 	expected := binding.controlResources(serial, connection)
 	if len(holds) != len(expected) {
 		return controlDownloadHeld

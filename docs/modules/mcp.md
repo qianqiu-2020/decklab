@@ -310,6 +310,8 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 `run_fastboot_sequence` 超时返回时，如果任务正停在某个 `wait-usb` 步骤，回执另带 `waiting`：`step` 是步骤编号，`stages` 是等待的启动阶段，`timeout_s` 是这一步的超时。这期间任务一直占着板卡，`reboot_to_bootrom` 等操作会得到 423，这是正常的；等它自己匹配或超时，或者用 `cancel_task` 停掉。板卡被其他任务占用时，423 回复会带 `blocking_task_id`，指出占用它的任务。
 
+工位级 USB 枚举占用也会返回 423，消息是 `station USB enumeration is in use by another identification or flash task`，同样带 `blocking_task_id`。多个刷机任务共享这把锁，可以同时进行；只有单槽识别持有独占锁时，新的下载、刷机、内存启动、复位或 Fastboot 序列才会被拒绝，反过来识别也会被正在刷机的任务拒绝。普通 `adb`、SSH 和串口命令不受影响。并发提交前先读取或取消 `blocking_task_id` 指向的任务，再用原 `request_id` 重试。
+
 从 `reboot_to_bootrom` 原样复制的 `flash_target` 带着 `serial`，工具只在提交新操作时核对它；读取已提交任务的事件、跳过回读和确认恢复时不再核对，因为 `wait-usb` 会把任务移到新的 `target_generation`。
 
 `get_task(compact=true)` 只返回 `id`、`kind`、`state`、`outcome`、`error`、`phase`、`request_id`、`updated`，以及从结果中挑出的 `flash_target`、`steps_completed`、`control.observation` 和 `download_error`；Fastboot 序列还会带 `storage_writes`。需要完整进度阶段列表时不要传 `compact`。`reboot_to_bootrom` 和带 `wait_seconds` 的 `run_fastboot_sequence` 默认就是紧凑回执，并且都等到任务结束或 45 秒的调用时限才返回。

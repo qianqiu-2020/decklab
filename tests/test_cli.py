@@ -28,6 +28,19 @@ def response(data):
 
 
 class ClientTests(unittest.TestCase):
+    def test_http_423_keeps_the_blocking_task_id(self):
+        import urllib.error
+        blocker = 'c' * 24
+        detail = json.dumps({'ok': False, 'error': 'board operation or recovery hold is active',
+                             'blocking_task_id': blocker}).encode()
+        failure = urllib.error.HTTPError('http://127.0.0.1:8898/api/input-release', 423, 'Locked', {},
+                                         io.BytesIO(detail))
+        with mock.patch.object(ctl, 'urlopen', side_effect=failure):
+            with self.assertRaises(ctl.ClientError) as raised:
+                ctl.Client('http://127.0.0.1:8898').post('/api/input-release', scope='board')
+        self.assertEqual((raised.exception.status, raised.exception.blocking_task_id), (423, blocker))
+        self.assertIn('blocking task ' + blocker, str(raised.exception))
+
     def test_unidentified_selection_pins_regular_reads_and_raw_input_to_connection(self):
         client = ctl.Client('http://127.0.0.1:8898', token='grant')
         with mock.patch.object(ctl, 'urlopen', side_effect=[

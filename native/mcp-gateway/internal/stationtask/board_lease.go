@@ -513,7 +513,7 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 			// the original checks whenever a hold or lease exists.
 			var idle, bound bool
 			if err := tx.QueryRowContext(ctx, `SELECT
-				NOT EXISTS (SELECT 1 FROM flash_resource_holds) AND
+				NOT EXISTS (SELECT 1 FROM flash_resource_holds WHERE resource NOT LIKE 'usb-enum:%') AND
 				NOT EXISTS (SELECT 1 FROM board_input_owners WHERE serial=? AND state IS NOT 'released'),
 				EXISTS (`+desktopBoundConnection+`)`,
 				req.Serial, req.ConnectionID, req.Serial).Scan(&idle, &bound); err != nil {

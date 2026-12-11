@@ -253,6 +253,11 @@ func acceptFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 			return flashPreviewReply{}, err
 		}
 	}
+	if d.BootROM || req.StreamOptions != nil {
+		if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+			return flashPreviewReply{}, err
+		}
+	}
 	return flashPreviewReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }
 

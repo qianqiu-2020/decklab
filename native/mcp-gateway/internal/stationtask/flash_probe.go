@@ -241,6 +241,9 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 		}
 	}
 	if req.Sequence != nil {
+		if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+			return err
+		}
 		return claimFlashSequenceSources(ctx, tx, req, now)
 	}
 	return nil
@@ -251,6 +254,7 @@ func validateProbeHolds(ctx context.Context, tx *sql.Tx, id string, details flas
 	if err != nil {
 		return err
 	}
+	holds = withoutEnumerationHolds(holds)
 	expected := flashProbeResources(details)
 	if len(holds) != len(expected) {
 		return flashProbeHeld

@@ -68,6 +68,7 @@ type flashExecutePlan struct {
 		Verify        string `json:"verify"`
 		Mode          string `json:"mode"`
 		TargetStorage string `json:"target_storage"`
+		ResetAfter    bool   `json:"reset_after"`
 		Selections    []struct {
 			Artifact  string `json:"artifact_id"`
 			Storage   string `json:"storage"`
@@ -361,6 +362,11 @@ func acceptFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	}
 	if err := reserveFlashAttempt(ctx, tx, req, d.resources(), "checking-image", encoded, now); err != nil {
 		return flashPrepareReply{}, err
+	}
+	if plan.Intent.ResetAfter || d.WorkspaceBootROM {
+		if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
+			return flashPrepareReply{}, err
+		}
 	}
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
 }

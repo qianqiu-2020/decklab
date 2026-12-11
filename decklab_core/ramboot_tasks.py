@@ -135,7 +135,11 @@ def start(actions, payload, actor):
                          'target_generation': binding.target_generation, 'write_result': 'not-started'})
         return response(202, {'ok': True, 'task': task})
     except (TaskError, TransactionError, OSError, ValueError) as error:
-        return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+        result = {'ok': False, 'error': str(error)}
+        blocking = getattr(error, 'blocking_task_id', None)
+        if blocking:
+            result['blocking_task_id'] = blocking
+        return response(getattr(error, 'status', 503), result)
 
 
 def _run(actions, executor, binding, serial, row, context, attempt_id, maintenance, actor='web'):

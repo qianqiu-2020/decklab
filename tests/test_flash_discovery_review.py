@@ -308,5 +308,34 @@ class DiscoveryReviewTests(unittest.TestCase):
         self.assertEqual(self.discovery.refresh()['targets'], [])
 
 
+class FlashProbeErrorContractTests(unittest.TestCase):
+    def test_probe_response_keeps_the_blocking_task_id(self):
+        from decklab_core import flash_tasks
+
+        actions = flash_tasks.FlashActions.__new__(flash_tasks.FlashActions)
+        actions.manager = Mock()
+        actions.manager.store = None
+        actions.sequence_owner = ''
+        discovery = Mock(registry_owner=object())
+        error = TaskError('station USB enumeration is in use by another identification or flash task', 423)
+        error.blocking_task_id = 'c' * 24
+        payload = {'target_id': 'a' * 24, 'target_generation': 'b' * 24}
+        with patch.object(flash_tasks.FlashActions, '_device', return_value=None), \
+                patch.object(flash_tasks, '_discovery', return_value=discovery), \
+                patch('decklab_core.native_flash_probe.run_probe', side_effect=error):
+            result = actions.probe(payload, actor='web')
+        self.assertEqual(result.status, 423)
+        self.assertEqual(result.payload['blocking_task_id'], 'c' * 24)
+
+    def test_flash_failure_payload_keeps_the_blocking_task_id(self):
+        from decklab_core.flash_tasks import _failure
+
+        error = TaskError('station USB enumeration is in use by another identification or flash task', 423)
+        error.blocking_task_id = 'c' * 24
+        result = _failure(error)
+        self.assertEqual(result.status, 423)
+        self.assertEqual(result.payload['blocking_task_id'], 'c' * 24)
+
+
 if __name__ == '__main__':
     unittest.main()
