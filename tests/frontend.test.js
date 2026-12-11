@@ -395,7 +395,8 @@ function harness(options = {}) {
   return { get, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, clientFetch:sandbox.DeckLabUI.fetch,
     showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
-    wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent,
+    wiring: sandbox.DeckLabControlSlots, diagnosis: sandbox.DeckLabWiringDiagnosis,
+    agent: sandbox.DeckLabDeviceAgent,
     tasks: sandbox.DeckLabTasks, flashCalls, flashImports };
 }
 
@@ -5745,6 +5746,188 @@ test('slot identification reports the automatic slot save and keeps manual save 
     saved += h.requests.filter(req => req.body?.action === 'save').length;
     assert.equal(saved, 0, 'the browser never saves on its own');
   }
+});
+
+/* Stored wiring diagnoses mirror the Go classifier's reply: eight checks in
+   its fixed order, one stable code, actions and no console text. */
+function wiringCheck(step, status, code = '') { return {step, status, code}; }
+function wiringDiagnosisFixture(code, checks, actions = [], extra = {}) {
+  const severity = ['ok', 'ready', 'ready-pair-only'].includes(code) ? 'ok'
+    : ['pair-only-pending-serial', 'boot-output-unmarked', 'echo-from-other-uart'].includes(code) ? 'warning' : 'error';
+  return {version:1, code, severity, step:'', mode:'identity', identity_status:'confirmed',
+    serial:'SN-EXAMPLE-1', uart_port:'COM8', usb_path:'', target_id:'', target_generation:'',
+    checks, actions, rotation:null, ...extra};
+}
+const WIRING_STEPS = ['controller', 'control', 'boot-output', 'usb', 'loader', 'echo', 'identity', 'binding'];
+
+async function openWiringWithDiagnosis(diagnosis, serial = 'SN-EXAMPLE-1') {
+  const h = harness({wiring:true});
+  const origin = 'https://ha.example.test', revision = 'fixture-revision';
+  const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  const row = {key:'A/1', name:'Controller A', area:'Desk', entities:{'enter-download':'button.fixture'},
+    present:true, serial, allow_agent:false};
+  void h.wiring.open(null, null);
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  request('list').resolve({revision, connections:[origin], controllers,
+    boards:[{serial, uart:'COM8'}], bindings:[{origin, key:'A/1', serial}]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const controllerSelect = children(dialog).find(node => node.tagName === 'select');
+  controllerSelect.value = 'A'; controllerSelect.emit('change');
+  request('discover').resolve({origin, scan:'scope-a', controllers, slots:[row]});
+  await drain();
+  h.take('/api/tasks', req => req.url.includes('serial=' + encodeURIComponent(serial))).resolve({tasks:[{
+    id:'a'.repeat(24), kind:'hardware-enter-download', state:'completed',
+    result:{diagnosis}, flash:{slot_control:{slot_number:1, controller:'Controller A'}},
+  }]});
+  await drain();
+  return {h, dialog, children};
+}
+
+test('every stored wiring diagnosis code has one Chinese sentence', () => {
+  const h = harness({wiring:true});
+  const codes = ['ok', 'ready', 'ready-pair-only', 'pair-only-pending-serial', 'boot-output-unmarked',
+    'echo-from-other-uart', 'controller-offline', 'controller-not-acknowledged', 'no-boot-output', 'no-new-usb',
+    'ambiguous-new-usb', 'loader-unavailable', 'loader-prepare-failed', 'uart-not-wired', 'uart-not-collected',
+    'uart-ambiguous', 'serial-mismatch', 'eeprom-empty', 'eeprom-placeholder', 'eeprom-i2c-failure',
+    'eeprom-conflict', 'executor-unavailable', 'uart-already-identified', 'cancelled', 'unknown'];
+  for (const code of codes) {
+    const text = h.diagnosis.diagnosisText(code);
+    assert.ok(text && !text.startsWith('未知诊断代码'), code);
+    assert.match(text, /。$/, code);
+    assert.equal(text.split('。').filter(Boolean).length, 1, code + ' is one sentence');
+  }
+  assert.deepEqual([...h.diagnosis.steps], WIRING_STEPS);
+  for (const step of WIRING_STEPS) assert.ok(h.diagnosis.stepText(step), step);
+  for (const status of ['ok', 'warn', 'fail', 'skip', 'pending']) assert.ok(h.diagnosis.statusText(status), status);
+  for (const action of ['check-controller-usb', 'check-reset-wire', 'check-uart-cable', 'check-uart-tx-rx',
+    'check-usb-cable', 'identify-one-board', 'check-executor', 'start-uart-collection', 'select-echoing-uart',
+    'check-board-identity', 'initialise-eeprom', 'check-eeprom-bus', 'resolve-serial-conflict', 'install-executor',
+    'select-pending-uart', 'check-task-receipt', 'retry']) {
+    assert.ok(h.diagnosis.actionText(action), action);
+  }
+});
+
+test('a slot row shows the stored diagnosis of its latest task with eight steps and actions', async () => {
+  const diagnosis = wiringDiagnosisFixture('uart-not-wired', [
+    wiringCheck('controller', 'ok', 'controller-online'), wiringCheck('control', 'ok', 'controller-acknowledged'),
+    wiringCheck('boot-output', 'ok', 'boot-output-observed'), wiringCheck('usb', 'ok', 'usb-enumerated'),
+    wiringCheck('loader', 'skip'), wiringCheck('echo', 'fail', 'uart-not-wired'),
+    wiringCheck('identity', 'skip'), wiringCheck('binding', 'skip'),
+  ], ['check-uart-cable', 'check-uart-tx-rx']);
+  const {dialog, children} = await openWiringWithDiagnosis(diagnosis);
+  const panel = children(dialog).find(node => node.className === 'wiring-diagnosis');
+  assert.ok(panel, 'the slot row keeps the diagnosis of its latest task');
+  const steps = children(panel).filter(node => node.tagName === 'li' && node.dataset.status);
+  assert.deepEqual(steps.map(node => node.dataset.step), WIRING_STEPS);
+  assert.equal(steps.find(node => node.dataset.step === 'echo').dataset.status, 'fail');
+  assert.equal(steps.find(node => node.dataset.step === 'identity').dataset.status, 'skip');
+  assert.match(panel.textContent, /串口回显/);
+  assert.match(panel.textContent, /选中的串口在采集，但没有收到回显。/);
+  assert.match(panel.textContent, /建议动作/);
+  assert.match(panel.textContent, /检查串口线/);
+  assert.match(panel.textContent, /检查串口 TX\/RX 是否接反/);
+});
+
+test('a pending stored diagnosis keeps all eight steps and shows 待运行', async () => {
+  const diagnosis = wiringDiagnosisFixture('cancelled', [
+    wiringCheck('controller', 'ok', 'controller-online'), wiringCheck('control', 'pending'),
+    wiringCheck('boot-output', 'pending'), wiringCheck('usb', 'pending'), wiringCheck('loader', 'pending'),
+    wiringCheck('echo', 'pending'), wiringCheck('identity', 'pending'), wiringCheck('binding', 'pending'),
+  ]);
+  const {dialog, children} = await openWiringWithDiagnosis(diagnosis);
+  const panel = children(dialog).find(node => node.className === 'wiring-diagnosis');
+  assert.ok(panel);
+  const steps = children(panel).filter(node => node.tagName === 'li' && node.dataset.status);
+  assert.equal(steps.length, 8);
+  assert.equal(steps.filter(node => node.dataset.status === 'pending').length, 7);
+  assert.match(panel.textContent, /待运行/);
+  assert.match(panel.textContent, /识别被取消。/);
+});
+
+test('a pair-only identification marks its slot row 板号待定 and suppresses the row action', async () => {
+  const h = harness({wiring:true, confirm:true});
+  const origin = 'https://ha.example.test', revision = 'fixture-revision';
+  const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  const row = {key:'A/1', name:'Controller A', area:'Desk', entities:{'enter-download':'button.fixture'},
+    present:true, serial:'', allow_agent:false};
+  const paired = {connection_id:'fixture-uart', by_path:'/dev/serial/by-path/example', usb_endpoint:'2.3.1',
+    target_id:'a'.repeat(24), target_generation:'b'.repeat(24)};
+  const diagnosis = wiringDiagnosisFixture('pair-only-pending-serial', [
+    wiringCheck('controller', 'ok', 'controller-online'), wiringCheck('control', 'ok', 'controller-acknowledged'),
+    wiringCheck('boot-output', 'ok', 'boot-output-observed'), wiringCheck('usb', 'ok', 'usb-enumerated'),
+    wiringCheck('loader', 'ok', 'loader-not-required'), wiringCheck('echo', 'ok', 'uart-echo-matched'),
+    wiringCheck('identity', 'warn', 'identity-pending'), wiringCheck('binding', 'ok', 'binding-requested'),
+  ], [], {mode:'pair-only', identity_status:'pending', serial:''});
+  void h.wiring.open(null, {key:'fixture-key', connection_id:'fixture-uart'}, undefined, 'COM13');
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  request('list').resolve({revision, connections:[origin], controllers, boards:[], bindings:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const select = () => children(dialog).find(node => node.tagName === 'select');
+  select().value = 'A'; select().emit('change');
+  request('discover').resolve({origin, scan:'scope-a', controllers, slots:[row]});
+  await drain();
+  button('进入下载模式并识别').click();
+  request('identify-slot').resolve({task:{id:'c'.repeat(24), state:'completed',
+    result:{serial:'', printed:false, paired, diagnosis}}});
+  await drain();
+  assert.match(dialog.textContent, /板号待定/);
+  assert.equal(button('进入下载模式并识别'), undefined, 'a paired row offers no second identification action');
+  assert.equal(button('保存串口接线'), undefined);
+  assert.ok(!h.requests.some(req => req.body?.action === 'save' || req.body?.action === 'save-serial'));
+});
+
+test('a stored pair-only task keeps 板号待定 in the serial form without a save button', async () => {
+  const h = harness({wiring:true, confirm:true});
+  const controller = {key:'local-controller', connection_id:'controller-uart', label:'USB controller',
+    port:'COM7', slots:[0, 1], power_slots:[0]};
+  const paired = {connection_id:'target-uart', by_path:'/dev/serial/by-path/example', usb_endpoint:'2.3.1',
+    target_id:'a'.repeat(24), target_generation:'b'.repeat(24)};
+  const diagnosis = wiringDiagnosisFixture('pair-only-pending-serial', [
+    wiringCheck('controller', 'ok', 'controller-online'), wiringCheck('control', 'ok', 'controller-acknowledged'),
+    wiringCheck('boot-output', 'ok', 'boot-output-observed'), wiringCheck('usb', 'ok', 'usb-enumerated'),
+    wiringCheck('loader', 'ok', 'loader-not-required'), wiringCheck('echo', 'ok', 'uart-echo-matched'),
+    wiringCheck('identity', 'warn', 'identity-pending'), wiringCheck('binding', 'ok', 'binding-requested'),
+  ], [], {mode:'pair-only', identity_status:'pending', serial:''});
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  void h.wiring.open(null, {key:'pending-board', connection_id:'target-uart'}, undefined, 'COM8');
+  request('list').resolve({revision:'fixture-revision', connections:[], controllers:[], boards:[], bindings:[],
+    serial_controllers:[controller]});
+  await drain();
+  h.take('/api/tasks', req => req.url.includes('connection_id=target-uart')).resolve({tasks:[{
+    id:'d'.repeat(24), kind:'hardware-enter-download', state:'completed',
+    result:{serial:'', paired, diagnosis},
+    flash:{slot_control:{slot_number:0, provider:'esphome-board', controller:'fixture-controller'}},
+  }]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const select = () => children(dialog).find(node => node.getAttribute?.('id') === 'wiring-local-slot');
+  select().value = '0'; select().emit('change');
+  await drain();
+  assert.match(dialog.textContent, /板号待定/);
+  assert.equal(button('保存串口接线'), undefined, 'a paired slot has no save button');
+  assert.ok(button('重新识别'));
+});
+
+test('the wiring diagnosis page only calls routes in the contract snapshot', async () => {
+  const contract = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'tests/contracts/station-contract.json'), 'utf8'));
+  const routes = new Set(contract.api_routes);
+  const diagnosis = wiringDiagnosisFixture('ok', [
+    wiringCheck('controller', 'ok', 'controller-online'), wiringCheck('control', 'ok', 'controller-acknowledged'),
+    wiringCheck('boot-output', 'ok', 'boot-output-observed'), wiringCheck('usb', 'ok', 'usb-enumerated'),
+    wiringCheck('loader', 'ok', 'loader-ready'), wiringCheck('echo', 'ok', 'uart-echo-matched'),
+    wiringCheck('identity', 'ok', 'identity-confirmed'), wiringCheck('binding', 'ok', 'binding-done'),
+  ]);
+  const {h} = await openWiringWithDiagnosis(diagnosis);
+  const used = [...new Set(h.requests.map(request => request.url.split('?')[0]).filter(url => url.startsWith('/api/')))];
+  assert.ok(used.includes('/api/tasks'), 'the page reads the stored task result');
+  for (const route of used) assert.ok(routes.has(route), route + ' is missing from tests/contracts/station-contract.json');
 });
 
 test('station wiring offers reset verification only for a bound slot with download control', async () => {

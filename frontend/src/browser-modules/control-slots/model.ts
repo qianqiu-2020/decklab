@@ -67,6 +67,43 @@ export interface Scan {
 }
 interface Delta {serial: string; allow_agent: boolean; move_from?: {origin: string; key: string}}
 interface Group {id: string; rows: Slot[]}
+/** One step of a wiring diagnosis. The collector's Go owner fixes the order. */
+export interface DiagnosisCheck {
+  step: string;
+  status: 'ok' | 'warn' | 'fail' | 'skip' | 'pending';
+  code: string;
+}
+/** The stored diagnosis of one identification, verification or pairing task. */
+export interface WiringDiagnosis {
+  version: number;
+  code: string;
+  severity: 'ok' | 'warning' | 'error';
+  step: string;
+  mode: string;
+  identity_status: string;
+  serial: string;
+  uart_port: string;
+  usb_path: string;
+  target_id: string;
+  target_generation: string;
+  checks: DiagnosisCheck[];
+  actions: string[];
+  rotation: {from_serial: string} | null;
+}
+/** A pair-only result: USB and serial belong together, but the board serial is unknown. */
+export interface Pairing {
+  connection_id?: string;
+  by_path?: string;
+  usb_endpoint?: string;
+  target_id?: string;
+  target_generation?: string;
+}
+/** The pair-only record shown for the UART selected on this page. */
+export interface LocalPairing extends Pairing {
+  slot?: number;
+  provider?: string;
+}
+
 export interface WiringGuide {
   step: 'access' | 'wiring';
   accessStatus: string;
@@ -102,6 +139,8 @@ export interface WiringGuide {
   wiringMode?: WiringMode;
   pendingKey: string;
   verified?: {serial: string; uart?: string; usb?: string};
+  /** The latest pair-only result: USB and serial paired, the board serial still unknown. */
+  paired?: Pairing;
 }
 export type WiringBoard = 'pico' | 'com260' | 'muse-pi-pro';
 export type WiringMode = 'serial' | 'power' | 'reset';
@@ -125,6 +164,12 @@ export interface WiringState {
   networkOpen: boolean;
   stationOverview: boolean;
   guide?: WiringGuide;
+  /** Diagnosis of the latest slot task, keyed by slot row or by local slot. */
+  diagnoses?: Map<string, WiringDiagnosis>;
+  /** Pair-only results, keyed like diagnoses. */
+  pairings?: Map<string, Pairing>;
+  /** Pair-only record of the pending UART selected on this page. */
+  localPairing?: LocalPairing;
 }
 export type ScanSource = 'discover' | 'saved';
 export interface WiringActions {
@@ -162,6 +207,11 @@ export interface WiringActions {
 
 function controllerId(row: Slot): string { return row.key.split('/')[0]; }
 export function number(row: Slot): string { return row.key.split('/')[1]; }
+
+/** Diagnosis and pairing key of the USB serial form, which has no slot row. */
+export function localSlotKey(controller: string, slot: number | null): string {
+  return controller && slot !== null ? 'local:' + controller + '/' + slot : '';
+}
 
 export function savedLocal(inventory: Inventory, serial: string) {
   return inventory.serial_bindings?.find(binding => binding.serial === serial);

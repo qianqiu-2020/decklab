@@ -1965,6 +1965,21 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-handoff { padding-block: .65rem; }
 .wiring-handoff small { display: block; margin-top: .25rem; }
 .wiring-row .wiring-remove { color: var(--dead); }
+.wiring-pairing { color: var(--idle); }
+.wiring-diagnosis { margin: .15rem 0 .55rem; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 8px; }
+.wiring-diagnosis-summary { display: flex; gap: .45rem; align-items: baseline; margin: 0 0 .4rem; }
+.wiring-diagnosis-severity[data-severity="ok"] { color: var(--live); }
+.wiring-diagnosis-severity[data-severity="warning"] { color: var(--idle); }
+.wiring-diagnosis-severity[data-severity="error"] { color: var(--dead); }
+.wiring-diagnosis-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .2rem .8rem; margin: 0; padding: 0; list-style: none; }
+.wiring-diagnosis-steps li { display: flex; flex-wrap: wrap; gap: .3rem; align-items: baseline; font-size: .85rem; }
+.wiring-diagnosis-status { font-variant-numeric: tabular-nums; opacity: .8; }
+.wiring-diagnosis-steps li[data-status="fail"] .wiring-diagnosis-status { color: var(--dead); font-weight: 600; }
+.wiring-diagnosis-steps li[data-status="warn"] .wiring-diagnosis-status { color: var(--idle); }
+.wiring-diagnosis-steps li[data-status="pending"] { opacity: .65; }
+.wiring-diagnosis-steps small { flex-basis: 100%; opacity: .85; overflow-wrap: anywhere; }
+.wiring-diagnosis-actions { margin-top: .4rem; }
+.wiring-diagnosis-actions ul { margin: .2rem 0 0; padding-inline-start: 1.2rem; }
 .wiring-footer span { margin-right: auto; }
 @media (max-width: 600px) { .wiring-row { grid-template-columns: 1fr 2fr; } }
 .adb-command-dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
