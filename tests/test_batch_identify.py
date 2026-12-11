@@ -2,6 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -443,6 +444,19 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(len(world.saved), 2)
         self.assertEqual(len(world.go.params('bind-slot')), 2)
 
+    def test_restore_os_is_off_unless_requested(self):
+        world = BatchWorld()
+        actions = []
+        with patch('decklab_core.native_batch_identify.SlotAction') as action:
+            action.side_effect = lambda *args: actions.append(args[3]) or Mock()
+            world.run()
+        self.assertEqual(actions, [])
+        world = BatchWorld(restore_os=True)
+        with patch('decklab_core.native_batch_identify.SlotAction') as action:
+            action.side_effect = lambda *args: actions.append(args[3]) or Mock()
+            world.run()
+        self.assertEqual(actions, ['reset', 'reset'])
+
     def test_progress_uses_only_go_stage_names(self):
         from decklab_core.native_batch_identify import PHASES
         world = BatchWorld()
@@ -453,6 +467,73 @@ class BatchWorkerTests(unittest.TestCase):
             self.assertLessEqual(set(document), {'phase', 'done', 'total', 'slot', 'stages', 'slots'})
             self.assertTrue(all(step['phase'] in PHASES for step in document['stages']))
         self.assertEqual(documents[-1]['slots'][0]['status'], 'bound')
+
+
+class BatchStartTests(unittest.TestCase):
+    def slots(self, owner):
+        import threading
+        from decklab_core.control_slots import SlotScan
+        manager = SimpleNamespace(lock=threading.RLock(), hardware=SimpleNamespace(document={'home_assistant': {}}),
+                                  tasks=SimpleNamespace(registry_owner=owner, store=SimpleNamespace(
+                                      request_digest=lambda document: 'd' * 64, get=lambda task_id: {'id': task_id})))
+        inventory = {f'ctl/{n}': {'number': n, 'name': 'ctl', 'entities': {
+            'enter-download': f'button.board_{n}_fastboot', 'reset': f'button.board_{n}_reset'}} for n in (0, 1, 4)}
+        scan = SlotScan(time.monotonic() + 60, 'r' * 64, 'http://ha.example.test', 'ctl', 't', False, inventory, {})
+        settings = SimpleNamespace(snapshot=lambda **_: {'revision': 'r' * 64, 'configuration': {
+            'documents': {'hardware': {'home_assistant': {}}}}})
+        return SimpleNamespace(manager=manager, lock=threading.RLock(), scans={'scan-1': scan}, settings=settings,
+                               in_use=set())
+
+    def start(self, owner, **payload):
+        from decklab_core import native_batch_identify as batch
+        request = {'action': 'identify-batch', 'scan': 'scan-1', 'slots': ['ctl/1', 'ctl/0'], 'revision': 'r' * 64,
+                   'request_id': 'batch-example-1', 'client_id': 'client-1'}
+        request.update(payload)
+        slots = self.slots(owner)
+        accepted = []
+
+        def start_owned(actor, client, accept, store, run, worker_name=''):
+            accepted.append(accept(0, 4, False))
+            return {'id': accepted[0][0]}
+
+        slots.manager.tasks.start_owned = start_owned
+        discovery = SimpleNamespace(argv=('executor',))
+        with patch('decklab_core.flash_tasks._discovery', return_value=discovery), \
+                patch.object(batch, 'executor_capabilities', return_value=('eeprom_identity',)):
+            return batch.start(slots, request), accepted
+
+    def test_python_registry_mode_refuses_with_409(self):
+        from decklab_core.control_slots import ControlSlots
+        from decklab_core.native_batch_identify import BATCH_UNAVAILABLE
+        from decklab_core.tasks import TaskError
+        service = ControlSlots(SimpleNamespace(tasks=SimpleNamespace(registry_owner=None)))
+        service.settings = Mock()
+        with self.assertRaises(TaskError) as refused:
+            service.execute({'action': 'identify-batch', 'slots': ['ctl/0']})
+        self.assertEqual((refused.exception.status, str(refused.exception)), (409, BATCH_UNAVAILABLE))
+
+    def test_accept_sends_the_fixed_slot_list_with_restore_os_off(self):
+        world = BatchWorld()
+        reply, accepted = self.start(world.go)
+        self.assertEqual(reply, {'task': {'id': TASK}})
+        params = world.go.params('accept')[0]
+        self.assertEqual(params['controller'], 'ctl')
+        self.assertEqual([slot['slot'] for slot in params['slots']], [0, 1])
+        self.assertIs(params['restore_os'], False)
+        self.assertIs(params['allow_agent'], False)
+        self.assertEqual(params['worker_capacity'], {'active': 0, 'limit': 4, 'closing': False})
+        self.assertNotIn('token', params)
+
+    def test_invalid_slot_lists_are_refused_before_accept(self):
+        from decklab_core.tasks import TaskError
+        world = BatchWorld()
+        for slots in ([], ['ctl/0', 'ctl/0'], ['ctl/0', 'other/1'], ['ctl/4'], ['ctl/0'] * 5):
+            with self.assertRaises(TaskError):
+                self.start(world.go, slots=slots)
+        with self.assertRaises(TaskError) as stale:
+            self.start(world.go, revision='x' * 64)
+        self.assertEqual(stale.exception.status, 409)
+        self.assertEqual(world.go.params('accept'), [])
 
 
 if __name__ == '__main__':
