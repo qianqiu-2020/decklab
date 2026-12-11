@@ -523,6 +523,11 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             if verify:
                 return _finish_verification(context, owner, manager, console, target, serial, evidence, receipt)
             echo, echo_connection = console.device, console.connection_id
+            # The Go owner completes the task in the binding transaction and
+            # copies the running task's diagnosis into the final receipt; a
+            # later update of the finished task would be ignored.
+            evidence.binding('requested')
+            diagnosis = record_diagnosis(context, owner, evidence, receipt)
             try:
                 if any_uart:
                     # The echoing UART gets the same local lease as a
@@ -542,8 +547,6 @@ def start_download(console, controller, client, request_id, digest, check_wiring
                 # after the identity check; the receipt must not say bound.
                 evidence.binding('failed')
                 raise
-            evidence.binding('requested')
-            diagnosis = record_diagnosis(context, owner, evidence, receipt)
             reply = {'ok': True, 'action': 'enter-download', 'control': receipt, 'control_result': 'acknowledged'}
             if any_uart:
                 reply['uart'] = {'connection_id': echo_connection, 'port': getattr(echo, 'dev', '')}
@@ -579,13 +582,15 @@ def _finish_verification(context, owner, manager, console, target, serial, evide
     """Record slot-verified; the Go owner completes the task. Nothing is bound."""
     echo = console.device
     path = getattr(echo, 'by_path', '') if echo is not None else str(target.get('document', {}).get('endpoint', ''))
+    # Stored while the task runs so that slot-verified carries it into the
+    # final receipt.
+    evidence.binding('not-requested')
+    diagnosis = record_diagnosis(context, owner, evidence, receipt)
     try:
         manager.board_registry.record_slot_verified(serial, path, context.id, console.connection_id or None)
     except IdentityError:
         evidence.binding('failed')
         raise
-    evidence.binding('not-requested')
-    diagnosis = record_diagnosis(context, owner, evidence, receipt)
     reply = {'ok': True, 'action': 'enter-download', 'control': receipt, 'control_result': 'acknowledged',
              'verified_by': 'uart-echo' if echo is not None else 'usb-serial'}
     if diagnosis is not None:

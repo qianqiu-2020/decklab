@@ -450,8 +450,12 @@ class AnyUARTStartDownloadTests(unittest.TestCase):
         other = FakeDevice('b', 'uart-b')
         devices = {'target': target, 'other': other}
         manager = manager_with(target, other)
-        manager.bind_linked_console = Mock()
+        # Like TaskStore.update, the fake store ignores updates once the Go
+        # owner completed the task in bind-slot-control or slot-verified.
+        finished = []
+        manager.bind_linked_console = Mock(side_effect=lambda *args, **kwargs: finished.append(True))
         manager.board_registry = Mock(has_conflict=Mock(return_value=False))
+        manager.board_registry.record_slot_verified.side_effect = lambda *args: finished.append(True)
         owner = SimpleNamespace(supports_board=True, control_download=Mock(return_value={'changed': True}),
                                 wiring_diagnosis=Mock(return_value=owner_reply or diagnosis()))
         if bind_uart_error is not None:
@@ -463,7 +467,7 @@ class AnyUARTStartDownloadTests(unittest.TestCase):
             target.file_transfer.active = True
         updates = []
         store = SimpleNamespace(readers={}, request_digest=lambda value: 'digest',
-                                update=lambda task_id, **fields: updates.append(fields))
+                                update=lambda task_id, **fields: None if finished else updates.append(fields))
         store.get = lambda task_id: store.readers[task_id]
         context = SimpleNamespace(id='slot-task', store=store, stage=Mock(), check=lambda: None, issued=Mock(),
                                   mark_outcome=Mock(), cancelled=SimpleNamespace(wait=clock.wait))
@@ -591,6 +595,17 @@ class AnyUARTStartDownloadTests(unittest.TestCase):
         run.manager.board_registry.record_slot_verified.assert_not_called()
         run.manager.bind_linked_console.assert_not_called()
         self.assertEqual(run.evidence['identity']['status'], 'mismatch')
+
+    def test_successful_identification_and_verification_store_the_diagnosis_before_completion(self):
+        for verify in (False, True):
+            with self.subTest(verify=verify):
+                run = self.run_slot(verify=verify, prior='SN-EXAMPLE-1' if verify else '')
+                stored = [update['result']['diagnosis'] for update in run.updates
+                          if 'diagnosis' in update.get('result', {})]
+                # The running task's result holds the diagnosis, which the Go
+                # owner copies into the final receipt (carrySlotDiagnosis).
+                self.assertEqual(stored[-1], run.outcome['result']['diagnosis'])
+                self.assertEqual(run.evidence['binding'], {'status': 'not-requested' if verify else 'requested'})
 
     def test_busy_echo_console_or_refused_bind_keeps_its_status_and_is_not_an_eeprom_fault(self):
         blocked = TaskError('pending UART is reserved for slot identification', 423)

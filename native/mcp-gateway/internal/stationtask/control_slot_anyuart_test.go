@@ -99,6 +99,34 @@ func (f *slotAnyUARTFixture) finishReader(t *testing.T, connection string) error
 	return err
 }
 
+// storeDiagnosis records a diagnosis on the running task, as the collector
+// does before bind-slot-control or slot-verified.
+func (f *slotAnyUARTFixture) storeDiagnosis(t *testing.T) string {
+	t.Helper()
+	d, err := classifyWiringDiagnosis(identityEvidence())
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec("UPDATE tasks SET result=json_set(result,'$.diagnosis',json(?)) WHERE id=?", string(encoded), f.parent)
+	return d.Code
+}
+
+// archived checks that the completed task's stored result keeps the
+// diagnosis and the echoing UART.
+func (f *slotAnyUARTFixture) archived(t *testing.T, code, uart string) {
+	t.Helper()
+	if got := f.scalar("SELECT json_extract(result,'$.diagnosis.code') FROM tasks WHERE id=?", f.parent); got != code {
+		t.Fatalf("archived diagnosis code = %q, want %q", got, code)
+	}
+	if got := f.scalar("SELECT json_extract(result,'$.uart_connection_id') FROM tasks WHERE id=?", f.parent); got != uart {
+		t.Fatalf("archived UART = %q, want %q", got, uart)
+	}
+}
+
 func (f *slotAnyUARTFixture) holds(t *testing.T) []string {
 	t.Helper()
 	rows, err := f.conn.QueryContext(t.Context(), "SELECT resource FROM flash_resource_holds WHERE task_id=? ORDER BY resource", f.parent)
@@ -160,9 +188,11 @@ func TestSlotIdentificationWithoutPreselectedUARTBindsOnlyTheEchoingUART(t *test
 	_, err = mutateBoardIdentity(ctx, f.conn, binding)
 	checkDesktopFailure(t, err, 409)
 	*binding.ConnectionID = anyUARTEcho
+	code := f.storeDiagnosis(t)
 	if committed, err := mutateBoardIdentity(ctx, f.conn, binding); err != nil || committed.Board == nil {
 		t.Fatalf("binding the echoing UART failed: %+v %v", committed, err)
 	}
+	f.archived(t, code, anyUARTEcho)
 	if owner := f.scalar("SELECT serial FROM connection_identities WHERE connection_id=?", anyUARTEcho); owner != "SERIAL-DUPLICATED" {
 		t.Fatalf("echoing UART was not bound: %q", owner)
 	}
@@ -258,9 +288,11 @@ func TestSlotVerificationWritesOnlyTheVerifiedEvent(t *testing.T) {
 				verified.ConnectionID = new(string)
 				*verified.ConnectionID = anyUARTEcho
 			}
+			code := f.storeDiagnosis(t)
 			if reply, err := mutateBoardIdentity(ctx, f.conn, verified); err != nil || reply.Changed == nil || !*reply.Changed {
 				t.Fatalf("verification was not recorded: %+v %v", reply, err)
 			}
+			f.archived(t, code, connection)
 			if f.scalar("SELECT state FROM tasks WHERE id=?", f.parent) != "completed" || len(f.holds(t)) != 0 ||
 				f.scalar("SELECT count(*) FROM station_usb_enumeration WHERE task_id=?", f.parent) != "0" {
 				t.Fatal("verification did not complete and release its holds and enumeration lock")

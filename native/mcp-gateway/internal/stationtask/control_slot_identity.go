@@ -367,8 +367,12 @@ func bindSlotControl(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, 
 }
 
 // carrySlotDiagnosis keeps the diagnosis of the running task in the final
-// receipt that overwrites the result row.
+// receipt that overwrites the result row. Without a preselected UART the
+// receipt also names the UART that echoed (bind-uart).
 func carrySlotDiagnosis(parent pendingSlotControl, finalResult map[string]any) {
+	if proof := parent.Binding.SlotEvidence; proof != nil && proof.UART != "" {
+		finalResult["uart_connection_id"] = proof.UART
+	}
 	if diag := parent.Result["diagnosis"]; diag != nil {
 		if _, ok := decodeWiringDiagnosis(diag); ok {
 			finalResult["diagnosis"] = json.RawMessage(diag)
