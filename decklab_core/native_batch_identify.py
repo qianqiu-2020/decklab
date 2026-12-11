@@ -429,7 +429,40 @@ class Batch:
         serial = identity.get('serial', '')
         if status in ('bound', 'rotated'):
             self.attach(device, echo, receipt, serial, pending)
+            if (receipt.get('slot_binding') or {}).get('state') == 'pending-save' and serial:
+                receipt = self.save_slot(plan, serial, receipt, progress)
         return receipt
+
+    def save_slot(self, plan, serial, receipt, progress):
+        """Save this slot right after its binding and record the outcome with Go.
+
+        Same save as the single-slot identification. The batch task ID lets
+        the Go wiring check ignore only this batch's own holds. A failure
+        never stops the batch: the receipt then says identity-bound-slot-unsaved
+        with the reason, and the manual save stays available.
+        """
+        slots = self.slots_service
+        progress.stage('saving-batch-slot')
+        # AI permission belongs to the board: the same board keeps its value,
+        # a board new to the slot takes the batch's choice.
+        permission = None if plan.prior == serial else self.allow_agent
+        saved = slots.save_identified_slot(self.origin, plan.key, serial, allow_agent=permission,
+                                           task_id=self.task_id, inventory=plan.inventory)
+        if saved.get('state') == 'saved' and saved.get('revision'):
+            # This batch's own save moves the settings revision; any other
+            # change still stops the batch at the next wiring check.
+            with self.manager.lock, slots.lock:
+                if slots.settings.snapshot()['revision'] == saved['revision']:
+                    self.revision, self.document = saved['revision'], deepcopy(self.manager.hardware.document)
+        record = {key: saved[key] for key in ('state', 'reason', 'revision') if saved.get(key)}
+        try:
+            return self.step('slot-binding', slot=plan.slot, slot_binding=record)['receipt']
+        except TaskError as error:
+            if isinstance(error, RegistryUnavailable):
+                raise
+            # The receipt keeps pending-save, which still offers the manual save.
+            log.warning('Batch %s could not record the save of slot %s (%s)', self.task_id, plan.slot, error.status)
+            return receipt
 
     def attach(self, device, echo, receipt, serial, pending):
         """Attach the live console Go bound; a failure leaves it for the next scan."""

@@ -191,7 +191,7 @@ class BatchWorld:
                 get=lambda task_id: world.readers[task_id], request_digest=lambda document: 'd' * 64)))
         self.service = SimpleNamespace(manager=self.manager, lock=threading.RLock(), in_use=set(),
                                        settings=self.settings, save_identified_slot=Mock(side_effect=self.save))
-        self.saved = []
+        self.saved, self.unsaved = [], {}
         self.discovery = SimpleNamespace(manager=self.manager, argv=('executor',), executor=SimpleNamespace(
             discover=lambda argv, **params: {'devices': [{'device': params['device'], 'mode': 'loader',
                                                           'link_sent': True}]}))
@@ -209,6 +209,10 @@ class BatchWorld:
 
     def save(self, origin, key, serial, **options):
         self.saved.append((key, serial, options))
+        if serial in self.unsaved:
+            return {'state': 'identity-bound-slot-unsaved', 'reason': self.unsaved[serial], 'message': '身份已绑定、槽位未保存'}
+        # A real save moves the settings revision.
+        self.revision = str(len(self.saved)) * 64
         return {'state': 'saved', 'revision': self.revision}
 
     def check(self):
@@ -398,6 +402,46 @@ class BatchWorkerTests(unittest.TestCase):
         store.advance(TASK, 'fail', error='task cancelled\n', cancelled=True)
         self.assertEqual(world.go.params('fail')[-1],
                          {'task_id': TASK, 'actor': 'web', 'error': 'task cancelled ', 'cleanup_confirmed': True})
+
+    def test_each_bound_slot_is_saved_with_the_batch_task(self):
+        world = BatchWorld(slots=(0, 1, 2))
+        world.unsaved[world.serials[1]] = 'bound-elsewhere'
+        world.run()
+        self.assertEqual([(key, serial) for key, serial, _ in world.saved],
+                         [('ctl/0', SERIAL_A), ('ctl/1', SERIAL_B), ('ctl/2', SERIAL_C)])
+        self.assertTrue(all(options['task_id'] == TASK for _, _, options in world.saved))
+        records = {params['slot']: params['slot_binding'] for params in world.go.params('slot-binding')}
+        self.assertEqual(records[0], {'state': 'saved', 'revision': '1' * 64})
+        self.assertEqual(records[1], {'state': 'identity-bound-slot-unsaved', 'reason': 'bound-elsewhere'})
+        # The failed save did not stop the batch, and the batch's own saves
+        # did not count as a wiring change.
+        self.assertEqual(world.go.receipts[2]['slot_binding']['state'], 'saved')
+        self.assertEqual(world.go.receipts[1]['status'], 'bound')
+
+    def test_duplicate_serials_are_never_saved(self):
+        world = BatchWorld(slots=(0, 1))
+        world.serials[1] = world.serials[0]
+        world.run()
+        self.assertEqual(world.saved, [])
+        self.assertEqual(world.go.params('slot-binding'), [])
+
+    def test_allow_agent_kept_for_the_same_board_and_batch_choice_for_a_new_one(self):
+        world = BatchWorld(slots=(0, 1), prior={0: SERIAL_A, 1: SERIAL_C})
+        world.consoles[0].serial = SERIAL_A
+        world.run()
+        permissions = {key: options['allow_agent'] for key, _, options in world.saved}
+        self.assertEqual(permissions, {'ctl/0': None, 'ctl/1': False})
+        world = BatchWorld(slots=(0,), allow_agent=True)
+        world.run()
+        self.assertIs(world.saved[0][2]['allow_agent'], True)
+
+    def test_a_rejected_save_record_keeps_the_batch_running(self):
+        from decklab_core.tasks import TaskError
+        world = BatchWorld()
+        world.refuse['slot-binding'] = TaskError('identification batch or slot state changed', 409)
+        world.run()
+        self.assertEqual(len(world.saved), 2)
+        self.assertEqual(len(world.go.params('bind-slot')), 2)
 
     def test_progress_uses_only_go_stage_names(self):
         from decklab_core.native_batch_identify import PHASES
