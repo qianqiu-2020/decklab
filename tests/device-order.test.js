@@ -627,6 +627,27 @@ test('numbering is disabled when the visible rows have no addressable port', asy
   assert.equal(h.byId('device-number-ports').disabled, false);
 });
 
+test('numbering stays disabled against a collector that does not advertise addressable ports', async () => {
+  // An older collector omits port_addressable and rejects every numbering
+  // request with 接口位置无效, so the button must not invite that request.
+  const h = harness();
+  await h.poll([board('A', {by_path:'usb-0:1.2'}), board('B', {by_path:'usb-0:1.1'})]);
+  const sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'1'}, revision:'r1'});
+  assert.deepEqual(h.order(), ['B', 'A']);
+  assert.equal(h.byId('device-number-ports').disabled, true);
+  h.byId('device-number-ports').click();
+  assert.equal(h.requests.some(request => request.method === 'POST'), false);
+  // Once the collector is upgraded and marks its rows, numbering is offered.
+  await h.poll([board('A', {by_path:'usb-0:1.2', port_addressable:true}),
+    board('B', {by_path:'usb-0:1.1', port_addressable:true})]);
+  assert.equal(h.byId('device-number-ports').disabled, false);
+  h.byId('device-number-ports').click();
+  const post = h.requests.find(request => request.method === 'POST');
+  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1', 'usb-0:1.2']});
+});
+
 test('COM-keyed ports are display-only and excluded from numbering', async () => {
   const h = harness();
   await h.poll([board('A', {by_path:'COM7', port_alias:'A3', port_addressable:false}),

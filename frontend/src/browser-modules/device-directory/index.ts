@@ -101,6 +101,13 @@ function create(options: Options) {
     renderDevices(lastDevices);
   }, () => numberPorts());
 
+  // A collector that supports numbering marks every row with a boolean
+  // port_addressable. An older collector omits the field and rejects every
+  // numbering request, so a missing field never counts as addressable.
+  function numberablePort(device: Board) {
+    return !!portOf(device) && device.port_addressable === true;
+  }
+
   function updateOverview(list: Board[], numberable?: boolean) {
     const view: Overview = {query: searchText, filter: statusFilter, sort: order.mode,
       online: 0, offline: 0, pending: 0};
@@ -114,7 +121,7 @@ function create(options: Options) {
     // Numbering acts on the rows the filters leave visible, so the button must
     // follow that same set instead of the whole inventory.
     view.canNumber = aliasesReadable && order.mode === 'port'
-      && (numberable ?? list.some(device => !!portOf(device) && device.port_addressable !== false));
+      && (numberable ?? list.some(numberablePort));
     renderOverview(view);
   }
 
@@ -198,7 +205,7 @@ function create(options: Options) {
       const device = visibleDevices.get(id);
       const port = device ? portOf(device) : '';
       // COM-name keys drift with enumeration and can never be a port: target.
-      if (device && port && device.port_addressable !== false && !ports.includes(port)) ports.push(port);
+      if (device && numberablePort(device) && !ports.includes(port)) ports.push(port);
     }
     if (!ports.length) return;
     if (!window.confirm('将当前按接口顺序的 ' + ports.length + ' 个接口编号为 0–' + (ports.length - 1) + '？')) return;
@@ -365,7 +372,7 @@ function create(options: Options) {
       return [device.attachment_label, device.label, device.key, device.serial, device.hostname, portAliases[portOf(device)],
         device.by_path, device.last_path, device.dev, device.last_dev, ...usbPaths].join(' ').toLowerCase().includes(query);
     });
-    updateOverview(list, visible.some(device => !!portOf(device) && device.port_addressable !== false));
+    updateOverview(list, visible.some(numberablePort));
     visibleOrder = visible.map(orderId);
     rowPorts = new Map(visible.map((device, index) => [visibleOrder[index], portOf(device)]));
     const occupied = new Set(list.map(portOf));
