@@ -62,6 +62,7 @@ type boardAdmission struct {
 	Remote             *remoteBoardAdmission   `json:"remote,omitempty"`
 	ResolveDownload    bool                    `json:"resolve_flash_target,omitempty"`
 	DownloadMaintainer bool                    `json:"download_maintainer,omitempty"`
+	DownloadUSBOnly    bool                    `json:"download_usb_only,omitempty"`
 	CaseRun            *shellCaseAttempt       `json:"case_run,omitempty"`
 	SlotControl        *slotControlAdmission   `json:"slot_control,omitempty"`
 	Identify           *uartIdentifyAttachment `json:"identify_attachment,omitempty"`
@@ -112,6 +113,9 @@ type boardTaskBinding struct {
 	// Batch marks a batch identification. Older releases ignore the field
 	// and see a pending slot identification; see identify_batch.go.
 	Batch *identifyBatchState `json:"identify_batch,omitempty"`
+	// USBOnly marks a controlled download for a board without a console.
+	// v1.19.184 recovery ignores this field and reads the same board hold.
+	USBOnly bool `json:"usb_only,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -161,6 +165,12 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 				(serial == "" || binding.IdentifiedSerial == serial))
 	}
 	if binding.IdentifiedSerial != "" || binding.Association != nil || binding.AssociationSnapshot != "" {
+		return false
+	}
+	if binding.Download != nil && binding.Download.USBOnly != binding.USBOnly ||
+		binding.USBOnly && (kind != controlDownloadKind || !binding.ResolveDownload || binding.Offline ||
+			serial == "" || binding.LeaseID != "" || binding.LeaseRevision != 0 ||
+			binding.SlotControl != nil || binding.USBPort != "") {
 		return false
 	}
 	if binding.SlotControl != nil {
@@ -272,6 +282,17 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 	}
 	admission := req.desktopAdmission
+	if req.DownloadUSBOnly {
+		// A USB-only download is owner-only, requires no console connection.
+		if req.Kind != controlDownloadKind || !req.ResolveDownload || req.Actor != "web" || req.DownloadMaintainer ||
+			req.ConnectionID != "" || req.Offline || req.Proof != nil || req.USBPort != "" || req.Remote != nil ||
+			req.SlotControl != nil || req.Identify != nil || req.Association != nil || req.SerialRescue != nil || req.CaseRun != nil {
+			return desktopAdmissionResult{}, &QueueFailure{400, "invalid USB-only download request"}
+		}
+		// validateDesktopAdmission requires a non-empty ConnectionID; use the
+		// serial as a stand-in. The real task_targets row stores empty string.
+		admission.ConnectionID = req.Serial
+	}
 	if req.Association != nil && (req.Kind != uartIdentifyKind || req.Serial != "" || req.Identify == nil) {
 		return desktopAdmissionResult{}, staleUARTAssociation
 	}
@@ -343,15 +364,17 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			}
 			if req.Kind == controlDownloadKind {
 				var origin, connection sql.NullString
+				var replayUSBOnly bool
 				err := tx.QueryRowContext(ctx, `SELECT
 					(SELECT json_extract(document,'$.slot_control') FROM flash_details WHERE task_id=?),
-					(SELECT connection_id FROM task_targets WHERE task_id=?)`, plan.TaskID, plan.TaskID).
-					Scan(&origin, &connection)
+					(SELECT connection_id FROM task_targets WHERE task_id=?),
+					coalesce((SELECT json_extract(document,'$.usb_only') FROM flash_details WHERE task_id=?),0)`,
+					plan.TaskID, plan.TaskID, plan.TaskID).Scan(&origin, &connection, &replayUSBOnly)
 				if err != nil {
 					return reply, err
 				}
 				var previous slotControlAdmission
-				if origin.Valid != (req.SlotControl != nil) || req.SlotControl != nil &&
+				if replayUSBOnly != req.DownloadUSBOnly || origin.Valid != (req.SlotControl != nil) || req.SlotControl != nil &&
 					(connection.String != req.ConnectionID || json.Unmarshal([]byte(origin.String), &previous) != nil ||
 						previous != *req.SlotControl) {
 					return reply, boardRequestConflict()
@@ -383,7 +406,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			if err := req.SlotControl.validateTarget(ctx, tx, req.ConnectionID, ""); err != nil {
 				return reply, err
 			}
-		} else if err := validateControlAttachment(ctx, tx, req.Serial, req.ConnectionID, req.Offline); err != nil {
+		} else if err := validateControlAttachment(ctx, tx, req.Serial, req.ConnectionID, req.Offline || req.DownloadUSBOnly); err != nil {
 			return reply, err
 		}
 		if req.Identify != nil && req.Identify.BootMarker != "" {
@@ -456,6 +479,12 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			resources = req.SlotControl.resources(req.ConnectionID)
 		} else if err := checkBoardHolds(ctx, tx, req.Serial); err != nil {
 			return reply, err
+		} else if req.DownloadUSBOnly {
+			// A board without console cannot be leased, but a USB-only download
+			// still needs an idle board so it is the sole active task.
+			if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
+				return reply, err
+			}
 		}
 		if req.USBPort != "" && !strings.HasPrefix(req.USBPort, "win-") {
 			endpoint := strings.Replace(req.USBPort, "-", ".", 1)
@@ -483,7 +512,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline, Remote: req.Remote, Identify: req.Identify,
 			ResolveDownload: req.ResolveDownload, CaseRun: caseRun, SlotControl: req.SlotControl,
-			Association: association, SerialRescue: req.SerialRescue}
+			Association: association, SerialRescue: req.SerialRescue, USBOnly: req.DownloadUSBOnly}
 		if req.Proof != nil {
 			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
 		}
