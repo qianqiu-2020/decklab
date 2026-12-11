@@ -549,12 +549,14 @@ func bindProbeEcho(ctx context.Context, tx *sql.Tx, req flashProbeRequest, seria
 			return err
 		}
 	}
+	// Same rule as the identity binds: a history bookkeeping error fails this
+	// finish and rolls the binding back, but never stops the registry worker.
 	if err := ensurePortIntervals(ctx, tx); err != nil {
-		return err
+		return portHistoryFailure(err)
 	}
 	if err := recordPortInterval(ctx, tx, serial, link.ByPath, req.PortAlias, link.ConnectionID,
 		"usb-link", now); err != nil {
-		return err
+		return portHistoryFailure(err)
 	}
 	return store("linked", "")
 }
