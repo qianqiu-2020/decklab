@@ -470,7 +470,12 @@ class Batch:
         # a board new to the slot takes the batch's choice.
         permission = None if plan.prior == serial else self.allow_agent
         saved = slots.save_identified_slot(self.origin, plan.key, serial, allow_agent=permission,
-                                           task_id=self.task_id, inventory=plan.inventory)
+                                           task_id=self.task_id, inventory=plan.inventory,
+                                           expected_revision=self.revision)
+        if saved.get('state') != 'saved' and saved.get('reason') == 'wiring-changed':
+            # Someone else changed the wiring since this batch last saw it.
+            # Never save on top of it; the remaining slots stay not-run.
+            raise BatchStopped(WIRING_CHANGED, 409)
         if saved.get('state') == 'saved' and saved.get('revision'):
             # This batch's own save moves the settings revision; any other
             # change still stops the batch at the next wiring check.

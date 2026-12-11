@@ -441,6 +441,17 @@ class ControlSlotsTests(unittest.TestCase):
         self.assertEqual((row['serial'], row['allow_agent']), ('B', False), 'a new board never inherits permission')
         self.assertEqual(self.manager.hardware.command('B', 'reset', 'web').key, ONE)
 
+    def test_auto_save_with_an_expected_revision_refuses_a_foreign_change(self):
+        self.save(self.scan(), {ONE: 'A'})
+        revision = self.settings.snapshot()['revision']
+        document = json.loads(json.dumps(self.settings.snapshot()['configuration']['documents']['hardware']))
+        document['home_assistant'][URL]['slots'][ONE]['allow_agent'] = False
+        self.settings.save({'version': 1, 'documents': {'hardware': document}}, revision)
+        saved = self.slots.save_identified_slot(URL, ONE, 'B', inventory=slot('controllerA'),
+                                                expected_revision=revision)
+        self.assertEqual((saved['state'], saved['reason']), ('identity-bound-slot-unsaved', 'wiring-changed'))
+        self.assertEqual(self.slot_row(ONE)['serial'], 'A')
+
     def test_auto_save_retries_one_revision_conflict_then_reports_pending_save(self):
         self.save(self.scan(), {ONE: 'A'})
         live = slot('controllerA')

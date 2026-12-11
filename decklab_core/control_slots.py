@@ -146,7 +146,8 @@ class ControlSlots:
             activate(saved['revision'])
         return saved['revision']
 
-    def save_identified_slot(self, origin, key, serial, *, allow_agent=None, task_id='', inventory=None):
+    def save_identified_slot(self, origin, key, serial, *, allow_agent=None, task_id='', inventory=None,
+                             expected_revision=''):
         """Save the Home Assistant slot binding of an identified board.
 
         Shared by the single-slot identification and the batch. The identity
@@ -155,12 +156,17 @@ class ControlSlots:
         slot manually. Each attempt re-reads the settings snapshot; a revision
         conflict is retried once.
 
+        ``expected_revision`` pins the wiring revision the caller last saw.
+        When someone else changed the settings since then, nothing is saved
+        and the result is ``identity-bound-slot-unsaved`` with reason
+        ``wiring-changed``; the batch uses this to stop instead of silently
+        adopting a foreign wiring change.
+
         ``allow_agent`` None keeps the value of the same board already bound
-        to this slot. A board new to the slot never inherits the previous
-        board's AI permission and starts with False. Label and port interval
-        live in the registry and are untouched here. ``task_id`` names a
-        running batch whose own holds the Go wiring check may ignore; a
-        finished single-slot task has none.
+        to this slot. A board new to the slot starts with its AI permission
+        enabled. Label and port interval live in the registry and are
+        untouched here. ``task_id`` names a running batch whose own holds the
+        Go wiring check may ignore; a finished single-slot task has none.
 
         Returns {'state': 'saved', 'revision': ...} or
         {'state': 'identity-bound-slot-unsaved', 'reason': ..., 'message': ...}.
@@ -168,7 +174,8 @@ class ControlSlots:
         last = 'rejected'
         for _ in range(2):
             try:
-                return self._save_identified_slot(origin, key, serial, allow_agent, task_id, inventory)
+                return self._save_identified_slot(origin, key, serial, allow_agent, task_id, inventory,
+                                                  expected_revision)
             except _SlotSaveSkipped as skipped:
                 return _unsaved(skipped.reason)
             except SettingsError as error:
@@ -184,12 +191,14 @@ class ControlSlots:
                 return _unsaved('unavailable')
         return _unsaved(last)
 
-    def _save_identified_slot(self, origin, key, serial, allow_agent, task_id, inventory):
+    def _save_identified_slot(self, origin, key, serial, allow_agent, task_id, inventory, expected_revision):
         if self.settings is None:
             raise _SlotSaveSkipped('unavailable')
         owner = self._registry()
         with (self.manager.lock if owner is not None else nullcontext()), self.lock:
             snapshot = self.settings.snapshot(secrets=True)
+            if expected_revision and snapshot['revision'] != expected_revision:
+                raise _SlotSaveSkipped('wiring-changed')
             document = snapshot['configuration']['documents'].get('hardware', {})
             if self.manager.hardware.document != document:
                 raise _SlotSaveSkipped('wiring-changed')

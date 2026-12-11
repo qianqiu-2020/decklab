@@ -211,6 +211,9 @@ class BatchWorld:
         self.context.check = self.check
 
     def save(self, origin, key, serial, **options):
+        if options.get('expected_revision', self.revision) != self.revision:
+            return {'state': 'identity-bound-slot-unsaved', 'reason': 'wiring-changed',
+                    'message': '接线清单已变化'}
         self.saved.append((key, serial, options))
         if serial in self.unsaved:
             return {'state': 'identity-bound-slot-unsaved', 'reason': self.unsaved[serial], 'message': '身份已绑定、槽位未保存'}
@@ -470,6 +473,16 @@ class BatchWorkerTests(unittest.TestCase):
         store.advance(TASK, 'fail', error='task cancelled\n', cancelled=True)
         self.assertEqual(world.go.params('fail')[-1],
                          {'task_id': TASK, 'actor': 'web', 'error': 'task cancelled ', 'cleanup_confirmed': True})
+
+    def test_a_foreign_wiring_change_before_the_save_stops_the_batch(self):
+        from decklab_core.native_batch_identify import BatchStopped
+        world = BatchWorld()
+        world.wrap(lambda action: action == 'bind-slot' and setattr(world, 'revision', 'x' * 64))
+        with self.assertRaises(BatchStopped):
+            world.run()
+        self.assertEqual(world.saved, [])
+        self.assertEqual(len(world.go.params('bind-slot')), 1)
+        self.assertEqual(world.go.params('slot-binding'), [])
 
     def test_each_bound_slot_is_saved_with_the_batch_task(self):
         world = BatchWorld(slots=(0, 1, 2))
