@@ -93,7 +93,9 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 	if req.ConnectionID != nil && (*req.ConnectionID == "" || utf8.RuneCountInString(*req.ConnectionID) > 80) {
 		return &QueueFailure{400, "invalid connection identity"}
 	}
-	if req.SlotTaskID != "" && (req.Action != "bind-slot-control" || !taskReceiptID.MatchString(req.SlotTaskID)) {
+	verified := req.Action == "record-identification" && req.SourceEvent == "slot-verified"
+	if (req.SlotTaskID != "" || verified) && (req.Action != "bind-slot-control" && !verified ||
+		!taskReceiptID.MatchString(req.SlotTaskID)) {
 		return &QueueFailure{400, "invalid slot identification task"}
 	}
 	if req.IdentifyTaskID != "" && (req.Action != "bind-uart-identify" || !taskReceiptID.MatchString(req.IdentifyTaskID)) {
@@ -141,7 +143,7 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 			return &QueueFailure{400, "invalid connection identity"}
 		}
 	case "record-identification":
-		if req.SourceEvent != "identified" && req.SourceEvent != "identified-usb-link" {
+		if req.SourceEvent != "identified" && req.SourceEvent != "identified-usb-link" && !verified {
 			return &QueueFailure{400, "invalid board identification event"}
 		}
 	case "record-adb-path":
@@ -545,6 +547,12 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 					Scan(reply.DetectedAt)
 			}
 		case "record-identification", "record-adb-path":
+			if req.SourceEvent == "slot-verified" {
+				err = verifySlotControl(ctx, tx, req, now)
+				changed := err == nil
+				reply.Changed = &changed
+				break
+			}
 			detail := []rune(req.Path)
 			if len(detail) > 2048 {
 				detail = detail[:2048]

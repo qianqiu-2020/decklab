@@ -41,7 +41,14 @@ const (
 	wiringDiagnosisStepCount    = 8
 	wiringDiagnosisModeIdentity = "identity"
 	wiringDiagnosisModePairOnly = "pair-only"
+	// verify resets an already bound slot. The bound board's own UART is
+	// expected to answer, and the identity is never bound again.
+	wiringDiagnosisModeVerify = "verify"
 )
+
+func validWiringMode(mode string) bool {
+	return wiringEnum(mode, wiringDiagnosisModeIdentity, wiringDiagnosisModePairOnly, wiringDiagnosisModeVerify)
+}
 
 // The fixed classification order. The first failing step decides the code.
 var wiringDiagnosisSteps = [wiringDiagnosisStepCount]string{
@@ -177,6 +184,9 @@ type wiringDiagnosisEvidence struct {
 	Identity   *wiringIdentity    `json:"identity"`
 	Binding    *wiringBinding     `json:"binding"`
 	Error      string             `json:"error"`
+	// AnyUART: no UART was preselected. The UART that uniquely echoes the
+	// link nonce is the target; zero or several echoes fail.
+	AnyUART bool `json:"any_uart,omitempty"`
 }
 
 type wiringDiagnosisCheck struct {
@@ -220,7 +230,8 @@ func (p wiringPort) valid() bool {
 }
 
 func (e wiringDiagnosisEvidence) valid() bool {
-	if e.Version != wiringDiagnosisVersion || !wiringEnum(e.Mode, wiringDiagnosisModeIdentity, wiringDiagnosisModePairOnly) ||
+	if e.Version != wiringDiagnosisVersion || !validWiringMode(e.Mode) ||
+		e.Mode == wiringDiagnosisModeVerify && !e.AnyUART || e.AnyUART && e.UART != nil ||
 		!wiringText(e.Error, maxWiringReasonBytes) || len(e.BootOutput) > maxWiringBootOutputs ||
 		len(e.NewUSB) > maxWiringNewUSB {
 		return false
@@ -328,8 +339,10 @@ func (e wiringDiagnosisEvidence) controllerStep() wiringStep {
 	case e.Controller == nil || !e.Controller.Present:
 		return wiringFail("controller-offline")
 	case e.Executor == nil || !e.Executor.Available ||
-		e.Mode == wiringDiagnosisModeIdentity && !e.Executor.EEPROMIdentity:
+		e.Mode != wiringDiagnosisModePairOnly && !e.Executor.EEPROMIdentity:
 		return wiringFail("executor-unavailable")
+	case e.AnyUART:
+		// No UART was preselected; the echo step decides which one answered.
 	case e.UART != nil && e.UART.Serial != "":
 		return wiringFail("uart-already-identified")
 	case e.UART == nil || !e.UART.Collecting:
@@ -411,7 +424,12 @@ func (e wiringDiagnosisEvidence) echoStep() wiringStep {
 	case "not-sent":
 		return wiringFail("loader-unavailable")
 	}
-	if e.UART == nil || !e.UART.Collecting {
+	if e.Mode == wiringDiagnosisModeVerify {
+		// A verification may pass without any echo when the USB side reads
+		// the bound board's own serial; the identity step decides.
+		return wiringWarn("uart-not-wired")
+	}
+	if !e.AnyUART && (e.UART == nil || !e.UART.Collecting) {
 		return wiringFail("uart-not-collected")
 	}
 	return wiringFail("uart-not-wired")
@@ -534,7 +552,7 @@ func classifyWiringDiagnosis(e wiringDiagnosisEvidence) (wiringDiagnosis, error)
 func (d wiringDiagnosis) valid() bool {
 	severity, known := wiringDiagnosisCodes[d.Code]
 	if d.Version != wiringDiagnosisVersion || !known || d.Severity != severity ||
-		!wiringEnum(d.Mode, wiringDiagnosisModeIdentity, wiringDiagnosisModePairOnly) ||
+		!validWiringMode(d.Mode) ||
 		d.Step != "" && !slices.Contains(wiringDiagnosisSteps[:], d.Step) ||
 		!wiringEnum(d.IdentityStatus, "confirmed", "pending", "empty", "placeholder", "unreadable", "conflict",
 			"mismatch", "not-read") ||
