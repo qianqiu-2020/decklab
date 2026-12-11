@@ -87,6 +87,10 @@ corresponding `nor_workspace_supported` / `storage_inventory_supported` flags.
 Linux collectors that support a durable USB serial reconnect expose
 `features.serial_reconnect_task`. Submit `request_id` to `/api/rescue` and
 use the original ID with `/api/task` to resolve an uncertain response.
+A Go station backend whose owner advertises the USB-only controlled download
+exposes `features.usb_only_download`. The Web entry hides itself when the
+field is absent, because an older owner rejects the request field after the
+collector would already have admitted it.
 
 The response retains `api_version: 1` and adds
 `contract: {name: "decklab-execution", revision: 1, compatibility: ...}`.

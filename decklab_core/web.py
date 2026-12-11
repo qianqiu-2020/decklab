@@ -295,6 +295,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
             if sys.platform.startswith('linux') and getattr(registry, 'supports_board', False) is True:
                 result.payload['features']['serial_reconnect_task'] = True
+            # A USB-only download is only usable when the Go owner advertises
+            # its ready flag; an older owner rejects the request field after
+            # the collector already admitted it. The page hides the entry.
+            if getattr(registry, 'supports_board', False) is True:
+                from .native_usb_download import available as usb_only_download
+                result.payload['features']['usb_only_download'] = usb_only_download(self.manager.tasks)
             return self._json(result.status, result.payload)
 
         if self.manager is None:

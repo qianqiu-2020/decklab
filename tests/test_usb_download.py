@@ -502,5 +502,19 @@ class USBOnlyRouteTests(unittest.TestCase):
         self.assertEqual((response['code'], response['payload']['mode']), (200, 'console'))
 
 
+class UsbDownloadCapabilityTests(unittest.TestCase):
+    def test_web_capabilities_advertise_usb_only_only_with_the_owner_ready_flag(self):
+        from decklab_core import web
+        for ready, expected in ((True, True), (False, False)):
+            with self.subTest(ready=ready), patch.object(web, 'MGR', manager(FakeOwner(ready=ready))):
+                handler = web.Handler.__new__(web.Handler)
+                handler.path = '/api/capabilities'
+                handler._json = Mock()
+                handler.do_GET()
+                status, result = handler._json.call_args.args
+                self.assertEqual(status, 200)
+                self.assertEqual(result['features'].get('usb_only_download'), expected)
+
+
 if __name__ == '__main__':
     unittest.main()
