@@ -1,0 +1,768 @@
+import {createClient, errorMessage, stateLabel} from '../tasks/client';
+import type {TaskFailure} from '../tasks/model';
+import {number, type Slot, type WiringActions, type WiringState} from './model';
+
+const {h} = window.preact;
+
+/* Archived and live shapes of a batch identification. They mirror
+   native/mcp-gateway/internal/stationtask/identify_batch.go and the receipts
+   in decklab_core/native_batch_identify.py. Only the fields the panel shows
+   are typed; a server may add fields without breaking the page. */
+export interface BatchUSB {endpoint?: string; target_id?: string; target_generation?: string; linked?: boolean}
+export interface BatchSlotBinding {state?: string; reason?: string; revision?: string}
+export interface BatchRestore {requested?: boolean; result?: string; error?: string; started_at?: number; finished_at?: number}
+export interface BatchDiagnosis {code?: string; severity?: string; step?: string; identity_status?: string}
+export interface BatchRotation {checked?: boolean; applied?: boolean; previous_serial?: string; blocked_by?: string[]}
+export interface BatchReceipt {
+  slot?: number; controller?: string; status?: string; code?: string; prior_serial?: string;
+  serial?: string; identity?: {serial?: string; connection_id?: string}; uart_connection_id?: string;
+  port?: string; port_alias?: string; usb?: BatchUSB; identity_task_id?: string; blocked_by?: string[];
+  blocking_task_id?: string; rotation?: BatchRotation; slot_binding?: BatchSlotBinding;
+  restore?: BatchRestore; diagnosis?: BatchDiagnosis;
+}
+export interface BatchSummary {
+  planned?: number; probed?: number; bound?: number; rotated?: number; mismatch?: number;
+  skipped?: number; failed?: number; conflict?: number; not_run?: number;
+}
+export interface BatchProgressSlot {slot?: number; status?: string; serial?: string; port_alias?: string; restore?: BatchRestore}
+export interface BatchProgress {
+  phase?: string; done?: number; total?: number; slot?: number;
+  stages?: {phase?: string; at_ms?: number; endpoint?: string}[];
+  slots?: BatchProgressSlot[];
+}
+export interface BatchResult {
+  operation?: string; controller?: string; allow_agent?: boolean; restore_os?: boolean;
+  slots?: BatchReceipt[]; identity_conflicts?: string[]; summary?: BatchSummary;
+  cleanup_confirmed?: boolean; _task_outcome?: string;
+}
+export interface BatchTask {
+  id?: string; state?: string; kind?: string; error?: string; cancel_requested?: boolean; created?: number;
+  progress?: BatchProgress; result?: BatchResult;
+  /* The Go task document keeps the batch's own plan and current slot. */
+  flash?: {identify_batch?: StoredBatch};
+}
+
+interface StoredBatchSlot {slot?: number; prior_serial?: string}
+interface StoredBatch {
+  controller?: string; allow_agent?: boolean; restore_os?: boolean; slots?: StoredBatchSlot[];
+}
+
+interface BatchRequestSlot {slot: number; key: string; name: string; priorSerial?: string}
+interface BatchPlan {
+  controller: string; origin: string; scan: string; revision: string; slots: BatchRequestSlot[];
+  allowAgent: boolean; restoreOS: boolean;
+}
+
+export interface BatchPanelState {
+  plan: BatchPlan | null;
+  task: BatchTask | null;
+  /* Slot numbers ticked for this.controller; a new controller starts empty. */
+  selected: number[];
+  controller: string;
+  allowAgent: boolean;
+  restoreOS: boolean;
+  busy: boolean;
+  error: string;
+  startedAt: number;
+  endedAt: number;
+  cancelRequested: boolean;
+  /* The slot whose failed automatic save is being retried, and the outcome. */
+  repairing: number | null;
+  repairStatus: string;
+  repairError: string;
+}
+
+export interface BatchController {
+  state: BatchPanelState;
+  toggle(slot: number, checked: boolean, controller: string): void;
+  setAllowAgent(value: boolean): void;
+  setRestoreOS(value: boolean): void;
+  start(wiring: WiringState): Promise<void>;
+  cancel(): Promise<void>;
+  repair(wiring: WiringState, receipt: BatchReceipt): Promise<void>;
+  resume(): Promise<void>;
+  reset(): void;
+  dispose(): void;
+}
+
+const phases: Record<string, string> = {
+  'preparing-batch-slot': '准备槽位',
+  'sending-board-control': '发送下载模式请求',
+  'board-controller-acknowledged': '控制器已确认',
+  'checking-usb-identity': '等待新 USB 并核对串口',
+  'reading-board-serial': '读取板载序列号',
+  'finishing-batch-slot': '结束本槽位',
+  'committing-batch': '检查批内重复序列号',
+  'binding-batch-slot': '绑定板卡身份',
+  'saving-batch-slot': '保存槽位接线',
+  'restoring-board-os': '把已绑定的板卡复位回系统',
+  'batch-finished': '批次结束',
+};
+const statuses: Record<string, string> = {
+  waiting: '等待', probed: '已核实', bound: '已绑定', rotated: '已换板并绑定',
+  mismatch: '换板被拒绝', skipped: '已跳过', failed: '失败',
+  conflict: '序列号冲突', 'not-run': '未运行',
+};
+const codes: Record<string, string> = {
+  'controller-offline': '控制器不在线',
+  'controller-not-acknowledged': '控制器没有确认下载模式请求',
+  'no-boot-output': '复位后没有读到启动输出',
+  'boot-output-unmarked': '启动输出没有可识别的阶段标记',
+  'no-new-usb': '没有新的下载 USB 设备',
+  'ambiguous-new-usb': '同时出现多个新下载 USB 设备',
+  'loader-unavailable': '临时加载器不可用',
+  'loader-prepare-failed': '临时加载器未能启动',
+  'executor-unavailable': '刷机执行器不可用',
+  'uart-not-wired': '原串口没有回显',
+  'uart-not-collected': '原串口没有在采集',
+  'uart-ambiguous': '多根串口同时回显',
+  'uart-already-identified': '这根串口已经属于另一块板卡',
+  'echo-from-other-uart': '回显来自另一根已识别的串口',
+  'eeprom-empty': '板载序列号为空',
+  'eeprom-placeholder': '板载序列号是占位值',
+  'eeprom-conflict': '板载序列号与其他板卡冲突',
+  'eeprom-i2c-failure': '板载序列号读取失败',
+  'identity-conflict': '板载序列号存在身份冲突',
+  'serial-mismatch': '板载序列号与板卡身份不一致',
+  'serial-on-other-usb': '这块板卡已在另一个下载 USB 上',
+  'serial-online-elsewhere': '这块板卡已在另一根串口上在线',
+  'resource-held': '槽位的刷机资源被其他任务占用',
+  'prior-board-changed': '原板卡已不在登记中',
+  'prior-board-busy': '原板卡仍被占用',
+  'duplicate-serial-in-batch': '同一批里有两个槽位读到相同序列号',
+  'console-changed': '回显串口已经不在线',
+  'rotation-blocked': '换板被拒绝',
+  'board-busy': '板卡仍被占用',
+  'bind-not-run': '未进入绑定',
+  'wiring-changed': '接线或槽位清单已变化',
+  'batch-stopped': '批次已停止',
+  'cleanup-unconfirmed': '占用释放未确认',
+  ready: '已就绪',
+  'ready-pair-only': '已就绪，仅配对',
+  'pair-only-pending-serial': '已配对，等待序列号',
+  unknown: '未知原因',
+  cancelled: '已取消',
+  'task cancelled': '任务已取消',
+  'no-strong-serial': '没有可用的板载序列号',
+};
+const blockers: Record<string, string> = {
+  'center-allocation': '中心已把这台工位分给其他任务',
+  'pending-switch': '这个槽位有待处理的换板',
+  'console-owned-by-other-board': '回显串口属于另一块板卡',
+  lease: '板卡已有输入占用',
+  task: '板卡有运行中的任务',
+  resource: '槽位的刷机资源被其他任务占用',
+  'previous-board-online': '原板卡仍在另一处在线',
+  'previous-board-lease': '原板卡已有输入占用',
+  'previous-board-task': '原板卡有运行中的任务',
+  'previous-board-center-allocation': '中心已把原板卡分给其他任务',
+  'previous-usb-busy': '原板卡的下载 USB 仍被占用',
+  'connection-generation': '串口连接代次无效',
+  'board-busy': '原板卡仍被占用',
+  'task cancelled': '任务已取消',
+};
+const saveReasons: Record<string, string> = {
+  'revision-conflict': '配置版本冲突',
+  'wiring-changed': '接线或槽位清单已变化',
+  'board-busy': '板卡仍被占用',
+  'bound-elsewhere': '这块板已绑定在另一个槽位',
+  'token-not-saved': '控制器的令牌还没有保存',
+  'legacy-slot': '槽位由旧版命令配置',
+  rejected: '保存被拒绝',
+  unavailable: '保存暂不可用',
+};
+const restoreResults: Record<string, string> = {
+  reset: '已复位', failed: '复位失败', skipped: '未复位', cancelled: '复位已取消',
+};
+
+function active(state?: string) { return state === 'queued' || state === 'running'; }
+function text(value: unknown) { return typeof value === 'string' ? value : ''; }
+function codeText(code: string) { return code ? codes[code] || code : ''; }
+function blockText(code: string) { return blockers[code] || code; }
+function saveReasonText(reason?: string) { return reason ? saveReasons[reason] || reason : ''; }
+
+function saveText(receipt: BatchReceipt): string {
+  if (receipt.status === 'conflict') return '冲突，未保存';
+  const binding = receipt.slot_binding;
+  if (binding?.state === 'saved') return '已保存';
+  if (binding?.state === 'pending-save') return '身份已绑定，保存结果尚未记录';
+  if (binding?.state === 'identity-bound-slot-unsaved') {
+    const reason = saveReasonText(binding.reason);
+    return '身份已绑定、槽位未保存' + (reason ? '（' + reason + '）' : '');
+  }
+  if (receipt.status === 'bound' || receipt.status === 'rotated') return '身份已绑定，保存结果未记录';
+  return '';
+}
+
+function reasonText(receipt: BatchReceipt): string {
+  const parts: string[] = [];
+  if (receipt.blocked_by?.length) parts.push(receipt.blocked_by.map(blockText).join('、'));
+  if (receipt.blocking_task_id) parts.push('阻塞任务 ' + receipt.blocking_task_id);
+  if (receipt.rotation?.blocked_by?.length) parts.push(receipt.rotation.blocked_by.map(blockText).join('、'));
+  if (receipt.status === 'conflict') parts.push(codeText(receipt.code || 'duplicate-serial-in-batch'));
+  if (!parts.length && receipt.status === 'skipped' && receipt.code) parts.push(codeText(receipt.code));
+  return parts.join('；');
+}
+
+function diagnosisText(receipt: BatchReceipt): string {
+  const code = receipt.diagnosis?.code || '';
+  if (code && code !== 'ok') return codeText(code) + '（' + code + '）';
+  if (receipt.code && !['probed', 'bound', 'rotated', 'conflict', 'mismatch'].includes(receipt.status || '')) {
+    return codeText(receipt.code) + '（' + receipt.code + '）';
+  }
+  if (receipt.status === 'mismatch' && receipt.code) return codeText(receipt.code) + '（' + receipt.code + '）';
+  return '';
+}
+
+function restoreText(restore?: BatchRestore): string {
+  if (!restore || !restore.result) return '';
+  let label = restoreResults[restore.result] || restore.result;
+  if (restore.error) label += '：' + (blockers[restore.error] || restore.error);
+  return label;
+}
+
+/* The repair button appears only for a slot whose identity is bound while
+   its wiring write is not confirmed. Conflict and failed slots carry no
+   bound identity, so the button stays disabled and says why. A receipt
+   whose save was recorded needs no button. */
+export function repairState(receipt: BatchReceipt): {disabled: boolean; why: string} | null {
+  if (receipt.status === 'conflict') {
+    return {disabled: true, why: '序列号冲突，这个槽位没有绑定身份，不能补存。'};
+  }
+  if (receipt.status === 'failed') {
+    return {disabled: true, why: '识别失败，这个槽位没有绑定身份，不能补存。'};
+  }
+  if (receipt.status !== 'bound' && receipt.status !== 'rotated') return null;
+  const binding = receipt.slot_binding;
+  if (binding?.state === 'saved') return null;
+  if (binding && binding.state !== 'identity-bound-slot-unsaved' && binding.state !== 'pending-save') return null;
+  if (!text(receipt.serial) && !text(receipt.identity?.serial)) {
+    return {disabled: true, why: '回执没有序列号，不能补存。'};
+  }
+  return {disabled: false, why: ''};
+}
+
+/* The monitor's compact review line for one archived slot receipt. */
+export function batchStatusLabel(status?: string): string {
+  return status ? statuses[status] || status : '';
+}
+
+export function batchReceiptLine(receipt: BatchReceipt): string {
+  const parts: string[] = [];
+  const serial = text(receipt.serial) || text(receipt.identity?.serial);
+  if (serial) parts.push(serial);
+  const alias = text(receipt.port_alias);
+  if (alias) parts.push('接口别名 ' + alias);
+  const port = text(receipt.port);
+  if (port) parts.push('串口 ' + port);
+  const usb = receipt.usb ? (text(receipt.usb.endpoint) || text(receipt.usb.target_id)) : '';
+  if (usb) parts.push('USB ' + usb);
+  const save = saveText(receipt);
+  if (save) parts.push(save);
+  const reason = reasonText(receipt);
+  if (reason) parts.push('原因：' + reason);
+  const diagnosis = diagnosisText(receipt);
+  if (diagnosis) parts.push('诊断：' + diagnosis);
+  const restore = restoreText(receipt.restore);
+  if (restore) parts.push('复位：' + restore);
+  if (receipt.identity_task_id) parts.push('读序列号任务 ' + receipt.identity_task_id);
+  return parts.join(' · ');
+}
+
+export function batchSummaryText(summary?: BatchSummary): string {
+  if (!summary) return '';
+  const value = (field?: number) => String(field ?? 0);
+  return '计划 ' + value(summary.planned) + ' 个槽位 · 绑定 ' + value(summary.bound)
+    + ' · 换板 ' + value(summary.rotated) + ' · 跳过 ' + value(summary.skipped)
+    + ' · 失败 ' + value(summary.failed) + ' · 冲突 ' + value(summary.conflict)
+    + ' · 未运行 ' + value(summary.not_run);
+}
+
+/* The batch keeps the Home Assistant origin it scanned. The same controller
+   ID can be configured under an old and a new URL, so a repair must not pick
+   the first matching row from another origin. A resumed batch has no stored
+   origin; then only the dialog's own origin or a unique match is used. */
+function controllerOrigin(wiring: WiringState, controller: string, preferred: string): string {
+  if (preferred) return preferred;
+  const matches = (wiring.inventory?.controllers || []).filter(item => item.id === controller);
+  const current = matches.find(item => item.origin === wiring.origin);
+  if (current?.origin) return current.origin;
+  return matches.length === 1 ? matches[0].origin || '' : '';
+}
+
+/* Rebuild the panel's plan from a running task. The Go task document keeps
+   the controller and the planned slots, so a reloaded page shows the batch it
+   did not start. The result and progress cover a gateway that predates it. */
+function planFromTask(task: BatchTask): BatchPlan | null {
+  const stored = task.flash?.identify_batch;
+  const result = task.result || {};
+  const controller = text(stored?.controller) || text(result.controller);
+  if (!controller) return null;
+  const slots: BatchRequestSlot[] = [];
+  const seen = new Set<number>();
+  const add = (slot: unknown, prior?: unknown) => {
+    const number = Number(slot);
+    if (!Number.isInteger(number) || number < 0 || number > 3 || seen.has(number)) return;
+    seen.add(number);
+    slots.push({slot: number, key: controller + '/' + number, name: '', priorSerial: text(prior)});
+  };
+  for (const item of stored?.slots || []) add(item.slot, item.prior_serial);
+  if (!slots.length) for (const item of result.slots || []) add(item.slot, item.prior_serial);
+  if (!slots.length) for (const item of task.progress?.slots || []) add(item.slot, '');
+  slots.sort((left, right) => left.slot - right.slot);
+  return {controller, origin: '', scan: '', revision: '', slots,
+    allowAgent: (stored?.allow_agent ?? result.allow_agent) !== false,
+    restoreOS: (stored?.restore_os ?? result.restore_os) === true};
+}
+
+function duration(seconds: number): string {
+  const english = window.DeckLabI18n?.locale === 'en';
+  if (seconds < 60) return seconds + (english ? ' s' : ' 秒');
+  const minutes = Math.floor(seconds / 60), rest = seconds % 60;
+  return english ? minutes + ' min' + (rest ? ' ' + rest + ' s' : '')
+    : minutes + ' 分' + (rest ? ' ' + rest + ' 秒' : '');
+}
+
+function elapsed(state: BatchPanelState): string {
+  if (!state.startedAt) return '';
+  const end = state.endedAt || Date.now();
+  return duration(Math.max(0, Math.round((end - state.startedAt) / 1000)));
+}
+
+function controllerRows(wiring: WiringState): Slot[] {
+  return wiring.groups?.find(group => group.id === wiring.controller)?.rows || [];
+}
+
+function slotNumber(row: Slot): number { return Number(number(row)); }
+
+function supported(row: Slot | undefined): boolean {
+  return !!row && row.present !== false && !!row.entities?.['enter-download'];
+}
+
+function requestId(browser: Window): string {
+  return Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function failureText(error: unknown): string {
+  const failure = error as TaskFailure;
+  return errorMessage(failure?.message) || String(error);
+}
+
+class Panel implements BatchController {
+  state: BatchPanelState = {
+    plan: null, task: null, selected: [], controller: '', allowAgent: true, restoreOS: false,
+    busy: false, error: '', startedAt: 0, endedAt: 0, cancelRequested: false,
+    repairing: null, repairStatus: '', repairError: '',
+  };
+  private client: ReturnType<typeof createClient>;
+  private disposed = false;
+  private ended = false;
+
+  constructor(private browser: Window, private redraw: () => void, private present: () => boolean,
+              private wiringChanged: () => void | Promise<void>) {
+    this.client = createClient(browser.DeckLabUI.fetch.bind(browser.DeckLabUI));
+  }
+
+  /* window.confirm bypasses the page's text translation. */
+  private translate(value: string): string {
+    return this.browser.DeckLabI18n?.translate(value) ?? value;
+  }
+
+  toggle(slot: number, checked: boolean, controller: string) {
+    if (this.state.controller !== controller) {
+      this.state.controller = controller;
+      this.state.selected = [];
+    }
+    const selected = new Set(this.state.selected);
+    if (checked) selected.add(slot); else selected.delete(slot);
+    this.state.selected = [...selected].sort((left, right) => left - right);
+    this.state.error = '';
+    this.redraw();
+  }
+
+  setAllowAgent(value: boolean) { this.state.allowAgent = value; this.redraw(); }
+  setRestoreOS(value: boolean) { this.state.restoreOS = value; this.redraw(); }
+
+  async start(wiring: WiringState) {
+    if (this.state.busy || active(this.state.task?.state)) return;
+    const controller = wiring.controller;
+    const rows = controllerRows(wiring);
+    const byNumber = new Map(rows.map(row => [slotNumber(row), row]));
+    const picked = (this.state.controller === controller ? this.state.selected : [])
+      .filter(slot => supported(byNumber.get(slot)));
+    const scan = wiring.scanId, revision = wiring.inventory?.revision || '';
+    if (!controller || !scan || !revision || !picked.length) return;
+    const labels = picked.map(slot => this.translate('槽位 ') + slot).join('、');
+    if (!this.browser.confirm(this.translate('确认按槽位顺序逐个复位这些槽位？每块板卡会进入下载模式，识别后立即保存。')
+        + '\n' + labels)) return;
+    const plan: BatchPlan = {
+      controller, origin: wiring.origin, scan, revision,
+      slots: picked.map(slot => ({slot, key: controller + '/' + slot,
+        name: text(byNumber.get(slot)?.name), priorSerial: text(byNumber.get(slot)?.serial)})),
+      allowAgent: this.state.allowAgent, restoreOS: this.state.restoreOS,
+    };
+    this.state.plan = plan;
+    this.state.task = null;
+    this.state.error = '';
+    this.state.repairing = null;
+    this.state.repairStatus = '';
+    this.state.repairError = '';
+    this.state.startedAt = Date.now();
+    this.state.endedAt = 0;
+    this.state.cancelRequested = false;
+    this.state.busy = true;
+    this.ended = false;
+    this.redraw();
+    let task: BatchTask;
+    try {
+      const started = await this.client.request<{task?: BatchTask}>('/api/identify-batch', {
+        scan, slots: plan.slots.map(slot => slot.key), revision,
+        allow_agent: plan.allowAgent, restore_os: plan.restoreOS, request_id: requestId(this.browser),
+      });
+      if (!started?.task?.id) throw new Error('批量识别没有返回任务号');
+      task = started.task;
+    } catch (error) {
+      this.state.busy = false;
+      this.state.endedAt = Date.now();
+      if (this.present()) {
+        /* A Web-only update can load this panel against a collector that
+           predates the batch route; its fallback answers 404 not found. */
+        this.state.error = (error as TaskFailure)?.status === 404
+          ? '当前工位不支持批量识别，请升级工位后端。' : failureText(error);
+        this.redraw();
+      }
+      return;
+    }
+    this.state.task = task;
+    this.redraw();
+    await this.watch(task);
+  }
+
+  private async watch(task: BatchTask) {
+    try {
+      await this.client.watchResult<BatchTask, BatchResult>(task, {key: ''}, current => {
+        this.state.task = current;
+        if (!active(current.state)) {
+          this.state.endedAt ||= Date.now();
+          this.state.busy = false;
+        }
+        this.redraw();
+      }, () => this.present() && !this.disposed);
+    } catch (error) {
+      const failure = error as TaskFailure;
+      if (failure?.task) this.state.task = failure.task;
+      if (this.present() && this.state.task?.state !== 'cancelled') {
+        this.state.error = failureText(error);
+      }
+    } finally {
+      const current = this.state.task;
+      if (current?.state && !active(current.state)) {
+        this.state.endedAt ||= Date.now();
+        this.finish();
+      }
+      this.state.busy = false;
+      if (this.present()) this.redraw();
+    }
+  }
+
+  /* A batch save moves the wiring revision. Refresh what the dialog and the
+     other wiring views read before offering the next scan or batch. */
+  private finish() {
+    if (this.ended) return;
+    this.ended = true;
+    void this.wiringChanged();
+  }
+
+  async cancel() {
+    const task = this.state.task;
+    if (!task?.id || !active(task.state) || this.state.cancelRequested) return;
+    this.state.cancelRequested = true;
+    this.state.error = '';
+    this.redraw();
+    try {
+      await this.client.request('/api/task-cancel', {id: task.id, actor: 'web'});
+    } catch (error) {
+      if (this.present()) {
+        this.state.cancelRequested = false;
+        this.state.error = failureText(error);
+      }
+    }
+    if (this.present()) this.redraw();
+  }
+
+  /* Retry the automatic slot save that failed after the identity was bound.
+     The collector writes the same slot the automatic save would have written;
+     this only shows the new record and never resets or rebinds anything. */
+  async repair(wiring: WiringState, receipt: BatchReceipt) {
+    const slot = receipt.slot;
+    const plan = this.state.plan;
+    const planned = plan?.slots.find(item => item.slot === slot);
+    const serial = text(receipt.serial) || text(receipt.identity?.serial);
+    const decision = repairState(receipt);
+    if (slot === undefined || !plan || !planned || !serial || !decision || decision.disabled
+        || this.state.repairing !== null || this.state.busy || active(this.state.task?.state)) return;
+    const origin = controllerOrigin(wiring, plan.controller, plan.origin);
+    if (!origin) {
+      this.state.repairError = '没有可用的 Home Assistant 地址，不能补存。';
+      this.redraw();
+      return;
+    }
+    this.state.repairing = slot;
+    this.state.repairStatus = '正在补存这个槽位的接线…';
+    this.state.repairError = '';
+    this.redraw();
+    try {
+      const allow = planned.priorSerial === serial ? undefined : plan.allowAgent;
+      const saved = await this.client.request<{state?: string; reason?: string; message?: string; revision?: string}>(
+        '/api/control-slots', {action: 'retry-slot-save', origin, key: planned.key, serial,
+          ...(allow === undefined ? {} : {allow_agent: allow})});
+      const record: BatchSlotBinding = {state: saved?.state, reason: saved?.reason, revision: saved?.revision};
+      const target = this.state.task?.result?.slots?.find(row => row.slot === slot);
+      if (target) target.slot_binding = record;
+      if (this.present()) {
+        this.state.repairStatus = record.state === 'saved' ? '槽位接线已保存。'
+          : '槽位接线仍未保存：' + (saveReasonText(record.reason) || saved?.message || '原因未知');
+      }
+      if (record.state === 'saved') void this.wiringChanged();
+    } catch (error) {
+      if (this.present()) this.state.repairError = failureText(error);
+    } finally {
+      this.state.repairing = null;
+      if (this.present()) this.redraw();
+    }
+  }
+
+  /* A reloaded page has no local plan. Find the batch that still holds the
+     USB enumeration lock and follow it instead of offering a second start.
+     A list failure only means no batch was reattached. */
+  async resume() {
+    if (this.disposed || this.state.task || this.state.busy) return;
+    let tasks: BatchTask[] = [];
+    try {
+      const data = await this.client.request<{tasks?: BatchTask[]}>('/api/tasks?limit=20&offset=0');
+      tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+    } catch {
+      return;
+    }
+    if (!this.present() || this.state.task || this.disposed) return;
+    const running = tasks.find(task => active(task.state) && task.kind === 'hardware-enter-download'
+      && task.result?.operation === 'identify-batch');
+    if (!running) return;
+    const plan = planFromTask(running);
+    if (!plan) return;
+    this.state.plan = plan;
+    this.state.allowAgent = plan.allowAgent;
+    this.state.restoreOS = plan.restoreOS;
+    this.state.task = running;
+    this.state.startedAt = typeof running.created === 'number' && running.created > 0
+      ? running.created * 1000 : Date.now();
+    this.state.error = '';
+    this.redraw();
+    await this.watch(running);
+  }
+
+  /* A different controller shows its own slots; the previous result belongs
+     to the controller it ran on. A running batch keeps its live progress. */
+  reset() {
+    if (active(this.state.task?.state)) return;
+    this.state.plan = null;
+    this.state.task = null;
+    this.state.selected = [];
+    this.state.controller = '';
+    this.state.error = '';
+    this.state.startedAt = 0;
+    this.state.endedAt = 0;
+    this.state.cancelRequested = false;
+    this.state.repairing = null;
+    this.state.repairStatus = '';
+    this.state.repairError = '';
+    this.redraw();
+  }
+
+  dispose() { this.disposed = true; }
+}
+
+export function createBatchPanel(browser: Window, redraw: () => void, present: () => boolean,
+                                 wiringChanged: () => void | Promise<void>): BatchController {
+  return new Panel(browser, redraw, present, wiringChanged);
+}
+
+interface RowView {
+  slot: number; name: string; status: string; serial: string; alias: string; usb: string;
+  save: string; reason: string; diagnosis: string; restore: string;
+  receipt: BatchReceipt; repair: {disabled: boolean; why: string} | null;
+}
+
+function rows(wiring: WiringState, state: BatchPanelState): RowView[] {
+  const plan = state.plan;
+  if (!plan) return [];
+  const progress = new Map((state.task?.progress?.slots || []).map(row => [row.slot, row]));
+  const receipts = new Map((state.task?.result?.slots || []).map(row => [row.slot, row]));
+  return plan.slots.map(planned => {
+    const live = progress.get(planned.slot);
+    const receipt: BatchReceipt = receipts.get(planned.slot) || {
+      slot: planned.slot, status: live?.status, serial: live?.serial, port_alias: live?.port_alias,
+      restore: live?.restore,
+    };
+    const status = receipt.status || 'waiting';
+    const usb = receipt.usb?.endpoint || receipt.usb?.target_id || '';
+    return {
+      slot: planned.slot, name: planned.name, status,
+      serial: text(receipt.serial) || text(receipt.identity?.serial),
+      alias: text(receipt.port_alias),
+      usb: text(usb),
+      save: saveText(receipt),
+      reason: reasonText(receipt),
+      diagnosis: diagnosisText(receipt),
+      restore: restoreText(receipt.restore),
+      receipt,
+      repair: receipts.has(planned.slot) ? repairState(receipt) : null,
+    };
+  });
+}
+
+function summaryLine(task: BatchTask): string {
+  return batchSummaryText(task.result?.summary);
+}
+
+function endingText(task?: BatchTask | null): string {
+  if (!task?.state) return '';
+  if (task.state === 'cancelled') {
+    return '批量识别已取消。还没有运行的槽位没有复位，保持原状。';
+  }
+  if (task.state === 'failed' || task.state === 'interrupted') {
+    return '批量识别已停止：' + (errorMessage(task.error) || stateLabel(task.state) || '任务失败');
+  }
+  if (task.state === 'completed') return '批量识别已结束。';
+  return '';
+}
+
+function ProgressLine({state, wiring, batch}: {state: BatchPanelState; wiring: WiringState; batch: BatchController}) {
+  const task = state.task;
+  /* A failure keeps its summary and cleanup warning visible: the alert is one
+     line above them, not a replacement for them. */
+  const error = state.error ? h('p', {className:'wiring-batch-error', role:'alert'}, state.error) : null;
+  if (!task) return error || (state.plan ? h('p', {className:'log-note', role:'status'}, '正在提交批量识别…') : null);
+  if (active(task.state)) {
+    const current = task.progress?.slot;
+    const phase = phases[task.progress?.phase || ''] || '';
+    const done = task.progress?.done, total = task.progress?.total;
+    return h('div', {className:'wiring-batch-progress', role:'status'},
+      error,
+      h('span', null, current === undefined ? '正在批量识别。' : '当前槽位 ' + current + '。'),
+      phase ? h('span', null, '阶段：' + phase + '。') : null,
+      done !== undefined && total !== undefined ? h('span', null, '已完成 ' + done + '/' + total + ' 个槽位。') : null,
+      state.startedAt ? h('span', null, '用时 ' + elapsed(state) + '。') : null,
+      state.cancelRequested || task.cancel_requested ? h('span', null, '已请求取消，正在等待当前槽位停止。') : null);
+  }
+  const ending = state.error && task.state !== 'cancelled' ? '批量识别已停止。' : endingText(task);
+  const summary = summaryLine(task);
+  return h('div', {className:'wiring-batch-progress', role:'status'},
+    error,
+    h('span', null, ending),
+    summary ? h('span', null, summary + '。') : null,
+    state.startedAt ? h('span', null, '用时 ' + elapsed(state) + '。') : null,
+    task.result?.cleanup_confirmed === false
+      ? h('span', {className:'wiring-batch-warning'}, '有槽位的占用还没有确认释放，请在任务详情里核实。') : null);
+}
+
+function RepairLine({state}: {state: BatchPanelState}) {
+  if (state.repairError) {
+    return h('p', {className:'wiring-batch-error', role:'alert'}, '补存失败：' + state.repairError);
+  }
+  if (state.repairStatus) {
+    return h('p', {className:'wiring-batch-progress', role:'status'}, state.repairStatus);
+  }
+  return null;
+}
+
+function SlotTable({state, wiring, batch}: {state: BatchPanelState; wiring: WiringState; batch: BatchController}) {
+  const data = rows(wiring, state);
+  if (!data.length) return null;
+  /* A repair writes the settings and moves the revision the batch compares
+     against, so it stays unavailable until the batch has stopped. */
+  const running = state.busy || active(state.task?.state);
+  return h('div', {className:'wiring-batch-table-wrap'},
+    h('table', {className:'wiring-batch-table'},
+      h('thead', null, h('tr', null,
+        ['槽位', '状态', '序列号', '接口别名', 'USB 端口', '保存', '原因', '诊断', '复位', '补存']
+          .map(label => h('th', {key:label}, label)))),
+      h('tbody', null, data.map(row => h('tr', {key:row.slot, 'data-status':row.status},
+        h('td', null, '槽位 ' + row.slot),
+        h('td', null, statuses[row.status] || row.status),
+        h('td', {'data-i18n-ignore':''}, row.serial || '—'),
+        h('td', {'data-i18n-ignore':''}, row.alias || '—'),
+        h('td', {'data-i18n-ignore':''}, row.usb || '—'),
+        h('td', null, row.save || '—'),
+        h('td', null, row.reason || '—'),
+        h('td', null, row.diagnosis || '—'),
+        h('td', null, row.restore || '—'),
+        h('td', null, row.repair ? h('div', {className:'wiring-batch-repair'},
+          h('button', {type:'button', id:'wiring-batch-repair-' + row.slot,
+            disabled:row.repair.disabled || state.repairing !== null || running,
+            title:running ? '批量识别运行中不能补存' : row.repair.why || '重新保存这个槽位的接线',
+            onClick:() => { void batch.repair(wiring, row.receipt); }}, '补存槽位'),
+          row.repair.why ? h('span', {className:'log-note'}, row.repair.why) : null) : '—'))))));
+}
+
+export function BatchPanel({wiring, actions, batch}: {
+  wiring: WiringState; actions: WiringActions; batch: BatchController;
+}) {
+  const state = batch.state;
+  const rowsForController = controllerRows(wiring);
+  const byNumber = new Map(rowsForController.map(row => [slotNumber(row), row]));
+  const busy = state.busy || active(state.task?.state);
+  const canPick = !!wiring.scanId && !!wiring.inventory?.revision && !busy;
+  const selected = state.controller === wiring.controller ? state.selected : [];
+  const picked = selected.filter(slot => supported(byNumber.get(slot)));
+  const startDisabled = !canPick || !wiring.controller || !picked.length;
+  return h('section', {className:'wiring-batch', 'aria-labelledby':'wiring-batch-title'},
+    h('h3', {id:'wiring-batch-title'}, '批量识别'),
+    h('p', {className:'log-note'},
+      '按槽位顺序逐个复位同一个控制器的板卡。识别成功的槽位会立即保存。'),
+    h('div', {className:'wiring-batch-picker'},
+      h('label', {className:'ft-field'}, '控制器',
+        h('select', {id:'wiring-batch-controller', value:wiring.controller,
+          disabled:busy || !wiring.controllers.length,
+          onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
+            actions.controller(event.currentTarget.value)},
+          h('option', {value:''}, '请选择控制器'),
+          wiring.controllers.map(item => h('option', {key:item.id, value:item.id, 'data-i18n-ignore':''},
+            [item.area, item.name || item.id].filter(Boolean).join(' · '))))),
+      h('button', {type:'button', id:'wiring-batch-scan', disabled:busy || !wiring.controller,
+        onClick:() => actions.scan('discover')}, '读取槽位')),
+    !wiring.scanId
+      ? h('p', {className:'log-note'}, '选择控制器并读取槽位后，可以勾选要批量识别的槽位。')
+      : h('div', {className:'wiring-batch-slots'},
+        [0, 1, 2, 3].map(slot => {
+          const row = byNumber.get(slot);
+          const usable = supported(row);
+          const label = usable ? (row?.serial ? '槽位 ' + slot + '（当前 ' + row.serial + '）' : '槽位 ' + slot)
+            : '槽位 ' + slot + (row ? '（不支持下载模式）' : '（未检测到）');
+          return h('label', {key:slot}, h('input', {type:'checkbox', id:'wiring-batch-slot-' + slot,
+            checked:usable && selected.includes(slot), disabled:!canPick || !usable,
+            onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) =>
+              batch.toggle(slot, event.currentTarget.checked, wiring.controller)}), ' ', label);
+        })),
+    h('div', {className:'wiring-batch-options'},
+      h('label', null, h('input', {type:'checkbox', id:'wiring-batch-allow-agent', checked:state.allowAgent,
+        disabled:busy, onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) =>
+          batch.setAllowAgent(event.currentTarget.checked)}), ' 识别后允许 AI 访问新识别的板卡'),
+      h('label', null, h('input', {type:'checkbox', id:'wiring-batch-restore-os', checked:state.restoreOS,
+        disabled:busy, onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) =>
+          batch.setRestoreOS(event.currentTarget.checked)}), ' 结束后把已绑定的板卡复位回系统')),
+    h('p', {className:'log-note'},
+      '同一块板在同一槽位重新识别时，保留它原来的 AI 访问设置。复位回系统默认关闭；复位失败只记录，不改变识别结果。'),
+    h('div', {className:'ft-actions'},
+      h('button', {type:'button', id:'wiring-batch-start', className:'pri', disabled:startDisabled,
+        onClick:() => { void batch.start(wiring); }}, busy ? '批量识别进行中…' : '开始批量识别'),
+      active(state.task?.state) ? h('button', {type:'button', id:'wiring-batch-cancel',
+        disabled:state.cancelRequested, onClick:() => { void batch.cancel(); }},
+        state.cancelRequested ? '正在取消…' : '取消批量识别') : null,
+      state.task?.id && actions.details ? h('button', {type:'button', id:'wiring-batch-details',
+        onClick:() => { if (state.task?.id) actions.details?.(state.task.id); }}, '任务详情') : null),
+    h(ProgressLine, {state, wiring, batch}),
+    h(RepairLine, {state}),
+    h(SlotTable, {state, wiring, batch}));
+}

@@ -2,6 +2,7 @@ import {number, savedLocal, networkFallback, localSlotAvailable, canUseLocalSlot
   confirmingHandoff, wiringMode, localSlotKey, type Slot, type Inventory, type WiringGuide, type WiringState, type WiringActions} from './model';
 import {WiringDiagram} from './wiring-diagram';
 import {WiringDiagnosisPanel} from './diagnosis';
+import {BatchPanel, type BatchController} from './batch';
 
 const {h, Fragment} = window.preact;
 type SelectChange = import('preact').TargetedEvent<HTMLSelectElement>;
@@ -308,8 +309,9 @@ function ConsoleDetection({state, actions}: {state: WiringState; actions: Wiring
       onClick:actions.guideRefresh}, '重新检测连接'));
 }
 
-export function WiringDialog({title, state, actions, unrecognized, targetPort}: {
+export function WiringDialog({title, state, actions, unrecognized, targetPort, batch}: {
   title: string; state: WiringState; actions: WiringActions; unrecognized: boolean; targetPort?: string;
+  batch: BatchController;
 }) {
   const taskId = state.details, details = actions.details;
   const guide = state.guide;
@@ -351,6 +353,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort}: 
             h('p', {className:'log-note'}, state.inventory?.boards.length ? '已识别的板卡可在下方选择并编辑接线。'
               : '接好板卡日志串口后，点击重新检测连接。'))) : null,
       state.stationOverview && !guide ? h(SavedWiring, {state, actions}) : null,
+      state.stationOverview && !guide ? h(BatchPanel, {wiring:state, actions, batch}) : null,
       unrecognized && !serialOnly ? h('p', null,
         targetPort ? h('strong', {'data-i18n-ignore':''}, targetPort + ' · ') : null,
         '请确认当前串口接的是目标板，并核对目标板的刷机 USB 与控制槽位。') : null,

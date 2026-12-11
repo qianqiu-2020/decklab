@@ -281,6 +281,55 @@ class ControlSlots:
                                    native_slots=native_slots, ignore_task_id=task_id if owner is not None else '')
             return {'state': 'saved', 'revision': revision}
 
+    def _retry_slot_save(self, payload):
+        """Save one already identified slot again after an automatic save failed.
+
+        The identity is bound; only the Home Assistant slot write failed.
+        This is the same write as the automatic save, so a repeated request
+        is harmless and later changes are reported the same way. The caller
+        supplies the Home Assistant origin, the slot key it scanned and the
+        serial the receipt identified. ``allow_agent`` is optional: absent
+        keeps the same board's permission and defaults a new board to AI
+        access, exactly as an automatic save does.
+        """
+        fields = {'action', 'origin', 'key', 'serial', 'allow_agent'}
+        origin, key, serial = payload.get('origin'), payload.get('key'), payload.get('serial')
+        allow_agent = payload.get('allow_agent')
+        if set(payload) - fields:
+            raise TaskError('补存槽位的请求无效')
+        if (not isinstance(origin, str) or not isinstance(key, str) or not key
+                or not isinstance(serial, str) or not serial or len(serial.encode()) > 100
+                or not (allow_agent is None or type(allow_agent) is bool)):
+            raise TaskError('请选择要补存的槽位和板卡')
+        controller, separator, number = key.partition('/')
+        if (not separator or not ha_slots.CONTROLLER_ID.fullmatch(controller)
+                or number not in ('0', '1', '2', '3')):
+            raise TaskError('请选择要补存的槽位和板卡')
+        try:
+            url = ha_slots.origin(origin)
+        except ValueError:
+            raise TaskError('请输入 Home Assistant 根地址') from None
+        # A slot that was never saved has no entity metadata of its own. Read
+        # it from the controller once, as the automatic save did from its scan,
+        # so the retry writes the same reset and download entities.
+        snapshot = self.settings.snapshot(secrets=True)
+        document = snapshot['configuration']['documents'].get('hardware', {})
+        config = document.get('home_assistant', {}).get(url) or {}
+        current = (config.get('slots') or {}).get(key)
+        inventory = None
+        if current is None:
+            token = ha_slots.controller_token(config, controller)
+            if isinstance(token, str) and token:
+                try:
+                    rows = ha_slots.inventory(url, token)
+                except ValueError as error:
+                    raise TaskError(str(error) or '请核对控制器的访问令牌', 409) from None
+                inventory = rows.get(key) if isinstance(rows, dict) else None
+                if not isinstance(inventory, dict) or not inventory.get('entities'):
+                    raise TaskError('没有读到这个槽位的控制实体，请重新检测槽位', 409)
+        return dict(self.save_identified_slot(url, key, serial, allow_agent=allow_agent,
+                                              inventory=inventory), ok=True)
+
     def unbind(self, serial, *, restore_on_rejection=False):
         """An explicit board change empties the old board's control slot."""
         with self.lock:
@@ -437,6 +486,12 @@ class ControlSlots:
                 raise TaskError('当前工位无法独占 USB 枚举，无法复位核对槽位', 409)
             from .native_slot_control import start
             return start(self, payload, verify=True)
+        if op == 'retry-slot-save':
+            # The batch and single-slot flows keep an identified board's
+            # identity when the settings write fails. This retries exactly
+            # that write against the current revision; the caller reviews the
+            # returned saved/unsaved record. It never touches the board.
+            return self._retry_slot_save(payload)
         snapshot = self.settings.snapshot(secrets=True)
         document = snapshot['configuration']['documents'].get('hardware', {})
         connections = document.get('home_assistant', {})

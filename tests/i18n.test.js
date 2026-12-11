@@ -84,4 +84,21 @@ for (const [message, expected] of [
   ['SSH 已连接，但凭据保存失败，请检查服务端存储', 'SSH connected, but credentials could not be saved; check server storage'],
   ['SSH 已连接，但已保存配置或设备身份已变化，本次凭据未保存', 'SSH connected, but the saved configuration or board identity changed; these credentials were not saved'],
 ]) assert.equal(h.api.translate(message), expected);
+for (const [message, expected] of [
+  ['已换板并绑定', 'Replaced board and bound'],
+  ['身份已绑定，保存结果尚未记录', 'Identity bound; save result not recorded'],
+  ['已复位', 'Reset'], ['复位已取消', 'Reset cancelled'],
+  ['原板卡仍在另一处在线', 'The previous board is still online elsewhere'],
+  ['串口连接代次无效', 'The serial connection generation is invalid'],
+  ['槽位的刷机资源被其他任务占用', 'Another task holds this slot’s flash resources'],
+  ['计划 2 个槽位 · 绑定 1 · 换板 0 · 跳过 1 · 失败 0 · 冲突 0 · 未运行 1',
+    'Planned 2 slots · Bound 1 · Replacements 0 · Skipped 1 · Failed 0 · Conflicts 0 · Not run 1'],
+  ['确认按槽位顺序逐个复位这些槽位？每块板卡会进入下载模式，识别后立即保存。',
+    'Reset these slots one at a time in slot order? Each board enters download mode and is saved right after it is identified.'],
+  ['身份已绑定，保存结果未记录', 'Identity bound; save result not recorded'],
+  ['已保存。执行器启动后会逐板登记，可刷新查看结果。',
+    'Saved. The executor registers each board after it starts; refresh to see the result.'],
+  ['已保存暂停设置，档案和历史已保留。', 'Pause setting saved. Profiles and history were kept.'],
+  ['用时 12 秒。', 'Elapsed 12 s。'],
+]) assert.equal(h.api.translate(message), expected);
 console.log('ok - UI language defaults, live switching, persistence and raw-content isolation');

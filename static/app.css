@@ -1982,6 +1982,21 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-diagnosis-actions ul { margin: .2rem 0 0; padding-inline-start: 1.2rem; }
 .wiring-footer span { margin-right: auto; }
 @media (max-width: 600px) { .wiring-row { grid-template-columns: 1fr 2fr; } }
+.wiring-batch { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .8rem; }
+.wiring-batch h3 { margin: 0 0 .4rem; font-size: 1rem; }
+.wiring-batch-picker { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; }
+.wiring-batch-picker label { flex: 1 1 12rem; }
+.wiring-batch-slots { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin: .5rem 0; }
+.wiring-batch-options { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
+.wiring-batch-progress { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin: .6rem 0; }
+.wiring-batch-error { color: var(--dead); }
+.wiring-batch-warning { color: var(--dead); }
+.wiring-batch-table-wrap { overflow-x: auto; }
+.wiring-batch-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+.wiring-batch-table th, .wiring-batch-table td { text-align: left; padding: .35rem .4rem; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.wiring-batch-repair { display: flex; flex-direction: column; gap: .2rem; }
+.wiring-batch-repair .log-note { max-width: 14rem; }
+@media (max-width: 600px) { .wiring-batch-picker { align-items: stretch; } }
 .adb-command-dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
 .adb-command-dialog textarea { display: block; width: 100%; margin-top: .4rem; font-family: var(--font-mono); }
 .adb-command-dialog pre { margin: .35rem 0 .75rem; padding: .65rem .8rem; max-height: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 6px; }
