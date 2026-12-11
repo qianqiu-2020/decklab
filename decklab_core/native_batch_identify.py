@@ -520,6 +520,17 @@ class Batch:
         if saved.get('state') != 'saved' and saved.get('reason') == 'wiring-changed':
             # Someone else changed the wiring since this batch last saw it.
             # Never save on top of it; the remaining slots stay not-run.
+            # Record the unsaved state first: Go keeps an already bound slot
+            # receipt as-is when the batch stops, so without this the archive
+            # would still say pending-save and lose the reason.
+            record = {'state': 'identity-bound-slot-unsaved', 'reason': 'wiring-changed'}
+            try:
+                self.step('slot-binding', slot=plan.slot, slot_binding=dict(record))
+            except TaskError as error:
+                if isinstance(error, RegistryUnavailable):
+                    raise
+                log.warning('Batch %s could not record the unsaved slot %s (%s)',
+                            self.task_id, plan.slot, error.status)
             raise BatchStopped(WIRING_CHANGED, 409)
         if saved.get('state') == 'saved' and saved.get('revision'):
             # This batch's own save moves the settings revision; any other

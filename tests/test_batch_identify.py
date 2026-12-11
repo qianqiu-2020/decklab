@@ -521,7 +521,12 @@ class BatchWorkerTests(unittest.TestCase):
             world.run()
         self.assertEqual(world.saved, [])
         self.assertEqual(len(world.go.params('bind-slot')), 1)
-        self.assertEqual(world.go.params('slot-binding'), [])
+        # The archive must name the reason instead of staying pending-save.
+        self.assertEqual(world.go.params('slot-binding'), [
+            {'task_id': TASK, 'actor': 'web', 'slot': 0,
+             'slot_binding': {'state': 'identity-bound-slot-unsaved', 'reason': 'wiring-changed'}}])
+        self.assertEqual(world.go.receipts[0]['slot_binding'],
+                         {'state': 'identity-bound-slot-unsaved', 'reason': 'wiring-changed'})
 
     def test_each_bound_slot_is_saved_with_the_batch_task(self):
         world = BatchWorld(slots=(0, 1, 2))
