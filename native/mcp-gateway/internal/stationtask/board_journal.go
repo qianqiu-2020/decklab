@@ -374,9 +374,12 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 					return reply, err
 				}
 				var previous slotControlAdmission
+				// Without a preselected UART, bind-uart moves the task target
+				// from the admission key to the echoing UART. The admission key
+				// derives from the request ID and digest, which already match.
 				if replayUSBOnly != req.DownloadUSBOnly || origin.Valid != (req.SlotControl != nil) || req.SlotControl != nil &&
-					(connection.String != req.ConnectionID || json.Unmarshal([]byte(origin.String), &previous) != nil ||
-						previous != *req.SlotControl) {
+					(json.Unmarshal([]byte(origin.String), &previous) != nil || previous != *req.SlotControl ||
+						connection.String != req.ConnectionID && !previous.AnyUART) {
 					return reply, boardRequestConflict()
 				}
 			}

@@ -156,6 +156,21 @@ func bindSlotUART(ctx context.Context, tx *sql.Tx, req controlDownloadRequest) e
 		}
 		return controlDownloadHeld
 	}
+	// The task target follows the reservation. A registry that does not know
+	// slot_evidence.uart_connection_id (v1.19.184 after a rollback) derives
+	// the task's holds from task_targets, so its recovery still finds and
+	// releases control-uart on the echoing UART.
+	retargeted, err := tx.ExecContext(ctx, "UPDATE task_targets SET connection_id=? WHERE task_id=? AND connection_id=?",
+		req.Connection, parent.ID, parent.Connection)
+	if err != nil {
+		return err
+	}
+	if count, err := retargeted.RowsAffected(); err != nil || count != 1 {
+		if err != nil {
+			return err
+		}
+		return controlDownloadStale
+	}
 	proof.UART = req.Connection
 	return saveSlotControlEvidence(ctx, tx, parent.ID, proof)
 }

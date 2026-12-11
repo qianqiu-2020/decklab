@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -347,6 +348,74 @@ func TestSlotVerificationAdmissionKeepsOccupiedAndReceiptRules(t *testing.T) {
 	again.RequestID, again.ConnectionID = "second-verification", strings.Repeat("4", 24)
 	_, err = acceptBoard(ctx, conn, again)
 	checkDesktopFailure(t, err, 423)
+}
+
+// v1184View removes what v1.19.184 does not decode, so the current recovery
+// computes holds the way v1.19.184 does: from task_targets and the slot
+// admission without any_uart, verify or the echoing UART.
+func (f *slotAnyUARTFixture) v1184View() {
+	f.exec(`UPDATE flash_details SET document=json_remove(document,'$.slot_evidence.uart_connection_id',
+		'$.slot_control.any_uart','$.slot_control.verify') WHERE task_id=?`, f.parent)
+}
+
+func TestSlotTaskWithoutPreselectedUARTRecoversWithRolledBackResources(t *testing.T) {
+	for _, prior := range []string{"", "SERIAL-DUPLICATED"} {
+		for _, stage := range []string{"acknowledged", "bound-uart", "reader-finished"} {
+			t.Run(fmt.Sprintf("prior=%q/%s", prior, stage), func(t *testing.T) {
+				f := newSlotAnyUARTFixture(t, prior)
+				ctx := t.Context()
+				connection := f.key
+				if stage != "acknowledged" {
+					if _, err := controlDownloadJournal(ctx, f.conn, f.control); err != nil {
+						t.Fatalf("bind-uart: %v", err)
+					}
+					connection = anyUARTEcho
+				}
+				if target := f.scalar("SELECT connection_id FROM task_targets WHERE task_id=?", f.parent); target != connection {
+					t.Fatalf("task target = %q, want %q", target, connection)
+				}
+				if stage == "reader-finished" {
+					if err := f.finishReader(t, anyUARTEcho); err != nil {
+						t.Fatalf("reader: %v", err)
+					}
+				}
+				// A retry of the original request still resolves to this task.
+				if replayed, err := acceptBoard(ctx, f.conn, f.req); err != nil || replayed.TaskID != f.parent || !replayed.Replayed {
+					t.Fatalf("retry after %s did not replay: %+v %v", stage, replayed, err)
+				}
+				if held := f.holds(t); !slices.Contains(held, "control-uart:"+connection) {
+					t.Fatalf("holds %v do not name control-uart:%s", held, connection)
+				}
+				f.v1184View()
+				if count, err := RecoverBoard(ctx, f.conn); err != nil || count < 1 {
+					t.Fatalf("startup recovery: %d %v", count, err)
+				}
+				recoverTask := func(id string) {
+					t.Helper()
+					var updated float64
+					if err := f.conn.QueryRowContext(ctx, "SELECT updated FROM tasks WHERE id=?", id).Scan(&updated); err != nil {
+						t.Fatal(err)
+					}
+					confirmation := manualRecoveryRequest{TaskID: id, Actor: "web", ExpectedUpdated: &updated, Stopped: true,
+						Reason: "worker stopped and controller state inspected"}
+					if changed, err := recoverSupportedOperation(ctx, f.conn, confirmation, false, true); err != nil || !changed {
+						t.Fatalf("manual recovery of %s after %s: %t %v (holds %v)", id, stage, changed, err, f.holds(t))
+					}
+				}
+				if stage != "reader-finished" {
+					// As for a preselected UART, the interrupted reader is
+					// recovered before its slot task.
+					reader := f.reader
+					reader.Attempt, reader.Stopped, reader.Reason = reader.TaskID, true, "original helper stopped"
+					flashEEPROMCall(t, f.conn, reader, "recover")
+				}
+				recoverTask(f.parent)
+				if left := f.holds(t); len(left) != 0 {
+					t.Fatalf("recovery left holds %v", left)
+				}
+			})
+		}
+	}
 }
 
 func mustAtoi(t *testing.T, value string) int {
