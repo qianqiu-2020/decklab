@@ -81,6 +81,7 @@
   "/api/hardware",
   "/api/health",
   "/api/identify",
+  "/api/identify-batch",
   "/api/image-catalog",
   "/api/image-download",
   "/api/image-library",
@@ -4225,6 +4226,51 @@
      "type": "object",
      "additionalProperties": true,
      "title": "identify_board_at_control_slotDictOutput"
+    }
+   },
+   "identify_boards_at_control_slots": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "controller": {
+       "type": "string",
+       "title": "Controller"
+      },
+      "slots": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       },
+       "title": "Slots"
+      },
+      "request_id": {
+       "type": "string",
+       "title": "Request Id"
+      },
+      "allow_agent": {
+       "type": "boolean",
+       "title": "Allow Agent",
+       "default": false
+      }
+     },
+     "additionalProperties": false,
+     "title": "identify_boards_at_control_slotsArguments",
+     "required": [
+      "controller",
+      "slots",
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "identify_boards_at_control_slotsDictOutput"
     }
    },
    "import_controller_image": {
@@ -9539,6 +9585,7 @@
    "get_titanx_station",
    "get_usb_diagnostics",
    "identify_board_at_control_slot",
+   "identify_boards_at_control_slots",
    "import_controller_image",
    "initialize_titanx_station",
    "inspect_team_test_failure",
@@ -9663,6 +9710,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_team_test_failure",
@@ -9793,6 +9841,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_flash_disks",
@@ -9936,6 +9985,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_flash_disks",
@@ -10155,6 +10205,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_flash_disks",
@@ -10311,6 +10362,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_flash_disks",
@@ -10466,6 +10518,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_flash_disks",
@@ -10617,6 +10670,7 @@
     "get_titanx_station",
     "get_usb_diagnostics",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_team_test_failure",
@@ -10727,6 +10781,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_flash_disks",
@@ -10871,6 +10926,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "identify_board_at_control_slot",
+    "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
     "inspect_flash_disks",
