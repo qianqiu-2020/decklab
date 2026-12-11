@@ -5,6 +5,7 @@ The route only admits the request; native_batch_identify drives the slots
 /api/task-cancel.
 """
 import json
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
@@ -25,9 +26,10 @@ TASK = {'id': 'task-example', 'request_id': 'batch-request-0001', 'kind': 'hardw
 class FakeRegistry:
     supports_board = True
     supports_desktop = False
+    ready = {'identify_batch': True}
 
     def identify_batch(self, action, **fields):  # pragma: no cover - the route never calls it directly
-        raise AssertionError('the route must go through ControlSlots.execute')
+        raise AssertionError('the route must go through native_batch_identify.start')
 
 
 def plain(response):
@@ -55,11 +57,11 @@ class IdentifyBatchRouteTests(unittest.TestCase):
         ownership = mock.patch('decklab_core.board_ownership.ownership_for', return_value=None)
         ownership.start()
         self.addCleanup(ownership.stop)
-        execute = mock.Mock(return_value=result or {'task': dict(TASK)}, side_effect=error)
-        patcher = mock.patch.object(fixture.manager.control_slots, 'execute', execute)
+        start = mock.Mock(return_value=result or {'task': dict(TASK)}, side_effect=error)
+        patcher = mock.patch('decklab_core.native_batch_identify.start', start)
         patcher.start()
         self.addCleanup(patcher.stop)
-        return execute
+        return start
 
     def collector_request(self, fixture, headers, payload=PAYLOAD):
         host, port = fixture.control.RequestHandlerClass.collector_socket[:2]
@@ -72,24 +74,27 @@ class IdentifyBatchRouteTests(unittest.TestCase):
             with response:
                 return response.code, json.load(response)
 
-    def test_owner_starts_a_batch_through_control_slots(self):
+    def test_owner_starts_a_batch_through_the_single_route(self):
         with protected_connection() as fixture:
-            execute = self.enable(fixture)
+            start = self.enable(fixture)
             status, result = api_request(fixture.url, ROUTE, fixture.owner_token, PAYLOAD)
             self.assertEqual(status, 200)
             self.assertEqual(result, {'task': TASK})
-            execute.assert_called_once_with(dict(PAYLOAD, action='identify-batch'))
+            start.assert_called_once_with(fixture.manager.control_slots, PAYLOAD)
 
-    def test_route_always_sends_the_batch_action(self):
+    def test_control_slots_refuses_to_start_a_batch(self):
+        # /api/control-slots is the wiring editor, not a second batch entry
+        # point: it skips the owner check this route performs.
         with protected_connection() as fixture:
-            execute = self.enable(fixture)
-            status, _ = api_request(fixture.url, ROUTE, fixture.owner_token, dict(PAYLOAD, action='save'))
-            self.assertEqual(status, 200)
-            self.assertEqual(execute.call_args.args[0]['action'], 'identify-batch')
+            start = self.enable(fixture)
+            status, _ = api_request(fixture.url, '/api/control-slots', fixture.owner_token,
+                                    dict(PAYLOAD, action='identify-batch'))
+            self.assertNotEqual(status, 200)
+            start.assert_not_called()
 
     def test_every_grant_scope_is_denied_before_the_collector(self):
         with protected_connection() as fixture:
-            execute = self.enable(fixture)
+            start = self.enable(fixture)
             tokens = [fixture.token, fixture.grant_store.issue('all')[0],
                       fixture.grant_store.issue('device', 'SN-EXAMPLE-1')[0],
                       fixture.grant_store.issue('device', 'SN-EXAMPLE-1', role='maintainer')[0]]
@@ -98,11 +103,11 @@ class IdentifyBatchRouteTests(unittest.TestCase):
                     status, result = api_request(fixture.url, ROUTE, token, PAYLOAD)
                     self.assertEqual(status, 403)
                     self.assertEqual(set(result) - {'code'}, {'error'})
-            execute.assert_not_called()
+            start.assert_not_called()
 
     def test_share_link_and_collaborator_are_denied_like_other_owner_routes(self):
         with protected_connection() as fixture:
-            execute = self.enable(fixture)
+            start = self.enable(fixture)
             status, share = api_request(fixture.url, '/api/share-link', fixture.owner_token, {})
             self.assertEqual(status, 200)
             share_token = share['path'].rsplit('/share/', 1)[1]
@@ -117,13 +122,13 @@ class IdentifyBatchRouteTests(unittest.TestCase):
                     self.assertEqual((status, result), denied)
                     status, result = post(fixture.url, cookie, PAYLOAD)
                     self.assertEqual(status, 403)
-            execute.assert_not_called()
+            start.assert_not_called()
 
     def test_collector_requires_the_owner_headers_of_a_current_control_plane(self):
         # An older control plane does not know this route and forwards share
         # or collaborator requests without X-DeckLab-Owner and X-DeckLab-Actor.
         with protected_connection() as fixture:
-            execute = self.enable(fixture)
+            start = self.enable(fixture)
             for headers in ({}, {'X-DeckLab-Actor': 'web'}, {'X-DeckLab-Owner': '1'},
                             {'X-DeckLab-Owner': '0', 'X-DeckLab-Actor': 'web'},
                             {'X-DeckLab-Owner': '1', 'X-DeckLab-Actor': 'agent/fixture'},
@@ -135,7 +140,7 @@ class IdentifyBatchRouteTests(unittest.TestCase):
             self.assertEqual(plain(self.collector_request(fixture, {'X-DeckLab-Owner': '1', 'X-DeckLab-Actor': 'web'},
                                                           dict(PAYLOAD, actor='agent/fixture'))),
                              (403, {'error': web.IDENTIFY_BATCH_DENIED}))
-            execute.assert_not_called()
+            start.assert_not_called()
             status, _ = self.collector_request(fixture, {'X-DeckLab-Owner': '1', 'X-DeckLab-Actor': 'web'})
             self.assertEqual(status, 200)
 
@@ -148,11 +153,22 @@ class IdentifyBatchRouteTests(unittest.TestCase):
     def test_go_owner_without_the_batch_operation_returns_409(self):
         with protected_connection() as fixture:
             # A Go gateway older than the batch operation; the worker is never started.
-            execute = self.enable(fixture, registry=mock.Mock(spec=['supports_board', 'supports_desktop'],
+            start = self.enable(fixture, registry=mock.Mock(spec=['supports_board', 'supports_desktop'],
                                                               supports_board=True, supports_desktop=False))
             self.assertEqual(plain(api_request(fixture.url, ROUTE, fixture.owner_token, PAYLOAD)),
                              (409, {'error': BATCH_UNAVAILABLE}))
-            execute.assert_not_called()
+            start.assert_not_called()
+
+    def test_go_owner_without_the_ready_flag_returns_409(self):
+        # An older Go gateway has the Python method but cannot decode the
+        # operation; without the ready flag the route refuses before any reset.
+        with protected_connection() as fixture:
+            old = SimpleNamespace(supports_board=True, supports_desktop=False, identify_batch=mock.Mock(),
+                                  ready={'slot_any_uart': True, 'probe_link_binding': True})
+            start = self.enable(fixture, registry=old)
+            self.assertEqual(plain(api_request(fixture.url, ROUTE, fixture.owner_token, PAYLOAD)),
+                             (409, {'error': BATCH_UNAVAILABLE}))
+            start.assert_not_called()
 
     def test_refusals_keep_their_status_and_blocking_task(self):
         error = TaskError('所选板卡仍被任务占用', 423)

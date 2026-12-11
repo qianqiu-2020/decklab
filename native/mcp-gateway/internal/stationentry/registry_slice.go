@@ -78,6 +78,14 @@ func slotAnyUARTReady(runtime string, production bool) bool {
 	return runtime == boardRuntime || runtime == stationRuntime || production
 }
 
+// identifyBatchReady says whether this owner keeps batch identification state
+// and the station-wide USB enumeration lock (the identify-batch operation).
+// An older owner rejects the operation itself, so the collector refuses the
+// batch with 409 before any reset instead of forwarding it.
+func identifyBatchReady(runtime string, production bool) bool {
+	return runtime == boardRuntime || runtime == stationRuntime || production
+}
+
 func readRegistryAttach(input *bufio.Reader) (registryAttach, error) {
 	var attach registryAttach
 	line, err := input.ReadSlice('\n')
@@ -339,6 +347,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		DesktopClipboard      bool   `json:"desktop_clipboard,omitempty"`
 		ProbeLinkBinding      bool   `json:"probe_link_binding,omitempty"`
 		SlotAnyUART           bool   `json:"slot_any_uart,omitempty"`
+		IdentifyBatch         bool   `json:"identify_batch,omitempty"`
 	}
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
@@ -376,6 +385,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	// rejects those fields; the collector then sends the original finish.
 	ready.ProbeLinkBinding = attach.Runtime == boardRuntime || attach.Runtime == stationRuntime || production
 	ready.SlotAnyUART = slotAnyUARTReady(attach.Runtime, production)
+	ready.IdentifyBatch = identifyBatchReady(attach.Runtime, production)
 	if recoverTasks != nil {
 		count, err := recoverTasks(ctx, conn)
 		if err != nil {

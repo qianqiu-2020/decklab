@@ -382,11 +382,6 @@ class ControlSlots:
                 raise TaskError('当前工位未启用可追踪的串口识别任务', 503)
             from .serial_slot_onboarding import start
             return start(self, payload, owner)
-        if op == 'identify-batch':
-            # Only the Go owner keeps batch state and the enumeration lock;
-            # the Python registry refuses with 409 like the port history.
-            from .native_batch_identify import start
-            return start(self, payload)
         if owner is not None and op == 'identify-slot':
             from .native_slot_control import start
             return start(self, payload)

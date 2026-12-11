@@ -67,9 +67,17 @@ class BatchStopped(TaskError):
 
 
 def available(tasks):
-    """Only the Go registry owner keeps batch state and the enumeration lock."""
+    """Only the Go registry owner keeps batch state and the enumeration lock.
+
+    The owner must also advertise ``identify_batch`` in its ready reply: an
+    older Go gateway answers the unknown operation with a generic 400 after
+    the collector has already accepted the request. Checking the flag here
+    refuses with 409 before any reset.
+    """
     owner = getattr(tasks, 'registry_owner', None)
-    return getattr(owner, 'supports_board', False) is True and callable(getattr(owner, 'identify_batch', None))
+    ready = getattr(owner, 'ready', None)
+    return (getattr(owner, 'supports_board', False) is True and callable(getattr(owner, 'identify_batch', None))
+            and isinstance(ready, dict) and ready.get('identify_batch') is True)
 
 
 @dataclass(frozen=True)

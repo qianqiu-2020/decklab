@@ -26,6 +26,19 @@ func TestSlotAnyUARTIsAdvertisedOnlyByBoardOwners(t *testing.T) {
 	}
 }
 
+func TestIdentifyBatchIsAdvertisedOnlyByBoardOwners(t *testing.T) {
+	// The collector refuses a batch unless the owner advertises it; an older
+	// owner would answer the unknown operation with a generic 400.
+	for runtime, want := range map[string]bool{"": false, desktopRuntime: false, boardRuntime: true, stationRuntime: true} {
+		if got := identifyBatchReady(runtime, false); got != want {
+			t.Fatalf("identifyBatchReady(%q) = %t, want %t", runtime, got, want)
+		}
+	}
+	if !identifyBatchReady(productionRuntime, true) {
+		t.Fatal("the production owner must advertise identify_batch")
+	}
+}
+
 func TestRegistryAttachmentAcceptsOnlyItsPrivateProtocol(t *testing.T) {
 	for _, example := range []struct {
 		name     string

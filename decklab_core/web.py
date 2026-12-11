@@ -928,11 +928,13 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if (self.headers.get('X-DeckLab-Owner') != '1' or self.headers.get('X-DeckLab-Actor') != 'web'
                 or self.headers.get('X-DeckLab-Connection') or payload.get('actor', 'web') != 'web'):
             return self._json(403, {'error': IDENTIFY_BATCH_DENIED})
-        from .native_batch_identify import BATCH_UNAVAILABLE, available
+        from .native_batch_identify import BATCH_UNAVAILABLE, available, start
         if not available(self.manager.tasks):
             return self._json(409, {'error': BATCH_UNAVAILABLE})
         try:
-            return self._json(200, self.manager.control_slots.execute(dict(payload, action='identify-batch')))
+            # One entry point only: this route. /api/control-slots does not
+            # start a batch and would skip the owner check above.
+            return self._json(200, start(self.manager.control_slots, dict(payload)))
         except (TaskError, ValueError) as error:
             if isinstance(error, RegistryUnavailable):
                 raise

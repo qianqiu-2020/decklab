@@ -112,6 +112,7 @@ class FakeGo:
         self.world = world
         self.calls = []
         self.supports_board = True
+        self.ready = {'identify_batch': True}
         self.receipts = {}
 
     def identify_batch(self, action, **params):
@@ -533,13 +534,28 @@ class BatchStartTests(unittest.TestCase):
 
     def test_python_registry_mode_refuses_with_409(self):
         from decklab_core.control_slots import ControlSlots
-        from decklab_core.native_batch_identify import BATCH_UNAVAILABLE
+        from decklab_core.native_batch_identify import BATCH_UNAVAILABLE, start
         from decklab_core.tasks import TaskError
         service = ControlSlots(SimpleNamespace(tasks=SimpleNamespace(registry_owner=None)))
         service.settings = Mock()
         with self.assertRaises(TaskError) as refused:
-            service.execute({'action': 'identify-batch', 'slots': ['ctl/0']})
+            start(service, {'action': 'identify-batch', 'slots': ['ctl/0']})
         self.assertEqual((refused.exception.status, str(refused.exception)), (409, BATCH_UNAVAILABLE))
+
+    def test_control_slots_has_no_second_batch_entry_point(self):
+        # /api/control-slots must not start a batch: that would skip the
+        # owner headers and the RegistryUnavailable mapping of the one route.
+        import threading
+        from decklab_core.control_slots import ControlSlots
+        from decklab_core.tasks import TaskError
+        manager = SimpleNamespace(tasks=SimpleNamespace(registry_owner=None), lock=threading.RLock(),
+                                  boards={}, devices={}, hardware=SimpleNamespace(document={}))
+        service = ControlSlots(manager)
+        service.settings = SimpleNamespace(snapshot=lambda **_: {
+            'revision': 'r' * 64, 'configuration': {'documents': {'hardware': {}}}}, serial_controller_numbers=lambda: {})
+        with self.assertRaises(TaskError) as refused:
+            service.execute({'action': 'identify-batch', 'slots': ['ctl/0'], 'revision': 'r' * 64})
+        self.assertEqual(str(refused.exception), '未知接线操作')
 
     def test_accept_sends_the_fixed_slot_list_with_restore_os_off(self):
         world = BatchWorld()
