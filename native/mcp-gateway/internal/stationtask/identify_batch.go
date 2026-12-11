@@ -959,7 +959,8 @@ func identifyBatchBind(ctx context.Context, tx *sql.Tx, req identifyBatchRequest
 	batch := task.Batch
 	receipt := task.Result.receipt(req.Slot)
 	evidence := batch.evidence(req.Slot)
-	if batch.Phase != "bind" || receipt == nil || receipt.Status != "probed" || evidence == nil {
+	plan := batch.plan(req.Slot)
+	if batch.Phase != "bind" || receipt == nil || receipt.Status != "probed" || evidence == nil || plan == nil {
 		return identifyBatchReply{}, identifyBatchStale
 	}
 	finish := func(status, code string) (identifyBatchReply, error) {
@@ -1048,6 +1049,24 @@ func identifyBatchBind(ctx context.Context, tx *sql.Tx, req identifyBatchRequest
 	}
 	connection, status := evidence.Echo, "bound"
 	if previous != "" && previous != serial {
+		if plan.PriorSerial != previous {
+			// Only the slot's own previous board may be rotated. A console
+			// owned by any other board, including one this batch bound
+			// moments earlier, refuses the slot and keeps that board's
+			// routes and connection generation.
+			receipt.Rotation = &identifyBatchRotation{Checked: true, PreviousSerial: previous,
+				BlockedBy: []string{"console-owned-by-other-board"}}
+			detail, err := json.Marshal(map[string]any{"slot": req.Slot, "previous_serial": previous,
+				"serial": serial, "port": req.Path, "blocked_by": receipt.Rotation.BlockedBy})
+			if err != nil {
+				return identifyBatchReply{}, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+				VALUES(?,?,'web','batch-slot-mismatch',?)`, previous, now, string(detail)); err != nil {
+				return identifyBatchReply{}, err
+			}
+			return finish("mismatch", "rotation-blocked")
+		}
 		rotation := &identifyBatchRotation{Checked: true, PreviousSerial: previous}
 		receipt.Rotation = rotation
 		var source sql.NullString

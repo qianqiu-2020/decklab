@@ -596,6 +596,8 @@ func TestIdentifyBatchRotationReplacesPreviousBoard(t *testing.T) {
 	conn, req := identifyBatchFixture(t)
 	ctx := t.Context()
 	releaseFixtureLease(t, conn)
+	// Rotation may retire only the slot's own previous board.
+	req.Slots[0].PriorSerial = batchOldSerial
 	seedPreviousBoard(t, conn, batchEchoA)
 	probe := twoSlotProbes()[0]
 	id := probeOneSlotForBind(t, conn, req, probe)
@@ -716,6 +718,7 @@ func TestIdentifyBatchRotationBlockedChangesNothing(t *testing.T) {
 			conn, req := identifyBatchFixture(t)
 			ctx := t.Context()
 			releaseFixtureLease(t, conn)
+			req.Slots[0].PriorSerial = batchOldSerial
 			seedPreviousBoard(t, conn, batchEchoA)
 			probe := twoSlotProbes()[0]
 			id := probeOneSlotForBind(t, conn, req, probe)
@@ -765,6 +768,41 @@ func batchExec(t *testing.T, conn *sql.Conn, query string, args ...any) {
 	t.Helper()
 	if _, err := conn.ExecContext(t.Context(), query, args...); err != nil {
 		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func TestIdentifyBatchRefusesAConsoleOwnedByAnotherBoard(t *testing.T) {
+	// The slot's previous serial is empty, so a board on the echo console was
+	// not placed there by this slot: never rotate it out.
+	conn, req := identifyBatchFixture(t)
+	releaseFixtureLease(t, conn)
+	seedPreviousBoard(t, conn, batchEchoA)
+	probe := twoSlotProbes()[0]
+	id := probeOneSlotForBind(t, conn, req, probe)
+
+	beforeEvents := batchCountRows(t, conn, "SELECT count(*) FROM events WHERE action!='batch-slot-mismatch'")
+	reply := batchJournalOK(t, conn, batchBindRequest(id, probe, []string{batchEchoA}, batchPending))
+	receipt := reply.Receipt
+	if receipt == nil || receipt.Status != "mismatch" || receipt.Code != "rotation-blocked" ||
+		receipt.Identity != nil || receipt.Rotation == nil || receipt.Rotation.Applied ||
+		receipt.Rotation.PreviousSerial != batchOldSerial {
+		t.Fatalf("a console owned by another board must refuse the slot: %+v", reply.Receipt)
+	}
+	found := false
+	for _, blocker := range receipt.Rotation.BlockedBy {
+		found = found || blocker == "console-owned-by-other-board"
+	}
+	if !found {
+		t.Fatalf("blocked_by %v does not name console-owned-by-other-board", receipt.Rotation.BlockedBy)
+	}
+	if batchCountRows(t, conn, "SELECT count(*) FROM connection_identities WHERE connection_id=? AND serial=?",
+		batchEchoA, batchOldSerial) != 1 ||
+		batchCountRows(t, conn, "SELECT count(*) FROM boards WHERE serial=?", probe.serial) != 0 ||
+		batchCountRows(t, conn, "SELECT count(*) FROM port_intervals WHERE serial=? AND to_ts IS NULL", batchOldSerial) != 1 ||
+		batchCountRows(t, conn, "SELECT count(*) FROM flash_targets WHERE id=? AND serial=?", batchOldTarget, batchOldSerial) != 1 ||
+		batchCountRows(t, conn, "SELECT count(*) FROM events WHERE action!='batch-slot-mismatch'") != beforeEvents ||
+		batchCountRows(t, conn, "SELECT count(*) FROM events WHERE action='batch-slot-mismatch' AND serial=?", batchOldSerial) != 1 {
+		t.Fatal("a refused foreign console changed registry state")
 	}
 }
 
