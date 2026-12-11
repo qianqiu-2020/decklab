@@ -270,7 +270,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
       loaded = false;
       paint();
       await load(true);
-      if (mine !== generation) return;
+      if (!current()) return;
       const fresh = rows.find(item => item.serial === row.serial);
       const board = fresh ? boardOf(fresh) : null;
       if (board) { void options.openBoard(board); return; }
