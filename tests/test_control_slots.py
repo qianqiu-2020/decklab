@@ -22,6 +22,8 @@ URL = 'http://ha.example.test'
 TOKEN = 'fixture-token'
 TOKEN_B = 'fixture-token-controller-b'
 ONE, TWO = 'controllerA/1', 'controllerB/1'
+# The Go owner's acknowledgement for slot identification without a preselected UART.
+SLOT_ANY_UART = {'slot_any_uart': True}
 
 
 def slot(prefix, number=1):
@@ -491,6 +493,22 @@ class ControlSlotsTests(unittest.TestCase):
         self.manager.tasks = SimpleNamespace(registry_owner=owner)
         with self.assertRaisesRegex(TaskError, '请先选择待识别串口'):
             native_slot_control.start(self.slots, request)
+        # A v1.19.184 Go owner has control-download but rejects slot_control
+        # any_uart and verify; without its slot_any_uart flag the request
+        # stops with the documented 409 before any reset.
+        for ready in (None, {}, {'probe_link_binding': True}, {'slot_any_uart': False}):
+            with self.subTest(ready=ready):
+                owner = Mock(supports_board=True, ready=ready)
+                self.manager.tasks = SimpleNamespace(registry_owner=owner)
+                with self.assertRaisesRegex(TaskError, '请先选择待识别串口') as raised:
+                    native_slot_control.start(self.slots, request)
+                self.assertEqual(raised.exception.status, 409)
+                with self.assertRaisesRegex(TaskError, '无法复位核对槽位'):
+                    native_slot_control.start(self.slots, dict(request, action='verify-slot'), verify=True)
+                owner.start_board.assert_not_called()
+                owner.match_board_request.assert_not_called()
+        self.assertTrue(native_slot_control.any_uart_available(
+            SimpleNamespace(registry_owner=Mock(supports_board=True, ready=SLOT_ANY_UART))))
 
     def test_missing_slot_or_scan_is_an_invalid_request_not_a_changed_wiring(self):
         from decklab_core import native_slot_control
@@ -509,7 +527,7 @@ class ControlSlotsTests(unittest.TestCase):
         self.inventory.return_value = reset_only
         self.save(self.scan(), {ONE: 'A'})
         self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'B'})
-        tasks = self.manager.tasks = SimpleNamespace(registry_owner=Mock(supports_board=True),
+        tasks = self.manager.tasks = SimpleNamespace(registry_owner=Mock(supports_board=True, ready=SLOT_ANY_UART),
                                                      store=Mock(request_digest=Mock(return_value='d' * 64)))
         tasks.registry_owner.match_board_request.return_value = None
 
@@ -544,7 +562,7 @@ class ControlSlotsTests(unittest.TestCase):
         self.manager.boards['B'].connection = SimpleNamespace(present=True, dev='COM9')   # online is allowed
         blocked = TaskError('board task is still active', 423)
         blocked.blocking_task_id = 'b' * 24
-        tasks = self.manager.tasks = SimpleNamespace(registry_owner=Mock(supports_board=True),
+        tasks = self.manager.tasks = SimpleNamespace(registry_owner=Mock(supports_board=True, ready=SLOT_ANY_UART),
                                                      store=Mock(request_digest=Mock(return_value='d' * 64)))
         tasks.registry_owner.match_board_request.return_value = None
         tasks.start_board = Mock(side_effect=blocked)

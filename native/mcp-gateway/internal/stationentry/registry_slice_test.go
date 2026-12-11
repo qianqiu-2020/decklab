@@ -13,6 +13,19 @@ import (
 	"time"
 )
 
+func TestSlotAnyUARTIsAdvertisedOnlyByBoardOwners(t *testing.T) {
+	// The collector skips the preselected UART only when the owner says so;
+	// a desktop-only or read-only attachment never admits board tasks.
+	for runtime, want := range map[string]bool{"": false, desktopRuntime: false, boardRuntime: true, stationRuntime: true} {
+		if got := slotAnyUARTReady(runtime, false); got != want {
+			t.Fatalf("slotAnyUARTReady(%q) = %t, want %t", runtime, got, want)
+		}
+	}
+	if !slotAnyUARTReady(productionRuntime, true) {
+		t.Fatal("the production owner must advertise slot_any_uart")
+	}
+}
+
 func TestRegistryAttachmentAcceptsOnlyItsPrivateProtocol(t *testing.T) {
 	for _, example := range []struct {
 		name     string

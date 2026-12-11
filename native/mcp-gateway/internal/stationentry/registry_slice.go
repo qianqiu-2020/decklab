@@ -69,6 +69,15 @@ type registryParent struct {
 	close   func() error
 }
 
+// slotAnyUARTReady says whether this owner admits a slot identification
+// without a preselected UART and a reset verification (slot_control any_uart
+// and verify, bind-uart, slot-binding, slot-verified). An older owner rejects
+// those fields, so the collector then keeps requiring a preselected UART
+// before any reset is sent.
+func slotAnyUARTReady(runtime string, production bool) bool {
+	return runtime == boardRuntime || runtime == stationRuntime || production
+}
+
 func readRegistryAttach(input *bufio.Reader) (registryAttach, error) {
 	var attach registryAttach
 	line, err := input.ReadSlice('\n')
@@ -329,6 +338,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		AtomicTransferLeases  bool   `json:"atomic_transfer_leases,omitempty"`
 		DesktopClipboard      bool   `json:"desktop_clipboard,omitempty"`
 		ProbeLinkBinding      bool   `json:"probe_link_binding,omitempty"`
+		SlotAnyUART           bool   `json:"slot_any_uart,omitempty"`
 	}
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
@@ -365,6 +375,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	// newer collector may ask this owner to bind a USB echo. An older owner
 	// rejects those fields; the collector then sends the original finish.
 	ready.ProbeLinkBinding = attach.Runtime == boardRuntime || attach.Runtime == stationRuntime || production
+	ready.SlotAnyUART = slotAnyUARTReady(attach.Runtime, production)
 	if recoverTasks != nil {
 		count, err := recoverTasks(ctx, conn)
 		if err != nil {

@@ -354,6 +354,9 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             with station_lock(self.base) as guard, station_registry(guard, gateway=self.native) as (_, owner):
                 self.assertIs(owner.ready.get('probe_link_binding'), True)
                 self.assertTrue(_binds_probe_echo(owner))
+                # Slot identification without a preselected UART relies on the
+                # same owner; it advertises that separately.
+                self.assertIs(owner.ready.get('slot_any_uart'), True)
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_production_indexes_existing_retirements_during_startup(self):

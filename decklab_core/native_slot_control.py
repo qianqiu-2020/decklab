@@ -264,11 +264,15 @@ def any_uart_available(tasks):
 
     Only the Go registry owner admits a slot identification under the
     exclusive station USB enumeration lock, which proves no other reset on
-    this station can produce the echo. The Python registry and older
-    collectors keep requiring a preselected UART.
+    this station can produce the echo. The owner must also advertise
+    ``slot_any_uart``: an older Go owner decodes ``slot_control`` strictly
+    and would reject the request. The Python registry and older owners keep
+    requiring a preselected UART, before any reset is sent.
     """
     owner = getattr(tasks, 'registry_owner', None)
-    return getattr(owner, 'supports_board', False) is True and callable(getattr(owner, 'control_download', None))
+    ready = getattr(owner, 'ready', None)
+    return (getattr(owner, 'supports_board', False) is True and callable(getattr(owner, 'control_download', None))
+            and isinstance(ready, dict) and ready.get('slot_any_uart') is True)
 
 
 def start(slots, payload, *, verify=False):
