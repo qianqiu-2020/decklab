@@ -147,9 +147,10 @@ class NativeBoardCatalogue:
                 raise IdentityError(str(error)) from error
             raise
 
-    def _bind(self, action, info, path, dev, **fields):
+    def _bind(self, action, info, path, dev, *, port_alias='', **fields):
         serial = info['serial']
-        reply = self._write(action, serial=serial, info=info, path=path, device=dev, **fields)
+        reply = self._write(action, serial=serial, info=info, path=path, device=dev,
+                            port_alias=port_alias, **fields)
         try:
             record = _board(reply.get('board'))
         except RegistryUnavailable:
@@ -158,23 +159,25 @@ class NativeBoardCatalogue:
             raise RegistryOutcomeUnknown(None, 'board-identity')
         return record
 
-    def bind(self, info, path, dev, label=None, connection_id=None, conflict_resolution=None):
+    def bind(self, info, path, dev, label=None, connection_id=None, conflict_resolution=None, *, port_alias=''):
         return self._bind('bind', info, path, dev, label=label, connection_id=connection_id,
-                          conflict_resolution=conflict_resolution)
+                          conflict_resolution=conflict_resolution, port_alias=port_alias)
 
     def register_observed_bmc(self, info):
         return self._bind('register-observed-bmc', info, '', '')
 
-    def bind_slot_control(self, info, path, dev, connection_id, task_id):
-        return self._bind('bind-slot-control', info, path, dev, connection_id=connection_id, slot_task_id=task_id)
+    def bind_slot_control(self, info, path, dev, connection_id, task_id, *, port_alias=''):
+        return self._bind('bind-slot-control', info, path, dev, connection_id=connection_id, slot_task_id=task_id,
+                          port_alias=port_alias)
 
-    def bind_uart_identify(self, info, path, dev, connection_id, task_id, *, conflict_resolution=None):
+    def bind_uart_identify(self, info, path, dev, connection_id, task_id, *, conflict_resolution=None, port_alias=''):
         resolution = {'conflict_resolution': conflict_resolution} if conflict_resolution is not None else {}
         return self._bind('bind-uart-identify', info, path, dev, connection_id=connection_id, identify_task_id=task_id,
-                          **resolution)
+                          port_alias=port_alias, **resolution)
 
-    def promote_eeprom_identity(self, old_serial, info, path, dev, connection_id=None):
-        return self._bind('promote', info, path, dev, old_serial=old_serial, connection_id=connection_id)
+    def promote_eeprom_identity(self, old_serial, info, path, dev, connection_id=None, *, port_alias=''):
+        return self._bind('promote', info, path, dev, old_serial=old_serial, connection_id=connection_id,
+                          port_alias=port_alias)
 
     def touch(self, serial):
         last_seen = self._write('touch', serial=serial).get('last_seen')

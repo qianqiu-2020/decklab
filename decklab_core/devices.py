@@ -16,7 +16,7 @@ import threading
 import time
 
 from .archive import finish_staged, stage_logs
-from .config import BY_PATH, LOG_ROOT
+from .config import BASE, BY_PATH, LOG_ROOT
 from .device import Device
 from .esphome_detection import linux_candidate
 from .identity import eeprom_serial, hardware_serial, select_identity
@@ -25,6 +25,7 @@ from .storage import (CONFIRMED_IDENTITY_SOURCES, IdentityConfirmationRequired, 
 from .transport import open_serial
 from .boot_marker import marker_serial
 from .profiles import ProfileBook
+from .port_aliases import PortAliases
 from .models import Board
 from .session_base import relocate_session_logs
 from .maintenance import LogMaintenance, MaintenancePolicy
@@ -453,6 +454,22 @@ class Manager:
                                slot_task=None, identify_task=None):
         """Commit identity and relocate all live log writers under stable ownership."""
         serial = selected['serial']
+        # Port history belongs to the Go registry owner. The Python store has
+        # no interval writer, so it must not receive the extra keyword.
+        native_registry = getattr(getattr(self, 'tasks', None), 'registry_owner', None) is not None
+        alias_option = {}
+        if native_registry:
+            # The alias is only a snapshot for the history row. A damaged or
+            # unreadable alias file must never block an identity binding.
+            try:
+                port_alias = PortAliases(BASE).mapping().get(device.by_path, '')
+            except (OSError, ValueError):
+                port_alias = ''
+            # The Go request limit is 32 bytes; the alias file limits 32
+            # characters. Never let a wide alias fail the identity binding.
+            if len(port_alias.encode('utf-8')) > 32:
+                port_alias = ''
+            alias_option['port_alias'] = port_alias
         previous_record = self.board_registry.get(serial)
         promoted_board = self.boards.get(promotion_record['serial']) if promotion_record else None
         registries = {device._sessions}
@@ -498,19 +515,22 @@ class Manager:
                     if promotion_record:
                         record = self.board_registry.promote_eeprom_identity(
                             promotion_record['serial'], selected, device.by_path, device.dev,
-                            connection_id=device.connection_id)
+                            connection_id=device.connection_id, **alias_option)
                     elif slot_task is not None:
                         record = self.board_registry.bind_slot_control(
-                            selected, device.by_path, device.dev, device.connection_id, slot_task)
+                            selected, device.by_path, device.dev, device.connection_id, slot_task,
+                            **alias_option)
                     elif identify_task is not None:
                         bind_options = {'conflict_resolution': resolution} if resolution is not None else {}
                         record = self.board_registry.bind_uart_identify(
-                            selected, device.by_path, device.dev, device.connection_id, identify_task, **bind_options)
+                            selected, device.by_path, device.dev, device.connection_id, identify_task,
+                            **alias_option, **bind_options)
                     else:
                         bind_options = {'connection_id': device.connection_id}
                         if resolution is not None:
                             bind_options['conflict_resolution'] = resolution
-                        record = self.board_registry.bind(selected, device.by_path, device.dev, **bind_options)
+                        record = self.board_registry.bind(selected, device.by_path, device.dev,
+                                                          **alias_option, **bind_options)
                     relocation.commit()  # Later cleanup failure cannot revert committed log ownership.
                     board = previous_board or device.board or Board(record)
                     board.update(record)

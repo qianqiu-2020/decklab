@@ -130,6 +130,9 @@ func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boa
 		return boardSwitchReply{}, &QueueFailure{400, "invalid board replacement request"}
 	}
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardSwitchReply, error) {
+		if err := ensurePortIntervals(ctx, tx); err != nil {
+			return boardSwitchReply{}, err
+		}
 		if err := validateBoardSwitch(ctx, tx, req); err != nil {
 			return boardSwitchReply{}, err
 		}
@@ -158,6 +161,9 @@ func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boa
 			}
 		}
 		now := desktopJournalTime()
+		if err := closePortInterval(ctx, tx, req.Serial, now); err != nil {
+			return boardSwitchReply{}, err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE boards SET last_seen=? WHERE serial=?", now, req.Serial); err != nil {
 			return boardSwitchReply{}, err
 		}

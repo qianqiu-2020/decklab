@@ -10,6 +10,7 @@ ROLES = ('observer', 'operator', 'maintainer')
 
 VIEW = frozenset((
     'access', 'capabilities', 'devices', 'health', 'hardware', 'input-owner', 'operation', 'board-usage-history',
+    'port-history',
     'serial', 'session', 'sessions', 'session-events', 'activity', 'commands', 'logs', 'log', 'boot-log', 'boot-search',
     'boot-compare', 'tasks', 'task', 'desktop/sessions', 'desktop/frame', 'desktop/preview', 'desktop/stream',
 ))

@@ -76,6 +76,25 @@ exists. Backup failure also stops the upgrade. Concurrent startup attempts seria
 and recheck the version, avoiding duplicate migrations. A database from a newer
 schema or another application is rejected without a downgrade attempt.
 
+## Interface history at the current schema version
+
+The registry records physical-port intervals in `port_intervals` (`port`,
+`alias`, `serial`, `connection_id`, `from_ts`, `to_ts`, `source`) with partial
+unique indexes for open intervals per port and per serial. This table is
+additive: it does not change `PRAGMA user_version`, is not appended to
+`REGISTRY_MIGRATIONS`, and is created idempotently at the current version.
+The Python owner creates it in `initialize()` after the migrations, and a
+Go-owned station creates the same statements at recovery. Either side may run
+first; the DDL is identical and uses `IF NOT EXISTS`.
+
+Because the version does not change, installing an older DeckLab build and
+reopening the same registry does not trigger the newer-schema refusal. The
+older build ignores `port_intervals`; it does not record new intervals while it
+runs. Reinstalling the newer build keeps the existing table and rows and resumes
+recording. No extra backup is created for this additive change beyond the normal
+pre-upgrade snapshot for an actual version migration, and no downgrade step is
+required.
+
 ## Recovery
 
 A failed migration normally leaves the original database usable by its previous

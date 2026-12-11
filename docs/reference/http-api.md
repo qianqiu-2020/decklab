@@ -202,6 +202,26 @@ station-wide display metadata and stable port numbers stored in
 do not change any device record. Control denies Agent and web-share credentials
 before proxying this API.
 
+`GET /api/port-history` returns read-only interface intervals recorded at
+identity binding. Query exactly one of `port` (the serial attachment path from
+`/api/devices`), `serial`, or `alias`; `alias` is resolved case-insensitively
+against the current `port-aliases.json`, and an unknown alias returns
+`{"intervals":[]}`. `limit` defaults to 200 and accepts 1–500. The reply is
+`{"intervals":[{port, alias, serial, connection_id, from, to, source}]}` ordered
+by `from` descending; `source` is `bind`, `slot-control`, `uart-identify`,
+`promote`, or `batch-identify`. `to: null` means no other board has been
+identified on that port and this board has not been identified on another port
+since; it does not mean the board is attached now. Primary Web access may query
+by port, serial or alias. A device or connection grant may query only `serial`
+equal to its own board; a port or alias query, another serial, an all-board
+grant, a share link, or a named collaborator returns 403 with the same message
+(`接口历史查询未授权`), which does not distinguish a missing serial or port from
+a forbidden one. The Python registry owner returns 409
+(`接口历史需要 Go 工位后端`). History starts when a Go owner first records an
+interval and is not recorded while an older DeckLab build runs after a rollback;
+the additive table stays in the registry and recording resumes after upgrading
+again.
+
 `POST /api/device-preferences` requires JSON of at most 1 MiB and
 `{action:"preview"|"save", revision, configuration}`. Patches preserve omitted
 entries; a port's explicit `label:null` or `probe:null` removes that override.
@@ -305,6 +325,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/capabilities` | Protocol version/features; no board commands |
 | GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection. Each returned row carries `port_alias` and `port_addressable`, derived from its `by_path` or offline `last_path`; aliases are present only on rows the caller can already see. If the alias file is unreadable or damaged, rows get `port_alias: ""` and the list still returns 200. |
 | GET `/api/board-usage-history?key=…&serial=…&range=week` | Read retained resource samples for one known board, including offline boards. Range is `hour` (default), `day` or `week`. Returns Unix-second `start` and `end` bounds and `usage.trend` if data exists. Pass a previous response's `end` to keep the same upper bound for subsequent reads. Requires board-level access. |
+| GET `/api/port-history?port=…&serial=…&alias=…&limit=…` | Recorded board/interface intervals; exactly one of `port`, `serial` or `alias`. Primary access may use all three; device and connection grants only their own `serial`; see the authorization paragraph above. `to: null` is a historical interval bound, not a live attachment state. |
 | GET `/api/sessions` | `key`, `serial`; serial, ADB and SSH sessions |
 | GET `/api/session` | `key`, `serial`, `sid` (default `serial`), `off` byte cursor; snapshot or long poll. Pass the device's current `connection_id` to restrict reads to that attachment. |
 | GET `/api/serial` | Serial-only cursor read, same byte semantics |

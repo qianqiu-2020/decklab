@@ -215,6 +215,26 @@ def _registry_fleet_claims(db):
                'connection_id TEXT NOT NULL, actor TEXT NOT NULL, generation INTEGER NOT NULL)')
 
 
+# Additive at the current schema version: a Web rollback can reopen the same
+# registry and ignore this table instead of refusing a newer user_version.
+PORT_INTERVALS_STATEMENTS = (
+    "CREATE TABLE IF NOT EXISTS port_intervals("
+    "id INTEGER PRIMARY KEY, port TEXT NOT NULL, alias TEXT NOT NULL DEFAULT '', "
+    "serial TEXT NOT NULL REFERENCES boards(serial) ON UPDATE CASCADE, "
+    "connection_id TEXT NOT NULL DEFAULT '', from_ts REAL NOT NULL, to_ts REAL, "
+    "source TEXT NOT NULL, CHECK (to_ts IS NULL OR to_ts >= from_ts))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS port_intervals_open_port ON port_intervals(port) WHERE to_ts IS NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS port_intervals_open_serial ON port_intervals(serial) WHERE to_ts IS NULL",
+    "CREATE INDEX IF NOT EXISTS port_intervals_serial_time ON port_intervals(serial, from_ts DESC)",
+    "CREATE INDEX IF NOT EXISTS port_intervals_port_time ON port_intervals(port, from_ts DESC)",
+)
+
+
+def _registry_port_intervals(db):
+    for statement in PORT_INTERVALS_STATEMENTS:
+        db.execute(statement)
+
+
 def _registry_terminal_audit_routes(db):
     db.execute('CREATE TABLE IF NOT EXISTS terminal_audit_routes ('
                'serial TEXT PRIMARY KEY REFERENCES boards(serial) ON UPDATE CASCADE, '
@@ -270,6 +290,7 @@ _SCHEMAS = {
         'board_test_cases': 'id name script timeout revision commands',
         'log_aliases': 'serial kind name alias',
         'board_usage_history': 'serial sampled_at document',
+        'port_intervals': 'id port alias serial connection_id from_ts to_ts source',
     }),
     'grants': (0x444C4147, GRANT_MIGRATIONS, {
         'grants': 'id token_hash actor scope serial created expires revoked key connection_id '
@@ -363,6 +384,8 @@ def initialize(db, path, kind, *, fresh_board_audit=False):
             db.execute('PRAGMA user_version={}'.format(index + 1))
         if kind == 'grants':
             _grants_fleet_redemptions(db)
+        elif kind in ('registry', 'registry-terminal-audit'):
+            _registry_port_intervals(db)
         for table, required in expected.items():
             columns = {row[1] for row in db.execute('PRAGMA table_info(' + table + ')')}
             if not set(required.split()).issubset(columns):

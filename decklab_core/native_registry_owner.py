@@ -814,6 +814,28 @@ class NativeRegistryOwner:
             raise _unavailable()
         return reply
 
+    def port_history(self, port='', serial='', limit=200):
+        """Read interface intervals; the Go owner validates the same rules."""
+        self._require_board_runtime()
+        if bool(port) == bool(serial):
+            raise TaskError('接口历史查询需要指定接口或序列号之一', 400)
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise TaskError('接口历史查询条数无效', 400)
+        reply = self._call('port-history', {'port': port, 'serial': serial, 'limit': limit}).get('port_history')
+        if not isinstance(reply, dict) or not isinstance(reply.get('intervals'), list) or len(reply['intervals']) > 500:
+            raise _unavailable()
+        intervals = []
+        for row in reply['intervals']:
+            if (not isinstance(row, dict)
+                    or not isinstance(row.get('port'), str) or not isinstance(row.get('alias'), str)
+                    or not isinstance(row.get('serial'), str) or not isinstance(row.get('connection_id'), str)
+                    or not isinstance(row.get('source'), str)
+                    or type(row.get('from')) not in (int, float)
+                    or row.get('to') is not None and type(row.get('to')) not in (int, float)):
+                raise _unavailable()
+            intervals.append(row)
+        return intervals
+
     def switch_attachment(self, fields, prepare, installed):
         self._require_board_runtime()
 

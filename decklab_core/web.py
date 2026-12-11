@@ -35,6 +35,7 @@ from .request_client import client_scope, read_client_id, request_client_id
 from .station_queries import DEVICE_MAINTAINER_HEADER
 from .collaboration import BOARD_METADATA_WRITES
 from .terminal_backend import screen_for, terminal_payload
+from .port_history import HISTORY_DENIED, HISTORY_UNAVAILABLE, parse_limit, resolve_alias, single
 
 MGR = None  # Direct-handler fixtures may inject a manager; production uses server.manager.
 STARTED = time.time()
@@ -217,6 +218,48 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         result = market_request(BASE, self.headers, self.rfile if write else None)
         return self._json(result.status, result.payload)
 
+    def _port_history(self, q):
+        try:
+            port, serial, alias = single(q, 'port'), single(q, 'serial'), single(q, 'alias')
+            limit = parse_limit(q.get('limit'))
+        except ValueError:
+            return self._json(400, {'error': '接口历史查询参数无效'})
+        if bool(port) + bool(serial) + bool(alias) != 1:
+            return self._json(400, {'error': '请指定接口别名、接口或序列号之一'})
+        connection = self.headers.get('X-DeckLab-Connection') or ''
+        if connection:
+            # Connection-scope grants may name only the serial of their live
+            # attachment; the port and alias forms reveal station layout.
+            if port or alias or not serial:
+                return self._json(403, {'error': HISTORY_DENIED})
+            own = next((device.serial for device in self.manager.all_devices()
+                        if device.connection_id == connection and device.serial), '')
+            if own != serial:
+                return self._json(403, {'error': HISTORY_DENIED})
+        elif self.headers.get('X-DeckLab-Actor', 'web') != 'web':
+            if port or alias or not serial:
+                return self._json(403, {'error': HISTORY_DENIED})
+        elif self.headers.get('X-DeckLab-Owner', '1') != '1':
+            return self._json(403, {'error': HISTORY_DENIED})
+        registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+        if registry is None or getattr(registry, 'supports_board', False) is not True:
+            return self._json(409, {'error': HISTORY_UNAVAILABLE})
+        if alias:
+            from .port_aliases import PortAliases
+            try:
+                port = resolve_alias(PortAliases(BASE).mapping(), alias)
+            except (OSError, ValueError):
+                return self._json(503, {'error': '接口别名读取失败'})
+            if not port:
+                return self._json(200, {'intervals': []})
+        try:
+            intervals = registry.port_history(port=port, serial=serial, limit=limit)
+        except RegistryUnavailable:
+            return self._json(409, {'error': HISTORY_UNAVAILABLE})
+        except TaskError as error:
+            return self._json(getattr(error, 'status', 503), {'error': str(error)})
+        return self._json(200, {'intervals': intervals})
+
     def do_GET(self):
         self.response_key = None
         self._reading, self._read_guard = True, None
@@ -368,6 +411,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(200, PortAliases(BASE).snapshot())
             except (ValueError, OSError):
                 return self._json(503, {'error': '接口别名读取失败'})
+
+        if route == '/api/port-history':
+            return self._port_history(q)
 
         if route == '/api/device-preferences':
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':

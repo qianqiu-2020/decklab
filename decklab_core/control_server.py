@@ -50,6 +50,11 @@ from .backend_link import BackendLink
 from .station_queries import collector_grant_headers, device_maintainer, read_station_query, scoped_device_directory
 
 
+# A Web component update ships this module without the collector modules, so
+# it must not import decklab_core.port_history, which older stations lack.
+# tests/test_port_history.py keeps this text equal to the collector's copy.
+PORT_HISTORY_DENIED = '接口历史查询未授权'
+
 VISUAL_CASE_ARCHIVE_READS = frozenset(('/api/visual-case-run', '/api/visual-case-screenshot',
                                       '/api/visual-case-replay'))
 VISUAL_CASE_ROUTES = VISUAL_CASE_ARCHIVE_READS | {'/api/visual-case-catalog'}
@@ -2019,6 +2024,24 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if agent_actor and route == '/api/control-slots':
                 return self._json(403, {'error': '只有管理员可以管理工位接线'})
             member = self._browser_collaborator()
+            if route == '/api/port-history':
+                # Primary access keeps working even when this browser still
+                # carries a share or collaborator cookie from another visit.
+                if not self._owner_authorized() and (member or self._browser_share()):
+                    return self._json(403, {'error': PORT_HISTORY_DENIED})
+                if not self._owner_authorized():
+                    query = parse_qsl(urlparse(self.path).query, keep_blank_values=True)
+                    if not (grant and grant['scope'] in ('device', 'connection')):
+                        return self._json(403, {'error': PORT_HISTORY_DENIED})
+                    if any(name not in ('serial', 'limit') for name, _ in query):
+                        return self._json(403, {'error': PORT_HISTORY_DENIED})
+                    serials = [value for name, value in query if name == 'serial']
+                    if len(serials) != 1 or not serials[0]:
+                        return self._json(403, {'error': PORT_HISTORY_DENIED})
+                    if grant['scope'] == 'device' and serials[0] != grant['serial']:
+                        return self._json(403, {'error': PORT_HISTORY_DENIED})
+                    # A connection grant's serial is matched against the live
+                    # attachment by the collector through X-DeckLab-Connection.
             desktop_setup = route in ('/api/desktop/quick-open', '/api/desktop/login-stage')
             if (desktop_setup and not (self._owner_authorized() or scoped_maintainer
                                       or member and collaboration_allows(member, 'POST', route))):
@@ -2241,7 +2264,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 length = len(body)
                 if length > limit:
                     return self._json(413, {'error': 'body must be at most %d bytes' % limit})
-            elif grant and grant['scope'] != 'all' and not scoped_flash_list and route not in ('/api/devices', '/api/capabilities'):
+            elif grant and grant['scope'] != 'all' and not scoped_flash_list and route not in (
+                    '/api/devices', '/api/capabilities', '/api/port-history'):
                 parsed = urlparse(self.path)
                 query = parse_qsl(parsed.query, keep_blank_values=True)
                 if route == '/api/boot-compare':
@@ -2278,7 +2302,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if tab is not None:
                 headers[CLIENT_ID_HEADER] = tab
             flash_routes = ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover', '/api/image-library')
-            if route in ('/api/task-start', '/api/rescue', '/api/identify', *flash_routes):
+            if route in ('/api/task-start', '/api/rescue', '/api/identify', '/api/port-history', *flash_routes):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if share_creator:
                 headers['X-DeckLab-ADB-Share-Creator'] = share_creator
@@ -2298,7 +2322,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if scoped_maintainer and route.startswith('/api/desktop/'):
                 headers['X-DeckLab-Desktop-Maintainer'] = '1'
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
-                                       '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library'):
+                                       '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library',
+                                       '/api/port-history'):
                 headers['X-DeckLab-Actor'] = agent_actor or 'web'
             headers.update(collector_grant_headers(grant))
             if allocation and self.command == 'POST':

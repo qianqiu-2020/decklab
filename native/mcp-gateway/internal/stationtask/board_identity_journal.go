@@ -27,6 +27,7 @@ type boardIdentityRequest struct {
 	ArchiveAlias       *boardArchiveAlias       `json:"archive_alias"`
 	SlotTaskID         string                   `json:"slot_task_id"`
 	IdentifyTaskID     string                   `json:"identify_task_id"`
+	PortAlias          string                   `json:"port_alias,omitempty"`
 }
 
 type boardConflictResolution struct {
@@ -70,6 +71,12 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 	if req.Actor != "" && (!boardGrantActor.MatchString(req.Actor) ||
 		(req.Action != "rename" && req.Action != "set-log-alias")) {
 		return &QueueFailure{403, "invalid board metadata actor"}
+	}
+	if req.PortAlias != "" && identityPortSource(req.Action) == "" {
+		return &QueueFailure{400, "invalid port alias request"}
+	}
+	if !validPortAlias(req.PortAlias) {
+		return &QueueFailure{400, "invalid port alias"}
 	}
 	if req.Action == "rename" || req.Action == "rename-attachment" {
 		return validateBoardRename(req)
@@ -554,6 +561,23 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 			err = setBoardArchiveAlias(ctx, tx, req, now)
 			changed := err == nil
 			reply.Changed = &changed
+		}
+		if err == nil {
+			connectionID := ""
+			if req.ConnectionID != nil {
+				connectionID = *req.ConnectionID
+			}
+			switch req.Action {
+			case "bind", "bind-slot-control", "bind-uart-identify":
+				if err = ensurePortIntervals(ctx, tx); err == nil {
+					err = recordPortInterval(ctx, tx, req.Serial, req.Path, req.PortAlias, connectionID,
+						identityPortSource(req.Action), now)
+				}
+			case "promote":
+				if err = ensurePortIntervals(ctx, tx); err == nil {
+					err = promotePortInterval(ctx, tx, req.Serial, req.Path, req.PortAlias, connectionID, now)
+				}
+			}
 		}
 		if err == nil && (req.Action == "bind" || req.Action == "promote" ||
 			req.Action == "bind-slot-control" || req.Action == "bind-uart-identify") {

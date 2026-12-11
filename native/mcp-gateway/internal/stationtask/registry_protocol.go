@@ -104,6 +104,7 @@ type registryReply struct {
 	ControlDownload  *controlDownloadReply    `json:"control_download,omitempty"`
 	ImageDownload    *imageDownloadReply      `json:"image_download,omitempty"`
 	ImagePrepare     *imagePrepareReply       `json:"image_prepare,omitempty"`
+	PortHistory      *portHistoryReply        `json:"port_history,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -127,6 +128,7 @@ type boardRegistryHandlers struct {
 	fence           func(context.Context, string) (bool, error)
 	stopped         func(context.Context, string) (bool, error)
 	directory       func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
+	portHistory     func(context.Context, portHistoryRequest) (portHistoryReply, error)
 	caseLibrary     func(context.Context, boardCaseLibraryRequest) (boardCaseLibraryReply, error)
 	teamRun         func(context.Context, teamRunRequest) (teamRunReply, error)
 	checkWiring     func(context.Context, map[string]bool, []string) error
@@ -252,6 +254,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			directory: func(ctx context.Context, request boardDirectoryRequest) (boardDirectoryReply, error) {
 				return readBoardDirectory(ctx, conn, request)
+			},
+			portHistory: func(ctx context.Context, request portHistoryRequest) (portHistoryReply, error) {
+				return readPortHistory(ctx, conn, request)
 			},
 			caseLibrary: func(ctx context.Context, request boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
 				return handleBoardCaseLibrary(ctx, conn, request)
@@ -1054,6 +1059,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			reply.Directory = &result
 		}
 		return registryReadReply(ctx, reply, err, "board catalogue read timed out")
+	case "port-history":
+		var req struct {
+			registryHeader
+			portHistoryRequest
+		}
+		if board == nil || board.portHistory == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.portHistory(ctx, req.portHistoryRequest)
+		if err == nil {
+			reply.PortHistory = &result
+		}
+		return registryReadReply(ctx, reply, err, "port history read timed out")
 	case "check-control-wiring":
 		var req struct {
 			registryHeader
