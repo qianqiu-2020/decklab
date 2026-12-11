@@ -6406,6 +6406,38 @@ test('batch panel cancels through the task cancel route and shows the ending', a
   assert.equal(byId('wiring-batch-cancel'), undefined);
 });
 
+test('batch panel explains Go skip, rotation and conflict codes in Chinese', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0); tick(1); tick(2); tick(3);
+  byId('wiring-batch-start').click();
+  const taskId = 'a'.repeat(24);
+  h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
+    progress:{phase:'committing-batch', done:4, total:4, slot:3}}});
+  await drain();
+  h.take('/api/task').resolve({task:{id:taskId, state:'completed', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', controller:'A', cleanup_confirmed:true,
+      slots:[
+        {slot:0, controller:'A', status:'skipped', code:'resource-held',
+          blocked_by:['task', 'lease'], blocking_task_id:'a'.repeat(24)},
+        {slot:1, controller:'A', status:'mismatch', code:'rotation-blocked',
+          rotation:{blocked_by:['previous-board-online', 'connection-generation']}},
+        {slot:2, controller:'A', status:'rotated', serial:'SN-EXAMPLE-2',
+          slot_binding:{state:'pending-save'}, restore:{result:'failed', error:'task cancelled'}},
+        {slot:3, controller:'A', status:'failed', code:'identity-conflict', blocked_by:['resource']},
+      ],
+      summary:{planned:4, probed:2, bound:1, rotated:1, mismatch:1, skipped:1, failed:1, conflict:0, not_run:0}}}});
+  await drain();
+  assert.match(dialog.textContent, /槽位的刷机资源被其他任务占用/);
+  assert.match(dialog.textContent, /板卡有运行中的任务、板卡已有输入占用/);
+  assert.match(dialog.textContent, /阻塞任务 a{24}/);
+  assert.match(dialog.textContent, /换板被拒绝/);
+  assert.match(dialog.textContent, /原板卡仍在另一处在线/);
+  assert.match(dialog.textContent, /串口连接代次无效/);
+  assert.match(dialog.textContent, /已换板并绑定/);
+  assert.match(dialog.textContent, /复位失败：任务已取消/);
+  assert.match(dialog.textContent, /板载序列号存在身份冲突/);
+});
+
 test('batch panel explains a station backend without the batch route', async () => {
   const {h, dialog, byId, tick} = await openBatchPanel();
   tick(0);

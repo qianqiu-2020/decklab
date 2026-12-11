@@ -106,19 +106,28 @@ const statuses: Record<string, string> = {
 const codes: Record<string, string> = {
   'controller-offline': '控制器不在线',
   'controller-not-acknowledged': '控制器没有确认下载模式请求',
+  'no-boot-output': '复位后没有读到启动输出',
+  'boot-output-unmarked': '启动输出没有可识别的阶段标记',
   'no-new-usb': '没有新的下载 USB 设备',
   'ambiguous-new-usb': '同时出现多个新下载 USB 设备',
   'loader-unavailable': '临时加载器不可用',
   'loader-prepare-failed': '临时加载器未能启动',
+  'executor-unavailable': '刷机执行器不可用',
   'uart-not-wired': '原串口没有回显',
   'uart-not-collected': '原串口没有在采集',
   'uart-ambiguous': '多根串口同时回显',
+  'uart-already-identified': '这根串口已经属于另一块板卡',
   'echo-from-other-uart': '回显来自另一根已识别的串口',
   'eeprom-empty': '板载序列号为空',
   'eeprom-placeholder': '板载序列号是占位值',
   'eeprom-conflict': '板载序列号与其他板卡冲突',
   'eeprom-i2c-failure': '板载序列号读取失败',
+  'identity-conflict': '板载序列号存在身份冲突',
   'serial-mismatch': '板载序列号与板卡身份不一致',
+  'serial-on-other-usb': '这块板卡已在另一个下载 USB 上',
+  'serial-online-elsewhere': '这块板卡已在另一根串口上在线',
+  'resource-held': '槽位的刷机资源被其他任务占用',
+  'prior-board-changed': '原板卡已不在登记中',
   'prior-board-busy': '原板卡仍被占用',
   'duplicate-serial-in-batch': '同一批里有两个槽位读到相同序列号',
   'console-changed': '回显串口已经不在线',
@@ -126,14 +135,31 @@ const codes: Record<string, string> = {
   'board-busy': '板卡仍被占用',
   'bind-not-run': '未进入绑定',
   'wiring-changed': '接线或槽位清单已变化',
+  'batch-stopped': '批次已停止',
+  'cleanup-unconfirmed': '占用释放未确认',
+  ready: '已就绪',
+  'ready-pair-only': '已就绪，仅配对',
+  'pair-only-pending-serial': '已配对，等待序列号',
+  unknown: '未知原因',
   cancelled: '已取消',
+  'task cancelled': '任务已取消',
   'no-strong-serial': '没有可用的板载序列号',
 };
 const blockers: Record<string, string> = {
   'center-allocation': '中心已把这台工位分给其他任务',
   'pending-switch': '这个槽位有待处理的换板',
   'console-owned-by-other-board': '回显串口属于另一块板卡',
+  lease: '板卡已有输入占用',
+  task: '板卡有运行中的任务',
+  resource: '槽位的刷机资源被其他任务占用',
+  'previous-board-online': '原板卡仍在另一处在线',
+  'previous-board-lease': '原板卡已有输入占用',
+  'previous-board-task': '原板卡有运行中的任务',
+  'previous-board-center-allocation': '中心已把原板卡分给其他任务',
+  'previous-usb-busy': '原板卡的下载 USB 仍被占用',
+  'connection-generation': '串口连接代次无效',
   'board-busy': '原板卡仍被占用',
+  'task cancelled': '任务已取消',
 };
 const saveReasons: Record<string, string> = {
   'revision-conflict': '配置版本冲突',
@@ -336,6 +362,11 @@ class Panel implements BatchController {
     this.client = createClient(browser.DeckLabUI.fetch.bind(browser.DeckLabUI));
   }
 
+  /* window.confirm bypasses the page's text translation. */
+  private translate(value: string): string {
+    return this.browser.DeckLabI18n?.translate(value) ?? value;
+  }
+
   toggle(slot: number, checked: boolean, controller: string) {
     if (this.state.controller !== controller) {
       this.state.controller = controller;
@@ -360,9 +391,9 @@ class Panel implements BatchController {
       .filter(slot => supported(byNumber.get(slot)));
     const scan = wiring.scanId, revision = wiring.inventory?.revision || '';
     if (!controller || !scan || !revision || !picked.length) return;
-    const labels = picked.map(slot => '槽位 ' + slot).join('、');
-    if (!this.browser.confirm('确认按槽位顺序逐个复位这些槽位？每块板卡会进入下载模式，识别后立即保存。\n'
-        + labels)) return;
+    const labels = picked.map(slot => this.translate('槽位 ') + slot).join('、');
+    if (!this.browser.confirm(this.translate('确认按槽位顺序逐个复位这些槽位？每块板卡会进入下载模式，识别后立即保存。')
+        + '\n' + labels)) return;
     const plan: BatchPlan = {
       controller, origin: wiring.origin, scan, revision,
       slots: picked.map(slot => ({slot, key: controller + '/' + slot,
